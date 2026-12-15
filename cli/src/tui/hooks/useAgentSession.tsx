@@ -9,7 +9,6 @@ import { useCallback, useEffect, useMemo, useRef } from "react"
 import os from "node:os"
 import path from "node:path"
 
-import { transport } from "@/lib/tauri"
 import { compactSession, sessionControl } from "@/lib/ai/agent/execution/sidecar-client"
 import {
   createAgentExecutionHandle,
@@ -17,7 +16,6 @@ import {
   type AgentExecutionHandle,
 } from "@/lib/ai/agent/execution/agent-execution-handle"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
-import { getAgentExecutionFlags } from "@/lib/ai/agent/execution/feature-flags"
 import { WORKFLOW_COPILOT_ALLOWED_TOOLS } from "@/lib/workflow/editor/copilot-prompts"
 
 import {
@@ -26,25 +24,39 @@ import {
   type AgentSession,
 } from "../../agent/session-runner"
 import { runManualCompact } from "../../agent/manual-compact"
+import { mintSessionId } from "../../agent/run"
+import { sessionOwnedBy } from "../../agent/subagent-session-id"
 import { cliWorkspaceCaptureUnavailableReason } from "../../agent/runtime/unified-runtime"
 import { mintRunId, mintTurnId } from "../../agent/runtime/turn-events"
 import { openWorkerTurnCapture } from "../../worker/workspace-client"
 import { readToolApprovals } from "../../agent/tool-approvals"
 import { approvalKey, commandIsAutoApprovable } from "../../agent/command-approval"
 import { resolveHome } from "../../config/load"
-import { truncateTranscriptToUserTurns } from "../../agent/transcript"
+import { resolveBackendModel, unlistedModeModel, withModeModel } from "../../config/active-model"
+import { selectedModeModel } from "../../config/agent-mode"
+import { realTranscriptFs, type TranscriptFs } from "../../agent/transcript"
 import { SIDECAR_EVENT } from "../../runtime/protocol"
+import { cliSidecarTransport } from "../../runtime/shared-sidecar"
 import { createHookRunner, type HookRunner } from "../runtime/hook-runner"
 import { createCheckpointCapture, type CheckpointCapture } from "../runtime/checkpoint-capture"
-import { realCheckpointFs } from "../runtime/checkpoint-store"
+import { realCheckpointFs, type NotRestored } from "../runtime/checkpoint-store"
+import {
+  conversationCuttable,
+  cutConversation,
+  persistedUserTurns,
+} from "../runtime/conversation-cut"
 import { createGateController, runTurn } from "./turn-engine"
 import type { PermissionResponder } from "../../agent/permission-gate"
 import { captureEventToActions, canonicalEnvelopeToActions } from "../state/event-mapper"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
 import { sidecarEventToMcpLog } from "../runtime/mcp-log-model"
 import { defaultMcpLogFileWriter, type McpLogFileWriter } from "../runtime/mcp-log-file"
-import { resumeContinuityNotice } from "../../agent/external-session-link"
-import { supportsFeature, type BackendCapabilities } from "../runtime/backend-capabilities"
+import { clearExternalLink, resumeContinuityNotice } from "../../agent/external-session-link"
+import {
+  isBuiltinBackend,
+  supportsFeature,
+  type BackendCapabilities,
+} from "../runtime/backend-capabilities"
 import { classifyError } from "../format/error-classify"
 import { parseRateLimitHeaders, rateLimitWarning } from "../format/rate-limits"
 import {
@@ -66,7 +78,10 @@ export type CreateSession = (params: {
   config: ResolvedConfig
   sessionId?: string
   sessionKind?: import("@cognia/agent-config-types").SessionKind
-  onResolvedExecutionSpec?: (spec: ResolvedAgentExecutionSpec) => void
+  onResolvedExecutionSpec?: (
+    spec: ResolvedAgentExecutionSpec,
+    nativeFileCheckpointing: boolean
+  ) => void
   onToolHostStatus?: (snapshot: import("../../agent/tool-host/status").ToolHostSnapshot) => void
   /** Ask the built-in sidecar for pre-mutation file snapshots (`/rewind`). */
   fileCheckpoints?: boolean
@@ -101,7 +116,17 @@ interface NativeCheckpoint {
   messageId: string
   label: string
   ts: number
-  cellCount: number
+  userTurns: number
+}
+
+/** One `/rewind` target as the picker shows it. */
+export interface RewindCheckpoint {
+  seq: number
+  label: string
+  ts: number
+  fileCount: number
+  /** Only the files can go back: the turn is no longer in the conversation. */
+  filesOnly: boolean
 }
 
 export interface AgentSessionApi {
@@ -109,11 +134,12 @@ export interface AgentSessionApi {
    * usage) on success, or `null` when the turn errored. Plain chat ignores the
    * return; `/goal` + `/loop` feed it to their turn-drivers. */
   send(prompt: string, preparePrompt?: () => Promise<string>): Promise<RunAndCaptureResult | null>
-  /** True while a send is running OR queued behind the in-flight one. Reads the
-   * synchronous send chain rather than reducer state, so a submit landing before
-   * React repaints `TURN_START` still sees the turn as busy and queues instead
-   * of racing it. */
+  /** True while a send is running OR queued behind the in-flight one. */
   sendInFlight(): boolean
+  /** Deliver mid-turn steering into the live session when the active runtime
+   * supports it (`session.steer`, P12). Resolves `true` if delivered live,
+   * `false` if unsupported (caller should fall back to follow-up queue). */
+  steer?(text: string): Promise<boolean>
   abort(): void
   resolvePermission(decision: CapturePermissionDecision): void
   isCurrentPermission?(
@@ -156,20 +182,19 @@ export interface AgentSessionApi {
   switchMode(mode: PermissionMode): Promise<void>
   switchThinking(level: ThinkingLevel, pluginTools?: boolean): Promise<void>
   switchProvider(provider: string, model?: string): Promise<void>
-  /** Switch the hosting agent backend (`/backend`). Drops the live session so the
-   * next turn runs on the new agent; the transcript is left in place. */
+  /** Switch the hosting agent backend and start a new transcript. */
   switchBackend(backend: string): Promise<void>
   /** Switch the active agent mode (built-in or custom). The mode's prompt /
    * tools / model / permission fold deep into resolved SendOptions, so the
    * session is recreated to take effect on the next turn. */
-  switchAgentMode(modeId: string): Promise<void>
+  switchAgentMode(modeId: string, modeModel?: string): Promise<void>
   /** Switch the session working directory (`/cd`). Like the model, the cwd folds
    * deep into resolved SendOptions and drives the sidecar respawn, so the live
    * session is dropped and recreated under the new cwd on the next turn. */
   changeCwd(dir: string): Promise<void>
   /** Re-resolve SendOptions on the next turn (after an MCP/skill/plugin toggle)
    * without respawning the sidecar. No-op when no session is live yet. */
-  invalidate(): void
+  invalidate(patch?: Partial<ResolvedConfig>): void
   /** Bootstrap/reuse this session's sidecar for manual CLI child dispatch. */
   prepareForSubagent?(signal?: AbortSignal): Promise<void>
   requestSubagentPermission?: PermissionResponder
@@ -181,23 +206,23 @@ export interface AgentSessionApi {
   /** Stop one running SDK-native task projected in the existing Agents board. */
   stopTask(taskId: string): Promise<boolean>
   /** List the rewind checkpoints captured this session (newest-first). */
-  listCheckpoints(): {
-    seq: number
-    label: string
-    ts: number
-    cellCount: number
-    fileCount: number
-  }[]
-  /** Restore a checkpoint by seq: files and/or conversation (`cells` = current). */
+  listCheckpoints(): RewindCheckpoint[]
+  /**
+   * Go back to a checkpoint by seq: undo the file changes of that turn and every
+   * later one, and/or drop those turns from the conversation (`cells` =
+   * current). Refused while a turn is running.
+   */
   rewind(seq: number, scope: RewindScope, cells: Cell[]): Promise<void>
   /** List active version-checked partial `apply_patch` recovery snapshots for this session. */
   listPatchRecoveries(): Promise<PatchPartialRecoverySummary[]>
   /** Restore unmodified files from a partial `apply_patch` recovery snapshot by id. */
   recoverPartialPatch(recoveryId: string): Promise<void>
-  /** Truncate the conversation to the first `cellCount` cells (drop the rest),
-   * re-minting the session under the same id. Drives edit-and-fork. Files are
-   * not reverted. No-op without an active session. */
-  forkConversationAt(cellCount: number, cells: Cell[]): Promise<void>
+  /**
+   * Drop the user turn at `cells[index]` and everything after it, re-minting the
+   * session under the same id. Drives edit-and-resend. Files are not reverted.
+   * Resolves whether the conversation was cut; when it was not, a notice says why.
+   */
+  forkConversationAt(index: number, cells: Cell[]): Promise<boolean>
   /** Enter Workflow Copilot mode: subsequent `send`s route to a dedicated
    * `workflow-editor`-kind session for `workflowId` (and its `wf_*` tools are
    * auto-approved). Idempotent. */
@@ -229,12 +254,18 @@ export function sessionRestartNotice(config: ResolvedConfig): string {
   return `Agent session restarted — the conversation above is no longer visible to ${who}.`
 }
 
+/** Sidecar log events already written to the log file, by event object. */
+const writtenSidecarLogs = new WeakSet<object>()
+
 export function useAgentSession({
   config,
   dispatch,
   sessionId,
+  mintId = mintSessionId,
   createSession = createAgentSession,
-  subscribeSidecar = (handler) => transport.subscribe(SIDECAR_EVENT, handler),
+  // The process's sidecar transport, which keeps a listener across the
+  // sidecar starting (after this mount), crashing and restarting.
+  subscribeSidecar = (handler) => cliSidecarTransport.subscribe(SIDECAR_EVENT, handler),
   requestCompact = compactSession,
   controlSession = sessionControl,
   createHooks = () =>
@@ -242,8 +273,10 @@ export function useAgentSession({
       home: resolveHome(process.env, os.homedir()),
       osHome: os.homedir(),
       cwd: config.cwd,
+      backend: config.agentBackend,
+      provider: config.provider,
     }),
-  getCellCount = () => 0,
+  transcriptFs = realTranscriptFs,
   flushPendingInput,
   createCheckpoints = defaultCreateCheckpoints,
   resolveApprovedTools,
@@ -266,6 +299,7 @@ export function useAgentSession({
    * read from. Without this the runner would mint its own divergent id and
    * `/export` would always report "no turns". */
   sessionId?: string
+  mintId?: () => string
   createSession?: CreateSession
   /** Subscribe to the sidecar event channel (injected for tests). */
   subscribeSidecar?: (handler: (payload: unknown) => void) => () => void
@@ -275,8 +309,8 @@ export function useAgentSession({
   controlSession?: typeof sessionControl
   /** Build the settings.json hook runner (injected for tests). */
   createHooks?: () => HookRunner
-  /** Current committed cell count, read at each prompt boundary for `/rewind`. */
-  getCellCount?: () => number
+  /** The session transcript store (`/rewind` and edit cut it). Real disk by default. */
+  transcriptFs?: TranscriptFs
   /** Paint the accepted prompt before preprocessing or backend startup can block. */
   flushPendingInput?: () => Promise<void>
   /** Build the `/rewind` checkpoint capture (injected for tests). */
@@ -295,6 +329,17 @@ export function useAgentSession({
   useEffect(() => {
     configRef.current = config
   }, [config])
+  const unlisted = useMemo(() => unlistedModeModel(config), [config])
+  useEffect(() => {
+    if (unlisted)
+      dispatch({
+        type: "NOTICE",
+        message: createCliTranslator(config.locale, "cliUiSettings")("unlistedModeModel", {
+          provider: config.provider,
+          model: unlisted,
+        }),
+      })
+  }, [config.locale, config.provider, unlisted, dispatch])
   // The live app session id, mirrored into a ref so `ensureSession` binds the
   // lazily-created session to it (and tracks `/clear`/`/resume` id changes)
   // without recreating the callback on every id change.
@@ -303,6 +348,7 @@ export function useAgentSession({
     sessionIdRef.current = sessionId
   }, [sessionId])
   const sessionRef = useRef<AgentSession | null>(null)
+  const copilotRef = useRef<AgentSession | null>(null)
   const sessionGenerationRef = useRef(0)
   const sessionClosuresRef = useRef(new WeakMap<AgentSession, Promise<void>>())
   const closeOwnedSession = useCallback((session: AgentSession) => {
@@ -392,7 +438,8 @@ export function useAgentSession({
   } | null>(null)
   const nativeCheckpointsRef = useRef<NativeCheckpoint[]>([])
   const nativeCheckpointSeqRef = useRef(0)
-  const checkpointCellCountRef = useRef(0)
+  /** The running turn's persisted position (see `UserCell.turn`). */
+  const turnUserTurnsRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
   const cwdChangeRef = useRef<Promise<void> | null>(null)
   // Serialize `send`s. Several callers can overlap otherwise — a busy-window
@@ -457,10 +504,25 @@ export function useAgentSession({
       // entirely before (only usage/exit were handled), so MCP diagnostics were
       // invisible.
       if (type === "mcp_log" || type === "log") {
+        // Every pane hears the one sidecar bus. A server's log belongs to the
+        // session that runs it (or one of its sub-agents, or its workflow
+        // copilot); the sidecar's own `log` stream is the whole process's.
+        const owner = (payload as { sessionId?: unknown }).sessionId
+        if (typeof owner === "string") {
+          const own = sessionRef.current?.sessionId ?? sessionIdRef.current
+          const mine =
+            owner === copilotRef.current?.sessionId ||
+            (own !== undefined && sessionOwnedBy(owner, own))
+          if (!mine) return
+        }
         const entry = sidecarEventToMcpLog(payload, Date.now)
         if (entry) {
           dispatch({ type: "MCP_LOG_APPEND", entry })
-          writeMcpLogFile(entry)
+          // A process-wide line reaches every pane; the file gets it once.
+          if (!writtenSidecarLogs.has(payload)) {
+            writtenSidecarLogs.add(payload)
+            writeMcpLogFile(entry)
+          }
           if (
             entry.level === "error" &&
             (entry.source === "stderr" || entry.source === "diagnostic")
@@ -641,7 +703,7 @@ export function useAgentSession({
   )
 
   const captureExecutionSpec = useCallback(
-    (spec: ResolvedAgentExecutionSpec) => {
+    (spec: ResolvedAgentExecutionSpec, nativeFileCheckpointing: boolean) => {
       if (executionHandleRef.current) return
       // This TUI session owns the built-in sidecar transport. External ACP
       // sessions already expose their own live controls on AgentSession; binding
@@ -653,9 +715,7 @@ export function useAgentSession({
       checkpointAuthorityRef.current = {
         sessionId: sid,
         mode:
-          spec.runtimeAdapter === "claude-agent-sdk" &&
-          spec.capabilities.effective.includes("checkpoint") &&
-          getAgentExecutionFlags().claudeSdkCheckpoint
+          nativeFileCheckpointing && spec.capabilities.effective.includes("checkpoint")
             ? "native"
             : "local",
       }
@@ -671,6 +731,19 @@ export function useAgentSession({
     [closeOwnedSession]
   )
 
+  const createBoundSession = useCallback(
+    (sessionId?: string): AgentSession =>
+      attachSessionUi(
+        createSession({
+          config: configRef.current,
+          ...(sessionId ? { sessionId } : {}),
+          onResolvedExecutionSpec: captureExecutionSpec,
+          fileCheckpoints: true,
+        })
+      ),
+    [attachSessionUi, captureExecutionSpec, createSession]
+  )
+
   const ensureSession = useCallback((): AgentSession => {
     if (!sessionRef.current) {
       // Bind the session to the app's id (when known) so its transcript file is
@@ -678,22 +751,13 @@ export function useAgentSession({
       // the runner mint a divergent id — `/export` then found no file ("no
       // turns"). The ref is read lazily on creation (never during render), so it
       // reflects the latest `/clear`/`/resume` id.
-
-      const boundId = sessionIdRef.current
-      sessionRef.current = attachSessionUi(
-        createSession({
-          config: configRef.current,
-          ...(boundId ? { sessionId: boundId } : {}),
-          onResolvedExecutionSpec: captureExecutionSpec,
-          fileCheckpoints: true,
-        })
-      )
+      sessionRef.current = createBoundSession(sessionIdRef.current ?? undefined)
       // A chat session just began — fire SessionStart so hook scripts can seed
       // context / log the session (Claude Code parity).
       hookRunner.onSessionStart(sessionRef.current.sessionId)
     }
     return sessionRef.current
-  }, [attachSessionUi, captureExecutionSpec, createSession, hookRunner])
+  }, [createBoundSession, hookRunner])
 
   const prepareForSubagent = useCallback(
     async (signal?: AbortSignal) => {
@@ -742,29 +806,25 @@ export function useAgentSession({
       pendingRuntimeEventsRef.current = []
       abortRef.current?.abort()
       const current = sessionRef.current
-      if (current) {
-        // The session is being torn down (/clear, /resume, exit) — fire SessionEnd
-        // before closing so hook scripts can flush / summarize.
-        hookRunner.onSessionEnd(current.sessionId)
-        const handle = executionHandleRef.current
-        executionHandleRef.current = null
-        try {
+      try {
+        if (current) {
+          // The session is being torn down (/clear, /resume, exit) — fire SessionEnd
+          // before closing so hook scripts can flush / summarize.
+          hookRunner.onSessionEnd(current.sessionId)
+          const handle = executionHandleRef.current
+          executionHandleRef.current = null
           try {
             if (handle) await handle.cancel()
           } finally {
             await closeOwnedSession(current)
           }
-        } finally {
-          if (sessionRef.current === current) sessionRef.current = null
-          checkpointAuthorityRef.current = null
-          nativeCheckpointsRef.current = []
-          nativeCheckpointSeqRef.current = 0
         }
+      } finally {
+        if (!current || sessionRef.current === current) sessionRef.current = null
+        checkpointAuthorityRef.current = null
+        nativeCheckpointsRef.current = []
+        nativeCheckpointSeqRef.current = 0
       }
-      sessionRef.current = null
-      checkpointAuthorityRef.current = null
-      nativeCheckpointsRef.current = []
-      nativeCheckpointSeqRef.current = 0
     },
     [closeOwnedSession, hookRunner]
   )
@@ -773,7 +833,6 @@ export function useAgentSession({
   // A dedicated `workflow-editor`-kind session, isolated from the chat session
   // so the copilot's constrained prompt + tools never pollute normal chat. While
   // `copilotTargetRef` is set, `send` routes here.
-  const copilotRef = useRef<AgentSession | null>(null)
   const copilotTargetRef = useRef<string | null>(null)
 
   const ensureCopilotSession = useCallback(
@@ -806,12 +865,21 @@ export function useAgentSession({
     [closeOwnedSession]
   )
 
-  const enterCopilot = useCallback((workflowId: string) => {
-    copilotTargetRef.current = workflowId
-    // Auto-approve the copilot's whole (read/propose-only) toolset so wf_* calls
-    // never pop a permission overlay — the real consent is the Apply step.
-    for (const t of WORKFLOW_COPILOT_ALLOWED_TOOLS) approvedToolsRef.current.add(t)
-  }, [])
+  const enterCopilot = useCallback(
+    (workflowId: string) => {
+      if (copilotTargetRef.current !== workflowId && copilotRef.current) {
+        // Detach synchronously so even an immediate send cannot reach the old draft.
+        void dropCopilotSession().catch((err: unknown) => {
+          dispatch({ type: "NOTICE", message: `Could not close previous workflow: ${String(err)}` })
+        })
+      }
+      copilotTargetRef.current = workflowId
+      // Auto-approve the copilot's whole (read/propose-only) toolset so wf_* calls
+      // never pop a permission overlay — the real consent is the Apply step.
+      for (const t of WORKFLOW_COPILOT_ALLOWED_TOOLS) approvedToolsRef.current.add(t)
+    },
+    [dispatch, dropCopilotSession]
+  )
 
   const exitCopilot = useCallback(async () => {
     copilotTargetRef.current = null
@@ -821,17 +889,27 @@ export function useAgentSession({
   const sendInner = useCallback(
     async (prompt: string, preparePrompt?: () => Promise<string>) => {
       const controller = new AbortController()
-      abortRef.current = controller
-      checkpointCellCountRef.current = getCellCount()
-      dispatch({ type: "TURN_START", prompt })
-      // In copilot mode the turn runs on the dedicated workflow-editor session.
-      const copilotTarget = copilotTargetRef.current
+      let copilotTarget: string | null
       // Creating the session can throw BEFORE the turn engine's own try/catch —
       // e.g. an unknown `--backend` id, which used to swallow the prompt whole
       // and leave the composer looking like nothing happened.
       let session: AgentSession
       try {
-        if (cwdChangeRef.current) await cwdChangeRef.current
+        // RESET clears the pending prompt too. Start the turn only once the new
+        // session owns the transcript, even if a send arrived during teardown.
+        while (cwdChangeRef.current) await cwdChangeRef.current
+        if (closingRef.current) return null
+        abortRef.current = controller
+        copilotTarget = copilotTargetRef.current
+        // Where this turn starts in the persisted conversation, for /rewind and
+        // edit-and-resend. Copilot turns write to the workflow's own transcript.
+        const boundId = sessionIdRef.current
+        const turn =
+          copilotTarget || !boundId
+            ? undefined
+            : persistedUserTurns(resolveHome(process.env, os.homedir()), boundId, transcriptFs)
+        turnUserTurnsRef.current = turn ?? 0
+        dispatch({ type: "TURN_START", prompt, ...(turn === undefined ? {} : { turn }) })
         if (flushPendingInput) await flushPendingInput()
         controller.signal.throwIfAborted()
         if (preparePrompt) prompt = await preparePrompt()
@@ -858,9 +936,9 @@ export function useAgentSession({
       // Fire UserPromptSubmit hooks before the turn (observational here).
       onLog(turnLifecycleLog(Date.now(), "started", session.sessionId))
       hookRunner.onPrompt(prompt)
-      // Open a rewind checkpoint for this turn (cellCount = state before it ran).
-      if (checkpointAuthorityRef.current?.mode !== "native") {
-        checkpoint.beginTurn(checkpointCellCountRef.current, prompt)
+      // Open a rewind checkpoint for this turn (the state before it ran).
+      if (!copilotTarget && checkpointAuthorityRef.current?.mode !== "native") {
+        checkpoint.beginTurn(turnUserTurnsRef.current, prompt)
       }
       const turnConfig = configRef.current
       const captureSessionId = sessionIdRef.current
@@ -929,6 +1007,9 @@ export function useAgentSession({
               : t("workspaceCaptureUnavailable", {
                   reason: t(`workspaceCaptureReasons.${receipt.reason}`),
                 }),
+            ...(receipt.available
+              ? {}
+              : { compactMessage: t(`workspaceCaptureReasons.${receipt.reason}`) }),
           })
           if (
             !receipt.available &&
@@ -973,7 +1054,7 @@ export function useAgentSession({
             messageId,
             label: envelope.event.preview?.trim() || prompt,
             ts: Date.parse(envelope.timestamp),
-            cellCount: checkpointCellCountRef.current,
+            userTurns: turnUserTurnsRef.current,
           })
         },
         showActiveSkills: configRef.current.showActiveSkills,
@@ -982,17 +1063,10 @@ export function useAgentSession({
           if (handle) void handle.reinitialize().catch(() => undefined)
         },
       })
-      // Commit while this session still owns the capture and all of the turn's
-      // pre-mutation frames have arrived. Exit unmounts the UI before async
-      // session cleanup, so waiting for the next prompt or /rewind loses the
-      // final turn's in-memory metadata.
-      if (
-        !copilotTarget &&
-        sessionRef.current === session &&
-        checkpointAuthorityRef.current?.mode !== "native"
-      ) {
-        checkpoint.list()
-      }
+      // Commit once all of the turn's pre-mutation frames have arrived. Exit
+      // unmounts the UI before async session cleanup, so waiting for the next
+      // prompt loses the final turn's in-memory metadata.
+      if (!copilotTarget) checkpoint.commit()
       abortRef.current = null
       if (!ok) {
         onLog(turnLifecycleLog(Date.now(), "interrupted", session.sessionId))
@@ -1027,7 +1101,7 @@ export function useAgentSession({
       closeOwnedSession,
       hookRunner,
       checkpoint,
-      getCellCount,
+      transcriptFs,
       flushPendingInput,
       onLog,
     ]
@@ -1115,6 +1189,7 @@ export function useAgentSession({
   const clear = useCallback(
     async (newSessionId: string) => {
       await dropSession()
+      sessionIdRef.current = newSessionId
       dispatch({ type: "RESET", sessionId: newSessionId })
     },
     [dispatch, dropSession]
@@ -1126,15 +1201,12 @@ export function useAgentSession({
       await dropSession()
       // Adopt the prior session id so further turns append to its transcript;
       // its past cells are restored to the view (a fresh sidecar — model
-      // context re-injection is the separate `resume` command's job).
-      sessionRef.current = attachSessionUi(
-        createSession({
-          config: configRef.current,
-          sessionId,
-          onResolvedExecutionSpec: captureExecutionSpec,
-          fileCheckpoints: true,
-        })
-      )
+      // context re-injection is the separate `resume` command's job). The id is
+      // bound only once its session exists: a creation that throws leaves the
+      // next send on the session still on screen.
+      const session = createBoundSession(sessionId)
+      sessionIdRef.current = sessionId
+      sessionRef.current = session
       dispatch({ type: "RESET", sessionId })
       dispatch({ type: "LOAD_CELLS", cells })
       // On an external backend the transcript coming back does NOT mean the
@@ -1147,7 +1219,7 @@ export function useAgentSession({
       )
       if (notice) dispatch({ type: "NOTICE", message: notice })
     },
-    [attachSessionUi, captureExecutionSpec, createSession, dispatch, dropSession, supportsResume]
+    [createBoundSession, dispatch, dropSession, supportsResume]
   )
 
   const switchModel = useCallback(
@@ -1160,7 +1232,7 @@ export function useAgentSession({
       // built-in contract below.
       const session = sessionRef.current
       const handle = executionHandleRef.current
-      if (handle) {
+      if (handle && session?.isLive?.()) {
         try {
           await handle.setModel(model)
           return
@@ -1177,11 +1249,13 @@ export function useAgentSession({
   )
 
   const listModels = useCallback(async (): Promise<AgentModelOption[]> => {
+    if (cwdChangeRef.current) await cwdChangeRef.current
     const session = ensureSession()
     return (await session.listModels?.()) ?? []
   }, [ensureSession])
 
   const listThinkingLevels = useCallback(async (): Promise<EffortTier[] | null> => {
+    if (cwdChangeRef.current) await cwdChangeRef.current
     // ensureSession, not sessionRef: an ACP agent can only answer once a
     // session exists, and creating it is the same contract listModels follows.
     const session = ensureSession()
@@ -1207,9 +1281,18 @@ export function useAgentSession({
       const pending = (async () => {
         await Promise.all([dropSession(), dropCopilotSession()])
         // The next send may happen before React renders SET_CWD.
-        configRef.current = { ...configRef.current, cwd: dir }
+        const modeModel = await selectedModeModel(configRef.current.agentMode, {
+          cwd: dir,
+          home: resolveHome(process.env, os.homedir()),
+        })
+        configRef.current = withModeModel({ ...configRef.current, cwd: dir }, modeModel)
         approvedToolsRef.current = new Set()
-        dispatch({ type: "SET_CWD", cwd: dir })
+        // A workspace switch starts a new session there: the conversation so
+        // far belongs to the old workspace and stays in /sessions.
+        const sessionId = mintId()
+        sessionIdRef.current = sessionId
+        dispatch({ type: "RESET", sessionId })
+        dispatch({ type: "SET_CWD", cwd: dir, modeModel })
       })()
       cwdChangeRef.current = pending
       try {
@@ -1218,12 +1301,19 @@ export function useAgentSession({
         cwdChangeRef.current = null
       }
     },
-    [dispatch, dropSession, dropCopilotSession]
+    [dispatch, dropSession, dropCopilotSession, mintId]
   )
 
   const switchMode = useCallback(
     async (mode: PermissionMode) => {
       const session = sessionRef.current
+      if (session?.setPermissionMode && executionHandleRef.current && !session.isLive?.()) {
+        // Keep the native transcript and apply the new mode on resume.
+        await session.setPermissionMode(mode)
+        configRef.current = { ...configRef.current, permissionMode: mode }
+        dispatch({ type: "SET_MODE", mode })
+        return
+      }
       if (!session?.isLive?.()) {
         // A manual child may have prepared and cached the parent's options
         // without starting a parent runtime session yet.
@@ -1283,37 +1373,64 @@ export function useAgentSession({
     [dispatch, dropSession]
   )
 
-  const switchProvider = useCallback(
-    async (provider: string, model?: string) => {
-      dispatch({ type: "SET_PROVIDER", provider })
-      // Reset the active model to the new provider's default so a stale model id
-      // from the previous provider can't be sent to one that won't serve it.
-      if (model) dispatch({ type: "SET_MODEL", model })
-      // The provider determines the dispatch path + auth env, both resolved
-      // lazily per session — recreate so the switch takes effect next turn.
-      await dropSession()
+  // A new backend must never inherit the previous provider's restore snapshot.
+  // Update the refs before React paints and fence sends until teardown finishes.
+  const switchIdentity = useCallback(
+    async (patch: { provider: string; model?: string } | { agentBackend: string }) => {
+      const previous = cwdChangeRef.current
+      const pending = (async () => {
+        if (previous) await previous
+        const workflowId = copilotTargetRef.current
+        copilotTargetRef.current = null
+        await Promise.all([dropSession(), dropCopilotSession()])
+        if (workflowId) {
+          const { copilotExit } = await import("../runtime/workflow-copilot-controller")
+          await copilotExit(workflowId, { dispatch })
+        }
+        const fresh = "agentBackend" in patch || configRef.current.provider !== patch.provider
+        const next = { ...configRef.current, model: undefined, ...patch }
+        configRef.current = { ...next, model: next.model ?? resolveBackendModel(next) }
+        if (fresh) {
+          const sessionId = mintId()
+          sessionIdRef.current = sessionId
+          dispatch({ type: "RESET", sessionId })
+        }
+        if ("provider" in patch) {
+          dispatch({ type: "SET_PROVIDER", provider: patch.provider })
+          if (patch.model) dispatch({ type: "SET_MODEL", model: patch.model })
+          if (fresh)
+            dispatch({
+              type: "NOTICE",
+              message: `Started a new session with ${patch.provider}. Previous messages are in /sessions.`,
+            })
+        } else {
+          dispatch({ type: "SET_BACKEND", backend: patch.agentBackend })
+        }
+      })()
+      cwdChangeRef.current = pending
+      try {
+        await pending
+      } finally {
+        if (cwdChangeRef.current === pending) cwdChangeRef.current = null
+      }
     },
-    [dispatch, dropSession]
+    [dispatch, dropSession, dropCopilotSession, mintId]
   )
 
-  /**
-   * Switch the hosting agent backend. Follows the provider-switch precedent: the
-   * config changes and the live session is dropped so the next turn runs on the
-   * new agent, while the TRANSCRIPT stays — wiping it would hide the fact that
-   * the new agent cannot see any of it, which is exactly what the restart notice
-   * is there to say.
-   */
+  const switchProvider = useCallback(
+    (provider: string, model?: string) => switchIdentity({ provider, model }),
+    [switchIdentity]
+  )
+
   const switchBackend = useCallback(
-    async (backend: string) => {
-      dispatch({ type: "SET_BACKEND", backend })
-      await dropSession()
-    },
-    [dispatch, dropSession]
+    (backend: string) => switchIdentity({ agentBackend: backend }),
+    [switchIdentity]
   )
 
   const switchAgentMode = useCallback(
-    async (modeId: string) => {
-      dispatch({ type: "SET_AGENT_MODE", modeId })
+    async (modeId: string, modeModel?: string) => {
+      configRef.current = withModeModel({ ...configRef.current, agentMode: modeId }, modeModel)
+      dispatch({ type: "SET_AGENT_MODE", modeId, modeModel })
       // A mode folds into resolved SendOptions (system prompt append, tool
       // allow-list, model override, permission ruleset) — all resolved lazily
       // and cached per session. Recreate so the switch takes effect next turn.
@@ -1338,8 +1455,10 @@ export function useAgentSession({
     }
   }, [dropSession, dropCopilotSession])
 
-  const invalidate = useCallback(() => {
-    sessionRef.current?.invalidateOptions?.()
+  const invalidate = useCallback((patch?: Partial<ResolvedConfig>) => {
+    if (patch) configRef.current = { ...configRef.current, ...patch }
+    sessionRef.current?.invalidateOptions?.(patch)
+    copilotRef.current?.invalidateOptions?.(patch ? { ...patch, pluginTools: true } : undefined)
   }, [])
 
   const compact = useCallback(
@@ -1350,7 +1469,28 @@ export function useAgentSession({
       // compact, so guide the user instead of sending a control message for an
       // unknown session.
       if (!session?.isLive?.()) {
+        if (session && executionHandleRef.current) {
+          await send(focus?.trim() ? "/compact " + focus.trim() : "/compact")
+          return
+        }
         dispatch({ type: "NOTICE", message: "Nothing to compact yet — send a message first." })
+        return
+      }
+      if (!isBuiltinBackend(configRef.current.agentBackend)) {
+        try {
+          if (!session.compact) throw new Error("This backend cannot compact a session.")
+          await session.compact(focus)
+          if (sessionRef.current === session) {
+            dispatch({ type: "NOTICE", message: "Context compaction requested." })
+          }
+        } catch (error) {
+          if (sessionRef.current === session) {
+            dispatch({
+              type: "NOTICE",
+              message: `Compaction failed: ${error instanceof Error ? error.message : String(error)}`,
+            })
+          }
+        }
         return
       }
       compactAbortRef.current?.abort()
@@ -1377,7 +1517,7 @@ export function useAgentSession({
         if (compactAbortRef.current === controller) compactAbortRef.current = null
       }
     },
-    [dispatch, requestCompact, subscribeSidecar]
+    [dispatch, requestCompact, subscribeSidecar, send]
   )
 
   const stopTask = useCallback(async (taskId: string): Promise<boolean> => {
@@ -1387,146 +1527,171 @@ export function useAgentSession({
     return true
   }, [])
 
-  const listCheckpoints = useCallback(() => {
+  const listCheckpoints = useCallback((): RewindCheckpoint[] => {
     if (checkpointAuthorityRef.current?.mode === "native") {
       return nativeCheckpointsRef.current.map((cp) => ({
         seq: cp.seq,
         label: cp.label,
         ts: cp.ts,
-        cellCount: cp.cellCount,
         fileCount: 0,
+        filesOnly: false,
       }))
     }
     return checkpoint.list().map((cp) => ({
       seq: cp.seq,
       label: cp.label,
       ts: cp.ts,
-      cellCount: cp.cellCount,
       fileCount: cp.files.length,
+      filesOnly: cp.detached === true,
     }))
   }, [checkpoint])
 
   /**
-   * Truncate the conversation to its first `cellCount` cells: rebuild the
-   * on-disk transcript, re-mint a fresh session under the same id (so the model
-   * forgets the dropped turns), and reload the kept cells into the view. Shared
-   * by `/rewind` (conversation scope) and the edit-and-fork flow. Files are NOT
-   * reverted — that's the caller's `scope` decision. No-op without a session id.
+   * Cut the conversation to its first `userTurns` persisted user entries: drop
+   * the live session, cut the transcript, re-mint the session under the same id
+   * (so the model forgets the dropped turns) and show what was kept. The dropped
+   * turns' checkpoints stay on disk, detached, so their file changes can still be
+   * undone. Bound to the session id rather than the live session: a model or
+   * mode switch leaves nothing live until the next turn.
    */
-  const forkConversationAt = useCallback(
-    async (cellCount: number, cells: Cell[]) => {
-      const sid = sessionRef.current?.sessionId
-      if (!sid) return
-      const kept = cells.slice(0, cellCount)
-      // Cut the transcript itself rather than rebuilding it from cells: cells
-      // carry only text, and the next turn resumes the provider conversation
-      // from the last kept assistant entry's `runtimeHistory`. Every user cell
-      // is one transcript user entry (a live prompt appends one; a resumed
-      // transcript maps one to one), so the kept user count is the cut point.
-      truncateTranscriptToUserTurns(
-        resolveHome(process.env, os.homedir()),
-        sid,
-        kept.filter((cell) => cell.kind === "user").length
-      )
-      await dropSession()
-      sessionRef.current = attachSessionUi(
-        createSession({
-          config: configRef.current,
-          sessionId: sid,
-          onResolvedExecutionSpec: captureExecutionSpec,
-          fileCheckpoints: true,
-        })
-      )
-      dispatch({ type: "RESET", sessionId: sid })
-      dispatch({ type: "LOAD_CELLS", cells: kept })
+  /** Say why the conversation cannot be cut back to `userTurns` here. */
+  const refuseCut = useCallback(() => {
+    const t = createCliTranslator(configRef.current.locale, "cliUiRewind")
+    dispatch({ type: "NOTICE", message: t("nativeCutUnavailable"), severity: "warn" })
+  }, [dispatch])
+
+  /** Whether the conversation can be cut back to `userTurns`; says why not. */
+  const cuttable = useCallback(
+    (sid: string, userTurns: number): boolean => {
+      const home = resolveHome(process.env, os.homedir())
+      if (conversationCuttable(home, sid, userTurns, transcriptFs)) return true
+      refuseCut()
+      return false
     },
-    [attachSessionUi, captureExecutionSpec, createSession, dispatch, dropSession]
+    [refuseCut, transcriptFs]
+  )
+
+  /**
+   * Cut the conversation back to `userTurns` persisted user turns: the
+   * transcript, the model's own record of it (`cutTranscript`) and the view.
+   */
+  const cutAt = useCallback(
+    async (sid: string, userTurns: number, cells: Cell[]): Promise<boolean> => {
+      if (!cuttable(sid, userTurns)) return false
+      const home = resolveHome(process.env, os.homedir())
+      await dropSession()
+      clearExternalLink(home, sid)
+      const kept = cutConversation(home, sid, userTurns, cells, transcriptFs)
+      if (kept) checkpoint.store.detachFrom(sid, userTurns)
+      sessionRef.current = createBoundSession(sid)
+      dispatch({ type: "RESET", sessionId: sid })
+      dispatch({ type: "LOAD_CELLS", cells: kept ?? cells })
+      if (!kept) refuseCut()
+      return kept !== null
+    },
+    [checkpoint, createBoundSession, cuttable, dispatch, dropSession, refuseCut, transcriptFs]
+  )
+
+  const forkConversationAt = useCallback(
+    async (index: number, cells: Cell[]): Promise<boolean> => {
+      const t = createCliTranslator(configRef.current.locale, "cliUiRewind")
+      const sid = sessionIdRef.current
+      const target = cells[index]
+      if (!sid || target?.kind !== "user" || target.turn === undefined) {
+        dispatch({ type: "NOTICE", message: t("editUnavailable"), severity: "warn" })
+        return false
+      }
+      return cutAt(sid, target.turn, cells)
+    },
+    [cutAt, dispatch]
+  )
+
+  /** Say which paths a files rewind left as they are, and why. */
+  const reportNotRestored = useCallback(
+    (notRestored: NotRestored[]) => {
+      if (notRestored.length === 0) return
+      const t = createCliTranslator(configRef.current.locale, "cliUiRewind")
+      const paths = notRestored
+        .map((entry) =>
+          t("notRestoredEntry", {
+            path: entry.absPath,
+            reason: t(`reasons.${entry.reason}`, { detail: entry.detail ?? "" }),
+          })
+        )
+        .join(", ")
+      dispatch({ type: "NOTICE", message: t("notRestored", { paths }), severity: "warn" })
+    },
+    [dispatch]
   )
 
   const rewind = useCallback(
     async (seq: number, scope: RewindScope, cells: Cell[]) => {
+      const t = createCliTranslator(configRef.current.locale, "cliUiRewind")
+      const notice = (message: string, severity?: "warn") =>
+        dispatch({ type: "NOTICE", message, ...(severity ? { severity } : {}) })
+      // Going back under a running turn would undo half of it while it keeps
+      // writing. Stop it first (Esc).
+      if (sendInFlightCountRef.current > 0 || autonomousBusyRef.current) {
+        notice(t("busy"), "warn")
+        return
+      }
+      const sid = sessionIdRef.current
       if (checkpointAuthorityRef.current?.mode === "native") {
         const cp = nativeCheckpointsRef.current.find((candidate) => candidate.seq === seq)
         if (!cp) {
-          dispatch({ type: "NOTICE", message: `Checkpoint #${seq} not found.` })
+          notice(t("notFound", { seq }), "warn")
           return
         }
-        if (scope === "conversation") {
-          dispatch({
-            type: "NOTICE",
-            message: "Native checkpoints restore files only; conversation history was not changed.",
-          })
-          return
+        // Check the cut first, so a refused one leaves the files alone too.
+        let cutSid: string | undefined
+        if (scope !== "files") {
+          if (!sid) {
+            notice(t("notFound", { seq }), "warn")
+            return
+          }
+          if (!cuttable(sid, cp.userTurns)) return
+          cutSid = sid
         }
-        const handle = executionHandleRef.current
-        if (!handle) {
-          dispatch({ type: "NOTICE", message: "Native checkpoint runtime is unavailable." })
-          return
+        if (scope !== "conversation") {
+          const handle = executionHandleRef.current
+          if (!handle) {
+            notice(t("nativeUnavailable"), "warn")
+            return
+          }
+          const result = await handle.rewindFiles(cp.messageId, { dryRun: false })
+          if (result.status !== "ready") {
+            notice(result.reason || t("nativeFailed"), "warn")
+            return
+          }
         }
-        const result = await handle.rewindFiles(cp.messageId, { dryRun: false })
-        dispatch({
-          type: "NOTICE",
-          message:
-            result.status === "ready"
-              ? `Rewound files to native checkpoint #${seq}; conversation history was not changed.`
-              : result.reason || "Native checkpoint could not rewind files.",
-        })
+        if (cutSid && !(await cutAt(cutSid, cp.userTurns, cells))) return
+        notice(t(`rewound.${scope}`, { seq, label: cp.label }))
         return
       }
       const matches = checkpoint.list().filter((c) => c.seq === seq)
       const cp = matches[0]
-      if (!cp) {
-        dispatch({ type: "NOTICE", message: `Checkpoint #${seq} not found.` })
+      if (!cp || !sid) {
+        notice(t("notFound", { seq }), "warn")
         return
       }
-      // Sessions resumed before numbering continued across restarts can hold
-      // two checkpoints with one number. Refuse rather than restore whichever
-      // happens to sort first.
+      // Two processes that wrote one session can each have numbered a
+      // checkpoint `#N`. Refuse rather than restore whichever sorts first.
       if (matches.length > 1) {
-        const t = createCliTranslator(configRef.current.locale, "cliUiCommon")
-        dispatch({
-          type: "NOTICE",
-          message: t("rewindAmbiguousCheckpoint", { seq, count: matches.length }),
-        })
+        notice(t("ambiguous", { seq, count: matches.length }), "warn")
         return
       }
-      const restoreReport =
-        scope === "files" || scope === "both"
-          ? checkpoint.store.restoreVerified(cp, { files: true, conversation: false })
-          : undefined
-      if (scope === "conversation" || scope === "both") {
-        await forkConversationAt(cp.cellCount, cells)
+      if (cp.detached && scope !== "files") {
+        notice(t("detached", { seq }), "warn")
+        return
       }
-      dispatch({
-        type: "NOTICE",
-        message: `Rewound to checkpoint #${seq} (${scope}) — ${cp.label}.`,
-      })
-      // Say which touched files could not come back (unrestorable at capture,
-      // conflicted with subsequent user edits, or missing shadows), rather than
-      // implying a complete restore.
-      if (scope === "files" || scope === "both") {
-        const t = createCliTranslator(configRef.current.locale, "cliUiCommon")
-        const why = {
-          "too-large": t("rewindReasonTooLarge"),
-          unreadable: t("rewindReasonUnreadable"),
-          "outside-workspace": t("rewindReasonOutsideWorkspace"),
-        } as const
-        const notRestored = [
-          ...(cp.unrestorable ?? []).map((ref) => `${ref.absPath} (${why[ref.reason]})`),
-          ...(restoreReport?.conflicts ?? []).map((c) => `${c.absPath} (${c.reason})`),
-          ...(restoreReport?.skipped ?? []).map((p) => `${p} (shadow missing)`),
-        ]
-        if (notRestored.length > 0) {
-          dispatch({
-            type: "NOTICE",
-            message: t("rewindNotRestored", {
-              paths: notRestored.join(", "),
-            }),
-          })
-        }
-      }
+      if (scope !== "files" && !cuttable(sid, cp.userTurns)) return
+      const report = scope === "conversation" ? undefined : checkpoint.store.rewindFiles(sid, seq)
+      if (scope === "both") checkpoint.store.dropFrom(sid, seq)
+      if (scope !== "files" && !(await cutAt(sid, cp.userTurns, cells))) return
+      notice(t(`rewound.${scope}`, { seq, label: cp.label }))
+      if (report) reportNotRestored(report.notRestored)
     },
-    [checkpoint, dispatch, forkConversationAt]
+    [checkpoint, cutAt, cuttable, dispatch, reportNotRestored]
   )
 
   const listPatchRecoveries = useCallback(async (): Promise<PatchPartialRecoverySummary[]> => {
@@ -1546,9 +1711,10 @@ export function useAgentSession({
 
   const recoverPartialPatch = useCallback(
     async (recoveryId: string): Promise<void> => {
+      const t = createCliTranslator(configRef.current.locale, "cliUiRewind")
       const sid = sessionRef.current?.sessionId ?? sessionIdRef.current
       if (!sid) {
-        dispatch({ type: "NOTICE", message: "No active session for partial patch recovery." })
+        dispatch({ type: "NOTICE", message: t("patchNoSession") })
         return
       }
       try {
@@ -1562,31 +1728,23 @@ export function useAgentSession({
         if (restored.length > 0) {
           dispatch({
             type: "NOTICE",
-            message: `Restored ${restored.length} file${restored.length === 1 ? "" : "s"} from partial patch snapshot ${recoveryId}.`,
+            message: t("patchRestored", { count: restored.length, id: recoveryId }),
           })
         } else if (conflicts.length === 0 && errors.length === 0) {
-          dispatch({
-            type: "NOTICE",
-            message: `Partial patch snapshot ${recoveryId} had no files to restore.`,
-          })
+          dispatch({ type: "NOTICE", message: t("patchEmpty", { id: recoveryId }) })
         }
-        const notRestored = [
-          ...conflicts.map((c) => `${c.path} (${c.reason})`),
-          ...errors.map((e) => `${e.path} (${e.reason})`),
-        ]
+        const notRestored = [...conflicts, ...errors].map((entry) =>
+          t("notRestoredEntry", { path: entry.path, reason: entry.reason })
+        )
         if (notRestored.length > 0) {
-          const t = createCliTranslator(configRef.current.locale, "cliUiCommon")
           dispatch({
             type: "NOTICE",
-            message: t("rewindNotRestored", { paths: notRestored.join(", ") }),
+            message: t("notRestored", { paths: notRestored.join(", ") }),
           })
         }
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err)
-        dispatch({
-          type: "NOTICE",
-          message: `Partial patch recovery failed (${recoveryId}): ${reason}`,
-        })
+        dispatch({ type: "NOTICE", message: t("patchFailed", { id: recoveryId, reason }) })
       }
     },
     [controlSession, dispatch]
@@ -1603,9 +1761,21 @@ export function useAgentSession({
     await dropCopilotSession()
   }, [abort, gate, dropSession, dropCopilotSession])
 
+  const steer = useCallback(async (text: string): Promise<boolean> => {
+    const live = sessionRef.current
+    if (!live?.steer) return false
+    try {
+      await live.steer(text)
+      return true
+    } catch {
+      return false
+    }
+  }, [])
+
   return {
     send,
     sendInFlight,
+    steer,
     abort,
     resolvePermission,
     isCurrentPermission: (request) => gate.peek() === request,

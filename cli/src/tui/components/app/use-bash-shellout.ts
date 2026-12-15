@@ -1,7 +1,7 @@
-import { useCallback, useRef } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import type { Dispatch } from "react"
 import type { TuiAction } from "../../state/types"
-import { formatBashResult } from "../../commands/bash-shellout"
+import { formatBashContextNote, formatBashResult } from "../../commands/bash-shellout"
 import type { ShellResult, RunShellOpts } from "../../../agent/run-shell"
 import { detectInteractiveCommand } from "@/lib/ai/agent/execution/permissions/interactive-command"
 
@@ -27,9 +27,10 @@ export interface BashRunInfo {
 }
 
 export interface BashShellout {
-  /** Run a `!command` shell-out: append a live bash cell, then fill it with the
-   * result. Any prior foreground run is moved to the background first. */
-  runBash: (command: string) => void
+  /** Run a `!command` shell-out (`silent: true` for `!!cmd` skips model context injection, P42). */
+  runBash: (command: string, opts?: { silent?: boolean }) => void
+  /** Drain completed non-silent `!command` outputs for injection into the next model turn (P42). */
+  takePendingBashContext: () => string[]
   /** Move the foreground `!command` to the background — it keeps running but is
    * no longer the Ctrl+C target. Returns false when nothing is in the foreground. */
   backgroundForegroundBash: () => boolean
@@ -54,6 +55,8 @@ export interface BashShellout {
   /** Take (and clear) the most recent foreground command that exited non-zero,
    * so `/analyze` can send it to the agent exactly once. */
   takeLastFailedBash: () => BashFailure | null
+  /** Restore previously taken summaries if the turn aborts before starting. */
+  restorePendingBashContext: (notes: string[]) => void
 }
 
 interface LiveRun {
@@ -92,6 +95,25 @@ export function useBashShellout(
   // The most recent FOREGROUND `!command` that exited non-zero — `/analyze`
   // sends it to the agent. Cleared once analysed or superseded.
   const lastFailedBashRef = useRef<BashFailure | null>(null)
+  // Completed non-silent `!command` results queued for next-turn context injection (P42).
+  const pendingContextRef = useRef<string[]>([])
+
+  // Abort all live foreground/background shell-outs on unmount so exiting the
+  // TUI never leaks orphan detached process groups (P42).
+  useEffect(() => {
+    const runs = runsRef.current
+    return () => {
+      for (const run of runs.values()) {
+        try {
+          run.controller.abort()
+        } catch {
+          // ignore abort errors during teardown
+        }
+      }
+      runs.clear()
+      foregroundIdRef.current = null
+    }
+  }, [])
 
   const backgroundForegroundBash = useCallback(() => {
     const id = foregroundIdRef.current
@@ -160,7 +182,8 @@ export function useBashShellout(
   )
 
   const runBash = useCallback(
-    (command: string) => {
+    (command: string, opts?: { silent?: boolean }) => {
+      const silent = opts?.silent === true
       // Only one foreground run at a time: send any prior one to the background
       // so this command owns Ctrl+C without killing the old one.
       backgroundForegroundBash()
@@ -202,19 +225,27 @@ export function useBashShellout(
           const wasForeground = foregroundIdRef.current === id
           if (wasForeground) foregroundIdRef.current = null
           runsRef.current.delete(id)
+          const formatted = formatBashResult(r)
           dispatch({
             type: "BASH_RESULT",
-            output: formatBashResult(r),
+            output: formatted,
             status: r.code === 0 ? "done" : "error",
             exitCode: r.code,
             id,
           })
+          // Inject non-silent `!command` output into the next model turn (P42).
+          if (!silent && !r.aborted) {
+            pendingContextRef.current = [
+              ...pendingContextRef.current.slice(-4),
+              formatBashContextNote({ command, output: formatted, exitCode: r.code }),
+            ]
+          }
           // Offer AI diagnosis only for a foreground command that genuinely
           // failed — a user-initiated Ctrl+C (aborted) isn't a failure to debug.
           if (wasForeground && !r.aborted && r.code !== 0) {
             lastFailedBashRef.current = {
               command,
-              output: formatBashResult(r),
+              output: formatted,
               exitCode: r.code,
             }
             dispatch({
@@ -250,6 +281,15 @@ export function useBashShellout(
     lastFailedBashRef.current = null
     return failure
   }, [])
+  const takePendingBashContext = useCallback(() => {
+    const notes = pendingContextRef.current
+    pendingContextRef.current = []
+    return notes
+  }, [])
+  const restorePendingBashContext = useCallback((notes: string[]) => {
+    if (notes.length === 0) return
+    pendingContextRef.current = [...notes, ...pendingContextRef.current].slice(-5)
+  }, [])
 
   return {
     runBash,
@@ -261,5 +301,7 @@ export function useBashShellout(
     hasForegroundRun,
     sendInputToForeground,
     takeLastFailedBash,
+    takePendingBashContext,
+    restorePendingBashContext,
   }
 }

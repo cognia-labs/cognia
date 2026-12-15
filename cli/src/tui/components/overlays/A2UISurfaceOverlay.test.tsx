@@ -38,7 +38,7 @@ describe("A2UISurfaceOverlay", () => {
     const { container } = render(
       <A2UISurfaceOverlay surface={value} onSubmit={onSubmit} onRaw={() => {}} onClose={() => {}} />
     )
-    fire("", { downArrow: true })
+    // Focus starts directly on the first focusable control (skipping Column layout, P34).
     fire("A")
     fire("d")
     fire("a")
@@ -47,7 +47,10 @@ describe("A2UISurfaceOverlay", () => {
     fire("", { downArrow: true })
     fire("", { return: true })
     expect(onSubmit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "submit-form", data: { values: { field: "Ada" } } })
+      expect.objectContaining({
+        action: "submit-form",
+        data: expect.objectContaining({ values: { field: "Ada" } }),
+      })
     )
   })
 
@@ -67,7 +70,6 @@ describe("A2UISurfaceOverlay", () => {
       <A2UISurfaceOverlay surface={value} onSubmit={() => {}} onRaw={() => {}} onClose={() => {}} />
     )
     expect(container.textContent).toContain("Total · 10")
-    fire("", { downArrow: true })
     fire("0")
     expect(container.textContent).toContain("Qty: 20")
     expect(container.textContent).toContain("Total · 100")
@@ -132,5 +134,118 @@ describe("A2UISurfaceOverlay", () => {
     expect(container.textContent).toContain("Action 6")
     expect(container.textContent).not.toContain("Action 0")
     expect(container.textContent).toContain("more")
+  })
+
+  it("allows typing q/r in editable fields, filters mouse sequences, and clamps fractional sliders", () => {
+    const onClose = jest.fn()
+    const onRaw = jest.fn()
+    const value = surface({ component: "Column", children: ["field", "slider", "danger", "safe"] })
+    value.components.field = { id: "field", component: "TextField", label: "Query", value: "" }
+    value.components.slider = {
+      id: "slider",
+      component: "Slider",
+      label: "Temp",
+      min: 0,
+      max: 0.3,
+      step: 0.1,
+      value: 0.2,
+    }
+    value.components.danger = {
+      id: "danger",
+      component: "Button",
+      text: "Drop",
+      action: "drop",
+      variant: "destructive",
+    }
+    value.components.safe = { id: "safe", component: "Button", text: "Keep", action: "keep" }
+
+    const { container } = render(
+      <A2UISurfaceOverlay surface={value} onSubmit={() => {}} onRaw={onRaw} onClose={onClose} />
+    )
+    // Focus starts directly on `field`.
+    fire("q")
+    fire("r")
+    fire("[<64;10;5M") // SGR mouse sequence must not be typed into field
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onRaw).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("Query: qr")
+    expect(container.textContent).not.toContain("[<64")
+
+    fire("", { downArrow: true }) // focus slider at 0.2
+    fire("", { rightArrow: true }) // 0.2 + 0.1 = 0.3 (not wrapped to 0 by FP drift)
+    expect(container.textContent).toContain("Temp: 0.3")
+    fire("", { rightArrow: true }) // clamped at max 0.3
+    expect(container.textContent).toContain("Temp: 0.3")
+    fire("", { leftArrow: true })
+    expect(container.textContent).toContain("Temp: 0.2")
+
+    fire("", { downArrow: true }) // focus danger
+    fire("", { return: true }) // arm confirming
+    expect(container.textContent).toContain("Confirm destructive action")
+    fire("", { downArrow: true }) // moving focus clears confirming
+    expect(container.textContent).not.toContain("Confirm destructive action")
+  })
+
+  it("renders Tabs/Accordion children, submits defaults+computed, enforces required & radio mutual exclusion (P34)", () => {
+    const onSubmit = jest.fn()
+    const value: TuiA2UISurface = {
+      surfaceId: "rich",
+      rootId: "root",
+      dataModel: { qty: 3, price: 4, total: 12, email: "a@b.com" },
+      computed: { "/total": { op: "multiply", args: [{ path: "/qty" }, { path: "/price" }] } },
+      components: {
+        root: { id: "root", component: "Column", children: ["tabs", "r1", "r2", "req", "go"] },
+        tabs: {
+          id: "tabs",
+          component: "Tabs",
+          label: "Section",
+          tabs: [
+            { id: "t1", title: "General", children: ["inner"] },
+            { id: "t2", title: "Advanced", children: ["adv"] },
+          ],
+        },
+        inner: { id: "inner", component: "TextField", label: "Email", value: { path: "/email" } },
+        adv: { id: "adv", component: "Text", text: "Advanced pane" },
+        r1: { id: "r1", component: "Radio", name: "plan", label: "Pro", checked: true },
+        r2: { id: "r2", component: "Radio", name: "plan", label: "Team", checked: false },
+        req: { id: "req", component: "TextField", label: "Token", value: "", required: true },
+        go: { id: "go", component: "Button", text: "Send", action: "send" },
+      },
+    }
+    const { container } = render(
+      <A2UISurfaceOverlay surface={value} onSubmit={onSubmit} onRaw={() => {}} onClose={() => {}} />
+    )
+    // Active tab child is rendered!
+    expect(container.textContent).toContain("Email: a@b.com")
+    // Move to r2 (skipping tabs -> inner -> r1 -> r2) and select Team -> unchecks r1
+    fire("", { downArrow: true }) // inner
+    fire("", { downArrow: true }) // r1
+    fire("", { downArrow: true }) // r2
+    fire("", { return: true }) // select r2
+    // Jump to submit while req is empty -> blocked by required validation
+    fire("", { downArrow: true }) // req
+    fire("", { downArrow: true }) // go
+    fire("", { return: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("Required field missing: req")
+    // Fill req and submit -> payload includes untouched default email, computed total, and radio group state
+    fire("", { upArrow: true }) // req
+    fire("k")
+    fire("", { downArrow: true }) // go
+    fire("", { return: true })
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "send",
+        data: expect.objectContaining({
+          values: expect.objectContaining({
+            inner: "a@b.com",
+            r1: false,
+            r2: true,
+            req: "k",
+          }),
+          model: expect.objectContaining({ total: 12 }),
+        }),
+      })
+    )
   })
 })

@@ -71,6 +71,7 @@ export function ToolBrowser({
           key.pageUp ||
           key.leftArrow ||
           key.rightArrow ||
+          (key.tab && onToggle) ||
           (input === " " && !query && onToggle)
         ),
     }

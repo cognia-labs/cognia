@@ -8,8 +8,7 @@
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import type { ScheduledTask } from "@/types/scheduler"
 
-import { ensureCliDb } from "../../db/bootstrap"
-import { truncate } from "./shared"
+import { ensureDbOf, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
 export interface TasksDeps {
@@ -21,7 +20,6 @@ export interface TasksDeps {
   setStatus?: (id: string, status: ScheduledTask["status"]) => Promise<unknown>
 }
 
-const dbOf = (d: TasksDeps) => d.ensureDb ?? (() => ensureCliDb())
 const getter = (d: TasksDeps) => d.get ?? ((id: string) => schedulerDb.getTask(id))
 
 function formatWhen(when: ScheduledTask["nextRunAt"]): string {
@@ -30,7 +28,7 @@ function formatWhen(when: ScheduledTask["nextRunAt"]): string {
 }
 
 export async function tasksList(deps: TasksDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const rows = await (deps.getAll ?? (() => schedulerDb.getAllTasks()))()
   if (rows.length === 0) {
     deps.dispatch({ type: "NOTICE", message: "No scheduled tasks." })
@@ -54,7 +52,7 @@ export async function tasksShow(id: string, deps: TasksDeps): Promise<void> {
     deps.dispatch({ type: "NOTICE", message: "Usage: /tasks show <id>" })
     return
   }
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const task = await getter(deps)(key)
   if (!task) {
     deps.dispatch({ type: "NOTICE", message: `Task ${key} not found.` })
@@ -81,7 +79,7 @@ async function setStatus(
     deps.dispatch({ type: "NOTICE", message: `Usage: /tasks ${verb.toLowerCase()} <id>` })
     return
   }
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const task = await getter(deps)(key)
   if (!task) {
     deps.dispatch({ type: "NOTICE", message: `Task ${key} not found.` })

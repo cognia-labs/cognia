@@ -16,6 +16,7 @@ import type { KeyFlags } from "./keymap"
 export const KEYBINDABLE_ACTIONS = [
   "inspect",
   "agentsPanel",
+  "sidebar",
   "verboseToggle",
   "collapseAll",
   "find",
@@ -36,6 +37,7 @@ export const KEYBINDABLE_ACTIONS = [
   "copyCodeBlock",
   "copyToolOutput",
   "copyTranscript",
+  "composeInEditor",
   "mouseToggle",
   "selectionCycle",
   "clearScreen",
@@ -43,10 +45,12 @@ export const KEYBINDABLE_ACTIONS = [
 
 export type KeybindableAction = (typeof KEYBINDABLE_ACTIONS)[number]
 
-/** Default key spec for each action — the historic, pre-customization bindings. */
+/** Default key spec for each action — avoids POSIX control collisions
+ * (`Ctrl+I` = Tab, `Ctrl+S` = XOFF, `Ctrl+Z` = SIGTSTP, P30). */
 export const DEFAULT_KEYBINDINGS: Record<KeybindableAction, string> = {
   inspect: "ctrl+g",
   agentsPanel: "ctrl+b",
+  sidebar: "ctrl+x ctrl+e",
   verboseToggle: "ctrl+o",
   collapseAll: "ctrl+t",
   find: "ctrl+f",
@@ -55,24 +59,25 @@ export const DEFAULT_KEYBINDINGS: Record<KeybindableAction, string> = {
   // Image-attachment manager. Shares the `Ctrl+X` leader with the copy family —
   // the single ctrl-chords are all claimed (see the copy block below).
   attachmentsPanel: "ctrl+x ctrl+i",
-  workflowInspect: "ctrl+i",
+  workflowInspect: "ctrl+x ctrl+g",
   lineHome: "ctrl+a",
   lineEnd: "ctrl+e",
   deleteWord: "ctrl+w",
   lineKillToStart: "ctrl+u",
   lineKillToEnd: "ctrl+k",
-  undo: "ctrl+z",
+  undo: "alt+z",
   redo: "ctrl+y",
   copyLast: "ctrl+p",
   // The copy family shares a `Ctrl+X` leader (emacs-style), because the free
   // single ctrl-chords ran out. BOTH steps carry ctrl on purpose: the composer
   // ignores unhandled ctrl chords but INSERTS a bare printable key, so a
   // second step like `"ctrl+x b"` would leave a stray "b" in the draft.
-  copySelection: "ctrl+s",
+  copySelection: "ctrl+x ctrl+y",
   copyLastUser: "ctrl+x ctrl+u",
   copyCodeBlock: "ctrl+x ctrl+b",
   copyToolOutput: "ctrl+x ctrl+o",
   copyTranscript: "ctrl+x ctrl+a",
+  composeInEditor: "ctrl+x ctrl+d",
   mouseToggle: "ctrl+x ctrl+p",
   selectionCycle: "ctrl+x ctrl+s",
   clearScreen: "ctrl+l",
@@ -82,6 +87,7 @@ export const DEFAULT_KEYBINDINGS: Record<KeybindableAction, string> = {
 export const KEYBINDING_LABELS: Record<KeybindableAction, string> = {
   inspect: "Inspect tool output",
   agentsPanel: "Open running-agents panel",
+  sidebar: "Focus or hide sidebar",
   verboseToggle: "Toggle detail mode",
   collapseAll: "Expand / collapse all",
   find: "Find in transcript",
@@ -102,6 +108,7 @@ export const KEYBINDING_LABELS: Record<KeybindableAction, string> = {
   copyCodeBlock: "Copy last code block",
   copyToolOutput: "Copy last tool output",
   copyTranscript: "Copy whole conversation",
+  composeInEditor: "Compose draft in $EDITOR",
   mouseToggle: "Toggle mouse model",
   selectionCycle: "Cycle drag-to-select mode",
   clearScreen: "Clear screen",
@@ -187,13 +194,7 @@ export function formatKeySpec(spec: string): string {
 /** Does a raw Ink key event match a parsed spec? */
 export function matchKeySpec(spec: string, input: string, key: KeyFlags): boolean {
   const p = parseKeySpec(spec)
-  if (!p) return false
-  return (
-    Boolean(key.ctrl) === p.ctrl &&
-    Boolean(key.shift) === p.shift &&
-    Boolean(key.meta) === p.meta &&
-    input.toLowerCase() === p.key
-  )
+  return p !== null && matchParsed(p, input, key)
 }
 
 /**
@@ -247,6 +248,27 @@ export function resolveChordEvent(
   key: KeyFlags,
   pendingPrefix: string | null
 ): ChordResolution {
+  // A fast Ctrl leader + Ctrl action can arrive in one terminal read.
+  // Split only a recognized two-control chord, leaving normal pastes intact.
+  if (!pendingPrefix && input.length === 2) {
+    const [first, second] = [input.charCodeAt(0), input.charCodeAt(1)]
+    if (first >= 1 && first <= 26 && second >= 1 && second <= 26) {
+      const leader = resolveChordEvent(
+        bindings,
+        String.fromCharCode(96 + first),
+        { ctrl: true },
+        null
+      )
+      if (leader.kind === "prefix") {
+        return resolveChordEvent(
+          bindings,
+          String.fromCharCode(96 + second),
+          { ctrl: true },
+          leader.prefix
+        )
+      }
+    }
+  }
   const workflowFallback = workflowInspectionFallback(bindings)
   if (pendingPrefix) {
     if (workflowFallback && pendingPrefix === "Ctrl+X" && matchKeySpec("ctrl+g", input, key)) {
@@ -280,33 +302,26 @@ export function resolveChordEvent(
 }
 
 /**
- * Find which bound action a raw key event triggers, or undefined. The first
- * match wins (a conflict resolves to the earliest action in {@link KEYBINDABLE_ACTIONS}).
+ * Group actions that one key event cannot tell apart, by canonical key: two
+ * actions bound to the same key, and a single-key binding that is also the
+ * leader of two-step bindings. {@link resolveChordEvent} lets the single key win,
+ * so every sequence behind that leader would become unreachable.
  */
-export function matchAction(
-  bindings: Record<KeybindableAction, string>,
-  input: string,
-  key: KeyFlags
-): KeybindableAction | undefined {
-  for (const action of KEYBINDABLE_ACTIONS) {
-    if (matchKeySpec(bindings[action], input, key)) return action
-  }
-  return undefined
-}
-
-/** Group actions that resolve to the same canonical key (binding conflicts). */
 export function findKeybindingConflicts(
   bindings: Record<KeybindableAction, string>
 ): Record<string, KeybindableAction[]> {
   const byKey: Record<string, KeybindableAction[]> = {}
+  const byLeader: Record<string, KeybindableAction[]> = {}
   for (const action of KEYBINDABLE_ACTIONS) {
-    const k = formatKeySpec(bindings[action])
-    if (k === "—") continue
-    ;(byKey[k] ??= []).push(action)
+    const seq = parseKeySequence(bindings[action])
+    if (!seq) continue
+    ;(byKey[seq.map(formatParsed).join(" ")] ??= []).push(action)
+    if (seq.length === 2) (byLeader[formatParsed(seq[0])] ??= []).push(action)
   }
   const conflicts: Record<string, KeybindableAction[]> = {}
   for (const [k, actions] of Object.entries(byKey)) {
-    if (actions.length > 1) conflicts[k] = actions
+    const shadowed = byLeader[k] ?? []
+    if (actions.length + shadowed.length > 1) conflicts[k] = [...actions, ...shadowed]
   }
   return conflicts
 }

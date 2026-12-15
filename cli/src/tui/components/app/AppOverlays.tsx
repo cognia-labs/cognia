@@ -28,6 +28,8 @@ import { McpToolsPanel } from "../McpToolsPanel"
 import { McpLogPanel } from "../McpLogPanel"
 import { LogPanel } from "../LogPanel"
 import { logInjectionActions, mergeLogSources, nextLogPasteSeq } from "../../runtime/log-model"
+import { deleteCredential } from "../../../config/credentials"
+import { stopActiveWorkflowInspectWatch } from "../../runtime/workflow-controller"
 import { copyToClipboard, type CopyResult } from "../../clipboard"
 import { SkillPanel } from "../SkillPanel"
 import { EffortSlider } from "../EffortSlider"
@@ -96,7 +98,12 @@ import {
 import { refreshAgentPanelRows } from "../../runtime/agents-panel-model"
 import { buildConvDetail } from "../../runtime/agent-stats-model"
 import { formatToolResultBody } from "../../commands/expand-command"
-import { cycleEnum, applyTargetDefault, settingsSections } from "../../runtime/settings-sections"
+import {
+  cycleEnum,
+  applyTargetDefault,
+  isRowModified,
+  settingsSections,
+} from "../../runtime/settings-sections"
 import { EFFORT_SLIDER_LEVELS, PERMISSION_MODES } from "../../../config/schema"
 import { modelSupportsEffort } from "../../../config/thinking"
 import { bufferFromText } from "../../input/buffer"
@@ -133,6 +140,7 @@ export interface AppOverlaysProps {
   persistPluginTools: (home: string, enabled: boolean) => void
   applySettings: (target: SettingsApplyTarget, value: string | boolean) => void
   activateSettings: (row: SettingsRow) => void
+  onPreviewTheme?: (theme: string | null) => void
   applySubagentModelEdit: (agentId: string, override: SubagentModelOverride | null) => void
   applyHistorySearch: (query: string, fromIndex: number) => void
   doResume: (id: string) => void
@@ -165,6 +173,7 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
     persistPluginTools,
     applySettings,
     activateSettings,
+    onPreviewTheme,
     applySubagentModelEdit,
     applyHistorySearch,
     doResume,
@@ -181,6 +190,13 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
       : modelSupportsEffort(state.config.provider, activeModel)
   const theme = useTheme()
   const itemRows = Math.max(1, contentRows(viewportRows, OVERLAY_CHROME_ROWS))
+  const liveSettingsSections = React.useMemo(
+    () =>
+      state.overlay.kind === "settings"
+        ? settingsSections(state.config, state.backendCapabilities)
+        : [],
+    [state.overlay.kind, state.config, state.backendCapabilities]
+  )
   const openReturnedSettings = (
     target: { section: number; index: number } | undefined,
     config: TuiState["config"]
@@ -188,6 +204,8 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
     if (!target) return
     dispatch({
       type: "OVERLAY_OPEN",
+      replace: true,
+      clearStack: true,
       overlay: {
         kind: "settings",
         sections: settingsSections(config, state.backendCapabilities),
@@ -546,6 +564,24 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
               {...(keyOverlay.error ? { error: keyOverlay.error } : {})}
               onInput={(value) => dispatch({ type: "OVERLAY_PROVIDER_KEY_INPUT", value })}
               onToggleReveal={() => dispatch({ type: "OVERLAY_PROVIDER_KEY_REVEAL" })}
+              onClear={() => {
+                deleteCredential(home, keyOverlay.providerId)
+                dispatch({
+                  type: "SET_PROVIDER_CREDENTIAL",
+                  providerId: keyOverlay.providerId,
+                  credentialKind: keyOverlay.credentialKind,
+                  secret: "",
+                })
+                dispatch({
+                  type: "NOTICE",
+                  message: `Removed stored credential for ${keyOverlay.providerName}.`,
+                })
+                if (keyOverlay.returnToProvider)
+                  openReturnedProvider(keyOverlay.returnToProvider, state.config)
+                else if (keyOverlay.returnToSettings)
+                  openReturnedSettings(keyOverlay.returnToSettings, state.config)
+                else dispatch({ type: "OVERLAY_CLOSE" })
+              }}
               onCancel={() => {
                 if (keyOverlay.returnToProvider)
                   openReturnedProvider(keyOverlay.returnToProvider, state.config)
@@ -599,10 +635,13 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
                       },
                     },
                   }
-                )
-                dispatch({
-                  type: "NOTICE",
-                  message: `Saved ${keyOverlay.credentialKind === "authToken" ? "token" : "API key"} and switched to "${keyOverlay.providerName}".`,
+                ).then(() => {
+                  if (isBuiltinBackend(state.config.agentBackend)) {
+                    dispatch({
+                      type: "NOTICE",
+                      message: `Saved ${keyOverlay.credentialKind === "authToken" ? "token" : "API key"} and switched to "${keyOverlay.providerName}".`,
+                    })
+                  }
                 })
               }}
             />
@@ -622,7 +661,6 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
               }}
               onCancel={() => {
                 dispatch({ type: "OVERLAY_CLOSE" })
-                openReturnedSettings(overlay.returnToSettings, state.config)
               }}
             />
           )
@@ -654,51 +692,75 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
           onClose={() => dispatch({ type: "OVERLAY_CLOSE" })}
         />
       )}
-      {state.overlay.kind === "settings" && (
-        <SettingsOverlay
-          sections={state.overlay.sections}
-          section={state.overlay.section}
-          index={state.overlay.index}
-          width={columns}
-          viewportRows={viewportRows}
-          onMoveRow={(delta) => dispatch({ type: "OVERLAY_MOVE", delta })}
-          onSwitchSection={(delta) => {
-            if (state.overlay.kind !== "settings") return
-            const len = state.overlay.sections.length
-            const next = (((state.overlay.section + delta) % len) + len) % len
+      {state.overlay.kind === "settings" &&
+        (() => {
+          const settingsOverlay = state.overlay
+          const openSettingsSection = (nextSection: number, rowIndex = 0) => {
+            const len = liveSettingsSections.length
+            if (len === 0) return
+            const target = ((nextSection % len) + len) % len
+            const maxIdx = Math.max(0, (liveSettingsSections[target]?.rows.length ?? 1) - 1)
             dispatch({
               type: "OVERLAY_OPEN",
+              replace: true,
               overlay: {
                 kind: "settings",
-                sections: state.overlay.sections,
-                section: next,
-                index: 0,
+                sections: liveSettingsSections,
+                section: target,
+                index: Math.max(0, Math.min(rowIndex, maxIdx)),
               },
             })
-          }}
-          onAdjust={(row, delta) => {
-            if (row.control.type !== "enum") return
-            applySettings(
-              row.control.apply,
-              cycleEnum(row.control.options, row.control.current, delta)
-            )
-          }}
-          onToggle={(row) => {
-            if (row.control.type !== "boolean") return
-            applySettings(row.control.apply, !row.control.current)
-          }}
-          onReset={(row) => {
-            // Reset the focused enum/boolean row to its product default by
-            // feeding the default straight back through the same apply path.
-            if (row.control.type !== "enum" && row.control.type !== "boolean") return
-            const def = applyTargetDefault(row.control.apply)
-            if (def === undefined) return
-            applySettings(row.control.apply, def)
-          }}
-          onActivate={(row) => activateSettings(row)}
-          onClose={() => dispatch({ type: "OVERLAY_CLOSE" })}
-        />
-      )}
+          }
+          return (
+            <SettingsOverlay
+              sections={liveSettingsSections}
+              section={settingsOverlay.section}
+              index={Math.min(
+                settingsOverlay.index,
+                Math.max(0, (liveSettingsSections[settingsOverlay.section]?.rows.length ?? 1) - 1)
+              )}
+              initialQuery={settingsOverlay.query}
+              width={columns}
+              viewportRows={viewportRows}
+              onMoveRow={(delta) => dispatch({ type: "OVERLAY_MOVE", delta })}
+              onSelectRow={(rowIndex) => dispatch({ type: "OVERLAY_SET_INDEX", index: rowIndex })}
+              onSelectSection={openSettingsSection}
+              onSwitchSection={(delta) => openSettingsSection(settingsOverlay.section + delta, 0)}
+              onAdjust={(row, delta) => {
+                if (row.control.type !== "enum" || row.disabledReason) return
+                applySettings(
+                  row.control.apply,
+                  cycleEnum(row.control.options, row.control.current, delta)
+                )
+              }}
+              onToggle={(row) => {
+                if (row.control.type !== "boolean" || row.disabledReason) return
+                applySettings(row.control.apply, !row.control.current)
+              }}
+              onReset={(row) => {
+                if (!isRowModified(row)) return
+                if (row.control.type === "keybind") {
+                  runCommandLine(`/keybind ${row.control.action} default`)
+                  return
+                }
+                if (row.control.type !== "enum" && row.control.type !== "boolean") return
+                const def = applyTargetDefault(row.control.apply)
+                if (def === undefined) return
+                applySettings(row.control.apply, def)
+              }}
+              onActivate={(row) => {
+                if (row.disabledReason) return
+                activateSettings(row)
+              }}
+              onPreviewTheme={onPreviewTheme}
+              onOpenConfig={() => runCommandLine(`/open ${path.join(home, "config.json")}`)}
+              onClose={() => {
+                onPreviewTheme?.(null)
+                dispatch({ type: "OVERLAY_CLOSE" })
+              }}
+            />
+          )
+        })()}
       {state.overlay.kind === "sessions" &&
         (() => {
           const all = state.overlay.items
@@ -1190,6 +1252,7 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
           key={state.overlay.requestId}
           request={state.overlay.request}
           maxRows={viewportRows}
+          columns={columns}
           onResolve={(answer) =>
             askUser.resolve(
               answer,
@@ -1277,6 +1340,16 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
         <DoctorPanel
           report={state.overlay.report}
           onClose={() => dispatch({ type: "OVERLAY_CLOSE" })}
+          onCopy={(text) => {
+            void copyToClipboard(text, state.config.clipboard).then((res) =>
+              dispatch({
+                type: "NOTICE",
+                message: res.ok
+                  ? "Copied diagnostic report to clipboard."
+                  : `Copy failed: ${res.reason}`,
+              })
+            )
+          }}
           onViewReport={(stem) => {
             const dirs = resolveCrashLogDirs(process.platform, process.env, os.homedir())
             if (!dirs.crashReportsDir) return
@@ -1289,6 +1362,7 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
             if (body == null) return
             dispatch({
               type: "OVERLAY_OPEN",
+              push: true,
               overlay: {
                 kind: "document",
                 title: `Crash report · ${stem}`,
@@ -1380,7 +1454,23 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
               })
             )
           }}
-          onClose={() => dispatch({ type: "OVERLAY_CLOSE" })}
+          onInsert={
+            state.overlay.insertText
+              ? () => {
+                  const text =
+                    state.overlay.kind === "document" ? state.overlay.insertText : undefined
+                  if (!text) return
+                  const existing = state.input.buffer.lines.join("\n")
+                  const merged = existing.trim() ? `${existing}\n\n${text}` : text
+                  dispatch({ type: "INPUT_SET", buffer: bufferFromText(merged) })
+                  dispatch({ type: "OVERLAY_CLOSE" })
+                }
+              : undefined
+          }
+          onClose={() => {
+            stopActiveWorkflowInspectWatch()
+            dispatch({ type: "OVERLAY_CLOSE" })
+          }}
         />
       )}
       {state.overlay.kind === "a2ui" && (
@@ -1400,6 +1490,7 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
           onRaw={(body) =>
             dispatch({
               type: "OVERLAY_OPEN",
+              push: true,
               overlay: {
                 kind: "document",
                 title: `A2UI raw data · ${state.overlay.kind === "a2ui" ? state.overlay.surface.surfaceId : "surface"}`,
@@ -1421,6 +1512,10 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
           columns={columns}
           onMove={(delta) => dispatch({ type: "OVERLAY_MOVE", delta })}
           onSelect={onPlanDecision}
+          onRefine={(feedback) => {
+            onPlanDecision("keep")
+            void agent.send(`Revise the plan based on this feedback:\n${feedback}`)
+          }}
           onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
         />
       )}

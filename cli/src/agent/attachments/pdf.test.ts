@@ -76,7 +76,7 @@ describe("resolvePdfRef", () => {
 
   it("defaults the OCR key resolver to null when none is supplied", async () => {
     // No anthropicKey and no runOcr → default runOcr with the `() => null`
-    // fallback key resolver → real OCR runner fails closed.
+    // fallback key resolver → real OCR runner fails closed for non-text PDFs.
     const r = await resolvePdfRef("rel.pdf", "/w", {
       isAnthropic: false,
       provider: "acme",
@@ -85,6 +85,22 @@ describe("resolvePdfRef", () => {
       readFileBytes: () => bytes,
     })
     expect(r).toEqual({ kind: "failed", reason: "no-anthropic-key" })
+  })
+
+  it("extracts text locally from standard text PDFs without requiring an Anthropic key (P72)", async () => {
+    const textPdf = Buffer.from("%PDF-1.4\n1 0 obj\nBT (Hello local PDF!) Tj ET\nendobj\n%%EOF")
+    const ab = textPdf.buffer.slice(textPdf.byteOffset, textPdf.byteOffset + textPdf.byteLength)
+    const r = await resolvePdfRef("notes.pdf", "/w", {
+      isAnthropic: false,
+      provider: "acme",
+      model: "acme-text-only-1",
+      isFile: () => true,
+      readFileBytes: () => ab,
+    })
+    expect(r).toEqual({
+      kind: "text",
+      text: '<file path="notes.pdf">\nHello local PDF!\n</file>',
+    })
   })
 
   it("reports failure when the file is missing", async () => {

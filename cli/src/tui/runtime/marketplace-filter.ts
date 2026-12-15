@@ -42,26 +42,28 @@ export interface InstalledOrigin {
   enabled: boolean
 }
 
+import { compareVersions } from "@/lib/plugin/package/dependency-resolver"
+
 /** Drop the `@ref` pin so `owner/repo@main/sub` and `owner/repo/sub` match. */
 function normalizeRef(ref: string): string {
   return ref.replace(/@[^/]+/, "").toLowerCase()
 }
 
 /**
- * Loosely-semver "is `a` newer than `b`": numeric, dot-segmented, left-to-right.
- * Non-numeric / missing segments count as 0. Conservative — returns false when
- * equal or unparseable, so it never fabricates a spurious update prompt.
+ * SemVer 2.0.0 "is `a` newer than `b`" (P66): delegates to the repo's canonical
+ * `compareVersions` (backed by `semver`, handling prereleases and build metadata
+ * per SemVer 2.0.0 §11.4.3).
  */
 export function isNewerVersion(a: string, b: string): boolean {
-  const pa = a.split(".").map((s) => parseInt(s, 10) || 0)
-  const pb = b.split(".").map((s) => parseInt(s, 10) || 0)
-  const len = Math.max(pa.length, pb.length)
-  for (let i = 0; i < len; i++) {
-    const x = pa[i] ?? 0
-    const y = pb[i] ?? 0
-    if (x !== y) return x > y
+  const clean = (v: string) => v.trim().replace(/^v/i, "")
+  const ca = clean(a)
+  const cb = clean(b)
+  if (!ca || !cb || ca === cb) return false
+  try {
+    return compareVersions(ca, cb) > 0
+  } catch {
+    return false
   }
-  return false
 }
 
 /**

@@ -121,12 +121,20 @@ export function runManualCompact(deps: RunManualCompactDeps): Promise<void> {
     let settled = false
     let unsubscribe: (() => void) | null = null
     let timer: unknown = null
+    let hardTimer: unknown = null
 
     const finish = () => {
       if (settled) return
       settled = true
       signal?.removeEventListener("abort", finish)
-      if (timer !== null) clearTimer(timer)
+      if (timer !== null) {
+        clearTimer(timer)
+        timer = null
+      }
+      if (hardTimer !== null) {
+        clearTimer(hardTimer)
+        hardTimer = null
+      }
       if (unsubscribe) unsubscribe()
       resolve()
     }
@@ -161,14 +169,25 @@ export function runManualCompact(deps: RunManualCompactDeps): Promise<void> {
       return
     }
 
-    // The default timer reports status without losing the eventual boundary.
-    // Long multi-part summaries remain owned by the sidecar and its cancellation
-    // and provider protections. An explicit observation deadline still settles.
+    const hardTimeoutMs = Math.max(timeoutMs * 6, 180_000)
+
+    // The default timer reports status without losing the eventual boundary,
+    // while a bounded hard deadline ensures a dropped sidecar frame can never
+    // wedge the Promise forever (P69).
     timer = setTimer(() => {
+      if (settled) return
       if (deps.timeoutMs === undefined) {
         onNotice(
           "Compaction is still running. Waiting for its result; you can keep using the session or cancel by closing it."
         )
+        // Re-check settled in case `onNotice` synchronously aborted/settled.
+        if (settled) return
+        hardTimer = setTimer(() => {
+          onNotice(
+            `Compaction timed out after ${Math.round(hardTimeoutMs / 1000)}s without a response from the sidecar. Run /compact again if needed.`
+          )
+          finish()
+        }, hardTimeoutMs - timeoutMs)
         return
       }
       onNotice(

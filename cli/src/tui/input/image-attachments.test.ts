@@ -7,6 +7,7 @@ import { expandPastes } from "@/lib/paste-collapse"
 import { extractFileRefs } from "../../agent/attachments/classify"
 import {
   atomicImageEdit,
+  classifyDroppedPaths,
   collapseImageRefs,
   createImagePaste,
   expandComposerPastes,
@@ -55,6 +56,26 @@ describe("image attachment paste recognition", () => {
     "'quoted\".png'",
   ])("does not swallow prose or unsupported input: %s", (value) => {
     expect(pastedImagePaths(value, root)).toBeNull()
+  })
+
+  it("classifyDroppedPaths requires path-like tokens and separates images from file refs", () => {
+    expect(classifyDroppedPaths("note.txt", root)).toBeNull()
+    expect(
+      classifyDroppedPaths(`./a.png ./note.txt "${path.join(root, "Screen Shot.PNG")}"`, root)
+    ).toEqual({
+      images: [path.join(root, "a.png"), path.join(root, "Screen Shot.PNG")],
+      fileRefs: ["@./note.txt"],
+    })
+    expect(
+      classifyDroppedPaths(
+        `C:\\work\\shot.png \\\\host\\share\\doc.txt`,
+        root,
+        (p) => p === "C:\\work\\shot.png" || p === "\\\\host\\share\\doc.txt"
+      )
+    ).toEqual({
+      images: ["C:\\work\\shot.png"],
+      fileRefs: ["@\\\\host\\share\\doc.txt"],
+    })
   })
 })
 

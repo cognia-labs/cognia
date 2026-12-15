@@ -885,6 +885,19 @@ describe("A04 dependency & credential-free startup verification and A06 rollback
     )
   })
 
+  it("checks the real staged launcher in the same production mode as managed launches", async () => {
+    const launcher = path.join(sourceDir, runtimeArtifactSourceName("launcher.mjs"))
+    const original = fs.readFileSync(launcher, "utf8")
+    fs.writeFileSync(
+      launcher,
+      `if (process.env.NODE_ENV !== "production") throw new Error("expected production mode")
+if ("JEST_WORKER_ID" in process.env) throw new Error("unexpected parent environment")
+${original}`
+    )
+    await install()
+    expect(fs.existsSync(path.join(runtimeHomeFor(dataRoot), CHANNEL_MANIFEST_FILE))).toBe(true)
+  })
+
   it("refuses activation when the credential-free startup self-check fails and leaves prior runtime live (A04)", async () => {
     await install()
     const home = runtimeHomeFor(dataRoot)
@@ -1013,4 +1026,30 @@ describe("managed profile patch-layer verification", () => {
     fs.writeFileSync(path.join(home, ".env"), "NODE_OPTIONS=bad")
     expect(findStrayPatchLayers(home)).toEqual([path.join(home, ".env"), linked].sort())
   })
+})
+
+describe("cancelled managed installs", () => {
+  it.each(["npm", "self-check"])(
+    "leaves the existing runtime intact after cancellation during %s",
+    async (phase) => {
+      const controller = new AbortController()
+      const home = runtimeHomeFor(dataRoot)
+      fs.mkdirSync(home)
+      fs.writeFileSync(path.join(home, "keep"), "old")
+      const verifyStagedStartup = jest.fn(async () => {
+        if (phase === "self-check") controller.abort()
+      })
+      const runNpmInstall = jest.fn(async (cwd: string) => {
+        await fakeNpmInstall(cwd)
+        if (phase === "npm") controller.abort()
+      })
+      await expect(
+        install({ signal: controller.signal, runNpmInstall, verifyStagedStartup })
+      ).rejects.toMatchObject({ name: "AbortError" })
+      expect(runNpmInstall).toHaveBeenCalledWith(expect.any(String), controller.signal)
+      expect(verifyStagedStartup).toHaveBeenCalledTimes(phase === "npm" ? 0 : 1)
+      expect(fs.readFileSync(path.join(home, "keep"), "utf8")).toBe("old")
+      expect(fs.readdirSync(dataRoot).some((name) => name.includes(".staging-"))).toBe(false)
+    }
+  )
 })

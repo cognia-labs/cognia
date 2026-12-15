@@ -1,4 +1,5 @@
 import { RenderPrefsProvider } from "../render/context"
+import { animationClock } from "../render/animation-clock"
 import { RENDER_DEFAULTS } from "../../config/schema"
 import React from "react"
 import { act, render } from "@testing-library/react"
@@ -52,6 +53,22 @@ it("keeps screen-reader work status stable without a timer", () => {
     expect(jest.getTimerCount()).toBe(0)
     unmount()
   } finally {
+    jest.useRealTimers()
+  }
+})
+
+it("rotates verbs via the shared animationClock while streaming and releases on unmount", () => {
+  jest.useFakeTimers()
+  try {
+    const { container, unmount } = render(<WorkingIndicator turnStatus="streaming" />)
+    expect(animationClock.timerCount).toBe(1)
+    expect(container.textContent).toBe(SPINNER_VERBS[0])
+    act(() => void jest.advanceTimersByTime(1800))
+    expect(container.textContent).toBe(SPINNER_VERBS[1])
+    unmount()
+    expect(animationClock.timerCount).toBe(0)
+  } finally {
+    animationClock.stopAll()
     jest.useRealTimers()
   }
 })

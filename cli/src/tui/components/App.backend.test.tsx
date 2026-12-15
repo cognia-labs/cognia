@@ -223,6 +223,20 @@ describe("App — external backend startup", () => {
     expect(container.textContent).toContain("codex (codex-app-server)")
   })
 
+  it("retires the previous backend even when the new backend fails preflight", async () => {
+    const connect = fakeConnect(failed)
+    connect.mockResolvedValueOnce(ok())
+    renderApp(connect, { trusted: true })
+    await settle()
+    type("/backend claude-code")
+    submit()
+    await settle()
+    expect(connect).toHaveBeenCalledTimes(2)
+    expect(disconnectBackend).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "cli-backend-s1" })
+    )
+  })
+
   it("does not open a stale model list after switching backends", async () => {
     let resolveModels: ((models: Array<{ id: string }>) => void) | undefined
     const listExternalModels = jest.fn(
@@ -345,6 +359,16 @@ describe("App — external backend startup", () => {
     expect(text).toContain("codex could not start")
   })
 
+  it("states the fallback in the reader's language", async () => {
+    const { container } = renderApp(fakeConnect(failed), { config: { ...config, locale: "zh-CN" } })
+    acceptTrust()
+    await settle()
+    act(() => __fireInput("", { downArrow: true }))
+    act(() => __fireInput("", { return: true }))
+    await settle()
+    expect(container.textContent ?? "").toContain("已改用内置 Agent：codex 无法启动。")
+  })
+
   it("goes straight to chat on the built-in backend without connecting", async () => {
     const connect = fakeConnect(ok)
     renderApp(connect, { config: { ...config, agentBackend: "builtin" } })
@@ -369,8 +393,22 @@ describe("App — external backend startup", () => {
     expect(container.textContent).toContain("codex (codex-app-server)")
   })
 
+  it("gives every registration its own agent id, even for one session (S04)", async () => {
+    const connect = fakeConnect(ok)
+    // Two panes on one session id: a session reopened after /clear.
+    renderApp(connect, { trusted: true })
+    renderApp(connect, { trusted: true })
+    await settle()
+    const ids = connect.mock.calls.map(([deps]) => deps.agentId)
+    expect(ids).toHaveLength(2)
+    expect(new Set(ids).size).toBe(2)
+    for (const id of ids) expect(id).toMatch(/^cli-backend-s1-\d+$/)
+  })
+
   it("cancels a hanging connect with Esc and reclaims the half-connected agent", async () => {
+    let registered = ""
     const pending: typeof connectBackend = async (deps) => {
+      registered = deps.agentId
       deps.onStage?.("sandbox")
       return new Promise<BackendConnectResult>(() => {})
     }
@@ -385,8 +423,9 @@ describe("App — external backend startup", () => {
     const text = container.textContent ?? ""
     expect(text).toContain("Couldn't start codex")
     expect(text).toContain("Connection cancelled")
-    // Reclaims whatever the in-flight connect registered under the stable id.
-    expect(disconnectBackend).toHaveBeenCalledWith({ agentId: "cli-backend-s1" })
+    // Reclaims whatever the in-flight connect registered under its id.
+    expect(registered).toMatch(/^cli-backend-s1-\d+$/)
+    expect(disconnectBackend).toHaveBeenCalledWith({ agentId: registered })
   })
 
   it("offers to install a missing agent and shows the install running", async () => {

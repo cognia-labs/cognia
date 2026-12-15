@@ -26,6 +26,7 @@ import { spawn as nodeSpawn } from "node:child_process"
 import readline from "node:readline"
 
 import {
+  EXTERNAL_AGENT_RUNTIMES,
   findRuntimeById,
   isDistributionInstallable,
 } from "@/lib/ai/agent/external/config/install-catalog"
@@ -107,16 +108,24 @@ const brew = (formula: string, opts?: { cask?: boolean }): InstallMethod => ({
 
 /** A vendor curl installer. `shell` is the interpreter the official one-liner
  * pipes into; it is required alongside `curl` so the method is hidden when
- * either is absent. */
+ * either is absent. Enables `pipefail` for bash and downloads to a temp file
+ * for POSIX sh so a failed curl never exits 0 through the pipe (P56). */
 const curl = (url: string, shell: "sh" | "bash", curlFlags = "-fsSL"): InstallMethod => {
   const pipeline = `curl ${curlFlags} ${url} | ${shell}`
+  const args =
+    shell === "bash"
+      ? ["-o", "pipefail", "-c", pipeline]
+      : [
+          "-c",
+          `set -e; tmp="$(mktemp)" && trap 'rm -f "$tmp"' EXIT && curl ${curlFlags} ${url} -o "$tmp" && sh "$tmp"`,
+        ]
   return {
     kind: "curl",
     ownership: "user-managed",
     label: `${shell} installer`,
     display: pipeline,
     command: shell,
-    args: ["-c", pipeline],
+    args,
     requires: ["curl", shell],
   }
 }
@@ -308,6 +317,19 @@ export const INSTALL_PLANS: Record<string, InstallPlan> = {
   },
 }
 
+// New catalog binaries get their governed docs until an explicit, supported
+// installation method is available. Keep curated methods for shared commands.
+for (const { systemCommand, runtimeId, displayName, docsUrl } of EXTERNAL_AGENT_RUNTIMES) {
+  if (systemCommand)
+    INSTALL_PLANS[systemCommand] ??= {
+      command: systemCommand,
+      runtimeId,
+      name: displayName,
+      methods: [],
+      docsUrl,
+    }
+}
+
 /**
  * What Cognia can offer for a missing runtime, catalog first.
  *
@@ -456,6 +478,7 @@ export async function runInstall(deps: RunInstallDeps): Promise<RunInstallResult
           dataRoot,
           sourceDir: resolveRuntimeSourceDir(import.meta.url),
           onProgress: deps.onLine,
+          signal: deps.signal,
         })
         if (deps.signal?.aborted) {
           return { ok: false, exitCode: null, signal: "SIGTERM" }
@@ -463,6 +486,7 @@ export async function runInstall(deps: RunInstallDeps): Promise<RunInstallResult
         deps.onLine?.(`Installed DeepSeek Harness (${channel.channelId})`)
         return { ok: true, exitCode: 0, signal: null }
       } catch (error) {
+        if (deps.signal?.aborted) return { ok: false, exitCode: null, signal: "SIGTERM" }
         deps.onLine?.(error instanceof Error ? error.message : String(error))
         return { ok: false, exitCode: 1, signal: null }
       }
@@ -508,6 +532,7 @@ export async function runInstall(deps: RunInstallDeps): Promise<RunInstallResult
       readline.createInterface({ input: stream }).on("line", (line) => deps.onLine?.(line))
     }
     child.once("error", (error) => {
+      deps.signal?.removeEventListener("abort", terminate)
       deps.onLine?.(error instanceof Error ? error.message : String(error))
       done({ ok: false, exitCode: null, signal: null })
     })

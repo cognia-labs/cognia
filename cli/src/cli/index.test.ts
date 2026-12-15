@@ -28,6 +28,8 @@ describe("main", () => {
     const s = sink()
     expect(await main(["--help"], { out: s.out })).toBe(0)
     expect(s.stdout()).toMatch(/Usage:/)
+    expect(s.stdout()).toContain("--engine-mode")
+    expect(s.stdout()).toContain("--expect-endpoint")
   })
 
   it("prints help on the `help` subcommand (exit 0, stdout)", async () => {
@@ -306,6 +308,17 @@ describe("the API plane and derived commands", () => {
     const s = sink()
     expect(await main(["--help"], { out: s.out })).toBe(0)
     expect(s.stdout()).toMatch(/standalone Cognia coding agent/)
+  })
+
+  it("prints standalone subcommand help for chat --help and launches chat on bare TTY (P01)", async () => {
+    const s = sink()
+    expect(await main(["chat", "--help"], { out: s.out })).toBe(0)
+    expect(s.stdout()).toContain("--no-session")
+    expect(s.stdout()).not.toContain("cognia-agent eval")
+
+    const chat = jest.fn(async () => 0)
+    expect(await main([], { out: s.out, chat: chat as never, isTty: () => true })).toBe(0)
+    expect(chat).toHaveBeenCalledTimes(1)
   })
 
   it("routes a derived command through the api plane", async () => {

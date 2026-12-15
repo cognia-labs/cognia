@@ -24,6 +24,62 @@ const GEOMETRIES: Array<[number, number]> = [
 maybe("conversation: terminal behaviour", () => {
   jest.setTimeout(180_000)
 
+  it("keeps the native IME cursor on the CJK draft through arrow keys and resize", async () => {
+    const result = await runConversation(
+      { scenario: {}, geometry: { columns: 80, rows: 24 }, env: { COGNIA_TUI_CURSOR: "native" } },
+      async (session) => {
+        const expectCaret = async (offset: number) => {
+          await session.waitFor(
+            () => {
+              const { row, column } = session.cursor()
+              const line = session.rows()[row] ?? ""
+              const start = line.indexOf("aq中b")
+              return session.modes().cursorVisible && start >= 0 && column === start + offset
+            },
+            { timeoutMs: 4000, describe: "native cursor at draft column " + offset }
+          )
+        }
+        await session.type("aq中b")
+        await expectCaret(5)
+        await session.press("left")
+        await expectCaret(4)
+        await session.press("left")
+        await expectCaret(2)
+        await session.resize(60, 18)
+        await expectCaret(2)
+        await session.press("right")
+        await expectCaret(4)
+        await session.raw("X")
+        await session.waitForText("aq中Xb")
+        await session.press("enter")
+        await session.waitForTurnEnd(1)
+      }
+    )
+    expect(result.record.prompts).toEqual(["aq中Xb"])
+    expect(result.modesAtExit).toEqual({ altScreen: false, cursorVisible: true, mouse: [] })
+  })
+
+  it("preserves printable g/G and routes readline chords through the mounted app", async () => {
+    const result = await runConversation({ scenario: {} }, async (session) => {
+      await session.type("git")
+      await session.waitForText("git█")
+      await session.press("down")
+      await session.raw("\x01")
+      await session.waitForNoText("git█")
+      await session.type("X")
+      await session.waitForText("Xgit")
+      await session.raw("\x05")
+      await session.waitForText("Xgit█")
+      await session.raw("\x15")
+      await session.waitForText("Ask, run /commands")
+      await session.type("Git")
+      await session.waitForText("Git█")
+      await session.press("enter")
+      await session.waitForTurnEnd(1)
+    })
+    expect(result.record.prompts).toEqual(["Git"])
+  })
+
   it("returns from !top on Ctrl+C and accepts another conversation", async () => {
     const result = await runConversation(
       {
@@ -404,6 +460,10 @@ maybe("conversation: terminal behaviour", () => {
         // Scrolled up: the tail is off screen and an earlier line is on it.
         await session.waitForNoText("line 60 of the answer")
         await session.press("pageDown")
+        await session.waitForText("line 60 of the answer")
+        await session.press("pageUp")
+        await session.waitForNoText("line 60 of the answer")
+        await session.raw("\x1b[F")
         await session.waitForText("line 60 of the answer")
       }
     )

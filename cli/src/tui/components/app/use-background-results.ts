@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { Dispatch } from "react"
 import {
   deliveryEntryFromJournal,
@@ -49,13 +49,14 @@ import type { TuiAction } from "../../state/types"
  * footer counters that read the process-global registry can recompute.
  */
 export interface UseBackgroundResultsDeps {
+  enabled?: boolean
   sessionId: string
   home?: string
   dispatch: Dispatch<TuiAction>
   /** The session can accept an injected turn right now (idle, no run driver, not copilot). */
   idle: boolean
   /** Inject the framed turn (App owns `agent.send` + the follow-up drain). */
-  deliver: (framedText: string) => Promise<void>
+  deliver: (framedText: string) => Promise<boolean | void>
   /** Injection seams for tests, production reads the CLI registry. */
   subscribe?: typeof subscribeCliBackgroundSettle
   listPending?: typeof listPendingCliBackgroundDeliveries
@@ -82,8 +83,8 @@ function subscribeSidecarFrames(handler: (frame: unknown) => void): () => void {
 }
 
 export interface UseBackgroundResultsApi {
-  /** Frame + clear every queued result (null when nothing is queued). */
-  takeBackgroundResults: () => string | null
+  /** Acknowledge only once the injected turn completes. */
+  takeBackgroundResults: () => { text: string; settle: (sent: boolean) => void } | null
   /** Queued results not yet injected. */
   pendingCount: number
   /** Monotonic: bumps on each settlement this session owns. */
@@ -117,8 +118,22 @@ export function backgroundShellNotice(entry: BackgroundResultDeliveryEntry): str
 export const BACKGROUND_WAKE_CAP_NOTICE =
   "⏺ Background shell results are waiting: this session was woken often this hour. They reach the model after your next turn."
 
+function createDeliveryQueue(scope: { sessionId: string; home?: string; enabled: boolean }) {
+  return {
+    scope,
+    queue: new Map<string, BackgroundResultDeliveryEntry>(),
+    limiter: new WakeLimiter(),
+    delivering: false,
+    wakeInFlight: false,
+    timer: null as ReturnType<typeof setTimeout> | null,
+    booting: true,
+    live: new Set<string>(),
+  }
+}
+
 export function useBackgroundResults(deps: UseBackgroundResultsDeps): UseBackgroundResultsApi {
   const {
+    enabled = true,
     sessionId,
     home,
     dispatch,
@@ -131,12 +146,29 @@ export function useBackgroundResults(deps: UseBackgroundResultsDeps): UseBackgro
     recordJob = recordCliBackgroundJobSettlement,
     now = Date.now,
   } = deps
-  const queue = useRef(new Map<string, BackgroundResultDeliveryEntry>())
-  const delivering = useRef(false)
-  const limiter = useRef(new WakeLimiter())
-  /** The turn in flight was a wake: its boundary is not "another reason". */
-  const wakeInFlight = useRef(false)
-  const wakeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // A timer, a pending read or an in-flight send can outlive its session.
+  const scope = useMemo(() => ({ sessionId, home, enabled }), [sessionId, home, enabled])
+  const current = useRef<ReturnType<typeof createDeliveryQueue> | null>(null)
+  const [counts, setCounts] = useState({ scope, pending: 0, seq: 0 })
+  const setPendingCount = useCallback(
+    (pending: number) => {
+      setCounts((prev) => ({ scope, pending, seq: prev.scope === scope ? prev.seq : 0 }))
+    },
+    [scope]
+  )
+  const settled = useCallback(() => {
+    setCounts((prev) =>
+      prev.scope === scope ? { ...prev, seq: prev.seq + 1 } : { scope, seq: 1, pending: 0 }
+    )
+  }, [scope])
+  useEffect(() => {
+    const owner = createDeliveryQueue(scope)
+    current.current = owner
+    return () => {
+      if (owner.timer) clearTimeout(owner.timer)
+      current.current = null
+    }
+  }, [scope])
   /** The latest `attemptDelivery`, for the coalescing timer to retry with. */
   const retryDelivery = useRef<() => Promise<void>>(async () => undefined)
   // Latest idle flag + deliver for the settle listener (component `idle` is
@@ -147,48 +179,65 @@ export function useBackgroundResults(deps: UseBackgroundResultsDeps): UseBackgro
     idleRef.current = idle
     deliverRef.current = deliver
   }, [idle, deliver])
-  const [pendingCount, setPendingCount] = useState(0)
-  const [settleSeq, setSettleSeq] = useState(0)
 
-  const frameQueued = useCallback((): string | null => {
-    if (queue.current.size === 0) return null
-    const entries = [...queue.current.values()]
-    queue.current.clear()
+  const frameQueued = useCallback(() => {
+    const owner = current.current
+    if (!owner || owner.scope !== scope) return null
+    if (owner.queue.size === 0) return null
+    const entries = [...owner.queue.values()]
+    owner.queue.clear()
     setPendingCount(0)
-    limiter.current.clearWindow(sessionId)
-    void markDelivery(
-      entries.map((entry) => entry.runId),
-      "delivered",
-      home
-    )
-    return frameBackgroundResults(entries)
-  }, [markDelivery, home, sessionId])
-
-  const onlyShellEnds = () => [...queue.current.values()].every((entry) => entry.job)
+    owner.limiter.clearWindow(sessionId)
+    return {
+      text: frameBackgroundResults(entries),
+      settle(sent: boolean) {
+        if (sent) {
+          void markDelivery(
+            entries.map((entry) => entry.runId),
+            "delivered",
+            home
+          )
+        } else if (current.current === owner) {
+          for (const entry of entries) owner.queue.set(entry.runId, entry)
+          setPendingCount(owner.queue.size)
+        }
+      },
+    }
+  }, [scope, setPendingCount, markDelivery, home, sessionId])
 
   /**
    * The turn-boundary drain. A run's result is taken here; shell ends alone
    * wait for the idle edge, where the wake limiter decides.
    */
-  const takeBackgroundResults = useCallback((): string | null => {
-    const wakeBoundary = wakeInFlight.current
-    wakeInFlight.current = false
-    if (!wakeBoundary) limiter.current.noteOtherTurn(sessionId, now())
-    if (queue.current.size === 0 || onlyShellEnds()) return null
+  const takeBackgroundResults = useCallback(() => {
+    const owner = current.current
+    if (!owner || owner.scope !== scope) return null
+    const wakeBoundary = owner.wakeInFlight
+    owner.wakeInFlight = false
+    if (!wakeBoundary) owner.limiter.noteOtherTurn(sessionId, now())
+    if (owner.queue.size === 0 || [...owner.queue.values()].every((entry) => entry.job)) return null
     return frameQueued()
-  }, [frameQueued, sessionId, now])
+  }, [scope, frameQueued, sessionId, now])
 
   // Per-session mutex: one injected turn at a time, a result that lands while
   // the injected turn streams is picked up by that turn's follow-up drain.
   const attemptDelivery = useCallback(async (): Promise<void> => {
-    if (delivering.current || !idleRef.current || queue.current.size === 0) return
-    const wake = onlyShellEnds()
+    const owner = current.current
+    if (
+      !owner ||
+      owner.scope !== scope ||
+      owner.delivering ||
+      !idleRef.current ||
+      owner.queue.size === 0
+    )
+      return
+    const wake = [...owner.queue.values()].every((entry) => entry.job)
     if (wake) {
-      const decision = limiter.current.decide(sessionId, now())
+      const decision = owner.limiter.decide(sessionId, now())
       if (decision.kind === "wait") {
-        if (wakeTimer.current) clearTimeout(wakeTimer.current)
-        wakeTimer.current = setTimeout(() => {
-          wakeTimer.current = null
+        if (owner.timer) clearTimeout(owner.timer)
+        owner.timer = setTimeout(() => {
+          owner.timer = null
           void retryDelivery.current()
         }, decision.waitMs)
         return
@@ -198,46 +247,54 @@ export function useBackgroundResults(deps: UseBackgroundResultsDeps): UseBackgro
         return
       }
     }
-    delivering.current = true
+    const framed = frameQueued()
+    if (!framed) return
+    owner.delivering = true
     try {
-      const framed = frameQueued()
-      if (framed === null) return
       if (wake) {
-        limiter.current.recordWake(sessionId, now())
-        wakeInFlight.current = true
+        owner.limiter.recordWake(sessionId, now())
+        owner.wakeInFlight = true
       }
-      await deliverRef.current(framed)
+      const delivered = await deliverRef.current(framed.text)
+      framed.settle(delivered !== false)
+    } catch (error) {
+      framed.settle(false)
+      if (current.current === owner)
+        dispatch({
+          type: "NOTICE",
+          severity: "error",
+          message:
+            "Background delivery failed: " +
+            (error instanceof Error ? error.message : String(error)),
+        })
     } finally {
-      delivering.current = false
+      owner.delivering = false
     }
-  }, [frameQueued, sessionId, now, dispatch])
+  }, [scope, frameQueued, sessionId, now, dispatch])
   useEffect(() => {
     retryDelivery.current = attemptDelivery
   }, [attemptDelivery])
 
-  useEffect(
-    () => () => {
-      if (wakeTimer.current) clearTimeout(wakeTimer.current)
-    },
-    []
-  )
-
   const enqueue = useCallback(
     (entries: readonly BackgroundResultDeliveryEntry[]) => {
+      const owner = current.current
+      if (!owner || owner.scope !== scope) return
       for (const entry of entries) {
         // A live settlement wins over the journal copy of the same run.
-        queue.current.set(entry.runId, entry)
+        if (owner.booting) owner.live.add(entry.runId)
+        owner.queue.set(entry.runId, entry)
       }
-      setPendingCount(queue.current.size)
+      setPendingCount(owner.queue.size)
       void attemptDelivery()
     },
-    [attemptDelivery]
+    [attemptDelivery, scope, setPendingCount]
   )
 
   useEffect(() => {
+    if (!enabled) return
     const unsubscribe = subscribe((event) => {
       if (event.sessionId !== sessionId) return
-      setSettleSeq((n) => n + 1)
+      settled()
       if (event.kind !== "subagent" || !event.entry) return
       dispatch({
         type: "NOTICE",
@@ -248,40 +305,50 @@ export function useBackgroundResults(deps: UseBackgroundResultsDeps): UseBackgro
       enqueue([event.entry])
     })
     return unsubscribe
-  }, [subscribe, sessionId, dispatch, markDelivery, home, enqueue])
+  }, [subscribe, sessionId, dispatch, markDelivery, home, enqueue, enabled, settled])
 
   // In-process shell ends this session's agent started (ADR-0249).
   useEffect(() => {
+    const owner = current.current
+    if (!enabled || !owner) return
     return subscribeFrames((frame) => {
       const exit = jobExitFromSettledFrame(frame)
       if (!exit || exit.delivery?.sessionId !== sessionId) return
       const record = outboxRecordFromJobExit(exit, "cli")
       if (!record) return
-      setSettleSeq((n) => n + 1)
+      settled()
       void recordJob(record, home)
       if (record.deliveryState !== "pending") return
       const entry = deliveryEntryFromJournal(record)
       if (!entry) return
       dispatch({ type: "NOTICE", message: backgroundShellNotice(entry) })
-      limiter.current.noteSettlement(sessionId, now())
+      owner.limiter.noteSettlement(sessionId, now())
       enqueue([entry])
     })
-  }, [subscribeFrames, sessionId, recordJob, home, dispatch, now, enqueue])
+  }, [subscribeFrames, sessionId, recordJob, home, dispatch, now, enqueue, enabled, settled])
 
   // Boot: results an earlier process settled but never delivered.
   useEffect(() => {
+    const owner = current.current
+    if (!enabled || !owner) return
     let cancelled = false
     void listPending({ home, owner: sessionId })
       .then((entries) => {
         if (cancelled || entries.length === 0) return
         // Do not clobber a live settlement that raced the journal read.
-        enqueue(entries.filter((entry) => !queue.current.has(entry.runId)))
+        enqueue(entries.filter((entry) => !owner.live.has(entry.runId)))
+      })
+      .finally(() => {
+        if (!cancelled) {
+          owner.booting = false
+          owner.live.clear()
+        }
       })
       .catch(() => undefined)
     return () => {
       cancelled = true
     }
-  }, [listPending, home, sessionId, enqueue])
+  }, [listPending, home, sessionId, enqueue, enabled])
 
   // A run that settled mid-turn is delivered as soon as the session goes idle
   // (covers a goal/loop driver ending without a plain-turn drain).
@@ -289,5 +356,9 @@ export function useBackgroundResults(deps: UseBackgroundResultsDeps): UseBackgro
     if (idle) void attemptDelivery()
   }, [idle, attemptDelivery])
 
-  return { takeBackgroundResults, pendingCount, settleSeq }
+  return {
+    takeBackgroundResults,
+    pendingCount: counts.scope === scope ? counts.pending : 0,
+    settleSeq: counts.scope === scope ? counts.seq : 0,
+  }
 }

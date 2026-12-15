@@ -82,13 +82,17 @@ export function HooksOverlay({
       if (key.ctrl && input === "r") onRefresh()
       else if (key.ctrl && input === "e") onEdit("cognia")
       else if (key.ctrl && input === "l") onEdit("claude")
-      else if (input === " " && !query && selected?.source === "builtin") onToggle(selected)
+      else if ((key.tab || (input === " " && !query)) && selected?.source === "builtin")
+        onToggle(selected)
     },
     {
       isActive: !showingDetail,
       shouldHandle: (input, key) =>
         (key.ctrl && ["r", "e", "l"].includes(input)) ||
-        (!key.ctrl && !key.meta && input === " " && !query && selected?.source === "builtin"),
+        (!key.ctrl &&
+          !key.meta &&
+          (key.tab || (input === " " && !query)) &&
+          selected?.source === "builtin"),
     }
   )
 

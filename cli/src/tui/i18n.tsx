@@ -1,5 +1,7 @@
 import enContext from "@/i18n/messages/en/cliUiContext.json"
 import zhContext from "@/i18n/messages/zh-CN/cliUiContext.json"
+import enHostState from "@/i18n/messages/en/cliHostState.json"
+import zhHostState from "@/i18n/messages/zh-CN/cliHostState.json"
 import enHooks from "@/i18n/messages/en/cliUiHooks.json"
 import zhHooks from "@/i18n/messages/zh-CN/cliUiHooks.json"
 import React, { createContext, useContext, useMemo } from "react"
@@ -15,6 +17,8 @@ import zhDiff from "@/i18n/messages/zh-CN/cliUiDiff.json"
 import enStartup from "@/i18n/messages/en/cliUiStartup.json"
 import zhStartup from "@/i18n/messages/zh-CN/cliUiStartup.json"
 
+import enRewind from "@/i18n/messages/en/cliUiRewind.json"
+import zhRewind from "@/i18n/messages/zh-CN/cliUiRewind.json"
 import enSettings from "@/i18n/messages/en/cliUiSettings.json"
 import zhSettings from "@/i18n/messages/zh-CN/cliUiSettings.json"
 
@@ -30,6 +34,8 @@ const messages = {
     cliUiSettings: enSettings,
     cliUiHooks: enHooks,
     cliUiContext: enContext,
+    cliUiRewind: enRewind,
+    cliHostState: enHostState,
   },
   "zh-CN": {
     cliUiCommon: zhCommon,
@@ -40,6 +46,8 @@ const messages = {
     cliUiSettings: zhSettings,
     cliUiHooks: zhHooks,
     cliUiContext: zhContext,
+    cliUiRewind: zhRewind,
+    cliHostState: zhHostState,
   },
 }
 

@@ -8,15 +8,10 @@
  * App / reducer changes.
  */
 import { createCliTranslator, type CliLocale } from "../i18n"
+import { wrapMarkdownFence } from "../format/export"
 import { resultToText, toolResultLang } from "../format/result-render"
 import type { ToolCell } from "../state/types"
 import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
-
-function markdownFence(text: string, language: string): string {
-  const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length))
-  const fence = "`".repeat(Math.max(3, longestRun + 1))
-  return `${fence}${language}\n${text}\n${fence}`
-}
 
 function singleLine(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.replace(/\s+/g, " ").trim() : undefined
@@ -49,9 +44,9 @@ function formatBashResultBody(cell: ToolCell, header: string, locale?: CliLocale
     `## ${t("expandInvocation")}`,
     metadata.map((line) => `- ${line}`).join("\n"),
     `### ${t("expandCommand")}`,
-    markdownFence(command, "bash"),
+    wrapMarkdownFence(command, "bash"),
     `## ${t("expandOutput")}`,
-    markdownFence(output, "text"),
+    wrapMarkdownFence(output, "text"),
   ].join("\n\n")
 }
 
@@ -71,10 +66,10 @@ export function formatToolResultBody(cell: ToolCell, locale?: CliLocale): string
   const r = cell.result
   if (r == null) return `${header}\n\n${t("expandNoResult")}`
   if (typeof r !== "string") {
-    return `${header}\n\n\`\`\`json\n${resultToText(r)}\n\`\`\``
+    return `${header}\n\n${wrapMarkdownFence(resultToText(r), "json")}`
   }
   const lang = toolResultLang(cell.toolName, cell.input)
-  if (lang) return `${header}\n\n${markdownFence(r, lang)}`
+  if (lang) return `${header}\n\n${wrapMarkdownFence(r, lang)}`
   return `${header}\n\n${r}`
 }
 

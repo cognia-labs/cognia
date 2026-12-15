@@ -28,9 +28,14 @@ describe("parseCodexThemeName", () => {
     )
   })
 
-  it("returns null when there is no theme", () => {
+  it("returns null when there is no theme or TOML is malformed", () => {
     expect(parseCodexThemeName('[tui]\nfoo = "bar"')).toBeNull()
     expect(parseCodexThemeName("")).toBeNull()
+    expect(parseCodexThemeName("[tui\nbroken = =")).toBeNull()
+  })
+
+  it("handles inline TOML comments on section headers and values", () => {
+    expect(parseCodexThemeName('[tui] # comment\ntheme = "nord" # trailing')).toBe("nord")
   })
 })
 

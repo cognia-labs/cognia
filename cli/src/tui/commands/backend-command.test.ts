@@ -27,11 +27,15 @@ describe("backendChoices", () => {
     ])
   })
 
-  it("reads the real preset list by default", () => {
+  it("reads the real preset list by default, including OpenCode V2 and managed DeepSeek Harness presets (#13)", () => {
     const choices = backendChoices()
     expect(choices[0]).toBe(BUILTIN_BACKEND_ID)
     expect(choices).toContain("claude-code")
     expect(choices).toContain("codex-acp")
+    expect(choices).toContain("opencode-v2-service")
+    expect(choices).toContain("deepseek-harness-readonly")
+    expect(choices).toContain("deepseek-harness-workspace")
+    expect(choices).toContain("deepseek-harness-acp")
   })
 
   it("omits a preset that spawns no process", () => {
@@ -68,6 +72,11 @@ describe("/backend", () => {
     expect(run("codex")).toEqual({ kind: "backend", backend: "codex" })
     expect(run("codex-acp")).toEqual({ kind: "backend", backend: "codex-acp" })
     expect(run("  CLAUDE-CODE  ")).toEqual({ kind: "backend", backend: "claude-code" })
+    expect(run("opencode-v2-service")).toEqual({ kind: "backend", backend: "opencode-v2-service" })
+    expect(run("deepseek-harness-acp")).toEqual({
+      kind: "backend",
+      backend: "deepseek-harness-acp",
+    })
   })
 
   it("rejects an unknown id and lists the real choices", () => {

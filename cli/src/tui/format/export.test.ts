@@ -2,7 +2,9 @@ import {
   exportExtension,
   formatCellsAsMarkdown,
   formatTranscriptExport,
+  markdownFence,
   normalizeExportFormat,
+  wrapMarkdownFence,
 } from "./export"
 import type { TranscriptEntry } from "../../agent/transcript"
 import type { Cell } from "../state/types"
@@ -188,5 +190,14 @@ describe("formatCellsAsMarkdown", () => {
   it("returns an empty string when nothing is left to render", () => {
     expect(formatCellsAsMarkdown([])).toBe("")
     expect(formatCellsAsMarkdown([{ id: "1", kind: "notice", message: "x" }])).toBe("")
+  })
+})
+
+describe("markdownFence / wrapMarkdownFence", () => {
+  it("uses at least 3 backticks and outgrows any embedded backtick run", () => {
+    expect(markdownFence("plain")).toBe("```")
+    expect(markdownFence("```ts\nconst x = 1\n```")).toBe("````")
+    expect(wrapMarkdownFence("const x = 1", "ts")).toBe("```ts\nconst x = 1\n```")
+    expect(wrapMarkdownFence("```\nhi\n```", "md")).toBe("````md\n```\nhi\n```\n````")
   })
 })

@@ -243,6 +243,7 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
   const settingsHooks =
     params.settingsHooks ??
     createToolHostSettingsHooks({
+      pluginTools: session.sendOptions.pluginTools ?? [],
       sessionId: session.sessionId,
       cwd: session.cwd,
       ...(params.hookAgentRef ? { agentRef: params.hookAgentRef } : {}),

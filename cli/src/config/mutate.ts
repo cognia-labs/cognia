@@ -9,8 +9,10 @@ import path from "node:path"
 
 import {
   cliConfigFileSchema,
+  type AutosuggestConfig,
   type CliConfigFile,
   type CliLoggingConfig,
+  type CliSandboxConfig,
   type ClipboardConfig,
   type EditorConfig,
   type GitWorkflowConfig,
@@ -20,6 +22,7 @@ import {
   type SubagentModelOverride,
 } from "./schema"
 import { userConfigPath, type FileReader } from "./load"
+import { writeAtomicFile } from "./credentials"
 import type { BuiltinToolsConfig } from "@cognia/agent-config-types"
 
 export interface ConfigMutateFs {
@@ -37,14 +40,16 @@ export const realConfigMutateFs: ConfigMutateFs = {
       throw err
     }
   },
-  write: (p, content) => fs.writeFileSync(p, content),
-  mkdirp: (dir) => fs.mkdirSync(dir, { recursive: true }),
+  write: (p, content) => writeAtomicFile(p, content, 0o600),
+  mkdirp: (dir) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 }),
 }
 
 /** Top-level scalar keys editable via `config set`. */
 export const SETTABLE_KEYS = [
   "provider",
   "agentBackend",
+  "engine",
+  "engineMode",
   "model",
   "systemPrompt",
   "permissionMode",
@@ -57,6 +62,7 @@ export const SETTABLE_KEYS = [
   "skillLoadMode",
   "locale",
   "layout",
+  "sidebar",
   "mouse",
   "selection",
 ] as const
@@ -100,7 +106,9 @@ export function setConfigValue(
     throw new Error(`unknown config key "${key}" — settable: ${SETTABLE_KEYS.join(", ")}`)
   }
   const current = readUserConfig(home, fsx)
-  const merged = cliConfigFileSchema.parse({ ...current, [key]: value })
+  const scalar =
+    key === "sidebar" && (value === "true" || value === "false") ? value === "true" : value
+  const merged = cliConfigFileSchema.parse({ ...current, [key]: scalar })
   const target = userConfigPath(home)
   fsx.mkdirp(path.dirname(target))
   fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
@@ -199,6 +207,37 @@ export function setProviderBaseURL(
 }
 
 /**
+ * Set (or clear) a provider's default named account in `config.json`'s
+ * `providers[providerId].account`. Passing `null` clears the selection.
+ * Validates the merged file before writing; returns the absolute path.
+ */
+export function setProviderAccount(
+  home: string,
+  providerId: string,
+  account: string | null,
+  fsx: ConfigMutateFs = realConfigMutateFs
+): string {
+  const id = providerId.trim()
+  if (!id) throw new Error("provider id is required")
+  const current = readUserConfig(home, fsx)
+  const providers = { ...current.providers }
+  const existing = providers[id] ?? {}
+  if (account === null) {
+    const { account: _dropped, ...rest } = existing
+    providers[id] = rest
+  } else {
+    const trimmed = account.trim()
+    if (!trimmed) throw new Error("provider account name is required")
+    providers[id] = { ...existing, account: trimmed }
+  }
+  const merged = cliConfigFileSchema.parse({ ...current, providers })
+  const target = userConfigPath(home)
+  fsx.mkdirp(path.dirname(target))
+  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
+  return target
+}
+
+/**
  * Record how much of the user's own Pi stack a Cognia Pi session may load
  * (`agentBackends[<preset>].piExtensionPolicy`, ADR-0119).
  *
@@ -242,13 +281,7 @@ export function setStatusBarConfig(
   patch: StatusBarConfig,
   fsx: ConfigMutateFs = realConfigMutateFs
 ): string {
-  const current = readUserConfig(home, fsx)
-  const statusBar = { ...current.statusBar, ...patch }
-  const merged = cliConfigFileSchema.parse({ ...current, statusBar })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return mergeNestedConfig(home, "statusBar", patch, fsx)
 }
 
 /**
@@ -261,13 +294,7 @@ export function setMascotConfig(
   patch: MascotConfig,
   fsx: ConfigMutateFs = realConfigMutateFs
 ): string {
-  const current = readUserConfig(home, fsx)
-  const mascot = { ...current.mascot, ...patch }
-  const merged = cliConfigFileSchema.parse({ ...current, mascot })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return mergeNestedConfig(home, "mascot", patch, fsx)
 }
 
 /**
@@ -302,13 +329,7 @@ export function setRenderConfig(
   patch: RenderConfig,
   fsx: ConfigMutateFs = realConfigMutateFs
 ): string {
-  const current = readUserConfig(home, fsx)
-  const render = { ...current.render, ...patch }
-  const merged = cliConfigFileSchema.parse({ ...current, render })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return mergeNestedConfig(home, "render", patch, fsx)
 }
 
 /**
@@ -421,7 +442,7 @@ export type BooleanFlagKey = (typeof BOOLEAN_FLAG_KEYS)[number]
 /**
  * Set one top-level boolean flag in `config.json` (the dormant `webTools` /
  * `skillTool` / `slashCommandTool` / `externalSkills` toggles that previously
- * could only be edited by hand). {@link setConfigValue} only handles strings.
+ * could only be edited by hand).
  */
 export function setBooleanFlag(
   home: string,
@@ -482,9 +503,26 @@ export function setClipboardConfig(
   patch: ClipboardConfig,
   fsx: ConfigMutateFs = realConfigMutateFs
 ): string {
+  return mergeNestedConfig(home, "clipboard", patch, fsx)
+}
+
+/** Merge a sparse patch into a nested object key of `config.json`, dropping
+ * `undefined` entries so the file stays minimal and defaults resolve cleanly. */
+function mergeNestedConfig<
+  K extends
+    "statusBar" | "mascot" | "render" | "clipboard" | "git" | "logging" | "autosuggest" | "sandbox",
+  V extends NonNullable<CliConfigFile[K]>,
+>(home: string, key: K, patch: Partial<V>, fsx: ConfigMutateFs = realConfigMutateFs): string {
   const current = readUserConfig(home, fsx)
-  const clipboard = { ...current.clipboard, ...patch }
-  return writeMergedConfig(home, { ...current, clipboard }, fsx)
+  const merged = { ...(current[key] as Partial<V> | undefined), ...patch }
+  for (const field of Object.keys(merged) as (keyof V)[]) {
+    if (merged[field] === undefined) delete merged[field]
+  }
+  return writeMergedConfig(
+    home,
+    { ...current, [key]: Object.keys(merged).length ? merged : undefined },
+    fsx
+  )
 }
 
 /**
@@ -498,17 +536,7 @@ export function setGitWorkflowConfig(
   patch: GitWorkflowConfig,
   fsx: ConfigMutateFs = realConfigMutateFs
 ): string {
-  const current = readUserConfig(home, fsx)
-  const git = { ...current.git, ...patch }
-  // Drop cleared keys so the file stays sparse (defaults resolve at read time).
-  for (const k of Object.keys(git) as (keyof GitWorkflowConfig)[]) {
-    if (git[k] === undefined) delete git[k]
-  }
-  return writeMergedConfig(
-    home,
-    { ...current, git: Object.keys(git).length ? git : undefined },
-    fsx
-  )
+  return mergeNestedConfig(home, "git", patch, fsx)
 }
 
 /**
@@ -522,16 +550,25 @@ export function setLoggingConfig(
   patch: CliLoggingConfig,
   fsx: ConfigMutateFs = realConfigMutateFs
 ): string {
-  const current = readUserConfig(home, fsx)
-  const logging = { ...current.logging, ...patch }
-  for (const k of Object.keys(logging) as (keyof CliLoggingConfig)[]) {
-    if (logging[k] === undefined) delete logging[k]
-  }
-  return writeMergedConfig(
-    home,
-    { ...current, logging: Object.keys(logging).length ? logging : undefined },
-    fsx
-  )
+  return mergeNestedConfig(home, "logging", patch, fsx)
+}
+
+/** Merge an inline-autosuggest patch (`local` / `ai` / `agent` / `debounceMs`). */
+export function setAutosuggestConfig(
+  home: string,
+  patch: Partial<AutosuggestConfig>,
+  fsx: ConfigMutateFs = realConfigMutateFs
+): string {
+  return mergeNestedConfig(home, "autosuggest", patch, fsx)
+}
+
+/** Merge an OS/microvm sandbox patch (`enabled` / `tier`). */
+export function setSandboxConfig(
+  home: string,
+  patch: Partial<CliSandboxConfig>,
+  fsx: ConfigMutateFs = realConfigMutateFs
+): string {
+  return mergeNestedConfig(home, "sandbox", patch, fsx)
 }
 
 /** Top-level string-array keys editable from the settings panel. */
@@ -609,9 +646,41 @@ export interface CustomThemePayload {
   overrides?: Record<string, string>
 }
 
+const CUSTOM_THEME_SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/i
+
+/** Whether `slug` is a safe single-segment custom theme name (no path traversal). */
+export function isValidThemeSlug(slug: string): boolean {
+  return CUSTOM_THEME_SLUG.test(slug) && !slug.includes("..")
+}
+
+/**
+ * Resolve `<baseDir>/themes/<slug>.json` after rejecting path-traversal slugs.
+ * Returns `null` when `slug` is invalid or would escape `<baseDir>/themes`.
+ */
+export function resolveCustomThemePath(baseDir: string, slug: string): string | null {
+  if (!isValidThemeSlug(slug)) return null
+  const themesDir = path.resolve(baseDir, "themes")
+  const resolved = path.resolve(themesDir, `${slug}.json`)
+  const rel = path.relative(themesDir, resolved)
+  if (
+    rel === "" ||
+    rel === ".." ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel) ||
+    path.dirname(resolved) !== themesDir
+  ) {
+    return null
+  }
+  return path.join(baseDir, "themes", `${slug}.json`)
+}
+
 /** Absolute path of a custom theme file: `<home>/themes/<slug>.json`. */
 export function customThemePath(home: string, slug: string): string {
-  return path.join(home, "themes", `${slug}.json`)
+  const resolved = resolveCustomThemePath(home, slug)
+  if (resolved === null) {
+    throw new Error(`invalid custom theme slug "${slug}"`)
+  }
+  return resolved
 }
 
 /**

@@ -22,6 +22,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 
+import { openProxyLedger } from "../../proxy-ledger"
 import { digestAnthropicRequest } from "@/lib/ai/replay/normalize-anthropic-request"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import type { ReplayTapeV1 } from "@cognia/agent-config-types/model-request-surface"
@@ -186,17 +187,36 @@ export function createRecordingProxy(options: RecordingProxyOptions = {}): Recor
       }
     }
 
-    const upstreamResponse = await fetchImpl(`${upstream}${apiPath}`, {
-      method: request.method ?? "POST",
-      headers,
-      body: rawBody.length > 0 ? rawBody : undefined,
-    })
-
-    const responseBody = await upstreamResponse.text()
+    const billable = request.method === "POST" && apiPath.split("?")[0] === "/v1/messages"
+    const reserve = billable ? await openProxyLedger(response) : null
+    const attempt = await reserve?.(provider, rawBody, response)
+    if (response.writableEnded || response.destroyed) return
+    const abort = new AbortController()
+    if (attempt) {
+      response.once("close", () => {
+        if (!response.writableEnded) abort.abort()
+      })
+    }
+    let upstreamResponse: Response
+    let responseBody: string
+    try {
+      upstreamResponse = await fetchImpl(`${upstream}${apiPath}`, {
+        method: request.method ?? "POST",
+        headers,
+        body: rawBody.length > 0 ? rawBody : undefined,
+        ...(attempt ? { signal: abort.signal } : {}),
+      })
+      responseBody = await upstreamResponse.text()
+      attempt?.observe(Buffer.from(responseBody))
+      await attempt?.finish(upstreamResponse.status)
+    } catch (error) {
+      await attempt?.finish()
+      throw error
+    }
 
     // Only Messages calls carry a request surface worth taping; anything else
     // (token counting, model listing) is proxied without being recorded.
-    if (apiPath.startsWith("/v1/messages") && rawBody.length > 0) {
+    if (billable && rawBody.length > 0) {
       const purposeHeader = headers[REPLAY_PURPOSE_HEADER]
       const purpose = (purposeHeader as ModelRequestPurpose | undefined) ?? "turn"
       try {
@@ -225,7 +245,8 @@ export function createRecordingProxy(options: RecordingProxyOptions = {}): Recor
 
     const outHeaders: Record<string, string> = {}
     upstreamResponse.headers.forEach((value, name) => {
-      if (!HOP_BY_HOP.has(name.toLowerCase())) outHeaders[name] = value
+      if (!HOP_BY_HOP.has(name.toLowerCase()) && !name.toLowerCase().startsWith("x-cognia-"))
+        outHeaders[name] = value
     })
     response.writeHead(upstreamResponse.status, outHeaders)
     response.end(responseBody)

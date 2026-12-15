@@ -80,6 +80,8 @@ export interface TerminalModes {
 export interface ConversationSession {
   /** The reconstructed screen, one string per visible row. */
   rows(): string[]
+  /** Zero-based physical terminal coordinates. */
+  cursor(): { row: number; column: number }
   /** The reconstructed screen as text. */
   screen(): string
   /** The screen with whitespace collapsed, for a phrase a narrow terminal wrapped. */
@@ -270,6 +272,7 @@ export async function runConversation(
 
   const session: ConversationSession = {
     rows: () => screen.lines(),
+    cursor: () => screen.cursor,
     screen: () => screen.text(),
     flat: () => screen.flatText(),
     modes,

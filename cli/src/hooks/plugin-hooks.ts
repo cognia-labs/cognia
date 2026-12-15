@@ -15,6 +15,7 @@
  * `<cwd>/.cognia/plugins` root must only be passed in once the folder is
  * trusted (see `resolve-hooks-config.ts`).
  */
+import fs from "node:fs"
 import path from "node:path"
 
 import {
@@ -26,7 +27,7 @@ import {
 
 import type { HookLayer } from "@cognia/hooks-kernel"
 
-import type { FileReader } from "./load-hooks"
+import { readLayer, type FileReader } from "./load-hooks"
 
 /** Lists directory entry names; missing/unreadable dirs yield `[]`. */
 export type DirLister = (dir: string) => string[]
@@ -60,34 +61,65 @@ interface ManifestHookContribution {
   hooks: Record<string, unknown>
 }
 
-/**
- * Parse one installed plugin's manifest and extract its `commandHooks` block.
- * Returns `null` for a manifest that cannot be read or is not gated — a broken
- * plugin manifest must never take the hook pipeline down with it.
- */
-function readPluginHooks(dir: string, readFile: FileReader): ManifestHookContribution | null {
-  let text: string | null = null
-  for (const name of MANIFEST_FILES) {
-    try {
-      text = readFile(path.join(dir, name))
-    } catch {
-      return null
-    }
-    if (text != null) break
-  }
-  if (text == null) return null
-  let manifest: Record<string, unknown>
-  try {
-    manifest = JSON.parse(text) as Record<string, unknown>
-  } catch {
-    return null
-  }
+function commandHooks(dir: string, layer: HookLayer): ManifestHookContribution | null {
+  const manifest = layer.settings as Record<string, unknown>
   if (typeof manifest.id !== "string" || !manifest.id) return null
   const capabilities = Array.isArray(manifest.capabilities) ? manifest.capabilities : []
   if (!capabilities.includes("command-hooks")) return null
   const hooks = manifest.commandHooks
   if (hooks === null || typeof hooks !== "object" || Array.isArray(hooks)) return null
   return { id: manifest.id, dir, hooks: hooks as Record<string, unknown> }
+}
+
+type ManifestSnapshot = Map<
+  string,
+  { revision: string; contribution: ManifestHookContribution | null }
+>
+
+/** The broker keeps only the previous scan's hook contributions. Roots,
+ * disabled ids and each file's revision are checked on every dispatch.
+ */
+export function createPluginHookLayerResolver() {
+  let previous: ManifestSnapshot = new Map()
+  return (deps: ResolvePluginHooksDeps) => {
+    const current: ManifestSnapshot = new Map()
+    const layers = resolvePluginHookLayers(deps, { previous, current })
+    previous = current
+    return layers
+  }
+}
+
+/** Keep a broken manifest's diagnostic separate from its siblings. */
+function readPluginHooks(
+  dir: string,
+  readFile: FileReader,
+  cache?: { previous: ManifestSnapshot; current: ManifestSnapshot }
+): ManifestHookContribution | HookLayer | null {
+  for (const name of MANIFEST_FILES) {
+    const file = path.join(dir, name)
+    let revision: string | undefined
+    if (cache) {
+      try {
+        const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false })
+        if (!stat) continue
+        revision = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":")
+      } catch {
+        // Let the ordinary reader report an unreadable file, never reuse it.
+      }
+      const saved = cache.previous.get(file)
+      if (saved && saved.revision === revision) {
+        cache.current.set(file, saved)
+        return saved.contribution
+      }
+    }
+    const layer = readLayer("plugin", file, { readFile })
+    if (!layer) continue
+    if (layer.failure) return layer
+    const contribution = commandHooks(dir, layer)
+    if (cache && revision) cache.current.set(file, { revision, contribution })
+    return contribution
+  }
+  return null
 }
 
 /**
@@ -119,14 +151,21 @@ function bindGroup(group: unknown, dir: string, shell: HookCommandShell): unknow
  * bind to each plugin's own install dir, written for the shell in `command`
  * strings and raw elsewhere.
  */
-export function resolvePluginHookLayers(deps: ResolvePluginHooksDeps): HookLayer[] {
+export function resolvePluginHookLayers(
+  deps: ResolvePluginHooksDeps,
+  cache?: { previous: ManifestSnapshot; current: ManifestSnapshot }
+): HookLayer[] {
   const layers: HookLayer[] = []
   const seen = new Set<string>()
   const shell = deps.shell ?? hostHookCommandShell()
   for (const pluginsDir of deps.pluginDirs) {
     for (const entry of deps.readDir(pluginsDir).sort()) {
-      const contribution = readPluginHooks(path.join(pluginsDir, entry), deps.readFile)
+      const contribution = readPluginHooks(path.join(pluginsDir, entry), deps.readFile, cache)
       if (!contribution) continue
+      if ("source" in contribution) {
+        layers.push(contribution)
+        continue
+      }
       if (deps.disabled?.has(contribution.id)) continue
       if (seen.has(contribution.id)) continue
       seen.add(contribution.id)

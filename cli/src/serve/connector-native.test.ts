@@ -81,6 +81,25 @@ async function post(
   })
   return { status: response.status, body: await response.text() }
 }
+async function postWithIngestDecision(
+  wire: ConnectorLoopback,
+  events: Array<{ topic: string; payload: Record<string, unknown> }>,
+  id: string,
+  body: string,
+  headers: Record<string, string>,
+  ack: boolean
+) {
+  const index = events.length
+  const pending = post(wire, id, body, headers)
+  await waitFor(() => events.length > index, "native ingest request")
+  const callbackId = events[index].payload._cognia_ingest_ack_id
+  expect(callbackId).toEqual(expect.any(String))
+  expect(
+    await wire.native!.call("connectors_lark_callback_respond", { callbackId, response: { ack } })
+  ).toBe(true)
+  return pending
+}
+
 const oaQuery = (token = "oa-token") => `?timestamp=1&nonce=n&signature=${sha1(token, "1", "n")}`
 
 nativeOnly("production Rust connector bridge with real isolated encrypted persistence", () => {
@@ -415,7 +434,12 @@ nativeOnly("production Rust connector bridge with real isolated encrypted persis
       const dispatch = JSON.stringify({ op: 0, id: "fence", d: { content: "hello" } })
       expect((await post(wire, "qq", dispatch, headers(dispatch))).status).toBe(200)
       await waitFor(() => events.length > 0, "QQ dispatch fence")
-      expect(events).toEqual([{ topic: "connectors://webhook/qq", payload: JSON.parse(dispatch) }])
+      expect(events).toEqual([
+        {
+          topic: "connectors://webhook/qq",
+          payload: { ...JSON.parse(dispatch), __cogniaIngressId: expect.any(String) },
+        },
+      ])
     })
   })
 
@@ -477,26 +501,50 @@ nativeOnly("production Rust connector bridge with real isolated encrypted persis
           (await post(wire, "account-A", kind === "telegram" ? body : body + " ", tampered)).status
         ).toBe(401)
         expect((await post(wire, "account-B", body, headers)).status).toBe(401)
-        const accepted = await post(wire, "account-A", body, headers)
+        const needsAck = ["telegram", "slack", "lark"].includes(kind)
+        if (needsAck) {
+          const refused = await postWithIngestDecision(
+            wire,
+            events,
+            "account-A",
+            body,
+            headers,
+            false
+          )
+          expect(refused.status).toBe(503)
+          expect(events).toHaveLength(1)
+          events.length = 0
+        }
+        const accepted = needsAck
+          ? await postWithIngestDecision(wire, events, "account-A", body, headers, true)
+          : await post(wire, "account-A", body, headers)
         expect(accepted.status).toBe(200)
         if (kind === "discord")
           expect(JSON.parse(accepted.body)).toMatchObject({ type: 4, data: { flags: 64 } })
         if (kind === "qq-official") expect(JSON.parse(accepted.body)).toEqual({ op: 12, d: 0 })
         await waitFor(() => events.length > 0, "accepted native webhook fence")
         expect(events).toEqual([
-          { topic: "connectors://webhook/account-A", payload: JSON.parse(body) },
+          {
+            topic: "connectors://webhook/account-A",
+            payload: {
+              ...JSON.parse(body),
+              ...(needsAck ? { _cognia_ingest_ack_id: expect.any(String) } : {}),
+              ...(kind === "qq-official" ? { __cogniaIngressId: expect.any(String) } : {}),
+            },
+          },
         ])
       })
     }
   )
 
-  it("keeps Lark replay identity scoped per adapter and rejects exact replay", async () => {
+  it("keeps Lark replay identity scoped per adapter and acknowledges duplicates without re-emission", async () => {
     await fixture(async (wire, events) => {
       for (const id of ["A", "B"]) await register(wire, id, "lark", { verificationToken: "token" })
       const body = JSON.stringify({ header: { token: "token", event_id: "shared" }, event: {} })
+      expect((await postWithIngestDecision(wire, events, "A", body, {}, true)).status).toBe(200)
       expect((await post(wire, "A", body)).status).toBe(200)
-      expect((await post(wire, "A", body)).status).toBe(401)
-      expect((await post(wire, "B", body)).status).toBe(200)
+      expect(events).toHaveLength(1)
+      expect((await postWithIngestDecision(wire, events, "B", body, {}, true)).status).toBe(200)
       await waitFor(() => events.length === 2, "two account-scoped Lark callbacks")
       expect(events.map((event) => event.topic)).toEqual([
         "connectors://webhook/A",

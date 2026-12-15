@@ -11,6 +11,7 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { isPathContainedIn, readTextFileOrNull, writeTextFile } from "../fs-helpers"
 import { planIdFromFile, planTitle } from "./plan"
 
 export interface PlanStoreDeps {
@@ -22,6 +23,58 @@ export interface PlanStoreDeps {
   mtime?: (absPath: string) => number
   /** Remove a saved plan file; returns true when it was removed. */
   unlink?: (absPath: string) => boolean
+  /** Resolve symlinks for containment checks (defaults to `fs.realpathSync`). */
+  realpath?: (absPath: string) => string
+}
+
+const PLAN_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
+
+/** Whether `id` is a safe single-segment plan identifier (no path traversal). */
+export function isValidPlanId(id: string): boolean {
+  return PLAN_ID_PATTERN.test(id) && !id.includes("..")
+}
+
+/**
+ * Resolve `<home>/plans/<id>.md` after validating `id` and verifying both
+ * lexical and (on real fs / injected `realpath`) symlink containment.
+ */
+export function resolvePlanPath(home: string, id: string, deps: PlanStoreDeps = {}): string | null {
+  const key = id.trim()
+  if (!isValidPlanId(key)) return null
+  const dir = plansDir(home)
+  const resolvedDir = path.resolve(dir)
+  const abs = path.join(dir, `${key}.md`)
+  const resolvedTarget = path.resolve(abs)
+  if (!isPathContainedIn(resolvedDir, resolvedTarget, { directChildOnly: true })) return null
+
+  const useRealFs = !deps.readFile && !deps.unlink && !deps.writeFile
+  const realpath = deps.realpath ?? (useRealFs ? (p: string) => fs.realpathSync(p) : undefined)
+  if (realpath) {
+    let realDir: string
+    try {
+      realDir = realpath(dir)
+    } catch {
+      return abs
+    }
+    try {
+      const realTarget = realpath(abs)
+      if (!isPathContainedIn(realDir, realTarget)) return null
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        // Reject dangling symlinks inside plansDir rather than letting unlink/write touch them.
+        if (useRealFs) {
+          try {
+            if (fs.lstatSync(abs).isSymbolicLink()) return null
+          } catch {
+            // Truly absent file — allowed (callers handle ENOENT / create new file).
+          }
+        }
+        return abs
+      }
+      return null
+    }
+  }
+  return abs
 }
 
 /** A saved plan's metadata, as listed by `/plan list`. */
@@ -38,24 +91,12 @@ export function plansDir(home: string): string {
   return path.join(home, "plans")
 }
 
-const defaultRead = (absPath: string): string | null => {
-  try {
-    return fs.readFileSync(absPath, "utf8")
-  } catch {
-    return null
-  }
-}
-
 const defaultReadDir = (dir: string): string[] => {
   try {
     return fs.readdirSync(dir)
   } catch {
     return []
   }
-}
-
-const defaultWrite = (absPath: string, data: string): void => {
-  fs.writeFileSync(absPath, data, "utf8")
 }
 
 const defaultMkdir = (dir: string): void => {
@@ -89,11 +130,13 @@ export function savePlan(
   raw: string,
   deps: PlanStoreDeps = {}
 ): string | null {
+  if (!fileName.endsWith(".md")) return null
+  const abs = resolvePlanPath(home, fileName.slice(0, -3), deps)
+  if (abs === null) return null
   const dir = plansDir(home)
-  const abs = path.join(dir, fileName)
   try {
     ;(deps.mkdir ?? defaultMkdir)(dir)
-    ;(deps.writeFile ?? defaultWrite)(abs, raw)
+    ;(deps.writeFile ?? writeTextFile)(abs, raw)
     return abs
   } catch {
     return null
@@ -103,34 +146,37 @@ export function savePlan(
 /** List saved plans, newest first. */
 export function listPlans(home: string, deps: PlanStoreDeps = {}): PlanSummary[] {
   const dir = plansDir(home)
-  const read = deps.readFile ?? defaultRead
+  const read = deps.readFile ?? readTextFileOrNull
   const mtime = deps.mtime ?? defaultMtime
   const files = (deps.readDir ?? defaultReadDir)(dir).filter((f) => f.endsWith(".md"))
-  const summaries = files.map((file) => {
-    const abs = path.join(dir, file)
-    return {
-      id: planIdFromFile(file),
+  const summaries: PlanSummary[] = []
+  for (const file of files) {
+    const id = planIdFromFile(file)
+    const abs = resolvePlanPath(home, id, deps)
+    if (abs === null) continue
+    summaries.push({
+      id,
       title: planTitle(read(abs) ?? ""),
       savedAt: mtime(abs),
-    }
-  })
+    })
+  }
   // Newest first; ties (or missing mtimes) fall back to a stable reverse-name
   // sort so the most recently named plan still leads.
   return summaries.sort((a, b) => b.savedAt - a.savedAt || (a.id < b.id ? 1 : -1))
 }
 
-/** Load one saved plan's raw markdown, or `null` when absent/unreadable. */
+/** Load one saved plan's raw markdown, or `null` when absent/unreadable/invalid. */
 export function loadPlan(home: string, id: string, deps: PlanStoreDeps = {}): string | null {
-  const abs = path.join(plansDir(home), `${id}.md`)
-  return (deps.readFile ?? defaultRead)(abs)
+  const abs = resolvePlanPath(home, id, deps)
+  if (abs === null) return null
+  return (deps.readFile ?? readTextFileOrNull)(abs)
 }
 
 /** Delete one saved plan by id. Returns true when a file was removed (false when
- * it was absent or the unlink failed) — best-effort, never throws. */
+ * it was absent, invalid, or the unlink failed) — best-effort, never throws. */
 export function deletePlan(home: string, id: string, deps: PlanStoreDeps = {}): boolean {
-  const key = id.trim()
-  if (!key) return false
-  const abs = path.join(plansDir(home), `${key}.md`)
+  const abs = resolvePlanPath(home, id, deps)
+  if (abs === null) return false
   return (deps.unlink ?? defaultUnlink)(abs)
 }
 

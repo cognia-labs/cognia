@@ -140,6 +140,7 @@ describe("cognia eval command", () => {
 
   it.each([
     ["completed", "recommended", 0],
+    ["completed", undefined, 2],
     ["completed", "no_conclusion", 2],
     ["failed", undefined, 1],
     ["interrupted", undefined, 1],
@@ -197,7 +198,8 @@ describe("cognia eval command", () => {
       expect.objectContaining({ project: expect.objectContaining({ id: "project-1" }) }),
       "state.json"
     )
-    expect(writeJson).toHaveBeenCalledWith("state.json", { status: "completed" })
+    // The executor owns the atomic checkpoint and journal. A second writer could overwrite newer evidence.
+    expect(writeJson).not.toHaveBeenCalled()
   })
 
   it("requires an export password before writing a replay bundle", async () => {
@@ -287,7 +289,7 @@ describe("cognia eval command", () => {
     expect(run.stderr.join(" ")).toContain("--checkpoint")
   })
 
-  it("exports credential-free JSON, CSV, HTML, and encrypted replay formats", async () => {
+  it("requires explicit opt-in for the plaintext companions of an encrypted replay", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "cognia-eval-export-"))
     const prefix = path.join(directory, "report")
     const output = sink()
@@ -324,7 +326,7 @@ describe("cognia eval command", () => {
           subcommand: "export",
           positionals: [path.join(directory, "checkpoint.json")],
           rest: [],
-          flags: { output: prefix, password: "strong password" },
+          flags: { output: prefix, password: "strong password", plaintext: true },
           help: false,
           version: false,
         },
@@ -339,6 +341,53 @@ describe("cognia eval command", () => {
     })
   })
 
+  it("creates only encrypted evidence by default, with no partial plaintext on errors", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "eval-bundle-"))
+    const prefix = path.join(directory, "evidence")
+    const args = {
+      command: "eval",
+      subcommand: "export",
+      positionals: ["checkpoint.json"],
+      rest: [],
+      flags: { output: prefix, password: "strong password" },
+      help: false,
+      version: false,
+    }
+    const checkpoint = {
+      projectId: "proj",
+      status: "completed",
+      outcome: "recommended",
+      samples: [{ output: "private text" }],
+    }
+    const output = sink()
+    expect(await evalCommand(args, { out: output.out }, { readJson: async () => checkpoint })).toBe(
+      1
+    )
+    for (const ext of ["csv", "json", "html", "cognia-eval"])
+      await expect(readFile(prefix + "." + ext)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(
+      await evalCommand(
+        args,
+        { out: output.out },
+        {
+          readJson: async () => ({
+            ...checkpoint,
+            portableProject: {
+              name: "P",
+              mode: "model",
+              datasetDigest: "digest",
+              variants: [{ id: "v", name: "V" }],
+              appVersion: "1",
+              randomSeed: 1,
+            },
+          }),
+        }
+      )
+    ).toBe(0)
+    for (const ext of ["csv", "json", "html"])
+      await expect(readFile(prefix + "." + ext)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(await readFile(prefix + ".cognia-eval", "utf8")).not.toContain("private text")
+  })
   it("writes live replay recordings only as password-encrypted bundles", async () => {
     const output = sink()
     const writeJson = jest.fn(async (_pathname: string, _value: unknown) => {})
@@ -633,3 +682,57 @@ describe("cognia eval command", () => {
     expect(failed.stderr.join(" ")).toContain("execution failed")
   })
 })
+
+it.each(["missing", "foreign", "slot", "duplicate"])(
+  "rejects a %s case plan before a run or preflight can succeed",
+  async (problem) => {
+    const p = project()
+    p.dataset.caseIds = ["x", "y"]
+    p.dataset.holdoutCaseIds = []
+    p.variants.forEach((v) => {
+      v.isLocal = true
+    })
+    const cases = [
+      { id: "x", datasetId: p.dataset.datasetId, input: "first", inputVars: { name: "Ada" } },
+      { id: "y", input: "second", datasetId: p.dataset.datasetId },
+    ]
+    if (problem === "missing") cases.pop()
+    if (problem === "foreign") cases[1].datasetId = "another"
+    if (problem === "duplicate") p.variants[1].id = "a"
+    if (problem === "slot")
+      p.variants[0].parameters = {
+        promptSlot: {
+          promptId: "slot",
+          versions: ["draft"],
+          template: "{{name}}",
+          templateDigest: "d",
+          variables: [{ name: "name", required: true, maxChars: 20 }],
+        },
+      }
+    const executeProject = jest.fn().mockResolvedValue({ exitCode: 0 })
+    for (const subcommand of ["preflight", "run"]) {
+      const { out, stdout } = sink()
+      expect(
+        await evalCommand(
+          {
+            command: "eval",
+            subcommand,
+            positionals: ["project.json"],
+            rest: [],
+            help: false,
+            version: false,
+            flags: { checkpoint: "state.json" },
+          },
+          { out },
+          { readJson: async () => ({ project: p, cases }), executeProject }
+        )
+      ).toBe(2)
+      expect(JSON.parse(stdout[0]).issues).toContainEqual(
+        expect.objectContaining({
+          code: problem === "duplicate" ? "VARIANT_ID_INVALID" : "CASE_PLAN_INVALID",
+        })
+      )
+    }
+    expect(executeProject).not.toHaveBeenCalled()
+  }
+)

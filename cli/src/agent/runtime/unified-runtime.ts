@@ -50,7 +50,12 @@ import {
 import { externalAgentWorkspaceCaptureSupport } from "@/lib/task-workspace/capture-support"
 import { getPresetConfig } from "@/lib/ai/agent/external/config/presets"
 import type { ResolvedConfig } from "../../config/schema"
-import { createAgentSession, type AgentSession, type AgentSessionParams } from "../session-runner"
+import {
+  createAgentSession,
+  type AgentSession,
+  type AgentSessionParams,
+  type CliRuntimeIdentity,
+} from "../session-runner"
 import { createExternalAgentSession } from "../external-agent-session"
 import { mintSessionId } from "../run"
 import { createTransientTranscriptFs } from "../transcript"
@@ -86,6 +91,9 @@ export const HEADLESS_HOST_REF = "headless-agent-host"
 export type UnifiedWorkspaceCaptureLease = WorkerWorkspaceCaptureLease
 
 export interface UnifiedTurnParams {
+  /** Abort before dispatch if the resolved provider base URL differs. */
+  expectedEndpoint?: string
+  requireTrustedWorkspace?: boolean
   config: ResolvedConfig
   prompt: string
   gate: PermissionResponder
@@ -180,7 +188,14 @@ export interface UnifiedTurnParams {
   workspaceCaptureLease?: UnifiedWorkspaceCaptureLease
 }
 
+export interface ObservedCliTurn extends CliRuntimeIdentity {
+  pruneCount: number
+  costUsd: number | null
+  costSource: "reported" | "estimated" | "unknown"
+}
+
 export interface UnifiedTurnResult {
+  observed?: ObservedCliTurn
   result: AgentRunResultV1
   /** Envelopes emitted by the FINAL attempt, in order. */
   envelopes: readonly import("@cognia/agent-config-types/agent-execution").AgentEventEnvelope[]
@@ -386,6 +401,9 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
   let lastEmitter: EnvelopeEmitter | null = null
   let text = ""
   let usage: AgentRunUsage | undefined
+  let runtime: CliRuntimeIdentity | undefined
+  let pruneCount = 0
+  let observed: ObservedCliTurn | undefined
   let nativeSessionId: string | undefined
   let structuredOutput: unknown
   let failure: AgentStructuredError | undefined
@@ -466,6 +484,10 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
           providerSessionKey({
             sessionId,
             backendId: backend.id,
+            provider: params.config.provider,
+            engine: params.config.engine,
+            engineMode: params.config.engineMode,
+            aiSdkRuntime: params.config.aiSdkRuntime,
             ...(params.config.model ? { model: params.config.model } : {}),
             cwd: params.config.cwd,
           }) + (persist ? "" : "\u0000no-session"),
@@ -501,6 +523,14 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
       }
       try {
         const captured = await session.send(params.prompt, {
+          ...(params.expectedEndpoint ? { expectedEndpoint: params.expectedEndpoint } : {}),
+          ...(params.requireTrustedWorkspace ? { requireTrustedWorkspace: true } : {}),
+          onRuntime: (identity) => {
+            runtime = identity
+          },
+          onPrune: () => {
+            pruneCount++
+          },
           ...(params.trace ? { trace: params.trace } : {}),
           ...(params.workerToolAdmission !== undefined
             ? { workerToolAdmission: params.workerToolAdmission }
@@ -532,6 +562,46 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
         structuredOutput = captured.structuredOutput
         if (captured.usage) {
           usage = normalizeUsage(captured.usage as unknown as Record<string, unknown>)
+        }
+        if (runtime) {
+          let costUsd = usage?.costUsd && usage.costUsd > 0 ? usage.costUsd : null
+          let costSource: ObservedCliTurn["costSource"] = costUsd === null ? "unknown" : "reported"
+          if (
+            costUsd === null &&
+            !usage?.incomplete &&
+            usage?.inputTokens !== undefined &&
+            usage.outputTokens !== undefined &&
+            captured.usage
+          ) {
+            const {
+              cacheCreationCostTokens,
+              costFromTokensUsd,
+              resolveModelPricingUsd,
+              unpricedUnits,
+            } = await import("@/lib/usage/pricing")
+            const price = resolveModelPricingUsd(runtime.provider, runtime.model)
+            const units = {
+              ...captured.usage,
+              ...cacheCreationCostTokens(
+                captured.usage.cacheCreationInputTokens,
+                captured.usage.cacheCreation5mInputTokens,
+                captured.usage.cacheCreation1hInputTokens
+              ),
+              requests: captured.usage.serverToolUse,
+            }
+            if (
+              price?.promptPer1M !== undefined &&
+              price.completionPer1M !== undefined &&
+              !unpricedUnits(units, price).length
+            ) {
+              costUsd = costFromTokensUsd(units, price)
+              costSource = "estimated"
+            }
+          }
+          // Capture initializes unknown totals to zero. The provider usage
+          // field holds reported costs only. Estimates belong to observed.
+          if (usage && costSource !== "reported") delete usage.costUsd
+          observed = { ...runtime, pruneCount, costUsd, costSource }
         }
         if (params.outputSchema && captured.structuredOutput === undefined) {
           failure = {
@@ -716,8 +786,8 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
     ...(structuredOutput !== undefined ? { structuredOutput } : {}),
     ...(usage ? { usage } : {}),
     backend: backend.id,
-    model: params.config.model ?? "unknown",
-    ...(params.config.provider ? { provider: params.config.provider } : {}),
+    model: observed?.model ?? params.config.model ?? "unknown",
+    provider: observed?.provider ?? params.config.provider,
     capabilities: backend.capabilities,
     workspaceCapture,
     session: handle
@@ -734,7 +804,7 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
     ...(warnings.length > 0 ? { warnings } : {}),
   }
 
-  return { result, envelopes: lastEmitter?.emitted ?? [] }
+  return { result, envelopes: lastEmitter?.emitted ?? [], ...(observed ? { observed } : {}) }
 }
 
 /**
@@ -785,12 +855,16 @@ function normalizeUsage(raw: Record<string, unknown>): AgentRunUsage {
     }
     return undefined
   }
-  const usage: AgentRunUsage = {}
+  const usage: AgentRunUsage = raw.incomplete === true ? { incomplete: true } : {}
   const input = pick("inputTokens", "input_tokens", "promptTokens")
   const output = pick("outputTokens", "output_tokens", "completionTokens")
-  const cacheRead = pick("cacheReadTokens", "cache_read_input_tokens")
-  const cacheCreate = pick("cacheCreationTokens", "cache_creation_input_tokens")
-  const cost = pick("costUsd", "total_cost_usd")
+  const cacheRead = pick("cacheReadTokens", "cacheReadInputTokens", "cache_read_input_tokens")
+  const cacheCreate = pick(
+    "cacheCreationTokens",
+    "cacheCreationInputTokens",
+    "cache_creation_input_tokens"
+  )
+  const cost = pick("costUsd", "totalCostUsd", "total_cost_usd")
   if (input !== undefined) usage.inputTokens = input
   if (output !== undefined) usage.outputTokens = output
   if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead

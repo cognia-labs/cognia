@@ -5,9 +5,20 @@
  * the scrollback layout prints. Both read the shared `format/*` helpers, so the
  * two surfaces cannot drift on what a tool call says.
  */
+import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { stringWidth, truncateToWidth } from "../markdown/width"
 import { collapseImageRefs, imagePlaceholderAt } from "../input/image-attachments"
-import { tokenizeCached } from "../markdown/render-cache"
+import { highlightBlockLinesCached, themeCodeKey, tokenizeCached } from "../markdown/render-cache"
+import { isSafeHyperlink, supportsHyperlinks } from "../markdown/hyperlink"
+import { codeFenceLabel } from "../markdown/tokenize"
+import { terminalFileHref } from "../runtime/editor"
+import {
+  describeInlineImage,
+  detectGraphics,
+  stableImageId,
+  type GraphicsProtocol,
+} from "../format/terminal-graphics"
 import {
   cellRefText,
   collectTableFootnotes,
@@ -21,15 +32,12 @@ import {
   tableRule,
 } from "../markdown/table-layout"
 import type { DiffLine, MdLine, MdSpan } from "../markdown/types"
-import { diffFilePath, formatEditDiff, tailDiffPreview } from "../markdown/diff"
-import { highlightLine, langFromPath, paletteCodeTheme } from "../markdown/highlight"
-import { renderResultLines, resultToText, toolResultLang } from "../format/result-render"
-import { elideImageData } from "../format/result-images"
+import { paletteCodeTheme } from "../markdown/highlight"
+import { extractResultImages } from "../format/result-images"
+import { renderDiffRows } from "../components/patch-view"
 import {
-  isDiffTool,
-  resultPreview,
-  toolResultPreviewText,
-  summarizeToolCall,
+  toolFileLine,
+  toolFilePath,
   toolGlyph,
   toolHeaderLabel,
   toolKind,
@@ -38,23 +46,19 @@ import {
 } from "../format/tools"
 import { createCliTranslator, type CliLocale } from "../i18n"
 import {
-  describeToolResult,
   formatResultDescriptor,
-  isDetailDescriptor,
   type ResultTone,
   type ToolResultDescriptor,
 } from "../format/tool-result"
-import { isContextTool } from "../format/context-group"
-import { commandIsAutoApprovable } from "../../agent/command-approval"
 import { ansiToSpans } from "./ansi-spans"
+import {
+  describeContentPart,
+  prepareToolResultBody,
+  resolveHeadingStyle,
+  resolveToolCardModel,
+} from "./cell-view-model"
 import { RENDER_DEFAULTS, type ResolvedRenderConfig } from "../../config/schema"
 import type { ThemePalette } from "../theme/palette"
-import {
-  isSubagentTool,
-  subagentDispatchCount,
-  subagentName,
-  subagentTask,
-} from "../format/subagent"
 import { planStats, planTitle } from "../runtime/plan"
 import type { Cell, ToolCell } from "../state/types"
 import {
@@ -85,53 +89,78 @@ const TONE_STYLE: Record<ResultTone, TerminalStyle> = {
   error: "danger",
 }
 
-function spanStyle(span: MdSpan): {
+function spanStyle(
+  span: MdSpan,
+  palette: ThemePalette | undefined
+): {
   style: TerminalStyle
   extra: Omit<TerminalSpan, "text" | "style">
 } {
-  if (span.code) return { style: "code", extra: {} }
-  if (span.link) return { style: "accent", extra: { underline: true } }
+  if (span.code && !span.link) {
+    return {
+      style: "code",
+      extra: {
+        ...(palette?.inlineCode ? { color: palette.inlineCode } : {}),
+        ...(palette?.inlineCodeBg ? { background: palette.inlineCodeBg } : {}),
+      },
+    }
+  }
+  if (span.link) {
+    return {
+      style: "accent",
+      extra: {
+        ...(palette?.link ? { color: palette.link } : {}),
+        underline: true,
+        ...(span.bold ? { bold: true } : {}),
+        ...(span.italic ? { italic: true } : {}),
+        ...(isSafeHyperlink(span.link) ? { href: span.link } : {}),
+      },
+    }
+  }
   return {
     style: "plain",
     extra: {
       ...(span.bold ? { bold: true } : {}),
       ...(span.italic ? { italic: true } : {}),
+      ...(span.strike ? { strikethrough: true } : {}),
     },
   }
 }
 
-/** Inline spans of a markdown line, styled: links accented, code tinted. */
-function inlineSpans(spans: MdSpan[]): TerminalSpan[] {
+/** Inline spans of a markdown line, styled: links accented (with OSC-8 href),
+ * code tinted (with optional inlineCodeBg), strikethrough preserved (P17). */
+function inlineSpans(spans: MdSpan[], palette?: ThemePalette, hyperlinks = false): TerminalSpan[] {
   return spans.flatMap((span, index) => {
-    const { style, extra } = spanStyle(span)
+    const { style, extra } = spanStyle(span, palette)
     const own = seg(span.text, style, extra)
-    return span.link && span.link !== span.text && spans[index + 1]?.link !== span.link
-      ? [own, seg(` (${span.link})`, "muted")]
-      : [own]
+    if (
+      span.link &&
+      !(hyperlinks && isSafeHyperlink(span.link)) &&
+      span.link !== span.text &&
+      spans[index + 1]?.link !== span.link
+    ) {
+      return [own, seg(` (${span.link})`, "muted")]
+    }
+    return [own]
   })
 }
 
 /**
  * A GFM table as a framed, column-aligned grid.
- *
- * This surface used to join cells with a bare `" │ "` and rule the header with
- * `"─".repeat(header.length)`, so nothing lined up: columns were as wide as
- * whatever happened to be in the first row, and the rule was measured in code
- * units, which is half the drawn width for CJK. It shares its geometry with the
- * Ink renderer now, so both draw the same table.
- *
- * Links are footnoted below the grid rather than expanded inline, because the
- * `(url)` suffix `inlineSpans` appends elsewhere would push a cell past the
- * column it was measured into.
  */
 function tableSpans(
   line: Extract<MdLine, { kind: "table" }>,
-  maxWidth: number | undefined
+  maxWidth: number | undefined,
+  palette: ThemePalette | undefined,
+  hyperlinks: boolean
 ): TerminalSpan[] {
   const stacked = stackTable(line, maxWidth)
   if (stacked)
-    return stacked.flatMap((spans, i) => [...(i > 0 ? [BREAK] : []), ...inlineSpans(spans)])
-  const footnotes = collectTableFootnotes(line, false)
+    return stacked.flatMap((spans, i) => [
+      ...(i > 0 ? [BREAK] : []),
+      ...inlineSpans(spans, palette, hyperlinks),
+    ])
+  const footnotes = collectTableFootnotes(line, hyperlinks)
   const { widths, capped } = tableLayout(line, (spans) => cellRefText(spans, footnotes), maxWidth)
   const cols = line.header.length
   const rule = (ends: Parameters<typeof tableRule>[1]) => seg(tableRule(widths, ends), "muted")
@@ -144,7 +173,7 @@ function tableSpans(
       if (fit.truncated) {
         out.push(seg(fit.text, header ? "accent" : "plain", header ? { bold: true } : undefined))
       } else {
-        out.push(...tableCellSpans(spans, footnotes, header))
+        out.push(...tableCellSpans(spans, footnotes, header, palette))
       }
       out.push(seg(`${fit.right} `, "muted"), seg(TABLE_FRAME.vertical, "muted"))
     }
@@ -165,65 +194,80 @@ function tableSpans(
 
 /** One cell's styled spans, with a footnoted link written as `label[n]` so the
  * printed text is exactly what the column was measured against. */
-function tableCellSpans(spans: MdSpan[], footnotes: string[], header: boolean): TerminalSpan[] {
+function tableCellSpans(
+  spans: MdSpan[],
+  footnotes: string[],
+  header: boolean,
+  palette: ThemePalette | undefined
+): TerminalSpan[] {
   return spans.flatMap((span) => {
     const ref = span.link ? footnotes.indexOf(span.link) : -1
-    const { style, extra } = spanStyle(span)
+    const { style, extra } = spanStyle(span, palette)
     const own = seg(span.text, header ? "accent" : style, header ? { ...extra, bold: true } : extra)
     return ref >= 0 ? [own, seg(`[${ref + 1}]`, "muted")] : [own]
   })
 }
-
-const HEADING_STYLE: Record<number, TerminalStyle> = { 1: "accent", 2: "warning", 3: "success" }
 
 /** One markdown line as styled spans, without a trailing row break. */
 export function markdownLineSpans(
   line: MdLine,
   highlight: boolean,
   palette: ThemePalette | undefined,
-  maxWidth: number | undefined
+  maxWidth: number | undefined,
+  hyperlinks = false
 ): TerminalSpan[] {
   switch (line.kind) {
     case "heading": {
-      const style = HEADING_STYLE[line.level] ?? "muted"
-      return [
-        seg(`${"#".repeat(line.level)} `, style),
-        ...inlineSpans(line.spans).map((span) =>
-          span.style === "plain" ? { ...span, style, bold: true } : span
-        ),
-      ]
+      // Differentiate all 6 heading levels via the shared heading style
+      // descriptor without printing raw `#` markers (ADR-0053 parity with
+      // Markdown.tsx, P17). Omit explicit `color` on dim levels so
+      // `TerminalSpans` keeps `dimColor` active on `muted`.
+      const heading = resolveHeadingStyle(line.level, palette)
+      const headingExtra: Omit<TerminalSpan, "text" | "style"> = {
+        ...(heading.color && !heading.dimColor ? { color: heading.color } : {}),
+        ...(heading.bold ? { bold: true } : {}),
+        ...(heading.italic ? { italic: true } : {}),
+        ...(heading.underline ? { underline: true } : {}),
+      }
+      return inlineSpans(line.spans, palette, hyperlinks).map((span) =>
+        span.style === "plain" ? { ...span, style: heading.terminalStyle, ...headingExtra } : span
+      )
     }
     case "paragraph":
-      return inlineSpans(line.spans)
-    case "code":
+      return inlineSpans(line.spans, palette, hyperlinks)
+    case "code": {
+      const label = codeFenceLabel(line.lang)
+      const highlighted =
+        highlight && line.lang
+          ? (highlightBlockLinesCached(
+              line.blockText ?? line.text,
+              line.lang,
+              palette ? paletteCodeTheme(palette) : undefined,
+              palette ? themeCodeKey(palette) : ""
+            )[line.lineIndex ?? 0] ?? line.text)
+          : null
       return [
         ...(line.first
-          ? [seg(truncateToWidth(`╭─ ${line.lang || "code"}`, maxWidth ?? 80), "muted"), BREAK]
+          ? [seg(truncateToWidth(`╭─ ${label}`, maxWidth ?? 80), "muted"), BREAK]
           : []),
         ...prefixMarkdownSpans(
-          highlight && line.lang
-            ? ansiToSpans(
-                highlightLine(
-                  line.text,
-                  line.lang,
-                  palette ? paletteCodeTheme(palette) : undefined
-                ),
-                "code"
-              )
-            : [seg(line.text, "code")],
+          highlighted !== null ? ansiToSpans(highlighted, "code") : [seg(line.text, "code")],
           "│ ",
           maxWidth,
-          "  "
+          "  ",
+          true
         ),
         ...(line.last ? [BREAK, seg(truncateToWidth("╰─", maxWidth ?? 80), "muted")] : []),
       ]
+    }
     case "indent":
       return prefixMarkdownSpans(
         markdownLineSpans(
           line.child,
           highlight,
           palette,
-          maxWidth === undefined ? undefined : Math.max(1, maxWidth - line.columns)
+          maxWidth === undefined ? undefined : Math.max(1, maxWidth - line.columns),
+          hyperlinks
         ),
         " ".repeat(line.columns),
         maxWidth
@@ -235,22 +279,32 @@ export function markdownLineSpans(
             line.child,
             highlight,
             palette,
-            maxWidth === undefined ? undefined : Math.max(1, maxWidth - (line.depth ?? 1) * 2)
+            maxWidth === undefined ? undefined : Math.max(1, maxWidth - (line.depth ?? 1) * 2),
+            hyperlinks
           ),
           "│ ".repeat(Math.max(1, line.depth ?? 1)),
           maxWidth
         )
       return prefixMarkdownSpans(
-        inlineSpans(line.spans).map((span) =>
-          span.style === "plain" ? { ...span, style: "muted" as TerminalStyle } : span
+        inlineSpans(line.spans, palette, hyperlinks).map((span) =>
+          span.style === "plain"
+            ? {
+                ...span,
+                style: "muted" as TerminalStyle,
+                ...(palette?.blockquote ? { color: palette.blockquote } : {}),
+              }
+            : span
         ),
         "│ ".repeat(Math.max(1, line.depth ?? 1)),
         maxWidth
       )
     case "listitem": {
       const marker = line.checked === undefined ? line.marker : line.checked ? "☑" : "☐"
+      const bodySpans = inlineSpans(line.spans, palette, hyperlinks).map((span) =>
+        line.checked ? { ...span, style: "muted" as TerminalStyle, strikethrough: true } : span
+      )
       return prefixMarkdownSpans(
-        inlineSpans(line.spans),
+        bodySpans,
         `${"  ".repeat(line.depth + 1)}${marker} `,
         maxWidth,
         " ".repeat((line.depth + 1) * 2 + stringWidth(marker) + 1)
@@ -263,7 +317,7 @@ export function markdownLineSpans(
     case "blank":
       return []
     case "table":
-      return tableSpans(line, maxWidth)
+      return tableSpans(line, maxWidth, palette, hyperlinks)
   }
 }
 
@@ -272,7 +326,8 @@ function prefixMarkdownSpans(
   spans: TerminalSpan[],
   prefix: string,
   maxWidth?: number,
-  continuation = prefix
+  continuation = prefix,
+  hard = false
 ): TerminalSpan[] {
   const cap = maxWidth === undefined ? Infinity : Math.max(0, maxWidth - 1)
   const first = truncateToWidth(stringWidth(prefix) > cap ? prefix.trimStart() : prefix, cap)
@@ -281,7 +336,7 @@ function prefixMarkdownSpans(
     maxWidth === undefined
       ? Infinity
       : Math.max(1, maxWidth - Math.max(stringWidth(first), stringWidth(next)))
-  const rows = wrapTerminalSpans(spans, bodyWidth)
+  const rows = wrapTerminalSpans(spans, bodyWidth, hard ? { hard: true } : undefined)
   return rows.flatMap((row, index) => [
     ...(index > 0 ? [BREAK] : []),
     seg(index === 0 ? first : next, "muted"),
@@ -295,20 +350,13 @@ export function markdownSpans(
   raw: string,
   highlight = false,
   palette: ThemePalette | undefined = undefined,
-  maxWidth: number | undefined = undefined
+  maxWidth: number | undefined = undefined,
+  hyperlinks = false
 ): TerminalSpan[] {
   const lines = tokenizeCached(sanitizeTerminalText(raw)).map((line) =>
-    markdownLineSpans(line, highlight, palette, maxWidth)
+    markdownLineSpans(line, highlight, palette, maxWidth, hyperlinks)
   )
   return lines.flatMap((spans, index) => (index === 0 ? spans : [BREAK, ...spans]))
-}
-
-function safeResult(result: unknown, preview: boolean): string {
-  try {
-    return preview ? toolResultPreviewText(elideImageData(result)) : resultToText(result)
-  } catch {
-    return "[unavailable tool result]"
-  }
 }
 
 /** How a cell is rendered: the terminal width, the global expand-all toggle, and
@@ -337,6 +385,12 @@ export interface CellRenderOptions {
   prefs?: ResolvedRenderConfig
   /** Palette for theme-aware syntax colours, matching the Ink card path. */
   palette?: ThemePalette
+  /** Whether the host terminal supports OSC-8 clickable hyperlinks. Defaults to
+   * `supportsHyperlinks()` (disabled automatically for verbatim export). */
+  hyperlinks?: boolean
+  /** Inline terminal graphics protocol (`"kitty" | "iterm2" | "none"`). Defaults
+   * to `detectGraphics(process.env)` (forced `"none"` for verbatim export). */
+  graphics?: GraphicsProtocol
   /**
    * Whether this block ends with a blank row.
    *
@@ -359,99 +413,141 @@ function resultBodySpans(
   cell: ToolCell,
   prefs: ResolvedRenderConfig,
   palette: ThemePalette | undefined,
-  maxWidth: number
+  maxWidth: number,
+  graphics: GraphicsProtocol
 ): TerminalSpan[] {
   const preview = prefs !== VERBATIM_RENDER_PREFS
-  const text = sanitizeTerminalText(safeResult(cell.result, preview))
-  if (!text) return []
-  const totalLines = text.split("\n").length
-  const tooBig = totalLines > prefs.pagerThresholdLines
-  const maxLines = tooBig ? Math.min(prefs.toolResultMaxLines, 20) : prefs.toolResultMaxLines
-  const rawLines = text.split("\n")
-  const visibleLines = rawLines.slice(0, maxLines > 0 ? maxLines : rawLines.length)
-  const bodyWidth = Math.max(
-    1,
-    maxWidth - RULE.length - (prefs.fileLineNumbers ? String(totalLines).length + 3 : 0)
-  )
-  const fittedLines = preview
-    ? visibleLines.map((line) => truncateToWidth(line, bodyWidth))
-    : visibleLines
-  const clipped = fittedLines.some((line, index) => line !== visibleLines[index])
-  const rendered = renderResultLines(fittedLines.join("\n"), {
-    ...(toolResultLang(cell.toolName, cell.input)
-      ? { lang: toolResultLang(cell.toolName, cell.input) }
-      : {}),
-    highlight: prefs.syntaxHighlightInline,
-    lineNumbers: prefs.fileLineNumbers,
-    ...(palette ? { palette } : {}),
-    maxLines,
-  })
+  const images = preview ? extractResultImages(cell.result) : []
   const out: TerminalSpan[] = []
-  rendered.lines.forEach((line, index) => {
-    if (index > 0) out.push(BREAK)
+  images.forEach((img, index) => {
+    if (out.length > 0) out.push(BREAK)
+    const availCols = Math.max(4, Math.min(60, maxWidth - RULE.length))
+    const desc = describeInlineImage(img, graphics, { maxCols: availCols })
+    if (desc.inline) {
+      const id = stableImageId(`${cell.id}:${index}:${img.bytes}:${img.data.slice(0, 32)}`)
+      out.push(seg(RULE, "muted"), seg(desc.caption, "muted"))
+      for (let r = 0; r < desc.rows; r++) {
+        out.push(
+          BREAK,
+          seg(
+            RULE,
+            "muted",
+            r === 0
+              ? {
+                  imageAnchor: {
+                    id,
+                    rows: desc.rows,
+                    cols: desc.cols,
+                    colOffset: RULE.length,
+                    data: img.data,
+                    mediaType: img.mediaType,
+                    bytes: img.bytes,
+                    name: `image-${index}`,
+                  },
+                }
+              : undefined
+          )
+        )
+      }
+    } else {
+      out.push(seg(RULE, "muted"), seg(desc.fallbackLine, "muted"))
+    }
+  })
+  const body = prepareToolResultBody({
+    result: cell.result,
+    toolName: cell.toolName,
+    input: cell.input,
+    prefs,
+    palette,
+    maxWidth,
+    gutterWidth: RULE.length,
+    preview,
+  })
+  if (!body) return out
+  body.lines.forEach((line, index) => {
+    if (out.length > 0 || index > 0) out.push(BREAK)
     out.push(seg(RULE, "muted"), ...ansiToSpans(line, "plain"))
   })
-  const hiddenLines = totalLines - rendered.lines.length
-  if (clipped) out.push(BREAK, seg(`${RULE}/expand · long lines shortened`, "warning"))
-  const note = tooBig
-    ? `${totalLines} lines total`
-    : hiddenLines > 0
-      ? `+${hiddenLines} more line${hiddenLines === 1 ? "" : "s"} hidden`
+  if (body.clipped) out.push(BREAK, seg(`${RULE}/expand · long lines shortened`, "warning"))
+  const note = body.tooBig
+    ? `${body.totalLines} lines total`
+    : body.hiddenLines > 0
+      ? `+${body.hiddenLines} more line${body.hiddenLines === 1 ? "" : "s"} hidden`
       : ""
   if (note) out.push(BREAK, seg(`${RULE}/expand · \u2026 ${note}`, "warning"))
   return out
 }
 
-function contentPartText(cell: Extract<Cell, { kind: "content-part" }>): {
-  text: string
+function contentPartSpans(cell: Extract<Cell, { kind: "content-part" }>): {
+  spans: TerminalSpan[]
   target?: string
 } {
-  const part = cell.part
-  switch (part.type) {
-    case "sources":
-      return {
-        text: [
-          `Sources (${part.sources.length})`,
-          ...part.sources.map(
-            (source, index) =>
-              `[${index + 1}] ${source.title ?? source.origin ?? source.url ?? source.id}${
-                typeof source.score === "number" ? ` · ${Math.round(source.score * 100)}%` : ""
-              }${source.snippet ? ` — ${source.snippet}` : ""}`
-          ),
-        ].join("\n"),
-        target: `view:${cell.partId}`,
-      }
+  const desc = describeContentPart(cell.part, cell.partId)
+  switch (desc.type) {
+    case "sources": {
+      const spans: TerminalSpan[] = [seg(desc.header, "accent", { bold: true })]
+      desc.sources.forEach((source) => {
+        spans.push(
+          BREAK,
+          seg(`[${source.index}] `, "muted"),
+          seg(
+            source.label,
+            source.safeUrl ? "accent" : "muted",
+            source.safeUrl ? { href: source.safeUrl, underline: true } : undefined
+          )
+        )
+        if (source.scoreLabel) {
+          spans.push(seg(` · ${source.scoreLabel}`, "muted"))
+        }
+        if (source.snippet) {
+          spans.push(seg(` — ${source.snippet}`, "muted"))
+        }
+      })
+      return { spans, target: desc.target }
+    }
     case "file":
       return {
-        text: [
-          `File · ${part.name}${part.mediaType ? ` · ${part.mediaType}` : ""}${
-            typeof part.size === "number" ? ` · ${part.size} bytes` : ""
-          }`,
-          part.uri,
-          ...(part.preview ? [part.preview] : []),
-          `/open ${cell.partId} · /view ${cell.partId}`,
-        ].join("\n"),
-        target: `open:${cell.partId}`,
+        spans: [
+          seg(desc.header, "plain", { bold: true }),
+          BREAK,
+          seg(desc.uri, "muted"),
+          ...(desc.preview ? [BREAK, seg(desc.preview, "plain")] : []),
+          BREAK,
+          seg(desc.commandHint, "accent"),
+        ],
+        target: desc.target,
       }
     case "a2ui":
       return {
-        text: `A2UI surface · ${part.surfaceId}\nSource: ${part.source}\n/view ${cell.partId}`,
-        target: `view:${cell.partId}`,
+        spans: [
+          seg(desc.header, "accent", { bold: true }),
+          BREAK,
+          seg(desc.sourceLabel, "muted"),
+          BREAK,
+          seg(desc.commandHint, "accent"),
+        ],
+        target: desc.target,
       }
     case "artifact-ref":
       return {
-        text: `Artifact · ${part.title ?? part.artifactId}\n/view ${cell.partId}`,
-        target: `view:${cell.partId}`,
+        spans: [seg(desc.header, "accent"), BREAK, seg(desc.commandHint, "muted")],
+        target: desc.target,
       }
     case "canvas-ref":
       return {
-        text: `Canvas · ${part.title ?? part.canvasId}\n/open ${cell.partId}`,
-        target: `open:${cell.partId}`,
+        spans: [seg(desc.header, "accent"), BREAK, seg(desc.commandHint, "muted")],
+        target: desc.target,
       }
     case "custom":
       return {
-        text: `${part.customType}\n${part.summary}\nStructured fallback · /view ${cell.partId}`,
-        target: `view:${cell.partId}`,
+        spans: [
+          seg(desc.header, "accent", { bold: true }),
+          BREAK,
+          seg(desc.summary, "muted"),
+          BREAK,
+          seg(desc.commandHint, "accent"),
+        ],
+        target: desc.target,
       }
   }
 }
@@ -473,19 +569,6 @@ const TOOL_STYLE: Record<ToolCell["status"], TerminalStyle> = {
   cancelled: "muted",
 }
 
-const SUBAGENT_STATUS_LABEL: Record<ToolCell["status"], string> = {
-  running: "running",
-  done: "done",
-  error: "failed",
-  cancelled: "stopped",
-}
-
-/** Generic cancellation text is lifecycle metadata, not useful tool output. */
-function isUserCancellationResult(cell: ToolCell): boolean {
-  if (cell.status !== "cancelled" || typeof cell.result !== "string") return false
-  return /^cancell?ed by user\.?$/i.test(cell.result.trim())
-}
-
 /** The left rule that ties an expanded body to its header row, mirroring the
  * bordered box the Ink card draws. */
 const RULE = "  │ "
@@ -498,163 +581,95 @@ function ruled(text: string): string {
     .join("\n")
 }
 
-/** A parsed diff as styled rows: the sign column carries the add/remove colour,
- * the body stays neutral so it reads as code. Same gutter the Ink `DiffView`
- * draws, so a diff occupies the same rows in both renderers. */
+/** A parsed diff as styled rows, reusing `patch-view.ts` (`renderDiffRows`) so
+ * the fullscreen transcript, `DiffView`, and `/diff` share dynamic line numbers,
+ * whole-block syntax highlight, row tints, and word-diff emphasis (P18). */
 function diffSpans(
   diff: DiffLine[],
   lang: string | undefined,
   palette: ThemePalette | undefined
 ): TerminalSpan[] {
-  return diff.flatMap((line, index) => {
-    const signStyle: TerminalStyle =
-      line.kind === "add" ? "success" : line.kind === "del" ? "danger" : "muted"
-    const gutter =
-      line.kind === "meta"
-        ? "    "
-        : `${(line.oldNo ?? "").toString().padStart(3)} ${(line.newNo ?? "").toString().padStart(3)} `
-    const marker = line.kind === "add" ? "+ " : line.kind === "del" ? "- " : "  "
-    // The sign column carries the add/remove colour so the body can keep its own
-    // syntax highlight, exactly the split the Ink `DiffView` draws.
-    const body: TerminalSpan[] =
-      line.kind === "meta"
-        ? [seg(line.text, "muted")]
-        : lang
-          ? ansiToSpans(
-              highlightLine(line.text, lang, palette ? paletteCodeTheme(palette) : undefined),
-              "code"
-            )
-          : [seg(line.text, "code")]
-    return [
-      ...(index === 0 ? [] : [BREAK]),
-      seg(RULE, "muted"),
-      seg(gutter, signStyle),
-      seg(marker, signStyle, { bold: true }),
-      ...body,
-    ]
-  })
+  const rows = renderDiffRows(diff, { lang, palette, rulePrefix: RULE })
+  return rows.flatMap((row, index) => (index === 0 ? row : [BREAK, ...row]))
 }
 
-/** The shared header row of a tool card: status, disclosure, namespace badge,
- * bucket glyph, label, input summary and the result chip. */
-function toolHeaderSpans(cell: ToolCell, expanded: boolean, hasBody: boolean): TerminalSpan[] {
-  const out: TerminalSpan[] = [seg(`${TOOL_GLYPH[cell.status]} `, TOOL_STYLE[cell.status])]
-  if (hasBody) out.push(seg(expanded ? "▾ " : "▸ ", "muted"))
-  const kind = toolKind(cell.toolName)
-  if (kind !== "builtin") out.push(seg(`[${kind}] `, "accent"))
-  out.push(seg(`${toolGlyph(cell.toolName)} `, "muted"))
-  out.push(seg(cell.displayTitle ?? toolHeaderLabel(cell.toolName), "plain", { bold: true }))
-  const summary = summarizeToolCall(cell.toolName, cell.input)
-  if (summary) out.push(seg(` ${summary}`, "plain"))
-  if (cell.status === "cancelled") out.push(seg(" · stopped", "muted"))
-  pushChip(out, describeToolResult(cell))
-  return out
-}
-
-/** Append the header's result chip. A failure is excluded by
- * {@link isDetailDescriptor} and goes on the detail row instead, the same split
- * the Ink card makes, so one call reads the same in either layout. */
-function pushChip(out: TerminalSpan[], descriptor: ToolResultDescriptor | null): void {
-  if (!descriptor || isDetailDescriptor(descriptor)) return
+/** Append the header's result chip when present (errors stay on the detail row). */
+function pushChip(out: TerminalSpan[], chip: ToolResultDescriptor | null): void {
+  if (!chip) return
   out.push(seg(" · ", "muted"))
-  out.push(seg(formatResultDescriptor(descriptor), TONE_STYLE[descriptor.tone]))
+  out.push(seg(formatResultDescriptor(chip), TONE_STYLE[chip.tone]))
 }
 
-/** The detail row under a header: a failure's first line, or the first line of
- * a settled result whose chip only carries a size. */
-function detailSpans(cell: ToolCell): TerminalSpan[] {
-  const descriptor = describeToolResult(cell)
-  if (descriptor && isDetailDescriptor(descriptor)) {
-    return [BREAK, seg(`  ↳ ${formatResultDescriptor(descriptor)}`, "danger")]
-  }
-  if (cell.status !== "done") return []
-  // A read-only shell command that succeeded renders as a compact title-only
-  // card — the header already carries the command + result chip, so a preview
-  // line is noise. Same rule the Ink card applies; expansion reveals output.
-  if (commandIsAutoApprovable(cell.toolName, cell.input)) return []
-  // A context tool's chip already says how much came back, and the first line of
-  // a file or a match list adds nothing. Preview the tools whose output IS the
-  // answer (a shell command, an MCP call) instead.
-  if (isContextTool(cell.toolName)) return []
-  const preview = resultPreview(cell.result)
-  return preview ? [BREAK, seg(`  ↳ ${preview}`, "plain")] : []
-}
-
-/** A tool cell: header row, then the diff or the result body when expanded, or
- * a single previewed line when it is not. */
-function toolSpans(
+/**
+ * Unified span builder for both regular tool cards and sub-agent dispatches.
+ * Shares {@link resolveToolCardModel} with Ink's `ToolView` so collapsed/expanded
+ * state, chips, diffs, and detail rows stay in lockstep across layouts.
+ */
+function toolCardSpans(
   cell: ToolCell,
   verbose: boolean,
   prefs: ResolvedRenderConfig,
   palette: ThemePalette | undefined,
-  maxWidth: number
+  maxWidth: number,
+  graphics: GraphicsProtocol
 ): TerminalSpan[] {
   const expanded = verbose || !cell.collapsed
-  const diff = isDiffTool(cell.toolName) ? formatEditDiff(cell.toolName, cell.input) : []
-  const hasUsefulResult = cell.result != null && !isUserCancellationResult(cell)
-  // A diff renders collapsed or not, so only a hidden result body makes the card
-  // collapsible. Same rule the Ink card applies, so a caret means the same thing
-  // in either layout.
-  const collapsible = diff.length === 0 && hasUsefulResult
-  const out = toolHeaderSpans(cell, expanded, collapsible)
-  if (diff.length > 0) {
-    const lang = prefs.syntaxHighlightInline
-      ? langFromPath(diffFilePath(cell.input) ?? "")
-      : undefined
-    // Same tail truncation the Ink card applies — the end of a big write/edit
-    // carries the newest content, and the transcript stays bounded.
-    const preview = tailDiffPreview(diff)
-    if (preview.hidden > 0) {
+  const model = resolveToolCardModel(cell, expanded)
+  const out: TerminalSpan[] = [seg(`${TOOL_GLYPH[cell.status]} `, TOOL_STYLE[cell.status])]
+  if (model.collapsible) out.push(seg(expanded ? "▾ " : "▸ ", "muted"))
+  if (model.subagent) {
+    out.push(seg(`◆ ${model.subagent.name}`, "accent", { bold: true }))
+    out.push(seg(` ${model.subagent.kindLabel} · ${model.subagent.statusLabel}`, "muted"))
+    pushChip(out, model.chip)
+    if (model.subagent.task) out.push(BREAK, seg(`  ${model.subagent.task}`, "muted"))
+  } else {
+    const kind = toolKind(cell.toolName)
+    if (kind !== "builtin") out.push(seg(`[${kind}] `, "accent"))
+    out.push(seg(`${toolGlyph(cell.toolName)} `, "muted"))
+    out.push(seg(cell.displayTitle ?? toolHeaderLabel(cell.toolName), "plain", { bold: true }))
+    if (model.summary) {
+      const filePath = toolFilePath(cell.toolName, cell.input)
+      if (filePath) {
+        out.push(
+          seg(" ", "plain"),
+          seg(model.summary, "plain", {
+            href: terminalFileHref(filePath, toolFileLine(cell.toolName, cell.input)),
+            trustedHref: true,
+          })
+        )
+      } else {
+        out.push(seg(` ${model.summary}`, "plain"))
+      }
+    }
+    if (cell.status === "cancelled") out.push(seg(" · stopped", "muted"))
+    pushChip(out, model.chip)
+    if (model.missingDetails) {
+      out.push(seg(` · ${model.missingDetails}`, cell.status === "error" ? "danger" : "muted"))
+    }
+  }
+  if (!expanded && model.detail) {
+    out.push(
+      BREAK,
+      seg(`  ↳ ${model.detail.text}`, model.detail.tone === "error" ? "danger" : "plain")
+    )
+  }
+  if (model.diff.length > 0) {
+    const lang = prefs.syntaxHighlightInline ? model.diffLang : undefined
+    if (model.diffPreview.hidden > 0) {
       out.push(
         BREAK,
         seg(
-          `${RULE}    ⋯ ${preview.hidden} earlier line${preview.hidden === 1 ? "" : "s"} truncated`,
+          `${RULE}    ⋯ ${model.diffPreview.hidden} earlier line${model.diffPreview.hidden === 1 ? "" : "s"} truncated`,
           "muted"
         )
       )
     }
-    out.push(BREAK, ...diffSpans(preview.lines, lang, palette))
+    out.push(BREAK, ...diffSpans(model.diffPreview.lines, lang, palette))
     return out
   }
-  if (!hasUsefulResult) return out
-  if (expanded) {
-    out.push(BREAK, ...resultBodySpans(cell, prefs, palette, maxWidth))
-    return out
+  if (expanded && model.hasUsefulResult) {
+    out.push(BREAK, ...resultBodySpans(cell, prefs, palette, maxWidth, graphics))
   }
-  out.push(...detailSpans(cell))
-  return out
-}
-
-/** A sub-agent dispatch: the same data as a tool cell, framed as a delegated
- * agent (marker, name, dispatch count, status) the way the Ink card frames it. */
-function subagentSpans(
-  cell: ToolCell,
-  verbose: boolean,
-  prefs: ResolvedRenderConfig,
-  palette: ThemePalette | undefined,
-  maxWidth: number
-): TerminalSpan[] {
-  const expanded = verbose || !cell.collapsed
-  const hasUsefulResult = cell.result != null && !isUserCancellationResult(cell)
-  const dispatches = subagentDispatchCount(cell.input)
-  const out: TerminalSpan[] = [seg(`${TOOL_GLYPH[cell.status]} `, TOOL_STYLE[cell.status])]
-  if (hasUsefulResult) out.push(seg(expanded ? "▾ " : "▸ ", "muted"))
-  out.push(seg(`◆ ${subagentName(cell.input)}`, "accent", { bold: true }))
-  out.push(
-    seg(
-      ` ${dispatches > 1 ? `parallel batch · ${dispatches} agents` : "subagent"} · ${SUBAGENT_STATUS_LABEL[cell.status]}`,
-      "muted"
-    )
-  )
-  pushChip(out, describeToolResult(cell))
-  const task = subagentTask(cell.input)
-  if (task) out.push(BREAK, seg(`  ${task}`, "muted"))
-  if (!hasUsefulResult) return out
-  if (expanded) {
-    out.push(BREAK, ...resultBodySpans(cell, prefs, palette, maxWidth))
-    return out
-  }
-  out.push(...detailSpans(cell))
   return out
 }
 
@@ -667,7 +682,14 @@ export function userMessageSpans(text: string): TerminalSpan[] {
     const image = imagePlaceholderAt(compact.text, match.index, compact.pastes)
     if (!image) continue
     if (image.start > offset) spans.push(seg(compact.text.slice(offset, image.start)))
-    spans.push(seg(image.label, "accent", { underline: true, attachmentPath: image.path }))
+    spans.push(
+      seg(image.label, "accent", {
+        underline: true,
+        attachmentPath: image.path,
+        href: pathToFileURL(path.resolve(image.path)).href,
+        trustedHref: true,
+      })
+    )
     offset = image.end
   }
   if (offset < compact.text.length) spans.push(seg(compact.text.slice(offset)))
@@ -680,7 +702,9 @@ function cellSpans(
   prefs: ResolvedRenderConfig,
   palette: ThemePalette | undefined,
   maxWidth: number,
-  locale?: CliLocale
+  locale?: CliLocale,
+  hyperlinks = false,
+  graphics: GraphicsProtocol = "none"
 ): { spans: TerminalSpan[]; target?: string } {
   switch (cell.kind) {
     case "user":
@@ -691,7 +715,9 @@ function cellSpans(
         ],
       }
     case "assistant":
-      return { spans: markdownSpans(cell.raw, prefs.syntaxHighlightInline, palette, maxWidth) }
+      return {
+        spans: markdownSpans(cell.raw, prefs.syntaxHighlightInline, palette, maxWidth, hyperlinks),
+      }
     case "thinking":
       return {
         spans:
@@ -699,7 +725,13 @@ function cellSpans(
             ? [
                 seg("▾ ∴ thinking", "muted"),
                 BREAK,
-                ...markdownSpans(cell.text, prefs.syntaxHighlightInline, palette, maxWidth),
+                ...markdownSpans(
+                  cell.text,
+                  prefs.syntaxHighlightInline,
+                  palette,
+                  maxWidth,
+                  hyperlinks
+                ),
               ]
             : [seg("▸ ∴ thinking", "muted")],
       }
@@ -708,14 +740,12 @@ function cellSpans(
         spans: [
           seg(`${cell.done ? "◆" : "◇"} commentary`, "accent"),
           BREAK,
-          ...markdownSpans(cell.text, prefs.syntaxHighlightInline, palette, maxWidth),
+          ...markdownSpans(cell.text, prefs.syntaxHighlightInline, palette, maxWidth, hyperlinks),
         ],
       }
     case "tool":
       return {
-        spans: isSubagentTool(cell.toolName)
-          ? subagentSpans(cell, verbose, prefs, palette, maxWidth)
-          : toolSpans(cell, verbose, prefs, palette, maxWidth),
+        spans: toolCardSpans(cell, verbose, prefs, palette, maxWidth, graphics),
       }
     case "todo":
       return {
@@ -742,13 +772,15 @@ function cellSpans(
           ...(cell.hint ? [BREAK, seg(`  ↳ ${cell.hint}`, "muted")] : []),
         ],
       }
-    case "notice":
+    case "notice": {
+      const compact = maxWidth < 40 && !verbose && prefs !== VERBATIM_RENDER_PREFS
       return {
         spans:
           cell.tone === "interrupted"
             ? [seg("── ", "muted"), seg("Turn stopped by user", "warning"), seg(" ──", "muted")]
-            : [seg(`• ${cell.message}`, "muted")],
+            : [seg(`• ${compact ? (cell.compactMessage ?? cell.message) : cell.message}`, "muted")],
       }
+    }
     case "canonical-event": {
       const style: TerminalStyle =
         cell.level === "error" ? "danger" : cell.level === "warning" ? "warning" : "muted"
@@ -761,13 +793,8 @@ function cellSpans(
         ],
       }
     }
-    case "content-part": {
-      const content = contentPartText(cell)
-      return {
-        spans: [seg(content.text, "accent")],
-        ...(content.target ? { target: content.target } : {}),
-      }
-    }
+    case "content-part":
+      return contentPartSpans(cell)
     case "bash":
       return {
         spans: [
@@ -792,7 +819,7 @@ function cellSpans(
             "muted"
           ),
           BREAK,
-          ...markdownSpans(cell.raw, false, undefined, maxWidth).map((span) => ({
+          ...markdownSpans(cell.raw, false, undefined, maxWidth, hyperlinks).map((span) => ({
             ...span,
             style: "muted" as TerminalStyle,
           })),
@@ -804,19 +831,29 @@ function cellSpans(
 }
 
 export function cellToTerminalBlock(cell: Cell, options: CellRenderOptions): TerminalBlock {
+  const prefs = options.prefs ?? RENDER_DEFAULTS
+  const hyperlinks =
+    prefs === VERBATIM_RENDER_PREFS ? false : (options.hyperlinks ?? supportsHyperlinks())
+  const graphics: GraphicsProtocol =
+    prefs === VERBATIM_RENDER_PREFS ? "none" : (options.graphics ?? detectGraphics(process.env))
   const rendered = cellSpans(
     cell,
     options.verbose,
-    options.prefs ?? RENDER_DEFAULTS,
+    prefs,
     options.palette,
     options.width,
-    options.locale
+    options.locale,
+    hyperlinks,
+    graphics
   )
   return buildTerminalBlock({
     id: cell.id,
     spans: options.trailingBlank === false ? rendered.spans : [...rendered.spans, BREAK],
     width: options.width,
     ...(rendered.target ? { target: rendered.target } : {}),
+    // Preformatted bash output and tool diff/result blocks preserve verbatim
+    // whitespace and indentation with hard character-cell wrapping.
+    ...(cell.kind === "bash" || cell.kind === "tool" ? { hard: true } : {}),
   })
 }
 

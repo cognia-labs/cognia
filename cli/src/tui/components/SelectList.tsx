@@ -9,6 +9,7 @@ import { Box, Text, type DOMElement } from "ink"
 import { useModalInput } from "../input/input-router"
 
 import { useTheme } from "../theme/context"
+import { useScreenReader } from "../render/context"
 import { stringWidth } from "../markdown/width"
 import { windowList } from "./list-window"
 import { windowByWrappedRows } from "./overlay-layout"
@@ -104,6 +105,7 @@ export function SelectList({
   disableWheel?: boolean
 }) {
   const theme = useTheme()
+  const screenReader = useScreenReader()
   const boxRef = useRef<DOMElement | null>(null)
 
   // Measure the viewport in WRAPPED ROWS, not items. `maxRows` is a row budget,
@@ -142,6 +144,7 @@ export function SelectList({
     visibleCount: visible.length,
     onPick: (offset) => {
       const target = win.start + offset
+      if (target < 0 || target >= items.length) return
       onMove(target - index)
       onSelect(target)
     },
@@ -153,8 +156,9 @@ export function SelectList({
       if (handleMouse(input)) return
       if (key.upArrow) onMove(-1)
       else if (key.downArrow) onMove(1)
-      else if (key.return) onSelect(index)
-      else if (key.escape) onCancel?.()
+      else if (key.return) {
+        if (items.length > 0 && index >= 0 && index < items.length) onSelect(index)
+      } else if (key.escape) onCancel?.()
       // Typeahead: only when searchable, and only for keys the navigation branch
       // above didn't consume (printable chars, backspace) — arrows/Enter/Esc stay
       // list controls so the highlight and search box never fight over a key.
@@ -180,7 +184,7 @@ export function SelectList({
     <Box
       ref={boxRef}
       flexDirection="column"
-      borderStyle="round"
+      borderStyle={screenReader ? undefined : "round"}
       borderColor={theme.border}
       paddingX={1}
       width={width}

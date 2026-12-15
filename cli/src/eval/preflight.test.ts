@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import type { EvalProject } from "@cognia/eval-core"
-import { checkCliEvalPreflight } from "./preflight"
+import { checkCliDocument, checkCliEvalPreflight } from "./preflight"
 
 const project = (): EvalProject => ({
   id: "p",
@@ -54,6 +54,37 @@ const project = (): EvalProject => ({
 })
 
 describe("CLI evaluation preflight", () => {
+  it.each([
+    { history: {} },
+    { history: [{ role: "system", content: "unsupported" }] },
+    { history: [{ role: "user", content: 42 }] },
+    { contentParts: [{ type: "text" }] },
+    { contentParts: [{ type: "other", text: "unsupported" }] },
+  ])("rejects malformed input on a later case before planning succeeds: %j", async (fields) => {
+    const p = project()
+    p.variants.forEach((variant) => {
+      variant.isLocal = true
+    })
+    p.dataset.caseIds.push("later")
+    const { result } = await checkCliDocument(p, "project.json", [
+      { id: "c", input: "start" },
+      { id: "later", input: "question", ...fields },
+    ])
+    expect(result.ok).toBe(false)
+    expect(result.issues).toContainEqual(expect.objectContaining({ code: "CASE_PLAN_INVALID" }))
+  })
+  it("exposes unavailable review protocols before requesting model calls", async () => {
+    const p = project()
+    p.judgePolicy.enabled = true
+    const { result } = await checkCliEvalPreflight(p, "project.json")
+    expect(result.ok).toBe(false)
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "RUNTIME_UNAVAILABLE",
+        message: expect.stringContaining("Eval Lab"),
+      })
+    )
+  })
   it("checks provider credentials and filesystem capacity", async () => {
     const result = await checkCliEvalPreflight(project(), "/tmp/project.json", {
       env: {

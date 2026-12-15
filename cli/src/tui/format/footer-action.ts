@@ -26,8 +26,9 @@ export function footerSegmentCommand(id: StatusSegment): string | null {
     case "tokens":
     case "cost":
     case "cache":
-    case "ratelimit":
       return "/usage"
+    case "ratelimit":
+      return "/limits"
     case "model":
     case "provider":
     case "mode":

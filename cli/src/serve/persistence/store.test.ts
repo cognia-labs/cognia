@@ -214,6 +214,22 @@ describe("readSourcesState", () => {
 })
 
 describe("restoreState", () => {
+  it("restores large tables in bounded batches with aligned outbound keys", async () => {
+    const table = new FakeTable("blobs", null)
+    const bulkPut = jest.spyOn(table, "bulkPut")
+    const source = makeSource()
+    source.db.tables.push(table)
+    const blobs = Object.fromEntries(
+      Array.from({ length: 2049 }, (_, i) => [encodeKey(String(i)), { i }])
+    )
+    await restoreState([source], {
+      sequence: 1,
+      dbs: { CogniaDB: { schema: { version: 141, tables: ["blobs"] }, rows: { blobs } } },
+    })
+    expect(bulkPut.mock.calls.length).toBeGreaterThan(1)
+    expect(await readTableRows(table)).toEqual(blobs)
+  })
+
   it("overlays rows onto the live tables", async () => {
     const source = makeSource()
     await source.db.tables[0].bulkPut([{ id: "stale" }])
@@ -1311,6 +1327,62 @@ describe("capturing a blob-heavy transaction", () => {
 })
 
 describe("what a restart restores", () => {
+  it("keeps issued values, request order and generated keys across two restarts", async () => {
+    const home = tempHome()
+    const name = `RestartCapture-${path.basename(home)}`
+    await installFakeIndexedDb()
+    try {
+      for (let boot = 0; boot < 3; boot++) {
+        const db = new Dexie(name)
+        db.version(1).stores({ rows: "id", limits: "++id" })
+        const store = await openDurabilityStore({
+          home,
+          accountId: "acct",
+          getSources: async () => [{ name, db: db as unknown as DurabilityDbLike }],
+        })
+        try {
+          const rows = db.table("rows")
+          const limits = db.table("limits")
+          if (boot === 0) {
+            await db.transaction("rw", rows, async () => {
+              await Promise.all([rows.put({ id: "before-clear" }), rows.clear()])
+              await Promise.all([rows.clear(), rows.put({ id: "after-clear" })])
+              const row = { id: "kept", nested: { v: 1 } }
+              await rows.put(row)
+              row.nested.v = 2
+              await Promise.all([rows.put({ id: "removed" }), rows.delete("removed")])
+            })
+            await limits.bulkAdd([{ t: 1 }, { t: 2 }])
+            await limits.add({ t: 3 })
+            await limits.delete(1)
+          }
+          expect(await rows.toArray()).toEqual([
+            { id: "after-clear" },
+            { id: "kept", nested: { v: 1 } },
+          ])
+          if (boot === 1) {
+            expect(await limits.toArray()).toEqual([
+              { id: 2, t: 2 },
+              { id: 3, t: 3 },
+            ])
+            expect(await limits.add({ t: 4 })).toBe(4)
+            await limits.delete(2)
+          }
+          if (boot > 0)
+            expect(await limits.toArray()).toEqual([
+              { id: 3, t: 3 },
+              { id: 4, t: 4 },
+            ])
+        } finally {
+          await store.close()
+          await db.delete()
+        }
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   // Declares only the base schema. A table a live upgrade added comes back the
   // way production re-declares plugin tables: from the store's persisted list.
   async function reopen(home: string, name: string) {

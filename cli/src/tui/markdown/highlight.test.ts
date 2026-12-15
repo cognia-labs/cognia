@@ -2,12 +2,14 @@
  * @jest-environment node
  */
 import {
+  highlightBlockLines,
   highlightCode,
   highlightLine,
   langFromPath,
   LANG_BY_EXT,
   LANG_BY_FILENAME,
   paletteCodeTheme,
+  splitAnsiLines,
   stripAnsi,
   tintAnsi,
 } from "./highlight"
@@ -145,6 +147,17 @@ describe("tintAnsi", () => {
   it("opens with a named ANSI foreground and closes with a reset", () => {
     const out = tintAnsi("hi", "green")
     expect(out).toBe(`${ESC}[32mhi${RESET}`)
+  })
+
+  it("carries active ANSI SGR state across split lines for multi-line constructs (P19)", () => {
+    const multi = `${ESC}[90m/*\n * line 2\n */${RESET}\nplain`
+    const lines = splitAnsiLines(multi)
+    expect(lines).toHaveLength(4)
+    expect(lines[0]).toBe(`${ESC}[90m/*${ESC}[0m`)
+    expect(lines[1]).toBe(`${ESC}[90m * line 2${ESC}[0m`)
+    expect(lines[2]).toBe(`${ESC}[90m */${RESET}`)
+    expect(lines[3]).toBe("plain")
+    expect(highlightBlockLines("/*\n * c\n */", "typescript")).toHaveLength(3)
   })
 
   it("emits a truecolour foreground for a hex value", () => {

@@ -7,6 +7,7 @@ import os from "node:os"
 
 import {
   appendTranscript,
+  TranscriptSnapshots,
   iterTranscriptEntries,
   readTranscript,
   readTranscriptTail,
@@ -69,6 +70,81 @@ describe("transcript", () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }
+  })
+
+  it("leaves full legacy checkpoints in place during unrelated rewrites", () => {
+    const m = memFs()
+    const rows = [1, 2].map((ts) => ({
+      role: "assistant" as const,
+      content: "answer",
+      ts,
+      meta: {
+        runtimeHistory: {
+          version: 1,
+          runtime: "ai-sdk",
+          provider: "demo",
+          messages: [{ role: "assistant", content: "answer" }],
+        },
+      },
+    }))
+    writeTranscript(HOME, "legacy", rows, m.fsx)
+    expect(readTranscript(HOME, "legacy", m.fsx, "stored")).toEqual(rows)
+  })
+
+  it("restarts the chain after an in-place edit or provider change", () => {
+    const snapshots = new TranscriptSnapshots()
+    const message = { role: "assistant", content: "old" }
+    const encode = (provider: string) =>
+      snapshots.encode({
+        role: "assistant",
+        content: message.content,
+        ts: 1,
+        meta: { runtimeHistory: { version: 1, runtime: "ai-sdk", provider, messages: [message] } },
+      }).meta?.runtimeHistory
+    expect(encode("first")).toMatchObject({ version: 1 })
+    message.content = "new"
+    expect(encode("first")).toMatchObject({ version: 1 })
+    expect(encode("second")).toMatchObject({ version: 1 })
+    expect(encode("second")).toMatchObject({ version: 2, addedMessages: [] })
+  })
+
+  it("starts a new checkpoint after provider compaction and refuses a disconnected delta", () => {
+    const m = memFs()
+    const file = sessionTranscriptPath(HOME, "s")
+    const rows = [["a"], ["a", "b"], ["a", "b", "c"], ["summary"], ["summary", "d"]].map(
+      (contents, ts) => ({
+        role: "assistant" as const,
+        content: String(ts),
+        ts,
+        meta: {
+          runtimeHistory: {
+            version: 1,
+            runtime: "ai-sdk",
+            provider: "demo",
+            messages: contents.map((content) => ({ role: "assistant", content })),
+          },
+        },
+      })
+    )
+    const snapshots = new TranscriptSnapshots()
+    writeTranscript(
+      HOME,
+      "s",
+      rows.map((row) => snapshots.encode(row)),
+      m.fsx
+    )
+    expect(readTranscript(HOME, "s", m.fsx)).toEqual(rows)
+    const lines = m.files.get(file)!.trimEnd().split("\n")
+    expect(lines.map((line) => JSON.parse(line).meta.runtimeHistory.version)).toEqual([
+      1, 2, 2, 1, 2,
+    ])
+    m.files.set(file, [lines[0], lines[2]].join("\n"))
+    expect(
+      readTranscriptTail(HOME, "s", m.fsx).latestAssistant?.meta?.runtimeHistory
+    ).not.toHaveProperty("messages")
+    expect(readTranscript(HOME, "s", m.fsx).map((entry) => entry.content)).toEqual(["0", "2"])
+    m.files.set(file, [lines[0], lines[2], lines[3], lines[4]].join("\n"))
+    expect(readTranscriptTail(HOME, "s", m.fsx).latestAssistant).toEqual(rows[4])
   })
 
   it("appends entries and reads them back in order", () => {

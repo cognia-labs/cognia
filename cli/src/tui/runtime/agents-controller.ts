@@ -387,8 +387,8 @@ export async function agentsDispatch(arg: string, deps: AgentsDeps): Promise<voi
       return
     }
     const controller = new AbortController()
-    const onParentAbort = () => controller.abort(deps.signal?.reason)
-    deps.signal?.addEventListener("abort", onParentAbort, { once: true })
+    // Background `/agents run --bg` runs own their own AbortController so
+    // interrupting the foreground turn does not terminate them (P71).
     startBackground(
       runId,
       {
@@ -403,13 +403,11 @@ export async function agentsDispatch(arg: string, deps: AgentsDeps): Promise<voi
         ...(deps.home ? { home: deps.home } : {}),
       },
       // The background runId doubles as the live id so the panel shows one row.
-      execute(runId, controller.signal)
-        .then((r) => ({
-          text: r.summary,
-          ...(r.outcome === "error" || r.outcome === "refused" ? { error: r.summary } : {}),
-          ...(r.outcome === "interrupted" ? { interrupted: true } : {}),
-        }))
-        .finally(() => deps.signal?.removeEventListener("abort", onParentAbort)),
+      execute(runId, controller.signal).then((r) => ({
+        text: r.summary,
+        ...(r.outcome === "error" || r.outcome === "refused" ? { error: r.summary } : {}),
+        ...(r.outcome === "interrupted" ? { interrupted: true } : {}),
+      })),
       { cancel: () => controller.abort("Cancelled by user.") }
     )
     deps.dispatch({

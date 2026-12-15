@@ -120,12 +120,13 @@ export function computeLockfileDigest(runtimeHome: string): string {
 }
 
 export interface InstallOptions extends DshInstallPaths {
+  signal?: AbortSignal
   /** Emits progress lines. Never receives credential material. */
   onProgress?: (line: string) => void
   /** Overridable for tests; defaults to spawning real npm. */
-  runNpmInstall?: (cwd: string) => Promise<void>
+  runNpmInstall?: (cwd: string, signal?: AbortSignal) => Promise<void>
   /** Overridable for tests; defaults to running `node launcher.mjs --self-check`. */
-  verifyStagedStartup?: (stagingDir: string) => Promise<void>
+  verifyStagedStartup?: (stagingDir: string, signal?: AbortSignal) => Promise<void>
   /** Profile validated before activation; defaults to `cognia-sdk-readonly`. */
   profileId?: DshProfileId
   nodeVersion?: string
@@ -628,8 +629,8 @@ export function verifyDshRuntimeDependencies(
  * Run `node launcher.mjs --self-check` in a scrubbed, credential-free
  * environment before activating a staged installation.
  */
-async function defaultVerifyStagedStartup(stagingDir: string): Promise<void> {
-  const scrubbedEnv: Record<string, string> = {}
+async function defaultVerifyStagedStartup(stagingDir: string, signal?: AbortSignal): Promise<void> {
+  const scrubbedEnv: NodeJS.ProcessEnv = { NODE_ENV: "production" }
   for (const key of ["PATH", "TMPDIR", "SYSTEMROOT", "WINDIR"]) {
     const value = process.env[key]
     if (value) scrubbedEnv[key] = value
@@ -638,6 +639,7 @@ async function defaultVerifyStagedStartup(stagingDir: string): Promise<void> {
     const child = spawn(process.execPath, [path.join(stagingDir, "launcher.mjs"), "--self-check"], {
       cwd: stagingDir,
       env: scrubbedEnv,
+      signal,
       stdio: ["ignore", "pipe", "pipe"],
     })
     let stdout = ""
@@ -869,11 +871,12 @@ export async function installDshRuntime(options: InstallOptions): Promise<DshRun
     },
     options.profileId ?? "cognia-sdk-readonly"
   )
-  if (!preflight.healthy) {
+  if (options.signal?.aborted || !preflight.healthy) {
     fs.rmSync(`${runtimeHomeFor(options.dataRoot)}.staging-${staged.installId}`, {
       recursive: true,
       force: true,
     })
+    options.signal?.throwIfAborted()
     throw new DshInstallError(
       `Staged DeepSeek Harness runtime failed usability check before activation: ${preflight.findings.map((finding) => `${finding.code} (${finding.detail})`).join("; ")}`
     )
@@ -883,7 +886,7 @@ export async function installDshRuntime(options: InstallOptions): Promise<DshRun
   return channel
 }
 
-async function defaultNpmInstall(cwd: string): Promise<void> {
+async function defaultNpmInstall(cwd: string, signal?: AbortSignal): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
       "npm",
@@ -897,7 +900,7 @@ async function defaultNpmInstall(cwd: string): Promise<void> {
         "--no-fund",
         "--package-lock-only=false",
       ],
-      { cwd, stdio: ["ignore", "pipe", "pipe"] }
+      { cwd, signal, stdio: ["ignore", "ignore", "pipe"] }
     )
     let stderr = ""
     child.stderr.on("data", (chunk: Buffer) => {
@@ -1319,13 +1322,9 @@ export function gatherDshRuntimeFacts(dataRoot: string): {
  *
  * The live runtime is untouched until {@link finalizeDshInstall}.
  */
-export async function stageDshInstall(
-  options: DshInstallPaths & {
-    runNpmInstall?: (cwd: string) => Promise<void>
-    verifyStagedStartup?: (stagingDir: string) => Promise<void>
-  }
-): Promise<DshInstallDigests> {
-  const { dataRoot, sourceDir } = options
+export async function stageDshInstall(options: InstallOptions): Promise<DshInstallDigests> {
+  const { dataRoot, sourceDir, signal } = options
+  signal?.throwIfAborted()
   const installId = randomUUID()
   const staging = `${runtimeHomeFor(dataRoot)}.staging-${installId}`
 
@@ -1358,7 +1357,8 @@ export async function stageDshInstall(
       )
     }
     fs.mkdirSync(path.join(staging, "dsh-home"))
-    await (options.runNpmInstall ?? defaultNpmInstall)(staging)
+    await (options.runNpmInstall ?? defaultNpmInstall)(staging, signal)
+    signal?.throwIfAborted()
     if (!fs.existsSync(path.join(staging, "package-lock.json"))) {
       throw new DshInstallError("npm install produced no package-lock.json; refusing to certify.")
     }
@@ -1368,7 +1368,8 @@ export async function stageDshInstall(
         `Staged DeepSeek Harness dependencies are incomplete; the previous runtime was left in place. ${deps.detail}`
       )
     }
-    await (options.verifyStagedStartup ?? defaultVerifyStagedStartup)(staging)
+    await (options.verifyStagedStartup ?? defaultVerifyStagedStartup)(staging, signal)
+    signal?.throwIfAborted()
     const digests: DshInstallDigests = {
       installId,
       lockfileDigest: computeLockfileDigest(staging),
@@ -1384,6 +1385,7 @@ export async function stageDshInstall(
     return digests
   } catch (error) {
     fs.rmSync(staging, { recursive: true, force: true })
+    signal?.throwIfAborted()
     if (error instanceof DshInstallError) throw error
     throw new DshInstallError(
       `npm install failed; the previous runtime was left in place. ${(error as Error).message}`

@@ -298,7 +298,7 @@ describe("bootstrapSidecar", () => {
     await boot.shutdown()
   })
 
-  it("installs the StdioTransport process-wide and resolves on ready", async () => {
+  it("resolves on ready without taking over the process transport", async () => {
     const f = fakeChild()
     const spawn: SpawnFn = () => {
       // Emit `ready` on the next tick, after the transport has subscribed.
@@ -314,7 +314,9 @@ describe("bootstrapSidecar", () => {
       const boot = await bootstrapSidecar({ spawn, scriptPath: "/x/claude-host.mjs" })
       try {
         expect(boot.transport).toBeInstanceOf(StdioTransport)
-        expect(installedTransport).toBe(boot.transport) // setTransport swapped the live binding
+        // Leases install the shared transport (`shared-sidecar`); a bootstrap
+        // never swaps it, or a second sidecar would take the first's sessions.
+        expect(installedTransport).not.toBe(boot.transport)
         expect(boot.transport.isReady()).toBe(true)
         await expect(hostFileReader(file)).resolves.toEqual(bytes)
       } finally {
@@ -729,7 +731,9 @@ it("answers worker.admitTool through the bound runtime authority and refuses oth
   const booting = bootstrapSidecar({
     scriptPath: "/x/host.mjs",
     spawn: () => f.child,
-    workerToolAdmission: { sessionId: "runtime-session", admit },
+    hostRpc: cliHostRpcHandlers(undefined, (sessionId) =>
+      sessionId === "runtime-session" ? admit : undefined
+    ),
   })
   f.stdout.write('{"type":"ready"}\n')
   const boot = await booting
@@ -767,7 +771,7 @@ it("answers worker.admitTool through the bound runtime authority and refuses oth
 
 it("refuses malformed worker admissions and standalone hosts without authority", async () => {
   const admit = jest.fn(() => ({ allowed: true, leaseTtlMs: 1000 }))
-  const handler = cliHostRpcHandlers(undefined, { sessionId: "s", admit })["worker.admitTool"]!
+  const handler = cliHostRpcHandlers(undefined, () => admit)["worker.admitTool"]!
   for (const params of [
     null,
     {},

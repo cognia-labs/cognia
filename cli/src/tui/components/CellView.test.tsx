@@ -6,6 +6,7 @@ import { CliI18nProvider } from "../i18n"
 import { VirtualizedTranscript, terminalBlockCacheStats } from "./VirtualizedTranscript"
 import { Transcript } from "./Transcript"
 import { RenderPrefsProvider } from "../render/context"
+import { createGraphicsTokenRegistry, GraphicsSinkProvider } from "../render/graphics-sink"
 import { DEFAULT_RESOLVED_CONFIG, RENDER_DEFAULTS } from "../../config/schema"
 import { createInitialState } from "../state/initial"
 import { tuiReducer } from "../state/reducer"
@@ -337,6 +338,51 @@ describe("CellView", () => {
     } finally {
       process.env = prev
     }
+  })
+
+  it("registers bounded Kitty/iTerm2 escapes via GraphicsTokenRegistry and respects screenReader", () => {
+    const png = Buffer.alloc(24)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0)
+    png.write("IHDR", 12, "ascii")
+    png.writeUInt32BE(200, 16)
+    png.writeUInt32BE(100, 20)
+    const pngB64 = png.toString("base64")
+    const cell: Cell = {
+      id: "img-1",
+      kind: "tool",
+      callKey: "k",
+      toolName: "screenshot",
+      input: {},
+      status: "done",
+      collapsed: false,
+      result: { type: "image", data: pngB64, mimeType: "image/png" },
+    }
+
+    const tokens = createGraphicsTokenRegistry()
+    const { container } = render(
+      <RenderPrefsProvider prefs={RENDER_DEFAULTS} screenReader={false}>
+        <GraphicsSinkProvider tokenRegistry={tokens} protocol="kitty" env={{}}>
+          <CellView cell={cell} columns={80} />
+        </GraphicsSinkProvider>
+      </RenderPrefsProvider>
+    )
+    const text = container.textContent ?? ""
+    expect(text).toContain("200×100")
+    expect(text).toContain("cognia-gfx:")
+    expect(tokens.rewrite(text)).toContain("\x1b_Ga=T,f=100,q=2,")
+    expect(tokens.rewrite(text)).toContain(pngB64)
+
+    // Screen-reader mode suppresses graphics sentinels completely.
+    const srTokens = createGraphicsTokenRegistry()
+    const { container: sr } = render(
+      <RenderPrefsProvider prefs={RENDER_DEFAULTS} screenReader={true}>
+        <GraphicsSinkProvider tokenRegistry={srTokens} protocol="kitty" env={{}}>
+          <CellView cell={cell} columns={80} />
+        </GraphicsSinkProvider>
+      </RenderPrefsProvider>
+    )
+    expect(sr.textContent).not.toContain("cognia-gfx:")
+    expect(sr.textContent).toContain("🖼 image (image/png")
   })
 
   it("shows a diffstat in the edit tool header", () => {

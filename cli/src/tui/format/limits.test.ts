@@ -3,6 +3,7 @@
  */
 import {
   formatPresetSnippets,
+  formatResetCountdown,
   meterColor,
   meterFill,
   meterLabel,
@@ -137,8 +138,9 @@ describe("noDataHint", () => {
   })
 })
 
-describe("meterResetText", () => {
+describe("formatResetCountdown / meterResetText", () => {
   it("renders hours+minutes, minutes-only, expired, and null", () => {
+    expect(formatResetCountdown(NOW + 2 * 3600_000 + 5 * 60_000, NOW)).toBe("Resets in 2h 5m")
     expect(meterResetText(meter({ resetAt: NOW + 2 * 3600_000 + 5 * 60_000 }), NOW)).toBe(
       "Resets in 2h 5m"
     )

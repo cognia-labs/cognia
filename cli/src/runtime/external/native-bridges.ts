@@ -23,6 +23,7 @@ export interface NativeAgentBridgePins {
   schemaVersion: number
   bridges: Record<NativeAgentBridgeId, { file: string; args: string[]; sha256: string }>
   dependencyFiles: Record<string, string>
+  platformFiles: Record<string, Record<string, string>>
   [key: string]: unknown
 }
 const digest = (file: string): string =>
@@ -212,15 +213,18 @@ export class NativeAgentBridgeRegistry {
     )
   }
 
-  private verify(): void {
+  private verify(bridge: NativeAgentBridgeId): void {
     if (!fs.lstatSync(this.root).isDirectory())
       throw new Error("native bridge bundle directory missing or redirected")
     if (
-      this.pins.schemaVersion !== 1 ||
+      this.pins.schemaVersion !== 2 ||
       Object.keys(this.pins.bridges).sort().join() !== Object.keys(SPECS).sort().join()
     )
       throw new Error("native bridge embedded pins invalid")
-    const expected: Record<string, string> = { ...this.pins.dependencyFiles }
+    const expected: Record<string, string> = {
+      ...this.pins.dependencyFiles,
+      ...this.pins.platformFiles[`${process.arch}-${process.platform}`],
+    }
     for (const id of Object.keys(SPECS) as NativeAgentBridgeId[]) {
       const pin = this.pins.bridges[id]
       if (pin.file !== SPECS[id][0] || pin.args.length !== 1 || pin.args[0] !== SPECS[id][1])
@@ -248,9 +252,13 @@ export class NativeAgentBridgeRegistry {
         JSON.stringify(this.pins)
       )
         throw new Error(`native bridge metadata differs from embedded pins: ${metadata}`)
-    for (const [file, sha] of Object.entries(expected))
+    for (const [file, sha] of Object.entries(expected)) {
+      // All four entries are self-contained except Codebuff's lazy SDK.
+      // Check the complete inventory above, read only reachable module bytes.
+      if (bridge !== "codebuff" && file.startsWith("node_modules/")) continue
       if (digest(path.join(this.root, file)) !== sha)
         throw new Error(`native bridge integrity mismatch: ${file}`)
+    }
   }
 
   resolve(id: string): NativeAgentBridgeLaunch {
@@ -260,7 +268,7 @@ export class NativeAgentBridgeRegistry {
     this.verifyInterpreter()
     this.registered.delete(id)
     try {
-      this.verify()
+      this.verify(id)
     } catch (error) {
       throw new Error(
         `Bundled ${id} bridge unavailable; rebuild/reinstall Cognia's native agent assets: ${String(error)}`
@@ -276,7 +284,10 @@ export class NativeAgentBridgeRegistry {
     return { ...launch, args: [...launch.args] }
   }
 
-  permits(command: string, args: readonly string[]): boolean {
+  authorize(
+    command: string,
+    args: readonly string[]
+  ): { id: NativeAgentBridgeId; root: string } | undefined {
     for (const [id, launch] of this.registered) {
       if (args.length !== launch.args.length || !args.every((arg, i) => arg === launch.args[i]))
         continue
@@ -284,36 +295,28 @@ export class NativeAgentBridgeRegistry {
       try {
         canonical = fs.realpathSync(command)
       } catch {
-        return false
+        return undefined
       }
       if (
         !path.isAbsolute(command) ||
         canonical !== launch.command ||
         canonical !== fs.realpathSync(this.node)
       )
-        return false
+        return undefined
       try {
         this.verifyInterpreter()
-        this.verify()
+        this.verify(id)
       } catch (error) {
         this.registered.delete(id)
         throw error
       }
-      return true
+      return { id, root: fs.realpathSync(this.root) }
     }
-    return false
+    return undefined
   }
 
-  registeredId(command: string, args: readonly string[]): NativeAgentBridgeId | undefined {
-    if (!this.permits(command, args)) return undefined
-    return [...this.registered].find(
-      ([, launch]) =>
-        args.length === launch.args.length && args.every((arg, i) => arg === launch.args[i])
-    )?.[0]
-  }
-
-  bundleRoot(command: string, args: readonly string[]): string | undefined {
-    return this.permits(command, args) ? fs.realpathSync(this.root) : undefined
+  permits(command: string, args: readonly string[]): boolean {
+    return this.authorize(command, args) !== undefined
   }
 }
 
@@ -376,13 +379,10 @@ export function registeredNativeBridgeId(
   command: string,
   args: readonly string[]
 ): NativeAgentBridgeId | undefined {
-  return registry?.registeredId(command, args)
+  return registry?.authorize(command, args)?.id
 }
-export function registeredNativeBridgeRoot(
-  command: string,
-  args: readonly string[]
-): string | undefined {
-  return registry?.bundleRoot(command, args)
+export function registeredNativeBridge(command: string, args: readonly string[]) {
+  return registry?.authorize(command, args)
 }
 /** Read-only helper state is selected by an opaque Hermes key, not a path. */
 export function hermesProbeOwnedStateRoot(

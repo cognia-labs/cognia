@@ -12,7 +12,17 @@
 
 /** Coarse bucket a turn error falls into. Drives the hint + notification title. */
 export type ErrorCategory =
-  "auth" | "rateLimit" | "network" | "timeout" | "sidecar" | "permission" | "generic"
+  | "auth"
+  | "billing"
+  | "contextOverflow"
+  | "modelNotFound"
+  | "contentRefusal"
+  | "rateLimit"
+  | "network"
+  | "timeout"
+  | "sidecar"
+  | "permission"
+  | "generic"
 
 export interface ClassifiedError {
   category: ErrorCategory
@@ -41,11 +51,49 @@ const MATCHERS: Array<{
   test: (m: string) => boolean
 }> = [
   {
+    category: "contextOverflow",
+    title: "Context window full",
+    hint: "Conversation exceeded the model's context limit — run /compact or /clear.",
+    test: (m) =>
+      /\b(context_length_exceeded|maximum context length|prompt is too long|context window|too many tokens|exceeds? (?:the )?(?:max|maximum) (?:context|input|token))\b/i.test(
+        m
+      ),
+  },
+  {
+    category: "billing",
+    title: "Insufficient balance",
+    hint: "Account credit or billing quota exhausted — check /balance or /limits.",
+    test: (m) =>
+      /\b(insufficient_quota|insufficient balance|credit balance is too low|payment required|billing|out of credits)\b|(?:^|\b)(?:http|status|error)?\s*402\b/i.test(
+        m
+      ),
+  },
+  {
+    category: "modelNotFound",
+    title: "Model not found",
+    hint: "The configured model is unavailable on this provider — switch with /model.",
+    test: (m) =>
+      /\b(model_not_found|model does not exist|unknown model|invalid model)\b|(?:^|\b)(?:http|status|error)?\s*404\b.*\bmodel\b|\bmodel\b.*(?:http|status|error)?\s*404\b/i.test(
+        m
+      ),
+  },
+  {
+    category: "contentRefusal",
+    title: "Content refused",
+    hint: "The provider's safety policy refused this request — rephrase and retry.",
+    test: (m) =>
+      /\b(content_policy|content_filter|safety_filter|output blocked by content filtering|refused by safety)\b/i.test(
+        m
+      ),
+  },
+  {
     category: "auth",
     title: "Authentication failed",
     hint: "Check your API key or token — run /provider to re-authenticate.",
     test: (m) =>
-      /\b(401|403|unauthorized|forbidden|invalid api key|authentication|api key)\b/i.test(m),
+      /\b(unauthorized|forbidden|invalid api key|incorrect api key|authentication(?: failed| error)?|invalid_api_key|api key (?:missing|invalid|required))\b|(?:^|\b)(?:http|status|error|code)?\s*(401|403)\b(?!\d)/i.test(
+        m
+      ) && !/\bexit(?:ed with)? code\s+(401|403)\b/i.test(m),
   },
   {
     category: "rateLimit",
@@ -57,7 +105,7 @@ const MATCHERS: Array<{
     category: "timeout",
     title: "Request timed out",
     hint: "The response stalled — retry, or raise streamIdleTimeoutMs in settings.",
-    test: (m) => /\b(timeout|timed out|etimedout|idle)\b/i.test(m),
+    test: (m) => /\b(timeout|timed out|etimedout|stream idle|idle timeout|read idle)\b/i.test(m),
   },
   {
     category: "network",

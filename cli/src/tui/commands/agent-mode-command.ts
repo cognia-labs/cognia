@@ -13,10 +13,8 @@
  * enumerate disk custom modes; an explicit id returns an `agentMode` effect the
  * App persists + applies on the next turn. Pure handler.
  */
+import { canonicalAgentModeId } from "../../config/agent-mode"
 import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
-
-/** Words that clear the active mode (maps to the no-op built-in `general`). */
-const CLEAR_WORDS = new Set(["none", "off", "clear", "default"])
 
 function handle(ctx: CommandContext): CommandEffect {
   const value = ctx.args.trim()
@@ -24,7 +22,7 @@ function handle(ctx: CommandContext): CommandEffect {
     // Disk-backed list → runtime controller (a pure handler can't read fs).
     return { kind: "runtime", runtime: { feature: "agentMode", action: "list" } }
   }
-  const modeId = CLEAR_WORDS.has(value.toLowerCase()) ? "general" : value
+  const modeId = canonicalAgentModeId(value)
   return { kind: "agentMode", modeId }
 }
 

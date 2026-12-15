@@ -10,26 +10,23 @@
  * through the generic select overlay — no bespoke wiring (mirrors `/statusbar`).
  */
 import { MASCOT_STYLES, type MascotStyle } from "../../config/schema"
+import { createEnumPickerHandler } from "./command-builders"
 import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
+
+const handleStyle = createEnumPickerHandler<MascotStyle>({
+  modes: MASCOT_STYLES,
+  title: "Mascot style",
+  noun: "mascot style",
+  onSelectCommand: "mascot style",
+  getCurrent: (ctx) => ctx.config.mascot?.style ?? "clawd",
+  selectCurrentIndex: false,
+  // Picking a style implies wanting the mascot on.
+  effect: (style) => ({ kind: "mascot", patch: { style, enabled: true } }),
+})
 
 function handle(ctx: CommandContext): CommandEffect {
   const args = ctx.args.trim()
-  if (!args) {
-    return {
-      kind: "openOverlay",
-      overlay: {
-        kind: "select",
-        title: "Mascot style",
-        items: MASCOT_STYLES.map((s) => ({
-          id: s,
-          label: s,
-          hint: (ctx.config.mascot?.style ?? "clawd") === s ? "current" : undefined,
-        })),
-        index: 0,
-        onSelectCommand: "mascot style",
-      },
-    }
-  }
+  if (!args) return handleStyle(ctx)
 
   const [verb, ...rest] = args.split(/\s+/)
   const value = rest.join(" ").trim()
@@ -38,16 +35,13 @@ function handle(ctx: CommandContext): CommandEffect {
       return { kind: "mascot", patch: { enabled: true } }
     case "off":
       return { kind: "mascot", patch: { enabled: false } }
-    case "style": {
-      if (!(MASCOT_STYLES as readonly string[]).includes(value)) {
-        return {
-          kind: "notice",
-          message: `Unknown mascot style "${value}" — choose: ${MASCOT_STYLES.join(", ")}`,
-        }
-      }
-      // Picking a style implies wanting the mascot on.
-      return { kind: "mascot", patch: { style: value as MascotStyle, enabled: true } }
-    }
+    case "style":
+      return value
+        ? handleStyle({ ...ctx, args: value })
+        : {
+            kind: "notice",
+            message: `Unknown mascot style "${value}" — choose: ${MASCOT_STYLES.join(", ")}`,
+          }
     default:
       return {
         kind: "notice",

@@ -1,8 +1,16 @@
-import type { HostStateAppliedAction } from "@cognia/agent-config-types/host-state"
+import {
+  createEmptyHostStateSession,
+  hostStateDigest,
+  type HostStateAppliedAction,
+} from "@cognia/agent-config-types/host-state"
 
 import {
+  attachLocalHost,
+  attachedHostStatePath,
+  detachLocalHost,
   flushAttachedHostStateOutbox,
   queueAttachedHostStateAction,
+  readAttachedHost,
   readAttachedHostStateOutbox,
   createLocalHostStateClient,
   type AttachedHostStateRecord,
@@ -260,4 +268,415 @@ describe("local HostState attach client", () => {
       expect.objectContaining({ status: "pending" }),
     ])
   })
+
+  it("resyncs agent-events gaps by advancing to the server cursor and breaks repeated gap loops", async () => {
+    const controller = new AbortController()
+    const seenCursors: number[] = []
+    const resyncCursors: number[] = []
+    const received: unknown[] = []
+    const sampleEvent = {
+      schemaVersion: 1,
+      eventId: "event-13",
+      sequence: 13,
+      sessionId: "s1",
+      runId: "run-1",
+      turnId: "t1",
+      attemptId: "attempt-1",
+      hostRef: "host-a",
+      runtime: "anthropic-agent-sdk",
+      timestamp: "2026-08-14T00:00:00.000Z",
+      event: { kind: "text-delta", delta: "hi" },
+    }
+    const client = createLocalHostStateClient(
+      { baseUrl: "http://127.0.0.1:47823", devToken: "tok" },
+      {
+        fetch: (async (url: string) => {
+          const parsed = new URL(url)
+          const afterCursor = Number(parsed.searchParams.get("afterCursor"))
+          seenCursors.push(afterCursor)
+          if (seenCursors.length === 1) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ ok: true, events: [], cursor: 12, gap: true }),
+            } as Response
+          }
+          controller.abort()
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, events: [sampleEvent], cursor: 13, gap: false }),
+          } as Response
+        }) as unknown as typeof fetch,
+      }
+    )
+
+    await client.subscribeAgentEvents(
+      (event) => received.push(event),
+      controller.signal,
+      async (latestCursor) => {
+        resyncCursors.push(latestCursor)
+        return latestCursor
+      }
+    )
+    expect(seenCursors).toEqual([0, 12])
+    expect(resyncCursors).toEqual([12])
+    expect(received).toEqual([sampleEvent])
+
+    const spinClient = createLocalHostStateClient(
+      { baseUrl: "http://127.0.0.1:47823", devToken: "tok" },
+      {
+        fetch: (async () =>
+          ({
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, events: [], cursor: 5, gap: true }),
+          }) as Response) as unknown as typeof fetch,
+      }
+    )
+    const spinResync = jest.fn(async (latestCursor: number) => latestCursor)
+    await expect(
+      spinClient.subscribeAgentEvents(() => undefined, new AbortController().signal, spinResync)
+    ).rejects.toThrow("host_state_agent_events_resync_required")
+    expect(spinResync).toHaveBeenCalledTimes(5)
+  })
+
+  it("replays retained events returned alongside a gap response after resyncing state (F08)", async () => {
+    const controller = new AbortController()
+    const makeEnvelope = (seq: number) => ({
+      schemaVersion: 1,
+      eventId: `event-${seq}`,
+      sequence: seq,
+      sessionId: "session-a",
+      runId: "run-1",
+      turnId: "turn-1",
+      attemptId: "attempt-1",
+      hostRef: "host-a",
+      runtime: "anthropic-agent-sdk",
+      timestamp: "2026-08-14T00:00:00.000Z",
+      event: { kind: "text-delta", delta: `msg-${seq}` },
+    })
+
+    const files = new Map<string, string>()
+    const home = "/tmp/cognia-host-state-gap-replay"
+    const endpointFile = `${home}/cli-endpoint.json`
+    files.set(endpointFile, JSON.stringify({ baseUrl: "http://127.0.0.1:47823", devToken: "tok" }))
+    const io = {
+      home,
+      homedir: home,
+      env: { COGNIA_CLI_ENDPOINT_FILE: endpointFile },
+      readFile: (file: string) => files.get(file) ?? null,
+      writeFile: (file: string, value: string) => {
+        files.set(file, value)
+      },
+      removeFile: (file: string) => {
+        files.delete(file)
+      },
+    }
+
+    const receivedOrder: string[] = []
+    let agentPollCount = 0
+    let snapshotCount = 0
+    const snapshotBody = (revision: number) => {
+      const state = {
+        ...createEmptyHostStateSession("target-a", "session-a"),
+        revision,
+      }
+      return {
+        ok: true,
+        result: {
+          channel: state.channel,
+          hostId: "host-a",
+          hostGeneration: 3,
+          cutHostSeq: 7,
+          revision,
+          digest: hostStateDigest(state),
+          state,
+        },
+      }
+    }
+
+    const fetcher = jest.fn(async (url: string) => {
+      if (url.endsWith("/api/dev/health")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as Response
+      }
+      if (url.endsWith("/api/dev/host-state/status")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, result: writableStatus() }),
+        } as Response
+      }
+      if (url.endsWith("/api/dev/host-state/snapshot")) {
+        snapshotCount += 1
+        return { ok: true, status: 200, json: async () => snapshotBody(snapshotCount) } as Response
+      }
+      if (url.includes("/api/dev/host-state/agent-events")) {
+        agentPollCount += 1
+        if (agentPollCount === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, events: [makeEnvelope(1)], cursor: 1, gap: false }),
+          } as Response
+        }
+        if (agentPollCount === 2) {
+          // Host ring evicted 2..13 but retained 14 and 15 alongside gap=true.
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              events: [makeEnvelope(14), makeEnvelope(15)],
+              cursor: 15,
+              gap: true,
+            }),
+          } as Response
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, events: [makeEnvelope(16)], cursor: 16, gap: false }),
+        } as Response
+      }
+      throw new Error(`unexpected url ${url}`)
+    })
+
+    const connection = await attachLocalHost(
+      {
+        targetId: "target-a",
+        sessionId: "session-a",
+        signal: controller.signal,
+        onHostStateSnapshot: (snap) => {
+          receivedOrder.push(`snapshot:${snap.revision}`)
+        },
+        onAgentEvent: (env) => {
+          receivedOrder.push(env.eventId)
+          if (env.eventId === "event-16") controller.abort()
+        },
+      },
+      { ...io, fetch: fetcher as unknown as typeof fetch }
+    )
+
+    await Promise.allSettled(connection.subscriptions)
+
+    // Snapshot resync runs BEFORE replaying retained 14 and 15, and 14/15 are NOT skipped.
+    expect(receivedOrder).toEqual([
+      "snapshot:1",
+      "event-1",
+      "snapshot:2",
+      "event-14",
+      "event-15",
+      "event-16",
+    ])
+  })
+
+  it("drops late resync snapshots after /detach and passes AbortSignal to snapshot requests (F09)", async () => {
+    const controller = new AbortController()
+    const files = new Map<string, string>()
+    const home = "/tmp/cognia-host-state-detach-race"
+    const endpointFile = `${home}/cli-endpoint.json`
+    files.set(endpointFile, JSON.stringify({ baseUrl: "http://127.0.0.1:47823", devToken: "tok" }))
+    const io = {
+      home,
+      homedir: home,
+      env: { COGNIA_CLI_ENDPOINT_FILE: endpointFile },
+      readFile: (file: string) => files.get(file) ?? null,
+      writeFile: (file: string, value: string) => {
+        files.set(file, value)
+      },
+      removeFile: (file: string) => {
+        files.delete(file)
+      },
+    }
+
+    let snapshotCalls = 0
+    let releaseLateSnapshot!: () => void
+    const lateSnapshotGate = new Promise<void>((resolve) => {
+      releaseLateSnapshot = resolve
+    })
+    let lateSnapshotStarted!: () => void
+    const lateSnapshotInFlight = new Promise<void>((resolve) => {
+      lateSnapshotStarted = resolve
+    })
+    const snapshotSignals: Array<AbortSignal | undefined> = []
+    let agentPolls = 0
+
+    const snapshotPayload = (revision: number) => {
+      const state = {
+        ...createEmptyHostStateSession("target-a", "session-a"),
+        revision,
+      }
+      return {
+        ok: true,
+        result: {
+          channel: state.channel,
+          hostId: "host-a",
+          hostGeneration: 3,
+          cutHostSeq: 7,
+          revision,
+          digest: hostStateDigest(state),
+          state,
+        },
+      }
+    }
+
+    const fetcher = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/dev/health")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as Response
+      }
+      if (url.endsWith("/api/dev/host-state/status")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, result: writableStatus() }),
+        } as Response
+      }
+      if (url.endsWith("/api/dev/host-state/snapshot")) {
+        snapshotCalls += 1
+        snapshotSignals.push(init?.signal ?? undefined)
+        if (snapshotCalls === 2) {
+          lateSnapshotStarted()
+          // Simulate a fetch implementation that resolves after detach rather than aborting synchronously.
+          await lateSnapshotGate
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => snapshotPayload(snapshotCalls),
+        } as Response
+      }
+      if (url.includes("/api/dev/host-state/agent-events")) {
+        agentPolls += 1
+        if (agentPolls === 1) {
+          // Trigger gap resync snapshot.
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, events: [], cursor: 10, gap: true }),
+          } as Response
+        }
+        return new Promise<Response>(() => {})
+      }
+      throw new Error(`unexpected url ${url}`)
+    })
+
+    const onSnapshot = jest.fn()
+    const connection = await attachLocalHost(
+      {
+        targetId: "target-a",
+        sessionId: "session-a",
+        signal: controller.signal,
+        onHostStateSnapshot: onSnapshot,
+        onAgentEvent: jest.fn(),
+      },
+      { ...io, fetch: fetcher as unknown as typeof fetch }
+    )
+
+    expect(onSnapshot).toHaveBeenCalledTimes(1)
+    expect(readAttachedHost(io)).not.toBeNull()
+
+    await lateSnapshotInFlight
+    // Simulate `/detach` while the resync snapshot request is still in flight.
+    controller.abort()
+    detachLocalHost(io)
+    expect(files.has(attachedHostStatePath(home))).toBe(false)
+
+    // Now the late snapshot response arrives.
+    releaseLateSnapshot()
+    await Promise.allSettled(connection.subscriptions)
+
+    // The snapshot request received the AbortSignal, did NOT rewrite attached-host.json,
+    // and did NOT notify the TUI with the stale snapshot.
+    expect(snapshotSignals[1]).toBe(controller.signal)
+    expect(files.has(attachedHostStatePath(home))).toBe(false)
+    expect(readAttachedHost(io)).toBeNull()
+    expect(onSnapshot).toHaveBeenCalledTimes(1)
+  })
 })
+
+describe("attached outbox reconciliation", () => {
+  const record = {
+    accountId: "account-a",
+    runtimeTargetId: "target-a",
+    hostId: "host-a",
+    hostGeneration: 3,
+    sessionId: "session-a",
+    attachedAt: 1,
+  }
+  function setup() {
+    let disk: string | null = null
+    const io = {
+      home: "/tmp/cognia-queue",
+      readFile: () => disk,
+      writeFile: (_: string, data: string) => {
+        disk = data
+      },
+    }
+    const submit = jest.fn(async ({ actions }: { actions: { actionId: string }[] }) => ({
+      results: actions.map(({ actionId }) => ({
+        actionId,
+        outcome: "applied",
+        hostGeneration: 3,
+        hostSeq: 1,
+      })),
+    }))
+    const client = { status: async () => writableStatus(), submit } as never
+    const queue = (text: string) =>
+      queueAttachedHostStateAction(
+        record,
+        { kind: "message.enqueue", messageId: text, text, attachments: [] },
+        io
+      )
+    return {
+      io,
+      submit,
+      queue,
+      flush: (sessionId = record.sessionId) =>
+        flushAttachedHostStateOutbox({ record: { ...record, sessionId }, client }, io),
+    }
+  }
+  it("keeps newer writes and sequence numbers across overlapping flushes", async () => {
+    const { io, queue, flush, submit } = setup()
+    const a = queue("a")
+    const first = flush()
+    const b = queue("b")
+    await Promise.all([first, flush()])
+    expect(readAttachedHostStateOutbox(io).map((row) => row.action)).toEqual([a, b])
+    expect(submit.mock.calls.flatMap(([{ actions }]) => actions)).toEqual([a, b])
+    expect(queue("c").clientSeq).toBe(3)
+  })
+  it("leaves another session pending on the same Host", async () => {
+    const { io, queue, flush, submit } = setup()
+    queue("a")
+    await flush("session-b")
+    expect(submit).not.toHaveBeenCalled()
+    expect(readAttachedHostStateOutbox(io)[0].status).toBe("pending")
+  })
+  it("bounds sent receipts without evicting pending records or reusing sequence numbers", async () => {
+    const { io, queue, flush } = setup()
+    const first = queue("seed")
+    const file = JSON.parse(io.readFile()!)
+    file.rows = Array.from({ length: 500 }, (_, i) => ({
+      status: "sent",
+      action: { ...first, actionId: "sent-" + i, clientSeq: i + 1 },
+    }))
+    file.nextClientSeq = 501
+    io.writeFile("", JSON.stringify(file))
+    expect(queue("keep").clientSeq).toBe(501)
+    await flush()
+    const rows = readAttachedHostStateOutbox(io)
+    expect(rows.length).toBeLessThan(500)
+    expect(rows.at(-1)?.action.clientSeq).toBe(501)
+    expect(queue("next").clientSeq).toBe(502)
+  })
+})
+
+it.each(["{", "null", ""])(
+  "rejects a malformed persisted host and outbox without leaking parser details (%s)",
+  (raw) => {
+    const deps = { readFile: () => raw }
+    expect(() => readAttachedHost(deps)).toThrow("attached_host_record_malformed")
+    expect(() => readAttachedHostStateOutbox(deps)).toThrow("attached_host_outbox_malformed")
+  }
+)

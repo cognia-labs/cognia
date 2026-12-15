@@ -9,10 +9,9 @@
  */
 import { stringWidth } from "../markdown/width"
 import type { StatusSegment } from "../../config/schema"
-import type { StatusSegmentView } from "./status-bar"
+import { FOOTER_SEP_WIDTH, type StatusSegmentView } from "./status-bar"
 
-/** Display width of the ` · ` separator the Footer renders between segments. */
-export const FOOTER_SEP_WIDTH = 3
+export { FOOTER_SEP_WIDTH }
 
 /**
  * The id of the segment under display column `col` (0-based, measured from the

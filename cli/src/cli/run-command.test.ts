@@ -39,6 +39,85 @@ function cfg(): ResolvedConfig {
  * (a non-TTY jest stdin would otherwise block the `for await` in defaultReadStdin). */
 const noStdin = { readStdin: async () => "" }
 
+describe("CLI engine flags", () => {
+  it("fails before starting a run when workspace trust is missing", async () => {
+    const s = sink()
+    const run = jest.fn()
+    const code = await runCommand(parseArgv(["run", "hi", "--require-trusted-workspace"]), {
+      out: s.out,
+      loadConfig: () => cfg(),
+      run,
+      ...noStdin,
+    })
+    expect(run).not.toHaveBeenCalled()
+    expect(code).toBe(2)
+    expect(s.stderr.join(" ")).toMatch(/trusted workspace/)
+  })
+
+  it("stops strict endpoint runs when minimal was disabled", async () => {
+    const s = sink()
+    const run = jest.fn()
+    const code = await runCommand(
+      parseArgv([
+        "run",
+        "hi",
+        "--engine",
+        "ai-sdk",
+        "--engine-mode",
+        "minimal",
+        "--expect-endpoint",
+        "provider-default",
+      ]),
+      {
+        out: s.out,
+        loadConfig: () => ({
+          ...cfg(),
+          engine: "ai-sdk",
+          engineMode: "minimal",
+          aiSdkRuntime: { minimalDisabled: true },
+        }),
+        run,
+        ...noStdin,
+      }
+    )
+    expect(run).not.toHaveBeenCalled()
+    expect(code).toBe(2)
+    expect(s.stderr.join(" ")).toMatch(/--engine-mode/)
+  })
+
+  it("maps engine and runtime controls", () => {
+    expect(
+      runFlagsToOverrides(
+        parseArgv([
+          "run",
+          "hi",
+          "--engine",
+          "ai-sdk",
+          "--engine-mode",
+          "minimal",
+          "--runtime-meter",
+          "off",
+          "--bash-max-timeout-ms",
+          "4000",
+        ])
+      )
+    ).toEqual({
+      engine: "ai-sdk",
+      engineMode: "minimal",
+      aiSdkRuntime: { runtimeMeterEnabled: false, bashMaxTimeoutMs: 4000 },
+    })
+  })
+  it.each([
+    ["--engine", "other"],
+    ["--engine-mode", "other"],
+    ["--engine-mode"],
+    ["--runtime-meter", "sometimes"],
+    ["--bash-max-timeout-ms", "0"],
+  ])("rejects invalid option %s", (...args) => {
+    expect(() => runFlagsToOverrides(parseArgv(["run", "hi", ...args]))).toThrow()
+  })
+})
+
 describe("runFlagsToOverrides", () => {
   it("maps run flags into config overrides", () => {
     const a = parseArgv([
@@ -307,6 +386,30 @@ describe("runCommand", () => {
       ...noStdin,
     })
     expect(s.text()).toBe("hello\n") // streamed "hel"+"lo" then newline, no double print
+  })
+
+  it("emits only actual resolved engine and endpoint facts for the benchmark", async () => {
+    const s = sink()
+    const observed = {
+      engine: "ai-sdk",
+      engineMode: "minimal",
+      provider: "openai",
+      model: "actual",
+      endpoint: "provider-default",
+      pruneCount: 2,
+      costUsd: null,
+    }
+    const run = jest.fn().mockImplementation(async (p) => {
+      await p.gate({ toolName: "read", input: {} })
+      return { sessionId: "s", text: "ok", observed }
+    })
+    const code = await runCommand(
+      parseArgv(["run", "hi", "--expect-endpoint", "provider-default", "--output-format", "json"]),
+      { out: s.out, loadConfig: () => cfg(), run, ...noStdin }
+    )
+    expect(code).toBe(0)
+    expect(run.mock.calls[0][0].expectedEndpoint).toBe("provider-default")
+    expect(s.jsonl[0]).toMatchObject({ ...observed, permissionRequests: 1, interventions: 0 })
   })
 
   it("emits JSONL events + a final result with --json", async () => {

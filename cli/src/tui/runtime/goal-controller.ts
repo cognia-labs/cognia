@@ -19,10 +19,10 @@ import {
 } from "@/lib/scheduler/executors/goal-headless-runner"
 
 import { ensureSessionRow } from "../../agent/cli-session-store"
-import { ensureCliDb } from "../../db/bootstrap"
 import { toBuildContext } from "../../config/to-build-context"
 import type { ResolvedConfig } from "../../config/schema"
-import { errorMessage, truncate } from "./shared"
+import { formatTokens } from "../format/usage"
+import { ensureDbOf, errorMessage, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
 export interface GoalControl {
@@ -37,7 +37,7 @@ export interface GoalDeps {
   config: ResolvedConfig
   signal: AbortSignal
   /** Open the CLI-local db (installs the `window` + IndexedDB shims `getDb()`
-   * requires) before any goal-table read. Defaults to {@link ensureCliDb};
+   * requires) before any goal-table read. Defaults to `ensureCliDb`;
    * injected as a no-op in tests. Without this, `/goal status|list|pause|…` —
    * which read the db directly — throw "getDb() called on the server" when they
    * are the first db-touching action after launch. */
@@ -61,8 +61,6 @@ export interface GoalDeps {
   control?: GoalControl
 }
 
-const dbOf = (d: GoalDeps) => d.ensureDb ?? (() => ensureCliDb())
-
 /** Resolve the `AppSettings` snapshot the goal runtime + judge read, deriving it
  * from the CLI config via `toBuildContext` unless an explicit override is given.
  * Shared with the streaming goal runner (`goal-run.ts`). */
@@ -85,7 +83,7 @@ export async function goalStart(objective: string, deps: GoalDeps): Promise<void
     deps.dispatch({ type: "NOTICE", message: "Usage: /goal <objective>" })
     return
   }
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   await (deps.ensureSession ?? ensureSessionRow)(deps.sessionId, deps.config)
   const appSettings = appSettingsOf(deps)
   const create = deps.createGoal ?? ((input) => getGoalRuntime().createGoal(input))
@@ -123,13 +121,6 @@ export async function goalStart(objective: string, deps: GoalDeps): Promise<void
   }
 }
 
-/** Compact "1.2k" token count; plain integer below 1000. */
-function formatTokens(n: number): string {
-  if (n < 1000) return `${n}`
-  const k = n / 1000
-  return `${k >= 10 ? Math.round(k) : k.toFixed(1)}k`
-}
-
 /**
  * One-line progress readout for a goal — status plus the turn/token budget
  * consumption and (when decomposed) subgoal completion. Pure, so the layout is
@@ -150,7 +141,7 @@ export function formatGoalProgress(goal: Goal): string {
 }
 
 export async function goalStatus(deps: GoalDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const active = await (deps.getOpen ?? getOpenGoalForSession)(deps.sessionId)
   if (!active) {
     deps.dispatch({ type: "NOTICE", message: "No active or paused goal in this session." })
@@ -167,7 +158,7 @@ async function controlActive(
   verb: "pause" | "resume" | "stop",
   run: (control: GoalControl, id: string) => Promise<unknown>
 ): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const read =
     verb === "pause"
       ? (deps.getActive ?? getActiveGoalForSession)
@@ -196,7 +187,7 @@ export function goalStop(deps: GoalDeps): Promise<void> {
 }
 
 export async function goalList(deps: GoalDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const goals = await (deps.listGoals ?? listGoalsBySession)(deps.sessionId)
   if (goals.length === 0) {
     deps.dispatch({ type: "NOTICE", message: "No goals in this session." })

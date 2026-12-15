@@ -96,6 +96,7 @@ function harness(
   const dispose = jest.fn(async () => undefined)
   const adapter = createNodePluginRuntimeAdapter({
     ensure: async () => ({ ok: true, toolCount: 1 }),
+    disabled: () => new Set(),
     discover: async () => (entry ? [entry] : []),
     manager: async () => manager,
     store: async () => store,
@@ -211,7 +212,10 @@ it("never starts a plugin whose durable intent is disabled", async () => {
   expect(fresh.manager.events).toEqual(["register@1.0.0"])
   expect(fresh.manager.enablePlugin).not.toHaveBeenCalled()
 
-  const updated = harness(undefined, fakeManager({ status: "disabled", version: "0.9.0" }, "disabled"))
+  const updated = harness(
+    undefined,
+    fakeManager({ status: "disabled", version: "0.9.0" }, "disabled")
+  )
   await updated.adapter.reconcile({ action: "installed", pluginId: "demo" })
   expect(updated.manager.events).toEqual(["unload", "register@1.0.0"])
   expect(updated.manager.state.status).toBe("installed")
@@ -336,6 +340,7 @@ it("isolates one native plugin activation failure and continues booting other pl
   })
   const adapter = createNodePluginRuntimeAdapter({
     ensure: async () => ({ ok: true, toolCount: 0 }),
+    disabled: () => new Set(),
     discover: async () => entries,
     manager: async () => ({ ...fakeManager(undefined), enablePlugin }),
     store: async () => ({ plugins: {}, uninstallPlugin: jest.fn() }),
@@ -345,4 +350,37 @@ it("isolates one native plugin activation failure and continues booting other pl
     ["broken", "headless-reconcile"],
     ["healthy", "headless-reconcile"],
   ])
+})
+
+it("discovers once and activates a frontend consumer after its native dependency", async () => {
+  const entries: DiskPluginEntry[] = [
+    { id: "parked", dir: "/parked", supported: true, manifest: { ...manifest, id: "parked" } },
+    {
+      id: "ui",
+      dir: "/ui",
+      supported: true,
+      manifest: { ...manifest, id: "ui", dependencies: { native: "^1.0.0" } },
+    },
+    {
+      id: "native",
+      dir: "/native",
+      supported: false,
+      manifest: { ...manifest, id: "native", type: "python", pythonMain: "entry.py" },
+    },
+  ]
+  const discover = jest.fn(async () => entries)
+  const manager = fakeManager(undefined)
+  const adapter = createNodePluginRuntimeAdapter({
+    ensure: async () => ({ ok: true, toolCount: 0 }),
+    disabled: () => new Set(["parked"]),
+    discover,
+    manager: async () => manager,
+    store: async () => ({ plugins: {}, uninstallPlugin: jest.fn() }),
+  })
+  await adapter.start()
+  expect(discover).toHaveBeenCalledTimes(1)
+  expect(manager.enablePlugin.mock.calls.map(([id]) => id)).toEqual(["native", "ui"])
+  expect(manager.registerDiskPlugin.mock.invocationCallOrder[2]).toBeLessThan(
+    manager.enablePlugin.mock.invocationCallOrder[0]
+  )
 })

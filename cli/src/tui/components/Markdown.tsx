@@ -9,13 +9,14 @@ import { Box, Text } from "ink"
 
 import { paletteCodeTheme } from "../markdown/highlight"
 import {
-  highlightCached,
+  highlightBlockLinesCached,
   themeCodeKey,
   tokenizeCached,
   tokenizeTransient,
 } from "../markdown/render-cache"
 import { stringWidth, truncateToWidth } from "../markdown/width"
 import { isSafeHyperlink, osc8Link, supportsHyperlinks } from "../markdown/hyperlink"
+import { codeFenceLabel } from "../markdown/tokenize"
 import { useTheme } from "../theme/context"
 import type { MdLine, MdSpan } from "../markdown/types"
 import {
@@ -31,6 +32,7 @@ import {
   tableRule,
   type TableRuleEnds,
 } from "../markdown/table-layout"
+import { resolveHeadingStyle } from "../render/cell-view-model"
 import { sanitizeTerminalText } from "../render/terminal-block"
 
 /** Whether the host terminal renders OSC-8 hyperlinks. Detected once per render
@@ -234,27 +236,17 @@ export function MarkdownLine({
   )
   switch (line.kind) {
     case "heading": {
-      // Differentiate all six levels so a long reply's structure reads at a
-      // glance: h1 cyan + underline, h2 blue, h3 magenta, all bold; h4 keeps the
-      // h3 colour but turns italic; h5/h6 drop to dim muted. The parser already
-      // identified this as a heading, so rendering the source `#` marker again
-      // makes valid markdown look unparsed in the terminal.
-      const color =
-        line.level === 1
-          ? theme.heading1
-          : line.level === 2
-            ? theme.heading2
-            : line.level <= 4
-              ? theme.heading3
-              : theme.muted
+      // Differentiate all six levels via the shared heading style descriptor
+      // (ADR-0053 parity with `cell-terminal-block.ts`, no raw `#` markers).
+      const heading = resolveHeadingStyle(line.level, theme)
       return (
         <Box marginTop={topMargin ? 1 : 0}>
           <Text
-            bold={line.level <= 4}
-            italic={line.level >= 4}
-            color={color}
-            underline={line.level === 1}
-            dimColor={line.level >= 5}
+            bold={heading.bold}
+            italic={heading.italic}
+            color={heading.color}
+            underline={heading.underline}
+            dimColor={heading.dimColor}
           >
             {spansText(line.spans)}
           </Text>
@@ -268,10 +260,17 @@ export function MarkdownLine({
       // left gutter on each body line, and a closing rule — so code stands out
       // from prose the way it does in OpenCode / Claude Code. The rules are only
       // drawn on the block's boundary lines (flagged by the tokenizer).
-      const label = line.lang || "code"
+      const label = codeFenceLabel(line.lang)
       const frame = codeFrameWidth(line.width, maxWidth)
       const head = truncateToWidth(`╭─ ${label} `, frame)
       const top = head + "─".repeat(Math.max(0, frame - stringWidth(head)))
+      const highlightedLine =
+        line.blockText !== undefined && line.lineIndex !== undefined
+          ? (highlightBlockLinesCached(line.blockText, line.lang, codeHi.theme, codeHi.key)[
+              line.lineIndex
+            ] ?? line.text)
+          : (highlightBlockLinesCached(line.text, line.lang, codeHi.theme, codeHi.key)[0] ??
+            line.text)
       return (
         <Box flexDirection="column" width={maxWidth}>
           {line.first ? (
@@ -280,7 +279,7 @@ export function MarkdownLine({
             </Text>
           ) : null}
           {maxWidth !== undefined && maxWidth < 3 ? (
-            <Text>{highlightCached(line.text, line.lang, codeHi.theme, codeHi.key)}</Text>
+            <Text>{highlightedLine}</Text>
           ) : (
             <Box>
               <Box width={2} flexShrink={0}>
@@ -293,7 +292,7 @@ export function MarkdownLine({
                 minWidth={0}
                 width={maxWidth === undefined ? undefined : maxWidth - 2}
               >
-                <Text>{highlightCached(line.text, line.lang, codeHi.theme, codeHi.key)}</Text>
+                <Text>{highlightedLine}</Text>
               </Box>
             </Box>
           )}

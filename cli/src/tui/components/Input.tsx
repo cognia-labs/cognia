@@ -12,24 +12,27 @@ import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { openBrowser } from "../../mcp/open-browser"
-import { stringWidth } from "../markdown/width"
+import { stringWidth, truncateToWidth } from "../markdown/width"
 import { osc8Link, supportsHyperlinks } from "../markdown/hyperlink"
 import {
+  classifyDroppedPaths,
   imagePlaceholderAt,
   listImageAttachments,
   pastedImagePaths,
   collapseImageRefs,
 } from "../input/image-attachments"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Box, Text, type DOMElement } from "ink"
+import { Box, Text, useCursor, useStdout, type DOMElement } from "ink"
 
 import { SlashPalette } from "./SlashPalette"
 import { MentionPalette, orderByGroup } from "./MentionPalette"
 import { useScreenReader } from "../render/context"
 import { useTheme } from "../theme/context"
 import { moveIndex } from "./select-list-state"
-import { bufferFromText, bufferText, moveTo, onFirstLine, onLastLine } from "../input/buffer"
-import { historyDown, historyUp } from "../input/history"
+import { bufferFromText, bufferText, moveTo } from "../input/buffer"
+import { parseHashMemory } from "../input/hash-memory"
+import { isNativeCursorMode, type ResizableStdout } from "../hooks/useTerminalSize"
+import { historyDown, historyUp, inHistory } from "../input/history"
 import { interpretKey, type KeyFlags } from "../input/keymap"
 import { formatKeySpec } from "../input/keybindings"
 import { parseMouseEvent } from "../input/mouse"
@@ -38,10 +41,15 @@ import { composerPopupRowAtClick } from "../input/composer-popup-click"
 import { absoluteTopLeft } from "../input/element-position"
 import { useComposerInput, useTuiInput, TUI_INPUT_PRIORITY } from "../input/input-router"
 import { nextGraphemeBoundary } from "../text/graphemes"
-import { composerViewport } from "../input/composer-viewport"
+import { composerViewport, moveVisualRow } from "../input/composer-viewport"
 import { windowList } from "./list-window"
 import { buildMentionView } from "./mention-view"
-import { collapsePaste, PASTE_CHAR_THRESHOLD, type PasteResult } from "@/lib/paste-collapse"
+import {
+  collapsePaste,
+  nextPasteId,
+  PASTE_CHAR_THRESHOLD,
+  type PasteResult,
+} from "@/lib/paste-collapse"
 import { useInlineSuggest } from "../input/inline-suggest"
 import type { InlineCompleteFn } from "@/lib/chat/completion/inline/ai-provider"
 import type { TuiInlineCompleteFn } from "../input/ai-complete"
@@ -79,6 +87,60 @@ const PASTE_THRESHOLD = 4
 /** Width of the per-line prompt gutter (`"› "` / `"  "`) before the text. */
 const PROMPT_WIDTH = 2
 
+/** Mount only for the active editor. Even a hidden useCursor owner could clear
+ * the position of the focused editor on the next Ink commit. */
+function NativeCaret({
+  linesRef,
+  row,
+  column,
+}: {
+  linesRef: React.RefObject<DOMElement | null>
+  row: number
+  column: number
+}) {
+  const { setCursorPosition } = useCursor()
+  const { stdout } = useStdout()
+  const ttyStdout = stdout as ResizableStdout | undefined
+  const [origin, setOrigin] = useState<ReturnType<typeof absoluteTopLeft>>(null)
+  const published = useRef<typeof origin>(null)
+  setCursorPosition(origin ? { x: origin.left + column, y: origin.top + row } : undefined)
+  React.useInsertionEffect(() => {
+    published.current = origin
+  })
+  useEffect(() => {
+    const node = linesRef.current
+    if (!node?.yogaNode) return
+    let root = node
+    while (root.parentNode) root = root.parentNode
+    const sync = () => {
+      if (linesRef.current !== node) return
+      const next = absoluteTopLeft(node)
+      // Ink omits the trailing newline for a terminal-height frame but still
+      // computes the cursor-up distance from just below the final row.
+      if (
+        next &&
+        ttyStdout?.isTTY &&
+        ttyStdout.rows &&
+        root.yogaNode!.getComputedHeight() >= ttyStdout.rows
+      ) {
+        next.top++
+      }
+      const previous = published.current
+      published.current = null
+      // Ink consumes a cursor request once per frame. Republish after sibling
+      // commits too, even when our parent skipped rendering and did not move.
+      if (next && (previous?.left !== next.left || previous.top !== next.top)) setOrigin(next)
+    }
+    root.internal_layoutListeners ??= new Set()
+    root.internal_layoutListeners.add(sync)
+    sync()
+    return () => {
+      root.internal_layoutListeners?.delete(sync)
+    }
+  }, [linesRef, ttyStdout])
+  return null
+}
+
 /**
  * Decide whether an inserted chunk should collapse to a `[Pasted …]` placeholder.
  * A chunk collapses when it crosses EITHER the line-count threshold (the original
@@ -113,7 +175,6 @@ function makeFsListDir(cwd: string): ListDir {
 const LineView = React.memo(function LineView({
   line,
   cursorCol,
-  disabled,
   logicalLine,
   start,
   pastes,
@@ -121,7 +182,6 @@ const LineView = React.memo(function LineView({
 }: {
   line: string
   cursorCol: number
-  disabled: boolean
   logicalLine: string
   start: number
   pastes: Record<string, string>
@@ -129,16 +189,15 @@ const LineView = React.memo(function LineView({
   matches?: Array<{ start: number; end: number }>
 }) {
   const theme = useTheme()
-  const screenReader = useScreenReader()
   // The caret is split INTO the mention segments rather than replacing them.
   // Rendering the cursor row as plain text instead made an `@agent:` token
   // change colour as the cursor moved onto and off its line.
   const segments = useMemo<CursorLineSegment[]>(
     () =>
-      cursorCol < 0 || disabled || screenReader
+      cursorCol < 0
         ? highlightMentions(line)
         : highlightMentionsWithCursor(line, cursorCol, nextGraphemeBoundary(line, cursorCol)),
-    [line, cursorCol, disabled, screenReader]
+    [line, cursorCol]
   )
   const styled = useMemo(() => {
     let offset = start
@@ -205,6 +264,7 @@ function InputImpl({
   onSubmit,
   onHistoryPush,
   disabled = false,
+  focused = true,
   cwd,
   listDir: listDirProp,
   mentionProviders: mentionProvidersProp,
@@ -219,6 +279,7 @@ function InputImpl({
   onPopupOpenChange,
   placeholder,
   vimEnabled = false,
+  onVimModeChange,
   localSuggestEnabled = true,
   aiComplete,
   agentComplete,
@@ -234,6 +295,8 @@ function InputImpl({
    * ring the reducer keeps). Optional — tests omit it. */
   onHistoryPush?: (entry: string) => void
   disabled?: boolean
+  /** Sidebar focus hides the caret but keeps right-pane clicks available. */
+  focused?: boolean
   cwd: string
   listDir?: ListDir
   /** Skill/agent/file candidate sources for the `@` popup. Defaults to the real
@@ -269,6 +332,9 @@ function InputImpl({
   /** Vim editing mode (`/vim`): Esc drops to NORMAL, `i`/`a`/… re-enter INSERT.
    * See `input/vim.ts` for the supported motion/operator subset. */
   vimEnabled?: boolean
+  /** Notify parent when Vim switches between insert / normal / replace so
+   * global Ctrl+R doesn't hijack Vim NORMAL redo (P25). */
+  onVimModeChange?: (mode: VimMode) => void
   /** Local (history + slash-command) inline completion. Default on. */
   localSuggestEnabled?: boolean
   /** Model-backed inline completion. Omit/null → local-only autosuggest. */
@@ -292,6 +358,7 @@ function InputImpl({
   )
 
   const [popupIndex, setPopupIndex] = useState(0)
+  const [prevPopupKey, setPrevPopupKey] = useState<string>("")
   const [dismissed, setDismissed] = useState<string | null>(null)
   // Vim mode: the modal state lives in a ref (mutated synchronously per key so
   // a same-tick burst like `dd` composes), mirrored into state for the render
@@ -310,7 +377,6 @@ function InputImpl({
   // Async skill/agent candidates for the current `@` token, loaded in an effect.
   const [asyncCandidates, setAsyncCandidates] = useState<MentionCandidate[]>([])
   const [asyncLoading, setAsyncLoading] = useState(false)
-  const pasteSeq = useRef(0)
   // Wraps the rendered buffer lines so a mouse click can be mapped to a cursor
   // position via the Yoga layout (see the click branch in the input handler).
   const linesRef = useRef<DOMElement | null>(null)
@@ -319,15 +385,18 @@ function InputImpl({
   // buffer cursor logic below.
   const popupBoxRef = useRef<DOMElement | null>(null)
   const composerWidth = typeof width === "number" ? width : 80
+  const textColumns = Math.max(1, composerWidth - PROMPT_WIDTH - 4)
   const viewport = useMemo(
-    () =>
-      composerViewport(
-        buffer,
-        Math.max(1, composerWidth - PROMPT_WIDTH - 4),
-        composerRows ?? Number.MAX_SAFE_INTEGER
-      ),
-    [buffer, composerWidth, composerRows]
+    () => composerViewport(buffer, textColumns, composerRows ?? Number.MAX_SAFE_INTEGER),
+    [buffer, textColumns, composerRows]
   )
+  const { stdout } = useStdout()
+  const ttyStdout = stdout as ResizableStdout | undefined
+  const screenReader = useScreenReader()
+  const showCaret = focused && !disabled && !screenReader
+  const nativeCaret = showCaret && isNativeCursorMode(ttyStdout?.isTTY)
+  const caretIndex = viewport.cursorVisualRow - viewport.start
+  const caretRow = viewport.rows[caretIndex]
   // Derive the active popup from the buffer.
   const cursorAtEnd =
     buffer.cursorRow === buffer.lines.length - 1 &&
@@ -447,6 +516,19 @@ function InputImpl({
         ? "mention"
         : "none"
   const popupOpen = popupKind !== "none" && dismissed !== text
+  // Reset highlighted index to 0 whenever the active popup query changes (P31).
+  const activePopupKey = popupOpen
+    ? popupKind === "slash"
+      ? `slash:${sQuery ?? ""}`
+      : `mention:${mentionMode ?? ""}:${mentionQuery}`
+    : ""
+  if (activePopupKey !== prevPopupKey) {
+    setPrevPopupKey(activePopupKey)
+    if (popupIndex !== 0) setPopupIndex(0)
+  }
+  useEffect(() => {
+    onVimModeChange?.(vimEnabled ? vimMode : "insert")
+  }, [vimEnabled, vimMode, onVimModeChange])
   // Tell the App whether a composer popup owns input right now, so it stops
   // routing the mouse wheel to the transcript while the `@`/`/` popup is open
   // (the wheel scrolls the popup instead — see the mouse branch below).
@@ -479,7 +561,7 @@ function InputImpl({
   //
   // `→` (or Tab) at the end of the draft accepts it; Alt+]/Alt+[ walk the
   // alternatives, matching the desktop composer's bindings.
-  // A getter, not a snapshot: `registerCustomCommands` discovers project/user
+  // A getter, not a snapshot: `activateCustomCommands` discovers project/user
   // commands from disk in a mount effect, and plugin commands register with
   // their plugin — both after this component's first render. A `useMemo([])`
   // froze the set at mount, so a user's own `/my-command` never appeared as
@@ -635,14 +717,26 @@ function InputImpl({
   // silently killing ALL keyboard input, which looked like the composer losing
   // focus. Ink owns paste coalescing now, so the shim is gone.)
   const applyInsert = (chunk: string) => {
-    const paths = !text.startsWith("!") && pastedImagePaths(chunk, cwd)
-    if (paths) {
-      dispatch({ type: "INPUT_ADD_IMAGES", paths })
-      return
+    if (!text.startsWith("!")) {
+      const dropped = classifyDroppedPaths(chunk, cwd)
+      if (dropped) {
+        if (dropped.images.length > 0) {
+          dispatch({ type: "INPUT_ADD_IMAGES", paths: dropped.images })
+        }
+        if (dropped.fileRefs.length > 0) {
+          const prefix = dropped.images.length > 0 ? " " : ""
+          editBuffer({ op: "insert", text: prefix + dropped.fileRefs.join(" ") })
+        }
+        return
+      }
+      const paths = pastedImagePaths(chunk, cwd)
+      if (paths) {
+        dispatch({ type: "INPUT_ADD_IMAGES", paths })
+        return
+      }
     }
-    const r = routePasteInsert(chunk, pasteSeq.current)
+    const r = routePasteInsert(chunk, nextPasteId(text, input.pastes))
     if (r.isLarge) {
-      pasteSeq.current++
       dispatch({ type: "INPUT_ADD_PASTE", id: r.display, text: r.stored })
       editBuffer({ op: "insert", text: r.display })
     } else {
@@ -677,7 +771,7 @@ function InputImpl({
                     return composerPopupRowAtClick({
                       clickRow: mouse.row - 1,
                       popupTop: popupPos.top,
-                      headerRows: 0,
+                      headerRows: 1,
                       hasAboveMore: win.above > 0,
                       hiddenAbove: win.start,
                       visibleCount: win.end - win.start,
@@ -803,13 +897,16 @@ function InputImpl({
         return
       }
     }
+    const charBefore =
+      buffer.cursorCol > 0 ? buffer.lines[buffer.cursorRow][buffer.cursorCol - 1] : ""
     const intent = interpretKey(
       inputCh,
       key,
       {
         popupOpen,
-        onFirstLine: onFirstLine(buffer),
-        onLastLine: onLastLine(buffer),
+        onFirstLine: viewport.cursorVisualRow === 0,
+        onLastLine: viewport.cursorVisualRow >= viewport.totalRows - 1,
+        endsWithBackslash: charBefore === "\\",
       },
       keybindings
     )
@@ -818,6 +915,10 @@ function InputImpl({
         applyInsert(intent.text)
         break
       case "newline":
+        editBuffer({ op: "newline" })
+        break
+      case "newline-continuation":
+        editBuffer({ op: "backspace" })
         editBuffer({ op: "newline" })
         break
       case "backspace":
@@ -843,9 +944,17 @@ function InputImpl({
         dispatch({ type: "INPUT_REDO" })
         break
       case "move":
+        if (intent.dir === "up" || intent.dir === "down") {
+          const moved = moveVisualRow(buffer, textColumns, intent.dir)
+          if (moved) {
+            setBuffer(moved)
+            break
+          }
+        }
         editBuffer({ op: "move", dir: intent.dir })
         break
       case "history": {
+        if (intent.dir === "down" && !inHistory(input.history)) break
         const r = intent.dir === "up" ? historyUp(input.history, text) : historyDown(input.history)
         dispatch({ type: "INPUT_HISTORY", history: r.history })
         const recalled = collapseImageRefs(r.text, input.pastes)
@@ -910,7 +1019,7 @@ function InputImpl({
       if (!pos) return false
       const row = viewport.rows[mouse.row - 1 - pos.top]
       const column = mouse.col - 1 - pos.left - PROMPT_WIDTH
-      if (!row || column < 0 || column >= composerWidth - PROMPT_WIDTH - 4) return false
+      if (!row || column < 0 || column >= textColumns) return false
       const col = row.start + screenColToBufferCol(row.text, column)
       const image = imagePlaceholderAt(buffer.lines[row.logicalRow], col, input.pastes)
       if (!image) return false
@@ -936,16 +1045,16 @@ function InputImpl({
   // the live buffer so it tracks every keystroke. `bash` only counts as command
   // mode once there's a command after the `!` is not required — the bare `!` is
   // already the signal.
-  const commandMode: "bash" | "slash" | null = text.startsWith("!")
+  const commandMode: "bash" | "slash" | "memory" | null = text.startsWith("!")
     ? "bash"
     : text.startsWith("/")
       ? "slash"
-      : null
+      : parseHashMemory(text) !== null
+        ? "memory"
+        : null
   // Mode-aware composer border: loud warning while `bypassPermissions` is active
   // (so the dangerous mode is unmistakable), then the command-mode accents
-  // (shell = secondary, slash = info), subtle while disabled, normal otherwise.
-  // The empty-state placeholder shows until the user types and is suppressed
-  // while a turn is in flight or a popup is open.
+  // (shell = secondary, slash = info, # memory = accent), subtle while disabled.
   const composerBorder = disabled
     ? theme.borderSubtle
     : mode === "bypassPermissions"
@@ -954,7 +1063,9 @@ function InputImpl({
         ? theme.secondary
         : commandMode === "slash"
           ? theme.info
-          : theme.border
+          : commandMode === "memory"
+            ? theme.accent
+            : theme.border
   // The prompt glyph echoes the mode so the gutter itself signals command mode.
   const promptColor = disabled
     ? theme.muted
@@ -962,17 +1073,20 @@ function InputImpl({
       ? theme.secondary
       : commandMode === "slash"
         ? theme.info
-        : theme.userPrompt
-  // Obvious one-line hint under the composer for shell mode (slash mode already
-  // shows the palette + `commandHint`). Suppressed while a popup is open.
+        : commandMode === "memory"
+          ? theme.accent
+          : theme.userPrompt
+  // Obvious one-line hint under the composer for shell / # memory / vim modes.
   const modeHint =
     !disabled && !popupOpen && commandMode === "bash"
       ? "shell mode · Enter runs this in your shell"
-      : !disabled && vimEnabled && vimMode === "replace"
-        ? "-- REPLACE -- · Esc normal"
-        : !disabled && vimEnabled && vimMode === "normal"
-          ? "-- NORMAL -- · i/a/R edit · /? search · . repeat · Enter send"
-          : null
+      : !disabled && !popupOpen && commandMode === "memory"
+        ? "# memory mode · Enter saves this note to memory"
+        : !disabled && vimEnabled && vimMode === "replace"
+          ? "-- REPLACE -- · Esc normal"
+          : !disabled && vimEnabled && vimMode === "normal"
+            ? "-- NORMAL -- · i/a/R edit · /? search · . repeat · Enter send"
+            : null
   // Match ranges for the live (`/` being typed) or last committed search —
   // hlsearch-style highlighting, grouped by buffer row for LineView.
   const vimSearchQuery = vimSearch?.query ?? vimLastSearch?.query ?? null
@@ -986,7 +1100,7 @@ function InputImpl({
     }
     return map
   }, [vimEnabled, vimSearchQuery, buffer.lines])
-  const showPlaceholder = !disabled && !popupOpen && text.length === 0
+  const showPlaceholder = !disabled && !popupOpen && text.length === 0 && textColumns > 1
   // Live attachment count — labels that resolve through the paste map to an
   // image. Drives the "N attached · /images to manage" hint; the panel itself
   // opens via the `/images` command or the attachments keybinding.
@@ -1039,6 +1153,13 @@ function InputImpl({
         width={width}
       >
         <Box flexDirection="column" ref={linesRef}>
+          {nativeCaret && caretRow && caretRow.cursorCol !== null && (
+            <NativeCaret
+              linesRef={linesRef}
+              row={caretIndex}
+              column={PROMPT_WIDTH + stringWidth(caretRow.text.slice(0, caretRow.cursorCol))}
+            />
+          )}
           {viewport.rows.map((visualRow) => (
             <Box key={`${visualRow.logicalRow}:${visualRow.start}`}>
               <Text color={promptColor}>
@@ -1050,12 +1171,12 @@ function InputImpl({
                 start={visualRow.start}
                 pastes={input.pastes}
                 matches={vimMatchMap.get(visualRow.logicalRow)}
-                cursorCol={visualRow.cursorCol ?? -1}
-                disabled={disabled}
+                cursorCol={showCaret && !nativeCaret ? (visualRow.cursorCol ?? -1) : -1}
               />
+              {nativeCaret && visualRow.cursorCol === visualRow.text.length && <Text> </Text>}
               {visualRow.logicalRow === 0 && !visualRow.continuation && showPlaceholder && (
                 <Text color={theme.muted} dimColor>
-                  {placeholder ?? t("composerPlaceholder")}
+                  {truncateToWidth(placeholder ?? t("composerPlaceholder"), textColumns - 1)}
                 </Text>
               )}
               {visualRow.cursorCol !== null && cursorAtEnd && suggestion && (

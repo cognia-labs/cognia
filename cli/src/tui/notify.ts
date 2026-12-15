@@ -9,6 +9,7 @@
  * are enabled AND the turn ran long enough to be worth interrupting for — a
  * sub-second reply shouldn't beep.
  */
+import { isEscapeCapable } from "./terminal-caps"
 import type { TitleEnv, TitleStream } from "./terminal-title"
 
 /** The ASCII bell (BEL, 0x07). */
@@ -30,16 +31,11 @@ export function shouldNotifyOnDone(
   return enabled && elapsedMs >= minMs
 }
 
-/** Whether `out`/`env` can honor a bell at all (a real TTY, not a `dumb` term). */
-function bellCapable(out: TitleStream, env: TitleEnv): boolean {
-  return Boolean(out.isTTY) && (env.TERM ?? "") !== "dumb"
-}
-
 /** Write the bell to the terminal. No-op on a non-TTY / dumb terminal. */
 export function emitCompletionBell(
   out: TitleStream = process.stdout,
   env: TitleEnv = process.env
 ): void {
-  if (!bellCapable(out, env)) return
+  if (!isEscapeCapable(out, env)) return
   out.write(BELL)
 }

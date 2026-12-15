@@ -7,7 +7,9 @@
  * the in-memory config (`SET_ADDITIONAL_ROOTS`), and invalidates the session so
  * the next turn rebuilds with the new dirs.
  */
+import os from "node:os"
 import path from "node:path"
+import { expandTilde } from "../fs-helpers"
 import { createCliTranslator, type CliLocale } from "../i18n"
 
 export type AddDirOp = "add" | "remove" | "list"
@@ -16,6 +18,8 @@ export interface AddDirDeps {
   config: { additionalRoots?: string[]; locale?: CliLocale }
   /** Resolve relative paths against the working dir. */
   cwd: string
+  /** Home directory used to expand `~` / `~/` prefixes (P58). Defaults to `os.homedir()`. */
+  home?: string
   exists: (p: string) => boolean
   isDir: (p: string) => boolean
 }
@@ -49,14 +53,17 @@ export function computeAddDir(op: AddDirOp, arg: string, deps: AddDirDeps): AddD
     }
   }
 
+  const home = deps.home ?? os.homedir()
+  const expanded = expandTilde(raw, home)
+
   if (op === "remove") {
     const idx = Number(raw)
     let target: string | undefined
     if (Number.isInteger(idx) && idx >= 1 && idx <= roots.length) {
       target = roots[idx - 1]
     } else {
-      const abs = path.isAbsolute(raw) ? raw : path.resolve(deps.cwd, raw)
-      target = roots.find((r) => r === raw || r === abs)
+      const abs = path.isAbsolute(expanded) ? expanded : path.resolve(deps.cwd, expanded)
+      target = roots.find((r) => r === raw || r === expanded || r === abs)
     }
     if (!target) return { message: t("rootsUnknown", { path: raw }) }
     return {
@@ -66,7 +73,7 @@ export function computeAddDir(op: AddDirOp, arg: string, deps: AddDirDeps): AddD
   }
 
   // add
-  const abs = path.isAbsolute(raw) ? raw : path.resolve(deps.cwd, raw)
+  const abs = path.isAbsolute(expanded) ? expanded : path.resolve(deps.cwd, expanded)
   if (!deps.exists(abs) || !deps.isDir(abs)) {
     return { message: t("rootsInvalid", { path: abs }) }
   }

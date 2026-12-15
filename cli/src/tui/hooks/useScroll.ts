@@ -13,7 +13,7 @@
  * over the current `sizes` (re-created when it changes) — and since the whole
  * controller object is rebuilt every render, App always calls the latest ones.
  */
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 
 import {
   INITIAL_SCROLL,
@@ -48,6 +48,9 @@ export interface ScrollController {
   newRowsBelow: number
   /** Install/correct the exact variable-height block model. */
   setBlockMetrics: (blocks: readonly VirtualBlockMetric[]) => void
+  /** The block model the virtualized transcript last installed (null until
+   * one did): where each cell's rows start, without measuring the cells. */
+  blockIndex: VirtualBlockIndex | null
   /** Feed measured content / viewport heights (called by ScrollView). */
   measure: (contentHeight: number, viewportHeight: number) => void
   pageUp: () => void
@@ -67,10 +70,15 @@ export interface ScrollController {
 export function useScroll(): ScrollController {
   const [intent, setIntent] = useState<ScrollIntent>(INITIAL_SCROLL)
   const [sizes, setSizes] = useState({ content: 0, viewport: 0 })
+  // Track ScrollView's authoritative total measurement separately from settled
+  // cell rows so committing a new cell while `Inflight` is mounted below never
+  // snaps `sizes.content` down for one frame (P14).
+  const measuredContentRef = useRef(0)
   const [blockIndex, setBlockIndex] = useState<VirtualBlockIndex | null>(null)
   const [newRowsBelow, setNewRowsBelow] = useState(0)
 
   const measure = useCallback((content: number, viewport: number) => {
+    measuredContentRef.current = content
     setSizes((prev) =>
       prev.content === content && prev.viewport === viewport ? prev : { content, viewport }
     )
@@ -111,6 +119,7 @@ export function useScroll(): ScrollController {
 
   const setBlockMetrics = useCallback(
     (blocks: readonly VirtualBlockMetric[]) => {
+      if (blockIndex?.blocks === blocks) return
       const next = buildVirtualBlockIndex(blocks)
       if (
         blockIndex &&
@@ -135,9 +144,12 @@ export function useScroll(): ScrollController {
         setIntent({ top: rowForAnchor(next, anchor), stick: false })
       }
       setBlockIndex(next)
-      setSizes((current) =>
-        current.content === next.totalRows ? current : { ...current, content: next.totalRows }
-      )
+      setSizes((current) => {
+        // Never overwrite a larger ScrollView total (which includes live
+        // Inflight / WorkflowRunPanel rows) down to settled-only `next.totalRows` (P14).
+        const nextContent = Math.max(next.totalRows, measuredContentRef.current)
+        return current.content === nextContent ? current : { ...current, content: nextContent }
+      })
     },
     [blockIndex, intent, sizes.content, sizes.viewport]
   )
@@ -154,6 +166,7 @@ export function useScroll(): ScrollController {
     viewportRows: sizes.viewport,
     newRowsBelow,
     setBlockMetrics,
+    blockIndex,
     measure,
     pageUp,
     pageDown,

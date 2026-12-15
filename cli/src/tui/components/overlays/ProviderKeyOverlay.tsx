@@ -10,7 +10,8 @@ import React from "react"
 import { Box, Text } from "ink"
 import { useModalInput } from "../../input/input-router"
 
-import { isMouseSequence } from "../../input/mouse"
+import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
+import { useScreenReader } from "../../render/context"
 import { useTheme } from "../../theme/context"
 
 export interface ProviderKeyOverlayProps {
@@ -27,6 +28,8 @@ export interface ProviderKeyOverlayProps {
   error?: string
   onInput: (value: string) => void
   onToggleReveal: () => void
+  /** Clear/delete the stored credential for this provider (`Ctrl+D`, P48). */
+  onClear?: () => void
   onSubmit: () => void
   onCancel: () => void
   isActive?: boolean
@@ -47,31 +50,23 @@ export function ProviderKeyOverlay({
   error,
   onInput,
   onToggleReveal,
+  onClear,
   onSubmit,
   onCancel,
   isActive = true,
 }: ProviderKeyOverlayProps) {
   const theme = useTheme()
+  const screenReader = useScreenReader()
   const label = credentialKind === "authToken" ? "token" : "API key"
 
   useModalInput(
     (input, key) => {
       if (key.escape) return onCancel()
       if (key.return) return onSubmit()
-      // Ctrl+R toggles reveal (matches the `/model` picker's muscle memory of
-      // Ctrl+R for "show me more"); it must win before the printable branch so
-      // the "r" isn't inserted into the key.
       if (key.ctrl && (input === "r" || input === "R")) return onToggleReveal()
-      // Clearing an existing masked value character-by-character is both slow
-      // and error-prone. Ctrl+U starts a clean replacement without ever echoing
-      // the old secret into scrollback.
-      if (key.ctrl && (input === "u" || input === "U")) return onInput("")
-      if (key.backspace || key.delete) return onInput(value.slice(0, -1))
-      // Printable input (including a pasted key, which arrives as one chunk).
-      // Skip control chords and raw mouse escape sequences so neither corrupts
-      // the secret.
-      if (input && !key.ctrl && !key.meta && !key.tab && !isMouseSequence(input))
-        onInput(value + input)
+      // Ctrl+D clears/deletes an existing stored credential (P48).
+      if (existing && onClear && key.ctrl && (input === "d" || input === "D")) return onClear()
+      handleSingleLineTextKey(input, key, value, { onChange: onInput })
     },
     { isActive }
   )
@@ -79,11 +74,16 @@ export function ProviderKeyOverlay({
   const shown = value.length === 0 ? "" : reveal ? value : maskSecret(value)
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
-      <Text bold color={theme.accent}>
+    <Box
+      flexDirection="column"
+      borderStyle={screenReader ? undefined : "round"}
+      borderColor={theme.border}
+      paddingX={1}
+    >
+      <Text bold color={theme.accent} wrap="truncate-end">
         {`${existing ? "Manage" : "Add"} ${label} for ${providerName}`}
       </Text>
-      <Text>
+      <Text wrap="truncate-start">
         {"❯ "}
         {shown.length > 0 ? (
           <Text>{shown}</Text>
@@ -93,13 +93,17 @@ export function ProviderKeyOverlay({
         {isActive ? <Text color={theme.accent}>▏</Text> : null}
       </Text>
       {keyUrl ? (
-        <Text color={theme.muted} dimColor>
+        <Text color={theme.muted} dimColor wrap="truncate-end">
           {`Get one at ${keyUrl}`}
         </Text>
       ) : null}
-      {error ? <Text color={theme.danger}>{error}</Text> : null}
-      <Text color={theme.muted} dimColor>
-        {`Enter save${existing ? " & switch" : ""} · Ctrl+R ${reveal ? "hide" : "reveal"}${existing ? " · Ctrl+U replace" : ""} · Esc back`}
+      {error ? (
+        <Text color={theme.danger} wrap="truncate-end">
+          {error}
+        </Text>
+      ) : null}
+      <Text color={theme.muted} dimColor wrap="truncate-end">
+        {`Enter save${existing ? " & switch" : ""} · Ctrl+R ${reveal ? "hide" : "reveal"}${existing ? " · Ctrl+U replace" : ""}${existing && onClear ? " · Ctrl+D remove" : ""} · Esc back`}
       </Text>
     </Box>
   )

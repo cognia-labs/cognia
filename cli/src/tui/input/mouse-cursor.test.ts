@@ -1,4 +1,4 @@
-import { screenColToBufferCol, clickToCursor } from "./mouse-cursor"
+import { screenColToBufferCol } from "./mouse-cursor"
 
 describe("screenColToBufferCol", () => {
   it("maps ASCII columns 1:1", () => {
@@ -31,27 +31,5 @@ describe("screenColToBufferCol", () => {
     expect(screenColToBufferCol("👩‍💻x", 1)).toBe(5)
     expect(screenColToBufferCol("👩‍💻x", 2)).toBe(5)
     expect(screenColToBufferCol("e\u0301x", 1)).toBe(2)
-  })
-})
-
-describe("clickToCursor", () => {
-  const base = { boxTop: 5, boxLeft: 2, promptWidth: 2, lines: ["hello", "world"] }
-
-  it("maps a click on the first text line", () => {
-    // boxLeft 2 + prompt 2 = text starts at col 4; click col 6 → text col 2.
-    expect(clickToCursor({ ...base, clickRow: 5, clickCol: 6 })).toEqual({ row: 0, col: 2 })
-  })
-
-  it("maps a click on a lower line", () => {
-    expect(clickToCursor({ ...base, clickRow: 6, clickCol: 4 })).toEqual({ row: 1, col: 0 })
-  })
-
-  it("clamps a click left of the text to column 0", () => {
-    expect(clickToCursor({ ...base, clickRow: 5, clickCol: 0 })).toEqual({ row: 0, col: 0 })
-  })
-
-  it("returns null for a click above or below the text rows", () => {
-    expect(clickToCursor({ ...base, clickRow: 4, clickCol: 6 })).toBeNull()
-    expect(clickToCursor({ ...base, clickRow: 7, clickCol: 6 })).toBeNull()
   })
 })

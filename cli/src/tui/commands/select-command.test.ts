@@ -54,12 +54,11 @@ describe("/select", () => {
     })
   })
 
-  it("refuses to enable selection under the `select` mouse model", () => {
+  it("allows enabling selection under the `select` mouse model so use-apply-effect auto-switches to scroll (P41)", () => {
     const effect = selectCommand.handler!(ctx("auto-copy", { mouse: "select" }))
     expect(effect).toEqual({
-      kind: "notice",
-      message:
-        "In-app selection needs the `scroll` mouse model (it reads the mouse). Run /mouse scroll first.",
+      kind: "selection",
+      mode: "auto-copy",
     })
   })
 

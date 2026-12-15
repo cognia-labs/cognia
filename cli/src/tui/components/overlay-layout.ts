@@ -1,3 +1,4 @@
+import { DEFAULT_COLUMNS } from "../hooks/useTerminalSize"
 import { stringWidth } from "../markdown/width"
 
 /** Worst-case list chrome: border, title, two scroll hints, and footer. */
@@ -60,26 +61,25 @@ export interface WrappedWindow {
 }
 
 /**
- * Window a list by WRAPPED ROWS rather than item count, keeping `index` visible.
+ * Window a list by explicit per-item row heights, keeping `index` visible.
  *
  * Grows outward from the selected item — down first, then up — so the selection
  * stays put while the surrounding context fills whatever rows remain. Always
  * includes the selected item, even when it alone exceeds the budget: showing a
  * clipped selection beats showing none.
  */
-export function windowByWrappedRows(
-  labels: string[],
+export function windowByRowHeights(
+  heights: readonly number[],
   index: number,
-  rowBudget: number,
-  width: number
+  rowBudget: number
 ): WrappedWindow {
-  if (labels.length === 0) return { start: 0, count: 0, above: 0, below: 0 }
-  const clamped = Math.min(Math.max(index, 0), labels.length - 1)
-  const cost = labels.map((label) => wrappedRows(label, width))
+  if (heights.length === 0) return { start: 0, count: 0, above: 0, below: 0 }
+  const clamped = Math.min(Math.max(index, 0), heights.length - 1)
+  const cost = (i: number) => Math.max(1, heights[i]!)
   const budget = Math.max(1, rowBudget)
   let start = clamped
   let end = clamped + 1
-  let used = cost[clamped]
+  let used = cost(clamped)
   // Alternate down/up so the selection stays roughly centred rather than pinned
   // to an edge whenever the list is longer than the viewport.
   let grewDown = true
@@ -87,13 +87,13 @@ export function windowByWrappedRows(
   while ((grewDown || grewUp) && used < budget) {
     grewDown = false
     grewUp = false
-    if (end < labels.length && used + cost[end] <= budget) {
-      used += cost[end]
+    if (end < heights.length && used + cost(end) <= budget) {
+      used += cost(end)
       end += 1
       grewDown = true
     }
-    if (start > 0 && used + cost[start - 1] <= budget) {
-      used += cost[start - 1]
+    if (start > 0 && used + cost(start - 1) <= budget) {
+      used += cost(start - 1)
       start -= 1
       grewUp = true
     }
@@ -102,15 +102,31 @@ export function windowByWrappedRows(
     start,
     count: end - start,
     above: start,
-    below: labels.length - end,
+    below: heights.length - end,
   }
+}
+
+/**
+ * Window a list by WRAPPED ROWS rather than item count, keeping `index` visible.
+ */
+export function windowByWrappedRows(
+  labels: string[],
+  index: number,
+  rowBudget: number,
+  width: number
+): WrappedWindow {
+  return windowByRowHeights(
+    labels.map((label) => wrappedRows(label, width)),
+    index,
+    rowBudget
+  )
 }
 
 /**
  * Terminal width assumed when a panel is sized by a percentage, or not sized at
  * all, matching the fallback every other TUI renderer uses.
  */
-export const DEFAULT_PANEL_COLUMNS = 80
+export const DEFAULT_PANEL_COLUMNS = DEFAULT_COLUMNS
 
 /**
  * The columns a panel's rows can actually spend, given its `width` prop.

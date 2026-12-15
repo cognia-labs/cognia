@@ -14,6 +14,7 @@
  * (streaming each into the transcript) via `runLoopStreaming`.
  */
 import { parseInterval } from "@/lib/loop/interval"
+import { parsePositiveIntFlag } from "./command-builders"
 import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
 
 /** Upper bound on the `--n` iteration cap (defensive — the lib default is 100). */
@@ -26,11 +27,12 @@ export interface ParsedLoop {
   prompt: string
   intervalMs?: number
   maxIterations?: number
+  error?: string
 }
 
 /**
  * Parse `[interval] <prompt> [--n N | --n=N]`. Returns `null` when no prompt
- * remains. A leading interval token (`30s`/`5m`/`2h`/`1d`) selects interval mode.
+ * remains, or `{ ..., error }` when `--n` carries an invalid value (P41).
  */
 export function parseLoopArgs(args: string): ParsedLoop | null {
   const trimmed = args.trim()
@@ -47,24 +49,9 @@ export function parseLoopArgs(args: string): ParsedLoop | null {
     tokens.shift()
   }
 
-  const rest: string[] = []
-  let maxIterations: number | undefined
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i]
-    const eq = /^--n=(\d+)$/.exec(t)
-    if (eq) {
-      maxIterations = clampN(Number(eq[1]))
-      continue
-    }
-    if (t === "--n") {
-      const next = tokens[i + 1]
-      if (next && /^\d+$/.test(next)) {
-        maxIterations = clampN(Number(next))
-        i++
-      }
-      continue
-    }
-    rest.push(t)
+  const { value: maxIterations, rest, error } = parsePositiveIntFlag(tokens, ["--n"], clampN)
+  if (error) {
+    return { mode, prompt: "", error }
   }
 
   const prompt = rest.join(" ").trim()
@@ -86,6 +73,9 @@ function handle(ctx: CommandContext): CommandEffect {
   if (!parsed) {
     return { kind: "notice", message: "Usage: /loop [interval] <prompt> [--n <count>]" }
   }
+  if (parsed.error) {
+    return { kind: "notice", message: parsed.error }
+  }
   return {
     kind: "loop",
     mode: parsed.mode,
@@ -104,6 +94,7 @@ export const loopCommand: CommandDescriptor = {
   subcommands: (["pause", "resume", "stop"] as const).map((action) => ({
     name: action,
     description: `${action} the foreground loop`,
+    exactOnly: true,
     handler: (ctx) =>
       ctx.args.trim()
         ? { kind: "notice", message: `Usage: /loop ${action}` }

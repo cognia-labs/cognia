@@ -9,6 +9,8 @@
 import { spawn as nodeSpawn } from "node:child_process"
 
 import { DEFAULT_OSC52_MAX_BYTES } from "../config/schema"
+import { wrapForMultiplexer } from "./multiplexer"
+export { wrapForMultiplexer } from "./multiplexer"
 
 /** Minimal surface of `child_process.spawn` the writer needs. */
 export type Spawn = typeof nodeSpawn
@@ -41,29 +43,40 @@ export function clipboardFailureMessage(
  */
 export type Osc52Mode = "auto" | "always" | "never"
 
-/** Pick the clipboard command + args for a platform, or null if unsupported. */
+/** Pick the primary clipboard command + args for a platform (Wayland-aware on Linux, P08). */
 export function clipboardCommand(
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv = process.env
 ): { cmd: string; args: string[] } | null {
-  if (platform === "win32") return { cmd: "clip", args: [] }
-  if (platform === "darwin") return { cmd: "pbcopy", args: [] }
-  if (platform === "linux") return { cmd: "xclip", args: ["-selection", "clipboard"] }
-  return null
+  return clipboardCommands(platform, env)[0] ?? null
+}
+
+/** Ordered list of native clipboard helpers to try on `platform` (P08). */
+function clipboardCommands(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv
+): Array<{ cmd: string; args: string[] }> {
+  if (platform === "win32") return [{ cmd: "clip", args: [] }]
+  if (platform === "darwin") return [{ cmd: "pbcopy", args: [] }]
+  if (platform === "linux") {
+    if (env.WAYLAND_DISPLAY) {
+      return [
+        { cmd: "wl-copy", args: [] },
+        { cmd: "xclip", args: ["-selection", "clipboard"] },
+        { cmd: "xsel", args: ["--clipboard", "--input"] },
+      ]
+    }
+    return [
+      { cmd: "xclip", args: ["-selection", "clipboard"] },
+      { cmd: "xsel", args: ["--clipboard", "--input"] },
+    ]
+  }
+  return []
 }
 
 /** The OSC 52 escape that asks the terminal to set the system clipboard to `text`. */
 export function osc52Sequence(text: string): string {
   return `\x1b]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`
-}
-
-/**
- * Wrap an escape so it survives a terminal multiplexer. Inside tmux, OSC escapes
- * only reach the outer terminal through a DCS passthrough with the inner ESCs
- * doubled; outside tmux the sequence is returned unchanged.
- */
-export function wrapForMultiplexer(seq: string, env: NodeJS.ProcessEnv): string {
-  if (env.TMUX) return `\x1bPtmux;${seq.replace(/\x1b/g, "\x1b\x1b")}\x1b\\`
-  return seq
 }
 
 /** True when the process looks like it's running inside an SSH session. */
@@ -98,7 +111,7 @@ export function copyToClipboard(
   const write = opts.write ?? ((data: string) => void process.stdout.write(data))
   const mode: Osc52Mode = opts.osc52 ?? "auto"
   const maxBytes = opts.osc52MaxBytes ?? DEFAULT_OSC52_MAX_BYTES
-  const command = clipboardCommand(platform)
+  const candidates = clipboardCommands(platform, env)
 
   // Many terminals silently DROP an over-long OSC 52 sequence, so a too-large
   // payload is a copy failure, not a no-op success — refuse before emitting.
@@ -117,23 +130,44 @@ export function copyToClipboard(
   if (mode === "always") return Promise.resolve(emitOsc52())
 
   // Auto: skip the native helper when remote or when none exists for the platform.
-  if (mode === "auto" && (isRemote(env) || !command)) return Promise.resolve(emitOsc52())
+  if (mode === "auto" && (isRemote(env) || candidates.length === 0)) {
+    return Promise.resolve(emitOsc52())
+  }
 
   // Native-helper path. `never` with no helper is an honest failure; `auto`
   // already handled the no-helper case above.
-  if (!command) return Promise.resolve({ ok: false, reason: "unavailable" })
+  if (candidates.length === 0) return Promise.resolve({ ok: false, reason: "unavailable" })
 
-  return new Promise<CopyResult>((resolve) => {
-    // A failed helper falls back to OSC 52 in auto mode, else reports failure.
-    const onFail = () =>
-      resolve(mode === "auto" ? emitOsc52() : { ok: false, reason: "unavailable" })
-    try {
-      const child = spawn(command.cmd, command.args, { stdio: ["pipe", "ignore", "ignore"] })
-      child.on("error", onFail)
-      child.on("close", (code) => (code === 0 ? resolve({ ok: true }) : onFail()))
-      child.stdin?.end(text)
-    } catch {
-      onFail()
-    }
-  })
+  const tryAt = (index: number): Promise<CopyResult> =>
+    new Promise<CopyResult>((resolve) => {
+      const command = candidates[index]
+      if (!command) {
+        resolve(mode === "auto" ? emitOsc52() : { ok: false, reason: "unavailable" })
+        return
+      }
+      let settled = false
+      const next = () => {
+        if (settled) return
+        settled = true
+        void tryAt(index + 1).then(resolve)
+      }
+      try {
+        const child = spawn(command.cmd, command.args, { stdio: ["pipe", "ignore", "ignore"] })
+        child.on("error", next)
+        child.on("close", (code) => {
+          if (settled) return
+          if (code === 0) {
+            settled = true
+            resolve({ ok: true })
+          } else {
+            next()
+          }
+        })
+        child.stdin?.end(text)
+      } catch {
+        next()
+      }
+    })
+
+  return tryAt(0)
 }

@@ -53,9 +53,18 @@ function isMissingDirError(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR"
 }
 
+function expandLeadingTilde(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed === "~") return os.homedir()
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2))
+  }
+  return trimmed
+}
+
 export function piAgentDir(env: Record<string, string | undefined> = process.env): string {
   const override = env.PI_CODING_AGENT_DIR?.trim()
-  return override || path.join(os.homedir(), ".pi", "agent")
+  return override ? expandLeadingTilde(override) : path.join(os.homedir(), ".pi", "agent")
 }
 
 /**
@@ -66,7 +75,10 @@ export function piSessionsRoot(
   env: Record<string, string | undefined> = process.env,
   agentDir: string = piAgentDir(env)
 ): string {
-  return env.PI_CODING_AGENT_SESSION_DIR?.trim() || path.join(agentDir, "sessions")
+  const override = env.PI_CODING_AGENT_SESSION_DIR?.trim()
+  return override
+    ? expandLeadingTilde(override)
+    : path.join(expandLeadingTilde(agentDir), "sessions")
 }
 
 /** Pi's session directory name for a working directory (`session-manager.js`). */
@@ -198,13 +210,47 @@ function listDir(
 /**
  * Sessions for one working directory, or for every directory when `cwd` is
  * absent. Newest activity first.
+ *
+ * When a custom `sessionDir` (`options.sessionDir` or `PI_CODING_AGENT_SESSION_DIR`)
+ * is active, Pi stores `.jsonl` files flat directly inside that directory
+ * (filtering by `header.cwd`) rather than under `--<encoded-cwd>--/` subdirs.
  */
 export function listPiSessions(
-  options: { cwd?: string; agentDir?: string; env?: Record<string, string | undefined> } = {}
+  options: {
+    cwd?: string
+    agentDir?: string
+    sessionDir?: string
+    env?: Record<string, string | undefined>
+  } = {}
 ): PiSessionRecord[] {
+  const explicitSessionDir = options.sessionDir?.trim()
+  const explicitAgentDir = options.agentDir?.trim()
   const env = options.env ?? process.env
-  const root = piSessionsRoot(env, options.agentDir ?? piAgentDir(env))
-  let records: PiSessionRecord[]
+  // Explicit per-agent overrides match Rust (`src-tauri/src/pi_sessions.rs`):
+  // `sessionDir` wins first; an explicit `agentDir` with no explicit `env`
+  // uses `<agentDir>/sessions` rather than letting an unrelated host
+  // `PI_CODING_AGENT_SESSION_DIR` shadow it.
+  const envSessionDir =
+    explicitSessionDir || (explicitAgentDir && options.env === undefined)
+      ? undefined
+      : env.PI_CODING_AGENT_SESSION_DIR?.trim()
+  const isCustomSessionDir = Boolean(explicitSessionDir || envSessionDir)
+  const root = explicitSessionDir
+    ? expandLeadingTilde(explicitSessionDir)
+    : envSessionDir
+      ? expandLeadingTilde(envSessionDir)
+      : path.join(expandLeadingTilde(explicitAgentDir || piAgentDir(env)), "sessions")
+
+  const seen = new Set<string>()
+  const records: PiSessionRecord[] = []
+  const pushUnique = (batch: PiSessionRecord[]) => {
+    for (const record of batch) {
+      if (seen.has(record.id)) continue
+      seen.add(record.id)
+      records.push(record)
+    }
+  }
+
   if (options.cwd) {
     const resolved = path.resolve(options.cwd)
     const canonical = canonicalPath(options.cwd)
@@ -215,20 +261,17 @@ export function listPiSessions(
       readlinkResolved = undefined
     }
     const filter = { resolved, canonical }
+    if (isCustomSessionDir) {
+      pushUnique(listDir(root, filter))
+    }
     const candidateDirs = [
       piSessionDirName(resolved),
       piSessionDirName(canonical),
       ...(readlinkResolved ? [piSessionDirName(readlinkResolved)] : []),
     ]
     const dirs = [...new Set(candidateDirs)]
-    const seen = new Set<string>()
-    records = []
     for (const dirName of dirs) {
-      for (const record of listDir(path.join(root, dirName), filter)) {
-        if (seen.has(record.id)) continue
-        seen.add(record.id)
-        records.push(record)
-      }
+      pushUnique(listDir(path.join(root, dirName), filter))
     }
     if (records.length === 0 && resolved !== canonical) {
       let allDirs: string[]
@@ -240,22 +283,24 @@ export function listPiSessions(
       }
       for (const dirName of allDirs) {
         if (dirs.includes(dirName)) continue
-        for (const record of listDir(path.join(root, dirName), filter)) {
-          if (seen.has(record.id)) continue
-          seen.add(record.id)
-          records.push(record)
-        }
+        pushUnique(listDir(path.join(root, dirName), filter))
       }
     }
   } else {
-    let dirs: string[]
+    if (isCustomSessionDir) {
+      pushUnique(listDir(root, undefined))
+    }
+    let dirs: fs.Dirent[]
     try {
-      dirs = fs.readdirSync(root)
+      dirs = fs.readdirSync(root, { withFileTypes: true })
     } catch (error) {
       if (isMissingDirError(error)) dirs = []
       else throw error
     }
-    records = dirs.flatMap((dir) => listDir(path.join(root, dir), undefined))
+    for (const entry of dirs) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      pushUnique(listDir(path.join(root, entry.name), undefined))
+    }
   }
   return records.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
 }

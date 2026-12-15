@@ -11,6 +11,7 @@
  * `@/lib` module — exactly as the static import used to guarantee.
  */
 
+import { VERSION } from "../version"
 import { BUILTIN_HOOK_FLAG, selectRole } from "./role"
 import {
   withCliProductionEnvironment,
@@ -71,6 +72,14 @@ async function boot(): Promise<number> {
     return ok ? 0 : 1
   }
 
+  // Version probes need no database, vector adapters or agent runtime.
+  // Leave flags in a larger command to the normal parser (including passthrough).
+  if (process.argv.length === 3 && ["--version", "-v", "version"].includes(process.argv[2])) {
+    installClosedPipeHandler(process)
+    process.stdout.write(`${VERSION}\n`)
+    return 0
+  }
+
   const main = await withCliProductionEnvironment(async () => {
     // Public CLI only: `run … | head` closes stdout mid-stream, and an
     // unhandled EPIPE would crash the turn with a stack dump. Sidecar roles
@@ -97,7 +106,12 @@ async function boot(): Promise<number> {
     installCliExternalAgentHost()
     return (await import("./index")).main
   })
-  return main(process.argv.slice(2))
+  try {
+    return await main(process.argv.slice(2))
+  } finally {
+    const { closeCliCodeSearch } = await import("../runtime/code-search-backend")
+    closeCliCodeSearch()
+  }
 }
 
 // A built-in hook script run by the standalone binary (see

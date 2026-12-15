@@ -82,8 +82,9 @@ export const PLUGIN_COMMANDS: CommandDescriptor[] = [
       },
       {
         name: "trust",
-        description: "manage trusted GitHub publishers (add|remove|list)",
-        argumentHint: "<add|remove|list> [owner]",
+        description:
+          "manage GitHub publisher warnings and session approval for frontend JavaScript",
+        argumentHint: "<add|remove|list> [owner] or <frontend|revoke-frontend> <id>",
         handler: rt("plugin", "trust"),
       },
     ],

@@ -47,13 +47,27 @@ describe("interpretKey", () => {
     })
   })
 
-  it("treats a bare line feed / CRLF Enter (Windows consoles) as submit", () => {
-    // Some terminals deliver Enter as `\n` or `\r\n` with NO key.return flag.
-    expect(interpretKey("\n", k({}), ctx())).toEqual({ type: "submit" })
+  it("treats Ctrl+J and POSIX bare LF as newline, Windows bare LF/CRLF as submit, and \\ + Enter as continuation (P24)", () => {
+    // Ctrl+J always inserts a newline on every platform.
+    expect(interpretKey("j", k({ ctrl: true }), ctx({ platform: "darwin" }))).toEqual({
+      type: "newline",
+    })
+    expect(interpretKey("j", k({ ctrl: true }), ctx({ platform: "win32" }))).toEqual({
+      type: "newline",
+    })
+    // On POSIX, raw `\n` (Ctrl+J) is newline; on Windows consoles it can be Enter.
+    expect(interpretKey("\n", k({}), ctx({ platform: "darwin" }))).toEqual({ type: "newline" })
+    expect(interpretKey("\n", k({}), ctx({ platform: "win32" }))).toEqual({ type: "submit" })
     expect(interpretKey("\r", k({}), ctx())).toEqual({ type: "submit" })
     expect(interpretKey("\r\n", k({}), ctx())).toEqual({ type: "submit" })
     expect(interpretKey("\n", k({}), ctx({ popupOpen: true }))).toEqual({ type: "popup-accept" })
-    expect(interpretKey("\n", k({ shift: true }), ctx())).toEqual({ type: "newline" })
+    // Trailing backslash + Enter → newline-continuation.
+    expect(interpretKey("", k({ return: true }), ctx({ endsWithBackslash: true }))).toEqual({
+      type: "newline-continuation",
+    })
+    // Home / End move within the composer line.
+    expect(interpretKey("", k({ home: true }), ctx())).toEqual({ type: "move", dir: "home" })
+    expect(interpretKey("", k({ end: true }), ctx())).toEqual({ type: "move", dir: "end" })
     // A pasted multi-line body is a longer chunk → stays text, never submits.
     expect(interpretKey("line1\nline2", k({}), ctx())).toEqual({
       type: "insert",
@@ -124,8 +138,8 @@ describe("interpretKey", () => {
     expect(interpretKey("", k(), ctx())).toEqual({ type: "none" })
   })
 
-  it("maps the undo/redo chords (Ctrl+Z / Ctrl+Y)", () => {
-    expect(interpretKey("z", k({ ctrl: true }), ctx())).toEqual({ type: "undo" })
+  it("maps the undo/redo chords (Alt+Z / Ctrl+Y, P30)", () => {
+    expect(interpretKey("z", k({ meta: true }), ctx())).toEqual({ type: "undo" })
     expect(interpretKey("y", k({ ctrl: true }), ctx())).toEqual({ type: "redo" })
   })
 

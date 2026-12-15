@@ -219,3 +219,15 @@ it("recovers a crashed reaper without deleting the successor of concurrent proce
     children.forEach((child) => child.kill())
   }
 })
+
+it.each(["{", "null", "{}"])("reclaims an old malformed guard %s, not a fresh one", async (raw) => {
+  const file = fileLockPath(home, "state", "plugin-state")
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const guard = file + ".guard"
+  fs.writeFileSync(guard, raw)
+  const lock = () =>
+    withCliFileLockSync(home, "state", () => "held", "plugin-state", { waitMs: 30, retryMs: 2 })
+  expect(lock).toThrow(FileLockTimeoutError)
+  fs.utimesSync(guard, new Date(0), new Date(0))
+  expect(lock()).toBe("held")
+})

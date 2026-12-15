@@ -11,14 +11,22 @@ import React from "react"
 import { Box, Text } from "ink"
 import { useCliTranslations } from "../../i18n"
 import { useModalInput } from "../../input/input-router"
+import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
 
-import { markdownLineSpans } from "../../render/cell-terminal-block"
-import { ansiToSpans } from "../../render/ansi-spans"
-import { wrapTerminalSpans, type TerminalStyle } from "../../render/terminal-block"
+import { supportsHyperlinks } from "../../markdown/hyperlink"
+import { defaultStyleColors } from "../TerminalSpans"
+import { applyDocumentScrollKey, ScrollableDocumentBody } from "../ScrollableDocumentBody"
+import { OVERLAY_CHROME_ROWS } from "../overlay-layout"
+import { WHEEL_SCROLL_LINES } from "../app/app-helpers"
 import { parseMouseEvent } from "../../input/mouse"
 import { useScreenReader } from "../../render/context"
 import { useTheme } from "../../theme/context"
-import { clampScroll, maxScroll, positionLabel, prepareDocumentLines } from "../document-view"
+import {
+  clampScroll,
+  positionLabel,
+  prepareDocumentLines,
+  renderPreparedDocumentLines,
+} from "../document-view"
 import type { PatchLayout, PatchSectionInput } from "../patch-view"
 import type { DocumentFormat } from "../../state/types"
 import { contentRows } from "../../layout/terminal-layout"
@@ -31,6 +39,8 @@ export interface DocumentViewerProps {
   onClose: () => void
   /** Copy the complete, unwindowed document (used by `/transcript`). */
   onCopy?: (body: string) => void
+  /** Insert the document's conclusion into the composer draft (e.g. `/council`). */
+  onInsert?: () => void
   /** Test seam: viewport height in rows (defaults to the terminal height). */
   viewportRows?: number
   columns?: number
@@ -40,12 +50,6 @@ export interface DocumentViewerProps {
   diffSections?: PatchSectionInput[]
 }
 
-/** Rows reserved for the border, title, and footer chrome. */
-const CHROME_ROWS = 6
-
-/** Lines scrolled per mouse-wheel notch. */
-const WHEEL_SCROLL_LINES = 3
-
 export function DocumentViewer({
   title,
   body,
@@ -53,6 +57,7 @@ export function DocumentViewer({
   lang,
   onClose,
   onCopy,
+  onInsert,
   viewportRows,
   columns = 80,
   focused,
@@ -60,6 +65,7 @@ export function DocumentViewer({
 }: DocumentViewerProps) {
   const theme = useTheme()
   const screenReader = useScreenReader()
+  const hyperlinks = React.useMemo(() => !screenReader && supportsHyperlinks(), [screenReader])
   const t = useCliTranslations("cliUiDiff")
   const isDiff = format === "diff" && !screenReader
   const [scroll, setScroll] = React.useState(0)
@@ -86,22 +92,22 @@ export function DocumentViewer({
         : prepareDocumentLines(body, format === "diff" ? "text" : format, lang, title),
     [body, format, lang, title, isDiff, diffSections, layout, bodyWidth, theme, t]
   )
-  const lines = React.useMemo(() => {
-    if (prepared.kind === "diff") return prepared.lines
-    const spans = prepared.lines.flatMap((line, index) => [
-      ...(index > 0 ? [{ text: "\n", style: "plain" as const }] : []),
-      ...(typeof line === "string"
-        ? ansiToSpans(line, "plain")
-        : markdownLineSpans(line, true, theme, bodyWidth)),
-    ])
-    return wrapTerminalSpans(spans, bodyWidth)
-  }, [prepared, theme, bodyWidth])
+  const lines = React.useMemo(
+    () =>
+      renderPreparedDocumentLines(prepared, {
+        width: bodyWidth,
+        palette: theme,
+        hyperlinks,
+      }),
+    [prepared, theme, bodyWidth, hyperlinks]
+  )
   const hunkRows = React.useMemo(
     () => (prepared.kind === "diff" ? prepared.hunkRows : []),
     [prepared]
   )
   const total = lines.length
-  const viewport = Math.max(1, contentRows(viewportRows ?? 24, CHROME_ROWS))
+  const viewport = Math.max(1, contentRows(viewportRows ?? 24, OVERLAY_CHROME_ROWS))
+  const start = clampScroll(scroll, total, viewport)
 
   // Any scroll that isn't a [/] hunk jump drops the remembered hunk index so
   // the position falls back to the top-anchored derivation.
@@ -195,19 +201,15 @@ export function DocumentViewer({
     if (searchDraft !== null) {
       if (key.escape) return setSearchDraft(null)
       if (key.return) return commitSearch(searchDraft)
-      if (key.backspace || key.delete) return setSearchDraft((value) => value?.slice(0, -1) ?? null)
-      if (input && !key.ctrl && !key.meta) return setSearchDraft((value) => (value ?? "") + input)
+      handleSingleLineTextKey(input, key, searchDraft, { onChange: setSearchDraft })
       return
     }
     if (key.escape || key.return || input === "q") return onClose()
-    if (key.upArrow) return move(-1)
-    if (key.downArrow) return move(1)
-    if (key.pageUp || input === "b") return move(-viewport)
-    if (key.pageDown || input === " ") return move(viewport)
+    if (applyDocumentScrollKey(input, key, { start, total, viewport, move, setScroll: scrollTo })) {
+      return
+    }
     if (key.ctrl && input === "u") return move(-Math.max(1, Math.floor(viewport / 2)))
     if (key.ctrl && input === "d") return move(Math.max(1, Math.floor(viewport / 2)))
-    if (input === "g") return scrollTo(0)
-    if (input === "G") return scrollTo(maxScroll(total, viewport))
     if (input === "/") return setSearchDraft("")
     if (input === "n") return moveMatch(1)
     if (input === "N") return moveMatch(-1)
@@ -215,6 +217,7 @@ export function DocumentViewer({
     if (isDiff && input === "]") return jumpHunk(1)
     if (isDiff && input === "s") return toggleLayout()
     if (input === "y" && onCopy) return onCopy(body)
+    if (input === "i" && onInsert) return onInsert()
     // Mouse wheel (SGR tracking is on in fullscreen): scroll a few lines per
     // notch; other mouse events are swallowed so they don't fall through.
     const mouse = parseMouseEvent(input)
@@ -225,17 +228,7 @@ export function DocumentViewer({
     }
   })
 
-  const start = clampScroll(scroll, total, viewport)
-  const end = Math.min(total, start + viewport)
-  const colors: Record<TerminalStyle, string | undefined> = {
-    plain: undefined,
-    muted: theme.muted,
-    accent: theme.accent,
-    success: theme.success,
-    warning: theme.warning,
-    danger: theme.danger,
-    code: theme.secondary,
-  }
+  const colors = defaultStyleColors(theme, { plain: undefined })
 
   return (
     <Box
@@ -252,26 +245,16 @@ export function DocumentViewer({
       <Text bold color={theme.accent} wrap="truncate-end">
         {title}
       </Text>
-      <Box flexDirection="column" height={viewport} flexShrink={0}>
-        {lines.slice(start, end).map((line, i) => (
-          <Text key={start + i} wrap="truncate-end">
-            {line.plain
-              ? line.spans.map((span, j) => (
-                  <Text
-                    key={j}
-                    color={screenReader ? undefined : (span.color ?? colors[span.style])}
-                    backgroundColor={screenReader ? undefined : span.background}
-                    bold={span.bold}
-                    italic={span.italic}
-                    underline={span.underline}
-                  >
-                    {span.text}
-                  </Text>
-                ))
-              : " "}
-          </Text>
-        ))}
-      </Box>
+      <ScrollableDocumentBody
+        lines={lines}
+        start={start}
+        viewport={viewport}
+        height={viewport}
+        colors={colors}
+        hyperlinks={hyperlinks}
+        screenReader={screenReader}
+        dimMuted={false}
+      />
       <Text color={theme.muted} dimColor wrap="truncate-end">
         {searchDraft !== null
           ? t("searchDraft", { query: searchDraft, cursor: screenReader ? "" : "█" })
@@ -296,6 +279,7 @@ export function DocumentViewer({
               isDiff ? t("hunkNav") : "",
               isDiff ? t(layout === "unified" ? "splitView" : "unifiedView") : "",
               onCopy ? t("copy") : "",
+              onInsert ? t("insert") : "",
               t("close"),
             ]
               .filter(Boolean)

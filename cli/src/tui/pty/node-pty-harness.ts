@@ -37,14 +37,17 @@ export function fixtureArgs(): string[] {
 /** Probe in a disposable process because an incompatible native binding can
  * terminate its host while constructing a PTY instead of throwing cleanly. */
 export function nodePtyAvailable(): boolean {
-  const probe = spawnSync(
-    process.execPath,
-    [
-      "-e",
-      'try{const p=require("node-pty");const x=p.spawn("/bin/sh",["-c","exit 0"],{name:"xterm",cols:20,rows:8,cwd:process.cwd(),env:process.env});x.onExit(()=>process.exit(0));setTimeout(()=>process.exit(1),1000)}catch{process.exit(1)}',
-    ],
-    { cwd: process.cwd(), env: process.env, stdio: "ignore", timeout: 2_000 }
-  )
+  // Support Windows ConPTY via COMSPEC/cmd.exe as well as POSIX /bin/sh (P74).
+  const isWin = process.platform === "win32"
+  const shell = isWin ? process.env.COMSPEC || "cmd.exe" : "/bin/sh"
+  const args = isWin ? ["/c", "exit 0"] : ["-c", "exit 0"]
+  const probeScript = `try{const p=require("node-pty");const x=p.spawn(${JSON.stringify(shell)},${JSON.stringify(args)},{name:"xterm",cols:20,rows:8,cwd:process.cwd(),env:process.env});x.onExit(()=>process.exit(0));setTimeout(()=>process.exit(1),1500)}catch{process.exit(1)}`
+  const probe = spawnSync(process.execPath, ["-e", probeScript], {
+    cwd: process.cwd(),
+    env: process.env,
+    stdio: "ignore",
+    timeout: 2_500,
+  })
   return probe.status === 0
 }
 

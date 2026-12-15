@@ -102,6 +102,47 @@ describe("formatEditDiff", () => {
   it("returns an empty list when no recognizable fields are present", () => {
     expect(formatEditDiff("edit", {})).toEqual([])
   })
+
+  it("computes real context lines and word-level hot segments for partial edits (P18)", () => {
+    const oldLines = Array.from({ length: 12 }, (_, i) => `const v${i} = ${i}`)
+    const newLines = [...oldLines]
+    newLines[6] = "const v6 = 999"
+    const lines = formatEditDiff("edit", {
+      file_path: "/src/app.ts",
+      start_line: 100,
+      old_string: oldLines.join("\n"),
+      new_string: newLines.join("\n"),
+    })
+    const dels = lines.filter((l) => l.kind === "del")
+    const adds = lines.filter((l) => l.kind === "add")
+    const ctx = lines.filter((l) => l.kind === "context")
+    expect(dels).toHaveLength(1)
+    expect(adds).toHaveLength(1)
+    expect(dels[0].oldNo).toBe(106)
+    expect(adds[0].newNo).toBe(106)
+    expect(dels[0].segments?.some((s) => s.hot && s.text === "6")).toBe(true)
+    expect(adds[0].segments?.some((s) => s.hot && s.text === "999")).toBe(true)
+    expect(ctx.length).toBeGreaterThan(0)
+  })
+
+  it("parses apply_patch in both unified diff and Codex Begin Patch formats (P18)", () => {
+    const codex = formatEditDiff("apply_patch", {
+      patch: [
+        "*** Begin Patch",
+        "*** Update File: src/math.ts",
+        "@@ -42,3 +42,3 @@",
+        " const a = 1",
+        "-const b = 2",
+        "+const b = 3",
+        " const c = 4",
+        "*** End Patch",
+      ].join("\n"),
+    })
+    expect(codex[0]).toEqual({ kind: "meta", text: "src/math.ts" })
+    expect(codex.find((l) => l.kind === "del")).toMatchObject({ text: "const b = 2", oldNo: 43 })
+    expect(codex.find((l) => l.kind === "add")).toMatchObject({ text: "const b = 3", newNo: 43 })
+    expect(diffFilePath({ patch: "*** Update File: src/math.ts\n" })).toBe("src/math.ts")
+  })
 })
 
 describe("bareToolName", () => {

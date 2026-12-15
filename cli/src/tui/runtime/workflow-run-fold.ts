@@ -13,6 +13,8 @@ import {
   type WorkflowRunEventRow,
 } from "@/types/workflow/visual"
 
+import { clamp, truncate } from "./shared"
+
 export type RunStepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped"
 
 export interface RunStepView {
@@ -42,14 +44,6 @@ export interface RunStepView {
 }
 
 const STREAM_PREVIEW_MAX = 60
-
-function clamp(n: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, n))
-}
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? s.slice(0, max - 1) + "…" : s
-}
 
 /** Run-level token/cost totals folded from the `step_usage` events. */
 export interface RunUsageTotals {

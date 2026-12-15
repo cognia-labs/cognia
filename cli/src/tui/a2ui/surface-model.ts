@@ -1,7 +1,7 @@
 import { applyA2UIComputedFields, isComputedTargetPath } from "@cognia/a2ui-core/computed"
-import { setValueByPath } from "@cognia/a2ui-core/data-model"
+import { getValueByPath, setValueByPath } from "@cognia/a2ui-core/data-model"
 import { sanitizeTerminalText } from "../render/terminal-block"
-import type { TuiA2UINode, TuiA2UISurface } from "./surface"
+import { isRecord, type TuiA2UINode, type TuiA2UISurface } from "./surface"
 
 export type A2UIRowKind = "display" | "control" | "fallback"
 
@@ -14,6 +14,12 @@ export interface A2UIRow {
   action?: string
   editable?: boolean
   destructive?: boolean
+  disabled?: boolean
+  required?: boolean
+  /** Indentation depth for nested Tabs / Accordion children (P34). */
+  depth?: number
+  /** Radio button group key for mutual exclusion (P34). */
+  radioGroup?: string
   node: TuiA2UINode
 }
 
@@ -57,21 +63,9 @@ function label(node: TuiA2UINode): string {
   return node.component
 }
 
-function atPath(model: Record<string, unknown>, path: string): unknown {
-  return path
-    .split("/")
-    .slice(1)
-    .reduce<unknown>((value, token) => {
-      if (!value || typeof value !== "object") return undefined
-      return (value as Record<string, unknown>)[token.replaceAll("~1", "/").replaceAll("~0", "~")]
-    }, model)
-}
-
 function resolveValue(value: unknown, model: Record<string, unknown>): unknown {
-  return value &&
-    typeof value === "object" &&
-    typeof (value as { path?: unknown }).path === "string"
-    ? atPath(model, (value as { path: string }).path)
+  return isRecord(value) && typeof value.path === "string"
+    ? getValueByPath(model, value.path)
     : value
 }
 
@@ -105,30 +99,24 @@ function displayText(node: TuiA2UINode, model: Record<string, unknown>): string 
     case "Image":
       return `Image · ${typeof node.alt === "string" ? sanitizeTerminalText(node.alt) : "preview unavailable"} · remote content is not fetched automatically`
     case "Progress": {
-      const value = Number(resolveValue(node.value, model) ?? 0)
-      const max = Number(node.max ?? 100) || 100
-      const filled = Math.max(0, Math.min(10, Math.round((value / max) * 10)))
-      return `${label(node)} [${"█".repeat(filled)}${"░".repeat(10 - filled)}] ${Math.round((value / max) * 100)}%`
+      const rawVal = Number(resolveValue(node.value, model) ?? 0)
+      const rawMax = Number(node.max ?? 100)
+      const value = Number.isFinite(rawVal) ? rawVal : 0
+      const max = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 100
+      const ratio = Math.max(0, Math.min(1, value / max))
+      const filled = Math.round(ratio * 10)
+      return `${label(node)} [${"█".repeat(filled)}${"░".repeat(10 - filled)}] ${Math.round(ratio * 100)}%`
     }
     case "Table": {
       const columns = Array.isArray(node.columns) ? node.columns : []
       const data = resolveValue(node.data, model)
-      const headers = columns.map((column) =>
-        column && typeof column === "object"
-          ? concise((column as Record<string, unknown>).header)
-          : ""
-      )
+      const headers = columns.map((column) => (isRecord(column) ? concise(column.header) : ""))
       const rows = Array.isArray(data)
         ? data.map((row) =>
             columns
               .map((column) => {
-                const key =
-                  column && typeof column === "object"
-                    ? (column as Record<string, unknown>).key
-                    : undefined
-                return typeof key === "string" && row && typeof row === "object"
-                  ? concise((row as Record<string, unknown>)[key])
-                  : ""
+                const key = isRecord(column) ? column.key : undefined
+                return typeof key === "string" && isRecord(row) ? concise(row[key]) : ""
               })
               .join(" │ ")
           )
@@ -137,15 +125,22 @@ function displayText(node: TuiA2UINode, model: Record<string, unknown>): string 
     }
     case "Chart": {
       const data = resolveValue(node.data, model)
-      const rows = Array.isArray(data)
-        ? data.map((point) => {
-            if (!point || typeof point !== "object") return concise(point)
-            const record = point as Record<string, unknown>
-            const name = concise(record.name)
-            const value = Number(record.value ?? 0)
-            return `${name}: ${"▇".repeat(Math.max(0, Math.min(20, Math.round(Math.abs(value)))))} ${value}`
-          })
-        : []
+      const items = Array.isArray(data) ? data : []
+      const numericValues = items.map((point) => {
+        if (!isRecord(point)) return 0
+        const v = Number(point.value ?? 0)
+        return Number.isFinite(v) ? v : 0
+      })
+      const maxAbs = numericValues.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+      const rows = items.map((point, idx) => {
+        if (!isRecord(point)) return concise(point)
+        const name = concise(point.name)
+        const value = numericValues[idx]
+        const bars =
+          maxAbs > 0 ? Math.max(0, Math.min(20, Math.round((Math.abs(value) / maxAbs) * 20))) : 0
+        const sign = value < 0 ? "-" : ""
+        return `${name}: ${sign}${"▇".repeat(bars)} ${value}`
+      })
       return [`Chart · ${label(node)}`, ...rows, "Accessible data table included above"].join("\n")
     }
     default:
@@ -197,6 +192,33 @@ export function effectiveA2UIModel(
   return applyA2UIComputedFields(model, surface.computed)
 }
 
+function containerChildIds(node: TuiA2UINode, activeValue: unknown): string[] {
+  const out: string[] = []
+  if (node.component === "Tabs" && Array.isArray(node.tabs) && node.tabs.length > 0) {
+    const tabs = node.tabs.filter(isRecord)
+    const active =
+      tabs.find((t) => Object.is(t.value ?? t.id ?? t.label ?? t.title, activeValue)) ?? tabs[0]
+    if (active && Array.isArray(active.children)) {
+      for (const child of active.children) if (typeof child === "string") out.push(child)
+    }
+  } else if (node.component === "Accordion" && Array.isArray(node.items) && node.items.length > 0) {
+    const items = node.items.filter(isRecord)
+    const expanded = items.filter((item) => {
+      const key = item.value ?? item.id ?? item.label ?? item.title
+      return activeValue !== undefined
+        ? Object.is(key, activeValue)
+        : Boolean(item.expanded ?? item.open)
+    })
+    const chosen = expanded.length > 0 ? expanded : [items[0]]
+    for (const item of chosen) {
+      if (Array.isArray(item.children)) {
+        for (const child of item.children) if (typeof child === "string") out.push(child)
+      }
+    }
+  }
+  return out
+}
+
 export function buildA2UIRows(
   surface: TuiA2UISurface,
   localValues: Record<string, unknown>
@@ -204,20 +226,57 @@ export function buildA2UIRows(
   const model = effectiveA2UIModel(surface, localValues)
   const rows: A2UIRow[] = []
   const visited = new Set<string>()
-  const walk = (id: string) => {
+  const walk = (id: string, depth: number) => {
     if (visited.has(id)) return
     visited.add(id)
     const node = surface.components[id]
     if (!node) return
     const local = localValues[id]
-    const value = local ?? resolveValue(node.value ?? node.checked ?? node.pressed, model)
+    let value = local ?? resolveValue(node.value ?? node.checked ?? node.pressed, model)
+    // Default Tabs / Accordion to first tab/item when no explicit value is bound.
+    if (
+      value === undefined &&
+      node.component === "Tabs" &&
+      Array.isArray(node.tabs) &&
+      node.tabs[0] &&
+      typeof node.tabs[0] === "object"
+    ) {
+      const first = node.tabs[0] as Record<string, unknown>
+      value = first.value ?? first.id ?? first.label ?? first.title
+    }
+    if (
+      value === undefined &&
+      node.component === "Accordion" &&
+      Array.isArray(node.items) &&
+      node.items[0] &&
+      typeof node.items[0] === "object"
+    ) {
+      const first = node.items[0] as Record<string, unknown>
+      value = first.value ?? first.id ?? first.label ?? first.title
+    }
+    const indent = depth > 0 ? "  ".repeat(depth) : ""
+    const disabled = node.disabled === true
+    const required = node.required === true
     if (CONTROLS.has(node.component)) {
+      const radioGroup =
+        node.component === "Radio"
+          ? typeof node.name === "string"
+            ? node.name
+            : typeof node.group === "string"
+              ? node.group
+              : "default"
+          : undefined
+      const suffix = `${required ? " *" : ""}${disabled ? " (disabled)" : ""}`
       rows.push({
         id,
         component: node.component,
         kind: "control",
-        text: controlText(node, value),
+        text: `${indent}${controlText(node, value)}${suffix}`,
         value,
+        ...(depth > 0 ? { depth } : {}),
+        ...(disabled ? { disabled: true } : {}),
+        ...(required ? { required: true } : {}),
+        ...(radioGroup ? { radioGroup } : {}),
         ...(typeof node.action === "string" ? { action: node.action } : {}),
         ...(["TextField", "TextArea", "DatePicker", "TimePicker", "DateTimePicker"].includes(
           node.component
@@ -232,7 +291,11 @@ export function buildA2UIRows(
         id,
         component: node.component,
         kind: "display",
-        text: displayText(node, model),
+        text: displayText(node, model)
+          .split("\n")
+          .map((line) => `${indent}${line}`)
+          .join("\n"),
+        ...(depth > 0 ? { depth } : {}),
         node,
       })
     } else {
@@ -243,15 +306,48 @@ export function buildA2UIRows(
         id,
         component: node.component,
         kind: "fallback",
-        text: `${node.component}: ${sanitizeTerminalText(fallback ?? "No native terminal renderer")} · structured summary available · r raw data`,
+        text: `${indent}${node.component}: ${sanitizeTerminalText(fallback ?? "No native terminal renderer")} · structured summary available · r raw data`,
+        ...(depth > 0 ? { depth } : {}),
         node,
       })
     }
+    // Recurse into active Tabs / expanded Accordion children (P34).
+    const nested = containerChildIds(node, value)
+    for (const child of nested) walk(child, depth + 1)
     for (const field of [node.children, node.footer, node.actions]) {
       if (Array.isArray(field))
-        for (const child of field) if (typeof child === "string") walk(child)
+        for (const child of field) if (typeof child === "string") walk(child, depth)
     }
   }
-  walk(surface.rootId)
+  walk(surface.rootId, 0)
   return rows
+}
+
+/**
+ * Collect the complete submitted payload for an A2UI surface: every control's
+ * resolved default/bound value, every local edit, AND the full recomputed
+ * `effectiveA2UIModel` (prefilled defaults + ADR-0240 computed fields, P34).
+ */
+export function buildA2UISubmitData(
+  surface: TuiA2UISurface,
+  localValues: Record<string, unknown>
+): Record<string, unknown> {
+  const model = effectiveA2UIModel(surface, localValues)
+  const mergedValues: Record<string, unknown> = {}
+  // Collect default/resolved values across ALL controls in the surface (not
+  // only the currently visible Tab/Accordion branch) so inactive-tab defaults
+  // are never lost on submit.
+  for (const [id, node] of Object.entries(surface.components)) {
+    if (!CONTROLS.has(node.component) || node.component === "Button") continue
+    const val = localValues[id] ?? resolveValue(node.value ?? node.checked ?? node.pressed, model)
+    if (val !== undefined) mergedValues[id] = val
+  }
+  const rows = buildA2UIRows(surface, localValues)
+  for (const row of rows) {
+    if (row.kind === "control" && row.component !== "Button" && row.value !== undefined) {
+      mergedValues[row.id] = row.value
+    }
+  }
+  for (const [k, v] of Object.entries(localValues)) mergedValues[k] = v
+  return { values: mergedValues, model }
 }

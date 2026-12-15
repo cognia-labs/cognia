@@ -15,28 +15,10 @@
  * Pure and dependency-free (beyond {@link stringWidth}), so the whole module
  * unit-tests without a terminal, Ink, or a rendered frame.
  */
-import { stringWidth } from "../markdown/width"
+import { ANSI_ESCAPE_SEQUENCE, graphemeDisplayWidth, stripAnsi } from "../markdown/width"
+import { graphemeSegments } from "../text/graphemes"
 
-/**
- * Matches one terminal escape sequence:
- *   • CSI — `ESC [ … final-byte` (SGR colours, cursor moves, erases)
- *   • OSC — `ESC ] … BEL` or `ESC ] … ESC \` (hyperlinks, titles, OSC 52 copy)
- *   • charset selects — `ESC ( B`, `ESC ) 0`, `ESC # 8`
- *   • every other two-byte escape — `ESC 7` / `ESC 8` (save/restore cursor),
- *     `ESC =`, `ESC >`, `ESC M`, … i.e. ESC plus one byte in `0x30-0x7E`
- * Ordered so the multi-byte forms win over the two-byte fallback (a well-formed
- * CSI is matched whole rather than as a bare `ESC [`).
- */
-const ANSI_SEQUENCE =
-  /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b[()#][\s\S]|\x1b[0-~]/
-
-/** Global variant for scanning/stripping (kept separate: a `g` regex is stateful). */
-const ANSI_SEQUENCE_G = new RegExp(ANSI_SEQUENCE.source, "g")
-
-/** Strip every escape sequence, leaving the characters the terminal displays. */
-export function stripAnsi(text: string): string {
-  return text.replace(ANSI_SEQUENCE_G, "")
-}
+export { stripAnsi }
 
 /**
  * True when `text` carries no displayable character at all — it is pure control
@@ -77,28 +59,35 @@ export function stripTrailingCursorControls(text: string): string {
   return text.replace(TRAILING_CURSOR_CONTROL, "")
 }
 
-/** One step of a walk across a styled line: either an escape or a real glyph. */
+/** One step of a walk across a styled line: either an escape or a grapheme cluster. */
 interface Token {
   text: string
   /** Display cells this token occupies — 0 for an escape sequence. */
   width: number
+  /** True only for ANSI/OSC escape sequences (never true for combining marks/ZWJ). */
+  isEscape: boolean
 }
 
-/** Split a styled line into escape sequences and width-carrying glyphs. */
+/** Split a styled line into escape sequences and Intl.Segmenter grapheme clusters
+ * so combining accents, variation selectors, and ZWJ emoji stay intact (P27). */
 function tokenize(line: string): Token[] {
   const tokens: Token[] = []
   let rest = line
   while (rest.length > 0) {
-    const m = ANSI_SEQUENCE.exec(rest)
+    const m = ANSI_ESCAPE_SEQUENCE.exec(rest)
     if (m && m.index === 0) {
-      tokens.push({ text: m[0], width: 0 })
+      tokens.push({ text: m[0], width: 0, isEscape: true })
       rest = rest.slice(m[0].length)
       continue
     }
-    // Consume up to the next escape as plain text, glyph by glyph (so a wide
-    // CJK character stays one token and counts as two cells).
     const end = m ? m.index : rest.length
-    for (const ch of rest.slice(0, end)) tokens.push({ text: ch, width: stringWidth(ch) })
+    for (const seg of graphemeSegments(rest.slice(0, end))) {
+      tokens.push({
+        text: seg.segment,
+        width: graphemeDisplayWidth(seg.segment),
+        isEscape: false,
+      })
+    }
     rest = rest.slice(end)
   }
   return tokens
@@ -117,7 +106,7 @@ export function sliceColumns(line: string, start: number, end: number): string {
   let col = 0
   let out = ""
   for (const token of tokenize(line)) {
-    if (token.width === 0) continue
+    if (token.isEscape) continue
     if (col >= end) break
     if (col >= start) out += token.text
     col += token.width
@@ -145,7 +134,7 @@ export function highlightColumns(line: string, start: number, end: number): stri
   let inside = false
   let out = ""
   for (const token of tokenize(line)) {
-    if (token.width === 0) {
+    if (token.isEscape) {
       // An escape inside the highlighted span may reset attributes (Ink closes
       // colours with `0m`), which would also clear the reverse video. Re-assert
       // it after the sequence so the span stays contiguous.

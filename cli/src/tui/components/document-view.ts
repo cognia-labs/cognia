@@ -6,9 +6,12 @@
 import { highlightCode } from "../markdown/highlight"
 import { tokenizeMarkdown } from "../markdown/tokenize"
 import type { MdLine } from "../markdown/types"
-import type { TerminalLine } from "../render/terminal-block"
+import { ansiToSpans } from "../render/ansi-spans"
+import { markdownLineSpans } from "../render/cell-terminal-block"
+import { wrapTerminalSpans, type TerminalLine } from "../render/terminal-block"
 import type { DocumentFormat } from "../state/types"
 import { preparePatchLines, type PatchLayout, type PatchSectionInput } from "./patch-view"
+import { clampTop, maxScroll as maxScrollOffset } from "./scroll-view-state"
 import type { ThemePalette } from "../theme/palette"
 
 /** Markdown bodies tokenize to structured lines; text bodies stay as strings. */
@@ -81,6 +84,22 @@ export function prepareDocumentLines(
   return { kind: "text", lines: trimmed.split("\n") }
 }
 
+/** Convert prepared document lines into wrapped {@link TerminalLine}s shared by
+ * `DocumentViewer` and `ConfirmOverlay`. */
+export function renderPreparedDocumentLines(
+  prepared: PreparedLines,
+  opts: { width: number; palette?: ThemePalette; hyperlinks?: boolean }
+): TerminalLine[] {
+  if (prepared.kind === "diff") return prepared.lines
+  const spans = prepared.lines.flatMap((line, index) => [
+    ...(index > 0 ? [{ text: "\n", style: "plain" as const }] : []),
+    ...(typeof line === "string"
+      ? ansiToSpans(line, "plain")
+      : markdownLineSpans(line, true, opts.palette, opts.width, opts.hyperlinks ?? false)),
+  ])
+  return wrapTerminalSpans(spans, opts.width)
+}
+
 /** Number of rendered lines, for scroll math. */
 export function lineCount(prepared: PreparedLines): number {
   return prepared.lines.length
@@ -88,13 +107,12 @@ export function lineCount(prepared: PreparedLines): number {
 
 /** Largest valid scroll offset for `total` lines in a `viewport`-row window. */
 export function maxScroll(total: number, viewport: number): number {
-  return Math.max(0, total - Math.max(1, viewport))
+  return maxScrollOffset(total, Math.max(1, viewport))
 }
 
 /** Clamp a desired scroll offset into `[0, maxScroll]`. */
 export function clampScroll(scroll: number, total: number, viewport: number): number {
-  if (!Number.isFinite(scroll) || scroll < 0) return 0
-  return Math.min(Math.floor(scroll), maxScroll(total, viewport))
+  return clampTop(scroll, total, Math.max(1, viewport))
 }
 
 /**

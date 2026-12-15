@@ -6,11 +6,13 @@
  * `code*` tokens, mapped from the Codex theme name to a curated palette.
  *
  * Opt-in: consulted only when the CLI's `theme` is `"codex"` (see
- * {@link ./resolve}). No TOML dependency — a tiny targeted parser reads
- * `tui.theme` from `~/.codex/config.toml`.
+ * {@link ./resolve}). Reads `tui.theme` from `~/.codex/config.toml` via
+ * `smol-toml`.
  */
 import path from "node:path"
+import { parse as parseToml } from "smol-toml"
 
+import { DARK, LIGHT } from "./builtins"
 import type { ThemeFileReader } from "./claude-code"
 import { expandPalette, type BaseColors, type ThemePalette } from "./palette"
 
@@ -23,27 +25,16 @@ export interface CodexThemeOptions {
 /**
  * Extract the `tui.theme` value from a Codex `config.toml`, supporting both the
  * dotted form (`tui.theme = "x"`) and a `theme` key inside a `[tui]` section.
- * Returns null when absent. Deliberately minimal — not a full TOML parser.
+ * Returns null when absent or when the TOML cannot be parsed.
  */
 export function parseCodexThemeName(toml: string): string | null {
-  // Dotted assignment anywhere: tui.theme = "x"
-  const dotted = /^\s*tui\.theme\s*=\s*['"]([^'"]+)['"]/m.exec(toml)
-  if (dotted) return dotted[1]
-
-  // theme = "x" within the [tui] section (until the next [section] header).
-  const lines = toml.split(/\r?\n/)
-  let inTui = false
-  for (const line of lines) {
-    const section = /^\s*\[([^\]]+)\]\s*$/.exec(line)
-    if (section) {
-      inTui = section[1].trim() === "tui"
-      continue
-    }
-    if (!inTui) continue
-    const kv = /^\s*theme\s*=\s*['"]([^'"]+)['"]/.exec(line)
-    if (kv) return kv[1]
+  try {
+    const parsed = parseToml(toml) as { tui?: { theme?: unknown } }
+    const theme = parsed?.tui?.theme
+    return typeof theme === "string" && theme.length > 0 ? theme : null
+  } catch {
+    return null
   }
-  return null
 }
 
 /** Read the Codex highlight theme name, or null when Codex isn't configured. */
@@ -94,15 +85,7 @@ const CODEX_BASES: Record<string, BaseColors> = {
     danger: "#f38ba8",
     muted: "#6c7086",
   },
-  "tokyonight-storm": {
-    accent: "#7dcfff",
-    secondary: "#bb9af7",
-    info: "#7aa2f7",
-    success: "#9ece6a",
-    warning: "#e0af68",
-    danger: "#f7768e",
-    muted: "#565f89",
-  },
+  "tokyonight-storm": DARK,
   // Codex's own defaults (auto-selected by terminal background): mocha for dark
   // terminals, latte for light ones. Both are mapped so a user who pins either
   // in `~/.codex/config.toml` gets the matching light/dark code palette.
@@ -124,15 +107,56 @@ const CODEX_BASES: Record<string, BaseColors> = {
     danger: "#dc322f",
     muted: "#93a1a1",
   },
+  "solarized-dark": {
+    accent: "#268bd2",
+    secondary: "#d33682",
+    info: "#2aa198",
+    success: "#859900",
+    warning: "#b58900",
+    danger: "#dc322f",
+    muted: "#586e75",
+  },
+  nord: {
+    accent: "#88c0d0",
+    secondary: "#b48ead",
+    info: "#81a1c1",
+    success: "#a3be8c",
+    warning: "#ebcb8b",
+    danger: "#bf616a",
+    muted: "#4c566a",
+  },
+  "one-dark": {
+    accent: "#61afef",
+    secondary: "#c678dd",
+    info: "#56b6c2",
+    success: "#98c379",
+    warning: "#e5c07b",
+    danger: "#e06c75",
+    muted: "#5c6370",
+  },
+  monokai: {
+    accent: "#66d9ef",
+    secondary: "#ae81ff",
+    info: "#a6e22e",
+    success: "#a6e22e",
+    warning: "#e6db74",
+    danger: "#f92672",
+    muted: "#75715e",
+  },
+  "github-dark": {
+    accent: "#58a6ff",
+    secondary: "#d2a8ff",
+    info: "#79c0ff",
+    success: "#3fb950",
+    warning: "#d29922",
+    danger: "#f85149",
+    muted: "#8b949e",
+  },
+  "github-light": LIGHT,
 }
 
 const CODEX_FALLBACK: BaseColors = {
-  accent: "#7dcfff",
-  secondary: "#bb9af7",
-  info: "#7aa2f7",
-  success: "#9ece6a",
-  warning: "#e0af68",
-  danger: "#f7768e",
+  ...DARK,
   muted: "#808080",
 }
 

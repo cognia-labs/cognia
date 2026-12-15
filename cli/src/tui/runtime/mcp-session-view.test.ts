@@ -92,10 +92,10 @@ it("reports unsupported Pi configuration and malformed external configuration", 
     "unsupported"
   )
 })
-it("keeps built-in probe-only evidence unknown", () => {
+it("lets built-in local probe status shine through without masking it as unknown (P61)", () => {
   expect(
     sessionMcpRows([row], [server], { ...config, agentBackend: "builtin" })[0].sessionStatus
-  ).toBe("unknown")
+  ).toBeUndefined()
 })
 it("carries actual scoped runtime failures and available tool counts", () => {
   const live: SessionMcpSnapshot = {

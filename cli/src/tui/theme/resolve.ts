@@ -13,13 +13,19 @@
  * Anything unknown / unreadable degrades to the default {@link DEFAULT_THEME_NAME}
  * theme, so a bad value never leaves the UI uncoloured.
  */
-import path from "node:path"
-
-import { BUILTIN_THEMES, BUILTIN_THEME_NAMES, CLASSIC, getBuiltinTheme } from "./builtins"
+import {
+  BUILTIN_THEMES,
+  BUILTIN_THEME_NAMES,
+  CLASSIC,
+  COGNIA_DARK,
+  COGNIA_LIGHT,
+  getBuiltinTheme,
+} from "./builtins"
 import { readClaudeCodeTheme, type ThemeFileReader } from "./claude-code"
 import { CODEX_DEFAULT_HIGHLIGHT_THEME, codexCodeOverrides, readCodexHighlightTheme } from "./codex"
 import { normalizeInkColor } from "./color"
-import { expandPalette, type BaseColors, type ThemePalette } from "./palette"
+import { expandPalette, PALETTE_KEYS, type BaseColors, type ThemePalette } from "./palette"
+import { resolveCustomThemePath } from "../../config/mutate"
 import type { ResolvedConfig } from "../../config/schema"
 
 /**
@@ -60,13 +66,37 @@ export interface ResolveThemeDeps {
   /** CLI home (`~/.cognia`) — where our own `themes/<slug>.json` live. */
   cogniaHome: string
   read: ThemeFileReader
+  /** Process environment for `NO_COLOR` / `COLORFGBG` detection (defaults to `process.env`). */
+  env?: Record<string, string | undefined>
+  /** Terminal background tone detected via OSC 11 probe (P04/P37). */
+  terminalBackground?: "light" | "dark"
 }
 
 /** The reuse pseudo-themes, surfaced alongside built-ins in the picker. */
-export const REUSE_THEME_NAMES = ["claude-code", "codex"] as const
+export const REUSE_THEME_NAMES = ["auto", "claude-code", "codex"] as const
 
 /** All selectable theme names for the `/theme` picker (excludes `custom:*`). */
 export const THEME_CHOICES: readonly string[] = [...BUILTIN_THEME_NAMES, ...REUSE_THEME_NAMES]
+
+/** Detect whether the terminal has a light background from `COLORFGBG` (P37). */
+export function detectTerminalBackground(
+  env: Record<string, string | undefined> = process.env
+): "light" | "dark" {
+  const colorfgbg = env.COLORFGBG?.trim()
+  if (colorfgbg) {
+    const parts = colorfgbg.split(";")
+    const bg = Number(parts[parts.length - 1])
+    if (Number.isInteger(bg) && (bg === 7 || bg === 15 || (bg >= 9 && bg <= 15))) {
+      return "light"
+    }
+  }
+  return "dark"
+}
+
+/** True when `NO_COLOR` is set to any non-empty value (https://no-color.org, P37). */
+export function isNoColorEnv(env: Record<string, string | undefined> = process.env): boolean {
+  return typeof env.NO_COLOR === "string" && env.NO_COLOR.length > 0
+}
 
 /** Read our own custom theme: `{ base?, overrides? }` over a built-in palette. */
 function readCogniaCustomTheme(
@@ -74,7 +104,9 @@ function readCogniaCustomTheme(
   slug: string,
   read: ThemeFileReader
 ): ThemePalette | null {
-  const raw = read(path.join(cogniaHome, "themes", `${slug}.json`))
+  const themePath = resolveCustomThemePath(cogniaHome, slug)
+  if (themePath === null) return null
+  const raw = read(themePath)
   if (raw === null) return null
   let parsed: unknown
   try {
@@ -97,7 +129,7 @@ function readCogniaCustomTheme(
   if (!overrides || typeof overrides !== "object") return { ...start }
   const out: ThemePalette = { ...start }
   for (const [key, value] of Object.entries(overrides)) {
-    if (typeof value !== "string" || !(key in start)) continue
+    if (typeof value !== "string" || !PALETTE_KEYS.has(key)) continue
     const color = normalizeInkColor(value)
     if (color !== null) (out as unknown as Record<string, string>)[key] = color
   }
@@ -106,9 +138,20 @@ function readCogniaCustomTheme(
 
 /** Resolve the active palette for the given config. Never throws. */
 export function resolveTheme(config: ResolvedConfig, deps: ResolveThemeDeps): ThemePalette {
+  const env = deps.env ?? process.env
+  if (isNoColorEnv(env)) return getBuiltinTheme("mono")
+
   const theme = config.theme
-  // Absent ⇒ the default theme.
-  if (!theme) return getBuiltinTheme(undefined)
+  if (theme === "auto") {
+    const tone = deps.terminalBackground ?? detectTerminalBackground(env)
+    return expandPalette(tone === "light" ? COGNIA_LIGHT : COGNIA_DARK)
+  }
+
+  // Absent ⇒ default theme (auto-adapts to detected light background if probed).
+  if (!theme) {
+    if (deps.terminalBackground === "light") return expandPalette(COGNIA_LIGHT)
+    return getBuiltinTheme(undefined)
+  }
 
   if (theme in BUILTIN_THEMES) return getBuiltinTheme(theme)
 

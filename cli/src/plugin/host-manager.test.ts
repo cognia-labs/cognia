@@ -17,6 +17,7 @@ describe("makeHostManager", () => {
     const calls: string[] = []
     const hm = makeHostManager({
       manager: {
+        getPluginLifecycleState: async (id) => ({ intent: id === "x" ? "disabled" : "enabled" }),
         registerDiskPlugin: async (m, dir) => void calls.push(`register:${m.id}@${dir}`),
         loadPlugin: async (id) => void calls.push(`load:${id}`),
         enablePlugin: async (id, reason) => void calls.push(`enable:${id}:${reason}`),
@@ -40,6 +41,7 @@ describe("makeHostManager", () => {
       },
       getPlugins: () => ({}),
     })
+    await expect(hm.getPluginLifecycleState?.("x")).resolves.toMatchObject({ intent: "disabled" })
     await hm.registerDiskPlugin(manifest("x"), "/d/x")
     await hm.loadPlugin("x")
     await hm.enablePlugin("x", "r1")

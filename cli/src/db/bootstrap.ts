@@ -15,6 +15,7 @@ import path from "node:path"
 import fs from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 
+import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
 import { getDb, whenSeeded } from "@/lib/db/schema"
 import { createLogger } from "@/packages/logging/src/core"
 // Canonical home moved to lib/headless (ADR-0059 T-A1) so the headless brain
@@ -105,6 +106,8 @@ export interface CliDbHandle {
    * record could not be parsed).
    */
   readonly heldBy: StoreLock | null
+  /** Attach the account ledger before dispatch. Only a durable writer may reserve. */
+  ensureFusionSnapshot?(): Promise<boolean>
   /** Schedule a debounced persist (call after a mutation). */
   scheduleFlush(): void
   /** Schedule a debounced persist for one mutated database table. */
@@ -1074,6 +1077,22 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
   }
 
   let sources: readonly SnapshotSource[] = []
+  let fusionSnapshot: Promise<void> | undefined
+  function attachFusionSnapshot() {
+    return (fusionSnapshot ??= (async () => {
+      const { getFusionDb } = await import("@/lib/router-fusion/db/fusion-db")
+      const fusion = getFusionDb(sources[0].name)
+      installWriteFlush(fusion as unknown as DexieLike, (table) =>
+        defaultDbWriteSink?.(fusion.name, table)
+      )
+      await fusion.open()
+      sources = [...sources, { name: fusion.name, db: fusion as unknown as DbLike }]
+    })().catch((error: unknown) => {
+      fusionSnapshot = undefined
+      throw error
+    }))
+  }
+
   let cancelTimer: (() => void) | null = null
   let disposed = false
   let disposing: Promise<void> | null = null
@@ -1110,6 +1129,10 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     let dynamicSchemaPrepared = false
     const prepareForManifest = async (manifest: TableStoreManifest) => {
       if (dynamicSchemaPrepared) return
+      // Preserve a prior ledger in every subsequent manifest, even on commands
+      // that never proxy a request. Fresh stores attach it only on first use.
+      if (usesDefaultDatabase && manifest.dbs[fusionDatabaseName(sources[0].name)])
+        await attachFusionSnapshot()
       await prepareDynamicSchema(
         sources,
         Object.fromEntries(
@@ -1351,6 +1374,12 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     get heldBy() {
       return heldBy
     },
+    async ensureFusionSnapshot() {
+      await ready
+      if (!usesDefaultDatabase || !useTableStore || mode !== "writer" || disposed) return false
+      await attachFusionSnapshot()
+      return mode === "writer" && !disposed
+    },
     scheduleFlush,
     scheduleTableFlush,
     flush,
@@ -1378,6 +1407,7 @@ export async function ensureCliDb(opts: EnsureCliDbOptions = {}): Promise<CliDbH
     get heldBy() {
       return handle.heldBy
     },
+    ensureFusionSnapshot: handle.ensureFusionSnapshot,
     scheduleFlush: () => handle.scheduleFlush(),
     scheduleTableFlush: (databaseName, tableName) =>
       handle.scheduleTableFlush(databaseName, tableName),
@@ -1412,6 +1442,11 @@ export async function flushOpenCliDb(): Promise<void> {
     return
   }
   await handle.flush()
+}
+
+/** Return the lock mode of the currently open CLI DB, or null if not yet opened (P70). */
+export function getOpenCliDbMode(): "writer" | "read-only" | null {
+  return cached ? cached.mode : null
 }
 
 /** Drain the store and release its lock on process shutdown, without opening it. */

@@ -165,6 +165,14 @@ describe("materializeSession", () => {
     expect(result.turns[0]?.text).toBe("public")
   })
 
+  it("keeps subagent deltas out of the main assistant transcript", () => {
+    const result = materializeSession([
+      envelope({ kind: "text-delta", delta: "parent" }),
+      envelope({ kind: "text-delta", delta: "child", parentToolCallId: "tool" }),
+    ])
+    expect(result.turns[0]?.text).toBe("parent")
+  })
+
   it("attaches a tool call and merges its result onto the same callId", () => {
     const result = materializeSession([
       envelope({ kind: "user-input", text: "run it" }),
@@ -206,6 +214,16 @@ describe("materializeSession", () => {
     ])
     expect(result.usage).toEqual({ inputTokens: 15, outputTokens: 5 })
     expect(result.turns[0]?.usage).toEqual({ inputTokens: 15, outputTokens: 5 })
+  })
+
+  it("keeps an incomplete billing marker across steps and session replay", () => {
+    const result = materializeSession([
+      envelope({ kind: "text-delta", delta: "answer" }),
+      envelope({ kind: "usage", usage: { input_tokens: 10, incomplete: true } }),
+      envelope({ kind: "usage", usage: { inputTokens: 2, outputTokens: 4 } }),
+    ])
+    expect(result.usage).toEqual({ inputTokens: 12, outputTokens: 4, incomplete: true })
+    expect(result.turns[0]?.usage).toEqual(result.usage)
   })
 
   it("ignores non-numeric usage values rather than producing NaN", () => {

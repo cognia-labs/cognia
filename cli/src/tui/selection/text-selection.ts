@@ -9,7 +9,8 @@
  * here is a value transform: no Ink, no terminal, no clipboard.
  */
 import { sliceColumns } from "./ansi-columns"
-import { stringWidth } from "../markdown/width"
+import { graphemeDisplayWidth, stringWidth } from "../markdown/width"
+import { graphemeSegments } from "../text/graphemes"
 
 /** A point on screen: frame row + display column, both 0-based. */
 export interface Point {
@@ -86,13 +87,14 @@ function rowWidth(lines: readonly string[], row: number): number {
  * line) selects just that cell so the gesture still gives feedback.
  */
 export function wordSpanAt(line: string, col: number): { start: number; end: number } {
-  // Walk the line once, recording each glyph's starting column so the scan below
-  // works in display columns even with wide characters in play.
+  // Walk the line once by grapheme cluster, recording each cluster's starting
+  // column so the scan below works in display columns even with wide glyphs,
+  // combining accents, or ZWJ emoji in play.
   const cells: { char: string; col: number; width: number }[] = []
   let cursor = 0
-  for (const ch of line) {
-    const w = stringWidth(ch)
-    cells.push({ char: ch, col: cursor, width: w })
+  for (const { segment } of graphemeSegments(line)) {
+    const w = graphemeDisplayWidth(segment)
+    cells.push({ char: segment, col: cursor, width: w })
     cursor += w
   }
   const index = cells.findIndex((c) => col >= c.col && col < c.col + c.width)

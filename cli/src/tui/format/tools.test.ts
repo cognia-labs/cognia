@@ -528,7 +528,7 @@ describe("diffStat", () => {
   it("counts added and removed lines for an edit", () => {
     expect(
       diffStat("edit", { file_path: "/a.ts", old_string: "a\nb", new_string: "a\nc\nd" })
-    ).toEqual({ added: 3, removed: 2 })
+    ).toEqual({ added: 2, removed: 1 })
   })
 
   it("counts added lines for a write", () => {

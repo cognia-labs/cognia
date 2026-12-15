@@ -33,7 +33,9 @@ export function classifyEvent(ev: CaptureStreamEvent): ClassifiedHook | null {
   switch (ev.type) {
     case "tool-result":
       return {
-        event: "PostToolUse",
+        // Failed tool invocations map to PostToolUseFailure so failure hooks
+        // fire accurately instead of masquerading as PostToolUse (P73).
+        event: ev.isError === true ? "PostToolUseFailure" : "PostToolUse",
         fields: {
           tool_name: ev.toolName,
           ...(ev.input ? { tool_input: ev.input } : {}),

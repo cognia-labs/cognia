@@ -16,6 +16,7 @@ import path from "node:path"
 import { COGNIA_DARK, COGNIA_LIGHT, DARK_DALTONIZED, LIGHT_DALTONIZED, CLASSIC } from "./builtins"
 import { normalizeColor } from "./color"
 import { expandPalette, type BaseColors, type ThemePalette } from "./palette"
+import { resolveCustomThemePath } from "../../config/mutate"
 
 /** A reader returning a file's text, or null when it doesn't exist / can't be read. */
 export type ThemeFileReader = (absPath: string) => string | null
@@ -61,12 +62,13 @@ const BASE_ROLE: Record<string, keyof BaseColors> = {
 }
 
 // Claude override tokens that map to a specific element token (applied after
-// expansion as a per-token override).
+// expansion as a per-token override; word-diff tokens stay distinct from row
+// diff tokens so they don't clobber each other, P37).
 const ELEMENT_TOKEN: Partial<Record<string, keyof ThemePalette>> = {
   diffAdded: "diffAdded",
   diffRemoved: "diffRemoved",
-  diffAddedWord: "diffAdded",
-  diffRemovedWord: "diffRemoved",
+  diffAddedWord: "diffAddedWord",
+  diffRemovedWord: "diffRemovedWord",
 }
 
 function safeParse(raw: string | null): unknown {
@@ -95,7 +97,9 @@ export function readClaudeCodeTheme(opts: ClaudeThemeOptions): ThemePalette | nu
 
   // custom:<slug> → ~/.claude/themes/<slug>.json
   const slug = theme.slice("custom:".length)
-  const custom = safeParse(read(path.join(osHome, ".claude", "themes", `${slug}.json`)))
+  const themePath = resolveCustomThemePath(path.join(osHome, ".claude"), slug)
+  if (themePath === null) return null
+  const custom = safeParse(read(themePath))
   const base = baseFor(
     custom && typeof custom === "object" ? (custom as { base?: string }).base : undefined
   )

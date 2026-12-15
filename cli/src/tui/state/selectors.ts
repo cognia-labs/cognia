@@ -3,6 +3,8 @@
  * than a one-liner (usage/context math) lives in `format/usage.ts`.
  */
 import type { TuiState } from "./types"
+import { resultToText } from "../format/result-render"
+import { coerceResultText } from "../format/tool-result"
 import { toolFileLine, toolFilePath } from "../format/tools"
 
 /** A turn is in progress (streaming or aborting). */
@@ -84,7 +86,20 @@ export function lastToolResultText(state: TuiState): string | null {
     const c = state.cells[i]
     if (c.kind !== "tool") continue
     if (c.result === undefined || c.result === null) continue
-    return toolResultToText(c.result)
+    if (
+      Array.isArray(c.result) &&
+      c.result.some(
+        (b) =>
+          !!b &&
+          typeof b === "object" &&
+          (b as { type?: unknown }).type === "text" &&
+          typeof (b as { text?: unknown }).text === "string" &&
+          (b as { text: string }).text.length > 0
+      )
+    ) {
+      return coerceResultText(c.result)
+    }
+    return resultToText(c.result)
   }
   return null
 }
@@ -102,23 +117,4 @@ export function lastToolFilePath(state: TuiState): { path: string; line?: number
     if (path) return { path, line: toolFileLine(c.toolName, c.input) }
   }
   return null
-}
-
-/** Render a tool result as plain text: strings verbatim, content-block arrays
- * (`[{type:"text",text}]`, as Claude tools emit) joined, else pretty JSON. */
-function toolResultToText(result: unknown): string {
-  if (typeof result === "string") return result
-  if (Array.isArray(result)) {
-    const texts = result
-      .filter(
-        (b): b is { type: "text"; text: string } =>
-          !!b &&
-          typeof b === "object" &&
-          (b as { type?: unknown }).type === "text" &&
-          typeof (b as { text?: unknown }).text === "string"
-      )
-      .map((b) => b.text)
-    if (texts.length > 0) return texts.join("\n")
-  }
-  return JSON.stringify(result, null, 2)
 }

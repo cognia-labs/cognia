@@ -42,6 +42,17 @@ export interface SubcommandSpec {
   args?: CommandArgSpec[]
   argumentHint?: string
   handler: CommandHandler
+  /** Hide internal overlay-callback subcommands from `/help` and palette (P41). */
+  hidden?: boolean
+  /** Match only when the subcommand is the sole argument token (no trailing
+   * words), so natural-language prompts like `/loop stop on failure` route to
+   * the root handler instead of being hijacked (P41). */
+  exactOnly?: boolean
+}
+
+export interface CommandArgSuggestion {
+  value: string
+  description?: string
 }
 
 export interface CommandDescriptor {
@@ -56,6 +67,12 @@ export interface CommandDescriptor {
   argumentHint?: string
   /** Nested verbs. When present, the first token routes to a subcommand. */
   subcommands?: SubcommandSpec[]
+  /** Optional structured argument completer for the slash palette (P44). */
+  completeArg?: (
+    ctx: { config: ResolvedConfig; state: TuiState },
+    argIndex: number,
+    token: string
+  ) => CommandArgSuggestion[]
   /** Root handler — runs when no subcommand matches (or there are none). */
   handler?: CommandHandler
   /** Keep out of the palette + `/help` (still dispatchable by name). */
@@ -132,7 +149,13 @@ export type CommandEffect =
   /** Persist a user-authored custom theme (8 base colours) to
    * `~/.cognia/themes/<slug>.json` and activate it (`/theme custom …`). App
    * writes the file via `setCustomTheme`, then live-applies `custom:<slug>`. */
-  | { kind: "customTheme"; base: Record<string, string>; overrides?: Record<string, string> }
+  | {
+      kind: "customTheme"
+      /** Optional custom theme slug (defaults to `"cli"`, validated by `isValidThemeSlug`, P41). */
+      slug?: string
+      base: Record<string, string>
+      overrides?: Record<string, string>
+    }
   /** Apply a previously file-only field edited from the settings panel
    * (`/settings <field> <value>`): systemPrompt (scalar) or skillDirs /
    * allowedTools (whitespace-split array). App persists + live-merges. */
@@ -161,6 +184,7 @@ export type CommandEffect =
   /** Persist + live-apply a TUI layout change (`/layout`). The App enters/exits
    * the alternate screen buffer and re-renders the fixed vs scrollback tree. */
   | { kind: "layout"; mode: LayoutMode }
+  | { kind: "sidebar"; action: "on" | "off" | "toggle" | "focus" }
   /** Switch the hosting agent backend: drop the live session and reconnect
    * through the staged startup flow. */
   | { kind: "backend"; backend: string }
@@ -197,9 +221,20 @@ export type CommandEffect =
    * respawned sidecar) operates there. */
   | { kind: "changeCwd"; dir: string }
   | { kind: "reloadHooks" }
-  /** Open the `/rewind` checkpoint picker (App reads the live capture). */
-  | { kind: "rewindList" }
-  /** Restore a checkpoint by seq — files and/or conversation. */
+  /** Reload custom slash commands, skills/agents/files caches, and hooks (`/reload`, P43/P45). */
+  | { kind: "reloadAll" }
+  /** Rename the current session (`/rename <title>`, P45). */
+  | { kind: "renameSession"; title: string }
+  /** Toggle or report OS sandbox configuration (`/sandbox [on|off|status]`, P45). */
+  | { kind: "sandboxControl"; action: "status" | "on" | "off" }
+  /**
+   * Open the `/rewind` checkpoint picker (App reads the live capture). With a
+   * scope the pick rewinds in that scope; without one it asks for the scope.
+   */
+  | { kind: "rewindList"; scope?: "conversation" | "files" | "both" }
+  /** Ask which scope to rewind checkpoint `seq` in. */
+  | { kind: "rewindScopes"; seq: number }
+  /** Go back to a checkpoint by seq — files and/or conversation. */
   | { kind: "rewind"; seq: number; scope: "conversation" | "files" | "both" }
   /** List or restore a version-checked partial `apply_patch` recovery snapshot. */
   | { kind: "recoverPatch"; recoveryId?: string }

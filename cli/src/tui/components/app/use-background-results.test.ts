@@ -48,7 +48,7 @@ function harness(opts: { idle?: boolean; pending?: BackgroundResultDeliveryEntry
   })
   const listPending = jest.fn(async () => opts.pending ?? [])
   const markDelivery = jest.fn(async () => undefined)
-  const deliver = jest.fn(async (_text: string): Promise<void> => undefined)
+  const deliver = jest.fn(async (_text: string): Promise<boolean | void> => undefined)
   const dispatch = jest.fn()
   const frameListeners = new Set<(frame: unknown) => void>()
   const subscribeFrames = jest.fn((listener: (frame: unknown) => void) => {
@@ -57,10 +57,20 @@ function harness(opts: { idle?: boolean; pending?: BackgroundResultDeliveryEntry
   })
   const recordJob = jest.fn(async (record: unknown) => record as never)
   const clock = { now: 1_000_000 }
+  const now = () => clock.now
   const hook = renderHook(
-    ({ idle }: { idle: boolean }) =>
+    ({
+      idle,
+      sessionId = "ses_1",
+      enabled = true,
+    }: {
+      idle: boolean
+      sessionId?: string
+      enabled?: boolean
+    }) =>
       useBackgroundResults({
-        sessionId: "ses_1",
+        sessionId,
+        enabled,
         home: "/home",
         dispatch,
         idle,
@@ -70,9 +80,15 @@ function harness(opts: { idle?: boolean; pending?: BackgroundResultDeliveryEntry
         markDelivery,
         subscribeFrames,
         recordJob,
-        now: () => clock.now,
+        now,
       }),
-    { initialProps: { idle: opts.idle ?? true } }
+    {
+      initialProps: { idle: opts.idle ?? true } as {
+        idle: boolean
+        sessionId?: string
+        enabled?: boolean
+      },
+    }
   )
   const frame = (frameValue: unknown) =>
     act(() => {
@@ -118,6 +134,42 @@ describe("useBackgroundResults", () => {
     expect(h.listeners.size).toBe(0)
   })
 
+  it("leaves a busy session’s queue with its owner and stops listening while attached", async () => {
+    const h = harness({ idle: false })
+    h.fire(settleEvent())
+    h.rerender({ idle: true, sessionId: "ses_2" })
+    expect(h.result.current.pendingCount).toBe(0)
+    h.rerender({ idle: true, enabled: false })
+    h.fire(settleEvent())
+    expect(h.listeners.size).toBe(0)
+    expect(h.deliver).not.toHaveBeenCalled()
+    expect(h.markDelivery).not.toHaveBeenCalledWith(expect.anything(), "delivered", "/home")
+  })
+
+  it("requeues rejected sends and never acknowledges them as delivered", async () => {
+    const h = harness()
+    h.deliver.mockRejectedValueOnce(new Error("interrupted"))
+    await act(async () => h.fire(settleEvent()))
+    expect(h.result.current.pendingCount).toBe(1)
+    expect(h.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Background delivery failed: interrupted" })
+    )
+    expect(h.markDelivery).not.toHaveBeenCalledWith(["run_1"], "delivered", "/home")
+  })
+  it("keeps a failed injection pending until the next idle edge", async () => {
+    const h = harness()
+    h.deliver.mockResolvedValueOnce(false)
+    await act(async () => h.fire(settleEvent()))
+    expect(h.result.current.pendingCount).toBe(1)
+    expect(h.markDelivery).not.toHaveBeenCalledWith(["run_1"], "delivered", "/home")
+    h.rerender({ idle: false })
+    h.rerender({ idle: true })
+    await waitFor(() =>
+      expect(h.markDelivery).toHaveBeenCalledWith(["run_1"], "delivered", "/home")
+    )
+    expect(h.deliver).toHaveBeenCalledTimes(2)
+  })
+
   it("delivers a settlement right away while idle, framed for the model", async () => {
     const h = harness({ idle: true })
     h.fire(settleEvent())
@@ -148,7 +200,10 @@ describe("useBackgroundResults", () => {
     )
     let framed: string | null = null
     act(() => {
-      framed = h.result.current.takeBackgroundResults()
+      const batch = h.result.current.takeBackgroundResults()!
+      framed = batch.text
+      expect(h.markDelivery).not.toHaveBeenCalledWith(expect.anything(), "delivered", "/home")
+      batch.settle(true)
     })
     // Ordered by settledAt: run_2 settled first.
     expect(framed!.indexOf("run_2")).toBeLessThan(framed!.indexOf("run_1"))
@@ -205,7 +260,7 @@ describe("useBackgroundResults", () => {
     expect(h.listPending).toHaveBeenCalledWith({ home: "/home", owner: "ses_1" })
     let framed = ""
     act(() => {
-      framed = h.result.current.takeBackgroundResults() ?? ""
+      framed = h.result.current.takeBackgroundResults()?.text ?? ""
     })
     expect(framed).toContain("from journal")
     expect(framed).toContain("fresh")
@@ -228,7 +283,9 @@ describe("useBackgroundResults", () => {
     expect(h.result.current.pendingCount).toBe(1)
     act(() => release())
     // The second result waits for the next idle edge or the follow-up drain.
-    expect(h.result.current.takeBackgroundResults()).toContain("run_2")
+    act(() => {
+      expect(h.result.current.takeBackgroundResults()?.text).toContain("run_2")
+    })
   })
 })
 
@@ -292,7 +349,10 @@ describe("background shell ends (ADR-0249)", () => {
     h.frame(shellFrame())
     expect(h.result.current.takeBackgroundResults()).toBeNull()
     h.fire(settleEvent())
-    const framed = h.result.current.takeBackgroundResults()
+    let framed: string | undefined
+    act(() => {
+      framed = h.result.current.takeBackgroundResults()?.text
+    })
     expect(framed).toContain('Subagent "reviewer"')
     expect(framed).toContain("(shellId bg-1)")
   })

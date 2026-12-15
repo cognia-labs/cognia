@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { bufferFromText, moveTo } from "./buffer"
-import { composerViewport } from "./composer-viewport"
+import { composerViewport, moveVisualRow } from "./composer-viewport"
 
 describe("composerViewport", () => {
   it("keeps the caret visible in a bounded multiline buffer", () => {
@@ -30,5 +30,16 @@ describe("composerViewport", () => {
   it("never returns more than the requested rows on tiny terminals", () => {
     expect(composerViewport(bufferFromText("a\nb\nc"), 1, 1).rows).toHaveLength(1)
     expect(composerViewport(bufferFromText("a"), 0, 0).rows).toHaveLength(0)
+  })
+})
+
+describe("moveVisualRow", () => {
+  it("steps between soft-wrapped rows preserving display column and returns null at edges", () => {
+    const buffer = moveTo(bufferFromText("abcde"), 0, 1)
+    const down = moveVisualRow(buffer, 3, "down")
+    expect(down).toEqual({ lines: ["abcde"], cursorRow: 0, cursorCol: 4 })
+    expect(moveVisualRow(buffer, 3, "up")).toBeNull()
+    expect(moveVisualRow(down!, 3, "down")).toBeNull()
+    expect(moveVisualRow(down!, 3, "up")).toEqual(buffer)
   })
 })

@@ -5,6 +5,7 @@ import { __fireInput, __resetInk } from "ink"
 import { AgentsPanel } from "./AgentsPanel"
 import { absoluteTopLeft } from "../../input/element-position"
 import type { AgentPanelRow } from "../../runtime/agents-panel-model"
+import { animationClock } from "../../render/animation-clock"
 import { RenderPrefsProvider } from "../../render/context"
 import { RENDER_DEFAULTS } from "../../../config/schema"
 
@@ -162,6 +163,19 @@ describe("AgentsPanel", () => {
     expect(onView).toHaveBeenCalledWith(expect.objectContaining({ id: "bg:r1" }))
   })
 
+  it("omits border rows from click hit-testing in screen-reader mode", () => {
+    mockPos.mockReturnValue({ top: 0, left: 0 })
+    const cb = { onView: jest.fn(), onStop: jest.fn(), onCancel: jest.fn() }
+    render(
+      <RenderPrefsProvider prefs={RENDER_DEFAULTS} screenReader>
+        <AgentsPanel rows={rows} now={NOW} {...cb} />
+      </RenderPrefsProvider>
+    )
+    // border(0)+header(1) → first item at 0-based row 1 (SGR row 2); row 3 → offset 1.
+    key("[<0;5;3M")
+    expect(cb.onView).toHaveBeenCalledWith(expect.objectContaining({ id: "bg:r1" }))
+  })
+
   it("renders an in-turn row that has no task without a trailing separator", () => {
     const text =
       wrap({
@@ -237,6 +251,44 @@ describe("AgentsPanel", () => {
       expect(container.textContent).toContain("finder")
       expect(container.textContent).not.toContain("scout")
     } finally {
+      animationClock.stopAll()
+      jest.useRealTimers()
+    }
+  })
+
+  it("drives both the elapsed clock and row refresher from a single shared animationClock timer", () => {
+    jest.useFakeTimers()
+    jest.setSystemTime(NOW)
+    try {
+      const live: AgentPanelRow[] = [
+        {
+          id: "bg:live",
+          kind: "background",
+          name: "worker",
+          task: "building",
+          status: "running",
+          startedAt: NOW - 5_000,
+          runId: "live",
+        },
+      ]
+      const refreshed: AgentPanelRow[] = [{ ...live[0], task: "testing" }]
+      const refresh = jest.fn(() => refreshed)
+      const cb = { onView: jest.fn(), onStop: jest.fn(), onCancel: jest.fn() }
+      const { container, unmount } = render(<AgentsPanel rows={live} refresh={refresh} {...cb} />)
+      expect(animationClock.timerCount).toBe(1)
+      expect(jest.getTimerCount()).toBe(1)
+      expect(container.textContent).toContain("5s")
+      expect(container.textContent).toContain("building")
+      act(() => {
+        jest.advanceTimersByTime(1000)
+      })
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(container.textContent).toContain("6s")
+      expect(container.textContent).toContain("testing")
+      unmount()
+      expect(animationClock.timerCount).toBe(0)
+    } finally {
+      animationClock.stopAll()
       jest.useRealTimers()
     }
   })

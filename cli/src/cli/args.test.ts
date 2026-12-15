@@ -4,6 +4,11 @@
 import { parseArgv, stringFlag, boolFlag, numberFlag } from "./args"
 
 describe("parseArgv", () => {
+  it("keeps --require-trusted-workspace boolean before the prompt", () => {
+    const args = parseArgv(["run", "--require-trusted-workspace", "work here"])
+    expect(boolFlag(args, "require-trusted-workspace")).toBe(true)
+    expect(args.positionals).toEqual(["work here"])
+  })
   it("keeps --no-session boolean without consuming a following prompt", () => {
     const args = parseArgv(["run", "--no-session", "private prompt", "--output-format", "json"])
     expect(boolFlag(args, "no-session")).toBe(true)
@@ -144,6 +149,19 @@ describe("parseArgv", () => {
   it("treats --verbose as boolean flag", () => {
     const args = parseArgv(["x", "claude", "--verbose"])
     expect(boolFlag(args, "verbose")).toBe(true)
+  })
+
+  it("groups update so `update check` lands in subcommand", () => {
+    const args = parseArgv(["update", "check", "--yes"])
+    expect(args.command).toBe("update")
+    expect(args.subcommand).toBe("check")
+    expect(boolFlag(args, "yes")).toBe(true)
+  })
+
+  it("treats --foreground as a boolean flag without consuming the next token", () => {
+    const args = parseArgv(["worker", "daemon", "start", "--foreground", "extra"])
+    expect(boolFlag(args, "foreground")).toBe(true)
+    expect(args.positionals).toContain("extra")
   })
 })
 

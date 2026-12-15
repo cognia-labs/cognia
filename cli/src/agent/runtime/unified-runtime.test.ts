@@ -134,6 +134,50 @@ function params(fsx: MemoryFs, overrides: Partial<UnifiedTurnParams> = {}): Unif
   } as UnifiedTurnParams
 }
 
+it("preserves actual model, usage and approved projection diagnostics across the unified result", async () => {
+  const runtime = {
+    engine: "ai-sdk",
+    engineMode: "minimal",
+    model: "actual",
+    provider: "openai",
+    endpoint: "provider-default",
+    workspaceRestricted: true,
+  }
+  const turn = await runUnifiedTurn(
+    params(createMemoryFs(), {
+      expectedEndpoint: "provider-default",
+      createSession: () => ({
+        sessionId: "metrics",
+        close: async () => {},
+        send: async (_prompt, options) => {
+          expect(options.expectedEndpoint).toBe("provider-default")
+          options.onRuntime?.(runtime)
+          options.onPrune?.()
+          return {
+            text: "ok",
+            usage: {
+              inputTokens: 3,
+              outputTokens: 4,
+              cacheReadInputTokens: 5,
+              cacheCreationInputTokens: 6,
+              totalCostUsd: 0.2,
+            },
+          } as RunAndCaptureResult
+        },
+      }),
+    })
+  )
+  expect(turn.observed).toEqual({ ...runtime, pruneCount: 1, costUsd: 0.2, costSource: "reported" })
+  expect(turn.result.model).toBe("actual")
+  expect(turn.result.usage).toEqual({
+    inputTokens: 3,
+    outputTokens: 4,
+    cacheReadTokens: 5,
+    cacheCreationTokens: 6,
+    costUsd: 0.2,
+  })
+})
+
 it("captures one observed cwd across retries and settles only after executor teardown", async () => {
   const fsx = createMemoryFs()
   const order: string[] = []
@@ -2029,4 +2073,46 @@ it("passes worker authority to the provider session and the fence stamp to each 
   expect(observed?.sessionId).toBe(run.result.sessionId)
   expect(observed?.admitWorkerTool).toBe(admit)
   expect(send.mock.calls[0]?.[1].workerToolAdmission).toBe(true)
+})
+
+it("prices the cache-write TTL split once and does not price incomplete usage or unknown tool charges", async () => {
+  const { resolveModelPricingUsd, costFromTokensUsd } = await import("@/lib/usage/pricing")
+  const runtime = {
+    engine: "ai-sdk",
+    engineMode: "minimal",
+    model: "claude-sonnet-4-6",
+    provider: "anthropic",
+    endpoint: "provider-default",
+    workspaceRestricted: true,
+  }
+  const price = resolveModelPricingUsd(runtime.provider, runtime.model)
+  expect(price?.promptPer1M).toBeGreaterThan(0)
+  const split = {
+    inputTokens: 100,
+    outputTokens: 10,
+    cacheCreation5mInputTokens: 60,
+    cacheCreation1hInputTokens: 40,
+  }
+  const run = (usage: NonNullable<RunAndCaptureResult["usage"]>) =>
+    runUnifiedTurn(
+      params(createMemoryFs(), {
+        createSession: () => ({
+          sessionId: "cost",
+          close: async () => {},
+          send: async (_prompt, options) => {
+            options.onRuntime?.(runtime)
+            return { text: "ok", usage } as RunAndCaptureResult
+          },
+        }),
+      })
+    )
+  const ttl = await run({ ...split, cacheCreationInputTokens: 100 })
+  expect(ttl.result.usage?.cacheCreationTokens).toBe(100)
+  expect(ttl.observed?.costUsd).toBeCloseTo(costFromTokensUsd(split, price), 10)
+  expect(ttl.observed?.costSource).toBe("estimated")
+  const partial = await run({ inputTokens: 100, outputTokens: 10, incomplete: true })
+  expect(partial.observed).toMatchObject({ costUsd: null, costSource: "unknown" })
+  expect(partial.result.usage).toEqual({ inputTokens: 100, outputTokens: 10, incomplete: true })
+  const tool = await run({ inputTokens: 100, outputTokens: 10, serverToolUse: { unpriced: 1 } })
+  expect(tool.observed).toMatchObject({ costUsd: null, costSource: "unknown" })
 })

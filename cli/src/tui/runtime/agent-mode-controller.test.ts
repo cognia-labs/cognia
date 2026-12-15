@@ -16,6 +16,26 @@ const baseDeps = (over: Partial<AgentModeDeps> = {}): AgentModeDeps => ({
 })
 
 describe("agentModeList", () => {
+  it("reports unsupported GUI settings from disk discovery in the picker", async () => {
+    const { actions, dispatch } = collect()
+    await agentModeList(
+      baseDeps({
+        dispatch,
+        listCustom: undefined,
+        fs: {
+          exists: async () => true,
+          readDir: async () => ["reviewer.json"],
+          readText: async () =>
+            JSON.stringify({ type: "custom-mode", mode: { name: "Reviewer", a2uiEnabled: true } }),
+        },
+      })
+    )
+    expect(actions).toContainEqual({
+      type: "NOTICE",
+      message: expect.stringContaining("a2uiEnabled"),
+    })
+    expect(actions).toContainEqual(expect.objectContaining({ type: "OVERLAY_OPEN" }))
+  })
   it("opens a select overlay with built-ins + custom modes and the onSelectCommand", async () => {
     const { actions, dispatch } = collect()
     await agentModeList(

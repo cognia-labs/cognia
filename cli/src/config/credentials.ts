@@ -7,6 +7,7 @@
  * touching real disk.
  */
 
+import { withFileLockSync } from "../plugin/file-lock"
 import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
@@ -24,144 +25,32 @@ import { storedAccounts, type StoredAccount, type StoredProviderEntry } from "./
 
 export interface CredentialsFs {
   read: (absPath: string) => string | null
-  write: (absPath: string, content: string, mode: number) => void
+  write: (absPath: string, content: string, mode: number, beforePublish?: () => void) => void
   mkdirp: (dir: string) => void
   dirname: (absPath: string) => string
   /** Optional cross-process lock around read-modify-write mutations (F22). */
-  withLock?: <T>(lockPath: string, task: () => T) => T
+  withLock?: <T>(lockPath: string, task: (assertHeld?: () => void) => T) => T
 }
 
 const CREDENTIALS_LOCK_WAIT_MS = 5_000
 const CREDENTIALS_LOCK_STALE_MS = 30_000
 
-interface LockRecord {
-  pid: number
-  at: number
-  token: string
-}
-
-function processGone(pid: number): boolean {
-  if (process.platform === "win32") return false
-  try {
-    process.kill(pid, 0)
-    return false
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH"
-  }
-}
-
-function lockIsStale(raw: Buffer, modifiedMs: number): boolean {
-  let record: LockRecord | null = null
-  try {
-    const value = JSON.parse(raw.toString("utf8")) as Partial<LockRecord>
-    if (
-      Number.isSafeInteger(value.pid) &&
-      typeof value.at === "number" &&
-      typeof value.token === "string"
-    ) {
-      record = value as LockRecord
-    }
-  } catch {
-    record = null
-  }
-  if (!record) return Date.now() - modifiedMs > CREDENTIALS_LOCK_STALE_MS
-  return processGone(record.pid) || Date.now() - record.at > CREDENTIALS_LOCK_STALE_MS
-}
-
-function reapStaleLock(lock: string, judged: Buffer): void {
-  const aside = `${lock}.stale.${randomBytes(16).toString("hex")}`
-  try {
-    fs.renameSync(lock, aside)
-  } catch {
-    return
-  }
-  let moved: Buffer | null = null
-  try {
-    moved = fs.readFileSync(aside)
-  } catch {
-    moved = null
-  }
-  if (!moved || !moved.equals(judged)) {
-    try {
-      fs.linkSync(aside, lock)
-    } catch {
-      // Another writer took the lock meanwhile.
-    }
-  }
-  fs.rmSync(aside, { force: true })
-}
-
-function tryCreateLock(lock: string, token: string): boolean {
-  const temporary = `${lock}.${process.pid}.${token}.tmp`
-  try {
-    fs.writeFileSync(
-      temporary,
-      JSON.stringify({ pid: process.pid, at: Date.now(), token } satisfies LockRecord),
-      { mode: 0o600, flag: "wx" }
-    )
-    try {
-      fs.linkSync(temporary, lock)
-      return true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false
-      throw error
-    }
-  } finally {
-    fs.rmSync(temporary, { force: true })
-  }
-}
-
-function sleepSync(ms: number): void {
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-  } catch {
-    const until = Date.now() + ms
-    while (Date.now() < until) {
-      // Fallback spin if SharedArrayBuffer is disabled.
-    }
-  }
-}
-
-function withCredentialsLock<T>(lockPath: string, task: () => T): T {
+function withCredentialsLock<T>(lockPath: string, task: (assertHeld?: () => void) => T): T {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true })
-  const token = randomBytes(16).toString("hex")
-  const deadline = Date.now() + CREDENTIALS_LOCK_WAIT_MS
-  let acquired = false
-  while (!acquired) {
-    if (tryCreateLock(lockPath, token)) {
-      acquired = true
-      break
-    }
-    try {
-      const stat = fs.statSync(lockPath)
-      const raw = fs.readFileSync(lockPath)
-      if (lockIsStale(raw, stat.mtimeMs)) {
-        reapStaleLock(lockPath, raw)
-        continue
-      }
-    } catch {
-      // Lock disappeared between EEXIST and stat/read; retry immediately.
-      continue
-    }
-    if (Date.now() >= deadline) {
-      throw new Error("credentials.json is busy: timed out waiting for file lock")
-    }
-    sleepSync(20)
-  }
-  try {
-    return task()
-  } finally {
-    try {
-      const current = JSON.parse(fs.readFileSync(lockPath, "utf8")) as Partial<LockRecord>
-      if (current.token === token) fs.rmSync(lockPath, { force: true })
-    } catch {
-      // Already removed or replaced.
-    }
-  }
+  return withFileLockSync(lockPath, task, {
+    waitMs: CREDENTIALS_LOCK_WAIT_MS,
+    staleMs: CREDENTIALS_LOCK_STALE_MS,
+    retryMs: 20,
+  })
 }
 
 /** Write atomically via a private sibling temp file (0600 from creation) + fsync + rename (F22). */
-function writeAtomicFile(target: string, content: string, mode: number): void {
+export function writeAtomicFile(
+  target: string,
+  content: string,
+  mode: number,
+  beforePublish?: () => void
+): void {
   const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
   let fd: number | null = null
   try {
@@ -173,6 +62,7 @@ function writeAtomicFile(target: string, content: string, mode: number): void {
     if (process.platform !== "win32") {
       fs.chmodSync(tmp, mode)
     }
+    beforePublish?.()
     fs.renameSync(tmp, target)
   } catch (error) {
     if (fd !== null) {
@@ -201,9 +91,7 @@ export const realCredentialsFs: CredentialsFs = {
       throw err
     }
   },
-  write: (p, content, mode) => {
-    writeAtomicFile(p, content, mode)
-  },
+  write: writeAtomicFile,
   mkdirp: (dir) => {
     fs.mkdirSync(dir, { recursive: true })
   },
@@ -280,10 +168,26 @@ function writeCredentials(home: string, next: CredentialsFile, fsx: CredentialsF
   return target
 }
 
-function withLockedCredentials<T>(home: string, fsx: CredentialsFs, task: () => T): T {
-  const lockPath = `${credentialsPath(home)}.lock`
-  if (fsx.withLock) return fsx.withLock(lockPath, task)
-  return task()
+function withLockedCredentials<T>(
+  home: string,
+  fsx: CredentialsFs,
+  task: (locked: CredentialsFs) => T
+): T {
+  if (!fsx.withLock) return task(fsx)
+  const file = credentialsPath(home)
+  return fsx.withLock(file + ".lock", (assertHeld) => {
+    if (!assertHeld) return task(fsx)
+    const previous = fsx.read(file)
+    return task({
+      ...fsx,
+      read: () => previous,
+      write: (target, content, mode) =>
+        fsx.write(target, content, mode, () => {
+          if (fsx.read(file) !== previous) throw new Error("credentials.json changed during update")
+          assertHeld()
+        }),
+    })
+  })
 }
 
 /**
@@ -303,7 +207,7 @@ export function setCredential(
   const kind = opts.kind ?? "apiKey"
   if (!secret.trim()) throw new Error(`${kind} must not be empty`)
   const account = accountName(opts.account)
-  return withLockedCredentials(home, fsx, () => {
+  return withLockedCredentials(home, fsx, (fsx) => {
     const current = readCredentials(home, fsx)
     const existing: StoredProviderEntry = current.providers?.[providerId] ?? {}
     const entry: StoredProviderEntry =
@@ -342,7 +246,7 @@ export function deleteCredential(
   opts: { account?: string; all?: boolean } = {}
 ): DeleteCredentialResult {
   const account = opts.all ? DEFAULT_PROVIDER_ACCOUNT : accountName(opts.account)
-  return withLockedCredentials(home, fsx, () => {
+  return withLockedCredentials(home, fsx, (fsx) => {
     const current = readCredentials(home, fsx)
     const entry = current.providers?.[providerId]
     const stored = storedAccounts(entry).map((stored) => stored.name)
@@ -412,7 +316,7 @@ export function setSearchCredential(
     throw new Error(`unsupported search provider: ${providerId}`)
   }
   if (!apiKey.trim()) throw new Error("apiKey must not be empty")
-  return withLockedCredentials(home, fsx, () => {
+  return withLockedCredentials(home, fsx, (fsx) => {
     const current = readCredentials(home, fsx)
     const existing = current.searchProviders?.[providerId] ?? {}
     const next: CredentialsFile = {
@@ -436,7 +340,7 @@ export function deleteSearchCredential(
   providerId: CliSearchProviderId,
   fsx: CredentialsFs = realCredentialsFs
 ): void {
-  withLockedCredentials(home, fsx, () => {
+  withLockedCredentials(home, fsx, (fsx) => {
     const current = readCredentials(home, fsx)
     if (!current.searchProviders?.[providerId]) return
     const searchProviders = { ...current.searchProviders }

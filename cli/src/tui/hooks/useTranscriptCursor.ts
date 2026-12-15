@@ -9,7 +9,7 @@
  * counter only when a value actually changes, so a static history re-measures on
  * resize, not on every keystroke.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 // `heights` is held in state (not a ref) so it can be read during render to
 // derive `targetRow`. Reports are de-duped, so a settled history never churns.
 
@@ -26,10 +26,12 @@ import {
   nextMatch,
   openFind,
   prevMatch,
+  refreshFind,
   setFindQuery,
   type CursorState,
 } from "../navigation/transcript-cursor"
 import type { SearchHit } from "../format/scrollback-search"
+import { anchorAtRow, type VirtualBlockIndex } from "../state/virtual-block-index"
 import type { Cell } from "../state/types"
 
 export interface TranscriptCursor {
@@ -58,15 +60,22 @@ export interface TranscriptCursor {
   clear: () => void
   /** Report a measured cell height (called by the measuring transcript wrapper). */
   reportCellHeight: (id: string, height: number) => void
+  /** The physical row of the first character of the current match in its cell. */
+  reportMatchRow: (hit: SearchHit, row: number) => void
 }
 
 export function useTranscriptCursor(
   cells: Cell[],
-  /** Keep per-cell measurement on even when find is closed and no cell is
-   * focused — so a transcript click can be mapped to a cell (`/menu`-style
-   * click-to-expand). Costs the measuring wrappers + disables context folding,
-   * so the App only sets it when the click-to-expand pref is on. */
-  alwaysMeasure = false
+  /** Keep cells individually addressable even when find is closed and no cell
+   * is focused — so a transcript click can be mapped to a cell (`/menu`-style
+   * click-to-expand). Disables context folding, so the App only sets it when
+   * the click-to-expand pref is on. */
+  alwaysMeasure = false,
+  backtrackId?: string,
+  /** Where each cell's rows start, from the virtualized transcript's block
+   * model. When present it replaces per-cell measurement: positions come from
+   * the blocks already laid out, so find never mounts the whole history. */
+  layout: VirtualBlockIndex | null = null
 ): TranscriptCursor {
   const [state, setState] = useState<CursorState>(INITIAL_CURSOR)
   // Latest cells, so the action closures (which fire on keypress, after commit)
@@ -76,19 +85,49 @@ export function useTranscriptCursor(
   useEffect(() => {
     cellsRef.current = cells
   }, [cells])
+  // An open query follows the transcript: replies that land, and cells a
+  // rewind drops, change its hits without the user retyping it. Adjusted while
+  // rendering the new transcript (React's "state from the previous render"
+  // pattern), so the counts never lag one commit behind the cells.
+  const [findCells, setFindCells] = useState(cells)
+  if (findCells !== cells) {
+    setFindCells(cells)
+    setState((s) => refreshFind(s, cells))
+  }
 
-  const [heights, setHeights] = useState<ReadonlyMap<string, number>>(new Map())
-
-  const reportCellHeight = useCallback((id: string, height: number) => {
-    setHeights((prev) => {
-      if (prev.get(id) === height) return prev
-      const next = new Map(prev)
-      next.set(id, height)
-      return next
-    })
-  }, [])
+  // Height reports update a single registry in O(1). React batches the
+  // revision changes for every child reporting during a layout pass.
+  const [registry] = useState(() => {
+    const measured = new Map<string, number>()
+    return {
+      report(id: string, height: number) {
+        if (measured.get(id) === height) return false
+        measured.set(id, height)
+        return true
+      },
+      clear: () => measured.clear(),
+      snapshot: () => new Map(measured),
+    }
+  })
+  const [revision, bump] = useReducer((n: number) => n + 1, 0)
+  const { heights } = useMemo(
+    () => ({ revision, heights: registry.snapshot() }),
+    [registry, revision]
+  )
+  const reportCellHeight = useCallback(
+    (id: string, height: number) => {
+      if (registry.report(id, height)) bump()
+    },
+    [registry]
+  )
 
   const open = useCallback(() => setState(openFind), [])
+  const reportMatchRow = useCallback((hit: SearchHit, row: number) => {
+    setState((s) => {
+      if (!s.find || currentMatch(s) !== hit || s.find.renderedRow === row) return s
+      return { ...s, find: { ...s.find, renderedRow: row } }
+    })
+  }, [])
   const close = useCallback(() => setState(closeFind), [])
   const setQuery = useCallback(
     (query: string) => setState((s) => setFindQuery(s, cellsRef.current, query)),
@@ -101,30 +140,52 @@ export function useTranscriptCursor(
     []
   )
   const clear = useCallback(() => {
-    setHeights(new Map())
+    registry.clear()
+    bump()
     setState(clearFocus)
-  }, [])
+  }, [registry])
 
-  const measuring = isFindActive(state) || state.focusedCellId !== null || alwaysMeasure
+  const measuring =
+    isFindActive(state) || state.focusedCellId !== null || alwaysMeasure || !!backtrackId
 
   const cellIdAtContentRow = useCallback(
-    (row: number) =>
-      cellAtRow(
-        cells.map((c) => c.id),
-        heights,
-        row
-      ),
-    [cells, heights]
+    (row: number) => {
+      if (!layout) {
+        return cellAtRow(
+          cells.map((c) => c.id),
+          heights,
+          row
+        )
+      }
+      if (row < 0 || row >= layout.totalRows) return null
+      const anchor = anchorAtRow(layout, row)
+      return anchor && cells.some((c) => c.id === anchor.blockId) ? anchor.blockId : null
+    },
+    [cells, heights, layout]
   )
 
   const targetRow = useMemo(() => {
-    if (state.focusedCellId === null) return null
-    return cellTopRow(
-      cells.map((c) => c.id),
-      heights,
-      state.focusedCellId
-    )
-  }, [state.focusedCellId, heights, cells])
+    const id = backtrackId ?? state.focusedCellId
+    if (id === null) return null
+    let top: number | null
+    let rows: number
+    if (layout) {
+      const position = layout.positions.get(id)
+      if (position === undefined) return null
+      top = layout.prefixRows[position]
+      rows = layout.prefixRows[position + 1] - top
+    } else {
+      top = cellTopRow(
+        cells.map((c) => c.id),
+        heights,
+        id
+      )
+      rows = heights.get(id) ?? 1
+    }
+    const hit = currentMatch(state)
+    if (top === null || backtrackId || hit?.cellId !== id) return top
+    return top + Math.min(state.find?.renderedRow ?? hit.lineIndex, Math.max(0, rows - 1))
+  }, [backtrackId, state, heights, cells, layout])
 
   return {
     state,
@@ -143,5 +204,6 @@ export function useTranscriptCursor(
     move,
     clear,
     reportCellHeight,
+    reportMatchRow,
   }
 }

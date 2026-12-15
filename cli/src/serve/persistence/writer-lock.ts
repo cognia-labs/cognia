@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite"
 
 import { DurabilityFault } from "./types"
 
-type Store = "sqlite" | "binary" | "backup"
+type Store = "sqlite" | "binary" | "backup" | `eval-${string}`
 const localSharedLeases = new Map<string, { holders: number; release: () => void }>()
 
 function lockFile(root: string, store: Store): string {
@@ -53,7 +53,9 @@ export function acquireWriterLease(
   const db = new DatabaseSync(key)
   try {
     if (process.platform !== "win32") fs.chmodSync(key, 0o600)
-    db.exec("PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+    // Only writers compete on this sidecar. An exclusive transaction also
+    // conflicts with a contender's initial shared read, so both can lose.
+    db.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;")
   } catch (error) {
     db.close()
     const code = (error as { errcode?: number }).errcode

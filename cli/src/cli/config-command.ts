@@ -14,6 +14,7 @@ import {
   setAgentBackendModel as defaultSetAgentBackendModel,
   setBackendExtensionPolicy as defaultSetBackendExtensionPolicy,
   setConfigValue as defaultSet,
+  setProviderAccount as defaultSetProviderAccount,
   setProviderBaseURL as defaultSetProviderBaseURL,
   setProviderModel as defaultSetProviderModel,
 } from "../config/mutate"
@@ -27,6 +28,7 @@ export interface ConfigDeps {
   setConfigValue?: typeof defaultSet
   setProviderBaseURL?: typeof defaultSetProviderBaseURL
   setProviderModel?: typeof defaultSetProviderModel
+  setProviderAccount?: typeof defaultSetProviderAccount
   setAgentBackendModel?: typeof defaultSetAgentBackendModel
   setBackendExtensionPolicy?: typeof defaultSetBackendExtensionPolicy
   out?: OutputSink
@@ -38,6 +40,9 @@ const PROVIDER_BASE_URL_KEY = /^providers\.([^.]+)\.baseURL$/
 
 /** Matches the nested `set` path `providers.<id>.model` (per-provider model memory). */
 const PROVIDER_MODEL_KEY = /^providers\.([^.]+)\.model$/
+
+/** Matches the nested `set` path `providers.<id>.account` (per-provider named account). */
+const PROVIDER_ACCOUNT_KEY = /^providers\.([^.]+)\.account$/
 
 /**
  * Matches `agentBackends.<preset>.model` — the model one external agent
@@ -77,6 +82,31 @@ function lookupConfigValue(root: Record<string, unknown>, key: string): unknown 
   return value
 }
 
+const SENSITIVE_HEADER_KEY = /authorization|api[-_]?key|token|secret|cookie|password/i
+
+function redactHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).map(([k, v]) => [k, SENSITIVE_HEADER_KEY.test(k) ? "***" : v])
+  )
+}
+
+function redactCustomLimitsSource<
+  T extends { token?: string; request?: { headers?: Record<string, string> } },
+>(source: T): T {
+  return {
+    ...source,
+    ...(source.token ? { token: "***" } : {}),
+    ...(source.request?.headers
+      ? {
+          request: {
+            ...source.request,
+            headers: redactHeaders(source.request.headers),
+          },
+        }
+      : {}),
+  }
+}
+
 export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Promise<number> {
   const out = deps.out ?? realOutput
   const env = deps.env ?? process.env
@@ -85,6 +115,7 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
   const setConfigValue = deps.setConfigValue ?? defaultSet
   const setProviderBaseURL = deps.setProviderBaseURL ?? defaultSetProviderBaseURL
   const setProviderModel = deps.setProviderModel ?? defaultSetProviderModel
+  const setProviderAccount = deps.setProviderAccount ?? defaultSetProviderAccount
   const setAgentBackendModel = deps.setAgentBackendModel ?? defaultSetAgentBackendModel
   const setBackendExtensionPolicy =
     deps.setBackendExtensionPolicy ?? defaultSetBackendExtensionPolicy
@@ -103,7 +134,7 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
         out.error(`config error: ${(err as Error).message}`)
         return 2
       }
-      // Never print secrets — redact provider API keys and subscription tokens.
+      // Never print secrets — redact provider & search-provider API keys and subscription tokens.
       const redacted = {
         ...config,
         providers: Object.fromEntries(
@@ -116,6 +147,36 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
             },
           ])
         ),
+        ...(config.search?.providers
+          ? {
+              search: {
+                ...config.search,
+                providers: Object.fromEntries(
+                  Object.entries(config.search.providers).map(([id, p]) => [
+                    id,
+                    {
+                      ...p,
+                      apiKey: p.apiKey ? "***" : undefined,
+                    },
+                  ])
+                ),
+              },
+            }
+          : {}),
+        ...(config.customLimitsSources
+          ? {
+              customLimitsSources: Array.isArray(config.customLimitsSources)
+                ? config.customLimitsSources.map((source) => redactCustomLimitsSource(source))
+                : Object.fromEntries(
+                    Object.entries(
+                      config.customLimitsSources as Record<
+                        string,
+                        { token?: string; request?: { headers?: Record<string, string> } }
+                      >
+                    ).map(([id, source]) => [id, redactCustomLimitsSource(source)])
+                  ),
+            }
+          : {}),
       }
       const key = args.positionals[0]
       if (key) {
@@ -139,6 +200,7 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
       }
       const providerBaseURLMatch = key.match(PROVIDER_BASE_URL_KEY)
       const providerModelMatch = key.match(PROVIDER_MODEL_KEY)
+      const providerAccountMatch = key.match(PROVIDER_ACCOUNT_KEY)
       const backendModelMatch = key.match(BACKEND_MODEL_KEY)
       const backendPolicyMatch = key.match(BACKEND_EXTENSION_POLICY_KEY)
       try {
@@ -149,6 +211,11 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
         }
         if (providerModelMatch) {
           const path = setProviderModel(home, providerModelMatch[1], value)
+          out.write(`Set ${key} in ${path}\n`)
+          return 0
+        }
+        if (providerAccountMatch) {
+          const path = setProviderAccount(home, providerAccountMatch[1], value)
           out.write(`Set ${key} in ${path}\n`)
           return 0
         }

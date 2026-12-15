@@ -28,6 +28,17 @@ describe("resolveAutoCompactThreshold", () => {
   })
 })
 
+it("does not race the minimal sidecar overflow trigger at 85 percent", () => {
+  expect(
+    shouldAutoCompact({
+      usage: usageAt(0.99),
+      contextWindow: WINDOW,
+      enabled: true,
+      engineMode: "minimal",
+    })
+  ).toBe(false)
+})
+
 describe("shouldAutoCompact", () => {
   it("fires once the fill reaches the threshold", () => {
     expect(

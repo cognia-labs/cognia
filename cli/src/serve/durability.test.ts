@@ -171,6 +171,38 @@ describe("startDurability", () => {
     }
   })
 
+  it("persists runtime shutdown writes after a managed SIGTERM", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-serve-drain-"))
+    const accountId = "acct_drain"
+    const listeners = new Map<string, () => void>()
+    const onShutdownRequested = jest.fn()
+    const durability = await startDurability({
+      home,
+      accountId,
+      proc: fakeProc(() => 1, listeners),
+      onShutdownRequested,
+    })
+    try {
+      listeners.get("SIGTERM")!()
+      await getDb().sessions.put(session("during-shutdown"))
+      await durability.dispose()
+      await resetDb()
+      const revived = await startDurability({ home, accountId })
+      try {
+        expect(await getDb().sessions.get("during-shutdown")).toMatchObject({
+          id: "during-shutdown",
+        })
+        expect(onShutdownRequested).toHaveBeenCalledTimes(1)
+        expect(listeners.size).toBe(0)
+      } finally {
+        await revived.dispose()
+      }
+    } finally {
+      await durability.dispose()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   // A brain is stopped with a signal far more often than it is disposed
   // cleanly, so SIGTERM must release the store with every commit on disk.
   it("closes the store on SIGTERM and keeps every commit", async () => {

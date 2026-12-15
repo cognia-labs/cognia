@@ -18,9 +18,15 @@
  * composer draft is a handful of lines, not a file; linewise `dd`/`cc`/`yy`
  * cover the multi-line cases. Searches match literal text, not regex.
  */
-import { moveWordLeft } from "./buffer"
 import type { KeyFlags } from "./keymap"
+import { insertText } from "./buffer"
 import type { InputBuffer } from "../state/types"
+import {
+  graphemeSegments,
+  nextGraphemeBoundary,
+  previousGraphemeBoundary,
+  snapToGraphemeBoundary,
+} from "../text/graphemes"
 
 export type VimMode = "insert" | "normal" | "replace"
 
@@ -123,9 +129,36 @@ export interface VimKeyResult {
 
 // ── Cursor / span primitives ─────────────────────────────────────────────────
 
-/** NORMAL-mode column clamp: the cursor sits ON a character (or col 0). */
+/** Start offset of the last grapheme cluster in `line`, or 0 for empty lines. */
+function lastGraphemeStart(line: string): number {
+  if (line.length === 0) return 0
+  return previousGraphemeBoundary(line, line.length)
+}
+
+/** Advance `col` forward by `steps` grapheme clusters (bounded to `line.length`). */
+function advanceGraphemes(line: string, col: number, steps: number): number {
+  let pos = snapToGraphemeBoundary(line, Math.max(0, Math.min(col, line.length)))
+  for (let i = 0; i < steps && pos < line.length; i++) {
+    pos = nextGraphemeBoundary(line, pos)
+  }
+  return pos
+}
+
+/** Move `col` backward by `steps` grapheme clusters (bounded to 0). */
+function retreatGraphemes(line: string, col: number, steps: number): number {
+  let pos = snapToGraphemeBoundary(line, Math.max(0, Math.min(col, line.length)))
+  for (let i = 0; i < steps && pos > 0; i++) {
+    pos = previousGraphemeBoundary(line, pos)
+  }
+  return pos
+}
+
+/** NORMAL-mode column clamp: the cursor sits ON a whole grapheme cluster (or 0). */
 function clampCol(line: string, col: number): number {
-  return Math.max(0, Math.min(col, Math.max(0, line.length - 1)))
+  if (line.length === 0 || col <= 0) return 0
+  const maxStart = lastGraphemeStart(line)
+  if (col >= maxStart) return maxStart
+  return snapToGraphemeBoundary(line, col)
 }
 
 function withCursor(b: InputBuffer, row: number, col: number): InputBuffer {
@@ -133,10 +166,12 @@ function withCursor(b: InputBuffer, row: number, col: number): InputBuffer {
   return { lines: b.lines, cursorRow: r, cursorCol: clampCol(b.lines[r], col) }
 }
 
-/** Leaving INSERT/REPLACE: vim pulls the cursor one column left (onto the
- * last-typed char). */
+/** Leaving INSERT/REPLACE: vim pulls the cursor one grapheme left (onto the
+ * last-typed grapheme cluster, never splitting surrogate pairs — P27). */
 export function enterNormalFromInsert(b: InputBuffer): InputBuffer {
-  return withCursor(b, b.cursorRow, b.cursorCol - 1)
+  const line = b.lines[b.cursorRow]
+  if (b.cursorCol <= 0) return withCursor(b, b.cursorRow, 0)
+  return withCursor(b, b.cursorRow, previousGraphemeBoundary(line, b.cursorCol))
 }
 
 function firstNonBlankCol(line: string): number {
@@ -144,29 +179,72 @@ function firstNonBlankCol(line: string): number {
   return m?.index ?? 0
 }
 
-/** Start of the NEXT word (vim `w`) — emacs' word-right stops at word END,
- * so this is implemented here rather than reusing `moveWordRight`. */
-function nextWordStartCol(line: string, col: number): number {
-  let i = col
-  while (i < line.length && /\S/.test(line[i])) i++
-  while (i < line.length && /\s/.test(line[i])) i++
-  return i
+/** Character class for Vim `w`/`e`/`b`: whitespace(0), word(1), punctuation(2) (P32). */
+function wordClass(grapheme: string): 0 | 1 | 2 {
+  if (/^\s+$/.test(grapheme)) return 0
+  if (/^[\p{L}\p{N}_]/u.test(grapheme)) return 1
+  return 2
 }
 
-/** End-of-word column (vim `e`): the LAST char of the current/next word. */
+/** Start of the NEXT Vim word (`w`) distinguishing word vs punctuation vs space (P32). */
+function nextWordStartCol(line: string, col: number): number {
+  const segs = graphemeSegments(line)
+  let idx = segs.findIndex((s) => s.end > col)
+  if (idx < 0) return line.length
+  const startCls = wordClass(segs[idx].segment)
+  if (startCls !== 0) {
+    while (idx < segs.length && wordClass(segs[idx].segment) === startCls) idx++
+  }
+  while (idx < segs.length && wordClass(segs[idx].segment) === 0) idx++
+  return idx < segs.length ? segs[idx].index : line.length
+}
+
+/** Start of the PREVIOUS Vim word (`b`) on `b` (crossing lines when needed, P32). */
+function prevWordStart(b: InputBuffer): InputBuffer {
+  let row = b.cursorRow
+  let col = b.cursorCol
+  while (row >= 0) {
+    const segs = graphemeSegments(b.lines[row])
+    // Find last grapheme strictly before `col`
+    let idx = -1
+    for (let i = 0; i < segs.length; i++) {
+      if (segs[i].index < col) idx = i
+      else break
+    }
+    while (idx >= 0 && wordClass(segs[idx].segment) === 0) idx--
+    if (idx >= 0) {
+      const cls = wordClass(segs[idx].segment)
+      while (idx > 0 && wordClass(segs[idx - 1].segment) === cls) idx--
+      return { ...b, cursorRow: row, cursorCol: segs[idx].index }
+    }
+    if (row === 0) return { ...b, cursorRow: 0, cursorCol: 0 }
+    row -= 1
+    col = b.lines[row].length
+  }
+  return b
+}
+
+/** End-of-word column (vim `e`): the LAST grapheme of the current/next word (P27/P32). */
 function wordEndCol(line: string, col: number): number {
-  let i = col + 1
-  while (i < line.length && /\s/.test(line[i])) i++
-  if (i >= line.length) return clampCol(line, col)
-  while (i + 1 < line.length && /\S/.test(line[i + 1])) i++
-  return i
+  const segs = graphemeSegments(line)
+  if (segs.length === 0) return 0
+  let idx = segs.findIndex((s) => s.end > col)
+  if (idx < 0) return segs[segs.length - 1].index
+  idx += 1
+  while (idx < segs.length && wordClass(segs[idx].segment) === 0) idx++
+  if (idx >= segs.length) return segs[segs.length - 1].index
+  const cls = wordClass(segs[idx].segment)
+  while (idx + 1 < segs.length && wordClass(segs[idx + 1].segment) === cls) idx++
+  return segs[idx].index
 }
 
 /** Delete `[start, end)` on the cursor line; returns the removed text. */
 function deleteSpan(b: InputBuffer, start: number, end: number): { b: InputBuffer; cut: string } {
   const line = b.lines[b.cursorRow]
-  const s = Math.max(0, Math.min(start, end))
-  const e = Math.min(line.length, Math.max(start, end))
+  const rawS = Math.max(0, Math.min(start, end))
+  const rawE = Math.min(line.length, Math.max(start, end))
+  const s = snapToGraphemeBoundary(line, rawS)
+  const e = rawE >= line.length ? line.length : snapToGraphemeBoundary(line, rawE)
   if (s === e) return { b, cut: "" }
   const lines = [...b.lines]
   lines[b.cursorRow] = line.slice(0, s) + line.slice(e)
@@ -190,29 +268,68 @@ function deleteLines(b: InputBuffer, row: number, n: number): { b: InputBuffer; 
  * cursor lands on the last inserted character, matching post-Esc NORMAL. */
 function insertTextAt(b: InputBuffer, row: number, col: number, text: string): InputBuffer {
   if (text === "") return withCursor(b, row, col)
-  const line = b.lines[row]
-  const before = line.slice(0, col)
-  const after = line.slice(col)
-  const segs = text.split("\n")
-  if (segs.length === 1) {
-    const lines = [...b.lines]
-    lines[row] = before + text + after
-    return { lines, cursorRow: row, cursorCol: clampCol(lines[row], col + text.length - 1) }
+  return enterNormalFromInsert(insertText({ lines: b.lines, cursorRow: row, cursorCol: col }, text))
+}
+
+/** Paste `reg` after (`p`) or before (`P`) the cursor (shared by normal + `.` replay). */
+function applyPut(b: InputBuffer, reg: VimRegister, after: boolean): InputBuffer {
+  if (reg.linewise) {
+    const at = after ? b.cursorRow + 1 : b.cursorRow
+    const pasted = reg.text.split("\n")
+    const lines = [...b.lines.slice(0, at), ...pasted, ...b.lines.slice(at)]
+    return { lines, cursorRow: at, cursorCol: firstNonBlankCol(pasted[0]) }
   }
-  const lines = [
-    ...b.lines.slice(0, row),
-    before + segs[0],
-    ...segs.slice(1, -1),
-    segs[segs.length - 1] + after,
-    ...b.lines.slice(row + 1),
-  ]
-  const cursorRow = row + segs.length - 1
-  const last = segs[segs.length - 1]
+  const line = b.lines[b.cursorRow]
+  const at = after ? Math.min(line.length, b.cursorCol + 1) : b.cursorCol
+  const lines = [...b.lines]
+  lines[b.cursorRow] = line.slice(0, at) + reg.text + line.slice(at)
   return {
     lines,
-    cursorRow,
-    cursorCol: clampCol(lines[cursorRow], Math.max(0, last.length - 1)),
+    cursorRow: b.cursorRow,
+    cursorCol: clampCol(lines[b.cursorRow], at + reg.text.length - 1),
   }
+}
+
+/** Open an empty line below (`o`) or above (`O`) the cursor row. */
+function applyOpenLine(b: InputBuffer, below: boolean): InputBuffer {
+  const row = below ? b.cursorRow + 1 : b.cursorRow
+  const lines = [...b.lines.slice(0, row), "", ...b.lines.slice(row)]
+  return { lines, cursorRow: row, cursorCol: 0 }
+}
+
+/** Resolve a motion into `[start, end)` columns on the cursor line, or null if unknown. */
+function resolveMotionSpan(b: InputBuffer, motion: string, count: number): [number, number] | null {
+  const end = motionSpanEnd(b, motion, count)
+  const start = motionSpanStart(b, motion, count)
+  if (end === null && start === null) return null
+  return [start ?? b.cursorCol, end ?? b.cursorCol]
+}
+
+/** Delete the charwise span described by `motion` × `count` on the cursor line. */
+function applyDeleteMotion(
+  b: InputBuffer,
+  motion: string,
+  count: number
+): { b: InputBuffer; cut: string; start: number } | null {
+  const span = resolveMotionSpan(b, motion, count)
+  if (!span) return null
+  const [start, end] = span
+  return { ...deleteSpan(b, start, end), start }
+}
+
+/** Delete `count` lines from `b.cursorRow` and reopen one empty line in place (`cc`). */
+function applyChangeLines(b: InputBuffer, count: number): { b: InputBuffer; cut: string } {
+  const { b: next, cut } = deleteLines(b, b.cursorRow, count)
+  // A fully-deleted buffer stays a single empty line — no extra splice. When
+  // the deleted range reached the end of the buffer, append at `b.cursorRow`
+  // (not `next.lines.length - 1`) so repeating `cc` on the last line doesn't
+  // insert above the preceding line (P32).
+  if (next.lines.length === 1 && next.lines[0] === "") {
+    return { b: { ...next, cursorRow: 0, cursorCol: 0 }, cut }
+  }
+  const row = Math.min(b.cursorRow, next.lines.length)
+  const lines = [...next.lines.slice(0, row), "", ...next.lines.slice(row)]
+  return { b: { lines, cursorRow: row, cursorCol: 0 }, cut }
 }
 
 /** Resolve a charwise motion to its span end (exclusive) on the cursor line. */
@@ -227,7 +344,7 @@ function motionSpanEnd(b: InputBuffer, motion: string, count: number): number | 
     }
     case "e": {
       for (let i = 0; i < count; i++) col = wordEndCol(line, col)
-      return Math.min(line.length, col + 1) // include the end char
+      return nextGraphemeBoundary(line, col) // include the full end grapheme
     }
     case "$":
       return line.length
@@ -241,7 +358,7 @@ function motionSpanStart(b: InputBuffer, motion: string, count: number): number 
   switch (motion) {
     case "b": {
       let probe: InputBuffer = b
-      for (let i = 0; i < count; i++) probe = moveWordLeft(probe)
+      for (let i = 0; i < count; i++) probe = prevWordStart(probe)
       return probe.cursorRow === b.cursorRow ? probe.cursorCol : 0
     }
     case "0":
@@ -333,6 +450,9 @@ const toInsert = (s: VimState, change: VimTextChange, b: InputBuffer): VimState 
   mode: "insert",
   entry: { change, before: b.lines.join("\n") },
 })
+function vimDone(state: VimState, buffer: InputBuffer, request?: VimRequest): VimKeyResult {
+  return { state, buffer, request, handled: true }
+}
 
 /**
  * Interpret one REPLACE-mode key. Typed characters overwrite the character
@@ -346,12 +466,6 @@ export function handleVimReplaceKey(
   state: VimState,
   buffer: InputBuffer
 ): VimKeyResult {
-  const done = (s: VimState, b: InputBuffer, request?: VimRequest): VimKeyResult => ({
-    state: s,
-    buffer: b,
-    request,
-    handled: true,
-  })
   const b = buffer
   const line = b.lines[b.cursorRow]
   const sess = state.replace ?? {
@@ -366,7 +480,7 @@ export function handleVimReplaceKey(
       .sort((x, y) => x - y)
       .map((col) => sess.typed[col])
       .join("")
-    return done(
+    return vimDone(
       {
         ...state,
         mode: "normal",
@@ -378,37 +492,47 @@ export function handleVimReplaceKey(
       enterNormalFromInsert(b)
     )
   }
-  if (key.return) return done(state, b, "submit")
+  if (key.return) return vimDone(state, b, "submit")
   if (key.ctrl || key.meta) return { state, buffer: b, handled: false }
   if (key.backspace || key.delete) {
     if (b.cursorCol > sess.startCol) {
-      // Restore the char this session overwrote (or drop the appended one).
-      const col = b.cursorCol - 1
-      const orig = col < sess.originalLine.length ? sess.originalLine[col] : ""
+      // Restore the grapheme this session overwrote (or drop the appended one).
+      const col = previousGraphemeBoundary(line, b.cursorCol)
+      const origEnd =
+        col < sess.originalLine.length ? nextGraphemeBoundary(sess.originalLine, col) : col
+      const orig = col < sess.originalLine.length ? sess.originalLine.slice(col, origEnd) : ""
       const lines = [...b.lines]
-      lines[b.cursorRow] = line.slice(0, col) + orig + line.slice(col + 1)
+      lines[b.cursorRow] = line.slice(0, col) + orig + line.slice(b.cursorCol)
       const typed = { ...sess.typed }
       delete typed[col]
-      return done(
+      return vimDone(
         { ...state, replace: { ...sess, typed } },
         { lines, cursorRow: b.cursorRow, cursorCol: col }
       )
     }
-    return done(state, withCursor(b, b.cursorRow, b.cursorCol - 1))
+    return vimDone(state, withCursor(b, b.cursorRow, retreatGraphemes(line, b.cursorCol, 1)))
   }
-  if (key.leftArrow) return done(state, withCursor(b, b.cursorRow, b.cursorCol - 1))
-  if (key.rightArrow) return done(state, withCursor(b, b.cursorRow, b.cursorCol + 1))
-  if (key.upArrow) return done(state, withCursor(b, b.cursorRow - 1, b.cursorCol))
-  if (key.downArrow) return done(state, withCursor(b, b.cursorRow + 1, b.cursorCol))
-  if (!input) return done(state, b)
+  if (key.leftArrow)
+    return vimDone(state, withCursor(b, b.cursorRow, retreatGraphemes(line, b.cursorCol, 1)))
+  if (key.rightArrow)
+    return vimDone(state, withCursor(b, b.cursorRow, advanceGraphemes(line, b.cursorCol, 1)))
+  if (key.upArrow) return vimDone(state, withCursor(b, b.cursorRow - 1, b.cursorCol))
+  if (key.downArrow) return vimDone(state, withCursor(b, b.cursorRow + 1, b.cursorCol))
+  if (!input) return vimDone(state, b)
 
-  // Overwrite `input` starting at the cursor; past EOL the tail appends.
+  // Overwrite by grapheme cluster starting at the cursor; past EOL appends (P27).
   const col = b.cursorCol
+  const inputSegs = graphemeSegments(input)
+  const replaceEnd = advanceGraphemes(line, col, inputSegs.length)
   const lines = [...b.lines]
-  lines[b.cursorRow] = line.slice(0, col) + input + line.slice(col + input.length)
+  lines[b.cursorRow] = line.slice(0, col) + input + line.slice(replaceEnd)
   const typed = { ...sess.typed }
-  for (let i = 0; i < input.length; i++) typed[col + i] = input[i]
-  return done(
+  let offset = col
+  for (const seg of inputSegs) {
+    typed[offset] = seg.segment
+    offset += seg.segment.length
+  }
+  return vimDone(
     { ...state, replace: { ...sess, typed } },
     { lines, cursorRow: b.cursorRow, cursorCol: col + input.length }
   )
@@ -418,50 +542,24 @@ export function handleVimReplaceKey(
  * change applies atomically and stays in NORMAL — including the captured
  * insert/replace text. */
 function replayVimChange(state: VimState, b: InputBuffer): VimKeyResult {
-  const done = (next: InputBuffer): VimKeyResult => ({
-    state: { ...state, pending: null, count: "" },
-    buffer: next,
-    handled: true,
-  })
+  const done = (next: InputBuffer): VimKeyResult => vimDone(cleared(state), next)
   const ch = state.lastChange
-  if (!ch) return { state: cleared(state), buffer: b, handled: true }
+  if (!ch) return vimDone(cleared(state), b)
   const line = b.lines[b.cursorRow]
   switch (ch.op) {
     case "delete-chars": {
-      const s = ch.dir === 1 ? b.cursorCol : b.cursorCol - ch.count
-      const e = ch.dir === 1 ? b.cursorCol + ch.count : b.cursorCol
+      const s = ch.dir === 1 ? b.cursorCol : retreatGraphemes(line, b.cursorCol, ch.count)
+      const e = ch.dir === 1 ? advanceGraphemes(line, b.cursorCol, ch.count) : b.cursorCol
       return done(deleteSpan(b, s, e).b)
     }
     case "delete-lines":
       return done(deleteLines(b, b.cursorRow, ch.count).b)
     case "delete-to-eol":
       return done(deleteSpan(b, b.cursorCol, line.length).b)
-    case "delete-motion": {
-      const end = motionSpanEnd(b, ch.motion, ch.count)
-      const start = motionSpanStart(b, ch.motion, ch.count)
-      if (end === null && start === null) return done(b)
-      return done(deleteSpan(b, start ?? b.cursorCol, end ?? b.cursorCol).b)
-    }
-    case "put": {
-      const reg = ch.register
-      if (reg.linewise) {
-        const at = ch.after ? b.cursorRow + 1 : b.cursorRow
-        const lines = [...b.lines.slice(0, at), ...reg.text.split("\n"), ...b.lines.slice(at)]
-        return done({
-          lines,
-          cursorRow: at,
-          cursorCol: firstNonBlankCol(reg.text.split("\n")[0]),
-        })
-      }
-      const at = ch.after ? Math.min(line.length, b.cursorCol + 1) : b.cursorCol
-      const lines = [...b.lines]
-      lines[b.cursorRow] = line.slice(0, at) + reg.text + line.slice(at)
-      return done({
-        lines,
-        cursorRow: b.cursorRow,
-        cursorCol: clampCol(lines[b.cursorRow], at + reg.text.length - 1),
-      })
-    }
+    case "delete-motion":
+      return done(applyDeleteMotion(b, ch.motion, ch.count)?.b ?? b)
+    case "put":
+      return done(applyPut(b, ch.register, ch.after))
     case "insert-at": {
       const col =
         ch.entry === "i"
@@ -474,30 +572,24 @@ function replayVimChange(state: VimState, b: InputBuffer): VimKeyResult {
       return done(insertTextAt(b, b.cursorRow, col, ch.text))
     }
     case "open-line": {
-      const row = ch.below ? b.cursorRow + 1 : b.cursorRow
-      const lines = [...b.lines.slice(0, row), "", ...b.lines.slice(row)]
-      return done(insertTextAt({ ...b, lines }, row, 0, ch.text))
+      const next = applyOpenLine(b, ch.below)
+      return done(insertTextAt(next, next.cursorRow, 0, ch.text))
     }
     case "change-motion": {
-      const end = motionSpanEnd(b, ch.motion, ch.count)
-      const start = motionSpanStart(b, ch.motion, ch.count)
-      if (end === null && start === null) return done(b)
-      const s = start ?? b.cursorCol
-      const { b: next } = deleteSpan(b, s, end ?? b.cursorCol)
+      const deleted = applyDeleteMotion(b, ch.motion, ch.count)
+      if (!deleted) return done(b)
       return done(
-        insertTextAt(next, next.cursorRow, Math.min(s, next.lines[next.cursorRow].length), ch.text)
+        insertTextAt(
+          deleted.b,
+          deleted.b.cursorRow,
+          Math.min(deleted.start, deleted.b.lines[deleted.b.cursorRow].length),
+          ch.text
+        )
       )
     }
     case "change-lines": {
-      const { b: next } = deleteLines(b, b.cursorRow, ch.count)
-      // Same guard as the `cc` op: a fully-deleted buffer stays a single
-      // empty line — no extra splice.
-      if (next.lines.length === 1 && next.lines[0] === "") {
-        return done(insertTextAt(next, 0, 0, ch.text))
-      }
-      const row = Math.min(b.cursorRow, next.lines.length - 1)
-      const lines = [...next.lines.slice(0, row), "", ...next.lines.slice(row)]
-      return done(insertTextAt({ ...next, lines }, row, 0, ch.text))
+      const { b: reopened } = applyChangeLines(b, ch.count)
+      return done(insertTextAt(reopened, reopened.cursorRow, 0, ch.text))
     }
     case "change-to-eol": {
       const { b: next } = deleteSpan(b, b.cursorCol, line.length)
@@ -537,19 +629,13 @@ export function handleVimNormalKey(
   state: VimState,
   buffer: InputBuffer
 ): VimKeyResult {
-  const done = (s: VimState, b: InputBuffer, request?: VimRequest): VimKeyResult => ({
-    state: s,
-    buffer: b,
-    request,
-    handled: true,
-  })
   const b = buffer
   const line = b.lines[b.cursorRow]
   const count = state.count === "" ? 1 : Math.max(1, parseInt(state.count, 10))
 
   // A live search-entry owns the keyboard until Enter commits or Esc cancels.
   if (state.search) {
-    if (key.escape) return done({ ...state, search: null }, b)
+    if (key.escape) return vimDone({ ...state, search: null }, b)
     if (key.return) {
       // `/`+Enter on an empty query repeats the previous search (vim parity);
       // with a live query the cursor already sits on the incremental hit.
@@ -558,55 +644,88 @@ export function handleVimNormalKey(
       const committed = empty && prior ? prior : state.search
       const st = { ...state, search: null, lastSearch: committed }
       const hit = empty && prior ? nextVimSearchMatch(b, prior) : null
-      return done(st, hit ? { ...b, cursorRow: hit.row, cursorCol: hit.col } : b)
+      return vimDone(st, hit ? { ...b, cursorRow: hit.row, cursorCol: hit.col } : b)
     }
     if (key.ctrl || key.meta) return { state, buffer: b, handled: false }
     if (key.backspace || key.delete) {
       const search = { ...state.search, query: state.search.query.slice(0, -1) }
       const hit = search.query === "" ? null : nextVimSearchMatch(b, search, { inclusive: true })
-      return done({ ...state, search }, hit ? { ...b, cursorRow: hit.row, cursorCol: hit.col } : b)
+      return vimDone(
+        { ...state, search },
+        hit ? { ...b, cursorRow: hit.row, cursorCol: hit.col } : b
+      )
     }
-    if (!input) return done(state, b)
+    if (!input) return vimDone(state, b)
     // Incremental search: each typed char jumps to the first match from here.
     const search = { ...state.search, query: state.search.query + input }
     const hit = nextVimSearchMatch(b, search, { inclusive: true })
-    return done({ ...state, search }, hit ? { ...b, cursorRow: hit.row, cursorCol: hit.col } : b)
+    return vimDone({ ...state, search }, hit ? { ...b, cursorRow: hit.row, cursorCol: hit.col } : b)
   }
 
   // Enter submits from NORMAL too — the composer is still a prompt box.
-  if (key.return) return done(cleared(state), b, "submit")
+  if (key.return) return vimDone(cleared(state), b, "submit")
   // Esc clears a pending operator/count; with nothing pending it's a no-op
   // (the App's global Esc behaviours only fire while the turn is busy).
-  if (key.escape) return done(cleared(state), b)
+  if (key.escape) return vimDone(cleared(state), b)
   // Ctrl+R = redo; every other control chord belongs to the default flow
   // (rebindable app chords like Ctrl+F/Ctrl+R-history are gated off in vim's
   // NORMAL mode only for plain keys).
   if (key.ctrl || key.meta) {
-    if (key.ctrl && input === "r") return done(cleared(state), b, "redo")
+    if (key.ctrl && input === "r") return vimDone(cleared(state), b, "redo")
     return { state, buffer: b, handled: false }
   }
-  // Arrows move like h/j/k/l (shared clamp).
-  if (key.leftArrow) return done(cleared(state), withCursor(b, b.cursorRow, b.cursorCol - count))
-  if (key.rightArrow) return done(cleared(state), withCursor(b, b.cursorRow, b.cursorCol + count))
-  if (key.upArrow) return done(cleared(state), withCursor(b, b.cursorRow - count, b.cursorCol))
-  if (key.downArrow) return done(cleared(state), withCursor(b, b.cursorRow + count, b.cursorCol))
+  // Arrows move like h/j/k/l (grapheme-safe, P27).
+  if (key.leftArrow)
+    return vimDone(
+      cleared(state),
+      withCursor(b, b.cursorRow, retreatGraphemes(line, b.cursorCol, count))
+    )
+  if (key.rightArrow)
+    return vimDone(
+      cleared(state),
+      withCursor(b, b.cursorRow, advanceGraphemes(line, b.cursorCol, count))
+    )
+  if (key.upArrow) return vimDone(cleared(state), withCursor(b, b.cursorRow - count, b.cursorCol))
+  if (key.downArrow) return vimDone(cleared(state), withCursor(b, b.cursorRow + count, b.cursorCol))
   // Backspace = move left (vim NORMAL never deletes on backspace).
   if (key.backspace || key.delete)
-    return done(cleared(state), withCursor(b, b.cursorRow, b.cursorCol - 1))
-  if (!input) return done(state, b)
+    return vimDone(
+      cleared(state),
+      withCursor(b, b.cursorRow, retreatGraphemes(line, b.cursorCol, 1))
+    )
+  if (!input) return vimDone(state, b)
+
+  // Multi-character bursts (e.g. `dd` or `3w` arriving in one stdin read) run
+  // sequentially until mode leaves NORMAL or a request fires (P32).
+  if (input.length > 1) {
+    let curState = state
+    let curBuf = b
+    let lastRequest: VimRequest | undefined
+    for (const seg of graphemeSegments(input)) {
+      if (curState.mode !== "normal") break
+      const step = handleVimNormalKey(seg.segment, {}, curState, curBuf)
+      curState = step.state
+      curBuf = step.buffer
+      if (step.request) {
+        lastRequest = step.request
+        break
+      }
+    }
+    return vimDone(curState, curBuf, lastRequest)
+  }
 
   const ch = input[0]
 
   // Count prefix: 1-9 always; 0 only continues an existing count (else motion).
   if (/[1-9]/.test(ch) || (ch === "0" && state.count !== "")) {
-    return done({ ...state, count: state.count + ch }, b)
+    return vimDone({ ...state, count: state.count + ch }, b)
   }
 
   // `g` prefix → `gg` (go to line `count`, default first).
   if (state.pending === "g") {
     if (ch === "g") {
       const row = state.count === "" ? 0 : count - 1
-      return done(
+      return vimDone(
         cleared(state),
         withCursor(
           b,
@@ -615,7 +734,7 @@ export function handleVimNormalKey(
         )
       )
     }
-    return done(cleared(state), b)
+    return vimDone(cleared(state), b)
   }
 
   // Operator pending → resolve its motion (or the doubled linewise form).
@@ -625,116 +744,93 @@ export function handleVimNormalKey(
       // dd / cc / yy — linewise on `count` lines.
       if (op === "y") {
         const cut = b.lines.slice(b.cursorRow, b.cursorRow + count).join("\n")
-        return done({ ...cleared(state), register: { text: cut, linewise: true } }, b)
+        return vimDone({ ...cleared(state), register: { text: cut, linewise: true } }, b)
       }
-      const { b: next, cut } = deleteLines(b, b.cursorRow, count)
-      const reg = { text: cut, linewise: true }
       if (op === "c") {
         // cc: reopen an empty line in place and insert. The entry snapshot is
         // the REOPENED buffer — that's the text the user types into.
-        const lines = [...next.lines.slice(0, b.cursorRow), "", ...next.lines.slice(b.cursorRow)]
-        const reopened =
-          next.lines.length === 1 && next.lines[0] === ""
-            ? next
-            : { lines, cursorRow: b.cursorRow, cursorCol: 0 }
+        const { b: reopened, cut } = applyChangeLines(b, count)
+        const reg = { text: cut, linewise: true }
         const change: VimTextChange = { op: "change-lines", count, text: "" }
-        return {
-          state: { ...toInsert(state, change, reopened), register: reg },
-          buffer: { ...reopened, cursorCol: 0 },
-          handled: true,
-        }
+        return vimDone({ ...toInsert(state, change, reopened), register: reg }, reopened)
       }
       // dd
-      return done(
+      const { b: next, cut } = deleteLines(b, b.cursorRow, count)
+      return vimDone(
         {
           ...cleared(state),
-          register: reg,
+          register: { text: cut, linewise: true },
           lastChange: { op: "delete-lines", count },
         },
         next
       )
     }
-    const end = motionSpanEnd(b, ch, count)
-    const start = motionSpanStart(b, ch, count)
-    if (end !== null || start !== null) {
-      const s = start ?? b.cursorCol
-      const e = end ?? b.cursorCol
-      if (op === "y") {
-        const [lo, hi] = s <= e ? [s, e] : [e, s]
-        return done(
-          { ...cleared(state), register: { text: line.slice(lo, hi), linewise: false } },
-          b
-        )
-      }
-      const { b: next, cut } = deleteSpan(b, s, e)
+    if (op === "y") {
+      const span = resolveMotionSpan(b, ch, count)
+      if (!span) return vimDone(cleared(state), b)
+      const [lo, hi] = span[0] <= span[1] ? span : [span[1], span[0]]
+      return vimDone(
+        { ...cleared(state), register: { text: line.slice(lo, hi), linewise: false } },
+        b
+      )
+    }
+    const deleted = applyDeleteMotion(b, ch, count)
+    if (deleted) {
       if (op === "c") {
         const change: VimTextChange = { op: "change-motion", motion: ch, count, text: "" }
         const st = {
-          ...toInsert(state, change, next),
-          register: { text: cut, linewise: false },
+          ...toInsert(state, change, deleted.b),
+          register: { text: deleted.cut, linewise: false },
         }
         // `c` leaves the cursor where the span began, ready to type (col may sit
         // one past the last char, which INSERT mode allows).
-        const buf = { ...next, cursorCol: Math.min(s, next.lines[next.cursorRow].length) }
-        return { state: st, buffer: buf, handled: true }
+        const buf = {
+          ...deleted.b,
+          cursorCol: Math.min(deleted.start, deleted.b.lines[deleted.b.cursorRow].length),
+        }
+        return vimDone(st, buf)
       }
       // d<motion>
-      return done(
+      return vimDone(
         {
           ...cleared(state),
-          register: { text: cut, linewise: false },
+          register: { text: deleted.cut, linewise: false },
           lastChange: { op: "delete-motion", motion: ch, count },
         },
-        next
+        deleted.b
       )
     }
-    return done(cleared(state), b) // unknown motion — drop the operator
+    return vimDone(cleared(state), b) // unknown motion — drop the operator
   }
 
   switch (ch) {
     // ── mode changes ──
     case "i": {
       const change: VimTextChange = { op: "insert-at", entry: "i", text: "" }
-      return { state: toInsert(state, change, b), buffer: b, handled: true }
+      return vimDone(toInsert(state, change, b), b)
     }
     case "a": {
       const change: VimTextChange = { op: "insert-at", entry: "a", text: "" }
-      return {
-        state: toInsert(state, change, b),
-        buffer: { ...b, cursorCol: Math.min(line.length, b.cursorCol + 1) },
-        handled: true,
-      }
+      const nextCol = line.length === 0 ? 0 : nextGraphemeBoundary(line, b.cursorCol)
+      return vimDone(toInsert(state, change, b), { ...b, cursorCol: nextCol })
     }
     case "I": {
       const change: VimTextChange = { op: "insert-at", entry: "I", text: "" }
-      return {
-        state: toInsert(state, change, b),
-        buffer: { ...b, cursorCol: firstNonBlankCol(line) },
-        handled: true,
-      }
+      return vimDone(toInsert(state, change, b), { ...b, cursorCol: firstNonBlankCol(line) })
     }
     case "A": {
       const change: VimTextChange = { op: "insert-at", entry: "A", text: "" }
-      return {
-        state: toInsert(state, change, b),
-        buffer: { ...b, cursorCol: line.length },
-        handled: true,
-      }
+      return vimDone(toInsert(state, change, b), { ...b, cursorCol: line.length })
     }
-    case "o": {
-      const lines = [...b.lines.slice(0, b.cursorRow + 1), "", ...b.lines.slice(b.cursorRow + 1)]
-      const next = { lines, cursorRow: b.cursorRow + 1, cursorCol: 0 }
-      const change: VimTextChange = { op: "open-line", below: true, text: "" }
-      return { state: toInsert(state, change, next), buffer: next, handled: true }
-    }
+    case "o":
     case "O": {
-      const lines = [...b.lines.slice(0, b.cursorRow), "", ...b.lines.slice(b.cursorRow)]
-      const next = { lines, cursorRow: b.cursorRow, cursorCol: 0 }
-      const change: VimTextChange = { op: "open-line", below: false, text: "" }
-      return { state: toInsert(state, change, next), buffer: next, handled: true }
+      const below = ch === "o"
+      const next = applyOpenLine(b, below)
+      const change: VimTextChange = { op: "open-line", below, text: "" }
+      return vimDone(toInsert(state, change, next), next)
     }
     case "R":
-      return done(
+      return vimDone(
         {
           ...cleared(state),
           mode: "replace",
@@ -745,13 +841,19 @@ export function handleVimNormalKey(
 
     // ── motions ──
     case "h":
-      return done(cleared(state), withCursor(b, b.cursorRow, b.cursorCol - count))
+      return vimDone(
+        cleared(state),
+        withCursor(b, b.cursorRow, retreatGraphemes(line, b.cursorCol, count))
+      )
     case "l":
-      return done(cleared(state), withCursor(b, b.cursorRow, b.cursorCol + count))
+      return vimDone(
+        cleared(state),
+        withCursor(b, b.cursorRow, advanceGraphemes(line, b.cursorCol, count))
+      )
     case "k":
-      return done(cleared(state), withCursor(b, b.cursorRow - count, b.cursorCol))
+      return vimDone(cleared(state), withCursor(b, b.cursorRow - count, b.cursorCol))
     case "j":
-      return done(cleared(state), withCursor(b, b.cursorRow + count, b.cursorCol))
+      return vimDone(cleared(state), withCursor(b, b.cursorRow + count, b.cursorCol))
     case "w": {
       let row = b.cursorRow
       let col = b.cursorCol
@@ -765,41 +867,44 @@ export function handleVimNormalKey(
           col = next
         }
       }
-      return done(cleared(state), withCursor(b, row, col))
+      return vimDone(cleared(state), withCursor(b, row, col))
     }
     case "b": {
       let probe: InputBuffer = b
-      for (let i = 0; i < count; i++) probe = moveWordLeft(probe)
-      return done(cleared(state), withCursor(probe, probe.cursorRow, probe.cursorCol))
+      for (let i = 0; i < count; i++) probe = prevWordStart(probe)
+      return vimDone(cleared(state), withCursor(probe, probe.cursorRow, probe.cursorCol))
     }
-    case "e":
-      return done(cleared(state), withCursor(b, b.cursorRow, wordEndCol(line, b.cursorCol)))
+    case "e": {
+      let col = b.cursorCol
+      for (let i = 0; i < count; i++) col = wordEndCol(line, col)
+      return vimDone(cleared(state), withCursor(b, b.cursorRow, col))
+    }
     case "0":
-      return done(cleared(state), withCursor(b, b.cursorRow, 0))
+      return vimDone(cleared(state), withCursor(b, b.cursorRow, 0))
     case "^":
-      return done(cleared(state), withCursor(b, b.cursorRow, firstNonBlankCol(line)))
+      return vimDone(cleared(state), withCursor(b, b.cursorRow, firstNonBlankCol(line)))
     case "$":
-      return done(cleared(state), withCursor(b, b.cursorRow, line.length - 1))
+      return vimDone(cleared(state), withCursor(b, b.cursorRow, lastGraphemeStart(line)))
     case "G": {
       const row = state.count === "" ? b.lines.length - 1 : count - 1
       const target = Math.max(0, Math.min(row, b.lines.length - 1))
-      return done(cleared(state), withCursor(b, target, firstNonBlankCol(b.lines[target])))
+      return vimDone(cleared(state), withCursor(b, target, firstNonBlankCol(b.lines[target])))
     }
     case "g":
-      return done({ ...state, pending: "g" }, b)
+      return vimDone({ ...state, pending: "g" }, b)
 
     // ── search ──
     case "/":
-      return done({ ...cleared(state), search: { dir: "fwd", query: "" } }, b)
+      return vimDone({ ...cleared(state), search: { dir: "fwd", query: "" } }, b)
     case "?":
-      return done({ ...cleared(state), search: { dir: "back", query: "" } }, b)
+      return vimDone({ ...cleared(state), search: { dir: "back", query: "" } }, b)
     case "n":
     case "N": {
       const last = state.lastSearch
-      if (!last) return done(cleared(state), b)
+      if (!last) return vimDone(cleared(state), b)
       const dir = ch === "n" ? last.dir : last.dir === "fwd" ? "back" : "fwd"
       const hit = nextVimSearchMatch(b, { ...last, dir })
-      return done(cleared(state), hit ? { ...b, cursorRow: hit.row, cursorCol: hit.col } : b)
+      return vimDone(cleared(state), hit ? { ...b, cursorRow: hit.row, cursorCol: hit.col } : b)
     }
 
     // ── repeat ──
@@ -810,12 +915,13 @@ export function handleVimNormalKey(
     case "d":
     case "c":
     case "y":
-      return done({ ...state, pending: ch }, b)
+      return vimDone({ ...state, pending: ch }, b)
 
     // ── edits ──
     case "x": {
-      const { b: next, cut } = deleteSpan(b, b.cursorCol, b.cursorCol + count)
-      return done(
+      const end = advanceGraphemes(line, b.cursorCol, count)
+      const { b: next, cut } = deleteSpan(b, b.cursorCol, end)
+      return vimDone(
         {
           ...cleared(state),
           register: cut ? { text: cut, linewise: false } : state.register,
@@ -825,8 +931,9 @@ export function handleVimNormalKey(
       )
     }
     case "X": {
-      const { b: next, cut } = deleteSpan(b, b.cursorCol - count, b.cursorCol)
-      return done(
+      const start = retreatGraphemes(line, b.cursorCol, count)
+      const { b: next, cut } = deleteSpan(b, start, b.cursorCol)
+      return vimDone(
         {
           ...cleared(state),
           register: cut ? { text: cut, linewise: false } : state.register,
@@ -837,7 +944,7 @@ export function handleVimNormalKey(
     }
     case "D": {
       const { b: next, cut } = deleteSpan(b, b.cursorCol, line.length)
-      return done(
+      return vimDone(
         {
           ...cleared(state),
           register: { text: cut, linewise: false },
@@ -849,26 +956,24 @@ export function handleVimNormalKey(
     case "C": {
       const { b: next, cut } = deleteSpan(b, b.cursorCol, line.length)
       const change: VimTextChange = { op: "change-to-eol", text: "" }
-      return {
-        state: {
+      return vimDone(
+        {
           ...toInsert(state, change, next),
           register: { text: cut, linewise: false },
         },
-        buffer: { ...next, cursorCol: Math.min(b.cursorCol, next.lines[next.cursorRow].length) },
-        handled: true,
-      }
+        { ...next, cursorCol: Math.min(b.cursorCol, next.lines[next.cursorRow].length) }
+      )
     }
     case "s": {
       const { b: next, cut } = deleteSpan(b, b.cursorCol, b.cursorCol + count)
       const change: VimTextChange = { op: "substitute-chars", count, text: "" }
-      return {
-        state: {
+      return vimDone(
+        {
           ...toInsert(state, change, next),
           register: cut ? { text: cut, linewise: false } : state.register,
         },
-        buffer: { ...next, cursorCol: Math.min(b.cursorCol, next.lines[next.cursorRow].length) },
-        handled: true,
-      }
+        { ...next, cursorCol: Math.min(b.cursorCol, next.lines[next.cursorRow].length) }
+      )
     }
     case "S": {
       const reg = { text: line, linewise: true }
@@ -876,40 +981,21 @@ export function handleVimNormalKey(
       lines[b.cursorRow] = ""
       const next = { lines, cursorRow: b.cursorRow, cursorCol: 0 }
       const change: VimTextChange = { op: "substitute-line", text: "" }
-      return {
-        state: { ...toInsert(state, change, next), register: reg },
-        buffer: next,
-        handled: true,
-      }
+      return vimDone({ ...toInsert(state, change, next), register: reg }, next)
     }
     case "p":
     case "P": {
       const reg = state.register
-      if (!reg || reg.text === "") return done(cleared(state), b)
-      const lastChange: VimChange = { op: "put", after: ch === "p", register: reg }
-      if (reg.linewise) {
-        const at = ch === "p" ? b.cursorRow + 1 : b.cursorRow
-        const lines = [...b.lines.slice(0, at), ...reg.text.split("\n"), ...b.lines.slice(at)]
-        return done(cleared({ ...state, lastChange }), {
-          lines,
-          cursorRow: at,
-          cursorCol: firstNonBlankCol(reg.text.split("\n")[0]),
-        })
-      }
-      const at = ch === "p" ? Math.min(line.length, b.cursorCol + 1) : b.cursorCol
-      const lines = [...b.lines]
-      lines[b.cursorRow] = line.slice(0, at) + reg.text + line.slice(at)
-      return done(cleared({ ...state, lastChange }), {
-        lines,
-        cursorRow: b.cursorRow,
-        cursorCol: clampCol(lines[b.cursorRow], at + reg.text.length - 1),
-      })
+      if (!reg || reg.text === "") return vimDone(cleared(state), b)
+      const after = ch === "p"
+      const lastChange: VimChange = { op: "put", after, register: reg }
+      return vimDone(cleared({ ...state, lastChange }), applyPut(b, reg, after))
     }
     case "u":
-      return done(cleared(state), b, "undo")
+      return vimDone(cleared(state), b, "undo")
 
     default:
       // Unknown NORMAL key: swallow it (never insert text in NORMAL mode).
-      return done(cleared(state), b)
+      return vimDone(cleared(state), b)
   }
 }

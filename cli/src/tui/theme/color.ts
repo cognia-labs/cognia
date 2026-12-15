@@ -8,7 +8,7 @@
  */
 
 /** The 16 standard ANSI colours, indexed by their 256-colour code (0–15). */
-const ANSI_16: readonly string[] = [
+export const ANSI_16: readonly string[] = [
   "black",
   "red",
   "green",
@@ -33,21 +33,33 @@ function toHex2(n: number): string {
     .padStart(2, "0")
 }
 
-/** Convert an xterm 256-colour index (16–255) to `#rrggbb`. */
-function ansi256ToHex(n: number): string | null {
-  if (n < 16 || n > 255) return null
-  if (n <= 231) {
-    // 6×6×6 colour cube starting at 16.
-    const c = n - 16
+/** Format clamped 8-bit RGB channels as a lowercase `#rrggbb` hex string. */
+export function rgbToHex(r: number, g: number, b: number): string {
+  return `#${toHex2(r)}${toHex2(g)}${toHex2(b)}`
+}
+
+/** Resolve an xterm 256-colour index (0–255) to an Ink colour keyword or `#rrggbb`. */
+export function xterm256ToInkColor(index: number): string | undefined {
+  if (!Number.isInteger(index) || index < 0 || index > 255) return undefined
+  if (index < 16) return ANSI_16[index]
+  if (index <= 231) {
+    // 6×6×6 colour cube starting at 16 (levels: 0, 95, 135, 175, 215, 255).
+    const c = index - 16
     const r = Math.floor(c / 36)
     const g = Math.floor((c % 36) / 6)
     const b = c % 6
     const level = (v: number) => (v === 0 ? 0 : 55 + v * 40)
-    return `#${toHex2(level(r))}${toHex2(level(g))}${toHex2(level(b))}`
+    return rgbToHex(level(r), level(g), level(b))
   }
   // 24-step grayscale ramp (232–255): 8, 18, 28, … 238.
-  const v = 8 + (n - 232) * 10
-  return `#${toHex2(v)}${toHex2(v)}${toHex2(v)}`
+  const v = 8 + (index - 232) * 10
+  return rgbToHex(v, v, v)
+}
+
+/** Convert an xterm 256-colour index (16–255) to `#rrggbb`. */
+function ansi256ToHex(n: number): string | null {
+  if (n < 16 || n > 255) return null
+  return xterm256ToInkColor(n) ?? null
 }
 
 /** Bare colour keywords Ink's `<Text color>` accepts directly (chalk names).
@@ -76,9 +88,9 @@ export function normalizeColor(value: string): string | null {
   const v = value.trim()
   if (!v) return null
 
-  // ansi:<name>
+  // ansi:<name> — validate against Ink's accepted ANSI colour names (P37).
   const ansiName = /^ansi:([a-zA-Z]+)$/.exec(v)
-  if (ansiName) return ansiName[1]
+  if (ansiName) return INK_COLOR_NAMES.has(ansiName[1]) ? ansiName[1] : null
 
   // ansi256(n)
   const ansi256 = /^ansi256\((\d{1,3})\)$/.exec(v)
@@ -93,7 +105,7 @@ export function normalizeColor(value: string): string | null {
   if (rgb) {
     const [r, g, b] = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
     if ([r, g, b].some((c) => c > 255)) return null
-    return `#${toHex2(r)}${toHex2(g)}${toHex2(b)}`
+    return rgbToHex(r, g, b)
   }
 
   // #rgb / #rrggbb

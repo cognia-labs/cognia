@@ -191,7 +191,8 @@ export function pruneBinaries(
         if (keep.has(name) || pins.has(name)) continue
         if (!REFERENCE.test(name) && !name.startsWith(".tmp-")) continue
         const file = path.join(dir, name)
-        if (now - fs.statSync(file).mtimeMs < graceMs) continue
+        const stat = fs.statSync(file, { throwIfNoEntry: false })
+        if (!stat || now - stat.mtimeMs < graceMs) continue
         const currentPins = pinnedReferences(root)
         if (currentPins === null || currentPins.has(name)) continue
         fs.rmSync(file, { force: true })

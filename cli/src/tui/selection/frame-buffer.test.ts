@@ -94,6 +94,30 @@ describe("createFrameBuffer", () => {
     expect(base.writes).toHaveLength(2)
   })
 
+  it("reconstructs exact plain/raw rows across incremental CSI row updates (P03)", () => {
+    const base = new FakeStdout()
+    const fb = createFrameBuffer(base)
+    const dirtyEvents: Array<ReadonlySet<number> | "all"> = []
+    fb.onFrame((dirty) => dirtyEvents.push(dirty))
+    fb.stdout.write("row 0\nrow 1\nrow 2")
+    // Move up 1 row, clear line, overwrite row 1 only.
+    fb.stdout.write("\x1b[1A\x1b[2K\x1b[1Gupdated row 1\x1b[1B")
+    expect(fb.plain()).toEqual(["row 0", "updated row 1", "row 2"])
+    expect(dirtyEvents[0]).toBe("all")
+    expect(dirtyEvents[1]).toEqual(new Set([1]))
+  })
+
+  it("applies rewriteOutput to stdout while sanitizeCapture keeps captured frames clean", () => {
+    const base = new FakeStdout()
+    const fb = createFrameBuffer(base, {
+      rewriteOutput: (d) => d.replace("TOKEN", "\x1b_Ga=T;AAA\x1b\\"),
+      sanitizeCapture: (d) => d.replace("TOKEN", " "),
+    })
+    fb.stdout.write("before TOKEN after")
+    expect(base.writes).toEqual(["before \x1b_Ga=T;AAA\x1b\\ after"])
+    expect(fb.plain()).toEqual(["before   after"])
+  })
+
   it("delegates non-write properties to the real stream", () => {
     const base = new FakeStdout()
     const fb = createFrameBuffer(base)
@@ -125,5 +149,21 @@ describe("createFrameBuffer", () => {
     fb.stdout.off("resize", onResize)
     base.emit("resize")
     expect(onResize).toHaveBeenCalledTimes(1)
+  })
+
+  it("applies Ink 7 real incremental output (CSI E skip, CSI 1G + text + CSI K, eraseLines shrink)", () => {
+    const base = new FakeStdout()
+    const fb = createFrameBuffer(base)
+    fb.stdout.write("row-0\nrow-1\nrow-2\nrow-3")
+    expect(fb.plain()).toEqual(["row-0", "row-1", "row-2", "row-3"])
+
+    // Ink 7 log-update.js incremental update: cursorUp(3), skip row-0 with CSI E,
+    // rewrite row-1 with CSI 1G + text + CSI K + \n, skip row-2 with CSI E, keep row-3.
+    fb.stdout.write("\x1b[3A\x1b[E\x1b[1Grow-1-updated\x1b[K\n\x1b[E")
+    expect(fb.plain()).toEqual(["row-0", "row-1-updated", "row-2", "row-3"])
+
+    // Ink 7 shrink: eraseLines(2) (`\x1b[2K\x1b[1A\x1b[2K\x1b[1G`) + cursorUp(2), keep row-0, update row-1.
+    fb.stdout.write("\x1b[2K\x1b[1A\x1b[2K\x1b[1G\x1b[2A\x1b[E\x1b[1Grow-1-short\x1b[K")
+    expect(fb.plain()).toEqual(["row-0", "row-1-short"])
   })
 })

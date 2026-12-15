@@ -12,6 +12,7 @@ import React from "react"
 import { Box, Text } from "ink"
 
 import { useTheme } from "../theme/context"
+import { useCliTranslations } from "../i18n"
 
 export interface FindBarProps {
   /** The query the user has typed so far. */
@@ -24,14 +25,15 @@ export interface FindBarProps {
 
 export function FindBar({ query, matchCount, matchIndex }: FindBarProps) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiCommon")
 
   let counter: string
   let counterColor: string | undefined
   if (query === "") {
-    counter = "type to search"
+    counter = t("find.prompt")
     counterColor = theme.muted
   } else if (matchCount === 0) {
-    counter = "No matches"
+    counter = t("find.none")
     counterColor = theme.warning
   } else {
     counter = `${matchIndex + 1}/${matchCount}`
@@ -48,7 +50,7 @@ export function FindBar({ query, matchCount, matchIndex }: FindBarProps) {
       <Text color={counterColor} dimColor>
         {"  "}
         {counter}
-        {"  · ↵/↓ next · ↑ prev · esc close"}
+        {`  · ${t("find.hint")}`}
       </Text>
     </Box>
   )

@@ -129,12 +129,15 @@ export async function loadGitDiff(
     "--",
     ":(top)**",
   ])
-  for (const path of untracked.split("\0").filter(Boolean)) {
+  const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null"
+  const untrackedPaths = untracked.split("\0").filter(Boolean)
+  const UNTRACKED_CONCURRENCY = 6
+  const processUntracked = async (filePath: string): Promise<void> => {
     // Never pass a directory to --no-index with /dev/null: Git would compare
     // against <directory>/null. Keep the boundary Git reported without traversing it.
-    if (path.endsWith("/") && (await lstat(`${root}/${path}`)).isDirectory()) {
-      getFile(path).untrackedDirectory = true
-      continue
+    if (filePath.endsWith("/") && (await lstat(`${root}/${filePath}`)).isDirectory()) {
+      getFile(filePath).untrackedDirectory = true
+      return
     }
     let patch = await git(
       [
@@ -144,20 +147,24 @@ export async function loadGitDiff(
         "--no-textconv",
         "--no-color",
         "--",
-        "/dev/null",
-        `${root}/${path}`,
+        nullDevice,
+        `${root}/${filePath}`,
       ],
       true
     )
     if (!patch) {
       // Some Git versions produce no patch for an empty new file. Only synthesize
       // metadata after verifying that no content or special file is being hidden.
-      const stat = await lstat(`${root}/${path}`)
-      if (!stat.isFile() || stat.size !== 0) throw new Error(`Git returned no patch for ${path}`)
+      const stat = await lstat(`${root}/${filePath}`)
+      if (!stat.isFile() || stat.size !== 0)
+        throw new Error(`Git returned no patch for ${filePath}`)
       const mode = stat.mode & 0o111 ? "100755" : "100644"
-      patch = `diff --git ${JSON.stringify(`a/${path}`)} ${JSON.stringify(`b/${path}`)}\nnew file mode ${mode}\n`
+      patch = `diff --git ${JSON.stringify(`a/${filePath}`)} ${JSON.stringify(`b/${filePath}`)}\nnew file mode ${mode}\n`
     }
-    getFile(path).untracked = patch
+    getFile(filePath).untracked = patch
+  }
+  for (let i = 0; i < untrackedPaths.length; i += UNTRACKED_CONCURRENCY) {
+    await Promise.all(untrackedPaths.slice(i, i + UNTRACKED_CONCURRENCY).map(processUntracked))
   }
   return {
     files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)),

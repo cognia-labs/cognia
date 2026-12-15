@@ -4,6 +4,23 @@ import { act, renderHook } from "@testing-library/react"
 import { useScroll } from "./useScroll"
 
 describe("useScroll", () => {
+  it("does not re-index unchanged blocks when the viewport moves", () => {
+    const { result } = renderHook(() => useScroll())
+    const rows = jest.fn(() => 100)
+    const blocks = [
+      {
+        id: "a",
+        get rows() {
+          return rows()
+        },
+      },
+    ]
+    act(() => result.current.setBlockMetrics(blocks))
+    act(() => result.current.lineUp())
+    rows.mockClear()
+    act(() => result.current.setBlockMetrics(blocks))
+    expect(rows).not.toHaveBeenCalled()
+  })
   it("starts pinned to the bottom with no measured content", () => {
     const { result } = renderHook(() => useScroll())
     expect(result.current.offset).toBe(0)

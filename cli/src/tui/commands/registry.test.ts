@@ -3,6 +3,7 @@
  */
 import {
   CORE_COMMANDS,
+  SETTINGS_FORM_FIELDS,
   __resetForTesting,
   getCommand,
   listCommands,
@@ -31,6 +32,42 @@ const stub = (name: string, over: Partial<CommandDescriptor> = {}): CommandDescr
 
 describe("command registry", () => {
   beforeEach(() => __resetForTesting())
+  it("routes /settings to direct section jump or initial cross-section search query", () => {
+    const cmd = getCommand("settings")!
+    const run = (args: string) =>
+      cmd.handler!({
+        args,
+        config: DEFAULT_RESOLVED_CONFIG,
+        state: {},
+      } as never)
+    expect(run("display")).toMatchObject({
+      kind: "openOverlay",
+      overlay: { kind: "settings", section: 2, index: 0 },
+    })
+    expect(run("timeout")).toMatchObject({
+      kind: "openOverlay",
+      overlay: { kind: "settings", section: 0, index: 0, query: "timeout" },
+    })
+    expect(run("systemPrompt hello")).toEqual({
+      kind: "settingsSet",
+      field: "systemPrompt",
+      value: "hello",
+    })
+    expect(SETTINGS_FORM_FIELDS).toContain("systemPrompt")
+    expect(SETTINGS_FORM_FIELDS).toContain("gitProtectedBranches")
+  })
+  it("routes /sidebar actions and rejects unrecognised modes", () => {
+    const run = (args: string) => getCommand("sidebar")!.handler!({ args } as never)
+    expect(run("")).toEqual({ kind: "sidebar", action: "toggle" })
+    for (const action of ["on", "off", "toggle", "focus"]) {
+      expect(run(action.toUpperCase())).toEqual({ kind: "sidebar", action })
+    }
+    expect(run("on off")).toMatchObject({
+      kind: "notice",
+      message: expect.stringContaining("/sidebar"),
+    })
+  })
+
   it("resolves aliases of mixed-case contributed command names", () => {
     const command = stub("ProjectInfo", { aliases: ["PI"] })
     registerCommand(command)
@@ -272,9 +309,13 @@ describe("command registry", () => {
         cwd: "/w",
       },
       version: "0",
-      args: "systemPrompt be concise",
+      args: "systemPrompt be  concise\n  indent",
     } as never)
-    expect(effect).toEqual({ kind: "settingsSet", field: "systemPrompt", value: "be concise" })
+    expect(effect).toEqual({
+      kind: "settingsSet",
+      field: "systemPrompt",
+      value: "be  concise\n  indent",
+    })
   })
 
   it("/cwd browses directories bare and changes it with an arg (via the /cd alias)", () => {

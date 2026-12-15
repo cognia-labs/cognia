@@ -32,6 +32,11 @@ import {
   isBuiltInProviderId,
 } from "@cognia/provider-types/built-in-provider-catalog"
 import { generateDefaultMappings } from "@cognia/provider-routing"
+import type { ModelMapping } from "@cognia/provider-types/model-mapping"
+import {
+  DEFAULT_ROUTER_FUSION_ENABLED,
+  DEFAULT_ROUTER_FUSION_SURFACES,
+} from "@cognia/router-fusion/settings/switches"
 import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
 import type { BuildOptionsContext } from "@/lib/claude/build-options"
 import type {
@@ -47,12 +52,14 @@ import { normalizeSearchProviderHealthSettings } from "@cognia/web-search/types"
 
 import { resolveBuiltinProcessSandbox } from "../runtime/sandbox/builtin-process-sandbox"
 
+import { buildAgentModeSessionUpdate } from "@/lib/agent/mode-session-update"
 import { resolveActiveModel } from "./active-model"
 import { declaredModelWindows } from "./context-window"
 import { effectivePermissionMode } from "./agent-mode"
 import { buildDefaultSystemPrompt } from "./default-system-prompt"
-import { composeSystemPrompt } from "./output-style"
-import type { ResolvedConfig } from "./schema"
+import { composeSystemPrompt, outputStyleInstruction } from "./output-style"
+import { cliEngineSelection, type ResolvedConfig } from "./schema"
+import { isTrusted } from "./trusted-folders"
 import { modelSupportsEffort, thinkingLevelToEffort } from "./thinking"
 
 export interface ToBuildContextParams {
@@ -118,9 +125,11 @@ type CliProviderSettingsEntry = ProviderSettingsEntry & {
 }
 
 /** Build the `providerSettings` map the credential resolver reads. */
-function buildProviderSettings(config: ResolvedConfig): Record<string, CliProviderSettingsEntry> {
+function buildProviderSettings(
+  config: ResolvedConfig,
+  activeModel: string | undefined
+): Record<string, CliProviderSettingsEntry> {
   const out: Record<string, CliProviderSettingsEntry> = {}
-  const activeModel = resolveActiveModel(config)
   for (const [id, p] of Object.entries(config.providers)) {
     // Subscription providers that ride the OpenAI protocol (OpenCode Zen/Go,
     // codex-style endpoints) authenticate with the subscription token as a
@@ -178,8 +187,10 @@ function buildProviderSettings(config: ResolvedConfig): Record<string, CliProvid
  * get their protocol override folded into `providerSettings[id].apiProtocol`
  * instead (see `buildProviderSettings`), so they need no custom def here.
  */
-function buildCustomProviders(config: ResolvedConfig): AppSettings["customProviders"] {
-  const activeModel = resolveActiveModel(config)
+function buildCustomProviders(
+  config: ResolvedConfig,
+  activeModel: string | undefined
+): AppSettings["customProviders"] {
   const customs = Object.entries(config.providers)
     .filter(([id, p]) => p.protocol && !isBuiltInProviderId(id))
     .map(([id, p]) => {
@@ -301,7 +312,11 @@ export function buildCliSession(
   agentMode?: AgentModeConfig | null,
   promptWorkspaceId?: string
 ): ChatSession {
-  const model = resolveActiveModel(config)
+  const selection = sessionKind === "direct" ? cliEngineSelection(config) : undefined
+  const model = resolveActiveModel(
+    config,
+    agentMode ? buildAgentModeSessionUpdate(agentMode).model : undefined
+  )
   // Forward the thinking level as `effort` only when the resolved model
   // actually supports it — otherwise the SDK would reject the request. The
   // preference still persists in config so it re-applies after switching to a
@@ -320,31 +335,33 @@ export function buildCliSession(
     agentMode ?? undefined,
     config.permissionModeExplicit
   )
+  // A style is a suffix. A session prompt would override the AI SDK baseline
+  // (including its Prompt Center revision) before the shared resolver sees it.
+  const promptContext = promptWorkspaceId ? { workspaceId: promptWorkspaceId } : {}
+  const aiSdk = selection?.engine === "ai-sdk"
+  const style = aiSdk ? outputStyleInstruction(config.outputStyle, promptContext) : null
   return {
     id: sessionId,
     title: "cli",
     kind: sessionKind,
     model,
     providerOverride: config.provider,
-    // The active output style appends its instruction to the system prompt.
-    // Fall back to the default CLI base prompt when the user hasn't set one, so
-    // the model always knows its working directory and prefers `edit` over
-    // `write` (see {@link buildDefaultSystemPrompt}).
-    systemPrompt: composeSystemPrompt(
-      config.systemPrompt ??
-        buildDefaultSystemPrompt({
-          cwd: config.cwd,
-          now,
-          permissionMode,
-          ...(promptWorkspaceId ? { workspaceId: promptWorkspaceId } : {}),
-          // Named so the shell section can say WHOSE sandbox is refusing a
-          // command: with an external backend the shell is that agent's, and a
-          // refusal is not something Cognia can widen or the model can retry.
-          ...(config.agentBackend ? { externalBackend: config.agentBackend } : {}),
-        }),
-      config.outputStyle,
-      promptWorkspaceId ? { workspaceId: promptWorkspaceId } : {}
-    ),
+    ...(selection ? { engineMode: selection.mode } : {}),
+    ...(style ? { outputStyle: "custom", customOutputStyle: style } : {}),
+    systemPrompt: aiSdk
+      ? composeSystemPrompt(config.systemPrompt, undefined)
+      : composeSystemPrompt(
+          config.systemPrompt ??
+            buildDefaultSystemPrompt({
+              cwd: config.cwd,
+              now,
+              permissionMode,
+              ...promptContext,
+              ...(config.agentBackend ? { externalBackend: config.agentBackend } : {}),
+            }),
+          config.outputStyle,
+          promptContext
+        ),
     workingDir: config.cwd,
     permissionMode,
     ...(effort ? { effort } : {}),
@@ -373,31 +390,76 @@ const nodeInstructionFs: NonNullable<BuildOptionsContext["instructionsHost"]>["f
   readText: (p) => nodeFs.readFile(p, "utf8"),
 }
 
+/** Parse a `"provider/model"` or `"model"` override into a mapping entry. */
+function parseRoleModelOverride(
+  spec: string,
+  defaultProvider: string
+): { providerId: string; modelId: string } {
+  const trimmed = spec.trim()
+  const slash = trimmed.indexOf("/")
+  if (slash > 0 && slash < trimmed.length - 1) {
+    return { providerId: trimmed.slice(0, slash), modelId: trimmed.slice(slash + 1) }
+  }
+  return { providerId: defaultProvider, modelId: trimmed }
+}
+
+/**
+ * Build `AppSettings.modelMappings` from the CLI's configured providers plus any
+ * explicit `routerFusion.models` role overrides (`fast`, `balanced`, `powerful`).
+ * Shared between `toBuildContext` and `/council` so both resolve identical aliases.
+ */
+export function buildCliModelMappings(config: ResolvedConfig, now = Date.now()): ModelMapping[] {
+  const providerIds = new Set(Object.keys(config.providers))
+  if (config.provider) providerIds.add(config.provider)
+  const base = generateDefaultMappings(providerIds)
+  const overrides = config.routerFusion?.models
+  if (!overrides) return base
+  const byAlias = new Map<string, ModelMapping>(base.map((m) => [m.alias, m]))
+  for (const alias of ["fast", "balanced", "powerful"] as const) {
+    const spec = overrides[alias]
+    if (!spec) continue
+    const entry = parseRoleModelOverride(spec, config.provider)
+    const existing = byAlias.get(alias)
+    const rest = (existing?.providers ?? []).filter(
+      (p) => !(p.providerId === entry.providerId && p.modelId === entry.modelId)
+    )
+    byAlias.set(alias, {
+      id: existing?.id ?? `cli-${alias}`,
+      alias,
+      providers: [entry, ...rest],
+      distribution: "priority",
+      enabled: true,
+      isDefault: false,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    })
+  }
+  return [...byAlias.values()]
+}
+
 export function toBuildContext(params: ToBuildContextParams): BuildOptionsContext {
   const { sessionId, config } = params
   const now = params.now ?? Date.now()
-  const model = resolveActiveModel(config)
+  const session = buildCliSession(
+    sessionId,
+    config,
+    now,
+    params.sessionKind,
+    params.agentMode,
+    params.promptWorkspaceId
+  )
+  const model = session.model
 
   const appSettings = {
     defaultProvider: config.provider,
     defaultModel: model,
-    defaultSystemPrompt: composeSystemPrompt(
-      config.systemPrompt ??
-        buildDefaultSystemPrompt({
-          cwd: config.cwd,
-          now,
-          permissionMode: config.permissionMode,
-          ...(params.promptWorkspaceId ? { workspaceId: params.promptWorkspaceId } : {}),
-          ...(config.agentBackend ? { externalBackend: config.agentBackend } : {}),
-        }),
-      config.outputStyle,
-      params.promptWorkspaceId ? { workspaceId: params.promptWorkspaceId } : {}
-    ),
+    defaultSystemPrompt: session.systemPrompt,
+    aiSdkRuntime: config.aiSdkRuntime,
     permissionMode: config.permissionMode,
     builtinTools: config.builtinTools,
     toolSearchRuntime: config.toolSearchRuntime ?? { enabled: true },
-    providerSettings: buildProviderSettings(config),
-    customProviders: buildCustomProviders(config),
+    providerSettings: buildProviderSettings(config, model),
+    customProviders: buildCustomProviders(config, model),
     webTools: {
       enabled: config.webTools !== false,
       ...(config.preferCogniaSearch !== undefined
@@ -432,35 +494,40 @@ export function toBuildContext(params: ToBuildContextParams): BuildOptionsContex
     // automatic prefix caching — turn after turn. Byte-identical to the legacy
     // assembly when no dynamic section is present, so it's safe to force on.
     cacheOptimizationEnabled: true,
-    // `autoCompact: false` must reach the sidecar too. The TUI's between-turn
-    // trigger is only one of two: the ai-sdk runtime compacts on its own at
-    // each leg boundary unless `compaction.enabled` is false, so the switch
-    // used to stop the TUI layer while the runtime still compacted mid-turn.
-    // Manual `/compact` is a forced request and is unaffected.
-    ...(config.autoCompact === false ? { compaction: { enabled: false } } : {}),
-    // Opt-in auto routing (default off ⇒ this block is skipped and the shim is
-    // byte-identical to before). The interactive CLI otherwise omits
-    // `modelMappings`, so alias/auto routing is dormant there; when the user
-    // turns auto routing on we seed the tier ladder (fast/balanced/powerful)
-    // from the enabled providers and flip `autoRouting.enabled`. The send path
-    // then scores `routingContextHint.promptText` and rewrites the model to a
-    // tier alias — see `resolveSendOptions` + `lib/routing/auto-tier.ts`.
-    ...(config.autoRoute
+    // Forward both `autoCompact: false` and `autoCompactThreshold` to the
+    // sidecar so CLI and sidecar share one single compaction threshold (P69).
+    ...(config.autoCompact === false || config.autoCompactThreshold !== undefined
       ? {
-          modelMappings: generateDefaultMappings(new Set(Object.keys(config.providers))),
-          autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true },
+          compaction: {
+            ...(config.autoCompact === false ? { enabled: false } : {}),
+            ...(config.autoCompactThreshold !== undefined
+              ? { fraction: config.autoCompactThreshold }
+              : {}),
+          },
+        }
+      : {}),
+    // Opt-in auto routing and/or CLI Router + Fusion config (P52).
+    // When neither `autoRoute` nor `routerFusion` is configured, `modelMappings`
+    // stays omitted so ordinary turns remain byte-identical to historical runs.
+    ...(config.autoRoute || (config.routerFusion && config.routerFusion.enabled !== false)
+      ? { modelMappings: buildCliModelMappings(config, now) }
+      : {}),
+    ...(config.autoRoute ? { autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true } } : {}),
+    ...(config.routerFusion
+      ? {
+          routerFusion: {
+            enabled: config.routerFusion.enabled ?? DEFAULT_ROUTER_FUSION_ENABLED,
+            surfaces: {
+              ...DEFAULT_ROUTER_FUSION_SURFACES,
+              ...(config.routerFusion.surfaces ?? {}),
+            },
+            ...(config.routerFusion.budgetMode
+              ? { budgetMode: config.routerFusion.budgetMode }
+              : {}),
+          },
         }
       : {}),
   } as unknown as AppSettings
-
-  const session = buildCliSession(
-    sessionId,
-    config,
-    now,
-    params.sessionKind,
-    params.agentMode,
-    params.promptWorkspaceId
-  )
 
   // A character shim carries the allowed-tools whitelist through the same
   // union logic the desktop uses. systemPrompt still comes from the session
@@ -477,8 +544,15 @@ export function toBuildContext(params: ToBuildContextParams): BuildOptionsContex
       } as Character)
     : null
 
+  const selection = cliEngineSelection(config)
+  const trusted = config.cliHome ? isTrusted(config.cliHome, config.cwd) : false
   return {
     session,
+    ...(selection ? { engine: selection.engine } : { externalRuntimeId: config.agentBackend }),
+    ...(trusted ? { trustedWorkspaceRoots: [config.cwd] } : {}),
+    ...(selection?.engine === "ai-sdk" && config.cliHome && !trusted
+      ? { workspaceRestricted: true }
+      : {}),
     builtinProcessSandbox: resolveBuiltinProcessSandbox(config),
     // Project instructions (AGENTS.md / CLAUDE.md up the tree from the cwd,
     // `~/.cognia/<file>`, `.cognia/agents`): the shared loader has no
@@ -503,7 +577,7 @@ export function toBuildContext(params: ToBuildContextParams): BuildOptionsContex
     // Name-only by default: enabled skills enter the prompt as a compact catalog,
     // their full bodies loaded on demand via `load_skill`. `full` restores the
     // legacy whole-body append. Mirrors `config.skillLoadMode`.
-    skillRenderMode: config.skillLoadMode ?? "name",
+    skillRenderMode: session.engineMode === "minimal" ? "name" : (config.skillLoadMode ?? "name"),
     // `/add-dir` roots ride in as referenced dirs → unioned into the SDK's
     // `additionalDirectories`, so the Read tool can fetch them without prompting.
     ...(config.additionalRoots?.length

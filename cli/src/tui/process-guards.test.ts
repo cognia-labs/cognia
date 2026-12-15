@@ -44,4 +44,24 @@ describe("installProcessCrashGuards", () => {
     expect(count("uncaughtException")).toBe(0)
     expect(count("unhandledRejection")).toBe(0)
   })
+
+  it("invokes onFault UI callback with throttling for repeated identical faults (P05)", () => {
+    const { proc, fire } = fakeProc()
+    const log = jest.fn()
+    const onFault = jest.fn()
+    let clock = 1000
+    const uninstall = installProcessCrashGuards(log, proc, {
+      onFault,
+      throttleMs: 3000,
+      now: () => clock,
+    })
+    fire("unhandledRejection", new Error("boom"))
+    fire("unhandledRejection", new Error("boom"))
+    expect(log).toHaveBeenCalledTimes(2)
+    expect(onFault).toHaveBeenCalledTimes(1)
+    clock += 4000
+    fire("unhandledRejection", new Error("boom"))
+    expect(onFault).toHaveBeenCalledTimes(2)
+    uninstall()
+  })
 })

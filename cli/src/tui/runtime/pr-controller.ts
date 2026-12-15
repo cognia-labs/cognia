@@ -19,10 +19,16 @@ import {
 import { CLI_PR_SUMMARY_PROMPT } from "@/lib/agent/prompts/cli-prompts"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import type { PromptResolutionContext } from "@/lib/prompts/types"
-import { runGit as defaultRunGit, runExec, type ExecFn, type ExecResult } from "../../agent/run-git"
+import { runExec, type ExecFn, type ExecResult } from "../../agent/run-git"
 import { generateText } from "../../agent/generate-text"
 import { primeCliPromptContext } from "../../agent/prompt-overrides"
-import { errorMessage, openDocument } from "./shared"
+import {
+  errorMessage,
+  gitRunnerOf,
+  openDocument,
+  readCurrentBranch,
+  stackParentConfigKey,
+} from "./shared"
 import type { TuiAction } from "../state/types"
 
 /** Base branches to try, in order (when `config.git.baseBranch` is not set). */
@@ -37,10 +43,12 @@ export interface PrDeps {
   cwd: string
   /** The verb: "" / "run" | "apply" | "cancel". */
   action?: string
+  /** Optional raw arguments (e.g. `--ready` to open non-draft PR, P65). */
+  arg?: string
   config?: ResolvedConfig
   home?: string
   /** Pending PR draft (read by `apply`). */
-  prDraft?: { title: string; body: string; base: string }
+  prDraft?: { title: string; body: string; base: string; ready?: boolean }
   /** Argv git runner (defaults to the real one; faked in tests). */
   runGit?: (args: string[], cwd: string) => Promise<ExecResult>
   /** `gh` runner (defaults to `runExec("gh", …)`; faked in tests). */
@@ -113,8 +121,6 @@ export function formatPrBody(body: string, footer: string | null = DEFAULT_PR_FO
   return `${b}\n\n${footer}`
 }
 
-const gitOf = (deps: PrDeps) =>
-  deps.runGit ?? ((args: string[], cwd: string) => defaultRunGit(args, cwd))
 const ghOf = (deps: PrDeps) =>
   deps.runGh ?? ((args: string[]) => (runExec as ExecFn)("gh", args, { cwd: deps.cwd }))
 const generateOf = (deps: PrDeps) => deps.generate ?? generateText
@@ -134,9 +140,9 @@ const generateOf = (deps: PrDeps) => deps.generate ?? generateText
  * else the first of main → master that does.
  */
 async function detectBase(deps: PrDeps, branch?: string): Promise<string | null> {
-  const git = gitOf(deps)
+  const git = gitRunnerOf(deps)
   if (branch) {
-    const recorded = await git(["config", "--get", `branch.${branch}.cognia-parent`], deps.cwd)
+    const recorded = await git(["config", "--get", stackParentConfigKey(branch)], deps.cwd)
     const parent = recorded.code === 0 ? recorded.stdout.trim() : ""
     if (parent && parent !== branch) {
       const exists = await git(["rev-parse", "--verify", "--quiet", parent], deps.cwd)
@@ -144,7 +150,18 @@ async function detectBase(deps: PrDeps, branch?: string): Promise<string | null>
     }
   }
   const override = resolveGitWorkflowConfig(deps.config?.git).baseBranch
-  const candidates = override ? [override] : [...BASE_CANDIDATES]
+  if (override) {
+    const res = await git(["rev-parse", "--verify", "--quiet", override], deps.cwd)
+    return res.code === 0 ? override : null
+  }
+  // Probe `origin/HEAD` (e.g. `origin/dev` → `dev`) before falling back to
+  // `main`/`master` so repos whose default branch is `dev` work out of the box (P65).
+  const originHead = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], deps.cwd)
+  const originDefault =
+    originHead.code === 0 ? originHead.stdout.trim().replace(/^origin\//, "") : ""
+  const candidates = originDefault
+    ? [originDefault, ...BASE_CANDIDATES.filter((c) => c !== originDefault)]
+    : [...BASE_CANDIDATES]
   for (const candidate of candidates) {
     const res = await git(["rev-parse", "--verify", "--quiet", candidate], deps.cwd)
     if (res.code === 0) return candidate
@@ -157,11 +174,11 @@ async function runFlow(deps: PrDeps): Promise<void> {
     deps.dispatch({ type: "NOTICE", message: "/pr needs an active model config." })
     return
   }
-  const git = gitOf(deps)
+  const git = gitRunnerOf(deps)
   // The branch is read first: its recorded stack parent, when it has one, IS
   // the base of this pull request.
-  const branchRes = await git(["rev-parse", "--abbrev-ref", "HEAD"], deps.cwd)
-  const branch = branchRes.stdout.trim()
+  const cur = await readCurrentBranch(git, deps.cwd)
+  const branch = "branch" in cur ? cur.branch : ""
   const base = await detectBase(deps, branch)
   if (!base) {
     const override = resolveGitWorkflowConfig(deps.config?.git).baseBranch
@@ -218,12 +235,19 @@ async function runFlow(deps: PrDeps): Promise<void> {
     return
   }
   const body = formatPrBody(parsed.body, resolveGitWorkflowConfig(deps.config?.git).prFooter)
-  deps.dispatch({ type: "SET_PR_DRAFT", title: parsed.title, body, base })
+  const ready = /\B--ready\b/.test(deps.arg ?? "")
+  deps.dispatch({
+    type: "SET_PR_DRAFT",
+    title: parsed.title,
+    body,
+    base,
+    ...(ready ? { ready: true } : {}),
+  })
   deps.dispatch({
     type: "OVERLAY_OPEN",
     overlay: {
       kind: "confirm",
-      title: `Open draft PR into ${base}?`,
+      title: ready ? `Open PR into ${base}?` : `Open draft PR into ${base}?`,
       body: `${parsed.title}\n\n${body}`,
       format: "markdown",
       onConfirmCommand: "pr apply",
@@ -266,10 +290,28 @@ async function runApply(deps: PrDeps): Promise<void> {
     deps.dispatch({ type: "CLEAR_PR_DRAFT" })
     return
   }
+  // Auto-push the current branch if it has no upstream yet, otherwise `gh pr create`
+  // fails non-interactively in headless/TUI mode (P65).
+  const git = gitRunnerOf(deps)
+  const upstream = await git(
+    ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    deps.cwd
+  )
+  if (upstream.code !== 0) {
+    const pushed = await git(["push", "-u", "origin", "HEAD"], deps.cwd)
+    if (pushed.code !== 0) {
+      deps.dispatch({ type: "CLEAR_PR_DRAFT" })
+      deps.dispatch({
+        type: "NOTICE",
+        message: `git push -u origin HEAD failed:\n${(pushed.stderr.trim() || pushed.stdout.trim() || "unknown error").slice(0, 2000)}`,
+      })
+      return
+    }
+  }
   const res = await gh([
     "pr",
     "create",
-    "--draft",
+    ...(draft.ready ? [] : ["--draft"]),
     "--base",
     draft.base,
     "--title",
@@ -285,7 +327,10 @@ async function runApply(deps: PrDeps): Promise<void> {
     })
     return
   }
-  deps.dispatch({ type: "NOTICE", message: `Draft PR opened.\n${res.stdout.trim()}` })
+  deps.dispatch({
+    type: "NOTICE",
+    message: `${draft.ready ? "PR" : "Draft PR"} opened.\n${res.stdout.trim()}`,
+  })
 }
 
 function runCancel(deps: PrDeps): void {

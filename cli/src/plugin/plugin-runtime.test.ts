@@ -8,7 +8,6 @@ import { HostAuthSecrets } from "@/lib/plugin/auth/connection-credentials"
 import {
   __resetPluginRuntimeForTesting,
   applyDisabledPluginsToManager,
-  applyDisabledPluginsToStore,
   ensurePluginRuntime,
   installPluginRuntimeShims,
   pluginDiscoveryRoots,
@@ -125,31 +124,6 @@ describe("pluginDiscoveryRoots", () => {
         "/home/cognia"
       )
     ).toEqual(["/workspace", "/home/cognia"])
-  })
-})
-
-describe("applyDisabledPluginsToStore", () => {
-  beforeEach(() => __resetPluginRuntimeForTesting())
-
-  it("disables every enabled plugin named in the set, leaving the rest enabled", () => {
-    const store = makeStore({ a: "enabled", b: "enabled" })
-    applyDisabledPluginsToStore(new Set(["b"]), store)
-    expect(store.plugins.a.status).toBe("enabled")
-    expect(store.plugins.b.status).toBe("disabled")
-  })
-
-  it("re-enables a plugin once it leaves the disabled set (toggle back on mid-session)", () => {
-    const store = makeStore({ b: "enabled" })
-    applyDisabledPluginsToStore(new Set(["b"]), store)
-    expect(store.plugins.b.status).toBe("disabled")
-    applyDisabledPluginsToStore(new Set(), store)
-    expect(store.plugins.b.status).toBe("enabled")
-  })
-
-  it("never force-enables a plugin it did not disable (a load-failed plugin stays off)", () => {
-    const store = makeStore({ c: "disabled" })
-    applyDisabledPluginsToStore(new Set(), store)
-    expect(store.plugins.c.status).toBe("disabled")
   })
 })
 
@@ -416,15 +390,18 @@ describe("ensurePluginRuntime", () => {
 
     const fresh = await import("./plugin-runtime")
     fresh.__resetPluginRuntimeForTesting()
+    const discover = jest.fn()
+    jest.doMock("./host", () => ({ defaultDiscoverDiskPlugins: discover }))
     const result = await fresh.ensurePluginRuntime({
       installShims: () => {},
       installIndexedDb: async () => {},
       configureGuard: () => {},
       applyDisabled: () => {},
-      registerDisk: () => {},
       manifestCount: () => 0,
     })
 
+    expect(discover).not.toHaveBeenCalled()
+    jest.dontMock("./host")
     expect(result.ok).toBe(true)
     expect(initializePluginManager).toHaveBeenCalledWith(
       expect.objectContaining({

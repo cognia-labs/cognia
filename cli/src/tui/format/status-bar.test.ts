@@ -45,6 +45,7 @@ describe("resolveSegments", () => {
       "mode",
       "tokens",
       "ctx",
+      "cache",
       "cost",
       "cwd",
     ])

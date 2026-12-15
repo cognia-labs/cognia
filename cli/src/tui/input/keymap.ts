@@ -12,6 +12,8 @@ export interface KeyFlags {
   downArrow?: boolean
   leftArrow?: boolean
   rightArrow?: boolean
+  home?: boolean
+  end?: boolean
   return?: boolean
   escape?: boolean
   tab?: boolean
@@ -25,15 +27,22 @@ export interface KeyFlags {
 export interface KeyContext {
   /** A slash/file completion popup is open. */
   popupOpen: boolean
-  /** Cursor is on the first buffer line (gates history-up vs move-up). */
+  /** Cursor is on the first visual line (gates history-up vs move-up). */
   onFirstLine: boolean
-  /** Cursor is on the last buffer line (gates history-down vs move-down). */
+  /** Cursor is on the last visual line (gates history-down vs move-down). */
   onLastLine: boolean
+  /** True when the character immediately before the cursor is a trailing `\`
+   * so plain Enter inserts a continuation newline (P24). */
+  endsWithBackslash?: boolean
+  /** Host platform override for deterministic tests (defaults to `process.platform`). */
+  platform?: NodeJS.Platform
 }
 
 export type KeyIntent =
   | { type: "submit" }
   | { type: "newline" }
+  /** Delete the trailing `\` before the cursor and insert a newline (`\` + Enter, P24). */
+  | { type: "newline-continuation" }
   | { type: "insert"; text: string }
   | { type: "backspace" }
   | { type: "delete-word" }
@@ -85,18 +94,36 @@ export function interpretKey(
     return key.shift ? { type: "popup-toggle" } : { type: "popup-complete" }
   }
 
+  // Ctrl+J is the universal POSIX newline fallback (works in Terminal.app,
+  // default iTerm2, tmux, SSH without Kitty CSI u, P24). On POSIX, Ctrl+J also
+  // arrives as raw LF (`\n`, !key.return); on Windows consoles raw `\n` can be
+  // plain Enter, so only `key.ctrl && input === "j"` is treated as Ctrl+J there.
+  const platform = ctx.platform ?? process.platform
+  if (
+    (key.ctrl && input.toLowerCase() === "j") ||
+    (!key.return && input === "\n" && platform !== "win32")
+  ) {
+    if (ctx.popupOpen) return { type: "popup-accept" }
+    return { type: "newline" }
+  }
+
   // Enter / submit. Ink names a carriage return (`\r`) and the kitty-protocol
-  // Enter as `return` (→ `key.return`). But some terminals — notably Windows
-  // consoles — deliver Enter as a bare line feed (`\n`) or CRLF (`\r\n`), which
-  // Ink names `enter` / leaves unnamed and surfaces through NO key flag at all.
-  // Without catching those raw forms, Enter silently inserts a newline instead
-  // of sending. Match only the exact newline keystrokes so a pasted body (which
-  // arrives coalesced as a longer chunk) keeps its newlines as text.
-  if (key.return || input === "\n" || input === "\r" || input === "\r\n") {
+  // Enter as `return` (→ `key.return`). Windows consoles may deliver Enter as
+  // bare `\n` or `\r\n` without setting `key.return`.
+  if (
+    key.return ||
+    input === "\r" ||
+    input === "\r\n" ||
+    (input === "\n" && platform === "win32")
+  ) {
     if (ctx.popupOpen) return { type: "popup-accept" }
     if (key.shift || key.meta) return { type: "newline" }
+    if (ctx.endsWithBackslash) return { type: "newline-continuation" }
     return { type: "submit" }
   }
+
+  if (key.home) return { type: "move", dir: "home" }
+  if (key.end) return { type: "move", dir: "end" }
 
   if (key.upArrow) {
     if (ctx.popupOpen) return { type: "popup-move", delta: -1 }

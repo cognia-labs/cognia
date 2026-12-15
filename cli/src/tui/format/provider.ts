@@ -18,6 +18,7 @@ import type { ProviderModelsReport } from "../../provider/models"
 import { probePassed, type ProviderProbeReport } from "../../provider/probe"
 import { formatUsageCost, type ProviderUsageReport } from "../../provider/usage"
 import { meterLabel, meterResetText, meterRightLabel } from "./limits"
+import { formatTokens } from "./usage"
 
 function cellDetail(cell: ProviderOperationCell): string {
   switch (cell.support) {
@@ -49,8 +50,12 @@ export function formatProfileTable(profile: ProviderOperationProfile): string {
   return lines.join("\n")
 }
 
-/** Support histogram, e.g. `38 served · 10 unsupported · 2 unknown`. */
-export function summarizeProfile(profile: ProviderOperationProfile): string {
+/** Count cells in a provider profile by served / unsupported / unknown bucket. */
+export function countProfileSupport(profile: ProviderOperationProfile): {
+  served: number
+  unsupported: number
+  unknown: number
+} {
   let served = 0
   let unsupported = 0
   let unknown = 0
@@ -59,6 +64,12 @@ export function summarizeProfile(profile: ProviderOperationProfile): string {
     else if (cell.support === "unknown") unknown += 1
     else served += 1
   }
+  return { served, unsupported, unknown }
+}
+
+/** Support histogram, e.g. `38 served · 10 unsupported · 2 unknown`. */
+export function summarizeProfile(profile: ProviderOperationProfile): string {
+  const { served, unsupported, unknown } = countProfileSupport(profile)
   return `${served} served · ${unsupported} unsupported · ${unknown} unknown`
 }
 
@@ -86,10 +97,13 @@ export function formatCapabilitiesDocument(
   return out.join("\n")
 }
 
-function tokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(n)
+/** Escape Markdown table cell delimiters (`|`) and collapse line breaks (P40). */
+function mdCell(value: string | number | undefined | null): string {
+  if (value === undefined || value === null) return ""
+  return String(value)
+    .replace(/\r?\n+/g, " ")
+    .replace(/\|/g, "\\|")
+    .trim()
 }
 
 function usageTable(rows: ProviderUsageReport["ledger"]["rows"]): string[] {
@@ -101,7 +115,7 @@ function usageTable(rows: ProviderUsageReport["ledger"]["rows"]): string[] {
   for (const row of rows) {
     const cost = formatUsageCost(row, "unknown")
     lines.push(
-      `| ${row.providerId ?? "?"} | \`${row.model}\` | ${row.attribution} | ${tokens(row.inputTokens)} | ${tokens(row.outputTokens)} | ${cost} |`
+      `| ${mdCell(row.providerId ?? "?")} | \`${mdCell(row.model)}\` | ${mdCell(row.attribution)} | ${formatTokens(row.inputTokens)} | ${formatTokens(row.outputTokens)} | ${mdCell(cost)} |`
     )
   }
   return lines
@@ -149,7 +163,7 @@ function probeResultColumns(result: ProviderProbeResult): { mark: string; column
   const auth = result.authenticated === undefined ? "" : result.authenticated ? "yes" : "no"
   return {
     mark: probePassed(result) ? "ok" : "FAIL",
-    columns: `${result.durationMs}ms | ${auth} | ${result.httpStatus ?? ""} | ${result.failure?.message ?? ""}`,
+    columns: `${result.durationMs}ms | ${auth} | ${mdCell(result.httpStatus)} | ${mdCell(result.failure?.message)}`,
   }
 }
 
@@ -170,7 +184,7 @@ export function formatProbeDocument(report: ProviderProbeReport): string {
       )
       for (const row of report.rows) {
         out.push(
-          `| ${row.ok ? "ok" : "FAIL"} | ${row.providerId} | \`${row.modelId}\` | ${row.latencyMs}ms | ${row.status ?? ""} | ${row.error ?? ""} |`
+          `| ${row.ok ? "ok" : "FAIL"} | ${mdCell(row.providerId)} | \`${mdCell(row.modelId)}\` | ${row.latencyMs}ms | ${mdCell(row.status)} | ${mdCell(row.error)} |`
         )
       }
     }
@@ -194,13 +208,13 @@ export function formatProbeDocument(report: ProviderProbeReport): string {
       "| --- | --- | --- | --- | --- | --- | --- |"
     )
     for (const row of report.rows) {
-      const model = row.modelId ? `\`${row.modelId}\`` : ""
+      const model = row.modelId ? `\`${mdCell(row.modelId)}\`` : ""
       if (row.probe) {
         const { mark, columns } = probeResultColumns(row.probe)
-        out.push(`| ${mark} | ${row.providerId} | ${model} | ${columns} |`)
+        out.push(`| ${mark} | ${mdCell(row.providerId)} | ${model} | ${columns} |`)
       } else {
         out.push(
-          `| FAIL | ${row.providerId} | ${model} | | | ${row.status} | ${row.failure?.message ?? ""} |`
+          `| FAIL | ${mdCell(row.providerId)} | ${model} | | | ${mdCell(row.status)} | ${mdCell(row.failure?.message)} |`
         )
       }
     }
@@ -224,12 +238,12 @@ export function formatProbeDocument(report: ProviderProbeReport): string {
   for (const row of report.rows) {
     if (row.failure) {
       out.push(
-        `| FAIL | ${row.providerId} | | | ${row.failure.availability} | ${row.failure.failure.message} |`
+        `| FAIL | ${mdCell(row.providerId)} | | | ${mdCell(row.failure.availability)} | ${mdCell(row.failure.failure.message)} |`
       )
       continue
     }
     const { mark, columns } = probeResultColumns(row.result!)
-    out.push(`| ${mark} | ${row.providerId} | ${columns} |`)
+    out.push(`| ${mark} | ${mdCell(row.providerId)} | ${columns} |`)
   }
   return out.join("\n")
 }

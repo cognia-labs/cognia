@@ -39,6 +39,11 @@ describe("PLUGIN_COMMANDS", () => {
     }
   })
 
+  it("advertises separate frontend approval and revocation", () => {
+    const trust = PLUGIN_COMMANDS[0].subcommands?.find((s) => s.name === "trust")
+    expect(trust?.argumentHint).toContain("frontend|revoke-frontend")
+  })
+
   it("aliases plugins → plugin and defaults to list", () => {
     expect(PLUGIN_COMMANDS[0].aliases).toContain("plugins")
     const effect = PLUGIN_COMMANDS[0].handler!(ctx()) as { runtime?: { action: string } }

@@ -1,22 +1,21 @@
 /**
- * Interactive `/skill` panel: one browsable row per skill with the rich metadata
- * the old flat list hid (origin · category · usage · validation warnings) and an
- * enabled badge. Space toggles a skill for the session, Enter opens its detail
- * pager, Ctrl+N scaffolds a new one, Ctrl+X deletes a custom one. Query/highlight
- * live here; the parent owns the rows and the action callbacks.
- *
- * Keys: type to filter · ↑/↓ move · Space toggle · Enter detail · Ctrl+N new ·
- * Ctrl+X delete · Esc clears the filter, then closes.
+ * Interactive `/skill` panel: browsable rows with origin, category, usage,
+ * validation badges, toggle, bulk enable/disable, detail pager, and load mode.
  */
 import React, { useRef, useState } from "react"
-import { Box, Text, type DOMElement } from "ink"
-import { useModalInput } from "../input/input-router"
+import { Text, type DOMElement } from "ink"
 
 import { useTheme } from "../theme/context"
-import { isMouseSequence } from "../input/mouse"
+import { useScreenReader } from "../render/context"
 import { usePanelClick } from "../input/use-panel-click"
 import { windowList } from "./list-window"
-import { OverlayFooter } from "./OverlayFooter"
+import {
+  DEFAULT_LIST_PANEL_MAX_ROWS,
+  FilterableListPanel,
+  listPanelBorderRows,
+  useListPanelCursor,
+  useListPanelInput,
+} from "./FilterableListPanel"
 import {
   filterSkillRows,
   skillBadge,
@@ -25,8 +24,6 @@ import {
   SKILL_PANEL_FOOTER,
   type SkillPanelRow,
 } from "../runtime/skill-panel-model"
-
-const DEFAULT_MAX_ROWS = 10
 
 export interface SkillPanelProps {
   rows: SkillPanelRow[]
@@ -57,29 +54,27 @@ export function SkillPanel({
   onToggleLoadMode,
   loadMode,
   isActive = true,
-  maxRows = DEFAULT_MAX_ROWS,
+  maxRows = DEFAULT_LIST_PANEL_MAX_ROWS,
   width,
 }: SkillPanelProps) {
   const theme = useTheme()
+  const screenReader = useScreenReader()
   const [query, setQuery] = useState("")
-  const [index, setIndex] = useState(0)
   const boxRef = useRef<DOMElement | null>(null)
 
   const filtered = filterSkillRows(rows, query)
-  const safeIndex = filtered.length > 0 ? Math.min(index, filtered.length - 1) : 0
+  const { index: safeIndex, setIndex, moveBy } = useListPanelCursor(filtered.length)
   const current = filtered[safeIndex]
   const summary = skillSummary(rows)
-
   const win = windowList(filtered.length, safeIndex, maxRows)
-  const visible = filtered.slice(win.start, win.end)
 
-  // Mouse (fullscreen `scroll` only): header = title + filter line (2 rows); a
-  // click opens the row's detail pager (same as Enter).
+  // Header = title + filter line (2 rows); click opens detail pager (same as Enter).
   const handleMouse = usePanelClick({
     boxRef,
     headerRows: 2,
+    borderRows: listPanelBorderRows(screenReader),
     hasAboveMore: win.above > 0,
-    visibleCount: visible.length,
+    visibleCount: win.end - win.start,
     onPick: (offset) => {
       const target = filtered[win.start + offset]
       if (target) {
@@ -87,140 +82,78 @@ export function SkillPanel({
         onShow(target.id)
       }
     },
-    onWheel: (dir) =>
-      setIndex((i) =>
-        dir === "up"
-          ? Math.max(0, Math.min(i, filtered.length - 1) - 1)
-          : Math.min(filtered.length - 1, i + 1)
-      ),
+    onWheel: (dir) => moveBy(dir === "up" ? -1 : 1),
   })
 
-  useModalInput(
-    (input, key) => {
-      if (handleMouse(input)) return
-      if (key.escape) {
-        if (query) {
-          setQuery("")
-          setIndex(0)
-        } else onCancel()
-        return
+  useListPanelInput({
+    isActive,
+    handleMouse,
+    onKey: (input, key) => {
+      if (key.tab || input === " ") {
+        if (current) onToggle(current.id)
+        return true
       }
-      if (key.ctrl && (input === "n" || input === "N")) return onCreate()
-      if (key.ctrl && (input === "x" || input === "X")) {
+      if (!key.ctrl) return
+      const ch = input.toLowerCase()
+      if (ch === "n") return onCreate()
+      if (ch === "x") {
         if (current) onDelete(current.id)
-        return
-      }
-      // Bulk "全开全关": Ctrl+A enables, Ctrl+D disables every row the current
-      // filter shows (so you can filter "claude" then flip just those). With no
-      // filter, that is every skill.
-      if (key.ctrl && (input === "a" || input === "A")) {
+      } else if (ch === "a" || ch === "d") {
         if (filtered.length > 0)
           onSetAll(
             filtered.map((r) => r.id),
-            true
+            ch === "a"
           )
-        return
-      }
-      if (key.ctrl && (input === "d" || input === "D")) {
-        if (filtered.length > 0)
-          onSetAll(
-            filtered.map((r) => r.id),
-            false
-          )
-        return
-      }
-      // Ctrl+T flips the system-prompt cost mode: full bodies ⇄ name-only catalog.
-      if (key.ctrl && (input === "t" || input === "T")) return onToggleLoadMode?.()
-      if (key.upArrow) {
-        setIndex((i) => Math.max(0, Math.min(i, filtered.length - 1) - 1))
-        return
-      }
-      if (key.downArrow) {
-        setIndex((i) => Math.min(filtered.length - 1, i + 1))
-        return
-      }
-      if (key.tab) {
-        if (current) onToggle(current.id)
-        return
-      }
-      if (input === " ") {
-        if (current) onToggle(current.id)
-        return
-      }
-      if (key.return) {
-        if (current) onShow(current.id)
-        return
-      }
-      if (key.backspace || key.delete) {
-        setQuery((q) => q.slice(0, -1))
-        setIndex(0)
-        return
-      }
-      if (input && !key.ctrl && !key.meta && !isMouseSequence(input)) {
-        setQuery((q) => q + input)
-        setIndex(0)
+      } else if (ch === "t") {
+        onToggleLoadMode?.()
       }
     },
-    { isActive }
-  )
+    onNavigate: moveBy,
+    onSelect: () => {
+      if (current) onShow(current.id)
+    },
+    onCancel,
+    filter: {
+      query,
+      onQueryChange: (next) => {
+        setQuery(next)
+        setIndex(0)
+      },
+    },
+  })
 
   return (
-    <Box
-      ref={boxRef}
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={theme.border}
-      paddingX={1}
+    <FilterableListPanel
+      boxRef={boxRef}
       width={width}
-    >
-      <Text bold>
-        Skills · {summary.total}
-        <Text color={theme.muted}>
-          {"  "}
-          {summary.enabled} on
-          {summary.issues > 0 ? ` · ${summary.issues} with issues` : ""}
-          {loadMode ? ` · load: ${loadMode === "name" ? "name-only" : "full"}` : ""}
-        </Text>
-      </Text>
-      <Text>
-        <Text color={theme.muted}>filter: </Text>
-        {query ? (
-          <Text>{query}</Text>
-        ) : (
-          <Text color={theme.muted} dimColor>
-            (all)
+      header={
+        <Text bold>
+          Skills · {summary.total}
+          <Text color={theme.muted}>
+            {"  "}
+            {summary.enabled} on
+            {summary.issues > 0 ? ` · ${summary.issues} with issues` : ""}
+            {loadMode ? ` · load: ${loadMode === "name" ? "name-only" : "full"}` : ""}
           </Text>
-        )}
-      </Text>
-      {filtered.length === 0 ? (
-        <Text color={theme.muted} dimColor>
-          {"  "}no matches
         </Text>
-      ) : (
-        <>
-          {win.above > 0 ? (
-            <Text color={theme.muted} dimColor>{`  ↑ ${win.above} more`}</Text>
-          ) : null}
-          {visible.map((r, i) => {
-            const row = win.start + i
-            const selected = row === safeIndex
-            const badge = skillBadge(r)
-            const hint = skillRowHint(r)
-            return (
-              <Text key={r.id} color={selected ? theme.accent : undefined} bold={selected}>
-                {selected ? "❯ " : "  "}
-                <Text color={theme[badge.token]}>{badge.glyph}</Text>
-                {badge.warn ? <Text color={theme.warning}> ⚠</Text> : null} {r.name}
-                {hint ? <Text color={theme.muted}> · {hint}</Text> : null}
-              </Text>
-            )
-          })}
-          {win.below > 0 ? (
-            <Text color={theme.muted} dimColor>{`  ↓ ${win.below} more`}</Text>
-          ) : null}
-        </>
-      )}
-      <OverlayFooter hint={SKILL_PANEL_FOOTER} />
-    </Box>
+      }
+      filter={{ query, placeholder: "(all)" }}
+      window={win}
+      items={filtered}
+      selectedIndex={safeIndex}
+      renderItem={(r, _row, selected) => {
+        const badge = skillBadge(r)
+        const hint = skillRowHint(r)
+        return (
+          <Text key={r.id} color={selected ? theme.accent : undefined} bold={selected}>
+            {selected ? "❯ " : "  "}
+            <Text color={theme[badge.token]}>{badge.glyph}</Text>
+            {badge.warn ? <Text color={theme.warning}> ⚠</Text> : null} {r.name}
+            {hint ? <Text color={theme.muted}> · {hint}</Text> : null}
+          </Text>
+        )
+      }}
+      footerHints={SKILL_PANEL_FOOTER}
+    />
   )
 }

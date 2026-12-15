@@ -73,9 +73,19 @@ export function createBackendLifecycle<C extends LifecycleConnection>(
   let attempt = 0
   let connection: C | null = null
   let disposed = false
-  // Serializes teardown against an in-flight start, so `dispose` cannot return
-  // before a connect that is still settling has been reclaimed.
-  let inflight: Promise<unknown> | null = null
+  // Track every in-flight connect so concurrent `start()` calls cannot overwrite
+  // a prior promise and let `dispose()` return early before teardown finishes (P56).
+  const inflight = new Set<Promise<unknown>>()
+
+  /** Close the bound session first (broker-first teardown contract). Never throws. */
+  const closeActiveSession = async (): Promise<void> => {
+    if (!deps.closeSession) return
+    try {
+      await deps.closeSession()
+    } catch {
+      // best-effort — the process reclaim below is the authoritative half
+    }
+  }
 
   /** Reclaim a connection that must not stay registered. Never throws. */
   const reclaim = async (target: C): Promise<void> => {
@@ -102,18 +112,26 @@ export function createBackendLifecycle<C extends LifecycleConnection>(
       if (disposed) return null
       attempt += 1
       const mine = attempt
-      // A new attempt supersedes the previous connection — reclaim it rather
-      // than leaking it behind the new one.
+      // A new attempt supersedes the previous connection — close the session
+      // BEFORE disconnecting the process so the broker rejects pending tool
+      // calls cleanly (P56).
       const previous = connection
       connection = null
-      if (previous) await reclaim(previous)
+      if (previous) {
+        await closeActiveSession()
+        await reclaim(previous)
+      }
       const run = deps.connect(mine).then(
         (result) => result,
         () => null
       )
-      inflight = run
-      const result = await run
-      if (inflight === run) inflight = null
+      inflight.add(run)
+      let result: C | null
+      try {
+        result = await run
+      } finally {
+        inflight.delete(run)
+      }
       if (!result) return null
       // The late-registration race: this attempt was cancelled (or disposed)
       // while the process was still coming up. Ignoring the result would leave
@@ -131,21 +149,12 @@ export function createBackendLifecycle<C extends LifecycleConnection>(
       // Stop accepting work first: the session owns the tool-host broker, so
       // closing it rejects pending tool calls and cancels the turn BEFORE the
       // process it was talking to disappears.
-      if (deps.closeSession) {
-        try {
-          await deps.closeSession()
-        } catch {
-          // best-effort — the process reclaim below is the authoritative half
-        }
-      }
-      // Wait out a connect that is still settling, so its result cannot be
-      // registered after we have finished tearing down.
-      if (inflight) {
-        try {
-          await inflight
-        } catch {
-          // handled by `start`
-        }
+      await closeActiveSession()
+      attempt += 1
+      // Wait out any connects still settling, so no result can be registered
+      // after teardown finishes.
+      if (inflight.size > 0) {
+        await Promise.allSettled([...inflight])
       }
       const target = connection
       connection = null

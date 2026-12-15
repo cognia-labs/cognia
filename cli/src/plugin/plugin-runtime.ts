@@ -45,10 +45,13 @@ import {
 
 export { pluginDiscoveryRoots }
 
+export function disabledDiskPlugins(): Set<string> {
+  return readDisabledPlugins(resolveHome(process.env, os.homedir()))
+}
+
 /** Minimal slice of the plugin-runtime store the disabled-set reconciler needs. */
 interface PluginStatusStore {
   plugins: Record<string, { status: string }>
-  setPluginStatus: (id: string, status: "enabled" | "disabled") => void
 }
 
 interface PluginIntentManager {
@@ -57,40 +60,6 @@ interface PluginIntentManager {
     intent: "auto" | "enabled" | "disabled",
     reason?: string
   ): Promise<void>
-}
-
-/** Plugin ids this process forced off, so a later toggle-back-on can restore
- * exactly those (and never force-enable a plugin disabled for other reasons,
- * e.g. a load failure). Reset by {@link __resetPluginRuntimeForTesting}. */
-const forcedDisabled = new Set<string>()
-
-/**
- * Reconcile the plugin store against the CLI's `/plugin disable` set. The store
- * is the source `buildPluginToolsManifest` reads (only `status === "enabled"`
- * plugins surface their tools), but it has no notion of the CLI's file-based
- * disabled overlay — so without this, `/plugin disable X` was inert. We only
- * flip the lightweight status flag. Kept only for compatibility tests and
- * third-party embedders; the production bootstrap uses the canonical manager
- * intent path below so activation-owned resources are actually torn down.
- */
-export function applyDisabledPluginsToStore(
-  disabledIds: Set<string>,
-  store: PluginStatusStore
-): void {
-  // Restore anything we previously forced off that's no longer disabled.
-  for (const id of [...forcedDisabled]) {
-    if (!disabledIds.has(id)) {
-      if (store.plugins[id]?.status === "disabled") store.setPluginStatus(id, "enabled")
-      forcedDisabled.delete(id)
-    }
-  }
-  // Force off every currently-enabled plugin named in the disabled set.
-  for (const id of disabledIds) {
-    if (store.plugins[id]?.status === "enabled") {
-      store.setPluginStatus(id, "disabled")
-      forcedDisabled.add(id)
-    }
-  }
 }
 
 export async function applyDisabledPluginsToManager(
@@ -360,8 +329,10 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
       deps.registerDisk ??
       (async () => {
         const home = resolveHome(process.env, os.homedir())
+        // The supervised adapter registers the entire mixed-runtime graph in one pass.
+        if (isHeadlessHost()) return
         const roots = pluginDiscoveryRoots(process.env, process.cwd(), home)
-        const disabled = readDisabledPlugins(home)
+        const disabled = disabledDiskPlugins()
         const { getPluginManager } = await import("@/lib/plugin/core/manager")
         const { usePluginStore } = await import("@/stores/plugin-runtime")
         const { makeHostManager } = await import("./host-manager")
@@ -484,7 +455,6 @@ export async function stopPluginRuntime(
 export function __resetPluginRuntimeForTesting(): void {
   cached = null
   configuredStartupAdmission = undefined
-  forcedDisabled.clear()
   stopObservingUninstalls?.()
   stopObservingUninstalls = null
   setAuthProviderOwnershipStore(null)

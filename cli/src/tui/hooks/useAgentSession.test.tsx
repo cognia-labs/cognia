@@ -6,6 +6,7 @@ import path from "node:path"
 
 import { sessionRestartNotice, useAgentSession, type CreateSession } from "./useAgentSession"
 import { appendTranscript, readTranscript } from "../../agent/transcript"
+import { readExternalLink, writeExternalLink } from "../../agent/external-session-link"
 import type { SendTurnOptions } from "../../agent/session-runner"
 import { DEFAULT_RESOLVED_CONFIG } from "../../config/schema"
 import type { ResolvedConfig } from "../../config/schema"
@@ -17,7 +18,7 @@ import {
 import type { HookRunner } from "../runtime/hook-runner"
 import type { TuiAction } from "../state/types"
 import { createCheckpointCapture, type CheckpointCapture } from "../runtime/checkpoint-capture"
-import { realCheckpointFs, type CheckpointRestoreReport } from "../runtime/checkpoint-store"
+import { realCheckpointFs, type RewindFilesReport } from "../runtime/checkpoint-store"
 import type {
   AgentEventEnvelope,
   ResolvedAgentExecutionSpec,
@@ -44,11 +45,6 @@ jest.mock("../../worker/workspace-client", () => ({
       ),
     })
   ),
-}))
-
-let nativeCheckpointFlag = false
-jest.mock("@/lib/ai/agent/execution/feature-flags", () => ({
-  getAgentExecutionFlags: () => ({ claudeSdkCheckpoint: nativeCheckpointFlag }),
 }))
 
 const handleRewindFiles = jest.fn()
@@ -111,6 +107,7 @@ function harness(
     /** Make session creation itself fail (e.g. an unknown `--backend` id). */
     flushPendingInput?: () => Promise<void>
     createError?: Error
+    nativeFileCheckpointing?: boolean
     resolvedSpec?: ResolvedAgentExecutionSpec
     canonicalEnvelopes?: AgentEventEnvelope[]
     createCheckpoints?: (getSessionId: () => string) => CheckpointCapture
@@ -119,17 +116,21 @@ function harness(
 ) {
   const actions: TuiAction[] = []
   const dispatch = (a: TuiAction) => actions.push(a)
-  let resolveExecution: ((spec: ResolvedAgentExecutionSpec) => void) | undefined
+  let resolveExecution:
+    ((spec: ResolvedAgentExecutionSpec, nativeFileCheckpointing: boolean) => void) | undefined
   const sendImpl: (prompt: string, options: SendTurnOptions) => Promise<unknown> =
     opts.sendImpl ??
     (async (_prompt, sendOptions) => {
-      if (opts.resolvedSpec) resolveExecution?.(opts.resolvedSpec)
+      if (opts.resolvedSpec)
+        resolveExecution?.(opts.resolvedSpec, opts.nativeFileCheckpointing === true)
       for (const envelope of opts.canonicalEnvelopes ?? []) sendOptions.onEnvelope?.(envelope)
       return result()
     })
   const send = jest.fn(sendImpl)
   const prepareForSubagent = jest.fn(async () => {})
   const close = jest.fn(async () => {})
+  const compact = jest.fn(async (_focus?: string) => {})
+  const invalidateOptions = jest.fn()
   const setPermissionMode = jest.fn(async (mode: string): Promise<string | null> => mode)
   const listThinkingLevels = jest.fn(async () => ["medium", "high", "max"])
   const setThinkingLevel = jest.fn(async (_level: unknown) => "swe-2-high" as string | undefined)
@@ -141,6 +142,8 @@ function harness(
       prepareForSubagent,
       send,
       close,
+      ...(opts.config?.agentBackend === "codex" ? { compact } : {}),
+      invalidateOptions,
       setPermissionMode,
       listThinkingLevels,
       setThinkingLevel,
@@ -156,21 +159,22 @@ function harness(
   const requestCompact = jest.fn(async () => undefined)
   const controlSession = jest.fn(async () => ({}))
   // Inject a fake checkpoint capture so tests never touch the real on-disk store.
-  const restore = jest.fn()
-  const restoreVerified = jest.fn((): CheckpointRestoreReport => ({
+  const rewindFiles = jest.fn((_sessionId: string, _seq: number): RewindFilesReport => ({
     restored: [],
-    conflicts: [],
-    skipped: [],
+    notRestored: [],
   }))
-  const checkpoints = [
-    { seq: 1, label: "first prompt", ts: 1, cellCount: 1, files: [{ absPath: "/a" }] },
+  const detachFrom = jest.fn()
+  const dropFrom = jest.fn()
+  const checkpoints: Array<Record<string, unknown>> = [
+    { seq: 1, segment: 1, label: "first prompt", ts: 1, userTurns: 1, files: [{ absPath: "/a" }] },
   ]
   const capture = {
     beginTurn: jest.fn(),
     onToolCall: jest.fn(),
     onPreMutationFrame: jest.fn(),
+    commit: jest.fn(),
     list: jest.fn(() => checkpoints),
-    store: { restore, restoreVerified },
+    store: { rewindFiles, detachFrom, dropFrom },
   }
   const createCheckpoints = opts.createCheckpoints ?? jest.fn(() => capture as never)
   // Inject an off-disk MCP-log file sink so the `mcp_log`/`log` capture branch
@@ -197,6 +201,8 @@ function harness(
     prepareForSubagent,
     send,
     close,
+    compact,
+    invalidateOptions,
     setPermissionMode,
     listThinkingLevels,
     setThinkingLevel,
@@ -205,13 +211,15 @@ function harness(
     requestCompact,
     controlSession,
     capture,
-    restore,
-    restoreVerified,
+    rewindFiles,
+    detachFrom,
+    dropFrom,
     appendMcpLog,
     fireSidecar: (p: unknown) => {
       for (const h of [...sidecarHandlers]) h(p)
     },
-    resolveExecution: (spec: ResolvedAgentExecutionSpec) => resolveExecution?.(spec),
+    resolveExecution: (spec: ResolvedAgentExecutionSpec) =>
+      resolveExecution?.(spec, opts.nativeFileCheckpointing === true),
     api: () => hook.current,
     unmount,
   }
@@ -462,11 +470,89 @@ describe("useAgentSession", () => {
     fs.rmSync(scratchHome, { recursive: true, force: true })
   })
   beforeEach(() => {
-    nativeCheckpointFlag = false
     createAgentExecutionHandle.mockClear()
     handleCancel.mockClear()
     handleRewindFiles.mockReset().mockResolvedValue({ status: "ready", paths: ["/a"] })
   })
+  it.each(["provider", "backend"])(
+    "rotates the transcript before a %s switch can send again",
+    async (kind) => {
+      const h = harness({ sessionId: "previous" })
+      await act(async () => {
+        await h.api().send("first")
+        const changed =
+          kind === "provider"
+            ? h.api().switchProvider("another-provider", "fresh-model")
+            : h.api().switchBackend("codex")
+        await Promise.all([changed, h.api().send("next")])
+      })
+      const reset = h.actions.find((a) => a.type === "RESET")
+      expect(reset?.sessionId).toBeTruthy()
+      expect(reset?.sessionId).not.toBe("previous")
+      expect(
+        h.actions.findIndex((a) => a.type === "TURN_START" && a.prompt === "next")
+      ).toBeGreaterThan(h.actions.findIndex((a) => a.type === "RESET"))
+      expect(h.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sessionId: reset?.sessionId,
+          config: expect.objectContaining(
+            kind === "provider"
+              ? { provider: "another-provider", model: "fresh-model" }
+              : { agentBackend: "codex" }
+          ),
+        })
+      )
+    }
+  )
+
+  it("replaces the workflow session when switching between two active drafts", async () => {
+    const h = harness()
+    await act(async () => {
+      h.api().enterCopilot("a")
+      await h.api().send("draft A")
+      h.api().enterCopilot("b")
+      await h.api().send("draft B")
+    })
+    expect(h.close).toHaveBeenCalledTimes(1)
+    expect(h.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: "workflow:b",
+        sessionKind: "workflow-editor",
+      })
+    )
+  })
+
+  it("compacts a live external session without posting to the sidecar", async () => {
+    const h = harness({ isLive: true, config: { agentBackend: "codex" } })
+    await act(async () => {
+      await h.api().send("initial")
+      const pending = h.api().compact("preserve URLs")
+      expect(h.requestCompact).not.toHaveBeenCalled()
+      await pending
+    })
+    expect(h.compact).toHaveBeenCalledWith("preserve URLs")
+  })
+
+  it("passes changed settings to the live session as soon as the cache is invalidated", async () => {
+    const h = harness()
+    await act(async () => {
+      await h.api().send("initial")
+      h.api().invalidate({ systemPrompt: "new prompt" })
+    })
+    expect(h.invalidateOptions).toHaveBeenCalledWith({ systemPrompt: "new prompt" })
+  })
+
+  it("discards the native external thread when a conversation is rewound", async () => {
+    const h = harness({ sessionId: "s", config: { agentBackend: "codex" } })
+    await act(async () => {
+      await h.api().send("discard me")
+      writeExternalLink(scratchHome, "s", { backend: "codex", externalSessionId: "old" })
+      expect(readExternalLink(scratchHome, "s")?.externalSessionId).toBe("old")
+      await h.api().forkConversationAt(0, [{ id: "u", kind: "user", text: "x", turn: 0 }])
+    })
+    expect(readExternalLink(scratchHome, "s")).toBeUndefined()
+  })
+
   it("echoes the prompt before render flush, preprocessing and external session creation", async () => {
     let flush!: () => void
     const flushed = new Promise<void>((resolve) => {
@@ -656,6 +742,31 @@ describe("useAgentSession", () => {
     })
     expect(h.appendMcpLog).toHaveBeenCalledWith(
       expect.objectContaining({ message: "connected", server: "github" })
+    )
+  })
+
+  it("keeps a session's MCP log to its own pane and writes a shared line once (S09)", () => {
+    const a = harness({ sessionId: "s-a" })
+    const b = harness({ sessionId: "s-b" })
+    const own = { type: "mcp_log", sessionId: "s-a", level: "info", message: "a's server" }
+    const child = { type: "mcp_log", sessionId: "s-a::sub-1", level: "info", message: "a's child" }
+    const shared = { type: "log", level: "warn", message: "sidecar-wide" }
+    act(() => {
+      // One sidecar bus: every pane hears the same event object.
+      for (const payload of [own, child, shared]) {
+        a.fireSidecar(payload)
+        b.fireSidecar(payload)
+      }
+    })
+    const messages = (h: typeof a) =>
+      h.actions.flatMap((action) =>
+        action.type === "MCP_LOG_APPEND" ? [action.entry.message] : []
+      )
+    expect(messages(a)).toEqual(["a's server", "a's child", "sidecar-wide"])
+    expect(messages(b)).toEqual(["sidecar-wide"])
+    expect(a.appendMcpLog.mock.calls.length + b.appendMcpLog.mock.calls.length).toBe(3)
+    expect(b.appendMcpLog).not.toHaveBeenCalledWith(
+      expect.objectContaining({ message: "a's server" })
     )
   })
 
@@ -895,8 +1006,9 @@ describe("useAgentSession", () => {
     const capture = {
       beginTurn: jest.fn(),
       onToolCall: jest.fn(),
+      commit: jest.fn(),
       list: jest.fn(() => []),
-      store: { restore: jest.fn() },
+      store: { rewindFiles: jest.fn() },
     }
     const { result: hook } = renderHook(() =>
       useAgentSession({
@@ -1208,8 +1320,35 @@ describe("useAgentSession", () => {
     })
   })
 
-  it("changeCwd dispatches SET_CWD and drops the session so the next turn relocates", async () => {
+  it("warns about a mode model outside the provider catalog without changing the selection", () => {
+    const h = harness({
+      config: {
+        provider: "deepseek",
+        providers: {},
+        agentMode: "reviewer",
+        agentModeModel: "claude-sonnet-4-6",
+      },
+    })
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message: expect.stringMatching(/deepseek.*claude-sonnet-4-6/),
+    })
+  })
+
+  it("sets the mode model before the next session starts", async () => {
     const h = harness()
+    await act(async () => {
+      await h.api().switchAgentMode("reviewer", "reviewer-model")
+    })
+    expect(h.actions).toContainEqual({
+      type: "SET_AGENT_MODE",
+      modeId: "reviewer",
+      modeModel: "reviewer-model",
+    })
+  })
+
+  it("changeCwd starts a new session in the new workspace (S06)", async () => {
+    const h = harness({ sessionId: "ses-old-workspace" })
     await act(async () => {
       await h.api().send("hi")
     })
@@ -1218,6 +1357,19 @@ describe("useAgentSession", () => {
     })
     expect(h.actions).toContainEqual({ type: "SET_CWD", cwd: "/new/dir" })
     expect(h.close).toHaveBeenCalled()
+    const reset = h.actions.find(
+      (action): action is { type: "RESET"; sessionId: string } => action.type === "RESET"
+    )
+    expect(reset?.sessionId).toBeTruthy()
+    expect(reset?.sessionId).not.toBe("ses-old-workspace")
+    await act(async () => {
+      await h.api().send("in the new workspace")
+    })
+    const created = (h.create as jest.Mock).mock.calls.map(([params]) => params)
+    expect(created.at(-1)).toMatchObject({
+      sessionId: reset!.sessionId,
+      config: expect.objectContaining({ cwd: "/new/dir" }),
+    })
   })
 
   it("switchMode mutates a LIVE session in place without dropping it (context preserved)", async () => {
@@ -1329,6 +1481,27 @@ describe("useAgentSession", () => {
     })
   })
 
+  it("keeps the next send on the shown session when resuming another fails (S08)", async () => {
+    const h = harness({ sessionId: "ses-shown" })
+    const create = h.create as jest.Mock
+    create.mockImplementationOnce(() => {
+      throw new Error("backend unavailable")
+    })
+    await act(async () => {
+      await expect(
+        h.api().resume("ses-broken", [{ id: "r0", kind: "user", text: "old" }])
+      ).rejects.toThrow("backend unavailable")
+    })
+    expect(h.actions).not.toContainEqual({ type: "RESET", sessionId: "ses-broken" })
+    await act(async () => {
+      await h.api().send("next")
+    })
+    expect(create.mock.calls.map(([params]) => params.sessionId)).toEqual([
+      "ses-broken",
+      "ses-shown",
+    ])
+  })
+
   it("resolvePermission resolves the gate and closes the overlay", () => {
     const h = harness()
     act(() => {
@@ -1356,8 +1529,9 @@ describe("useAgentSession", () => {
     const capture = {
       beginTurn: jest.fn(),
       onToolCall: jest.fn(),
+      commit: jest.fn(),
       list: jest.fn(() => []),
-      store: { restore: jest.fn() },
+      store: { rewindFiles: jest.fn() },
     }
     const { result: hook } = renderHook(() =>
       useAgentSession({
@@ -1396,8 +1570,9 @@ describe("useAgentSession", () => {
     const capture = {
       beginTurn: jest.fn(),
       onToolCall: jest.fn(),
+      commit: jest.fn(),
       list: jest.fn(() => []),
-      store: { restore: jest.fn() },
+      store: { rewindFiles: jest.fn() },
     }
     const { result: hook } = renderHook(() =>
       useAgentSession({
@@ -1440,8 +1615,9 @@ describe("useAgentSession", () => {
     const capture = {
       beginTurn: jest.fn(),
       onToolCall: jest.fn(),
+      commit: jest.fn(),
       list: jest.fn(() => []),
-      store: { restore: jest.fn() },
+      store: { rewindFiles: jest.fn() },
     }
     const { result: hook } = renderHook(() =>
       useAgentSession({
@@ -1523,6 +1699,18 @@ describe("useAgentSession", () => {
       type: "NOTICE",
       message: "Nothing to compact yet — send a message first.",
     })
+  })
+
+  it("resumes idle Claude for a focused manual compaction", async () => {
+    const h = harness({ isLive: false, resolvedSpec: nativeSpec() })
+    await act(async () => {
+      await h.api().send("first")
+    })
+    await act(async () => {
+      await h.api().compact("retain the tests")
+    })
+    expect(h.send).toHaveBeenLastCalledWith("/compact retain the tests", expect.anything())
+    expect(h.requestCompact).not.toHaveBeenCalled()
   })
 
   it("compact sends the control message and renders the boundary on a live session", async () => {
@@ -1719,55 +1907,66 @@ describe("useAgentSession", () => {
     const checkpoints = resumed.list()
     expect(checkpoints).toHaveLength(1)
     expect(checkpoints[0].label).toBe("edit last.txt")
-    resumed.store.restore(checkpoints[0], { files: true, conversation: false })
+    resumed.store.rewindFiles("s", checkpoints[0]!.seq)
     expect(fs.readFileSync(file, "utf8")).toBe("before the final turn\n")
   })
 
   it("listCheckpoints maps the capture's checkpoints", () => {
     const h = harness()
     expect(h.api().listCheckpoints()).toEqual([
-      { seq: 1, label: "first prompt", ts: 1, cellCount: 1, fileCount: 1 },
+      { seq: 1, label: "first prompt", ts: 1, fileCount: 1, filesOnly: false },
     ])
   })
 
-  it("rewind files restores the file shadows via version-checked restoreVerified without touching the conversation", async () => {
-    const h = harness()
+  it("rewind files undoes that turn and every later one without touching the conversation", async () => {
+    const h = harness({ sessionId: "s" })
     await act(async () => {
       await h.api().rewind(1, "files", [])
     })
-    expect(h.restoreVerified).toHaveBeenCalledWith(expect.objectContaining({ seq: 1 }), {
-      files: true,
-      conversation: false,
-    })
+    expect(h.rewindFiles).toHaveBeenCalledWith("s", 1)
+    expect(h.dropFrom).not.toHaveBeenCalled()
     expect(h.actions.some((a) => a.type === "LOAD_CELLS")).toBe(false)
   })
 
-  it("rewind files protects subsequent user edits and reports version conflicts", async () => {
-    const h = harness()
-    h.restoreVerified.mockReturnValue({
+  it("rewind files reports the paths it kept because the user changed them", async () => {
+    const h = harness({ sessionId: "s" })
+    h.rewindFiles.mockReturnValue({
       restored: [],
-      conflicts: [
-        {
-          absPath: "/w/user-edited.ts",
-          expectedAfterSha256: "aaa",
-          actualSha256: "bbb",
-          reason:
-            "file changed on disk after this checkpoint; refusing to overwrite subsequent edits",
-        },
-      ],
-      skipped: [],
+      notRestored: [{ absPath: "/w/user-edited.ts", reason: "changed" }],
     })
     await act(async () => {
       await h.api().rewind(1, "files", [])
     })
-    expect(h.restoreVerified).toHaveBeenCalledWith(expect.objectContaining({ seq: 1 }), {
-      files: true,
-      conversation: false,
-    })
     expect(h.actions).toContainEqual({
       type: "NOTICE",
-      message:
-        "Not restored: /w/user-edited.ts (file changed on disk after this checkpoint; refusing to overwrite subsequent edits).",
+      message: "Not restored: /w/user-edited.ts (changed since that turn; kept).",
+      severity: "warn",
+    })
+  })
+
+  it("rewind refuses while a turn is running", async () => {
+    let finish!: () => void
+    const h = harness({
+      sessionId: "s",
+      sendImpl: () => new Promise((resolve) => (finish = () => resolve(result()))),
+    })
+    let running!: Promise<unknown>
+    act(() => {
+      running = h.api().send("long turn")
+    })
+    await waitFor(() => expect(h.send).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await h.api().rewind(1, "both", [])
+    })
+    expect(h.rewindFiles).not.toHaveBeenCalled()
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message: "A turn is running. Stop it first (Esc), then rewind.",
+      severity: "warn",
+    })
+    await act(async () => {
+      finish()
+      await running
     })
   })
 
@@ -1811,7 +2010,7 @@ describe("useAgentSession", () => {
     })
     expect(h.actions).toContainEqual({
       type: "NOTICE",
-      message: "Restored 1 file from partial patch snapshot rec-abc-1234.",
+      message: "Restored 1 file(s) from partial patch snapshot rec-abc-1234.",
     })
     expect(h.actions).toContainEqual({
       type: "NOTICE",
@@ -1820,20 +2019,73 @@ describe("useAgentSession", () => {
     })
   })
 
-  it("rewind conversation truncates cells and reloads them on a live session", async () => {
-    const h = harness()
-    await act(async () => {
-      await h.api().send("hi") // create the session so a sessionId exists
-    })
+  it("rewind conversation cuts the transcript at the checkpoint's persisted boundary (R06)", async () => {
+    const h = harness({ sessionId: "s-cut" })
+    appendTranscript(scratchHome, "s-cut", { role: "user", content: "a" })
+    appendTranscript(scratchHome, "s-cut", { role: "assistant", content: "b" })
+    appendTranscript(scratchHome, "s-cut", { role: "user", content: "c" })
+    appendTranscript(scratchHome, "s-cut", { role: "assistant", content: "d" })
+    // Live view: a tool cell and a failed send that never reached the transcript.
     const cells = [
-      { id: "1", kind: "user", text: "a" },
+      { id: "1", kind: "user", text: "a", turn: 0 },
+      { id: "t", kind: "notice", message: "tool" },
       { id: "2", kind: "assistant", raw: "b" },
-    ] as never
+      { id: "f", kind: "user", text: "failed", turn: 1 },
+      { id: "3", kind: "user", text: "c", turn: 1 },
+      { id: "4", kind: "assistant", raw: "d" },
+    ] as never as Parameters<ReturnType<typeof h.api>["rewind"]>[2]
     await act(async () => {
       await h.api().rewind(1, "conversation", cells)
     })
-    // cellCount 1 → only the first cell is kept.
-    expect(h.actions).toContainEqual({ type: "LOAD_CELLS", cells: [cells[0]] })
+    expect(readTranscript(scratchHome, "s-cut").map((e) => e.content)).toEqual(["a", "b"])
+    expect(h.actions).toContainEqual({ type: "LOAD_CELLS", cells: cells.slice(0, 3) })
+    expect(h.detachFrom).toHaveBeenCalledWith("s-cut", 1)
+    expect(h.rewindFiles).not.toHaveBeenCalled()
+  })
+
+  it("rewind both restores files, drops the later checkpoints and cuts the conversation", async () => {
+    const h = harness({ sessionId: "s-both" })
+    appendTranscript(scratchHome, "s-both", { role: "user", content: "a" })
+    appendTranscript(scratchHome, "s-both", { role: "user", content: "c" })
+    await act(async () => {
+      await h.api().rewind(1, "both", [])
+    })
+    expect(h.rewindFiles).toHaveBeenCalledWith("s-both", 1)
+    expect(h.dropFrom).toHaveBeenCalledWith("s-both", 1)
+    expect(readTranscript(scratchHome, "s-both").map((e) => e.content)).toEqual(["a"])
+  })
+
+  it("rewind keeps a detached checkpoint to its files", async () => {
+    const h = harness({ sessionId: "s" })
+    ;(h.capture.list as jest.Mock).mockReturnValue([
+      { seq: 2, segment: 2, label: "gone", ts: 2, userTurns: 3, files: [], detached: true },
+    ])
+    expect(h.api().listCheckpoints()[0]).toMatchObject({ seq: 2, filesOnly: true })
+    await act(async () => {
+      await h.api().rewind(2, "conversation", [])
+    })
+    expect(h.actions).toContainEqual(
+      expect.objectContaining({
+        type: "NOTICE",
+        message: expect.stringContaining("/rewind files 2"),
+      })
+    )
+    await act(async () => {
+      await h.api().rewind(2, "files", [])
+    })
+    expect(h.rewindFiles).toHaveBeenCalledWith("s", 2)
+  })
+
+  it("stamps each turn with its persisted position and commits the checkpoint at turn end", async () => {
+    const h = harness({ sessionId: "s-stamp" })
+    appendTranscript(scratchHome, "s-stamp", { role: "user", content: "earlier" })
+    appendTranscript(scratchHome, "s-stamp", { role: "assistant", content: "reply" })
+    await act(async () => {
+      await h.api().send("next")
+    })
+    expect(h.actions).toContainEqual({ type: "TURN_START", prompt: "next", turn: 1 })
+    expect(h.capture.beginTurn).toHaveBeenCalledWith(1, "next")
+    expect(h.capture.commit).toHaveBeenCalledTimes(1)
   })
 
   it("feeds the session's pre-mutation snapshot frames into the checkpoint capture", async () => {
@@ -1853,61 +2105,72 @@ describe("useAgentSession", () => {
   })
 
   it("rewind names the files it could not restore", async () => {
-    const h = harness()
-    ;(h.capture.list as jest.Mock).mockReturnValue([
-      {
-        seq: 3,
-        label: "big",
-        ts: 1,
-        cellCount: 0,
-        files: [],
-        unrestorable: [{ absPath: "/w/huge.bin", reason: "too-large" }],
-      },
-    ])
+    const h = harness({ sessionId: "s" })
+    h.rewindFiles.mockReturnValue({
+      restored: [],
+      notRestored: [
+        { absPath: "/w/huge.bin", reason: "too-large" },
+        { absPath: "/w/out", reason: "not-empty" },
+      ],
+    })
     await act(async () => {
-      await h.api().rewind(3, "files", [])
+      await h.api().rewind(1, "files", [])
     })
     expect(h.actions).toContainEqual({
       type: "NOTICE",
-      message: "Not restored: /w/huge.bin (too large to snapshot).",
+      message:
+        "Not restored: /w/huge.bin (too large to snapshot), /w/out (directory holds files the checkpoint never saw; kept).",
+      severity: "warn",
     })
   })
 
   it("rewind refuses a checkpoint number shared by two stored checkpoints", async () => {
-    const h = harness()
+    const h = harness({ sessionId: "s" })
     ;(h.capture.list as jest.Mock).mockReturnValue([
-      { seq: 1, label: "after restart", ts: 2, cellCount: 2, files: [] },
-      {
-        seq: 1,
-        label: "edit",
-        ts: 1,
-        cellCount: 0,
-        files: [{ absPath: "/w/a", shadowPath: "/s" }],
-      },
+      { seq: 1, segment: 3, label: "after restart", ts: 2, userTurns: 2, files: [] },
+      { seq: 1, segment: 0, label: "edit", ts: 1, userTurns: 0, files: [] },
     ])
     await act(async () => {
       await h.api().rewind(1, "files", [])
     })
-    expect(h.restore).not.toHaveBeenCalled()
-    expect(h.restoreVerified).not.toHaveBeenCalled()
+    expect(h.rewindFiles).not.toHaveBeenCalled()
     expect(h.actions).toContainEqual({
       type: "NOTICE",
       message:
-        "Checkpoint #1 matches 2 checkpoints from earlier runs of this session, so nothing was restored.",
+        "Checkpoint #1 matches 2 checkpoints written by different runs of this session, so nothing was restored.",
+      severity: "warn",
     })
   })
 
   it("rewind notices when the checkpoint is missing", async () => {
-    const h = harness()
+    const h = harness({ sessionId: "s" })
     await act(async () => {
       await h.api().rewind(99, "both", [])
     })
-    expect(h.actions).toContainEqual({ type: "NOTICE", message: "Checkpoint #99 not found." })
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message: "Checkpoint #99 not found.",
+      severity: "warn",
+    })
+  })
+
+  it("keeps local file history when only the checkpoint child flag is enabled", async () => {
+    const { claudeSdkRolloutOptions } = await import("@/lib/ai/agent/execution/claude-sdk-options")
+    const sdk = claudeSdkRolloutOptions({ claudeSdkParityV1: false, claudeSdkCheckpoint: true })
+    const h = harness({
+      resolvedSpec: nativeSpec(),
+      nativeFileCheckpointing: sdk?.enableFileCheckpointing,
+      canonicalEnvelopes: [userReplayEnvelope()],
+    })
+    await act(async () => {
+      await h.api().send("Local prompt")
+    })
+    expect(h.api().listCheckpoints()[0]).toMatchObject({ seq: 1, label: "first prompt" })
   })
 
   it("uses native user-replay checkpoints exclusively when the frozen session enables them", async () => {
-    nativeCheckpointFlag = true
     const h = harness({
+      nativeFileCheckpointing: true,
       resolvedSpec: nativeSpec(),
       canonicalEnvelopes: [userReplayEnvelope()],
     })
@@ -1917,19 +2180,97 @@ describe("useAgentSession", () => {
 
     expect(h.capture.onToolCall).not.toHaveBeenCalled()
     expect(h.api().listCheckpoints()).toEqual([
-      expect.objectContaining({ seq: 0, label: "Native prompt", fileCount: 0 }),
+      expect.objectContaining({ seq: 0, label: "Native prompt", fileCount: 0, filesOnly: false }),
     ])
+
+    await act(async () => {
+      await h.api().rewind(0, "files", [])
+    })
+    expect(handleRewindFiles).toHaveBeenCalledWith("user-message-1", { dryRun: false })
+    expect(h.rewindFiles).not.toHaveBeenCalled()
+    expect(h.actions).toContainEqual(
+      expect.objectContaining({
+        type: "NOTICE",
+        message: "Rewound files to #0 — Native prompt. The conversation was kept.",
+      })
+    )
+  })
+
+  const nativeReply = (content: string, sdkEntryId?: string) => ({
+    role: "assistant" as const,
+    content,
+    meta: {
+      runtimeHistory: {
+        version: 1,
+        runtime: "claude-agent-sdk",
+        provider: "anthropic",
+        sdkSessionId: "sdk-a",
+        ...(sdkEntryId ? { sdkEntryId } : {}),
+      },
+    },
+  })
+
+  it("rewinds a native checkpoint's files and forks the conversation at the kept reply (R08)", async () => {
+    const sid = "s-native-both"
+    appendTranscript(scratchHome, sid, { role: "user", content: "a" })
+    appendTranscript(scratchHome, sid, nativeReply("b", "entry-b"))
+    const h = harness({
+      sessionId: sid,
+      nativeFileCheckpointing: true,
+      resolvedSpec: nativeSpec(),
+      canonicalEnvelopes: [userReplayEnvelope()],
+    })
+    await act(async () => {
+      await h.api().send("Native prompt")
+    })
+    appendTranscript(scratchHome, sid, { role: "user", content: "Native prompt" })
+    appendTranscript(scratchHome, sid, nativeReply("c", "entry-c"))
 
     await act(async () => {
       await h.api().rewind(0, "both", [])
     })
     expect(handleRewindFiles).toHaveBeenCalledWith("user-message-1", { dryRun: false })
-    expect(h.restore).not.toHaveBeenCalled()
-    expect(h.restoreVerified).not.toHaveBeenCalled()
+    const kept = readTranscript(scratchHome, sid, undefined, "stored")
+    expect(kept.map((e) => e.content)).toEqual(["a", "b"])
+    expect(kept[1]!.meta?.runtimeHistory).toMatchObject({ resumeAt: "entry-b" })
     expect(h.actions).toContainEqual(
       expect.objectContaining({
         type: "NOTICE",
-        message: expect.stringContaining("conversation history was not changed"),
+        message: "Rewound files and conversation to #0 — Native prompt.",
+      })
+    )
+  })
+
+  it("refuses a native cut it cannot fork before touching any file (R08)", async () => {
+    const sid = "s-native-refuse"
+    appendTranscript(scratchHome, sid, { role: "user", content: "a" })
+    appendTranscript(scratchHome, sid, nativeReply("b"))
+    const h = harness({
+      sessionId: sid,
+      nativeFileCheckpointing: true,
+      resolvedSpec: nativeSpec(),
+      canonicalEnvelopes: [userReplayEnvelope()],
+    })
+    await act(async () => {
+      await h.api().send("Native prompt")
+    })
+    appendTranscript(scratchHome, sid, { role: "user", content: "Native prompt" })
+    handleRewindFiles.mockClear()
+
+    await act(async () => {
+      await h.api().rewind(0, "both", [])
+    })
+    expect(handleRewindFiles).not.toHaveBeenCalled()
+    expect(readTranscript(scratchHome, sid).map((e) => e.content)).toEqual([
+      "a",
+      "b",
+      "Native prompt",
+    ])
+    expect(h.actions).toContainEqual(
+      expect.objectContaining({
+        type: "NOTICE",
+        message: expect.stringContaining("can't be cut back to that turn"),
+        severity: "warn",
       })
     )
   })
@@ -1960,30 +2301,32 @@ describe("useAgentSession", () => {
   })
 
   it("forkConversationAt truncates to the kept cells and re-mints the session", async () => {
-    const h = harness()
+    const h = harness({ sessionId: "s-fork" })
     await act(async () => {
       await h.api().send("hi") // create the session so a sessionId exists
     })
     const cells = [
-      { id: "1", kind: "user", text: "a" },
+      { id: "1", kind: "user", text: "a", turn: 0 },
       { id: "2", kind: "assistant", raw: "b" },
-      { id: "3", kind: "user", text: "c" },
-    ] as never
+      { id: "3", kind: "user", text: "c", turn: 1 },
+    ] as never as Parameters<ReturnType<typeof h.api>["forkConversationAt"]>[1]
     // The on-disk transcript of that session: the kept turn's assistant entry
     // carries the provider snapshot the next turn resumes from.
     const runtimeHistory = { version: 1, runtime: "ai-sdk", provider: "p", messages: [] }
-    appendTranscript(scratchHome, "s", { role: "user", content: "a" })
-    appendTranscript(scratchHome, "s", {
+    appendTranscript(scratchHome, "s-fork", { role: "user", content: "a" })
+    appendTranscript(scratchHome, "s-fork", {
       role: "assistant",
       content: "b",
       meta: { runtimeHistory },
     })
-    appendTranscript(scratchHome, "s", { role: "user", content: "c" })
-    appendTranscript(scratchHome, "s", { role: "assistant", content: "d" })
+    appendTranscript(scratchHome, "s-fork", { role: "user", content: "c" })
+    appendTranscript(scratchHome, "s-fork", { role: "assistant", content: "d" })
+    let cut = false
     await act(async () => {
-      await h.api().forkConversationAt(2, cells)
+      cut = await h.api().forkConversationAt(2, cells)
     })
-    const onDisk = readTranscript(scratchHome, "s")
+    expect(cut).toBe(true)
+    const onDisk = readTranscript(scratchHome, "s-fork")
     expect(onDisk.map((entry) => entry.content)).toEqual(["a", "b"])
     expect(onDisk[1]!.meta).toEqual({ runtimeHistory })
     // Keeps the first two cells, drops the rest, and resets onto the same id.
@@ -1993,12 +2336,40 @@ describe("useAgentSession", () => {
     expect((h.create as jest.Mock).mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 
-  it("forkConversationAt is a no-op without an active session", async () => {
-    const h = harness()
+  it("forkConversationAt still cuts after a model switch left nothing live (R07)", async () => {
+    const h = harness({ sessionId: "s-model" })
     await act(async () => {
-      await h.api().forkConversationAt(0, [])
+      await h.api().send("a")
     })
+    await act(async () => {
+      await h.api().switchModel("other-model") // drops the live session
+    })
+    appendTranscript(scratchHome, "s-model", { role: "user", content: "a" })
+    appendTranscript(scratchHome, "s-model", { role: "assistant", content: "b" })
+    const cells = [
+      { id: "1", kind: "user", text: "a", turn: 0 },
+      { id: "2", kind: "assistant", raw: "b" },
+    ] as never as Parameters<ReturnType<typeof h.api>["forkConversationAt"]>[1]
+    let cut = false
+    await act(async () => {
+      cut = await h.api().forkConversationAt(0, cells)
+    })
+    expect(cut).toBe(true)
+    expect(readTranscript(scratchHome, "s-model")).toEqual([])
+    expect(h.actions).toContainEqual({ type: "LOAD_CELLS", cells: [] })
+  })
+
+  it("forkConversationAt refuses a cell that is not a persisted turn", async () => {
+    const h = harness({ sessionId: "s" })
+    let cut = true
+    await act(async () => {
+      cut = await h
+        .api()
+        .forkConversationAt(0, [{ id: "x", kind: "user", text: "projected" }] as never)
+    })
+    expect(cut).toBe(false)
     expect(h.actions.some((a) => a.type === "LOAD_CELLS")).toBe(false)
+    expect(h.actions).toContainEqual(expect.objectContaining({ type: "NOTICE", severity: "warn" }))
   })
 })
 
@@ -2090,8 +2461,9 @@ it.each(["completed", "failed", "cancelled"] as const)(
           ({
             beginTurn,
             onToolCall: jest.fn(),
+            commit: jest.fn(),
             list: () => [],
-            store: { restore: jest.fn() },
+            store: { rewindFiles: jest.fn() },
           }) as never,
       })
     )

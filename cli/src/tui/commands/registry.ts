@@ -23,7 +23,7 @@ import {
 } from "../state/selectors"
 import { aboutLine, buildToolCatalogEntries } from "./builtins"
 import { buildCommandHelpDocument } from "./command-help"
-import { settingsSections } from "../runtime/settings-sections"
+import { resolveSettingsEntryTarget, settingsSections } from "../runtime/settings-sections"
 import { collectProviderOptions } from "./provider-options"
 import { rt } from "./runtime-handler"
 import { statusbarCommand } from "./statusbar-command"
@@ -40,7 +40,7 @@ import type { CommandDescriptor, CommandEffect } from "./types"
 import { cellToTerminalBlock, VERBATIM_RENDER_PREFS } from "../render/cell-terminal-block"
 
 /** Settings fields edited via the panel's single-field form (`/settings <field> <value>`). */
-const SETTINGS_FORM_FIELDS = [
+export const SETTINGS_FORM_FIELDS = [
   "systemPrompt",
   "skillDirs",
   "allowedTools",
@@ -59,25 +59,29 @@ export const CORE_COMMANDS: CommandDescriptor[] = [
     aliases: ["config"],
     description: "open the unified settings panel",
     category: "config",
+    argumentHint: "[section | search]",
     handler: (ctx) => {
       // `/settings <field> <value>` applies a file-only field from the panel's
-      // single-field form; bare `/settings` opens the panel.
+      // single-field form; `/settings <section|query>` jumps or filters.
       const args = ctx.args.trim()
       if (args) {
-        const [field, ...rest] = args.split(/\s+/)
+        const [field] = args.split(/\s+/, 1)
         if ((SETTINGS_FORM_FIELDS as readonly string[]).includes(field)) {
-          return { kind: "settingsSet", field, value: rest.join(" ") }
+          return { kind: "settingsSet", field, value: args.slice(field.length).trimStart() }
         }
       }
+      const sections = settingsSections(ctx.config, ctx.state.backendCapabilities)
+      const target = resolveSettingsEntryTarget(sections, args)
       return {
         kind: "openOverlay",
         overlay: {
           kind: "settings",
           // Capabilities come from state so rows that cannot reach the hosting
           // agent are marked unavailable with a reason rather than presented live.
-          sections: settingsSections(ctx.config, ctx.state.backendCapabilities),
-          section: 0,
+          sections,
+          section: target.section,
           index: 0,
+          ...(target.query ? { query: target.query } : {}),
         },
       }
     },
@@ -201,6 +205,18 @@ export const CORE_COMMANDS: CommandDescriptor[] = [
   agentModeCommand,
   backendCommand,
   layoutCommand,
+  {
+    name: "sidebar",
+    description: "toggle or focus the session sidebar",
+    category: "config",
+    argumentHint: "[on | off | toggle | focus]",
+    handler: ({ args }) => {
+      const action = args.trim().toLowerCase() || "toggle"
+      return action === "on" || action === "off" || action === "toggle" || action === "focus"
+        ? { kind: "sidebar", action }
+        : { kind: "notice", message: "/sidebar [on | off | toggle | focus]" }
+    },
+  },
   mouseCommand,
   selectCommand,
   ...editorCommands,
@@ -340,10 +356,17 @@ export const CORE_COMMANDS: CommandDescriptor[] = [
       const tokens = ctx.args.trim().split(/\s+/).filter(Boolean)
       const valueAfter = (flag: string): string | undefined => {
         const index = tokens.indexOf(flag)
-        return index >= 0 ? tokens[index + 1] : undefined
+        if (index < 0) return undefined
+        const next = tokens[index + 1]
+        // Reject another `--flag` consumed as a missing value (P41).
+        return next && !next.startsWith("--") ? next : undefined
       }
-      const targetId =
-        valueAfter("--target") ?? (!tokens[0]?.startsWith("--") ? tokens[0] : undefined)
+      const hasTargetFlag = tokens.includes("--target")
+      const targetId = hasTargetFlag
+        ? valueAfter("--target")
+        : !tokens[0]?.startsWith("--")
+          ? tokens[0]
+          : undefined
       if (!targetId) {
         return { kind: "notice", message: "Usage: /attach --target <id> [--session <id>]" }
       }
@@ -453,9 +476,45 @@ export function registerCommands(descs: CommandDescriptor[]): void {
   for (const d of descs) registerCommand(d)
 }
 
-/** All registered commands, in registration order. */
+/**
+ * The active project's own commands (`.claude/commands` prompt templates). A
+ * separate layer, replaced whole when the active pane's project changes, so
+ * two projects' commands of one name never mix. Built-in names win.
+ */
+let projectCommands = new Map<string, CommandDescriptor>()
+
+/**
+ * Make `descs` the project commands lookups see, dropping any whose name a
+ * built-in already owns. Returns the ones that took effect.
+ */
+export function setProjectCommands(descs: readonly CommandDescriptor[]): CommandDescriptor[] {
+  const next = new Map<string, CommandDescriptor>()
+  for (const desc of descs) {
+    const name = desc.name.toLowerCase()
+    if (next.has(name)) continue
+    if (registry.has(name) || aliasIndex.has(name)) {
+      // Disambiguate custom commands that collide with built-in names (e.g.
+      // `review.md` → `/project:review` or `/user:review`, P43) instead of
+      // silently dropping them.
+      const scope =
+        ((desc as unknown as Record<string, unknown>).__scope as string | undefined) === "user"
+          ? "user"
+          : "project"
+      const namespaced = `${scope}:${name}`
+      if (!registry.has(namespaced) && !aliasIndex.has(namespaced) && !next.has(namespaced)) {
+        next.set(namespaced, { ...desc, name: namespaced })
+      }
+      continue
+    }
+    next.set(name, desc)
+  }
+  projectCommands = next
+  return [...next.values()]
+}
+
+/** All registered commands, in registration order, then the project's own. */
 export function listCommands(): CommandDescriptor[] {
-  return [...registry.values()]
+  return [...registry.values(), ...projectCommands.values()]
 }
 
 /** Registered commands the palette + `/help` should show (drops `hidden`). */
@@ -469,12 +528,13 @@ export function getCommand(name: string): CommandDescriptor | undefined {
   const direct = registry.get(lower)
   if (direct) return direct
   const aliased = aliasIndex.get(lower)
-  return aliased ? registry.get(aliased) : undefined
+  return aliased ? registry.get(aliased) : projectCommands.get(lower)
 }
 
 function seedCore(): void {
   registry.clear()
   aliasIndex.clear()
+  projectCommands = new Map()
   for (const c of CORE_COMMANDS) registerCommand(c)
 }
 

@@ -1,11 +1,15 @@
 /**
  * @jest-environment node
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { McpServer, SendOptions } from "@cognia/agent-config-types"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 
 import { createCliContextAssembler, prependTextBlock, twinContextBlock } from "./session-context"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../config/schema"
+import { configureCliLogging } from "../config/cli-logging"
 import { CliDbSnapshotError } from "../db/bootstrap"
 import type { AgentSummary } from "./discover-agents"
 import { DISPATCH_AGENT_TOOL_NAME } from "@/lib/ai/agent/execution/delegation/dispatch-agent-tool"
@@ -79,6 +83,28 @@ function makeAssembler(
   })
 }
 
+it("does not call the twin bridge in minimal and re-resolves after a mode change", async () => {
+  const fetchTwin = jest.fn(async () => twin({ stable: "persona", dynamic: "recall" }))
+  const config = cfg({
+    engine: "ai-sdk",
+    engineMode: "minimal",
+    twin: { enabled: true, characterId: "twin" },
+  })
+  const assembler = makeAssembler(
+    { fetchTwin, resolveOptions: async (ctx) => ({ engineMode: ctx.session?.engineMode }) },
+    config
+  )
+  const first = await assembler.resolveSession()
+  expect(first.sendOptions.engineMode).toBe("minimal")
+  const turn = await assembler.resolveTurn("hi", first)
+  expect(turn.dynamicTwinContext).toBeUndefined()
+  expect(fetchTwin).not.toHaveBeenCalled()
+  assembler.invalidate({ engineMode: "enhanced" })
+  const second = await assembler.resolveSession()
+  expect(second.sendOptions.engineMode).toBe("enhanced")
+  expect((await assembler.resolveTurn("hello", second)).dynamicTwinContext).toBe("recall")
+})
+
 describe("createCliContextAssembler — session context", () => {
   it("carries the resolver's injected resource scope without treating it as a user-selected skill", async () => {
     const scope = {
@@ -99,7 +125,7 @@ describe("createCliContextAssembler — session context", () => {
   })
 
   it.each([true, false])(
-    "includes injected workflow resources in the advertised schema with an OCR catalog=%s",
+    "scopes workflow resources at runtime under static loader schemas with an OCR catalog=%s",
     async (withCatalog) => {
       const assembler = makeAssembler({
         sessionKind: "workflow-editor",
@@ -119,20 +145,24 @@ describe("createCliContextAssembler — session context", () => {
         },
       })
       const session = await assembler.resolveSession()
+      expect(session.skillLoadScope?.allowedSkillIds).toEqual([
+        "skill_builtin_workflow_authoring",
+        ...(withCatalog ? ["skill_builtin_ocr_extraction"] : []),
+      ])
+      expect(session.activeSkillIds).toEqual(withCatalog ? ["skill_builtin_ocr_extraction"] : [])
       const tools = session.sendOptions.pluginTools ?? []
       const resource = tools.find((tool) => tool.name === LOAD_SKILL_RESOURCE_TOOL_NAME)
       expect(resource).toBeDefined()
       const resourceSchema = resource!.jsonSchema as {
-        properties: { skill_id: { enum: string[] } }
+        properties: { skill_id: { type: string; enum?: string[] } }
       }
-      expect(resourceSchema.properties.skill_id.enum).toContain("builtin:workflow-authoring")
-      expect(resourceSchema.properties.skill_id.enum).not.toContain("builtin:github-delivery")
+      expect(resourceSchema.properties.skill_id.type).toBe("string")
+      expect(resourceSchema.properties.skill_id.enum).toBeUndefined()
       const body = tools.find((tool) => tool.name === LOAD_SKILL_TOOL_NAME)
       if (withCatalog) {
-        expect(
-          (body!.jsonSchema as { properties: { skill_id: { enum: string[] } } }).properties.skill_id
-            .enum
-        ).toEqual(["skill_builtin_ocr_extraction"])
+        const bodySchema = body!.jsonSchema as typeof resourceSchema
+        expect(bodySchema.properties.skill_id.type).toBe("string")
+        expect(bodySchema.properties.skill_id.enum).toBeUndefined()
       } else {
         expect(body).toBeUndefined()
       }
@@ -162,6 +192,22 @@ describe("createCliContextAssembler — session context", () => {
     await expect(assembler.resolveSession()).resolves.toBeDefined()
     expect(resolveOptions).toHaveBeenCalledTimes(1)
   })
+  it("builds the next turn from updated settings without mutating the caller's config", async () => {
+    const config = cfg({ systemPrompt: "first" })
+    const assembler = makeAssembler(
+      {
+        resolveOptions: async (ctx) => ({ systemPrompt: ctx.session?.systemPrompt }) as SendOptions,
+      },
+      config
+    )
+    await assembler.resolveSession()
+    assembler.invalidate({ systemPrompt: "changed", additionalRoots: ["/second"] })
+    const next = await assembler.resolveSession()
+    expect(next.sendOptions.systemPrompt).toContain("changed")
+    expect(next.additionalDirectories).toEqual(["/second"])
+    expect(config.systemPrompt).toBe("first")
+  })
+
   it("resolves once and caches; invalidate forces a re-resolve", async () => {
     let calls = 0
     const assembler = makeAssembler({
@@ -326,7 +372,50 @@ describe("createCliContextAssembler — session context", () => {
     expect(ctx.subagentToolEnabled).toBe(true)
   })
 
-  it("keeps a bad agent mode from breaking the turn", async () => {
+  it("reports unsupported GUI fields once on headless mode startup", async () => {
+    const home = mkdtempSync(join(tmpdir(), "cognia-agent-mode-"))
+    const messages: string[] = []
+    const restore = configureCliLogging({
+      surface: "headless",
+      env: {},
+      sink: (line) => messages.push(line),
+    })
+    try {
+      mkdirSync(join(home, "modes"))
+      writeFileSync(
+        join(home, "modes", "reviewer.json"),
+        JSON.stringify({
+          type: "custom-mode",
+          mode: { name: "Reviewer", mcpTools: [{ serverId: "wiki", toolName: "read" }] },
+        })
+      )
+      const assembler = makeAssembler(
+        { home, resolveAgentMode: undefined },
+        cfg({ agentMode: "reviewer" })
+      )
+      await assembler.resolveSession()
+      await assembler.resolveSession()
+      expect(messages.filter((line) => line.includes("Ignored GUI-only fields"))).toEqual([
+        expect.stringContaining("mcpTools"),
+      ])
+    } finally {
+      restore()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("does not dispatch plain chat when the configured mode disappeared", async () => {
+    const resolveOptions = jest.fn()
+    await expect(
+      makeAssembler(
+        { resolveAgentMode: undefined, resolveOptions },
+        cfg({ agentMode: "missing-reviewer" })
+      ).resolveSession()
+    ).rejects.toThrow("missing-reviewer")
+    expect(resolveOptions).not.toHaveBeenCalled()
+  })
+
+  it("keeps an unselected bad agent mode from breaking the turn", async () => {
     const ctx = await makeAssembler({
       resolveAgentMode: async () => {
         throw new Error("bad mode json")

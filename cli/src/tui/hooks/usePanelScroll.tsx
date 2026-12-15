@@ -13,8 +13,10 @@
  * {@link panelKeyAction} keeps the key→intent mapping pure and unit-testable.
  */
 import React from "react"
-import { Box, measureElement, type DOMElement, type Key } from "ink"
+import { Box, type Key } from "ink"
 
+import { OVERLAY_CHROME_ROWS } from "../components/overlay-layout"
+import { ScrollView } from "../components/ScrollView"
 import {
   effectiveTop,
   hiddenRows,
@@ -27,7 +29,7 @@ import {
 const PANEL_INITIAL: ScrollIntent = { top: 0, stick: false }
 
 /** Rows a bordered overlay reserves for its border + title + footer chrome. */
-export const PANEL_CHROME_ROWS = 6
+export const PANEL_CHROME_ROWS = OVERLAY_CHROME_ROWS
 
 /**
  * Footer line for a scrollable panel: the hidden-rows indicator + scroll/close
@@ -165,15 +167,17 @@ export function PanelViewport({
   scroll: PanelScroll
   children: React.ReactNode
 }) {
-  const contentRef = React.useRef<DOMElement | null>(null)
-  React.useEffect(() => {
-    scroll.measure(contentRef.current ? measureElement(contentRef.current).height : 0)
-  })
+  const handleMeasure = React.useCallback(
+    (contentHeight: number) => {
+      scroll.measure(contentHeight)
+    },
+    [scroll]
+  )
   return (
-    <Box height={viewportRows} flexDirection="column" overflow="hidden">
-      <Box ref={contentRef} flexDirection="column" flexShrink={0} marginTop={-scroll.offset}>
+    <Box height={viewportRows} flexDirection="column">
+      <ScrollView offset={scroll.offset} onMeasure={handleMeasure}>
         {children}
-      </Box>
+      </ScrollView>
     </Box>
   )
 }

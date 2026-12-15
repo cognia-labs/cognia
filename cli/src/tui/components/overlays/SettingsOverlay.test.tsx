@@ -401,4 +401,89 @@ describe("settings draft and responsive chrome", () => {
     expect(container.textContent).toContain("[Section7]")
     expect(container.textContent).not.toContain("Section0")
   })
+
+  it("supports / cross-section search, live theme preview, disabledReason blocking, and modified dots", () => {
+    const onPreviewTheme = jest.fn()
+    const onToggle = jest.fn()
+    const onOpenConfig = jest.fn()
+    const customSections: SettingsSectionView[] = [
+      {
+        id: "appearance",
+        title: "Appearance",
+        rows: [
+          {
+            id: "theme",
+            label: "Theme",
+            value: "Dark Mode",
+            optionLabels: { classic: "Classic", dark: "Dark Mode", light: "Light Mode" },
+            modified: true,
+            control: {
+              type: "enum",
+              options: ["classic", "dark", "light"],
+              current: "dark",
+              apply: { kind: "theme" },
+            },
+            description: "TUI colour theme.",
+          },
+        ],
+      },
+      {
+        id: "display",
+        title: "Display",
+        rows: [
+          {
+            id: "desktopNotifications",
+            label: "Desktop notifications",
+            value: "off",
+            disabledReason: "Requires bell to be on.",
+            control: {
+              type: "boolean",
+              current: true,
+              apply: { kind: "flag", key: "desktopNotifications" },
+            },
+          },
+        ],
+      },
+    ]
+
+    const { container } = render(
+      <SettingsOverlay
+        sections={customSections}
+        section={0}
+        index={0}
+        onMoveRow={() => undefined}
+        onSwitchSection={() => undefined}
+        onAdjust={() => undefined}
+        onToggle={onToggle}
+        onActivate={() => undefined}
+        onPreviewTheme={onPreviewTheme}
+        onOpenConfig={onOpenConfig}
+        onClose={() => undefined}
+      />
+    )
+    // Modified dot + section counter 1/2.
+    expect(container.textContent).toContain("•")
+    expect(container.textContent).toContain("1/2")
+
+    // Live theme preview + localized option label + option counter while editing.
+    __fireInput("", { return: true })
+    __fireInput("", { rightArrow: true })
+    expect(container.textContent).toContain("‹ Light Mode ›")
+    expect(container.textContent).toContain("3/3")
+    expect(onPreviewTheme).toHaveBeenCalledWith("light")
+    __fireInput("", { escape: true })
+    expect(onPreviewTheme).toHaveBeenLastCalledWith(null)
+
+    // `e` opens config.json directly.
+    __fireInput("e", {})
+    expect(onOpenConfig).toHaveBeenCalledTimes(1)
+
+    // `/` cross-section search finds Desktop notifications in Display and blocks Space toggle.
+    __fireInput("/", {})
+    __fireInput("desktop", {})
+    expect(container.textContent).toContain("[Display] Desktop notifications")
+    expect(container.textContent).toContain("Requires bell to be on.")
+    __fireInput(" ", {})
+    expect(onToggle).not.toHaveBeenCalled()
+  })
 })

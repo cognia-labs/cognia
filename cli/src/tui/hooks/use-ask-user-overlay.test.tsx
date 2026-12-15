@@ -1,5 +1,5 @@
 import React, { useEffect } from "react"
-import { render, act } from "@testing-library/react"
+import { render, act, renderHook } from "@testing-library/react"
 
 import { useAskUserOverlay, type AskUserOverlayApi } from "./use-ask-user-overlay"
 import { useAskUserStore } from "@/stores/agent/ask-user-store"
@@ -30,6 +30,61 @@ function Harness({
 }
 
 describe("useAskUserOverlay", () => {
+  it("routes a background question only to its session and rejects foreground answers", async () => {
+    const foreground = jest.fn()
+    const background = jest.fn()
+    const sessions = new Map([
+      ["a", 0],
+      ["b", 1],
+    ])
+    const a = renderHook(() => useAskUserOverlay("none", foreground, "a", true, sessions))
+    const b = renderHook(() => useAskUserOverlay("none", background, "b", false, sessions))
+    let answer!: Promise<unknown>
+    act(() => {
+      answer = useAskUserStore.getState().enqueue(REQUEST, "b")
+    })
+    expect(foreground).not.toHaveBeenCalled()
+    expect(background).toHaveBeenCalledWith(expect.objectContaining({ type: "OVERLAY_OPEN" }))
+    act(() => a.result.current.resolve({ selected: [], text: "wrong", cancelled: false }))
+    expect(useAskUserStore.getState().active?.sessionId).toBe("b")
+    act(() => b.result.current.resolve({ selected: [], text: "right", cancelled: false }))
+    await expect(answer).resolves.toMatchObject({ text: "right" })
+  })
+
+  it("shows the foreground pane its own question while a background one waits (S10)", async () => {
+    useAskUserStore.setState({ active: null, queue: [] })
+    const sessions = new Map([
+      ["a", 0],
+      ["b", 1],
+    ])
+    const dispatchA = jest.fn()
+    const dispatchB = jest.fn()
+    const a = renderHook(() => useAskUserOverlay("none", dispatchA, "a", false, sessions))
+    const b = renderHook(() => useAskUserOverlay("none", dispatchB, "b", true, sessions))
+    let fromA!: Promise<unknown>
+    let fromB!: Promise<unknown>
+    act(() => {
+      fromA = useAskUserStore.getState().enqueue({ ...REQUEST, question: "A?" }, "a")
+      fromB = useAskUserStore.getState().enqueue({ ...REQUEST, question: "B?" }, "b")
+    })
+    const opened = (dispatch: jest.Mock) =>
+      dispatch.mock.calls
+        .map(([action]) => action as TuiAction)
+        .filter((action) => action.type === "OVERLAY_OPEN")
+        .map(
+          (action) => (action as { overlay: { request: AskUserRequest } }).overlay.request.question
+        )
+    expect(opened(dispatchA)).toEqual(["A?"])
+    expect(opened(dispatchB)).toEqual(["B?"])
+    // B answers first; A's question is still there for A.
+    act(() => b.result.current.resolve({ selected: [], text: "for B", cancelled: false }))
+    await expect(fromB).resolves.toMatchObject({ text: "for B" })
+    expect(useAskUserStore.getState().active?.sessionId).toBe("a")
+    act(() => a.result.current.resolve({ selected: [], text: "for A", cancelled: false }))
+    await expect(fromA).resolves.toMatchObject({ text: "for A" })
+    expect(useAskUserStore.getState()).toMatchObject({ active: null, queue: [] })
+  })
+
   it("replaces an aborted child question with its sibling and rejects the old answer identity", async () => {
     useAskUserStore.setState({ active: null, queue: [] })
     const dispatch = jest.fn(),

@@ -26,6 +26,7 @@ import {
   LEASE_STALE_AFTER_MS,
   defaultIsProcessAlive,
 } from "../agent/session-store/lease"
+import { writeAtomicFile } from "../config/credentials"
 import { VERSION } from "../version"
 
 export interface StoreLock {
@@ -112,16 +113,8 @@ function removeFile(target: string): void {
 }
 
 function writeFileAtomic(target: string, body: string): void {
-  const temporary = `${target}.tmp`
-  fs.writeFileSync(temporary, body, { mode: 0o600 })
-  if (process.platform === "win32") {
-    try {
-      fs.rmSync(target, { force: true })
-    } catch {
-      // A missing destination is fine; rename below remains the source of truth.
-    }
-  }
-  fs.renameSync(temporary, target)
+  // Reuse the canonical fsync + O_EXCL + rename helper from credentials.ts.
+  writeAtomicFile(target, body, 0o600)
 }
 
 /**
@@ -197,9 +190,31 @@ export function acquireStoreLock(
     return { ok: false, heldBy: existing }
   }
 
-  // Stale: drop it and re-race. Losing the re-race means another process
-  // reclaimed first — report the conflict rather than clobbering its lock.
-  removeFile(target)
+  // Stale: atomically rename-aside BEFORE deleting, then verify the retired
+  // file's token matches the stale lock we inspected so a concurrent winner's
+  // fresh live lock is restored rather than stolen (P70).
+  const retired = `${target}.stale.${e.pid}.${Math.random().toString(36).slice(2, 10)}`
+  let renamed = false
+  try {
+    fs.renameSync(target, retired)
+    renamed = true
+  } catch {
+    // Another process already moved/removed the stale lock — re-verify below.
+  }
+  if (renamed) {
+    const moved = parseStoreLock(readFile(retired))
+    if (moved && existing && moved.token !== existing.token && !isStoreLockStale(moved, e)) {
+      // A live winner replaced the lock in the tiny window before renameSync;
+      // restore it and report the conflict.
+      try {
+        fs.renameSync(retired, target)
+      } catch {
+        removeFile(retired)
+      }
+      return { ok: false, heldBy: moved }
+    }
+    removeFile(retired)
+  }
   if (writeFileExclusive(target, body)) {
     return { ok: true, lock, reclaimed: true }
   }

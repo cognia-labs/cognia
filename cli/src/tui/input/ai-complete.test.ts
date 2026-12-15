@@ -220,14 +220,14 @@ describe("createTuiAgentComplete", () => {
     expect(out).toBe(" the staging build")
   })
 
-  it("carries the system prompt into the turn and locks the turn down", async () => {
+  it("carries the system prompt via config.systemPrompt and locks the turn down (P32)", async () => {
     const runTurn = jest.fn(async () => ({ sessionId: "s", text: "x" })) as never
     const complete = createTuiAgentComplete({ config, runTurn })
     await complete({ system: "SYS", prompt: "deploy", signal: signal() })
 
     const params = (runTurn as unknown as jest.Mock).mock.calls[0][0]
-    expect(params.prompt).toContain("SYS")
-    expect(params.prompt).toContain("deploy")
+    expect(params.config.systemPrompt).toBe("SYS")
+    expect(params.prompt).toBe("deploy")
     expect(params.timeoutMs).toBeGreaterThan(0)
     // The turn must be bounded: a wedged one would leave the composer spinning.
     const opts = await params.resolveOptions({} as BuildOptionsContext)

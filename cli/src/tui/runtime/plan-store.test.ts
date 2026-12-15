@@ -188,4 +188,32 @@ describe("plan-store with the real filesystem", () => {
     // A second delete (file already gone) fails cleanly rather than throwing.
     expect(deletePlan(tmpHome, "s-plan-1")).toBe(false)
   })
+
+  it.each(["../../README", "/etc/foo", "a/../b", "sub/plan", "..\\secret", ".hidden"])(
+    "rejects path-traversal plan id %s on load, delete, and save without touching disk",
+    (badId) => {
+      const readFile = jest.fn(() => "# secret")
+      const unlink = jest.fn(() => true)
+      const writeFile = jest.fn()
+      expect(loadPlan(tmpHome, badId, { readFile })).toBeNull()
+      expect(deletePlan(tmpHome, badId, { unlink })).toBe(false)
+      expect(savePlan(tmpHome, `${badId}.md`, "# x", { writeFile, mkdir: () => {} })).toBeNull()
+      expect(readFile).not.toHaveBeenCalled()
+      expect(unlink).not.toHaveBeenCalled()
+      expect(writeFile).not.toHaveBeenCalled()
+    }
+  )
+
+  it("refuses to read or delete a symlink inside plans/ pointing outside plansDir", () => {
+    const outside = path.join(tmpHome, "outside.md")
+    fs.writeFileSync(outside, "# Outside secret", "utf8")
+    fs.mkdirSync(plansDir(tmpHome), { recursive: true })
+    const linkPath = path.join(plansDir(tmpHome), "escape.md")
+    fs.symlinkSync(outside, linkPath)
+
+    expect(loadPlan(tmpHome, "escape")).toBeNull()
+    expect(deletePlan(tmpHome, "escape")).toBe(false)
+    expect(listPlans(tmpHome)).toEqual([])
+    expect(fs.readFileSync(outside, "utf8")).toBe("# Outside secret")
+  })
 })

@@ -8,10 +8,20 @@ import React from "react"
 import { Box, Text } from "ink"
 import { useModalInput } from "../../input/input-router"
 
-import { formNextField, formPrevField, formSetValue, type FormOverlayState } from "../../state/form"
+import {
+  formEditField,
+  formNextField,
+  formPrevField,
+  formSetValue,
+  type FormFieldState,
+  type FormOverlayState,
+} from "../../state/form"
 import { isMouseSequence } from "../../input/mouse"
+import { nextGraphemeBoundary } from "../../text/graphemes"
+import { useCliTranslations } from "../../i18n"
 import { useTheme } from "../../theme/context"
 import { windowListWithinRows } from "../list-window"
+import { OverlayFooter } from "../OverlayFooter"
 import { contentRows } from "../../layout/terminal-layout"
 
 export interface FormOverlayProps {
@@ -22,8 +32,52 @@ export interface FormOverlayProps {
   maxRows?: number
 }
 
+function renderEditableField(
+  field: FormFieldState,
+  active: boolean,
+  accent: string,
+  muted: string
+) {
+  if (!active) {
+    return <Text color={muted}>{field.value || field.spec.placeholder || ""}</Text>
+  }
+  const value = field.value
+  const cursor = Math.max(0, Math.min(field.cursor ?? value.length, value.length))
+  if (value.length === 0) {
+    return (
+      <Text>
+        <Text color={accent}>▏</Text>
+        {field.spec.placeholder ? (
+          <Text color={muted} dimColor>
+            {field.spec.placeholder}
+          </Text>
+        ) : null}
+      </Text>
+    )
+  }
+  const before = value.slice(0, cursor)
+  if (cursor >= value.length) {
+    return (
+      <Text>
+        <Text>{before}</Text>
+        <Text color={accent}>▏</Text>
+      </Text>
+    )
+  }
+  const end = nextGraphemeBoundary(value, cursor)
+  return (
+    <Text>
+      <Text>{before}</Text>
+      <Text inverse>{value.slice(cursor, end)}</Text>
+      <Text>{value.slice(end)}</Text>
+    </Text>
+  )
+}
+
 export function FormOverlay({ form, onUpdate, onSubmit, onCancel, maxRows = 8 }: FormOverlayProps) {
   const theme = useTheme()
+  const tc = useCliTranslations("cliUiCommon")
+  const ts = useCliTranslations("cliUiSettings")
   const field = form.fields[form.activeField]
   const chromeRows = 4 + (form.error ? 1 : 0)
   const window = windowListWithinRows(
@@ -35,7 +89,8 @@ export function FormOverlay({ form, onUpdate, onSubmit, onCancel, maxRows = 8 }:
   useModalInput((input, key) => {
     if (key.escape) return onCancel()
     if (key.return) return onSubmit()
-    if (key.tab || key.downArrow) return onUpdate(formNextField(form))
+    if (key.tab) return onUpdate(key.shift ? formPrevField(form) : formNextField(form))
+    if (key.downArrow) return onUpdate(formNextField(form))
     if (key.upArrow) return onUpdate(formPrevField(form))
     if (!field) return
 
@@ -55,9 +110,38 @@ export function FormOverlay({ form, onUpdate, onSubmit, onCancel, maxRows = 8 }:
       }
       return
     }
-    if (key.backspace || key.delete) return onUpdate(formSetValue(form, field.value.slice(0, -1)))
-    if (input && !key.ctrl && !key.meta && !isMouseSequence(input))
-      onUpdate(formSetValue(form, field.value + input))
+    if (key.leftArrow) {
+      return onUpdate(
+        formEditField(form, { op: "move", dir: key.meta || key.ctrl ? "word-left" : "left" })
+      )
+    }
+    if (key.rightArrow) {
+      return onUpdate(
+        formEditField(form, { op: "move", dir: key.meta || key.ctrl ? "word-right" : "right" })
+      )
+    }
+    if (key.home || (key.ctrl && input === "a")) {
+      return onUpdate(formEditField(form, { op: "move", dir: "home" }))
+    }
+    if (key.end || (key.ctrl && input === "e")) {
+      return onUpdate(formEditField(form, { op: "move", dir: "end" }))
+    }
+    if (key.ctrl && input === "u") return onUpdate(formEditField(form, { op: "kill-to-start" }))
+    if (key.ctrl && input === "k") return onUpdate(formEditField(form, { op: "kill-to-end" }))
+    if ((key.ctrl && input === "w") || (key.meta && key.backspace)) {
+      return onUpdate(formEditField(form, { op: "delete-word" }))
+    }
+    if (key.meta && input === "b") {
+      return onUpdate(formEditField(form, { op: "move", dir: "word-left" }))
+    }
+    if (key.meta && input === "f") {
+      return onUpdate(formEditField(form, { op: "move", dir: "word-right" }))
+    }
+    if (key.backspace) return onUpdate(formEditField(form, { op: "backspace" }))
+    if (key.delete) return onUpdate(formEditField(form, { op: "delete-forward" }))
+    if (input && !key.ctrl && !key.meta && !isMouseSequence(input)) {
+      onUpdate(formEditField(form, { op: "insert", text: input }))
+    }
   })
 
   return (
@@ -65,31 +149,33 @@ export function FormOverlay({ form, onUpdate, onSubmit, onCancel, maxRows = 8 }:
       <Text bold color={theme.accent}>
         {form.title}
       </Text>
-      {window.above > 0 ? <Text color={theme.muted}>{`↑ ${window.above} more`}</Text> : null}
+      {window.above > 0 ? (
+        <Text color={theme.muted}>{tc("moreAbove", { count: window.above })}</Text>
+      ) : null}
       {form.fields.slice(window.start, window.end).map((f, offset) => {
         const i = window.start + offset
         const active = i === form.activeField
         const display =
-          f.spec.type === "enum"
-            ? `‹ ${f.value || "—"} ›`
-            : f.spec.type === "boolean"
-              ? f.value === "true"
-                ? "[x]"
-                : "[ ]"
-              : f.value || (active ? "▏" : f.spec.placeholder || "")
+          f.spec.type === "enum" ? (
+            <Text color={theme.muted}>{`‹ ${f.value || "—"} ›`}</Text>
+          ) : f.spec.type === "boolean" ? (
+            <Text color={theme.muted}>{f.value === "true" ? "[x]" : "[ ]"}</Text>
+          ) : (
+            renderEditableField(f, active, theme.accent, theme.muted)
+          )
         return (
           <Text key={f.spec.name} color={active ? theme.accent : undefined}>
             {active ? "❯ " : "  "}
             {f.spec.label}
-            {f.spec.required ? "*" : ""}: <Text color={theme.muted}>{display}</Text>
+            {f.spec.required ? "*" : ""}: {display}
           </Text>
         )
       })}
-      {window.below > 0 ? <Text color={theme.muted}>{`↓ ${window.below} more`}</Text> : null}
+      {window.below > 0 ? (
+        <Text color={theme.muted}>{tc("moreBelow", { count: window.below })}</Text>
+      ) : null}
       {form.error && <Text color={theme.danger}>{form.error}</Text>}
-      <Text color={theme.muted} dimColor>
-        Tab/↑↓ field · ←→ choose · Enter submit · Esc cancel
-      </Text>
+      <OverlayFooter hint={ts("formFooter")} />
     </Box>
   )
 }

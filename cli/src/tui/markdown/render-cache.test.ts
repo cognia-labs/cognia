@@ -22,14 +22,14 @@ const BASE: BaseColors = {
 
 describe("LruCache", () => {
   it("returns undefined for a miss and the value for a hit", () => {
-    const c = new LruCache<string, number>(2)
+    const c = new LruCache<number>(2)
     expect(c.get("a")).toBeUndefined()
     c.set("a", 1)
     expect(c.get("a")).toBe(1)
   })
 
   it("evicts the least-recently-used entry past capacity", () => {
-    const c = new LruCache<string, number>(2)
+    const c = new LruCache<number>(2)
     c.set("a", 1)
     c.set("b", 2)
     c.get("a") // 'a' is now most-recent, so 'b' is the LRU
@@ -41,7 +41,7 @@ describe("LruCache", () => {
   })
 
   it("refreshes recency on overwrite", () => {
-    const c = new LruCache<string, number>(2)
+    const c = new LruCache<number>(2)
     c.set("a", 1)
     c.set("b", 2)
     c.set("a", 10) // overwrite refreshes 'a'

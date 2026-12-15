@@ -38,6 +38,8 @@ export interface FixRunDeps {
   signal: AbortSignal
   testCommand: string
   maxRounds: number
+  /** Per-test-run timeout in ms so a hung suite never wedges `/fix` forever (P58). */
+  timeoutMs?: number
   takeSteer?: () => string | null
   /** Test runner seam (defaults to the shared `runShell`). */
   runTest?: (command: string, opts: RunShellOpts) => Promise<ShellResult>
@@ -87,8 +89,12 @@ function combineOutput(res: ShellResult): string {
 export async function runFixStreaming(deps: FixRunDeps): Promise<void> {
   const runTest = deps.runTest ?? runShell
   const command = deps.testCommand
+  const boundedSignal = (): AbortSignal =>
+    deps.timeoutMs !== undefined
+      ? AbortSignal.any([deps.signal, AbortSignal.timeout(deps.timeoutMs)])
+      : deps.signal
 
-  const first = await runTest(command, { cwd: deps.cwd, signal: deps.signal })
+  const first = await runTest(command, { cwd: deps.cwd, signal: boundedSignal() })
   if (deps.signal.aborted) return
   if (first.code === 0) {
     deps.dispatch({ type: "NOTICE", message: `Tests already passing — \`${command}\` exited 0.` })
@@ -100,7 +106,7 @@ export async function runFixStreaming(deps: FixRunDeps): Promise<void> {
 
   let round = 1
   const advance = async (): Promise<DrivenAdvance> => {
-    const res = await runTest(command, { cwd: deps.cwd, signal: deps.signal })
+    const res = await runTest(command, { cwd: deps.cwd, signal: boundedSignal() })
     if (res.code === 0) {
       return {
         kind: "stop",

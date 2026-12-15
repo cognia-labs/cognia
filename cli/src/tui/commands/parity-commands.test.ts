@@ -129,6 +129,37 @@ describe("PARITY_COMMANDS", () => {
     })
   })
 
+  it("/rewind <scope> without a number opens the picker instead of rewinding to #0 (R01)", () => {
+    const rewind = find("rewind")
+    const sub = (name: string) => rewind.subcommands!.find((s) => s.name === name)!
+    expect(sub("apply").handler(ctx(""))).toEqual({ kind: "rewindList", scope: "both" })
+    expect(sub("files").handler(ctx("  "))).toEqual({ kind: "rewindList", scope: "files" })
+    expect(sub("conversation").handler(ctx(""))).toEqual({
+      kind: "rewindList",
+      scope: "conversation",
+    })
+    // An explicit 0 still means checkpoint #0.
+    expect(sub("files").handler(ctx("0"))).toEqual({ kind: "rewind", seq: 0, scope: "files" })
+    expect(sub("apply").handler(ctx(" 12 "))).toEqual({ kind: "rewind", seq: 12, scope: "both" })
+    for (const bad of ["-1", "1.5", "1e2", "0x1", "two"]) {
+      expect(sub("files").handler(ctx(bad))).toEqual({
+        kind: "notice",
+        message: "Usage: /rewind files [seq] — without a number it opens the list.",
+      })
+    }
+  })
+
+  it("bare /rewind opens the list, and /rewind <seq> asks for the scope", () => {
+    const rewind = find("rewind")
+    expect(rewind.aliases).toContain("undo")
+    expect(rewind.handler!(ctx(""))).toEqual({ kind: "rewindList" })
+    expect(rewind.handler!(ctx("3"))).toEqual({ kind: "rewindScopes", seq: 3 })
+    expect(rewind.handler!(ctx("both"))).toEqual({
+      kind: "notice",
+      message: "Usage: /rewind apply [seq] — without a number it opens the list.",
+    })
+  })
+
   it("/rewind patch lists snapshots without args and targets a recovery id when supplied", () => {
     const rewind = find("rewind")
     const patch = rewind.subcommands?.find((s) => s.name === "patch")
@@ -138,5 +169,23 @@ describe("PARITY_COMMANDS", () => {
       kind: "recoverPatch",
       recoveryId: "rec-123",
     })
+  })
+
+  it("/sandbox preserves status, on, off, completion, and usage semantics", () => {
+    const sandbox = find("sandbox")
+    expect(sandbox.handler!(ctx(""))).toEqual({ kind: "sandboxControl", action: "status" })
+    expect(sandbox.handler!(ctx("status"))).toEqual({ kind: "sandboxControl", action: "status" })
+    expect(sandbox.handler!(ctx("on"))).toEqual({ kind: "sandboxControl", action: "on" })
+    expect(sandbox.handler!(ctx("enable"))).toEqual({ kind: "sandboxControl", action: "on" })
+    expect(sandbox.handler!(ctx("off"))).toEqual({ kind: "sandboxControl", action: "off" })
+    expect(sandbox.handler!(ctx("disable"))).toEqual({ kind: "sandboxControl", action: "off" })
+    expect(sandbox.handler!(ctx("bogus"))).toEqual({
+      kind: "notice",
+      message: "Usage: /sandbox [status | on | off]",
+    })
+    expect(sandbox.completeArg?.({ config: {} as never, state: {} as never }, 0, "o")).toEqual([
+      { value: "on" },
+      { value: "off" },
+    ])
   })
 })

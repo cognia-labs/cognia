@@ -25,6 +25,21 @@ export const CLEAR_HOME = "\x1b[2J\x1b[3J\x1b[H"
 export const HIDE_CURSOR = "\x1b[?25l"
 /** Show the hardware terminal cursor (DEC `?25h`). */
 export const SHOW_CURSOR = "\x1b[?25h"
+/** Save the hardware cursor position (DEC private, wider support than `CSI s`). */
+export const SAVE_CURSOR = "\x1b7"
+/** Restore the hardware cursor position saved by {@link SAVE_CURSOR}. */
+export const RESTORE_CURSOR = "\x1b8"
+/** Erase from the cursor to the end of the line (`CSI K`). */
+export const ERASE_TO_EOL = "\x1b[K"
+/** Enable bracketed paste mode (xterm `?2004h`). */
+export const BRACKETED_PASTE_ON = "\x1b[?2004h"
+/** Disable bracketed paste mode (xterm `?2004l`). */
+export const BRACKETED_PASTE_OFF = "\x1b[?2004l"
+
+/** Move the cursor to column 1 of a 0-based frame row (terminal rows are 1-based). */
+export function moveToRow(row: number): string {
+  return `\x1b[${row + 1};1H`
+}
 
 /**
  * Enable button (incl. wheel) mouse tracking with SGR extended coordinates.
@@ -139,6 +154,55 @@ export function enterAltScreen(out: ScreenStream = process.stdout): void {
   // real cursor strands itself at the bottom of the frame (looks like a stray
   // cursor parked at the status line).
   out.write(HIDE_CURSOR)
+}
+
+/** Enable xterm focus-in / focus-out reporting (`CSI ?1004h` → `CSI I` / `CSI O`, P04). */
+export const FOCUS_REPORT_ON = "\x1b[?1004h"
+/** Disable xterm focus reporting (`CSI ?1004l`, P04). */
+export const FOCUS_REPORT_OFF = "\x1b[?1004l"
+/** OSC 11 terminal background-colour query (P04). */
+export const OSC_11_QUERY = "\x1b]11;?\x07"
+
+export function enableFocusReporting(out: ScreenStream = process.stdout): void {
+  if (!out.isTTY) return
+  out.write(FOCUS_REPORT_ON)
+}
+
+export function disableFocusReporting(out: ScreenStream = process.stdout): void {
+  if (!out.isTTY) return
+  out.write(FOCUS_REPORT_OFF)
+}
+
+/** Enable bracketed paste on the terminal (no-op when `out` isn't a TTY). */
+export function enableBracketedPaste(out: ScreenStream = process.stdout): void {
+  if (out.isTTY) out.write(BRACKETED_PASTE_ON)
+}
+
+/** Disable bracketed paste on the terminal (no-op when `out` isn't a TTY). */
+export function disableBracketedPaste(out: ScreenStream = process.stdout): void {
+  if (out.isTTY) out.write(BRACKETED_PASTE_OFF)
+}
+
+/** Parse a terminal focus report (`CSI I` = focused, `CSI O` = blurred, P04). */
+export function parseFocusEvent(chunk: string): "in" | "out" | null {
+  if (chunk === "\x1b[I" || chunk === "[I") return "in"
+  if (chunk === "\x1b[O" || chunk === "[O") return "out"
+  return null
+}
+
+/** Parse an OSC 11 background-colour reply (`ESC ] 11 ; rgb:RRRR/GGGG/BBBB ST|BEL`)
+ * into `"light"` or `"dark"` by relative luminance (P04/P37). */
+export function parseOsc11Response(chunk: string): "light" | "dark" | null {
+  const m = /\x1b\]11;rgb:([0-9a-f]{2,4})\/([0-9a-f]{2,4})\/([0-9a-f]{2,4})(?:\x07|\x1b\\)/i.exec(
+    chunk
+  )
+  if (!m) return null
+  const channel = (hex: string) => {
+    const max = (1 << (hex.length * 4)) - 1
+    return parseInt(hex, 16) / max
+  }
+  const lum = 0.2126 * channel(m[1]) + 0.7152 * channel(m[2]) + 0.0722 * channel(m[3])
+  return lum > 0.5 ? "light" : "dark"
 }
 
 /** Leave the alternate screen buffer, restoring the prior terminal contents and

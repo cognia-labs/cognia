@@ -8,20 +8,42 @@
  * panel (the `openSessions` effect, shared with `/sessions`); `/continue` emits
  * the dedicated `resumeLast` effect the App resolves against the session store.
  */
+import { createCliTranslator } from "../i18n"
+import { enumCompleteArg, parseBooleanToggle } from "./command-builders"
 import { buildCompactEffect } from "./compact-effect"
 import { rt } from "./runtime-handler"
 import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
 
-/** Parse `<seq>` and build a `/rewind` restore effect (or a usage notice). */
-function rewindEffect(
-  ctx: CommandContext,
-  scope: "conversation" | "files" | "both"
-): CommandEffect {
-  const seq = Number(ctx.args.trim())
-  if (!Number.isInteger(seq) || seq < 0) {
-    return { kind: "notice", message: `Usage: /rewind ${scope === "both" ? "apply" : scope} <seq>` }
+type RewindScope = "conversation" | "files" | "both"
+
+/** The `/rewind` subcommand that names each scope. */
+export const REWIND_SUBCOMMAND: Record<RewindScope, string> = {
+  both: "apply",
+  files: "files",
+  conversation: "conversation",
+}
+
+/**
+ * `/rewind <subcommand> [seq]`: an explicit decimal seq rewinds; no seq opens
+ * the picker for that scope, so a bare subcommand never writes anything.
+ */
+function rewindEffect(ctx: CommandContext, scope: RewindScope): CommandEffect {
+  const arg = ctx.args.trim()
+  if (arg === "") return { kind: "rewindList", scope }
+  if (!/^\d+$/.test(arg)) {
+    const t = createCliTranslator(ctx.config.locale, "cliUiRewind")
+    return { kind: "notice", message: t("usage", { scope: REWIND_SUBCOMMAND[scope] }) }
   }
-  return { kind: "rewind", seq, scope }
+  return { kind: "rewind", seq: Number(arg), scope }
+}
+
+/** Bare `/rewind`: the picker, or the scope choice for `/rewind <seq>`. */
+function rewindRoot(ctx: CommandContext): CommandEffect {
+  const arg = ctx.args.trim()
+  if (arg === "") return { kind: "rewindList" }
+  if (/^\d+$/.test(arg)) return { kind: "rewindScopes", seq: Number(arg) }
+  const t = createCliTranslator(ctx.config.locale, "cliUiRewind")
+  return { kind: "notice", message: t("usage", { scope: REWIND_SUBCOMMAND.both }) }
 }
 
 export const PARITY_COMMANDS: CommandDescriptor[] = [
@@ -107,10 +129,11 @@ export const PARITY_COMMANDS: CommandDescriptor[] = [
   },
   {
     name: "rewind",
+    aliases: ["undo"],
     description: "restore files and/or conversation to an earlier checkpoint",
     category: "session",
-    argumentHint: "[apply <seq> | files <seq> | conversation <seq> | patch [id]]",
-    handler: () => ({ kind: "rewindList" }),
+    argumentHint: "[seq | apply [seq] | files [seq] | conversation [seq] | patch [id]]",
+    handler: rewindRoot,
     subcommands: [
       {
         name: "apply",
@@ -208,8 +231,40 @@ export const PARITY_COMMANDS: CommandDescriptor[] = [
       {
         name: "apply",
         description: "apply the pending AGENTS.md change",
+        hidden: true,
         handler: rt("init", "apply"),
       },
     ],
+  },
+  {
+    name: "reload",
+    description: "reload custom commands, skills/agents/file caches, and hooks",
+    category: "system",
+    handler: () => ({ kind: "reloadAll" }),
+  },
+  {
+    name: "rename",
+    description: "rename the current session",
+    category: "session",
+    argumentHint: "<title>",
+    handler: (ctx) => {
+      const title = ctx.args.trim()
+      if (!title) return { kind: "notice", message: "Usage: /rename <title>" }
+      return { kind: "renameSession", title }
+    },
+  },
+  {
+    name: "sandbox",
+    description: "inspect or toggle OS sandboxing (status | on | off)",
+    category: "config",
+    argumentHint: "[status | on | off]",
+    completeArg: enumCompleteArg(["status", "on", "off"] as const),
+    handler: (ctx) => {
+      const arg = ctx.args.trim().toLowerCase()
+      if (!arg || arg === "status") return { kind: "sandboxControl", action: "status" }
+      const toggled = parseBooleanToggle(arg, false)
+      if (toggled !== null) return { kind: "sandboxControl", action: toggled ? "on" : "off" }
+      return { kind: "notice", message: "Usage: /sandbox [status | on | off]" }
+    },
   },
 ]

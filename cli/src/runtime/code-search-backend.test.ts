@@ -1,4 +1,9 @@
 jest.mock("@/lib/retrieval/code-search", () => ({ setCodeSearchBackend: jest.fn() }))
+jest.mock("./bootstrap", () => ({
+  resolveSidecarScript: () => {
+    throw new Error("missing Node sidecar")
+  },
+}))
 
 import { setCodeSearchBackend, type CodeSearchResult } from "@/lib/retrieval/code-search"
 import { inProcessCodeSearch, installCodeSearchBackend } from "./code-search-backend"
@@ -6,6 +11,12 @@ import { inProcessCodeSearch, installCodeSearchBackend } from "./code-search-bac
 const ok: CodeSearchResult = { status: "ok", root: "/repo", hits: [], generation: "g", pending: 0 }
 
 describe("in-process code search", () => {
+  it("resolves the Node sidecar installation before loading its database and workers", async () => {
+    await expect(inProcessCodeSearch()({ cwd: "/repo", query: "x" })).rejects.toThrow(
+      "missing Node sidecar"
+    )
+  })
+
   it("searches the Code Graph index with the session's directory and sandbox", async () => {
     const searchCode = jest.fn(async () => ok)
     const backend = inProcessCodeSearch(async () => ({ searchCode }))

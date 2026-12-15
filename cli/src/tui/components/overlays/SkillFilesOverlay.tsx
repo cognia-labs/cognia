@@ -1,14 +1,16 @@
 import React from "react"
 import { Box, Text, type DOMElement } from "ink"
 import { absoluteTopLeft } from "../../input/element-position"
-import { parseMouseEvent, mouseEventPosition } from "../../input/mouse"
+import { parseMouseEvent } from "../../input/mouse"
 import { useCriticalInput } from "../../input/input-router"
 import { useCliLocale, useCliTranslations } from "../../i18n"
 import { useScreenReader } from "../../render/context"
 import { useTheme } from "../../theme/context"
 import { readSkillFile } from "../../runtime/view-controller"
+import { errorMessage } from "../../runtime/shared"
 import type { DocumentFormat } from "../../state/types"
-import { DocumentViewer } from "./DocumentViewer"
+import { WHEEL_SCROLL_LINES } from "../app/app-helpers"
+import { computeSplitLayout, hitTestSplitPane, SplitDocumentOverlay } from "./SplitDocumentOverlay"
 
 type SkillFile = { relPath: string; absPath: string }
 type FileBody = { body: string; format: DocumentFormat; lang?: string }
@@ -84,11 +86,8 @@ export function SkillFilesOverlay({
     entries.findIndex((entry) => entry.path === selected)
   )
   const current = entries[index]
-  const width = Math.max(5, columns - 1)
-  const wide = columns >= 100 && !screenReader
-  const treeWidth = wide ? Math.min(38, Math.floor(width / 3)) : width
-  const bodyRows = Math.max(1, viewportRows - 2)
-  const listRows = Math.max(1, bodyRows - (screenReader ? 0 : 2) - 1)
+  const layout = computeSplitLayout(columns, viewportRows, screenReader, 100)
+  const listRows = Math.max(1, layout.bodyRows - (screenReader ? 0 : 2) - 1)
   const start = Math.max(0, index - listRows + 1)
 
   React.useEffect(() => {
@@ -104,7 +103,7 @@ export function SkillFilesOverlay({
               file: opened,
               root,
               document: null,
-              error: reason instanceof Error ? reason.message : String(reason),
+              error: errorMessage(reason),
             })
         }
       )
@@ -122,13 +121,8 @@ export function SkillFilesOverlay({
       return next
     })
   const mousePane = (input: string): "tree" | "preview" | null => {
-    const mouse = mouseEventPosition(input)
-    const pos = absoluteTopLeft(bodyRef.current)
-    if (!mouse || !pos) return null
-    const x = mouse.col - 1 - pos.left
-    const y = mouse.row - 1 - pos.top
-    if (x < 0 || x >= width || y < 0 || y >= bodyRows) return null
-    return wide ? (x < treeWidth ? "tree" : "preview") : focus
+    const pane = hitTestSplitPane(input, bodyRef, layout, focus === "tree" ? "left" : "right")
+    return pane === "left" ? "tree" : pane === "right" ? "preview" : null
   }
 
   useCriticalInput(
@@ -151,7 +145,13 @@ export function SkillFilesOverlay({
         } else if (mouse.kind === "wheel" && pane === "tree" && entries.length) {
           setSelected(
             entries[
-              Math.max(0, Math.min(entries.length - 1, index + (mouse.dir === "up" ? -3 : 3)))
+              Math.max(
+                0,
+                Math.min(
+                  entries.length - 1,
+                  index + (mouse.dir === "up" ? -WHEEL_SCROLL_LINES : WHEEL_SCROLL_LINES)
+                )
+              )
             ].path
           )
         }
@@ -196,71 +196,65 @@ export function SkillFilesOverlay({
   )
 
   return (
-    <Box flexDirection="column" width={width} height={viewportRows} overflow="hidden">
-      <Text bold color={theme.accent} wrap="truncate-end">
-        {title}
-      </Text>
-      <Box ref={bodyRef} flexDirection={wide ? "row" : "column"} height={bodyRows}>
-        {(wide || focus === "tree") && (
+    <SplitDocumentOverlay
+      title={title}
+      footer={t(focus === "tree" ? "skillFiles.navigation" : "skillFiles.previewNavigation")}
+      layout={layout}
+      viewportRows={viewportRows}
+      focus={focus === "tree" ? "left" : "right"}
+      hasRightPane={Boolean(opened)}
+      bodyRef={bodyRef}
+      leftHeight={layout.bodyRows}
+      leftPaddingX={screenReader ? 0 : 1}
+      left={
+        <>
+          <Text bold color={focus === "tree" ? theme.accent : theme.muted} wrap="truncate-end">
+            {t("skillFiles.files", { count: files.length })}
+          </Text>
+          {entries.length === 0 && <Text>{t("skillFiles.empty")}</Text>}
+          {entries.slice(start, start + listRows).map((entry) => (
+            <Text
+              key={entry.path}
+              color={entry.path === current?.path ? theme.accent : undefined}
+              bold={entry.path === opened?.relPath || !entry.file}
+              inverse={entry.path === current?.path && focus === "tree"}
+              wrap="truncate-middle"
+            >
+              {entry.path === current?.path ? "› " : "  "}
+              {(screenReader ? "  " : "│ ").repeat(entry.depth)}
+              {entry.file ? "" : expanded.has(entry.path) ? "▾ " : "▸ "}
+              {entry.name}
+              {entry.file ? "" : "/"}
+            </Text>
+          ))}
+        </>
+      }
+      documentKey={opened?.absPath}
+      document={
+        opened && document
+          ? {
+              focused: focus === "preview",
+              title: opened.relPath,
+              ...document,
+              onClose: () => setFocus("tree"),
+            }
+          : null
+      }
+      rightFallback={
+        opened ? (
           <Box
+            width={layout.rightWidth}
+            height={layout.bodyRows}
             flexDirection="column"
-            width={treeWidth}
-            height={bodyRows}
-            borderStyle={screenReader ? undefined : "round"}
-            borderColor={focus === "tree" ? theme.accent : theme.borderSubtle}
-            paddingX={screenReader ? 0 : 1}
             overflow="hidden"
           >
-            <Text bold color={focus === "tree" ? theme.accent : theme.muted} wrap="truncate-end">
-              {t("skillFiles.files", { count: files.length })}
+            <Text wrap="truncate-end">{opened.relPath}</Text>
+            <Text color={error ? theme.danger : theme.muted} wrap="truncate-end">
+              {error ? t("skillFiles.readError", { error }) : t("skillFiles.loading")}
             </Text>
-            {entries.length === 0 && <Text>{t("skillFiles.empty")}</Text>}
-            {entries.slice(start, start + listRows).map((entry) => (
-              <Text
-                key={entry.path}
-                color={entry.path === current?.path ? theme.accent : undefined}
-                bold={entry.path === opened?.relPath || !entry.file}
-                inverse={entry.path === current?.path && focus === "tree"}
-                wrap="truncate-middle"
-              >
-                {entry.path === current?.path ? "› " : "  "}
-                {(screenReader ? "  " : "│ ").repeat(entry.depth)}
-                {entry.file ? "" : expanded.has(entry.path) ? "▾ " : "▸ "}
-                {entry.name}
-                {entry.file ? "" : "/"}
-              </Text>
-            ))}
           </Box>
-        )}
-        {(wide || focus === "preview") &&
-          opened &&
-          (document ? (
-            <DocumentViewer
-              key={opened.absPath}
-              focused={focus === "preview"}
-              title={opened.relPath}
-              {...document}
-              columns={wide ? width - treeWidth : width}
-              viewportRows={bodyRows}
-              onClose={() => setFocus("tree")}
-            />
-          ) : (
-            <Box
-              width={wide ? width - treeWidth : width}
-              height={bodyRows}
-              flexDirection="column"
-              overflow="hidden"
-            >
-              <Text wrap="truncate-end">{opened.relPath}</Text>
-              <Text color={error ? theme.danger : theme.muted} wrap="truncate-end">
-                {error ? t("skillFiles.readError", { error }) : t("skillFiles.loading")}
-              </Text>
-            </Box>
-          ))}
-      </Box>
-      <Text color={theme.muted} wrap="truncate-end">
-        {t(focus === "tree" ? "skillFiles.navigation" : "skillFiles.previewNavigation")}
-      </Text>
-    </Box>
+        ) : null
+      }
+    />
   )
 }

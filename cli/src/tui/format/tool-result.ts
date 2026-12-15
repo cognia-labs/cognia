@@ -10,77 +10,29 @@
  * virtualized viewport, can colour it themselves and never drift on the text.
  * Pure: no Ink, no I/O.
  */
-import { diffStat, isDiffTool, resultPreview } from "./tools"
+import { countLines, type ToolResultDescriptor } from "@/lib/chat/tool-result-summary"
+import { coerceResultText, diffStat, isDiffTool, resultPreview } from "./tools"
 import { bareToolName } from "../markdown/diff"
 import type { ToolCell } from "../state/types"
 
+export { coerceResultText, type ToolResultDescriptor }
+
 /** How a result chip should be tinted. */
 export type ResultTone = "neutral" | "success" | "error"
-
-/** A tool result distilled to one countable fact plus its tone. */
-export type ToolResultDescriptor =
-  | { kind: "diff"; added: number; removed: number; tone: "success" }
-  | { kind: "matches"; count: number; tone: "neutral" }
-  | { kind: "files"; count: number; tone: "neutral" }
-  | { kind: "entries"; count: number; tone: "neutral" }
-  | { kind: "lines"; count: number; tone: "neutral" }
-  | { kind: "error"; preview: string; tone: "error" }
-
-/** Count lines in a block of text. An empty string is zero lines, not one. */
-function countLines(text: string): number {
-  return text.length === 0 ? 0 : text.split("\n").length
-}
 
 /** Count non-blank lines, the natural "how many results" measure. */
 function countNonBlankLines(text: string): number {
   return text.split("\n").filter((line) => line.trim().length > 0).length
 }
 
-/**
- * Coerce a tool result to plain text: a string verbatim, an MCP content-block
- * array by joining its `text` blocks, anything else by JSON. Same coercion the
- * GUI's `coerceResultText` performs.
- */
-export function coerceResultText(result: unknown): string {
-  if (result == null) return ""
-  if (typeof result === "string") return result
-  if (Array.isArray(result)) {
-    const texts = result
-      .map((block) =>
-        block && typeof block === "object" && typeof (block as { text?: unknown }).text === "string"
-          ? (block as { text: string }).text
-          : ""
-      )
-      .filter(Boolean)
-    if (texts.length > 0) return texts.join("\n")
-  }
-  try {
-    return JSON.stringify(result)
-  } catch {
-    return String(result)
-  }
-}
-
-/**
- * Describe a tool call's result, or `null` when there is nothing useful to show
- * yet (still running, cancelled, no output). Never throws.
- *
- * Ordering mirrors the GUI: a failure wins over everything, a diff tool is
- * summarized from its *input* (the proposed change) once it settles, and every
- * other completed tool falls back to a raw line count so no settled row is left
- * without a size hint.
- */
 export function describeToolResult(cell: ToolCell): ToolResultDescriptor | null {
   if (cell.status === "error") {
     const preview = resultPreview(cell.result, 72)
     return preview ? { kind: "error", preview, tone: "error" } : null
   }
+  // A cancelled diff must NEVER show a green `+N -M` success chip (P39).
+  if (cell.status === "cancelled") return null
 
-  // One deliberate deviation from the GUI, which waits for `output-available`
-  // before counting a diff: there the tool input streams in, so an early count
-  // would be wrong. A `ToolCell` is created with its complete input, so the
-  // proposed +/- is known the moment the call starts and the header can show it
-  // while the edit is still running.
   if (isDiffTool(cell.toolName)) {
     const { added, removed } = diffStat(cell.toolName, cell.input)
     if (added === 0 && removed === 0) return null

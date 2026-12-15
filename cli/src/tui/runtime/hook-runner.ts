@@ -23,24 +23,79 @@ import {
   type ResolveCliHooksDeps,
 } from "../../hooks/resolve-hooks-config"
 import { runHooks } from "../../hooks/run-hooks"
-import type { HookEvent, HooksConfig } from "../../hooks/types"
+import { HOOK_EVENTS, type HookEvent, type HooksConfig } from "../../hooks/types"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import { resolveToolProvenance } from "@/lib/ai/agent/execution/hooks/tool-provenance"
+
+/**
+ * Events owned by the AI-SDK runtime (`sidecar/src/hooks/ai-sdk-lifecycle.ts`).
+ * AI-SDK does NOT fire `PostCompact`, `PermissionRequest`, `Notification`, or
+ * `PermissionDenied` — those remain owned by the TUI runner (P53).
+ */
+const AI_SDK_OWNED_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>([
+  "SessionStart",
+  "SessionEnd",
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+  "UserPromptSubmit",
+  "Stop",
+  "StopFailure",
+  "PreCompact",
+])
+
+/** Events owned by external backends via the tool-host MCP bridge only. */
+const EXTERNAL_BACKEND_OWNED_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>([
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+])
+
+const ALL_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>(HOOK_EVENTS)
 
 export interface HookRunnerDeps extends ResolveCliHooksDeps {
   spawn?: typeof nodeSpawn
   /**
-   * True once the CLI injects `sendOptions.hooks` (see
-   * `cli/src/hooks/resolve-hooks-config.ts`), which makes the sidecar register
-   * the user's hooks as SDK-native — with real blocking, `additionalContext`
-   * injection and coverage of all 31 events, none of which this runner has.
-   *
-   * When set, every event the SDK now owns becomes a no-op here so a hook does
-   * not run twice per turn. The runner is kept (rather than deleted) because
-   * injection is conditional: with no hooks configured, `sendOptions.hooks` is
-   * omitted and this fallback still serves the CLI-local fire sites.
+   * Explicit boolean override for tests or callers that know whether the
+   * sidecar owns every lifecycle event.
    */
   sdkNativeHooks?: boolean
+  /**
+   * Exact set of events the sidecar/backend already fires natively (P53).
+   * Takes precedence over backend/provider inference when supplied.
+   */
+  sidecarOwnedEvents?: ReadonlySet<HookEvent>
+  /** Active agent backend (`"builtin"` vs external backend id). */
+  backend?: string
+  /** Active provider when running the built-in backend (`"anthropic"` vs AI-SDK providers). */
+  provider?: string
+}
+
+/**
+ * Determine which hook events the sidecar/backend owns so the TUI runner
+ * neither double-fires SDK-owned hooks nor silently drops hooks that AI-SDK
+ * or external backends never emit (P53).
+ */
+export function resolveSidecarOwnedEvents(
+  deps: Pick<HookRunnerDeps, "sdkNativeHooks" | "sidecarOwnedEvents" | "backend" | "provider">,
+  config: HooksConfig
+): ReadonlySet<HookEvent> {
+  if (deps.sidecarOwnedEvents) return deps.sidecarOwnedEvents
+  if (deps.sdkNativeHooks === true) return ALL_HOOK_EVENTS
+  if (deps.sdkNativeHooks === false) return new Set()
+  if (!hasAnyHookGroup(config)) return new Set()
+  // External backends only route MCP tool calls through our tool-host; TUI must
+  // still fire SessionStart/End, UserPromptSubmit, Stop, Permission*, Notification.
+  if (deps.backend && deps.backend !== "builtin") {
+    return EXTERNAL_BACKEND_OWNED_EVENTS
+  }
+  // Built-in non-Anthropic providers run on AI-SDK, which does not fire TUI
+  // permission/notification events natively.
+  if (deps.provider && deps.provider !== "anthropic") {
+    return AI_SDK_OWNED_EVENTS
+  }
+  // Built-in Anthropic runs on Claude Agent SDK, which fires all events natively.
+  return ALL_HOOK_EVENTS
 }
 
 export interface PreToolHookDecision {
@@ -78,17 +133,9 @@ export function createHookRunner(deps: HookRunnerDeps): HookRunner {
   const spawn = deps.spawn ?? nodeSpawn
   const config: HooksConfig = resolveCliHooksConfig(deps)
 
-  // The sidecar owns every SDK lifecycle event once the CLI injects the config,
-  // so this runner must stand down or each hook fires twice per turn.
-  //
-  // Derived from the SAME read the injection uses rather than wired in from the
-  // TUI: injection happens exactly when there is a group to inject, so asking
-  // the config directly cannot drift out of step with `session-context.ts`.
-  // `deps.sdkNativeHooks` stays as an explicit override for tests and for a
-  // future rail that cannot inject.
-  const sdkOwnsEvents = deps.sdkNativeHooks ?? hasAnyHookGroup(config)
+  const ownedBySidecar = resolveSidecarOwnedEvents(deps, config)
 
-  const groupsFor = (event: HookEvent) => (sdkOwnsEvents ? [] : (config[event] ?? []))
+  const groupsFor = (event: HookEvent) => (ownedBySidecar.has(event) ? [] : (config[event] ?? []))
 
   // `tool_provenance` rides on every tool-scoped payload, same contract as the
   // sidecar rail: resolved by name shape; plugin ids resolve to "unknown" and

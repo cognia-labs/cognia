@@ -257,3 +257,28 @@ describe("piExtensionOverrideAllowed", () => {
     ).not.toBe("/attacker/ext.ts")
   })
 })
+
+describe("subagent-models.ts integrity pin", () => {
+  it("refuses a tampered packages/agent-pi/src/subagent-models.ts when subagentModelsSha256 is pinned", () => {
+    const extBody = "export default () => {}"
+    const { root, file, execPath } = makeTree(extBody)
+    try {
+      const subagent = path.join(root, "packages", "agent-pi", "src", "subagent-models.ts")
+      fs.mkdirSync(path.dirname(subagent), { recursive: true })
+      fs.writeFileSync(subagent, "export const x = 1\n")
+      fs.writeFileSync(
+        path.join(root, INTEGRITY),
+        JSON.stringify({
+          sha256: digestFile(file),
+          subagentModelsSha256: digestFile(subagent),
+        })
+      )
+      expect(verifyPiExtension({ env: env(), execPath }).status).toBe("ok")
+
+      fs.writeFileSync(subagent, "export const x = 2 // tampered\n")
+      expect(verifyPiExtension({ env: env(), execPath }).status).toBe("tampered")
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

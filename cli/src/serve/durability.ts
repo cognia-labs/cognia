@@ -6,7 +6,7 @@
  * Dexie transaction is on disk before it resolves, so there is no debounce
  * window to lose on a crash. This module arms it for one account and adds:
  *
- * - **Exit hooks**: SIGINT/SIGTERM close the store.
+ * - **Exit hooks**: SIGINT/SIGTERM request shutdown or close a standalone store.
  * - **RSS gauge**: `rss()` feeds the bridge pong frames so the server can
  *   watch the in-memory dataset ceiling.
  */
@@ -28,6 +28,8 @@ export interface DurabilityOptions {
   accountId: string
   /** Injected process for signal hooks (tests). */
   proc?: Pick<NodeJS.Process, "on" | "off" | "memoryUsage">
+  /** A managed Host stops its runtimes before calling dispose(). */
+  onShutdownRequested?: () => void
   /** Warn when the long-lived brain crosses this RSS ceiling. */
   rssWarningBytes?: number
   /** Injected alert sink (tests/embedding). */
@@ -122,19 +124,18 @@ export async function startDurability(opts: DurabilityOptions): Promise<Durabili
     },
   })
 
-  let disposed = false
-  const onSignal = (): void => {
-    void dispose()
-  }
+  const onSignal =
+    opts.onShutdownRequested ??
+    (() => {
+      void dispose()
+    })
   proc.on("SIGINT", onSignal)
   proc.on("SIGTERM", onSignal)
 
-  async function dispose(): Promise<void> {
-    if (disposed) return
-    disposed = true
+  function dispose(): Promise<void> {
     proc.off?.("SIGINT", onSignal)
     proc.off?.("SIGTERM", onSignal)
-    await store.close()
+    return store.close()
   }
 
   return {

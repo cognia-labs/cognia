@@ -360,11 +360,14 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
         })
       }
     } else if (command && commandExists && !(await commandExists(command))) {
+      const { resolveInstallPlan } = await import("./backend-install")
+      const plan = resolveInstallPlan(command)
+      const docs = plan?.methods.length === 0 ? plan.docsUrl : undefined
       return fail({
         kind: "command",
         stage: "command",
         message: `"${command}" isn't installed or isn't on PATH.`,
-        hint: `Install ${presetId}, then run /backend ${backend} to retry.`,
+        hint: `Install ${presetId}${docs ? " (" + docs + ")" : ""}, then run /backend ${backend} to retry.`,
         command,
       })
     }

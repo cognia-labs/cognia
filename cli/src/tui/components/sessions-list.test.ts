@@ -1,10 +1,17 @@
 /**
  * @jest-environment node
  */
+import fs from "node:fs"
+import os from "node:os"
+import { appendTranscript } from "../../agent/transcript"
 import path from "node:path"
 
 import type { TranscriptEntry, TranscriptFs } from "../../agent/transcript"
-import { listSessions } from "./sessions-list"
+import {
+  __resetSessionSummariesForTesting,
+  listSessions,
+  SUMMARY_INDEX_FILE,
+} from "./sessions-list"
 
 const data: Record<string, TranscriptEntry[]> = {
   ses1: [
@@ -28,6 +35,84 @@ const transcriptFs: TranscriptFs = {
 }
 
 describe("listSessions", () => {
+  it("reuses unchanged real summaries and invalidates on append and deletion", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
+    const read = () => listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })
+    try {
+      appendTranscript(home, "s", data.ses1[0])
+      const first = read()[0]
+      expect(read()[0]).toBe(first)
+      appendTranscript(home, "s", data.ses1[2])
+      expect(read()[0].turns).toBe(2)
+      fs.unlinkSync(path.join(home, "sessions", "s.jsonl"))
+      expect(read()).toEqual([])
+      const index = JSON.parse(
+        fs.readFileSync(path.join(home, "sessions", SUMMARY_INDEX_FILE), "utf8")
+      )
+      expect(index).toEqual({})
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("starts a new process from the persisted summaries and rereads only changed transcripts", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
+    const read = () => listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })
+    const readFile = jest.spyOn(fs, "readFileSync")
+    const transcriptReads = () =>
+      readFile.mock.calls.filter(([file]) => String(file).endsWith(".jsonl")).length
+    try {
+      for (const id of ["a", "b", "c"]) appendTranscript(home, id, data.ses1[0])
+      expect(read()).toHaveLength(3)
+      expect(transcriptReads()).toBe(3)
+
+      __resetSessionSummariesForTesting()
+      readFile.mockClear()
+      expect(
+        read()
+          .map((s) => s.sessionId)
+          .sort()
+      ).toEqual(["a", "b", "c"])
+      expect(transcriptReads()).toBe(0)
+
+      appendTranscript(home, "b", data.ses1[2])
+      appendTranscript(home, "d", data.ses2[0])
+      readFile.mockClear()
+      const rows = read()
+      expect(transcriptReads()).toBe(2)
+      expect(rows.find((s) => s.sessionId === "b")?.turns).toBe(2)
+      expect(rows[0].sessionId).toBe("d")
+    } finally {
+      readFile.mockRestore()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("rebuilds from the transcripts when the persisted summaries are unreadable", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
+    try {
+      appendTranscript(home, "a", data.ses2[0])
+      fs.writeFileSync(path.join(home, "sessions", SUMMARY_INDEX_FILE), "{not json")
+      __resetSessionSummariesForTesting()
+      expect(listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })).toEqual([
+        { sessionId: "a", title: "later session", turns: 1, updatedAt: 9 },
+      ])
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+  it("round-trips encoded IDs even next to a malformed filename", () => {
+    const read = jest.fn((p: string) =>
+      p.endsWith("id%3A1.jsonl") ? JSON.stringify(data.ses2[0]) : null
+    )
+    expect(
+      listSessions("/home", {
+        readdir: () => ["bad%.jsonl", "id%3A1.jsonl"],
+        transcriptFs: { ...transcriptFs, read },
+      })
+    ).toEqual([{ sessionId: "id:1", title: "later session", turns: 1, updatedAt: 9 }])
+  })
+
   it("summarizes and sorts sessions by recency", () => {
     const readdir = () => ["ses1.jsonl", "ses2.jsonl", "empty.jsonl", "notes.txt"]
     const out = listSessions("/home", { readdir, transcriptFs })

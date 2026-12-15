@@ -1,8 +1,114 @@
 /** Adapt the CLI's canonical JSONL records to the Host's one visibility filter. */
+import fs from "node:fs"
 import type { SendOptions } from "@cognia/agent-config-types"
-import { withholdForReaders } from "@cognia/plugin-contract/types/execution/personal-visibility"
+import {
+  effectivePersonalMarks,
+  withholdForReaders,
+} from "@cognia/plugin-contract/types/execution/personal-visibility"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
-import { readTranscript, type TranscriptEntry, type TranscriptFs } from "./transcript"
+import type { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
+import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
+import {
+  iterStoredTranscript,
+  TranscriptSnapshots,
+  realTranscriptFs,
+  sessionTranscriptPath,
+  readTranscript,
+  type TranscriptEntry,
+  type TranscriptFs,
+} from "./transcript"
+
+/**
+ * A stream's runId correlates events, but has no execution row. Bind capture
+ * to an actual Host-owned run so egress guards can verify its provenance.
+ * The CLI owns its transcript in JSONL, including marks on imported messages.
+ */
+export async function captureCliReply(
+  home: string,
+  entries: readonly TranscriptEntry[],
+  ...[sessionId, prompt, options, cap]: Parameters<typeof runAndCaptureAssistantReply>
+) {
+  const [{ ensureCliDb }, { startToolExecutionRun, finishToolExecutionRun }, capture] =
+    await Promise.all([
+      import("../db/bootstrap"),
+      import("@/lib/execution/acting-authority"),
+      import("@/lib/ai/agent/execution/run-and-capture"),
+    ])
+  await ensureCliDb({ home })
+  const { id: executionRunId } = await startToolExecutionRun(sessionId, { title: "CLI agent turn" })
+  let outcome: boolean | "cancelled" = true
+  try {
+    const marks = entries.flatMap((row) => effectivePersonalMarks(row, {}, {}))
+    if (marks.length) {
+      const { addPersonalMarksToRun } = await import("@/lib/execution/personal-marks")
+      await addPersonalMarksToRun({ sessionId, executionRunId }, marks)
+    }
+    const result = await capture.runAndCaptureAssistantReply(sessionId, prompt, options, {
+      ...cap,
+      outboundPolicy: { unattended: false, ...cap?.outboundPolicy, executionRunId },
+    })
+    outcome = false
+    return result
+  } catch (error) {
+    if (cap?.signal?.aborted || (error instanceof RunAndCaptureError && error.code === "aborted"))
+      outcome = "cancelled"
+    throw error
+  } finally {
+    await finishToolExecutionRun(executionRunId, outcome)
+  }
+}
+
+// Provider snapshots contain every earlier turn. Canonical visibility only
+// needs the message, its marks and the last digest. Keep the snapshots on disk
+// for resume and rewind, never in the active session's history projection.
+function canonicalRow(entry: TranscriptEntry): TranscriptEntry {
+  const runtime = entry.meta?.runtimeHistory
+  if (!runtime || typeof runtime !== "object") return entry
+  const { messages: _snapshot, ...identity } = runtime as Record<string, unknown>
+  if (identity.version === 2 && identity.runtime === "ai-sdk") {
+    delete identity.addedMessages
+    delete identity.base
+  }
+  return { ...entry, meta: { ...entry.meta, runtimeHistory: identity } }
+}
+
+export function createTurnHistory(home: string, sessionId: string) {
+  const file = sessionTranscriptPath(home, sessionId)
+  const revision = () => {
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false })
+    return stat ? [stat.ino, stat.size, stat.ctimeNs].join(":") : "missing"
+  }
+  let snapshots = new TranscriptSnapshots()
+  let version: string | undefined
+  let rows: TranscriptEntry[] = []
+  const writer: TranscriptFs = {
+    ...realTranscriptFs,
+    appendEntry(target, row) {
+      if (target !== file || version !== revision())
+        return realTranscriptFs.append(target, JSON.stringify(row) + "\n")
+      version = undefined
+      const stored = snapshots.encode(row)
+      realTranscriptFs.append(target, JSON.stringify(stored) + "\n")
+      rows = [...rows, canonicalRow(row)]
+      version = revision()
+    },
+  }
+  return {
+    fs: writer,
+    prepare() {
+      const current = revision()
+      if (current !== version) {
+        snapshots = new TranscriptSnapshots()
+        rows = Array.from(iterStoredTranscript(home, sessionId), (row) =>
+          canonicalRow(snapshots.read(row, false))
+        )
+        version = current
+      }
+      // Re-evaluate readers and marks even on a cache hit.
+      return prepareCliPersonalMessages(sessionId, rows)
+    },
+  }
+}
 
 export async function prepareCliPersonalHistory(
   home: string,

@@ -21,9 +21,13 @@ describe("clipboardImageCommand", () => {
     expect(c?.cmd.toLowerCase()).toContain("powershell")
     expect(c?.args.join(" ")).toMatch(/Clipboard/i)
   })
-  it("embeds the out path in the win32 command", () => {
+  it("embeds the out path and Explorer file-drop fallback in the win32 command", () => {
     const c = clipboardImageCommand("win32", "C:/tmp/abc.png")
-    expect(c?.args.join(" ")).toContain("C:/tmp/abc.png")
+    const joined = c?.args.join(" ") ?? ""
+    expect(joined).toContain("C:/tmp/abc.png")
+    expect(joined).toContain("ContainsFileDropList")
+    expect(joined).toContain("GetFileDropList")
+    expect(joined).toContain("FromFile")
   })
   it("uses xclip image target on linux", () => {
     const c = clipboardImageCommand("linux", "/tmp/c.png")

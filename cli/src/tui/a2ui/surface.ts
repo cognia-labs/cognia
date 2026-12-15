@@ -24,11 +24,11 @@ export interface TuiA2UISurface {
 export type A2UISurfaceValidation =
   { ok: true; surface: TuiA2UISurface } | { ok: false; reason: string }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function childIds(node: TuiA2UINode): string[] {
+export function allChildIds(node: TuiA2UINode): string[] {
   const fields = [node.children, node.footer, node.actions]
   const ids = fields.flatMap((value) =>
     Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
@@ -100,7 +100,7 @@ export function validateA2UISurface(
     const component = components[id]
     if (!component) return null
     visiting.add(id)
-    for (const child of childIds(component)) {
+    for (const child of allChildIds(component)) {
       const error = visit(child, depth + 1)
       if (error) return error
     }

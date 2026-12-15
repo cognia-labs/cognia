@@ -15,6 +15,7 @@ export interface TuiViewportFrameProps {
    * an approval box alone on an empty screen with nothing to judge it by.
    */
   overlayTakesScreen?: boolean
+  sidebar?: React.ReactNode
   transcript: React.ReactNode
   overlays: React.ReactNode
   bottom: React.ReactNode
@@ -28,13 +29,14 @@ export function TuiViewportFrame({
   fullscreen,
   overlayOpen,
   overlayTakesScreen,
+  sidebar,
   transcript,
   overlays,
   bottom,
   overlayRegionRef,
 }: TuiViewportFrameProps): React.ReactElement {
   const takesScreen = fullscreen && (overlayTakesScreen ?? overlayOpen)
-  return (
+  const conversation = (
     <Box flexDirection="column" width={columns} {...(fullscreen ? { height: rows } : {})}>
       {/* The transcript keeps its `flexGrow` viewport and simply gets shorter
           when a prompt docks below it — the same way the composer popup already
@@ -55,6 +57,13 @@ export function TuiViewportFrame({
         overlays
       )}
       {bottom}
+    </Box>
+  )
+  if (!fullscreen) return conversation
+  return (
+    <Box flexDirection="row" height={rows}>
+      {sidebar}
+      {conversation}
     </Box>
   )
 }

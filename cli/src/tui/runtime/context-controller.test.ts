@@ -21,6 +21,18 @@ function document(actions: TuiAction[]) {
   expect(action.overlay.format).toBe("markdown")
   return action.overlay
 }
+it("reports an unavailable saved mode when inspecting the session", async () => {
+  const { actions, dispatch } = collect()
+  await runContextReport({
+    dispatch,
+    config: { ...config, agentMode: "missing-reviewer" },
+    sessionId: "",
+  })
+  expect(actions).toContainEqual({
+    type: "NOTICE",
+    message: expect.stringContaining("missing-reviewer"),
+  })
+})
 it("opens a searchable report without requesting a nonexistent session", async () => {
   const { actions, dispatch } = collect()
   const fetchSdkContext = jest.fn()

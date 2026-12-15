@@ -94,6 +94,23 @@ describe("binary side files", () => {
     expect(pruneBinaries(path.join(root, "absent"), new Set())).toEqual([])
   })
 
+  it("tolerates staging files removed between enumeration and stat", () => {
+    const file = path.join(binaryDir(root), ".tmp-missing")
+    fs.mkdirSync(binaryDir(root), { recursive: true })
+    fs.writeFileSync(file, "x")
+    const original = fs.statSync
+    const stat = jest.spyOn(fs, "statSync").mockImplementation((name, opts) => {
+      if (name === file) fs.rmSync(file, { force: true })
+      return original(name, opts)
+    })
+    try {
+      expect(pruneBinaries(root, new Set())).toEqual([])
+      expect(fs.existsSync(file)).toBe(false)
+    } finally {
+      stat.mockRestore()
+    }
+  })
+
   it("keeps pinned hashes and defers unknown worker hashes until publication", () => {
     const pinned = writeBinarySync(root, bytes)
     const orphan = writeBinarySync(root, Uint8Array.from([5]))

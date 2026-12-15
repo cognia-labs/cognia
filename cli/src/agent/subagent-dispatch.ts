@@ -476,8 +476,10 @@ export async function handleCliDispatchAgent(
     if (hasCliBackgroundRun(runId))
       return { text: `[${label}] Background run id already exists: ${runId}.`, ok: false }
     const controller = new AbortController()
-    const onParentAbort = () => controller.abort(ctx.signal?.reason)
-    ctx.signal?.addEventListener("abort", onParentAbort, { once: true })
+    // Background subagents have their own lifecycle independent of the foreground
+    // turn's AbortSignal so pressing Ctrl+C on the foreground answer does NOT
+    // kill parked background runs (P71). Stop them explicitly via `/agents stop`
+    // or session close (`cancelSessionCliBackgroundRuns`).
     startCliBackgroundRun(
       runId,
       {
@@ -495,13 +497,11 @@ export async function handleCliDispatchAgent(
       },
       // Share the background `runId` as the live-output id so the panel never
       // shows the run twice (once live, once from the journal record).
-      executeOne(d, d.subagentId, runId, controller.signal)
-        .then((outcome) => ({
-          text: outcome.text,
-          ...(!outcome.ok ? { error: outcome.text } : {}),
-          ...(outcome.interrupted ? { interrupted: true } : {}),
-        }))
-        .finally(() => ctx.signal?.removeEventListener("abort", onParentAbort)),
+      executeOne(d, d.subagentId, runId, controller.signal).then((outcome) => ({
+        text: outcome.text,
+        ...(!outcome.ok ? { error: outcome.text } : {}),
+        ...(outcome.interrupted ? { interrupted: true } : {}),
+      })),
       { cancel: () => controller.abort("Cancelled by user.") }
     )
     return {

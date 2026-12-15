@@ -10,6 +10,7 @@ import {
   grantKey,
   isTrusted,
   readTrustFile,
+  repositoryRoot,
   revokeFolder,
   TRUST_LOCK_STALE_MS,
   setTrustEnforced,
@@ -42,6 +43,18 @@ function tempRoot(): string {
 
 afterAll(() => {
   for (const dir of tmpDirs) nodeFs.rmSync(dir, { recursive: true, force: true })
+})
+
+it("refuses to promote a worktree grant to the home directory", () => {
+  const home = tempRoot()
+  const tree = path.join(home, "tree")
+  const admin = path.join(home, ".git/worktrees/tree")
+  nodeFs.mkdirSync(tree)
+  nodeFs.mkdirSync(admin, { recursive: true })
+  nodeFs.writeFileSync(path.join(tree, ".git"), "gitdir: ../.git/worktrees/tree")
+  nodeFs.writeFileSync(path.join(admin, "commondir"), "../..")
+  nodeFs.writeFileSync(path.join(admin, "gitdir"), "../../../tree/.git")
+  expect(repositoryRoot(tree, home)).toBe(tree)
 })
 
 function buildLayout(): string {
@@ -293,6 +306,11 @@ describe("the writers' lock", () => {
     expect(nodeFs.existsSync(trustLockPath(trustedFoldersPath(root)))).toBe(false)
   })
 
+  it("serializes publication and release with stale recovery", () => {
+    const lock = trustLockPath(trustedFoldersPath(tempRoot()))
+    withTrustLock(lock, 50, () => expect(nodeFs.existsSync(lock + ".guard")).toBe(true))
+    expect(nodeFs.existsSync(lock + ".guard")).toBe(false)
+  })
   it("takes over a lock older than any write", () => {
     const root = tempRoot()
     foreignLock(root, process.pid, Date.now() - TRUST_LOCK_STALE_MS - 1_000)

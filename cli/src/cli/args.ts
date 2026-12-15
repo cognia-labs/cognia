@@ -32,6 +32,7 @@ export const BOOLEAN_FLAGS = new Set([
   // `worker settle` explicitly asserts the original executor has stopped.
   "executor-stopped",
   "no-session",
+  "require-trusted-workspace",
   "help",
   "version",
   "handoff",
@@ -100,6 +101,8 @@ export const BOOLEAN_FLAGS = new Set([
   "fake",
   // `prompts list --modified` — only the prompts with an override.
   "modified",
+  // `worker daemon start --foreground` — run in the foreground instead of detaching.
+  "foreground",
 ])
 
 /** Commands whose first extra positional is a subcommand, not free content. */
@@ -121,6 +124,7 @@ export const GROUPED_COMMANDS = new Set([
   "host",
   "prompts",
   "files",
+  "update",
 ])
 
 const SHORT_ALIAS: Record<string, string> = {

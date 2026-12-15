@@ -6,6 +6,14 @@
  * terminals with confirmed support (an allow-list).
  */
 
+import {
+  isGhosttyTerminal,
+  isItermTerminal,
+  isKittyTerminal,
+  isWeztermTerminal,
+  isWindowsTerminal,
+} from "../terminal-caps"
+
 /** OSC-8 opener: ESC ] 8 ; ; */
 const OSC8_OPEN = "]8;;"
 /** BEL terminator for the URL and the closing sequence. */
@@ -47,20 +55,19 @@ export function supportsHyperlinks(env: Record<string, string | undefined> = pro
   // CI rarely renders OSC-8 usefully and often logs raw bytes — stay off.
   if (env.CI) return false
 
-  // Windows Terminal (sets WT_SESSION) supports OSC-8.
-  if (env.WT_SESSION) return true
-
-  // kitty and ghostty.
-  if (env.KITTY_WINDOW_ID || (env.TERM ?? "").toLowerCase().includes("kitty")) return true
-  if (env.GHOSTTY_RESOURCES_DIR || (env.TERM_PROGRAM ?? "").toLowerCase() === "ghostty") return true
+  // Windows Terminal, kitty, ghostty, iTerm2, and WezTerm support OSC-8.
+  if (
+    isWindowsTerminal(env) ||
+    isKittyTerminal(env) ||
+    isGhosttyTerminal(env) ||
+    isItermTerminal(env) ||
+    isWeztermTerminal(env)
+  ) {
+    return true
+  }
 
   const program = (env.TERM_PROGRAM ?? "").toLowerCase()
-  if (
-    program === "iterm.app" ||
-    program === "wezterm" ||
-    program === "vscode" ||
-    program === "hyper"
-  ) {
+  if (program === "vscode" || program === "hyper") {
     return true
   }
 

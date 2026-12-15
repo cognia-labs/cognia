@@ -111,4 +111,11 @@ describe("TerminalScreen", () => {
     expect(s.lines().length).toBeGreaterThan(1)
     expect(s.flatText()).toBe("hello there")
   })
+
+  it("captures OSC payloads in oscLog without leaking them into visible cells (P74)", () => {
+    const s = screen(20, 3)
+    s.write("\x1b]0;Cognia Title\x07\x1b]52;c;aGVsbG8=\x1b\\hello")
+    expect(s.text()).toBe("hello")
+    expect(s.oscLog).toEqual(["0;Cognia Title", "52;c;aGVsbG8="])
+  })
 })

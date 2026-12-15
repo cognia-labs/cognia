@@ -13,6 +13,7 @@
  * opener, callback server, connection, RNG) is injectable so the orchestration
  * is unit-tested without sockets or a real browser.
  */
+import { mcpOAuthScopes } from "@cognia/agent-contracts/mcp-oauth"
 import { randomBytes } from "node:crypto"
 import type { McpServer } from "@cognia/agent-config-types"
 
@@ -144,7 +145,7 @@ export async function authenticateMcpServer(
       home: deps.home,
       serverName: server.name,
       redirectUrl: cb.redirectUrl,
-      scope: deps.scope,
+      scope: mcpOAuthScopes(server.config).join(" ") || deps.scope,
       state,
       fs: deps.fs,
       onRedirect: async (url) => {

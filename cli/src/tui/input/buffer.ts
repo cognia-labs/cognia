@@ -4,7 +4,7 @@
  * no React — all the editing logic the `Input` component needs lives here so it
  * is exhaustively unit-tested.
  */
-import type { InputBuffer } from "../state/types"
+import type { InputBuffer, InputEditOp } from "../state/types"
 import { stringWidth } from "../markdown/width"
 import {
   graphemeSegments,
@@ -13,13 +13,25 @@ import {
   snapToGraphemeBoundary,
 } from "../text/graphemes"
 
-function displayColumnToBufferColumn(line: string, displayColumn: number): number {
+/**
+ * Map a terminal display column (counting CJK/fullwidth glyphs as 2 cells) to
+ * a UTF-16 buffer column, snapping to the nearer grapheme boundary. Pass
+ * `minCellWidth: 1` when zero-width graphemes should occupy at least 1 cell
+ * (mouse-click hit testing).
+ */
+export function displayColumnToBufferColumn(
+  line: string,
+  displayColumn: number,
+  opts?: { minCellWidth?: number }
+): number {
   const target = Math.max(0, displayColumn)
+  const minWidth = opts?.minCellWidth ?? 0
   let width = 0
   for (const grapheme of graphemeSegments(line)) {
-    const nextWidth = width + stringWidth(grapheme.segment)
+    const w = Math.max(minWidth, stringWidth(grapheme.segment))
+    const nextWidth = width + w
     if (nextWidth > target) {
-      return (target - width) * 2 >= nextWidth - width ? grapheme.end : grapheme.index
+      return (target - width) * 2 >= w ? grapheme.end : grapheme.index
     }
     width = nextWidth
   }
@@ -39,7 +51,7 @@ export function bufferText(b: InputBuffer): string {
 }
 
 export function bufferFromText(text: string): InputBuffer {
-  const lines = text.split("\n")
+  const lines = text.replace(/\r\n?/g, "\n").split("\n")
   return { lines, cursorRow: lines.length - 1, cursorCol: lines[lines.length - 1].length }
 }
 
@@ -48,7 +60,8 @@ export function isEmpty(b: InputBuffer): boolean {
 }
 
 /** Insert text (which may contain newlines, e.g. a paste) at the cursor. */
-export function insertText(b: InputBuffer, text: string): InputBuffer {
+export function insertText(b: InputBuffer, rawText: string): InputBuffer {
+  const text = rawText.replace(/\r\n?/g, "\n")
   if (text.length === 0) return b
   const line = b.lines[b.cursorRow]
   const before = line.slice(0, b.cursorCol)
@@ -236,6 +249,42 @@ export function moveHome(b: InputBuffer): InputBuffer {
 
 export function moveEnd(b: InputBuffer): InputBuffer {
   return { ...b, cursorCol: b.lines[b.cursorRow].length }
+}
+
+/** Delete the grapheme cluster at the cursor (forward-delete). */
+export function deleteForward(b: InputBuffer): InputBuffer {
+  const line = b.lines[b.cursorRow]
+  if (b.cursorCol >= line.length) return b
+  return backspace(moveRight(b))
+}
+
+/** Apply one {@link InputEditOp} to a buffer (shared by composer reducer and FormOverlay). */
+export function applyInputEdit(buffer: InputBuffer, edit: InputEditOp): InputBuffer {
+  switch (edit.op) {
+    case "insert":
+      return insertText(buffer, edit.text)
+    case "newline":
+      return insertNewline(buffer)
+    case "backspace":
+      return backspace(buffer)
+    case "delete-word":
+      return deleteWordLeft(buffer)
+    case "kill-to-start":
+      return deleteToLineStart(buffer)
+    case "kill-to-end":
+      return deleteToLineEnd(buffer)
+    case "move":
+      return {
+        left: moveLeft,
+        right: moveRight,
+        up: moveUp,
+        down: moveDown,
+        home: moveHome,
+        end: moveEnd,
+        "word-left": moveWordLeft,
+        "word-right": moveWordRight,
+      }[edit.dir](buffer)
+  }
 }
 
 /** Whether the cursor sits on the first line (used to gate history-up). */

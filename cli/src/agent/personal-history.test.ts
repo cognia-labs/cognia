@@ -2,15 +2,168 @@
 jest.mock("@/lib/execution/personal-visibility", () => ({
   preparePersonalHistory: jest.fn(),
 }))
+jest.mock("../db/bootstrap", () => ({ ensureCliDb: jest.fn() }))
+jest.mock("@/lib/execution/acting-authority", () => ({
+  startToolExecutionRun: jest.fn(async () => ({ id: "host-run" })),
+  finishToolExecutionRun: jest.fn(),
+}))
+jest.mock("@/lib/execution/personal-marks", () => ({ addPersonalMarksToRun: jest.fn() }))
+jest.mock("@/lib/ai/agent/execution/run-and-capture", () => ({
+  runAndCaptureAssistantReply: jest.fn(),
+}))
 
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import type { SendOptions } from "@cognia/agent-config-types"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
-import { prepareCliPersonalHistory, rebuildCliPersonalHistory } from "./personal-history"
-import { appendTranscript, createTransientTranscriptFs } from "./transcript"
+import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
+import { finishToolExecutionRun } from "@/lib/execution/acting-authority"
+import { addPersonalMarksToRun } from "@/lib/execution/personal-marks"
+import {
+  captureCliReply,
+  createTurnHistory,
+  prepareCliPersonalHistory,
+  rebuildCliPersonalHistory,
+} from "./personal-history"
+import {
+  realTranscriptFs,
+  sessionTranscriptPath,
+  readTranscriptTail,
+  truncateTranscriptToUserTurns,
+  writeTranscript,
+  readTranscript,
+  appendTranscript,
+  createTransientTranscriptFs,
+} from "./transcript"
 
 const HOME = "/home/u/.cognia"
 
 describe("CLI canonical personal history", () => {
+  it("uses a real Host run for egress and retains marks from imported history", async () => {
+    const mark = { person: { kind: "local-person" }, source: "integration-user", markedAt: 10 }
+    const options = { execution: { identity: { runId: "event-only" } } } as SendOptions
+    const capture = jest.mocked(runAndCaptureAssistantReply)
+    capture.mockResolvedValueOnce({ text: "ready" } as Awaited<
+      ReturnType<typeof runAndCaptureAssistantReply>
+    >)
+    await captureCliReply(
+      HOME,
+      [{ role: "user", ts: 1, content: "prior", metadata: { personalMarks: [mark] } }],
+      "s",
+      "hi",
+      options
+    )
+    expect(addPersonalMarksToRun).toHaveBeenCalledWith(
+      { sessionId: "s", executionRunId: "host-run" },
+      [mark]
+    )
+    expect(capture).toHaveBeenCalledWith(
+      "s",
+      "hi",
+      options,
+      expect.objectContaining({
+        outboundPolicy: expect.objectContaining({ executionRunId: "host-run" }),
+      })
+    )
+    expect(finishToolExecutionRun).toHaveBeenLastCalledWith("host-run", false)
+  })
+  it("closes the Host run if capture fails or is cancelled", async () => {
+    const capture = jest.mocked(runAndCaptureAssistantReply)
+    for (const signal of [undefined, AbortSignal.abort()]) {
+      capture.mockRejectedValueOnce(new Error("interrupted"))
+      await expect(captureCliReply(HOME, [], "s", "hi", {}, { signal })).rejects.toThrow(
+        "interrupted"
+      )
+      expect(finishToolExecutionRun).toHaveBeenLastCalledWith(
+        "host-run",
+        signal ? "cancelled" : true
+      )
+    }
+  })
+  it("writes growing provider snapshots once, resumes across restarts and rewinds losslessly", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "history-growth-"))
+    try {
+      const file = sessionTranscriptPath(home, "s")
+      const messages: { role: string; content: string }[] = []
+      for (let batch = 0; batch < 2; batch++) {
+        const history = createTurnHistory(home, "s")
+        await history.prepare()
+        for (let t = batch * 20; t < (batch + 1) * 20; t++) {
+          const user = { role: "user" as const, content: "问题 " + t }
+          const answer = { role: "assistant" as const, content: "reply " + t }
+          messages.push(user, { ...answer, content: "abc汉字".repeat(100) + t })
+          appendTranscript(home, "s", user, history.fs)
+          appendTranscript(
+            home,
+            "s",
+            {
+              ...answer,
+              meta: {
+                runtimeHistory: { runtime: "ai-sdk", version: 1, provider: "demo", messages },
+              },
+            },
+            history.fs
+          )
+        }
+      }
+      const stored = fs.readFileSync(file, "utf8")
+      expect(Buffer.byteLength(stored)).toBeLessThan(
+        Buffer.byteLength(JSON.stringify(messages)) * 2
+      )
+      expect(readTranscriptTail(home, "s").latestAssistant?.meta?.runtimeHistory).toMatchObject({
+        version: 1,
+        messages,
+      })
+      const entries = readTranscript(home, "s")
+      expect(entries[3].meta?.runtimeHistory).toMatchObject({ messages: messages.slice(0, 4) })
+      expect(entries.at(-1)?.meta?.runtimeHistory).toMatchObject({ messages })
+      truncateTranscriptToUserTurns(home, "s", 19)
+      expect(readTranscriptTail(home, "s").latestAssistant?.meta?.runtimeHistory).toMatchObject({
+        messages: messages.slice(0, 38),
+      })
+      expect(fs.statSync(file).size).toBeLessThan(Buffer.byteLength(stored))
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("reuses canonical rows across appends, rechecking visibility and invalidating on rewrite", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "turn-history-"))
+    const read = jest.spyOn(realTranscriptFs, "read")
+    try {
+      const history = createTurnHistory(home, "s")
+      appendTranscript(home, "s", { role: "user", content: "one" })
+      expect((await history.prepare()).messages).toHaveLength(1)
+      appendTranscript(
+        home,
+        "s",
+        { role: "assistant", content: "two", meta: { runtimeHistory: { messages: ["opaque"] } } },
+        history.fs
+      )
+      const prepared = await history.prepare()
+      expect(prepared.messages.map((m) => m.content)).toEqual(["one", "two"])
+      expect(JSON.stringify(prepared.messages)).not.toContain("opaque")
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(readTranscript(home, "s")[1].meta?.runtimeHistory).toEqual({ messages: ["opaque"] })
+      writeTranscript(home, "s", [
+        {
+          role: "user",
+          content: "three",
+          ts: 2,
+          metadata: {
+            personalMarks: [{ person: { kind: "local-person" }, source: "lark-user", markedAt: 1 }],
+          },
+        },
+      ])
+      const rewritten = await history.prepare()
+      expect(rewritten.messages).toHaveLength(1)
+      expect(rewritten.messages[0].content).toMatch(/^\[Withheld:/)
+    } finally {
+      read.mockRestore()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
   it("withholds portable marked records without a Host database and keeps stable legacy ids", async () => {
     const fs = createTransientTranscriptFs()
     appendTranscript(

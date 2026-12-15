@@ -77,12 +77,37 @@ describe("keybindHandler", () => {
     }
   })
 
+  it("refuses a single key that leads the Ctrl+X chord family, naming every chord it would hide", () => {
+    const effect = keybindHandler(ctx("inspect ctrl+x"))
+    expect(effect.kind).toBe("notice")
+    if (effect.kind === "notice") {
+      expect(effect.message).toContain("Ctrl+X starts the shortcuts for")
+      for (const label of [
+        "Focus or hide sidebar",
+        "Copy your last message",
+        "Cycle drag-to-select mode",
+      ]) {
+        expect(effect.message).toContain(label)
+      }
+    }
+  })
+
   it("allows rebinding an action onto its own current key", () => {
     expect(keybindHandler(ctx("inspect ctrl+g"))).toEqual({
       kind: "keybind",
       action: "inspect",
       spec: "ctrl+g",
     })
+  })
+
+  it("accepts two-step leader sequences and rejects conflicting ones (P30)", () => {
+    expect(keybindHandler(ctx("inspect ctrl+x n"))).toEqual({
+      kind: "keybind",
+      action: "inspect",
+      spec: "ctrl+x n",
+    })
+    const clash = keybindHandler(ctx("inspect ctrl+x ctrl+a"))
+    expect(clash.kind).toBe("notice")
   })
 
   it("reflects a current override in the picker hint", () => {

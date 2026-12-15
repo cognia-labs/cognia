@@ -1,7 +1,8 @@
 import React from "react"
-import { render } from "@testing-library/react"
+import { act, render } from "@testing-library/react"
 import { __fireInput, __resetInk } from "ink"
 
+import { snapshotRenderDiagnostics } from "../../runtime/render-diagnostics"
 import { DoctorPanel } from "./DoctorPanel"
 import type { DoctorReport } from "../../state/types"
 
@@ -38,6 +39,17 @@ const report: DoctorReport = {
 describe("DoctorPanel", () => {
   beforeEach(() => __resetInk())
 
+  it("distinguishes missing samples from zero latency", () => {
+    const { container } = render(
+      <DoctorPanel
+        report={{ ...report, tuiRenderer: snapshotRenderDiagnostics() }}
+        onClose={jest.fn()}
+        onViewReport={jest.fn()}
+        onOpenDir={jest.fn()}
+      />
+    )
+    expect(container.textContent).toContain("— render p95 · — resize p95")
+  })
   it("renders all diagnostic sections", () => {
     const { container } = render(
       <DoctorPanel
@@ -230,5 +242,34 @@ describe("DoctorPanel", () => {
     __fireInput("", { upArrow: true })
     __fireInput("", { return: true })
     expect(view).toHaveBeenCalledWith("crash-2026-05-25_14-30-00-panic")
+  })
+
+  it("lists multiple recentCrashes and copies JSON report on y (P49)", () => {
+    const view = jest.fn()
+    const copy = jest.fn()
+    const multi = {
+      ...report,
+      crashReportCount: 2,
+      recentCrashes: [
+        report.latestCrash!,
+        {
+          stem: "crash-older",
+          kind: "native" as const,
+          sizeBytes: 512,
+          capturedAt: "2026-05-24",
+          hasTxt: true,
+          hasJson: true,
+          hasDmp: false,
+        },
+      ],
+    }
+    render(
+      <DoctorPanel report={multi} onClose={() => undefined} onViewReport={view} onCopy={copy} />
+    )
+    act(() => __fireInput("", { downArrow: true }))
+    act(() => __fireInput("", { return: true }))
+    expect(view).toHaveBeenCalledWith("crash-older")
+    act(() => __fireInput("y"))
+    expect(copy).toHaveBeenCalledWith(expect.stringContaining('"crashReportCount": 2'))
   })
 })

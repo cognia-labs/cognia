@@ -40,7 +40,7 @@ import {
   emptySessionTotals,
   knownTurnCostUsd,
 } from "../format/usage"
-import { resolveBackendModel } from "../../config/active-model"
+import { resolveBackendModel, withModeModel } from "../../config/active-model"
 import {
   builtinCapabilities as capabilitiesForBuiltin,
   isBuiltinBackend,
@@ -58,7 +58,6 @@ import type {
   HistoryState,
   Inflight,
   InputBuffer,
-  InputEditOp,
   InputState,
   LogEntry,
   McpLogEntry,
@@ -71,24 +70,7 @@ import type {
   TuiState,
   UsageInfo,
 } from "./types"
-import {
-  bufferText,
-  bufferFromText,
-  insertText,
-  insertNewline,
-  backspace,
-  deleteWordLeft,
-  deleteToLineStart,
-  deleteToLineEnd,
-  moveLeft,
-  moveRight,
-  moveUp,
-  moveDown,
-  moveHome,
-  moveEnd,
-  moveWordLeft,
-  moveWordRight,
-} from "../input/buffer"
+import { applyInputEdit, bufferText, bufferFromText, insertText } from "../input/buffer"
 
 /**
  * Append a composer history entry, skipping a consecutive duplicate (re-running
@@ -112,6 +94,96 @@ function withSubmissions(input: InputState): Pick<InputState, "submissions" | "s
 
 function makeId(seq: number): string {
   return `c${seq}`
+}
+
+function patchToolCellInPlace(
+  state: TuiState,
+  callKey: string,
+  patch: (cell: ToolCell) => ToolCell,
+  skipNoop = false
+): TuiState | null {
+  const isNoop = (prior: ToolCell, next: ToolCell) =>
+    skipNoop &&
+    next.toolName === prior.toolName &&
+    next.displayTitle === prior.displayTitle &&
+    sameToolInput(next.input, prior.input)
+
+  const inflightIdx = state.inflight.tools.findIndex((tool) => tool.callKey === callKey)
+  if (inflightIdx >= 0) {
+    const prior = state.inflight.tools[inflightIdx]
+    const next = patch(prior)
+    if (isNoop(prior, next)) return state
+    const tools = [...state.inflight.tools]
+    tools[inflightIdx] = next
+    return { ...state, inflight: { ...state.inflight, tools } }
+  }
+  const pendingIdx = state.pendingCells.findIndex(
+    (cell) => cell.kind === "tool" && cell.callKey === callKey
+  )
+  if (pendingIdx >= 0) {
+    const prior = state.pendingCells[pendingIdx] as ToolCell
+    const next = patch(prior)
+    if (isNoop(prior, next)) return state
+    const pendingCells = [...state.pendingCells]
+    pendingCells[pendingIdx] = next
+    return { ...state, pendingCells }
+  }
+  const committedIdx = state.cells.findIndex(
+    (cell) => cell.kind === "tool" && cell.callKey === callKey
+  )
+  if (committedIdx >= 0) {
+    const prior = state.cells[committedIdx] as ToolCell
+    const next = patch(prior)
+    if (isNoop(prior, next)) return state
+    const cells = [...state.cells]
+    cells[committedIdx] = next
+    return { ...state, cells }
+  }
+  return null
+}
+
+function patchConfigAndPop(state: TuiState, patch: Partial<TuiState["config"]>): TuiState {
+  return {
+    ...state,
+    config: { ...state.config, ...patch },
+    ...popStackedOverlay(state),
+  }
+}
+
+function appendBoundedRing<T>(existing: T[], added: T[], highWater: number, trimTo: number): T[] {
+  const grown = existing.concat(added)
+  return grown.length > highWater ? grown.slice(grown.length - trimTo) : grown
+}
+
+type SearchableOverlayKind =
+  "model" | "select" | "sessions" | "inspect" | "quickActions" | "provider"
+type SearchableOverlay = Extract<Overlay, { kind: SearchableOverlayKind }>
+
+const MODEL_QUERY_OVERLAY_KINDS: readonly SearchableOverlayKind[] = ["model"]
+const GENERIC_QUERY_OVERLAY_KINDS: readonly SearchableOverlayKind[] = [
+  "select",
+  "sessions",
+  "inspect",
+  "quickActions",
+  "provider",
+]
+
+function isAllowedSearchableOverlay(
+  overlay: Overlay,
+  allowedKinds: readonly SearchableOverlayKind[]
+): overlay is SearchableOverlay {
+  return (allowedKinds as readonly string[]).includes(overlay.kind)
+}
+
+function setOverlayQuery(
+  state: TuiState,
+  query: string,
+  allowedKinds: readonly SearchableOverlayKind[]
+): TuiState {
+  if (!isAllowedSearchableOverlay(state.overlay, allowedKinds)) return state
+  // Reset the highlight to the top of the freshly-filtered list — a typeahead
+  // refinement should land on the best (first) match, not a stale row index.
+  return { ...state, overlay: { ...state.overlay, query, index: 0 } }
 }
 
 /** Max transient toasts kept on screen at once (newest win; oldest drop). */
@@ -227,35 +299,6 @@ const UNDO_LIMIT = 100
 function pushBounded(stack: InputBuffer[], entry: InputBuffer): InputBuffer[] {
   const next = [...stack, entry]
   return next.length > UNDO_LIMIT ? next.slice(next.length - UNDO_LIMIT) : next
-}
-
-/** Apply one editor op to a buffer (the reducer side of INPUT_EDIT). */
-function applyInputEdit(buffer: InputBuffer, edit: InputEditOp): InputBuffer {
-  switch (edit.op) {
-    case "insert":
-      return insertText(buffer, edit.text)
-    case "newline":
-      return insertNewline(buffer)
-    case "backspace":
-      return backspace(buffer)
-    case "delete-word":
-      return deleteWordLeft(buffer)
-    case "kill-to-start":
-      return deleteToLineStart(buffer)
-    case "kill-to-end":
-      return deleteToLineEnd(buffer)
-    case "move":
-      return {
-        left: moveLeft,
-        right: moveRight,
-        up: moveUp,
-        down: moveDown,
-        home: moveHome,
-        end: moveEnd,
-        "word-left": moveWordLeft,
-        "word-right": moveWordRight,
-      }[edit.dir](buffer)
-  }
 }
 
 function sameBufferText(a: InputBuffer, b: InputBuffer): boolean {
@@ -473,6 +516,21 @@ function overlayLength(overlay: Overlay): number | null {
   }
 }
 
+/** Pop the most recently pushed overlay (e.g. `/settings`) when a sub-overlay
+ * commits a config change, or close to `{ kind: "none" }` when unstacked. */
+function popStackedOverlay(state: TuiState): Pick<TuiState, "overlay" | "overlayStack"> {
+  const stack = state.overlayStack ?? []
+  if (stack.length > 0) {
+    const restored = stack[stack.length - 1]
+    const remaining = stack.slice(0, -1)
+    return {
+      overlay: restored,
+      overlayStack: remaining.length > 0 ? remaining : undefined,
+    }
+  }
+  return { overlay: { kind: "none" }, overlayStack: undefined }
+}
+
 // Only ever called for an overlay `overlayLength` reported as indexable, so the
 // spread always lands on a member that carries `index`.
 function withOverlayIndex(overlay: Overlay, index: number): Overlay {
@@ -671,54 +729,18 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       // refinement — running OR already settled — so it cannot create another
       // ordering boundary/card. This also upgrades the initial `{}` input to the
       // final structured payload used by the detail panel.
-      const refine = (tool: ToolCell): ToolCell => ({
-        ...tool,
-        toolName: action.toolName || tool.toolName,
-        ...(action.displayTitle ? { displayTitle: action.displayTitle } : {}),
-        input: { ...tool.input, ...action.input },
-      })
-      const inflightDuplicate = state.inflight.tools.findIndex(
-        (tool) => tool.callKey === action.callKey
+      const refined = patchToolCellInPlace(
+        state,
+        action.callKey,
+        (tool) => ({
+          ...tool,
+          toolName: action.toolName || tool.toolName,
+          ...(action.displayTitle ? { displayTitle: action.displayTitle } : {}),
+          input: { ...tool.input, ...action.input },
+        }),
+        true
       )
-      if (inflightDuplicate >= 0) {
-        const prior = state.inflight.tools[inflightDuplicate]
-        const next = refine(prior)
-        if (
-          next.toolName === prior.toolName &&
-          next.displayTitle === prior.displayTitle &&
-          sameToolInput(next.input, prior.input)
-        ) {
-          return state
-        }
-        const tools = [...state.inflight.tools]
-        tools[inflightDuplicate] = next
-        return { ...state, inflight: { ...state.inflight, tools } }
-      }
-      const pendingDuplicate = state.pendingCells.findIndex(
-        (cell) => cell.kind === "tool" && cell.callKey === action.callKey
-      )
-      if (pendingDuplicate >= 0) {
-        const pendingCells = [...state.pendingCells]
-        pendingCells[pendingDuplicate] = refine(pendingCells[pendingDuplicate] as ToolCell)
-        return { ...state, pendingCells }
-      }
-      const committedDuplicate = state.cells.findIndex(
-        (cell) => cell.kind === "tool" && cell.callKey === action.callKey
-      )
-      if (committedDuplicate >= 0) {
-        const prior = state.cells[committedDuplicate] as ToolCell
-        const next = refine(prior)
-        if (
-          next.toolName === prior.toolName &&
-          next.displayTitle === prior.displayTitle &&
-          sameToolInput(next.input, prior.input)
-        ) {
-          return state
-        }
-        const cells = [...state.cells]
-        cells[committedDuplicate] = next
-        return { ...state, cells }
-      }
+      if (refined) return refined
       state = advanceTranscript(state)
       let seq = state.seq
       const cells = [...state.cells]
@@ -760,34 +782,13 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
           input: action.input ?? {},
         })
       }
-      const patch = (cell: ToolCell): ToolCell => ({
+      const patched = patchToolCellInPlace(state, action.callKey, (cell) => ({
         ...cell,
         ...(action.toolName ? { toolName: action.toolName } : {}),
         ...(action.displayTitle ? { displayTitle: action.displayTitle } : {}),
         ...(action.input ? { input: { ...cell.input, ...action.input } } : {}),
-      })
-      const inflightIdx = state.inflight.tools.findIndex((c) => c.callKey === action.callKey)
-      if (inflightIdx >= 0) {
-        const tools = [...state.inflight.tools]
-        tools[inflightIdx] = patch(tools[inflightIdx])
-        return { ...state, inflight: { ...state.inflight, tools } }
-      }
-      const pendingIdx = state.pendingCells.findIndex(
-        (cell) => cell.kind === "tool" && cell.callKey === action.callKey
-      )
-      if (pendingIdx >= 0) {
-        const pendingCells = [...state.pendingCells]
-        pendingCells[pendingIdx] = patch(pendingCells[pendingIdx] as ToolCell)
-        return { ...state, pendingCells }
-      }
-      const cellIdx = state.cells.findIndex(
-        (c) => c.kind === "tool" && c.callKey === action.callKey
-      )
-      if (cellIdx >= 0) {
-        const cells = [...state.cells]
-        cells[cellIdx] = patch(cells[cellIdx] as ToolCell)
-        return { ...state, cells }
-      }
+      }))
+      if (patched) return patched
       // The update outran its `TOOL_CALL` (or the call was never announced):
       // materialize the card rather than dropping the content. Idempotent —
       // every later update for this key now finds it above.
@@ -1046,7 +1047,14 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         ...drained(state.cells, state.pendingCells),
         ...(action.echo === false
           ? []
-          : [{ id: makeId(state.seq), kind: "user", text: action.prompt } as Cell]),
+          : [
+              {
+                id: makeId(state.seq),
+                kind: "user",
+                text: action.prompt,
+                ...(action.turn === undefined ? {} : { turn: action.turn }),
+              } as Cell,
+            ]),
       ]
       return {
         ...state,
@@ -1496,6 +1504,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         id,
         kind: "notice" as const,
         message: action.message,
+        ...(action.compactMessage ? { compactMessage: action.compactMessage } : {}),
         ...(action.tone ? { tone: action.tone } : {}),
       }))
       // When flagged, also surface a transient toast so the message isn't lost in
@@ -1577,13 +1586,30 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
     case "CLEAR_COMMIT_DRAFT":
       return { ...state, commitDraft: undefined }
     case "SET_PR_DRAFT":
-      return { ...state, prDraft: { title: action.title, body: action.body, base: action.base } }
+      return {
+        ...state,
+        prDraft: {
+          title: action.title,
+          body: action.body,
+          base: action.base,
+          ...(action.ready ? { ready: true } : {}),
+        },
+      }
     case "CLEAR_PR_DRAFT":
       return { ...state, prDraft: undefined }
     case "RESET":
       return {
         ...state,
         sessionId: action.sessionId,
+        attached: action.attached,
+        pendingCells: [],
+        steerQueue: [],
+        costHistory: [],
+        activity: undefined,
+        workflowRun: undefined,
+        copilot: undefined,
+        lastCompletion: undefined,
+        lastCtrlCAt: undefined,
         extensionUi: undefined,
         cells: [],
         inflight: { text: "", thinking: "", tools: [] },
@@ -1652,29 +1678,23 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         // (which keys on config.model, already updated). Without this, a stale
         // contextWindow from the old model would win over the fallback.
         modelMeta: undefined,
-        overlay: { kind: "none" },
+        ...popStackedOverlay(state),
       }
     }
     case "SET_MODE":
-      return {
-        ...state,
-        config: { ...state.config, permissionMode: action.mode, permissionModeExplicit: true },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, {
+        permissionMode: action.mode,
+        permissionModeExplicit: true,
+      })
     case "BYPASS_ACK":
       return { ...state, bypassAcknowledged: true }
     case "SET_THINKING":
-      return {
-        ...state,
-        config: {
-          ...state.config,
-          thinkingLevel: action.level,
-          // The effort slider couples `"ultracode"` to the dynamic-workflow
-          // plugin tools, so it passes the resolved gate alongside the level.
-          ...(action.pluginTools !== undefined ? { pluginTools: action.pluginTools } : {}),
-        },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, {
+        thinkingLevel: action.level,
+        // The effort slider couples `"ultracode"` to the dynamic-workflow
+        // plugin tools, so it passes the resolved gate alongside the level.
+        ...(action.pluginTools !== undefined ? { pluginTools: action.pluginTools } : {}),
+      })
     case "SET_PROVIDER": {
       // Switching provider re-points the displayed model to THAT provider's
       // remembered model (or its catalog default) so a previous provider's model
@@ -1696,7 +1716,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         // Discard the per-model context window from the previous provider's model
         // — same reasoning as SET_MODEL above.
         modelMeta: undefined,
-        overlay: { kind: "none" },
+        ...popStackedOverlay(state),
       }
     }
     case "SET_PROVIDER_CREDENTIAL":
@@ -1717,23 +1737,13 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         },
       }
     case "SET_STATUS_BAR":
-      return {
-        ...state,
-        config: {
-          ...state.config,
-          statusBar: { ...state.config.statusBar, ...action.statusBar },
-        },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, {
+        statusBar: { ...state.config.statusBar, ...action.statusBar },
+      })
     case "SET_MASCOT":
-      return {
-        ...state,
-        config: {
-          ...state.config,
-          mascot: { ...state.config.mascot, ...action.mascot },
-        },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, {
+        mascot: { ...state.config.mascot, ...action.mascot },
+      })
     case "SET_EDITOR":
       return {
         ...state,
@@ -1743,42 +1753,27 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         },
       }
     case "SET_THEME":
-      return {
-        ...state,
-        config: { ...state.config, theme: action.theme },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, { theme: action.theme })
     case "SET_OUTPUT_STYLE":
-      return {
-        ...state,
-        config: { ...state.config, outputStyle: action.style },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, { outputStyle: action.style })
     case "SET_AGENT_MODE":
       return {
         ...state,
         // An empty id clears the active mode (back to plain chat).
-        config: { ...state.config, agentMode: action.modeId || undefined },
-        overlay: { kind: "none" },
+        config: withModeModel(
+          { ...state.config, agentMode: action.modeId || undefined },
+          action.modeModel,
+          state.backendCapabilities?.presetId
+        ),
+        modelMeta: undefined,
+        ...popStackedOverlay(state),
       }
     case "SET_LAYOUT":
-      return {
-        ...state,
-        config: { ...state.config, layout: action.layout },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, { layout: action.layout })
     case "SET_MOUSE":
-      return {
-        ...state,
-        config: { ...state.config, mouse: action.mode },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, { mouse: action.mode })
     case "SET_SELECTION":
-      return {
-        ...state,
-        config: { ...state.config, selection: action.mode },
-        overlay: { kind: "none" },
-      }
+      return patchConfigAndPop(state, { selection: action.mode })
     case "SET_CONFIG_PATCH":
       // Generic live merge — does NOT close the overlay, so the settings panel
       // stays open and re-renders the updated value. Nested objects are
@@ -1797,16 +1792,36 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       ) {
         return { ...state, overlay: { ...state.overlay, body: action.overlay.body } }
       }
-      // Snapshot the composer cursor so it can be restored when the overlay
-      // closes (overlays replace the composer, so Ink would otherwise reset the
-      // cursor to the buffer end on remount).
+      // Push the prior overlay onto `overlayStack` ONLY when explicitly
+      // requested (`push: true`, e.g. Doctor → crash report) or when an agent
+      // prompt (`permission`/`askUser`/`plan`) interrupts an open user panel.
+      // Ordinary panel-to-panel switches (`provider ↔ providerKey`,
+      // `settings ↔ provider`, `mcp ↔ mcpTools`) replace directly so manual
+      // back-navigation never loops infinitely (P11).
+      const isAgentPrompt =
+        action.overlay.kind === "permission" ||
+        action.overlay.kind === "askUser" ||
+        action.overlay.kind === "plan"
+      const shouldPush =
+        !action.replace &&
+        !action.clearStack &&
+        (action.push === true || isAgentPrompt) &&
+        state.overlay.kind !== "none" &&
+        action.overlay.kind !== "none" &&
+        action.overlay.kind !== state.overlay.kind
+      const prevStack = action.clearStack ? [] : (state.overlayStack ?? [])
+      const nextStack = shouldPush ? [...prevStack.slice(-15), state.overlay] : prevStack
       const buffer = state.input.buffer
       return {
         ...state,
         overlay: action.overlay,
+        ...(nextStack.length > 0 ? { overlayStack: nextStack } : { overlayStack: undefined }),
         input: {
           ...state.input,
-          savedCursor: { row: buffer.cursorRow, col: buffer.cursorCol },
+          savedCursor:
+            state.overlay.kind === "none"
+              ? { row: buffer.cursorRow, col: buffer.cursorCol }
+              : state.input.savedCursor,
         },
       }
     }
@@ -1833,6 +1848,9 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       }
     case "OVERLAY_CLOSE": {
       if (action.ifKind && state.overlay.kind !== action.ifKind) return state
+      if (!action.clearStack && (state.overlayStack?.length ?? 0) > 0) {
+        return { ...state, ...popStackedOverlay(state) }
+      }
       const { savedCursor, ...restInput } = state.input
       const buffer = state.input.buffer
       // Restore the cursor only when the saved position is still valid for the
@@ -1845,6 +1863,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       return {
         ...state,
         overlay: { kind: "none" },
+        overlayStack: undefined,
         input: valid
           ? {
               ...restInput,
@@ -1882,26 +1901,10 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         overlay: { kind: "model", options: action.options, index: nextIndex, query },
       }
     }
-    case "OVERLAY_MODEL_QUERY": {
-      if (state.overlay.kind !== "model") return state
-      // Reset the highlight to the top of the freshly-filtered list — a typeahead
-      // refinement should land on the best (first) match, not a stale row index.
-      return { ...state, overlay: { ...state.overlay, query: action.query, index: 0 } }
-    }
-    case "OVERLAY_QUERY": {
-      // Generic typeahead for the searchable reducer-owned overlays. Reset the
-      // highlight to the top of the freshly-filtered list (best match first).
-      const k = state.overlay.kind
-      if (
-        k !== "select" &&
-        k !== "sessions" &&
-        k !== "inspect" &&
-        k !== "quickActions" &&
-        k !== "provider"
-      )
-        return state
-      return { ...state, overlay: { ...state.overlay, query: action.query, index: 0 } }
-    }
+    case "OVERLAY_MODEL_QUERY":
+      return setOverlayQuery(state, action.query, MODEL_QUERY_OVERLAY_KINDS)
+    case "OVERLAY_QUERY":
+      return setOverlayQuery(state, action.query, GENERIC_QUERY_OVERLAY_KINDS)
     case "OVERLAY_PROVIDER_KEY_INPUT": {
       if (state.overlay.kind !== "providerKey") return state
       // Typing clears any prior validation error so the hint isn't stale.
@@ -1964,13 +1967,12 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
     }
 
     case "MCP_LOG_APPEND": {
-      // Stamp a stable id from the monotonic seq (no Date.now/Math.random) and
-      // append to the bounded ring buffer. Independent of the open overlay — the
-      // buffer accrues even when the `/mcp logs` panel is closed.
+      // Stamp a stable id from the monotonic seq and trim amortized at 2×
+      // high-water mark (matching LOG_APPEND_BATCH, P15) instead of slicing on
+      // every single line.
       const seq = state.seq + 1
       const entry: McpLogEntry = { id: makeId(seq), ...action.entry }
-      const next = [...state.mcpLogs, entry]
-      const mcpLogs = next.length > MAX_MCP_LOGS ? next.slice(next.length - MAX_MCP_LOGS) : next
+      const mcpLogs = appendBoundedRing(state.mcpLogs, [entry], MAX_MCP_LOGS * 2, MAX_MCP_LOGS)
       return { ...state, seq, mcpLogs }
     }
 
@@ -1987,8 +1989,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       const appended: LogEntry[] = action.entries.map((entry) => ({ id: makeId(++seq), ...entry }))
       // ONE buffer copy per flush, and the O(n) trim only once the high-water
       // mark is crossed — not on every line.
-      const grown = state.logs.concat(appended)
-      const logs = grown.length > LOG_HIGH_WATER ? grown.slice(grown.length - LOG_TRIM_TO) : grown
+      const logs = appendBoundedRing(state.logs, appended, LOG_HIGH_WATER, LOG_TRIM_TO)
       return { ...state, seq, logs }
     }
 
@@ -2062,12 +2063,29 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       const next =
         atomicImageEdit(prev, action.edit, state.input.pastes) ?? applyInputEdit(prev, action.edit)
       const textChanged = !sameBufferText(prev, next)
+      // Coalesce consecutive single non-whitespace character inserts on the
+      // same line into one word-level undo entry so typing a long sentence
+      // doesn't exhaust the 100-entry undo stack (P32).
+      const prevLine = prev.lines[prev.cursorRow] ?? ""
+      const charBeforeCursor = prev.cursorCol > 0 ? prevLine[prev.cursorCol - 1] : ""
+      const coalesce =
+        textChanged &&
+        state.input.undo.length > 0 &&
+        action.edit.op === "insert" &&
+        action.edit.text.length === 1 &&
+        !/\s/.test(action.edit.text) &&
+        charBeforeCursor !== "" &&
+        !/\s/.test(charBeforeCursor)
       return {
         ...state,
         input: {
           ...state.input,
           buffer: next,
-          undo: textChanged ? pushBounded(state.input.undo, prev) : state.input.undo,
+          undo: textChanged
+            ? coalesce
+              ? state.input.undo
+              : pushBounded(state.input.undo, prev)
+            : state.input.undo,
           redo: textChanged ? [] : state.input.redo,
         },
       }
@@ -2164,12 +2182,16 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       const raw = bufferText(state.input.buffer)
       if (raw.trim().length === 0) return state
       const text = expandComposerPastes(raw, state.input.pastes).trim()
+      // Keep large pasted bodies out of the history ring by recording the
+      // compact placeholder draft when paste expansion crosses 1000 chars (P32).
+      const historyEntry =
+        Object.keys(state.input.pastes).length > 0 && text.length > 1000 ? raw.trim() : text
       const seq = (state.input.submissionSeq ?? 0) + 1
       return {
         ...state,
         input: {
           ...emptyInputState(),
-          history: pushHistoryEntry(state.input.history.entries, text),
+          history: pushHistoryEntry(state.input.history.entries, historyEntry),
           submissions: [...(state.input.submissions ?? []), { seq, text }],
           submissionSeq: seq,
         },
@@ -2314,14 +2336,27 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         rateLimits: undefined,
         agentRateLimits: undefined,
         overlay: state.overlay.kind === "limits" ? { kind: "none" } : state.overlay,
-        config: { ...state.config, agentBackend: action.backend },
+        config: {
+          ...state.config,
+          agentBackend: action.backend,
+          model: resolveBackendModel({ ...state.config, agentBackend: action.backend }),
+        },
+        modelMeta: undefined,
         ...(isBuiltinBackend(action.backend)
           ? { backendCapabilities: capabilitiesForBuiltin() }
           : {}),
       }
     }
     case "SET_CWD":
-      return { ...state, config: { ...state.config, cwd: action.cwd } }
+      return {
+        ...state,
+        modelMeta: undefined,
+        config: withModeModel(
+          { ...state.config, cwd: action.cwd },
+          action.modeModel,
+          state.backendCapabilities?.presetId
+        ),
+      }
 
     case "SET_ADDITIONAL_ROOTS": {
       const config = { ...state.config, additionalRoots: action.roots }
@@ -2353,6 +2388,29 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       const text = action.text.trim()
       if (!text) return state
       return { ...state, steerQueue: [...state.steerQueue, text] }
+    }
+    case "STEER_POP": {
+      if (state.steerQueue.length === 0) return state
+      const recalled = state.steerQueue[state.steerQueue.length - 1]
+      const existing = bufferText(state.input.buffer)
+      const merged = existing.trim() ? `${recalled}\n${existing}` : recalled
+      return {
+        ...state,
+        steerQueue: state.steerQueue.slice(0, -1),
+        input: {
+          ...state.input,
+          buffer: bufferFromText(merged),
+          undo: pushBounded(state.input.undo, state.input.buffer),
+          redo: [],
+        },
+      }
+    }
+    case "STEER_REMOVE": {
+      if (action.index < 0 || action.index >= state.steerQueue.length) return state
+      return {
+        ...state,
+        steerQueue: state.steerQueue.filter((_, i) => i !== action.index),
+      }
     }
     case "STEER_CLEAR":
       return state.steerQueue.length === 0 ? state : { ...state, steerQueue: [] }

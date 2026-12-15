@@ -172,7 +172,7 @@ it("keeps Chinese screen-reader mode in a single column", async () => {
 })
 
 it("bounds nested tree and preview to real terminal geometry", () => {
-  const dir = mkdtempSync(join(process.cwd(), "node_modules/.skill-layout-"))
+  const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.skill-layout-"))
   const outfile = join(dir, "skill.mjs")
   try {
     const result = execFileSync(
@@ -181,8 +181,8 @@ it("bounds nested tree and preview to real terminal geometry", () => {
         "--input-type=module",
         "-e",
         `
- import {build} from 'esbuild';import {renderToString} from 'ink';import React from 'react';import assert from 'node:assert/strict';
- await build({stdin:{contents:"export {SkillFilesOverlay} from './cli/src/tui/components/overlays/SkillFilesOverlay';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
+ import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs';import {renderToString} from 'ink';import React from 'react';import assert from 'node:assert/strict';
+ await bundleInkProbe(${JSON.stringify(outfile)}, "export {SkillFilesOverlay} from './cli/src/tui/components/overlays/SkillFilesOverlay';");
  const {SkillFilesOverlay}=await import(${JSON.stringify(outfile)});
  for(const columns of [20,40,80,100,160]) for(const viewportRows of [8,16,30]){
  const out=renderToString(React.createElement(SkillFilesOverlay,{title:'Example long skill title',root:'/skill',files:${JSON.stringify(files)},columns,viewportRows,onClose:()=>{},readFile:async()=>({body:'preview',format:'text'})}),{columns});
@@ -218,7 +218,7 @@ it("scrolls the preview under the pointer even while the file tree has keyboard 
 })
 
 it("routes wheel and click-to-focus through real Ink in a PTY", () => {
-  const dir = mkdtempSync(join(process.cwd(), "node_modules/.skill-scroll-"))
+  const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.skill-scroll-"))
   const outfile = join(dir, "scroll.mjs")
   const source = `import React from 'react';import {render} from 'ink';
     import {SkillFilesOverlay} from './cli/src/tui/components/overlays/SkillFilesOverlay';
@@ -234,8 +234,8 @@ it("routes wheel and click-to-focus through real Ink in a PTY", () => {
         "--input-type=module",
         "-e",
         `
-      import {build} from 'esbuild';import pty from 'node-pty';
-      await build({stdin:{contents:${JSON.stringify(source)},resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
+      import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs';import pty from 'node-pty';
+      await bundleInkProbe(${JSON.stringify(outfile)}, ${JSON.stringify(source)});
       await new Promise((resolve,reject)=>{
         const child=pty.spawn(process.execPath,[${JSON.stringify(outfile)}],{name:'xterm-256color',cols:120,rows:20,cwd:process.cwd(),env:{...process.env,TERM:'xterm-256color'}});
         let text='',stage=0;const timeout=setTimeout(()=>{child.kill();reject(new Error('PTY scroll failed: '+text.slice(-2000)))},10000);

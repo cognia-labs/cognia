@@ -133,6 +133,17 @@ describe("preprocessMentions", () => {
     expect(out.prompt).not.toContain("@skill:")
   })
 
+  it("replaces overlapping prefix agent ids without corrupting longer ids (P26)", async () => {
+    const deps = makeDeps({
+      knownAgentIds: async () => new Set(["dev", "devops"]),
+      dispatchAgent: async (id) => ({ text: `out:${id}`, ok: true }),
+    })
+    const out = await preprocessMentions("ask @agent:dev and @agent:devops", deps)
+    expect(out.prompt).toContain('<agent id="dev">\nout:dev\n</agent>')
+    expect(out.prompt).toContain('<agent id="devops">\nout:devops\n</agent>')
+    expect(out.prompt).not.toContain("</agent>ops")
+  })
+
   it("resolves a friendly slug token to its real skill id", async () => {
     const deps = makeDeps()
     const out = await preprocessMentions("use @skill:cite here", deps)

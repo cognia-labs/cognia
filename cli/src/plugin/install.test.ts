@@ -476,6 +476,7 @@ describe("staged replacement (PL13, PL15)", () => {
     const staged = await stageFromGithubRef("owner/repo", { home, signal: controller.signal })
     controller.abort()
 
+    await expect(staged.commit()).rejects.toThrow()
     await expect(
       installFromGithubRef("owner/repo", { home, signal: controller.signal })
     ).rejects.toThrow()

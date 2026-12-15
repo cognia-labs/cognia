@@ -230,6 +230,24 @@ describe("connectBackend", () => {
     }
   })
 
+  it("points to the catalog instructions when a missing agent has no installer", async () => {
+    const result = await connectBackend(
+      deps({
+        backend: "minimax-code",
+        readPreset: (() => ({ process: { command: "mcode" } })) as never,
+        commandExists: async () => false,
+      })
+    )
+    expect(result).toMatchObject({
+      ok: false,
+      failure: {
+        kind: "command",
+        command: "mcode",
+        hint: expect.stringContaining("https://github.com/MiniMax-AI/minimax-code"),
+      },
+    })
+  })
+
   it("reports an agent binary that is not installed, and how to retry", async () => {
     const result = await connectBackend(deps({ commandExists: async () => false }))
     expect(result.ok).toBe(false)

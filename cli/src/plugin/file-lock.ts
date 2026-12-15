@@ -106,12 +106,12 @@ function tryGuard(file: string): (() => void) | null {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
       const previous = readLock(file)
-      if (previous && guardIsDead(previous.raw)) {
+      if (previous && guardIsDead(previous)) {
         const release = tryGuard(`${file}.guard`)
         if (release) {
           try {
             const current = readLock(file)
-            if (current && guardIsDead(current.raw)) fs.unlinkSync(file)
+            if (current && guardIsDead(current)) fs.unlinkSync(file)
           } finally {
             release()
           }
@@ -132,13 +132,18 @@ function tryGuard(file: string): (() => void) | null {
   }
 }
 
-function guardIsDead(raw: string): boolean {
-  const value = JSON.parse(raw) as { pid: number }
-  return Number.isSafeInteger(value.pid) && value.pid > 0 && pidDead(value.pid)
+function guardIsDead({ raw, modified }: { raw: string; modified: number }): boolean {
+  try {
+    const pid = JSON.parse(raw)?.pid
+    if (Number.isSafeInteger(pid) && pid > 0) return pidDead(pid)
+  } catch {
+    // Malformed records cannot prove an owner is alive.
+  }
+  return Date.now() - modified > 30_000
 }
 
-function withGuardSync(file: string, task: () => void): void {
-  const deadline = performance.now() + 5000
+export function withGuardSync<T>(file: string, task: () => T, waitMs = 5000): T {
+  const deadline = performance.now() + waitMs
   const sleeper = new Int32Array(new SharedArrayBuffer(4))
   let release: (() => void) | null
   while (!(release = tryGuard(file))) {
@@ -146,7 +151,7 @@ function withGuardSync(file: string, task: () => void): void {
     Atomics.wait(sleeper, 0, 0, 5)
   }
   try {
-    task()
+    return task()
   } finally {
     release()
   }
@@ -272,6 +277,14 @@ export function withCliFileLockSync<T>(
   options: FileLockOptions = {}
 ): T {
   const { file, waitMs, retryMs, staleMs } = prepare(home, name, category, options)
+  return withFileLockSync(file, task, { waitMs, retryMs, staleMs })
+}
+
+export function withFileLockSync<T>(
+  file: string,
+  task: (assertHeld: () => void) => T,
+  { waitMs, retryMs, staleMs }: Required<FileLockOptions>
+): T {
   const deadline = performance.now() + waitMs
   const sleeper = new Int32Array(new SharedArrayBuffer(4))
   let lease: HeldFileLock | null

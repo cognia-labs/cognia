@@ -76,8 +76,37 @@ describe("tool-host settings hooks", () => {
       agent_kind: "external",
       agent_ref: "codex",
       tool_name: "mcp__cognia-tools__read",
+      tool_provenance: {
+        kind: "builtin",
+        source: "cognia",
+        declared_by: "builtin-tools-data.json",
+      },
       tool_input: { file_path: "/etc/hosts" },
     })
+  })
+
+  it("attributes both phases to the declaring plugin and MCP server", async () => {
+    const group = [{ hooks: [command("audit")] }]
+    const hooks = createToolHostSettingsHooks({
+      sessionId: "s",
+      cwd: "/work",
+      permissionMode: () => undefined,
+      resolve: () => ({ PreToolUse: group, PostToolUse: group }),
+      pluginTools: [{ name: "lookup", pluginId: "indexer", manifestPath: "/indexer/plugin.json" }],
+      spawn: (() => fakeChild(0)) as never,
+    })
+    for (const toolName of ["mcp__cognia-plugin-tools__lookup", "mcp__calendar__list"]) {
+      await hooks.preToolUse({ toolName, input: {} })
+      await hooks.postToolUse({ toolName, input: {}, output: "ok", isError: false })
+    }
+    const plugin = { kind: "plugin", source: "indexer", declared_by: "/indexer/plugin.json" }
+    const mcp = { kind: "mcp", source: "calendar" }
+    expect(written.map((text) => JSON.parse(text).tool_provenance)).toEqual([
+      plugin,
+      plugin,
+      mcp,
+      mcp,
+    ])
   })
 
   it("passes a rewrite, a permission decision and context, and drops defer", async () => {
@@ -172,4 +201,13 @@ describe("tool-host settings hooks", () => {
     ).resolves.toEqual({})
     expect(spawn).not.toHaveBeenCalled()
   })
+})
+
+it("keeps an ask alongside a defer on the CLI tool host", async () => {
+  const votes = ["defer", "ask"]
+  const { hooks } = hooksFor(
+    { PreToolUse: [{ hooks: [command("a"), command("b")], source: "user" }] } as HooksConfig,
+    () => fakeChild(0, { stdout: JSON.stringify({ permissionDecision: votes.shift() }) })
+  )
+  expect(await hooks.preToolUse({ toolName: "Read", input: {} })).toEqual({ permission: "ask" })
 })

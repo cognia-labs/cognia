@@ -12,6 +12,7 @@
  * its `matches` come straight from {@link searchCells}, so the excerpt/line of a
  * hit reads exactly like the transcript line the user sees.
  */
+import { moveIndex } from "../components/select-list-state"
 import { searchCells, type SearchHit } from "../format/scrollback-search"
 import type { Cell } from "../state/types"
 
@@ -23,6 +24,8 @@ export interface FindState {
   matches: SearchHit[]
   /** Index of the current match within {@link matches} (0 when none). */
   index: number
+  /** Physical row within the current cell, once the focused hit is laid out. */
+  renderedRow?: number
 }
 
 export interface CursorState {
@@ -78,6 +81,43 @@ export function setFindQuery(state: CursorState, cells: Cell[], query: string): 
   return { ...state, focusedCellId, find: { query, matches, index: 0 } }
 }
 
+const sameHit = (a: SearchHit, b: SearchHit): boolean =>
+  a.cellId === b.cellId && a.lineIndex === b.lineIndex && a.occurrence === b.occurrence
+
+/**
+ * Re-run the open query after the transcript changed (a reply landed, a cell
+ * was dropped, the conversation was cut back). The selected hit stays selected
+ * while it still exists; a vanished one gives way to the hit now at its index;
+ * a first hit for a query that had none focuses it, as typing the query would
+ * have. Returns `state` itself when nothing changed, so it is safe to run on
+ * every transcript update.
+ */
+export function refreshFind(state: CursorState, cells: Cell[]): CursorState {
+  const find = state.find
+  if (!find || !find.query) return state
+  const matches = searchCells(cells, find.query)
+  if (
+    matches.length === find.matches.length &&
+    matches.every((hit, i) => sameHit(hit, find.matches[i]))
+  ) {
+    return state
+  }
+  const selected = find.matches[find.index]
+  const kept = selected ? matches.findIndex((hit) => sameHit(hit, selected)) : -1
+  const index = kept !== -1 ? kept : Math.max(0, Math.min(find.index, matches.length - 1))
+  const focusedCellId = matches[index]?.cellId ?? state.focusedCellId
+  return {
+    ...state,
+    focusedCellId,
+    find: {
+      query: find.query,
+      matches,
+      index,
+      ...(kept !== -1 && find.renderedRow !== undefined ? { renderedRow: find.renderedRow } : {}),
+    },
+  }
+}
+
 /** Advance to the next match (wraps). No-op without an open find that has hits. */
 export function nextMatch(state: CursorState): CursorState {
   return stepMatch(state, 1)
@@ -91,9 +131,13 @@ export function prevMatch(state: CursorState): CursorState {
 function stepMatch(state: CursorState, delta: number): CursorState {
   const find = state.find
   if (!find || find.matches.length === 0) return state
-  const len = find.matches.length
-  const index = (find.index + delta + len) % len
-  return { ...state, focusedCellId: find.matches[index].cellId, find: { ...find, index } }
+  const index = moveIndex(find.index, delta, find.matches.length)
+  if (index === find.index) return state
+  return {
+    ...state,
+    focusedCellId: find.matches[index].cellId,
+    find: { matches: find.matches, query: find.query, index },
+  }
 }
 
 /**

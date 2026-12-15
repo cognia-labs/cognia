@@ -4,15 +4,18 @@
  *
  * With no listener, Node ends the process on SIGINT/SIGTERM/SIGHUP at once, so
  * a write still waiting on the database's debounce (a `/remember` confirmed a
- * moment earlier) never reached disk. These handlers flush first, bounded so a
- * wedged write cannot keep a killed TUI alive, restore the terminal, and exit
- * with the conventional `128 + signal` status.
+ * moment earlier) never reached disk. These handlers put the terminal back at
+ * once (synchronous, and needed whatever happens next), then flush, bounded so a
+ * wedged write cannot keep a killed TUI alive, and exit with the conventional
+ * `128 + signal` status. A second signal exits without waiting for the flush:
+ * a hard exit promises nothing about the last write.
  *
  * Raw mode turns a Ctrl+C keypress into input, so SIGINT only arrives from
  * outside (`kill -INT`) or while an interactive `!` command holds the terminal
  * in cooked mode. In that second case the shell runner has its own SIGINT
  * listener and owns the interrupt: the child gets it, and Cognia stays up.
  */
+import { TimeoutError, withTimeout } from "@cognia/primitives/with-timeout"
 import { hasActiveInteractiveShell } from "../agent/run-shell"
 
 export type ExitSignal = "SIGINT" | "SIGTERM" | "SIGHUP"
@@ -35,8 +38,9 @@ export interface SignalProcess {
 export interface TuiExitSignalDeps {
   /** Persist pending database writes. */
   flush: () => Promise<void>
-  /** Unmount the UI and put the terminal back; must be idempotent. */
-  restore: () => void
+  /** Unmount the UI and put the terminal back. Called once, with the exit
+   * status the process is about to leave with. */
+  restore: (exitCode: number) => void
   /** Where a failed or timed-out flush is recorded. */
   onFlushError?: (error: unknown) => void
   proc?: SignalProcess
@@ -48,19 +52,13 @@ export interface TuiExitSignalDeps {
  * or with a timeout error, so the caller can record why data may be missing.
  */
 export async function flushWithin(flush: () => Promise<void>, timeoutMs: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await Promise.race([
-      flush(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`database flush did not finish within ${timeoutMs} ms`)),
-          timeoutMs
-        )
-      }),
-    ])
-  } finally {
-    if (timer) clearTimeout(timer)
+    await withTimeout(flush(), timeoutMs, "database flush")
+  } catch (error) {
+    if (error instanceof TimeoutError) {
+      throw new Error(`database flush did not finish within ${timeoutMs} ms`)
+    }
+    throw error
   }
 }
 
@@ -73,7 +71,8 @@ export function installTuiExitSignals(deps: TuiExitSignalDeps): () => void {
 
   const handle = (signal: ExitSignal) => {
     const code = 128 + SIGNAL_NUMBERS[signal]
-    // A second signal while the flush runs means "stop now".
+    // A second signal while the flush runs means "stop now". The terminal was
+    // already restored when the first one arrived.
     if (exiting) {
       proc.exit(code)
       return
@@ -82,16 +81,14 @@ export function installTuiExitSignals(deps: TuiExitSignalDeps): () => void {
     // also install cleanup listeners, which must not suppress an idle exit.
     if (signal === "SIGINT" && hasActiveInteractiveShell()) return
     exiting = true
+    try {
+      deps.restore(code)
+    } catch {
+      // The terminal may already be gone (SIGHUP); exiting matters more.
+    }
     void flushWithin(deps.flush, timeoutMs)
       .catch((error) => deps.onFlushError?.(error))
-      .finally(() => {
-        try {
-          deps.restore()
-        } catch {
-          // The terminal may already be gone (SIGHUP); exiting matters more.
-        }
-        proc.exit(code)
-      })
+      .finally(() => proc.exit(code))
   }
 
   for (const signal of Object.keys(SIGNAL_NUMBERS) as ExitSignal[]) {

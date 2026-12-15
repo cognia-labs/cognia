@@ -14,7 +14,8 @@
  *   - json         a single buffered `{type:"result"}` object (no event lines).
  */
 
-import type { CliConfigFile } from "../config/schema"
+import { cliEngineSelection, type CliConfigFile } from "../config/schema"
+import { isTrusted } from "../config/trusted-folders"
 import type { AgentWorkspaceCaptureReceipt } from "@cognia/agent-config-types/agent-run-result"
 import { loadConfig as defaultLoadConfig } from "../config/load"
 import { configureCliLogging as defaultConfigureLogging } from "../config/cli-logging"
@@ -116,6 +117,29 @@ export function bypassRequested(args: ParsedArgs): boolean {
 /** Map run flags onto the config loader's override layer. */
 export function runFlagsToOverrides(args: ParsedArgs): Partial<CliConfigFile> {
   const flags: Partial<CliConfigFile> = {}
+  const engine = stringFlag(args, "engine")
+  if ("engine" in args.flags) {
+    if (engine !== "ai-sdk" && engine !== "claude-agent-sdk")
+      throw new Error("expected --engine ai-sdk|claude-agent-sdk")
+    flags.engine = engine
+  }
+  const mode = stringFlag(args, "engine-mode")
+  if ("engine-mode" in args.flags) {
+    if (mode !== "enhanced" && mode !== "pure" && mode !== "minimal")
+      throw new Error("expected --engine-mode enhanced|pure|minimal")
+    flags.engineMode = mode
+  }
+  if ("runtime-meter" in args.flags) {
+    const meter = stringFlag(args, "runtime-meter")
+    if (meter !== "on" && meter !== "off") throw new Error("expected --runtime-meter on|off")
+    flags.aiSdkRuntime = { runtimeMeterEnabled: meter === "on" }
+  }
+  if ("bash-max-timeout-ms" in args.flags) {
+    const limit = Number(stringFlag(args, "bash-max-timeout-ms"))
+    if (!Number.isInteger(limit) || limit < 1000 || limit > 86_400_000)
+      throw new Error("--bash-max-timeout-ms must be an integer in [1000, 86400000]")
+    flags.aiSdkRuntime = { ...flags.aiSdkRuntime, bashMaxTimeoutMs: limit }
+  }
   // Overlay-only, never written back: a `--bypass` run must not leave the mode
   // armed in `config.json` for the next, flagless session. In the TUI it still
   // has to be acknowledged before the composer accepts anything (App's startup
@@ -225,8 +249,19 @@ async function runCommandInner(
   }
 
   let config: ReturnType<typeof defaultLoadConfig>
+  const requireTrustedWorkspace = boolFlag(args, "require-trusted-workspace")
   try {
     config = loadConfig(runFlagsToOverrides(args))
+    if (requireTrustedWorkspace && (!config.cliHome || !isTrusted(config.cliHome, config.cwd)))
+      throw new Error("--require-trusted-workspace requires a trusted workspace")
+    if ("expect-endpoint" in args.flags) {
+      if (!stringFlag(args, "expect-endpoint")?.trim())
+        throw new Error("--expect-endpoint needs a URL or provider-default")
+      const selected = cliEngineSelection(config)
+      if (!selected) throw new Error("--expect-endpoint requires --backend builtin")
+      if (config.engineMode && selected.mode !== config.engineMode)
+        throw new Error("resolved engine mode does not match --engine-mode")
+    }
   } catch (err) {
     out.error(`config error: ${(err as Error).message}`)
     return 2
@@ -255,12 +290,20 @@ async function runCommandInner(
 
   const streamEvents = format === "stream-json"
   let streamedText = false
+  let permissionRequests = 0
   let attachmentSummary: AttachmentSummary | undefined
   try {
     const result = await run({
       config,
       prompt,
-      gate,
+      ...(requireTrustedWorkspace ? { requireTrustedWorkspace } : {}),
+      ...(stringFlag(args, "expect-endpoint")
+        ? { expectedEndpoint: stringFlag(args, "expect-endpoint") }
+        : {}),
+      gate: (request, signal) => {
+        permissionRequests++
+        return gate(request, signal)
+      },
       ...(boolFlag(args, "no-session") ? { persist: false } : {}),
       timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : undefined,
       ...(maxTurns !== undefined && maxTurns >= 1 ? { maxSteps: Math.floor(maxTurns) } : {}),
@@ -306,6 +349,7 @@ async function runCommandInner(
         sessionId: result.sessionId,
         text: result.text,
         usage: result.usage,
+        ...(result.observed ? { ...result.observed, permissionRequests, interventions: 0 } : {}),
         sdkSessionId: result.sdkSessionId,
         ...(result.workspaceCapture ? { workspaceCapture: result.workspaceCapture } : {}),
         ...(reportAttachmentsJson ? { attachments: attachmentSummary } : {}),

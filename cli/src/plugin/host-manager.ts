@@ -22,7 +22,7 @@ export interface ManagerLike {
   withPluginPackageMutation: <T>(id: string, operation: () => Promise<T>) => Promise<T>
   reservePluginRuntimeGraph: (id: string) => PluginGraphReservation
   releasePluginRuntimeGraph: (reservation: PluginGraphReservation) => boolean
-  getPluginLifecycleState?: (id: string) => Promise<{ actual?: string }>
+  getPluginLifecycleState?: HostManager["getPluginLifecycleState"]
   hasUnresolvedActivationResources?: (id: string) => boolean
   hasActiveActivationLease?: (id: string) => boolean
 }
@@ -43,6 +43,7 @@ export interface HostManagerDeps {
 export function makeHostManager(deps: HostManagerDeps): HostManager {
   return {
     registerDiskPlugin: (m, dir) => deps.manager.registerDiskPlugin(m, dir),
+    getPluginLifecycleState: deps.manager.getPluginLifecycleState?.bind(deps.manager),
     loadPlugin: (id) => deps.manager.loadPlugin(id),
     enablePlugin: (id, reason) => deps.manager.enablePlugin(id, reason),
     disablePlugin: (id, reason) => deps.manager.disablePlugin(id, reason),

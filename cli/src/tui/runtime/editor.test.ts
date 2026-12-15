@@ -37,7 +37,7 @@ describe("describeEditor", () => {
   })
 
   it("treats an unknown command as a generic, goto-less editor", () => {
-    const ed = describeEditor("nano")
+    const ed = describeEditor("my-unknown-editor")
     expect(ed.family).toBe("generic")
     expect(ed.supportsGoto).toBe(false)
     expect(ed.openArgs("/a.ts", 9)).toEqual(["/a.ts"])
@@ -224,14 +224,18 @@ describe("openInEditor", () => {
     )
   })
 
-  it("runs the launcher through cmd /c on Windows", async () => {
+  it("spawns the launcher directly with shell: false on Windows to avoid cmd /c injection (P58)", async () => {
     const child = fakeChild()
     const spawn = jest.fn(() => child) as never
     const editor = describeEditor("code")
-    const p = openInEditor("C:/a.ts", { editor, spawn, platform: "win32" })
+    const p = openInEditor("C:/a & calc.ts", { editor, spawn, platform: "win32" })
     child.emit("spawn")
     await expect(p).resolves.toBe(true)
-    expect(spawn).toHaveBeenCalledWith("cmd", ["/c", "code", "C:/a.ts"], expect.anything())
+    expect(spawn).toHaveBeenCalledWith(
+      "code",
+      ["C:/a & calc.ts"],
+      expect.objectContaining({ shell: false })
+    )
   })
 
   it("resolves false when the editor errors", async () => {

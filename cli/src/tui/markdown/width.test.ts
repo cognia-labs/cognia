@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { fitToWidth, resolveBunTextUtils, stringWidth, truncateToWidth } from "./width"
+import { fitToWidth, resolveBunTextUtils, stringWidth, stripAnsi, truncateToWidth } from "./width"
 
 describe("resolveBunTextUtils", () => {
   it("selects only callable Bun capabilities", () => {
@@ -75,6 +75,14 @@ describe("stringWidth", () => {
   it("ignores ANSI and OSC control sequences", () => {
     expect(stringWidth("\x1b[31m中\x1b[0m")).toBe(2)
     expect(stringWidth("\x1b]8;;https://example.com\x07link\x1b]8;;\x07")).toBe(4)
+  })
+})
+
+describe("stripAnsi", () => {
+  it("strips SGR, OSC, and APC/DCS escape sequences", () => {
+    expect(stripAnsi("\x1b[31mred\x1b[39m")).toBe("red")
+    expect(stripAnsi("\x1b]8;;https://example.com\x07link\x1b]8;;\x07")).toBe("link")
+    expect(stripAnsi("A\x1b_Ga=T;data\x1b\\B")).toBe("AB")
   })
 })
 

@@ -2,7 +2,7 @@ import React from "react"
 import { render } from "@testing-library/react"
 import { __fireInput, __resetInk } from "ink"
 
-import { LimitsPanel } from "./LimitsPanel"
+import { LimitsPanel, QuotaBarRow } from "./LimitsPanel"
 import type { SessionAnalysis } from "../../format/usage-analysis"
 import type { ProviderLimits } from "@/types/subscription"
 
@@ -324,4 +324,41 @@ it("shows an informational notice alongside pushed meters with unknown percentag
   expect(container.textContent).toContain("five_hour · Usage blocked")
   expect(container.textContent).toContain("—")
   expect(container.textContent).not.toContain("0% used")
+})
+
+describe("QuotaBarRow", () => {
+  beforeEach(() => __resetInk())
+
+  it("renders a filled bar, right label, and optional reset subtitle", () => {
+    const { container } = render(
+      <QuotaBarRow
+        label="Requests"
+        fillColor="green"
+        usedPct={50}
+        rightLabel="50% used"
+        resetText="Resets in 10m"
+      />
+    )
+    const text = container.textContent ?? ""
+    expect(text).toContain("Requests")
+    expect(text).toContain("█".repeat(32))
+    expect(text).toContain("50% used")
+    expect(text).toContain("Resets in 10m")
+  })
+
+  it("omits the bar when showBar is false", () => {
+    const { container } = render(
+      <QuotaBarRow
+        label="Credit balance"
+        fillColor="red"
+        usedPct={null}
+        rightLabel="depleted"
+        showBar={false}
+      />
+    )
+    const text = container.textContent ?? ""
+    expect(text).toContain("Credit balance")
+    expect(text).toContain("depleted")
+    expect(text).not.toContain("█")
+  })
 })

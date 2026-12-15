@@ -6,17 +6,30 @@
  * ordering/aggregation contract is verifiable without driving a live turn.
  */
 
+import { bareToolName } from "../markdown/diff"
+
 /**
  * Tool names treated as mutating (state-changing on disk/notebook). Observers
  * that only care about destructive operations can gate on `ev.isMutating`.
+ * Normalized through `bareToolName` so namespaced (`mcp__cognia-tools__write_file`)
+ * and SDK-native (`Write`, `Edit`, `Bash`) tools are all caught (P62).
  */
 export const MUTATING_TOOLS = new Set([
   "Edit",
   "Write",
   "MultiEdit",
   "NotebookEdit",
+  "Bash",
   "str_replace",
   "create",
+  "write_file",
+  "edit_file",
+  "apply_patch",
+  "delete_file",
+  "move_file",
+  "bash",
+  "shell",
+  "execute_command",
 ])
 
 /** The pending tool invocation handed to a pre-tool observer. */
@@ -54,7 +67,8 @@ export interface PreToolSeam {
 export function createPreToolSeam(mutating: Set<string> = MUTATING_TOOLS): PreToolSeam {
   const observers: PreToolObserver[] = []
 
-  const isMutating = (tool: string): boolean => mutating.has(tool)
+  const isMutating = (tool: string): boolean =>
+    mutating.has(tool) || mutating.has(bareToolName(tool))
 
   const subscribe = (obs: PreToolObserver): (() => void) => {
     observers.push(obs)

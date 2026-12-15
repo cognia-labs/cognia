@@ -465,3 +465,16 @@ describe("managed runtime install plan (A38)", () => {
     expect(lines).toEqual(["installing deepseek-harness"])
   })
 })
+
+it("uses the catalog documentation for unconfigured commands without inventing install methods", () => {
+  for (const command of ["mcode", "agy_acp_server.par", "auggie", "grok"]) {
+    const runtime = EXTERNAL_AGENT_RUNTIMES.find((item) => item.systemCommand === command)!
+    expect(resolveInstallPlan(command)).toEqual({
+      command,
+      name: runtime.displayName,
+      runtimeId: runtime.runtimeId,
+      docsUrl: runtime.docsUrl,
+      methods: [],
+    })
+  }
+})

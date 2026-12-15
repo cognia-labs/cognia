@@ -5,11 +5,12 @@
  * ../components/Mascot} component is a thin animated wrapper (it owns only the
  * interval ticker, which is never asserted, mirroring the footer's spinner).
  *
- * "clawd" is the signature Cognia mascot; `cat` and `robot` are alternates the
- * user can pick with `/mascot style <name>`.
+ * `clawd` is the default bear style (kept as the config key for settings
+ * compatibility); `cat` and `robot` are alternates via `/mascot style <name>`.
  */
 import type { MascotStyle } from "../../config/schema"
 import type { TurnStatus } from "../state/types"
+import { BUILTIN_THEMES } from "../theme/builtins"
 
 /** Reactive moods, every one reachable from live state (see {@link selectMascotMood}). */
 export const MASCOT_MOODS = ["idle", "thinking", "working", "stopping"] as const
@@ -57,11 +58,13 @@ export interface MascotView {
 
 type MoodFrames = Record<MascotMood, string[]>
 
+// One line per frame; every frame within a style/mood keeps identical display
+// width (`stringWidth`) so animation never jitters horizontally (P40).
 const ART: Record<MascotStyle, MoodFrames> = {
   clawd: {
     idle: ["ʕ-ᴥ-ʔ"],
     thinking: ["ʕ•ᴥ•ʔ", "ʕ◔ᴥ◔ʔ", "ʕ•ᴥ•ʔ", "ʕ◕ᴥ◕ʔ"],
-    working: ["ʕ•ᴥ•ʔﾉ", "ʕノ•ᴥ•ʔ", "ʕ•ᴥ•ʔﾉ", "ʕノ•ᴥ•ʔ"],
+    working: ["ʕ•ᴥ•ʔノ", "ノʕ•ᴥ•ʔ", "ʕ•ᴥ•ʔノ", "ノʕ•ᴥ•ʔ"],
     stopping: ["ʕ×ᴥ×ʔ"],
   },
   cat: {
@@ -86,13 +89,13 @@ const WORDS: Record<MascotMood, string[]> = {
   stopping: ["stopping"],
 }
 
-/** Shared footer palette, keyed by mood (matches the spinner/activity colors). */
-const COLOR: Record<MascotMood, string> = {
-  idle: "gray",
-  thinking: "magenta",
-  working: "yellow",
-  stopping: "red",
-}
+/** Theme palette token key for each mascot mood (single source of truth). */
+export const MASCOT_MOOD_TOKEN = {
+  idle: "mascotIdle",
+  thinking: "mascotThinking",
+  working: "mascotWorking",
+  stopping: "mascotStopping",
+} as const satisfies Record<MascotMood, string>
 
 const ANIMATED: Record<MascotMood, boolean> = {
   idle: false,
@@ -113,7 +116,7 @@ export function mascotView(style: MascotStyle, mood: MascotMood, tick: number): 
   return {
     creature: frames[wrap(tick, frames.length)],
     word: words[wrap(tick, words.length)],
-    color: COLOR[mood],
+    color: BUILTIN_THEMES.ansi[MASCOT_MOOD_TOKEN[mood]],
     animated: ANIMATED[mood],
   }
 }

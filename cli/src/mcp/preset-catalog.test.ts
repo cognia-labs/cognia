@@ -134,19 +134,24 @@ describe("required / missing fields", () => {
     expect(missingPresetFields(filesystem, { PATH: "/workspace" })).toHaveLength(0)
   })
 
-  it("does not require optional header fields", () => {
-    const httpGeneric = normalizePluginPreset({
+  it("requires header fields without a default (N1/P61) and treats default-populated fields as optional", () => {
+    const github = getPreset("github")!
+    expect(requiredFieldKeys(github)).toContain("Authorization")
+    expect(missingPresetFields(github, {})).toHaveLength(1)
+    expect(missingPresetFields(github, { Authorization: "Bearer ghp_123" })).toHaveLength(0)
+
+    const httpWithDefault = normalizePluginPreset({
       id: "h",
       name: "H",
       transport: "http",
-      config: { url: "" },
+      config: { url: "", headers: { "X-Client": "cognia" } },
       fields: [
         { key: "url", label: "URL", placement: "url" },
-        { key: "Authorization", label: "Auth", placement: "header" },
+        { key: "X-Client", label: "Client", placement: "header" },
       ],
     })
-    expect(requiredFieldKeys(httpGeneric)).toEqual(["url"])
-    expect(missingPresetFields(httpGeneric, { url: "https://x" })).toHaveLength(0)
+    expect(requiredFieldKeys(httpWithDefault)).toEqual(["url"])
+    expect(missingPresetFields(httpWithDefault, { url: "https://x" })).toHaveLength(0)
   })
 })
 

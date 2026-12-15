@@ -377,4 +377,22 @@ describe("/stack push", () => {
     await runStack({ ...deps, action: "push" })
     expect(notices.at(-1)).toBe("Push refused: stale info")
   })
+
+  it("restacks and pushes ALL descendant branches in a Y-shaped forked stack (P65)", async () => {
+    const forked: Array<[string, string]> = [
+      ["me/base", "main"],
+      ["me/left", "me/base"],
+      ["me/right", "me/base"],
+    ]
+    const { deps, calls } = harness({
+      git: {
+        branch: "me/base",
+        parents: forked,
+        existing: ["main", "me/base", "me/left", "me/right"],
+      },
+    })
+    await runStack({ ...deps, action: "restack" })
+    const rebases = calls.filter((c) => c[0] === "rebase").map((c) => c[4])
+    expect(rebases).toEqual(["me/base", "me/left", "me/right"])
+  })
 })

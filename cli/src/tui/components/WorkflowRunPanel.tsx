@@ -15,18 +15,12 @@ import { formatRunDuration } from "../runtime/workflow-doc"
 import { stepStatusIcon, type RunStepView } from "../runtime/workflow-run-fold"
 import { buildRunSummaryLine } from "../runtime/workflow-run-timeline"
 import { formatTokens, formatCost } from "../format/usage"
+import { progressBar } from "../format/status-bar"
 import type { WorkflowNodeCategory } from "@/types/workflow/visual"
 import type { WorkflowRunState } from "../state/types"
 
 const DEFAULT_MAX_ROWS = 8
 const PROGRESS_BAR_WIDTH = 5
-
-/** Compact `▰▰▱▱▱ 60%` progress bar for a long-running step. */
-function miniBar(progress: number, width = PROGRESS_BAR_WIDTH): string {
-  const pct = Math.min(100, Math.max(0, Math.round(progress)))
-  const filled = Math.round((pct / 100) * width)
-  return `${"▰".repeat(filled)}${"▱".repeat(width - filled)} ${pct}%`
-}
 
 /** A tint per node category, used for succeeded/pending rows (status colour wins
  * for running/failed so the live emphasis stays loud). */
@@ -100,10 +94,12 @@ function WorkflowRunPanelImpl({
           s.usageTokens !== undefined
             ? ` · ${formatTokens(s.usageTokens)}${s.usageCostUsd !== undefined ? " " + formatCost(s.usageCostUsd) : ""}`
             : ""
-        const progress =
+        const pct =
           s.status === "running" && typeof s.progress === "number"
-            ? ` · ${miniBar(s.progress)}`
-            : ""
+            ? Math.min(100, Math.max(0, Math.round(s.progress)))
+            : null
+        const progress =
+          pct !== null ? ` · ${progressBar(pct, 100, PROGRESS_BAR_WIDTH)} ${pct}%` : ""
         // Streaming preview replaces the generic "running…" note when present.
         const note =
           s.status === "running"

@@ -36,35 +36,93 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null
 }
 
-/** Pull an image block out of one node, or null when it isn't one. */
+const DATA_URI_RE = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/i
+
+function stripDataUri(raw: string, fallbackMime: string): { data: string; mediaType: string } {
+  const m = DATA_URI_RE.exec(raw.trim())
+  if (m) return { mediaType: m[1].toLowerCase(), data: m[2] }
+  return { mediaType: fallbackMime, data: raw }
+}
+
+/** Pull an image block out of one node (Anthropic, MCP, OpenAI `image_url`,
+ * or AI-SDK `file` image blocks), or null when it isn't one (P38). */
 function imageOf(node: Record<string, unknown>): ExtractedImage | null {
-  if (node.type !== "image") return null
-  // Anthropic shape: nested under `source`.
-  const source = node.source
-  if (isRecord(source) && typeof source.data === "string") {
-    const mediaType = typeof source.media_type === "string" ? source.media_type : "image/png"
-    return { data: source.data, mediaType, bytes: base64ByteLength(source.data) }
+  if (node.type === "image") {
+    // Anthropic shape: nested under `source`.
+    const source = node.source
+    if (isRecord(source) && typeof source.data === "string") {
+      const fallback = typeof source.media_type === "string" ? source.media_type : "image/png"
+      const { data, mediaType } = stripDataUri(source.data, fallback)
+      return { data, mediaType, bytes: base64ByteLength(data) }
+    }
+    // MCP / AI-SDK shape: flat `data` + `mimeType`/`mediaType`.
+    if (typeof node.data === "string") {
+      const fallback =
+        typeof node.mimeType === "string"
+          ? node.mimeType
+          : typeof node.mediaType === "string"
+            ? node.mediaType
+            : "image/png"
+      const { data, mediaType } = stripDataUri(node.data, fallback)
+      return { data, mediaType, bytes: base64ByteLength(data) }
+    }
+    if (typeof node.image === "string") {
+      const { data, mediaType } = stripDataUri(node.image, "image/png")
+      return { data, mediaType, bytes: base64ByteLength(data) }
+    }
+    return null
   }
-  // MCP shape: flat `data` + `mimeType`.
-  if (typeof node.data === "string") {
-    const mediaType = typeof node.mimeType === "string" ? node.mimeType : "image/png"
-    return { data: node.data, mediaType, bytes: base64ByteLength(node.data) }
+  // OpenAI shape: `{ type: "image_url", image_url: { url: "data:image/...;base64,..." } | string }`
+  if (node.type === "image_url") {
+    const rawUrl =
+      typeof node.image_url === "string"
+        ? node.image_url
+        : isRecord(node.image_url) && typeof node.image_url.url === "string"
+          ? node.image_url.url
+          : null
+    if (rawUrl && DATA_URI_RE.test(rawUrl.trim())) {
+      const { data, mediaType } = stripDataUri(rawUrl, "image/png")
+      return { data, mediaType, bytes: base64ByteLength(data) }
+    }
+    return null
+  }
+  // AI-SDK file block: `{ type: "file", mediaType: "image/...", data: "..." }`
+  if (node.type === "file" && typeof node.data === "string") {
+    const mime =
+      typeof node.mediaType === "string"
+        ? node.mediaType
+        : typeof node.mimeType === "string"
+          ? node.mimeType
+          : ""
+    if (mime.toLowerCase().startsWith("image/") || DATA_URI_RE.test(node.data.trim())) {
+      const { data, mediaType } = stripDataUri(node.data, mime || "image/png")
+      return { data, mediaType, bytes: base64ByteLength(data) }
+    }
   }
   return null
 }
 
-/** Recursively collect every image block in a tool result (depth-bounded). */
+/** Recursively collect every image block in a tool result (depth-bounded,
+ * symmetric with {@link elideImageData} across all nested object fields, P38). */
 export function extractResultImages(result: unknown, depth = 0): ExtractedImage[] {
   if (depth > 6 || result == null) return []
-  if (Array.isArray(result)) {
-    return result.flatMap((item) => extractResultImages(item, depth + 1))
+  try {
+    if (Array.isArray(result)) {
+      return result.flatMap((item) => extractResultImages(item, depth + 1))
+    }
+    if (!isRecord(result)) return []
+    const direct = imageOf(result)
+    if (direct) return [direct]
+    const out: ExtractedImage[] = []
+    for (const value of Object.values(result)) {
+      if (value != null && typeof value === "object") {
+        out.push(...extractResultImages(value, depth + 1))
+      }
+    }
+    return out
+  } catch {
+    return []
   }
-  if (!isRecord(result)) return []
-  const direct = imageOf(result)
-  if (direct) return [direct]
-  // Walk a `content` wrapper (Anthropic/MCP tool results often nest there).
-  if ("content" in result) return extractResultImages(result.content, depth + 1)
-  return []
 }
 
 /**
@@ -75,24 +133,29 @@ export function extractResultImages(result: unknown, depth = 0): ExtractedImage[
  */
 export function elideImageData(result: unknown, depth = 0): unknown {
   if (depth > 6 || result == null) return result
-  if (Array.isArray(result)) return result.map((item) => elideImageData(item, depth + 1))
-  if (!isRecord(result)) return result
-  if (imageOf(result)) {
-    const out: Record<string, unknown> = { ...result }
-    if (typeof out.data === "string") out.data = "<image>"
-    if (isRecord(out.source) && typeof out.source.data === "string") {
-      out.source = { ...out.source, data: "<image>" }
+  try {
+    if (Array.isArray(result)) return result.map((item) => elideImageData(item, depth + 1))
+    if (!isRecord(result)) return result
+    if (imageOf(result)) {
+      const out: Record<string, unknown> = { ...result }
+      if (typeof out.data === "string") out.data = "<image>"
+      if (typeof out.image === "string") out.image = "<image>"
+      if (isRecord(out.source) && typeof out.source.data === "string") {
+        out.source = { ...out.source, data: "<image>" }
+      }
+      if (typeof out.image_url === "string") {
+        out.image_url = "<image>"
+      } else if (isRecord(out.image_url) && typeof out.image_url.url === "string") {
+        out.image_url = { ...out.image_url, url: "<image>" }
+      }
+      return out
     }
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(result)) out[k] = elideImageData(v, depth + 1)
     return out
+  } catch {
+    return result
   }
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(result)) out[k] = elideImageData(v, depth + 1)
-  return out
 }
 
-/** Humanize a byte count: "938 B", "12.3 KB", "1.2 MB". */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
+export { formatBytes } from "../../util/disk"

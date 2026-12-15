@@ -298,3 +298,22 @@ describe("CompanionWorkerTransport pinning", () => {
     }
   })
 })
+
+it("settles when a socket closes silently before TLS negotiation", async () => {
+  const socket = new net.Socket()
+  const connect = jest.spyOn(tls, "connect").mockImplementationOnce(() => {
+    queueMicrotask(() => socket.destroy())
+    return socket as tls.TLSSocket
+  })
+  try {
+    await expect(
+      new CompanionWorkerTransport().fetchPinned(
+        "https://127.0.0.1/health",
+        { method: "GET", serverFingerprint: "ab".repeat(32) },
+        80
+      )
+    ).rejects.toMatchObject({ name: "HostConnectError", code: "COGNIA_CONNECT_FAILED" })
+  } finally {
+    connect.mockRestore()
+  }
+})

@@ -18,6 +18,7 @@ import React from "react"
 import { Box, Text } from "ink"
 
 import { useTheme } from "../theme/context"
+import { truncateToWidth } from "../markdown/width"
 import { buildMentionView, MENTION_GLYPH, mentionRowMeta } from "./mention-view"
 import type { MentionCandidate, MentionKind } from "../mention/types"
 
@@ -28,12 +29,6 @@ const GROUP_ORDER: MentionKind[] = ["file", "skill", "agent"]
 /** Order candidates by group, preserving each group's incoming order. */
 export function orderByGroup(candidates: MentionCandidate[]): MentionCandidate[] {
   return GROUP_ORDER.flatMap((kind) => candidates.filter((c) => c.kind === kind))
-}
-
-/** Truncate `text` to `width` columns with an ellipsis (cheap, char-based). */
-function truncate(text: string, width: number): string {
-  if (width <= 1 || text.length <= width) return text
-  return text.slice(0, Math.max(0, width - 1)) + "…"
 }
 
 export function MentionPalette({
@@ -90,14 +85,14 @@ export function MentionPalette({
       width={width}
     >
       {/* Fixed top indicator slot — blank when nothing is hidden above. */}
-      <Text color={theme.muted} dimColor>
+      <Text color={theme.muted} dimColor wrap="truncate-end">
         {view.above > 0 ? `  ↑ ${view.above} more` : " "}
       </Text>
       {view.rows.map(({ cand, selected }) => {
         const color = selected ? theme.accent : cand.kind === "file" ? theme.info : undefined
         const meta = mentionRowMeta(cand)
         return (
-          <Text key={`${cand.kind}:${cand.id}`} color={color} bold={selected}>
+          <Text key={`${cand.kind}:${cand.id}`} color={color} bold={selected} wrap="truncate-end">
             {selected ? "❯ " : "  "}
             {MENTION_GLYPH[cand.kind]}{" "}
             {cand.kind === "skill" ? (
@@ -112,15 +107,15 @@ export function MentionPalette({
         )
       })}
       {/* Fixed bottom indicator slot — blank when nothing is hidden below. */}
-      <Text color={theme.muted} dimColor>
+      <Text color={theme.muted} dimColor wrap="truncate-end">
         {view.below > 0 ? `  ↓ ${view.below} more` : " "}
       </Text>
       {/* Fixed preview / loading slot — never changes the popup height. */}
-      <Text color={theme.muted} dimColor>
+      <Text color={theme.muted} dimColor wrap="truncate-end">
         {loading
           ? `  ↻ ${loadingLabel}`
           : view.preview?.hint
-            ? `  ${truncate(view.preview.hint, previewWidth)}`
+            ? `  ${truncateToWidth(view.preview.hint, previewWidth)}`
             : " "}
       </Text>
     </Box>

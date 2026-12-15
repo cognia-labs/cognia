@@ -155,13 +155,16 @@ describe("buildContextReport", () => {
     }
     const report = buildContextReport(
       { inputTokens: 100 },
-      { ...config, agentMode: "gui-auditor", permissionMode: "acceptEdits" },
+      { ...config, providers: {}, agentMode: "gui-auditor", permissionMode: "acceptEdits" },
       200000,
       undefined,
       customMode
     )
     expect(report).toContain("Model: claude-sonnet-4-6 · Backend: anthropic")
     expect(report).toContain("Active mode: gui-auditor · Effective permission: plan")
+    expect(buildContextReport(undefined, config, 200000, undefined, customMode)).toContain(
+      "Model: claude-opus-4-8 · Backend: anthropic"
+    )
   })
 })
 

@@ -26,6 +26,7 @@ interface GitState {
   branch?: string
   branchCode?: number
   stagedQuietCode?: number // 0 = nothing staged, 1 = staged
+  statusOut?: string
   addCode?: number
   commit?: ExecResult
   /** Replaces the real `git interpret-trailers` run. */
@@ -43,7 +44,9 @@ function makeGit(st: GitState) {
     if (s === "rev-parse --abbrev-ref HEAD")
       return { stdout: st.branch ?? "feature/x", stderr: "", code: st.branchCode ?? 0 }
     if (s === "diff --cached --quiet") return { ...OK, code: st.stagedQuietCode ?? 1 }
-    if (s === "diff --cached") return { stdout: "DIFF BODY", stderr: "", code: 0 }
+    if (s === "status --porcelain")
+      return { stdout: st.statusOut ?? " M a.ts\n", stderr: "", code: 0 }
+    if (s.startsWith("diff --cached")) return { stdout: "DIFF BODY", stderr: "", code: 0 }
     if (s === "diff --cached --name-only") return { stdout: "a.ts\nb.ts\n", stderr: "", code: 0 }
     if (s === "add -A") return { ...OK, code: st.addCode ?? 0 }
     if (args[0] === "commit")
@@ -149,6 +152,21 @@ describe("runCommit", () => {
     const h = harness({ git: { branchCode: 1 } })
     await runCommit(h.deps)
     expect((h.actions[0] as { message: string }).message).toContain("Not a git repository")
+  })
+
+  it("notices and does not loop on a clean working tree (P54)", async () => {
+    const h = harness({ git: { stagedQuietCode: 0, statusOut: "" } })
+    await runCommit(h.deps)
+    expect(h.actions.find((a) => a.type === "OVERLAY_OPEN")).toBeUndefined()
+    expect(h.actions[0]).toMatchObject({ type: "NOTICE" })
+    expect((h.actions[0] as { message: string }).message).toContain("Nothing to commit")
+  })
+
+  it("refuses to commit on a detached HEAD (P54)", async () => {
+    const h = harness({ git: { branch: "HEAD" } })
+    await runCommit(h.deps)
+    expect(h.actions[0]).toMatchObject({ type: "NOTICE" })
+    expect((h.actions[0] as { message: string }).message).toContain("detached HEAD")
   })
 
   it("opens the stage-all confirm when nothing is staged", async () => {

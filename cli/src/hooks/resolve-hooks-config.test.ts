@@ -1,8 +1,12 @@
 /** @jest-environment node */
+import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 import { hasAnyHookGroup, resolveCliHooks, resolveCliHooksConfig } from "./resolve-hooks-config"
-import type { FileReader } from "./load-hooks"
+import { nodeSettingsFs, type FileReader } from "./load-hooks"
+import { createPluginHookLayerResolver } from "./plugin-hooks"
+import { setPluginDisabled } from "../plugin/plugin-state"
 import type { HooksConfig } from "./types"
 
 const OS_HOME = "/home"
@@ -41,6 +45,116 @@ function groupsOf(config: HooksConfig, event: keyof HooksConfig): [string, strin
 }
 
 describe("resolveCliHooks", () => {
+  it("reuses unchanged plugin manifests across 100-plugin tool phases, with fresh scope reads", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "hook-scopes-"))
+    try {
+      const plugins = path.join(root, ".cognia", "plugins")
+      const write = (id: string, name = "manifest.json", command = "ping") => {
+        const dir = path.join(plugins, id)
+        fs.mkdirSync(dir, { recursive: true })
+        fs.writeFileSync(
+          path.join(dir, name),
+          JSON.stringify({
+            id,
+            capabilities: ["command-hooks"],
+            commandHooks: stop(command).hooks,
+          })
+        )
+      }
+      for (let i = 0; i < 100; i++) write(String(i))
+      const read = jest.fn(nodeSettingsFs.readFile)
+      const deps = base(read, {
+        home: root,
+        osHome: root,
+        resolvePluginLayers: createPluginHookLayerResolver(),
+        readDir: (dir) => (dir === plugins ? fs.readdirSync(dir) : []),
+      })
+      const resolve = () => resolveCliHooksConfig(deps)
+      expect(resolve().Stop).toHaveLength(100)
+      expect(resolve().Stop).toHaveLength(100)
+      expect(read).toHaveBeenCalledTimes(104)
+      write("0", "replacement", "pong")
+      fs.renameSync(
+        path.join(plugins, "0", "replacement"),
+        path.join(plugins, "0", "manifest.json")
+      )
+      fs.writeFileSync(path.join(root, "config.json"), JSON.stringify(stop("always fresh")))
+      expect(groupsOf(resolve(), "Stop").slice(0, 2)).toEqual([
+        ["user", "always fresh"],
+        ["plugin", "pong"],
+      ])
+      expect(read).toHaveBeenCalledTimes(107)
+      setPluginDisabled(root, "0", true)
+      expect(groupsOf(resolve(), "Stop")).not.toContainEqual(["plugin", "pong"])
+      setPluginDisabled(root, "0", false)
+      expect(groupsOf(resolve(), "Stop")).toContainEqual(["plugin", "pong"])
+      const project = { ...deps, home: path.join(root, "elsewhere"), cwd: root }
+      expect(resolveCliHooksConfig({ ...project, isTrustedFolder: () => true }).Stop).toHaveLength(
+        100
+      )
+      expect(
+        resolveCliHooksConfig({ ...project, isTrustedFolder: () => false }).Stop
+      ).toBeUndefined()
+      fs.unlinkSync(path.join(plugins, "0", "manifest.json"))
+      write("0", "plugin.json", "alias")
+      expect(groupsOf(resolve(), "Stop")[1]).toEqual(["plugin", "alias"])
+      fs.unlinkSync(path.join(plugins, "0", "plugin.json"))
+      expect(resolve().Stop).toHaveLength(100)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("keeps an enabled guard and its selector when the install has no script directory", () => {
+    const resolved = resolveCliHooks(
+      base(
+        files({
+          [COGNIA]: { builtinHookOverrides: { "command-auth-gate": true } },
+        }),
+        { builtinHooksDir: null }
+      )
+    )
+    expect(resolved.hooks.PreToolUse).toEqual([
+      expect.objectContaining({
+        source: "builtin",
+        origin: "builtin:command-auth-gate",
+        toolKinds: "execute",
+        hooks: [expect.objectContaining({ type: "builtin-unavailable" })],
+      }),
+    ])
+    expect(resolved.diagnostics).toContainEqual(
+      expect.objectContaining({
+        source: "builtin",
+        origin: "builtin:command-auth-gate",
+        code: "builtin-unavailable",
+      })
+    )
+  })
+
+  it.each(["null", "[]", "{"])(
+    "isolates a broken plugin manifest (%s) and reports its source",
+    (text) => {
+      const root = path.join(HOME, ".cognia", "plugins")
+      const manifest = path.join(root, "broken", "manifest.json")
+      const read = files({
+        [COGNIA]: { ...stop("keep"), builtinHookOverrides: { "command-auth-gate": true } },
+      })
+      const deps = base((p) => (p === manifest ? text : read(p)), {
+        readDir: (dir) => (dir === root ? ["broken"] : []),
+      })
+      const config = resolveCliHooksConfig(deps)
+      expect(groupsOf(config, "Stop")).toEqual([["user", "keep"]])
+      expect(config.PreToolUse?.[0]?.source).toBe("builtin")
+      expect(resolveCliHooks(deps).diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: "source-unusable",
+          source: "plugin",
+          origin: manifest,
+        })
+      )
+    }
+  )
+
   it("adds every user scope, tagging each group with its source", () => {
     const config = resolveCliHooksConfig(
       base(files({ [COGNIA]: stop("cognia.sh"), [CLAUDE]: stop("claude.sh") }))

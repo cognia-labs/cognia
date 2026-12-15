@@ -228,4 +228,22 @@ describe("PlanApprovalOverlay", () => {
     fire("", { return: true })
     expect(defaults.onSelect).toHaveBeenCalledWith("keep")
   })
+
+  it("supports 1-5 quick pick, d diff toggle, and f inline refine feedback (P47)", () => {
+    const onRefine = jest.fn()
+    const { container } = mount({
+      raw: "# Plan\n- a\n- c",
+      prevPlan: "# Plan\n- a\n- b",
+      onRefine,
+    })
+    fire("d")
+    expect(container.textContent).toContain("- b")
+    fire("f")
+    fire("Split step 2")
+    fire("", { return: true })
+    expect(onRefine).toHaveBeenCalledWith("Split step 2")
+
+    fire("1")
+    expect(defaults.onSelect).toHaveBeenCalledWith("approve-auto")
+  })
 })

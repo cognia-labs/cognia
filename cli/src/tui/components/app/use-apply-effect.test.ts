@@ -50,7 +50,7 @@ function buildDeps(over: Partial<ApplyEffectDeps> = {}): ApplyEffectDeps {
     invalidate: jest.fn(),
     switchMode: jest.fn(),
     switchAgentMode: jest.fn(),
-    switchBackend: jest.fn(),
+    switchBackend: jest.fn(async () => {}),
   } as unknown as AgentSessionApi
   return {
     agent,
@@ -102,6 +102,69 @@ function buildDeps(over: Partial<ApplyEffectDeps> = {}): ApplyEffectDeps {
 const run = (deps: ApplyEffectDeps) => renderHook(() => useApplyEffect(deps)).result.current
 
 describe("useApplyEffect", () => {
+  it("leaves Code Graph instructions out of a review until enabled", async () => {
+    const deps = buildDeps()
+    run(deps)({ kind: "review", base: "main" })
+    await flush()
+    expect(deps.agent.send).toHaveBeenCalledWith(expect.not.stringContaining("codegraph_impact"))
+  })
+
+  it("rejects a missing mode before changing the active mode or its saved choice", async () => {
+    const track = jest.fn()
+    const deps = buildDeps({ trackRuntimeWork: track })
+    run(deps)({ kind: "agentMode", modeId: "unknown-id" })
+    await track.mock.calls[0]?.[0]
+    expect(deps.persist).not.toHaveBeenCalled()
+    expect(deps.agent.switchAgentMode).not.toHaveBeenCalled()
+    expect(deps.dispatch).toHaveBeenCalledWith({
+      type: "NOTICE",
+      message: expect.stringContaining("unknown-id"),
+    })
+  })
+
+  it("carries a custom mode's model into the next TUI session", async () => {
+    const track = jest.fn()
+    const deps = buildDeps({ trackRuntimeWork: track })
+    const dir = nodePath.join(testHome, "modes")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      nodePath.join(dir, "reviewer.json"),
+      JSON.stringify({ name: "Reviewer", model: "reviewer-model" })
+    )
+    run(deps)({ kind: "agentMode", modeId: "reviewer" })
+    await track.mock.calls[0]?.[0]
+    expect(deps.agent.switchAgentMode).toHaveBeenCalledWith("reviewer", "reviewer-model")
+  })
+
+  it("reports ignored GUI fields when switching to a valid on-disk mode", async () => {
+    const track = jest.fn()
+    const deps = buildDeps({ trackRuntimeWork: track })
+    const dir = nodePath.join(testHome, "modes")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      nodePath.join(dir, "reviewer.json"),
+      JSON.stringify({
+        type: "custom-mode",
+        mode: { name: "Reviewer", mcpTools: [{ serverId: "s", toolName: "read" }] },
+      })
+    )
+    run(deps)({ kind: "agentMode", modeId: "reviewer" })
+    await track.mock.calls[0]?.[0]
+    expect(deps.persist).toHaveBeenCalledWith("agentMode", "reviewer")
+    expect(deps.agent.switchAgentMode).toHaveBeenCalledWith("reviewer", undefined)
+    expect(deps.dispatch).toHaveBeenCalledWith({
+      type: "NOTICE",
+      message: expect.stringContaining("mcpTools"),
+    })
+  })
+  it("hands session sidebar actions to the workspace and leaves the settings overlay", () => {
+    const deps = buildDeps({ sidebar: jest.fn() })
+    deps.state.overlay = { kind: "settings", sections: [], section: 0, index: 0 }
+    run(deps)({ kind: "sidebar", action: "toggle" })
+    expect(deps.dispatch).toHaveBeenCalledWith({ type: "OVERLAY_CLOSE" })
+    expect(deps.sidebar).toHaveBeenCalledWith("toggle")
+  })
+
   it("passes the owning session preparation into manual agent runtime commands", async () => {
     const deps = buildDeps()
     deps.agent.prepareForSubagent = jest.fn(async () => {})
@@ -173,7 +236,7 @@ describe("useApplyEffect", () => {
   })
 
   describe("backend switch", () => {
-    it("reconnects to an external backend and defers persistence until connect succeeds (A38)", () => {
+    it("reconnects to an external backend and defers persistence until connect succeeds (A38)", async () => {
       // The reconnect reuses the stable agent id and reclaims the old process as
       // it re-registers, so an explicit reclaim here would race that. Persisting
       // happens only after connectBackend succeeds, not before.
@@ -183,6 +246,7 @@ describe("useApplyEffect", () => {
         markBackendSwitchPending,
       })
       run(deps)({ kind: "backend", backend: "codex" })
+      await flush()
 
       expect(deps.agent.switchBackend).toHaveBeenCalledWith("codex")
       expect(deps.persist).not.toHaveBeenCalledWith("agentBackend", "codex")
@@ -203,12 +267,13 @@ describe("useApplyEffect", () => {
       expect(deps.reclaimBackend).not.toHaveBeenCalled()
     })
 
-    it("persists immediately and reclaims the external process when switching to builtin", () => {
+    it("persists and reclaims the external process after switching to builtin", async () => {
       // Nothing reconnects, so the old external process would leak until exit.
       const markBackendSwitchPending = jest.fn()
       const state = createInitialState({ ...config, agentBackend: "codex" }, "s1", true, [])
       const deps = buildDeps({ state, markBackendSwitchPending })
       run(deps)({ kind: "backend", backend: "builtin" })
+      await flush()
 
       expect(deps.agent.switchBackend).toHaveBeenCalledWith("builtin")
       expect(markBackendSwitchPending).toHaveBeenCalledWith(null)
@@ -230,7 +295,7 @@ describe("useApplyEffect", () => {
         type: "SET_CONFIG_PATCH",
         patch: { autoRoute: true },
       })
-      expect(deps.agent.invalidate).toHaveBeenCalled()
+      expect(deps.agent.invalidate).toHaveBeenCalledWith({ autoRoute: true })
       expect(deps.dispatch).toHaveBeenCalledWith({
         type: "NOTICE",
         message: "autoRoute enabled.",
@@ -546,7 +611,7 @@ describe("useApplyEffect", () => {
       expect(deps.changeCwd).toHaveBeenCalledWith(target)
       expect(deps.dispatch).toHaveBeenCalledWith({
         type: "NOTICE",
-        message: `Working directory: ${target}. Agent context will restart on the next message; the visible transcript is retained.`,
+        message: `Working directory: ${target}. Started a new session there; previous messages are in /sessions.`,
       })
     })
 
@@ -600,6 +665,16 @@ describe("useApplyEffect", () => {
       const deps = buildDeps()
       run(deps)({ kind: "changeCwd", dir: "sub" })
       expect(deps.changeCwd).not.toHaveBeenCalled()
+    })
+
+    it("expands ~ and ~/... against osHome", async () => {
+      jest.spyOn(fs, "statSync").mockReturnValue({ isDirectory: () => true } as never)
+      const deps = buildDeps({ osHome: "/custom-home" })
+      run(deps)({ kind: "changeCwd", dir: "~/projects" })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(deps.changeCwd).toHaveBeenCalledWith(nodePath.resolve("/custom-home", "projects"))
     })
 
     it("no-ops when the target resolves to the current cwd", () => {
@@ -1195,6 +1270,84 @@ it("suspends the TUI and waits for a hooks source editor before prompting to rel
   expect(deps.dispatch).toHaveBeenCalledWith(
     expect.objectContaining({ type: "NOTICE", message: expect.stringContaining("Ctrl+R") })
   )
+})
+
+describe("rewind picker effects", () => {
+  const checkpoints = [
+    { seq: 2, label: "gone turn", ts: 2, fileCount: 1, filesOnly: true },
+    { seq: 1, label: "add tests", ts: 1, fileCount: 3, filesOnly: false },
+  ]
+
+  it("bare /rewind lists checkpoints and asks for the scope on pick", () => {
+    const deps = buildDeps()
+    ;(deps.agent.listCheckpoints as jest.Mock).mockReturnValue(checkpoints)
+    run(deps)({ kind: "rewindList" })
+    expect(deps.dispatch).toHaveBeenCalledWith({
+      type: "OVERLAY_OPEN",
+      overlay: {
+        kind: "select",
+        title: "Rewind to checkpoint",
+        items: [
+          { id: "2", label: "#2 · gone turn · 1 file · files only" },
+          { id: "1", label: "#1 · add tests · 3 files" },
+        ],
+        index: 0,
+        onSelectCommand: "rewind",
+      },
+    })
+    expect(deps.agent.rewind).not.toHaveBeenCalled()
+  })
+
+  it("a scoped pick runs that scope and leaves out checkpoints it cannot reach", () => {
+    const deps = buildDeps()
+    ;(deps.agent.listCheckpoints as jest.Mock).mockReturnValue(checkpoints)
+    run(deps)({ kind: "rewindList", scope: "conversation" })
+    expect(deps.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        overlay: expect.objectContaining({
+          items: [{ id: "1", label: "#1 · add tests · 3 files" }],
+          onSelectCommand: "rewind conversation",
+        }),
+      })
+    )
+  })
+
+  it("offers every scope, or files only for a detached checkpoint", () => {
+    const deps = buildDeps()
+    ;(deps.agent.listCheckpoints as jest.Mock).mockReturnValue(checkpoints)
+    run(deps)({ kind: "rewindScopes", seq: 1 })
+    expect(deps.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        overlay: expect.objectContaining({
+          title: "Rewind to #1 · add tests",
+          items: [
+            { id: "apply 1", label: expect.stringContaining("Files and conversation") },
+            { id: "files 1", label: expect.stringContaining("Files only") },
+            { id: "conversation 1", label: expect.stringContaining("Conversation only") },
+          ],
+          onSelectCommand: "rewind",
+        }),
+      })
+    )
+    run(deps)({ kind: "rewindScopes", seq: 2 })
+    expect(deps.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        overlay: expect.objectContaining({
+          items: [{ id: "files 2", label: expect.stringContaining("Files only") }],
+        }),
+      })
+    )
+  })
+
+  it("says the Host owns the conversation instead of listing local checkpoints", () => {
+    const deps = buildDeps()
+    deps.state = { ...deps.state, attached: true }
+    run(deps)({ kind: "rewindList" })
+    expect(deps.agent.listCheckpoints).not.toHaveBeenCalled()
+    expect(deps.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "NOTICE", message: expect.stringContaining("/detach") })
+    )
+  })
 })
 
 describe("recoverPatch effect", () => {

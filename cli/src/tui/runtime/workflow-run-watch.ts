@@ -10,9 +10,9 @@
  * Failure to subscribe (liveQuery unavailable in some host) degrades silently:
  * the run still completes; the panel simply never populates.
  */
-import Dexie, { type Subscription } from "dexie"
 import { listRunEvents } from "@/lib/workflow/runtime/event-log"
 import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import { createDexieLiveWatch, dexieLiveQuerySubscribe } from "./shared"
 import { foldRunEvents, type RunFoldState, type RunStepView } from "./workflow-run-fold"
 
 export type RunWatchSubscribe = (
@@ -34,40 +34,13 @@ function defaultSubscribe(
   runId: string,
   next: (events: WorkflowRunEventRow[]) => void
 ): () => void {
-  const sub: Subscription = Dexie.liveQuery(() => listRunEvents(runId)).subscribe({
-    next,
-    error: () => {},
-  })
-  return () => sub.unsubscribe()
+  return dexieLiveQuerySubscribe(() => listRunEvents(runId), next)
 }
 
 export function startRunWatch(deps: RunWatchDeps): { stop: () => void } {
   const subscribe = deps.subscribe ?? defaultSubscribe
-  let unsub: (() => void) | null = null
-  let stopped = false
-  try {
-    unsub = subscribe(deps.runId, (events) => {
-      if (stopped) return
-      try {
-        deps.onState(foldRunEvents(deps.initial, events), events)
-      } catch {
-        // a malformed event / render must never crash the run
-      }
-    })
-  } catch {
-    // liveQuery unavailable — degrade to Footer-only progress
-  }
-  return {
-    stop() {
-      if (stopped) return
-      stopped = true
-      try {
-        unsub?.()
-      } catch {
-        // ignore unsubscribe errors
-      } finally {
-        unsub = null
-      }
-    },
-  }
+  return createDexieLiveWatch<WorkflowRunEventRow[]>(
+    (next) => subscribe(deps.runId, next),
+    (events) => deps.onState(foldRunEvents(deps.initial, events), events)
+  )
 }

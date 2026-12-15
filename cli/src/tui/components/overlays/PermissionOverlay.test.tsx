@@ -677,3 +677,24 @@ it("SDK hints remove persistent approval and select deny even for a non-shell to
   expect(choices.map((choice) => choice.value)).toEqual(["allow", "deny"])
   expect(initialChoiceIndex("Edit", {}, choices, true)).toBe(1)
 })
+
+it("supports inline deny feedback capped at 240 chars and ignores SGR mouse sequences", () => {
+  __resetInk()
+  const onResolve = jest.fn()
+  render(
+    <TuiInputProvider>
+      <PermissionOverlay
+        req={req}
+        choices={DEFAULT_PERMISSION_CHOICES}
+        index={0}
+        onMove={() => {}}
+        onResolve={onResolve}
+      />
+    </TuiInputProvider>
+  )
+  act(() => __fireInput("f", {}))
+  act(() => __fireInput("a".repeat(250), {}))
+  act(() => __fireInput("\x1b[<0;1;1M", {}))
+  act(() => __fireInput("", { return: true }))
+  expect(onResolve).toHaveBeenCalledWith({ decision: "deny", message: "a".repeat(240) })
+})

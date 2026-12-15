@@ -94,6 +94,7 @@ jest.mock("../../handoff/host-state-client", () => ({
 }))
 
 import { App } from "./App"
+import { TuiInputProvider } from "../input/input-router"
 import { disposeOpenCliDb, flushOpenCliDb } from "../../db/bootstrap"
 jest.mock("../../db/bootstrap", () => ({
   ...jest.requireActual("../../db/bootstrap"),
@@ -102,6 +103,7 @@ jest.mock("../../db/bootstrap", () => ({
 afterAll(async () => {
   await disposeOpenCliDb()
 })
+import { readHooksPanel } from "../runtime/hooks-controller"
 import { BUILTIN_HOOKS } from "@/lib/ai/agent/execution/hooks/builtin-hooks"
 import * as limitsData from "../runtime/limits-data"
 jest.mock("../runtime/limits-data", () => ({
@@ -211,6 +213,94 @@ function runBareCommand(line: string) {
 }
 
 describe("App", () => {
+  it("keeps two live agents independent and shuts down both from the selected pane", async () => {
+    const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns")
+    Object.defineProperty(process.stdout, "columns", { value: 130, configurable: true })
+    const first = Promise.withResolvers<void>()
+    const copyClipboard = jest.fn(async () => ({ ok: true as const }))
+    const closed = jest.fn()
+    const send = jest.fn()
+    const create: CreateSession = ({ sessionId }) => ({
+      sessionId: sessionId!,
+      async send(prompt, opts) {
+        send(sessionId, prompt)
+        if (sessionId === "one") await first.promise
+        const answer = "reply-" + sessionId
+        opts.onEvent?.({ type: "text-delta", delta: answer })
+        return result(answer)
+      },
+      async close() {
+        closed(sessionId)
+      },
+    })
+    const onExit = jest.fn()
+    let shutdown: Promise<void> | undefined
+    try {
+      const { container } = render(
+        <TuiInputProvider>
+          <App
+            config={{ ...config, sidebar: true }}
+            sessionId="one"
+            copyClipboard={copyClipboard}
+            createSession={create}
+            layoutCapability={{ stdoutIsTTY: true, stdinIsTTY: true, term: "xterm" }}
+            screenOut={{ write: () => true }}
+            mintId={() => "two"}
+            onExit={onExit}
+            onShutdown={(cleanup) => {
+              shutdown = cleanup
+            }}
+          />
+        </TuiInputProvider>
+      )
+      type("first")
+      submit()
+      await waitFor(() => expect(send).toHaveBeenCalledWith("one", "first"))
+      const focus = () => act(() => __fireInput("\x18\x05"))
+      focus()
+      type("n")
+      await waitFor(() => expect(container.textContent).toContain("All 2"))
+      type("second")
+      submit()
+      await waitFor(() => expect(container.textContent).toContain("reply-two"))
+      expect(send).toHaveBeenCalledWith("two", "second")
+      expect(closed).not.toHaveBeenCalled()
+      await act(async () => first.resolve())
+      expect(container.textContent).not.toContain("reply-one")
+      await waitFor(() => expect(container.textContent).toContain("Unread"))
+      focus()
+      type("u")
+      expect(container.textContent).toContain("Unread 1")
+      type("i")
+      type("y")
+      expect(copyClipboard).toHaveBeenCalledWith("one")
+      await waitFor(() => expect(container.textContent).toContain("Session ID copied"))
+      expect(container.textContent).not.toContain("reply-one")
+      type("i")
+      type("/first")
+      submit()
+      await waitFor(() => expect(container.textContent).toContain("reply-one"))
+      expect(container.textContent).not.toContain("reply-two")
+      focus()
+      type("u")
+      expect(container.textContent).toContain("Unread 0")
+      type("b")
+      await waitFor(() => expect(container.textContent).toContain("reply-two"))
+      focus()
+      type("b")
+      await waitFor(() => expect(container.textContent).toContain("reply-one"))
+      type("/exit")
+      submit()
+      await waitFor(() => expect(onExit).toHaveBeenCalledTimes(1))
+      await shutdown
+      expect(closed.mock.calls.sort()).toEqual([["one"], ["two"]])
+    } finally {
+      first.resolve()
+      if (columns) Object.defineProperty(process.stdout, "columns", columns)
+      else Reflect.deleteProperty(process.stdout, "columns")
+    }
+  })
+
   it("threads its configured home to canonical model suggestion context", async () => {
     const complete = jest.fn(async (_args: { prompt: string }) => "the answer")
     const factory = jest.mocked(inlineComplete.createTuiInlineComplete).mockReturnValue(complete)
@@ -228,7 +318,7 @@ describe("App", () => {
     )
     type("explain ")
     await waitFor(() => expect(complete).toHaveBeenCalled())
-    expect(read).toHaveBeenCalledWith("/configured-suggestion-home", "s1", undefined)
+    expect(read).toHaveBeenCalledWith("/configured-suggestion-home", "s1", undefined, "stored")
     expect(complete.mock.calls[0][0].prompt).toContain("CANONICAL SCOPED HOME")
     view.unmount()
     factory.mockImplementation(jest.requireActual("../input/ai-complete").createTuiInlineComplete)
@@ -291,6 +381,29 @@ describe("App", () => {
       await Promise.resolve()
     })
     expect(appendHistory).toHaveBeenCalledWith("/home/u/.cognia", "remember me")
+  })
+
+  it("keeps the selected AI SDK mode on a real TUI send without an automatic threshold compact", async () => {
+    const fake = fakeSession("minimal reply", { inputTokens: 990, contextWindow: 1000 })
+    const create = jest.fn(fake.create)
+    const { container } = render(
+      <App
+        config={{ ...config, engine: "ai-sdk", engineMode: "minimal" }}
+        sessionId="s-minimal"
+        createSession={create}
+      />
+    )
+    type("test mode")
+    await act(async () => {
+      submit()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(container.textContent).toContain("minimal reply"))
+    expect(create.mock.calls[0]?.[0].config).toMatchObject({
+      engine: "ai-sdk",
+      engineMode: "minimal",
+    })
+    expect(fake.prompts).toEqual(["test mode"])
   })
 
   it("submits a prompt and renders the streamed answer", async () => {
@@ -1626,6 +1739,7 @@ describe("App", () => {
   })
 
   it("resumes a specific session on /resume <id> and notices on an unknown id", async () => {
+    const readdir = jest.fn(() => ["ses1.jsonl"])
     const { create } = fakeSession()
     const { container } = render(
       <App
@@ -1633,7 +1747,7 @@ describe("App", () => {
         sessionId="s1"
         createSession={create}
         home="/home"
-        readdir={() => ["ses1.jsonl"]}
+        readdir={readdir}
         transcriptFs={transcriptFs}
       />
     )
@@ -1649,6 +1763,7 @@ describe("App", () => {
       await Promise.resolve()
     })
     await waitFor(() => expect(container.textContent).toContain("resumed answer"))
+    expect(readdir).not.toHaveBeenCalled()
   })
 
   it("runs the launch-flag initial command once on mount (--continue)", async () => {
@@ -1906,9 +2021,12 @@ describe("App", () => {
       type("/hooks list")
       submit()
       await waitFor(() => expect(view.container.textContent).toContain("Ctrl+R"))
-      // With no file-backed hooks the first row is runtime diagnostics and the
-      // next one is the first built-in hook.
-      act(() => __fireInput("", { downArrow: true }))
+      // OS-managed hooks can precede built-ins even in a temporary HOME.
+      const panel = readHooksPanel({ home: homeDir, osHome: osHomeDir, config })
+      const row = panel.rows.findIndex((item) => item.builtinId === BUILTIN_HOOKS[0].id)
+      expect(row).toBeGreaterThanOrEqual(0)
+      for (let i = 0; i < row + Number(panel.diagnostics.length > 0); i++)
+        act(() => __fireInput("", { downArrow: true }))
       await act(async () => {
         __fireInput(" ")
       })
@@ -2037,13 +2155,14 @@ describe("App", () => {
   })
 
   it("saves the entered key and switches to the provider", async () => {
-    const { create } = fakeSession()
+    const create = jest.fn(fakeSession().create)
     const persistConfig = jest.fn().mockReturnValue(true)
     const persistCredential = jest.fn().mockReturnValue(true)
     const { container } = render(
       <App
         config={config}
         sessionId="s1"
+        mintId={() => "openai-session"}
         createSession={create}
         persistConfig={persistConfig}
         persistCredential={persistCredential}
@@ -2063,6 +2182,20 @@ describe("App", () => {
     expect(persistCredential).toHaveBeenCalledWith("openai", "sk-test-123", "apiKey")
     expect(persistConfig).toHaveBeenCalledWith("provider", "openai")
     await waitFor(() => expect(container.textContent).toContain("Saved API key and switched"))
+    type("hello")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("the answer"))
+    expect(create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: "openai-session",
+        config: expect.objectContaining({
+          provider: "openai",
+          providers: expect.objectContaining({
+            openai: expect.objectContaining({ apiKey: "sk-test-123" }),
+          }),
+        }),
+      })
+    )
   })
 
   it("surfaces a failure to save the key on the prompt (no switch)", async () => {
@@ -3704,4 +3837,301 @@ it("updates an open MCP panel from session evidence without another command", as
   } finally {
     clearSessionMcpStatus("mcp-live")
   }
+})
+
+describe("attached Host turn boundaries", () => {
+  beforeEach(() => __resetInk())
+  it("drains follow-ups after completion and routes /clear back to local turns", async () => {
+    const targetId = "target-a"
+    const sessionId = "session-a"
+    const channel = sessionStateChannel(targetId, sessionId)
+    const record = {
+      accountId: "local-default",
+      runtimeTargetId: targetId,
+      hostId: "host-a",
+      hostGeneration: 3,
+      sessionId,
+      attachedAt: 1,
+    }
+    const state = createEmptyHostStateSession(channel, sessionId)
+    const snapshot = {
+      channel,
+      hostId: record.hostId,
+      hostGeneration: 3,
+      cutHostSeq: 0,
+      revision: 0,
+      digest: "test",
+      state,
+    }
+    let events!: Parameters<typeof attachLocalHost>[0]
+    jest.mocked(attachLocalHost).mockImplementationOnce(async (opts) => {
+      events = opts
+      opts.onHostStateSnapshot?.(snapshot)
+      return { record, client: {} as never, snapshot, subscriptions: [] }
+    })
+    const intents: ReturnType<typeof queueAttachedHostStateAction>[] = []
+    const queue = jest.mocked(queueAttachedHostStateAction)
+    queue.mockImplementation((_, action) => {
+      const item = {
+        ...record,
+        channel,
+        action,
+        actionId: "action-" + intents.length,
+        clientId: "client",
+        clientSeq: intents.length + 1,
+        createdAt: 1,
+      }
+      intents.push(item)
+      return item
+    })
+    const flush = jest.mocked(flushAttachedHostStateOutbox)
+    flush.mockImplementation(async () =>
+      intents.map((action) => ({
+        action,
+        status: "sent",
+        receipt: { actionId: action.actionId, outcome: "applied", hostGeneration: 3, hostSeq: 1 },
+      }))
+    )
+    const local = fakeSession("local result")
+    const { container } = render(
+      <App
+        config={config}
+        sessionId="local"
+        createSession={local.create}
+        home="/tmp/tui"
+        clearScreen={() => {}}
+      />
+    )
+    type("/attach --target target-a --session session-a")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-a"))
+    type("first")
+    submit()
+    await waitFor(() => expect(intents).toHaveLength(1))
+    type("second")
+    submit()
+    expect(intents).toHaveLength(1)
+    const ended = (turnId: string) =>
+      act(() =>
+        events.onAgentEvent?.({
+          sessionId,
+          turnId,
+          eventId: turnId,
+          event: { kind: "lifecycle", phase: "ended" },
+        } as never)
+      )
+    ended("turn-1")
+    await waitFor(() =>
+      expect(intents[1]?.action).toMatchObject({
+        kind: "message.enqueue",
+        text: expect.stringContaining("second"),
+      })
+    )
+    ended("turn-2")
+    type("/clear")
+    submit()
+    await waitFor(() => expect(container.textContent).not.toContain("first"))
+    type("after clear")
+    submit()
+    await waitFor(() => expect(local.prompts).toContain("after clear"))
+    expect(intents).toHaveLength(2)
+    queue.mockReset()
+    flush.mockReset().mockResolvedValue([])
+  })
+})
+
+describe("attached Host owns the conversation on screen", () => {
+  beforeEach(() => __resetInk())
+  afterEach(() => {
+    jest.mocked(attachLocalHost).mockReset()
+    jest.mocked(queueAttachedHostStateAction).mockReset()
+    jest.mocked(flushAttachedHostStateOutbox).mockReset().mockResolvedValue([])
+  })
+
+  function attachedHost() {
+    const targetId = "target-own"
+    const sessionId = "session-own"
+    const channel = sessionStateChannel(targetId, sessionId)
+    const record = {
+      accountId: "local-default",
+      runtimeTargetId: targetId,
+      hostId: "host-own",
+      hostGeneration: 1,
+      sessionId,
+      attachedAt: 1,
+    }
+    const snapshot = {
+      channel,
+      hostId: record.hostId,
+      hostGeneration: 1,
+      cutHostSeq: 0,
+      revision: 0,
+      digest: "test",
+      state: createEmptyHostStateSession(channel, sessionId),
+    }
+    jest.mocked(attachLocalHost).mockImplementation(async (opts) => {
+      opts.onHostStateSnapshot?.(snapshot)
+      return { record, client: {} as never, snapshot, subscriptions: [] }
+    })
+    return { line: `/attach --target ${targetId} --session ${sessionId}` }
+  }
+
+  /** A local session that counts how many times it was (re)created. */
+  function countingSession() {
+    const created: string[] = []
+    const prompts: string[] = []
+    const create: CreateSession = (opts) => {
+      created.push(opts.sessionId ?? "")
+      return {
+        sessionId: opts.sessionId ?? "local",
+        async send(prompt, sendOpts) {
+          prompts.push(prompt)
+          sendOpts.onEvent?.({ type: "text-delta", delta: "local answer" })
+          return result("local answer")
+        },
+        close: async () => {},
+      }
+    }
+    return { create, created, prompts }
+  }
+
+  it("refuses /rewind while attached instead of cutting the local session (R03)", async () => {
+    const host = attachedHost()
+    const local = countingSession()
+    const { container } = render(
+      <App config={config} sessionId="local" createSession={local.create} home="/tmp/tui" />
+    )
+    type("kept local turn")
+    submit()
+    await waitFor(() => expect(local.prompts).toEqual(["kept local turn"]))
+    type(host.line)
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-own"))
+    const createdBefore = local.created.length
+
+    type("/rewind conversation 0")
+    submit()
+    await waitFor(() =>
+      expect(container.textContent).toContain("The attached Host owns this conversation")
+    )
+    expect(local.created).toHaveLength(createdBefore)
+
+    type("/detach")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("kept local turn"))
+  })
+
+  it("refuses to attach while a local turn is still streaming (S05)", async () => {
+    attachedHost()
+    let release!: () => void
+    const create: CreateSession = () => ({
+      sessionId: "local",
+      async send() {
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return result("late local answer")
+      },
+      close: async () => {},
+    })
+    const { container } = render(
+      <App config={config} sessionId="local" createSession={create} home="/tmp/tui" />
+    )
+    type("slow local turn")
+    submit()
+    await waitFor(() => expect(release).toBeDefined())
+
+    type("/attach --target target-own --session session-own")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("A local turn is running"))
+    expect(attachLocalHost).not.toHaveBeenCalled()
+    await act(async () => release())
+  })
+
+  it("leaves the Host before a backend switch so the next message runs locally (S01)", async () => {
+    const host = attachedHost()
+    const local = countingSession()
+    const connectBackendFn = jest.fn(async () => ({
+      ok: true as const,
+      connection: {
+        backend: "codex",
+        presetId: "codex-app-server",
+        agentId: "cli-backend-local",
+        command: "codex",
+        capabilities: externalCapabilities({ backend: "codex", presetId: "codex-app-server" }),
+      },
+    }))
+    const { container } = render(
+      <App
+        config={{ ...config, agentBackend: "codex" }}
+        sessionId="local"
+        trusted
+        createSession={local.create}
+        connectBackendFn={connectBackendFn}
+        home="/tmp/tui"
+      />
+    )
+    await waitFor(() => expect(connectBackendFn).toHaveBeenCalled())
+    type(host.line)
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-own"))
+
+    type("/backend builtin")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("Switched from codex to builtin"))
+    type("after switch")
+    submit()
+    await waitFor(() => expect(local.prompts).toContain("after switch"))
+    expect(queueAttachedHostStateAction).not.toHaveBeenCalled()
+  })
+})
+
+describe("sessions another process writes", () => {
+  beforeEach(() => __resetInk())
+
+  it("refuses /resume of a session a peer terminal has open (S03)", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-held-"))
+    try {
+      const peers = path.join(home, "tui-sidebar", os.hostname())
+      fs.mkdirSync(peers, { recursive: true })
+      fs.writeFileSync(
+        path.join(peers, "peer.json"),
+        JSON.stringify({
+          pid: process.pid,
+          sessions: [
+            {
+              sessionId: "ses-elsewhere",
+              title: "busy",
+              workspace: "/work",
+              updatedAt: 1,
+              status: "working",
+            },
+          ],
+        })
+      )
+      // Readable history, so only the ownership check stands in the way.
+      fs.mkdirSync(path.join(home, "sessions"))
+      fs.writeFileSync(
+        path.join(home, "sessions", "ses-elsewhere.jsonl"),
+        JSON.stringify({ ts: 1, role: "user", content: "theirs" }) + "\n"
+      )
+      const created: Array<string | undefined> = []
+      const local = fakeSession("local")
+      const create: CreateSession = (params) => {
+        created.push(params.sessionId)
+        return local.create(params)
+      }
+      const { container } = render(
+        <App config={config} sessionId="local" createSession={create} home={home} />
+      )
+      type("/resume ses-elsewhere")
+      submit()
+      await waitFor(() =>
+        expect(container.textContent).toContain("This session is open in another process")
+      )
+      expect(created).not.toContain("ses-elsewhere")
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
 })

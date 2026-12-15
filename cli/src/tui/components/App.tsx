@@ -15,8 +15,6 @@ import nodePath from "node:path"
 import { randomUUID } from "node:crypto"
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { useApp, useBoxMetrics, useStdout, type DOMElement } from "ink"
-import cliHostStateMessages from "@/i18n/messages/en/cliHostState.json"
-import { createMessageResolver } from "@/lib/headless/i18n"
 
 import { Banner } from "./Banner"
 import { useScroll } from "../hooks/useScroll"
@@ -34,6 +32,7 @@ import { ThemeProvider } from "../theme/context"
 import { CliI18nProvider, createCliTranslator } from "../i18n"
 import { loadGitDiff } from "../runtime/git-diff"
 import { RenderPrefsProvider } from "../render/context"
+import { GraphicsSinkProvider, type GraphicsTokenRegistry } from "../render/graphics-sink"
 import { resolveTheme } from "../theme/resolve"
 import { StartupGate } from "./StartupGate"
 import { BackendConnect } from "./BackendConnect"
@@ -90,11 +89,16 @@ import {
   readEnabled as readEnabledSkills,
   setEnabled as setSkillEnabled,
 } from "../../skill/skill-state"
-import { dispatchSubagent } from "@/lib/plugin/agent-sdk/dispatch"
-import { buildAgents, discoverAgentFiles } from "../../agent/discover-agents"
-import { parseBang } from "../commands/bash-shellout"
+import { discoverDispatchableAgents } from "../../agent/discover-agents"
+import { withBuiltinAgents } from "../../agent/builtin-agents"
+import { buildAgentsRunDispatch } from "../../agent/agents-run-dispatch"
+import { parseFocusEvent } from "../screen"
+import { TUI_INPUT_PRIORITY, useTuiInput } from "../input/input-router"
+import type { CrashFaultCallback } from "../process-guards"
+import { parseBang, parseBangCd, parseBangMode } from "../commands/bash-shellout"
+import { invalidateCustomCommandsCache } from "../commands/custom-commands"
 
-const resolveHostStateMessage = createMessageResolver(cliHostStateMessages)
+import { bufferFromText } from "../input/buffer"
 import { parseHashMemory } from "../input/hash-memory"
 import {
   runInteractiveShell as defaultRunInteractiveShell,
@@ -111,7 +115,7 @@ import { frameSteer } from "../runtime/driven-turns"
 import { copilotCheckProposal } from "../runtime/workflow-copilot-controller"
 import { resolveModelMeta, type ModelMeta } from "../runtime/model-meta"
 import { initOpenRouterCatalog as defaultInitOpenRouterCatalog } from "../runtime/openrouter-catalog-controller"
-import { registerCustomCommands as defaultRegisterCustomCommands } from "../commands/custom-commands"
+import { activateCustomCommands as defaultActivateCustomCommands } from "../commands/custom-commands"
 import { shouldAutoCompact } from "../../agent/auto-compact"
 import { flushOpenCliDb } from "../../db/bootstrap"
 import { formSubmit } from "../state/form"
@@ -133,13 +137,13 @@ import { searchHistory } from "../input/history-search"
 import { appendHistory } from "../input/history-store"
 import { useAgentSession, type AgentSessionApi, type CreateSession } from "../hooks/useAgentSession"
 import { useLogIngest } from "../hooks/use-log-ingest"
-import { useTerminalSize } from "../hooks/useTerminalSize"
+import { useSessionSidebar, useSessionWorkspace, type Workspace } from "./app/use-session-workspace"
 import { terminalLayout } from "../layout/terminal-layout"
 import { addToolApproval, readToolApprovals } from "../../agent/tool-approvals"
 import { approvalKey } from "../../agent/command-approval"
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
 import { mintSessionId } from "../../agent/run"
-import { iterTranscriptEntries, type TranscriptFs } from "../../agent/transcript"
+import { iterStoredTranscript, type TranscriptFs } from "../../agent/transcript"
 import { resolveHome } from "../../config/load"
 import { configuredContextWindow } from "../../config/context-window"
 import { setCredential, type CredentialKind } from "../../config/credentials"
@@ -150,21 +154,16 @@ import {
   setStatusBarConfig,
   setMascotConfig,
   setPluginToolsConfig,
-  setBuiltinTools,
-  setBooleanFlag,
-  setBuiltinHookOverride,
-  setRenderConfig,
-  setNumberConfig,
-  setClipboardConfig,
-  setGitWorkflowConfig,
-  setLoggingConfig,
   setSubagentModel,
   setEditorConfig,
 } from "../../config/mutate"
+import { applyConfigFieldMutation } from "../runtime/config-mutations"
+import { errorMessage } from "../runtime/shared"
 import { openInEditor, detectEditor } from "../runtime/editor"
 import { resolveKeybindings } from "../input/keybindings"
 import { collectProviderOptions } from "../commands/provider-options"
 import {
+  cliEngineSelection,
   DEFAULT_MOUSE_MODE,
   DEFAULT_SELECTION_MODE,
   EFFORT_SLIDER_LEVELS,
@@ -175,24 +174,13 @@ import {
 } from "../../config/schema"
 import { deriveEffortSliderState } from "../../config/thinking"
 import { VERSION } from "../../version"
-import {
-  settingsSections,
-  NUMERIC_RENDER_KEYS,
-  type SettingsRow,
-  type SettingsApplyTarget,
-} from "../runtime/settings-sections"
-import type { BuiltinToolsConfig } from "@cognia/agent-config-types"
+import type { SettingsRow, SettingsApplyTarget } from "../runtime/settings-sections"
 import type { ListDir } from "../commands/file-completer"
 import type {
   ResolvedConfig,
   StatusBarConfig,
   MascotConfig,
-  ClipboardConfig,
   EditorConfig,
-  OutputStyle,
-  StatusTheme,
-  MascotStyle,
-  CliLoggingConfig,
 } from "../../config/schema"
 import { clearTerminal, readThemeFile } from "./app/app-helpers"
 import { useBashShellout } from "./app/use-bash-shellout"
@@ -207,6 +195,7 @@ import { AppOverlays } from "./app/AppOverlays"
 import { inlineOverlayRows, overlayTakesScreen } from "../state/overlay-layout"
 import { BottomRegion } from "./app/BottomRegion"
 import {
+  bumpInlineCompleteCredentialVersion,
   createTuiAgentComplete,
   createTuiInlineComplete,
   isAgentSuggestEnabled,
@@ -215,7 +204,7 @@ import {
 } from "../input/ai-complete"
 import { TuiViewportFrame } from "./app/TuiViewportFrame"
 import type { AgentTreeHit } from "./BottomStatus"
-import { useGlobalKeys } from "./app/use-global-keys"
+import { copyWithNotice, useGlobalKeys } from "./app/use-global-keys"
 import { useApplyEffect } from "./app/use-apply-effect"
 import {
   attachLocalHost,
@@ -227,7 +216,7 @@ import {
   readAttachedHost,
   type AttachedHostConnection,
 } from "../../handoff/host-state-client"
-import { canonicalEnvelopeToActions } from "../state/event-mapper"
+import { createAttachedProjection } from "../state/event-mapper"
 import type { AllowedHostStateIntent } from "@cognia/agent-config-types/host-state"
 
 // Register the feature-command clusters (Cognia runtime, MCP, plugins, skills)
@@ -291,6 +280,7 @@ export interface AppProps {
   createExternalSession?: (params: {
     config: ResolvedConfig
     sessionId?: string
+    sessionKind?: import("@cognia/agent-config-types").SessionKind
     connection?: {
       agentId: string
       presetId: string
@@ -405,6 +395,12 @@ export interface AppProps {
   /** Slash command to run once on mount, after the trust gate clears — the
    * `--continue` / `--resume` launch flags (`/continue`, `/resume [id]`). */
   initialCommand?: string
+  /** Initial prompt from positional CLI args (`cognia-agent chat "fix bug"`, P01). */
+  initialPrompt?: string
+  /** Reports active session id changes so AppErrorBoundary can `/resume` on reset (P06). */
+  onSessionIdChange?: (sessionId: string) => void
+  /** Registers a UI Toast sink for process-level crash guards (P05). */
+  onRegisterFaultSink?: (sink: CrashFaultCallback | null) => void
   /** Permission mode supplied as a launch-only CLI overlay; never persist it. */
   sessionOnlyPermissionMode?: ResolvedConfig["permissionMode"]
   /** Persist a newly-submitted composer line to the history store; defaults to
@@ -421,7 +417,7 @@ export interface AppProps {
   /** Discover + register `.claude/commands` / `.cognia/commands` prompt templates
    * as slash commands. Defaults to the real disk scanner; injected as a no-op by
    * tests so they never touch disk. */
-  registerCustomCommands?: (opts: { cwd: string; osHome: string }) => Promise<unknown>
+  activateCustomCommands?: (opts: { cwd: string; osHome: string }) => Promise<unknown>
   /** Persist a captured plan to `~/.cognia/plans`; defaults to the real writer.
    * Returns the path written (or null on failure). Injected as a no-op by tests. */
   persistPlan?: (home: string, fileName: string, raw: string) => string | null
@@ -463,6 +459,8 @@ export interface AppProps {
    * `render()` as the stdout. In-app drag-to-select reads the on-screen text
    * from it; absent (tests, embedders) the feature simply never engages. */
   frames?: FrameBuffer
+  /** Registry backing `<Static>` inline graphics sentinel substitution. */
+  graphicsTokens?: GraphicsTokenRegistry
   /** True when `mount.tsx` already entered + cleared the alternate screen BEFORE
    * Ink's first paint (the production fullscreen path). The App's alt-screen
    * effect then skips the redundant enter/clear that would otherwise wipe Ink's
@@ -479,7 +477,38 @@ export interface AppProps {
   loadGitDiffFn?: typeof loadGitDiff
 }
 
-export function App({
+/** External backend registrations this process has made (see the connect effect). */
+let backendRegistrationSeq = 0
+
+export function App(props: AppProps) {
+  const home = props.home ?? resolveHome(process.env, os.homedir())
+  const workspace = useSessionWorkspace(
+    { sessionId: props.sessionId, config: props.config, trusted: props.trusted ?? true },
+    home,
+    !props.transcriptFs && (props.home !== undefined || Boolean(process.stdout.isTTY))
+  )
+  return (
+    <>
+      {workspace.panes.map((pane, index) => (
+        <SessionPane
+          key={pane.paneKey ?? pane.sessionId}
+          {...props}
+          {...pane}
+          home={home}
+          index={index}
+          workspace={workspace}
+          initialCommand={index === 0 ? props.initialCommand : undefined}
+          initialPrompt={index === 0 ? props.initialPrompt : undefined}
+        />
+      ))}
+    </>
+  )
+}
+
+function SessionPane({
+  workspace,
+  index,
+  replay,
   config,
   sessionId,
   createSession,
@@ -493,7 +522,7 @@ export function App({
   now = Date.now,
   mintId = () => mintSessionId(),
   listDir,
-  home = resolveHome(process.env, os.homedir()),
+  home,
   osHome = os.homedir(),
   readdir,
   transcriptFs,
@@ -529,6 +558,9 @@ export function App({
   persistPluginTools = setPluginToolsConfig,
   initialHistory = [],
   initialCommand,
+  initialPrompt,
+  onSessionIdChange,
+  onRegisterFaultSink,
   sessionOnlyPermissionMode,
   persistHistory = (entry) => {
     try {
@@ -539,7 +571,7 @@ export function App({
   },
   resolveMeta = resolveModelMeta,
   initOpenRouterCatalog = defaultInitOpenRouterCatalog,
-  registerCustomCommands = defaultRegisterCustomCommands,
+  activateCustomCommands = defaultActivateCustomCommands,
   persistPlan = savePlan,
   startGoalRun = runGoalStreaming,
   startLoopRun = runLoopStreaming,
@@ -551,11 +583,14 @@ export function App({
   layoutCapability,
   screenOut,
   frames,
+  graphicsTokens,
   altScreenPreEntered,
   titleOut,
   titleEnv,
   loadGitDiffFn = loadGitDiff,
-}: AppProps) {
+}: AppProps & { home: string; workspace: Workspace; index: number; replay?: boolean }) {
+  const active = workspace.selected === index
+  const { syncTerminal, shutdown, ids, open } = workspace
   const [screenReader] = useState(config.screenReader ?? false)
   const { exit, suspendTerminal, waitUntilRenderFlush } = useApp()
   const externalModelRequestRef = useRef(0)
@@ -565,16 +600,22 @@ export function App({
   )
   // Async catalogs belong to one overlay opening, including close/reopen in
   // the same React batch. Query and selection changes keep that ownership.
-  const dispatch = useCallback((action: TuiAction) => {
-    if (
-      action.type === "OVERLAY_OPEN" ||
-      action.type === "OVERLAY_CLOSE" ||
-      action.type === "RESET"
-    ) {
-      externalModelRequestRef.current += 1
-    }
-    reducerDispatch(action)
-  }, [])
+  const dispatch = useCallback(
+    (action: TuiAction) => {
+      if (
+        action.type === "OVERLAY_OPEN" ||
+        action.type === "OVERLAY_CLOSE" ||
+        action.type === "RESET"
+      ) {
+        externalModelRequestRef.current += 1
+      }
+      reducerDispatch(action)
+      if (action.type === "SET_LAYOUT") syncTerminal(index, { layout: action.layout })
+      if (action.type === "SET_MOUSE") syncTerminal(index, { mouse: action.mode })
+      if (action.type === "SET_SELECTION") syncTerminal(index, { selection: action.mode })
+    },
+    [index, syncTerminal]
+  )
   const modelContextRef = useRef({ config: state.config, sessionId: state.sessionId })
   useEffect(() => {
     modelContextRef.current = { config: state.config, sessionId: state.sessionId }
@@ -602,6 +643,7 @@ export function App({
   // which is what the old local `cancelled` flag could not do.
   const connectionRef = useRef<BackendConnection | null>(null)
   const lifecycleRef = useRef<BackendLifecycle<BackendConnection> | null>(null)
+  const connectingAgentIdRef = useRef<string | null>(null)
   // The install option resolved for the current failure (a ref so the failure
   // page's "install" handler reads the latest without recreating the callback).
   const installOptionRef = useRef<BackendInstallOption | null>(null)
@@ -622,7 +664,8 @@ export function App({
   // on a fresh session rather than being ignored by the existing one.
   const activeCreateSession = useCallback<CreateSession>(
     (params) => {
-      if (isBuiltinBackend(activeBackend)) {
+      const selectedBackend = params.config.agentBackend ?? "builtin"
+      if (isBuiltinBackend(selectedBackend)) {
         return (createSession ?? createAgentSession)({
           ...params,
           onToolHostStatus: (snapshot) =>
@@ -636,12 +679,14 @@ export function App({
         // Refuse rather than quietly answering on the built-in agent — the whole
         // point of the backend selection is that the user knows who replied.
         // `send` catches this and renders it as a turn error.
-        throw new Error(`No external-agent session factory is available for "${activeBackend}".`)
+        throw new Error(`No external-agent session factory is available for "${selectedBackend}".`)
       }
       const connection = connectionRef.current
+      if (connection?.backend !== selectedBackend) {
+        throw new Error(`The ${selectedBackend} agent is not connected yet.`)
+      }
       return createExternalSession({
         ...params,
-        config: { ...params.config, agentBackend: activeBackend },
         ...(connection
           ? {
               connection: {
@@ -669,12 +714,12 @@ export function App({
           : {}),
       })
     },
-    [activeBackend, createExternalSession, createSession, dispatch]
+    [createExternalSession, createSession, dispatch]
   )
   // Mounted ONCE for the app's lifetime (never per turn): the external-agent
   // emitter has the default 10-listener cap, and a MaxListenersExceededWarning
   // would print to stderr straight through the Ink frame.
-  const { pushLog, clearLogs } = useLogIngest({ dispatch })
+  const { pushLog, clearLogs } = useLogIngest({ dispatch, active })
   const standaloneAgent = useAgentSession({
     config: state.config,
     dispatch,
@@ -682,21 +727,59 @@ export function App({
     // Bind the chat session to the live app id so its transcript lands under the
     // id `/export`/`/handoff`/`/resume` read (it tracks `/clear` + `/resume`).
     sessionId: state.sessionId,
+    mintId,
     createSession: activeCreateSession,
     flushPendingInput: waitUntilRenderFlush,
     ...(state.backendCapabilities ? { capabilities: state.backendCapabilities } : {}),
-    getCellCount: () => state.cells.length,
+    ...(transcriptFs ? { transcriptFs } : {}),
     // Seed the live auto-approve set from THIS app's home (not the OS home) so
     // it matches `persistToolApproval`'s store and stays hermetic under test.
     resolveApprovedTools: () => readToolApprovals(home, undefined, state.config.cwd),
   })
+  // Read the locale through a ref so the Host callbacks keep one identity.
+  const localeRef = useRef(state.config.locale)
+  useEffect(() => {
+    localeRef.current = state.config.locale
+  }, [state.config.locale])
+  const resolveHostStateMessage = useCallback(
+    (key: string, params?: Record<string, string | number>) =>
+      createCliTranslator(localeRef.current, "cliHostState")(key, params),
+    []
+  )
   const attachedHostAbortRef = useRef<AbortController | null>(null)
   const attachedHostConnectionRef = useRef<AttachedHostConnection | null>(null)
-  const attachedHostRevisionRef = useRef<number>(0)
+  const projectionRef = useRef<ReturnType<typeof createAttachedProjection> | null>(null)
+  const localView = useRef<Pick<typeof state, "sessionId" | "cells"> | null>(null)
+  const currentView = useRef({ sessionId: state.sessionId, cells: state.cells })
+  useEffect(() => {
+    currentView.current = { sessionId: state.sessionId, cells: state.cells }
+  }, [state.sessionId, state.cells])
+  const leaveAttachment = useCallback(() => {
+    attachedHostAbortRef.current?.abort()
+    attachedHostAbortRef.current = null
+    attachedHostConnectionRef.current = null
+    projectionRef.current?.end()
+    projectionRef.current = null
+    const view = localView.current
+    if (view) {
+      localView.current = null
+      dispatch({ type: "RESET", sessionId: view.sessionId })
+      dispatch({ type: "LOAD_CELLS", cells: view.cells })
+    }
+  }, [dispatch])
   const attachHost = useCallback(
     async (options: { targetId: string; sessionId?: string; accountId?: string }) => {
+      // A local turn still streaming would finish into the Host's view.
+      if (standaloneAgent.sendInFlight()) throw new Error(resolveHostStateMessage("attachBusy"))
       attachedHostAbortRef.current?.abort()
+      attachedHostConnectionRef.current = null
+      projectionRef.current?.end()
+      const projection = createAttachedProjection(dispatch)
+      projectionRef.current = projection
       const controller = new AbortController()
+      let revision = -1
+      localView.current ??= currentView.current
+      dispatch({ type: "RESET", sessionId: options.sessionId ?? options.targetId, attached: true })
       attachedHostAbortRef.current = controller
       try {
         const connection = await attachLocalHost(
@@ -704,14 +787,19 @@ export function App({
             ...options,
             signal: controller.signal,
             onHostStateSnapshot: (snapshot) => {
-              attachedHostRevisionRef.current = snapshot.revision
+              if (controller.signal.aborted) return
+              revision = snapshot.revision
+              projection.snapshot(snapshot)
             },
             onHostStateEvent: (event) => {
-              if (event.mutation && "revision" in event.mutation) {
-                attachedHostRevisionRef.current = Math.max(
-                  attachedHostRevisionRef.current,
-                  event.mutation.revision
-                )
+              if (controller.signal.aborted) return
+              if (
+                event.mutation &&
+                "revision" in event.mutation &&
+                event.mutation.revision > revision
+              ) {
+                revision = event.mutation.revision
+                projection.mutation(event.mutation)
               }
               if (event.outcome === "rejected" || event.outcome === "conflicted") {
                 dispatch({
@@ -725,30 +813,36 @@ export function App({
               }
             },
             onAgentEvent: (envelope) => {
-              if (!options.sessionId || envelope.sessionId !== options.sessionId) return
-              for (const action of canonicalEnvelopeToActions(envelope)) dispatch(action)
+              if (
+                controller.signal.aborted ||
+                !options.sessionId ||
+                envelope.sessionId !== options.sessionId
+              )
+                return
+              projection.agent(envelope)
             },
           },
           { home }
         )
+        controller.signal.throwIfAborted()
         attachedHostConnectionRef.current = connection
-        attachedHostRevisionRef.current = Math.max(
-          attachedHostRevisionRef.current,
-          connection.snapshot.revision
-        )
-        await flushAttachedHostStateOutbox(connection, { home })
         for (const subscription of connection.subscriptions) {
           void subscription.catch((error: unknown) => {
             if (controller.signal.aborted) return
+            controller.abort()
+            attachedHostConnectionRef.current = null
+            projection.end({ type: "TURN_ABORTED" })
             dispatch({
               type: "NOTICE",
               message: resolveHostStateMessage("disconnected", {
-                error: error instanceof Error ? error.message : String(error),
+                error: errorMessage(error),
               }),
               severity: "error",
             })
           })
         }
+        await flushAttachedHostStateOutbox(connection, { home })
+        controller.signal.throwIfAborted()
         return resolveHostStateMessage("attached", {
           target: connection.record.runtimeTargetId,
           session: connection.record.sessionId
@@ -757,22 +851,17 @@ export function App({
           generation: connection.record.hostGeneration,
         })
       } catch (error) {
-        controller.abort()
-        attachedHostConnectionRef.current = null
-        if (attachedHostAbortRef.current === controller) attachedHostAbortRef.current = null
+        if (attachedHostAbortRef.current === controller) leaveAttachment()
         throw error
       }
     },
-    [dispatch, home]
+    [dispatch, home, leaveAttachment, resolveHostStateMessage, standaloneAgent]
   )
   const detachHost = useCallback(async () => {
-    attachedHostAbortRef.current?.abort()
-    attachedHostAbortRef.current = null
-    attachedHostConnectionRef.current = null
-    attachedHostRevisionRef.current = 0
+    leaveAttachment()
     detachLocalHost({ home })
     return resolveHostStateMessage("detached")
-  }, [home])
+  }, [home, leaveAttachment, resolveHostStateMessage])
   const hostSyncStatus = useCallback(async () => {
     const connection = await attachedHostStatus({ home })
     if (!connection) return resolveHostStateMessage("standalone")
@@ -797,16 +886,19 @@ export function App({
       pendingDispatch: status.pendingDispatch,
       pendingBroadcast: status.pendingBroadcast,
     })
-  }, [home])
+  }, [home, resolveHostStateMessage])
   useEffect(
     () => () => {
       attachedHostAbortRef.current?.abort()
       attachedHostAbortRef.current = null
       attachedHostConnectionRef.current = null
+      projectionRef.current?.end()
+      projectionRef.current = null
     },
     []
   )
   useEffect(() => {
+    if (index !== 0) return
     let record: ReturnType<typeof readAttachedHost>
     try {
       record = readAttachedHost({ home })
@@ -814,7 +906,7 @@ export function App({
       dispatch({
         type: "NOTICE",
         message: resolveHostStateMessage("invalidSavedAttachment", {
-          error: error instanceof Error ? error.message : String(error),
+          error: errorMessage(error),
         }),
         severity: "error",
       })
@@ -831,12 +923,12 @@ export function App({
         dispatch({
           type: "NOTICE",
           message: resolveHostStateMessage("reattachFailed", {
-            error: error instanceof Error ? error.message : String(error),
+            error: errorMessage(error),
           }),
           severity: "warn",
         })
       )
-  }, [attachHost, dispatch, home])
+  }, [attachHost, dispatch, home, index, resolveHostStateMessage])
   const submitAttachedIntent = useCallback(
     async (intent: AllowedHostStateIntent) => {
       const connection = attachedHostConnectionRef.current
@@ -852,13 +944,28 @@ export function App({
     },
     [home]
   )
-  const agent = useMemo<AgentSessionApi>(
-    () => ({
-      ...standaloneAgent,
+  // While a Host is attached it owns the conversation on screen. Every member
+  // is decided here — no spread of the standalone API — so an operation on the
+  // local session can never act behind the Host's view: it is routed to the
+  // Host, leaves the Host first (like `/clear`), or is refused with a notice.
+  const agent = useMemo<AgentSessionApi>(() => {
+    const hostOwned = (): boolean => {
+      if (!projectionRef.current) return false
+      dispatch({ type: "NOTICE", message: resolveHostStateMessage("hostOwned"), severity: "warn" })
+      return true
+    }
+    const leaveHost = async () => {
+      if (projectionRef.current) await detachHost()
+    }
+    return {
+      sendInFlight() {
+        return projectionRef.current?.busy ?? standaloneAgent.sendInFlight()
+      },
       async send(prompt, preparePrompt) {
         const connection = attachedHostConnectionRef.current
-        if (!connection) return standaloneAgent.send(prompt, preparePrompt)
-        if (!connection.record.sessionId) {
+        const projection = projectionRef.current
+        if (!projection) return standaloneAgent.send(prompt, preparePrompt)
+        if (!connection?.record.sessionId) {
           dispatch({
             type: "TURN_ERROR",
             message: resolveHostStateMessage("sessionRequired"),
@@ -867,6 +974,7 @@ export function App({
         }
         try {
           if (preparePrompt) prompt = await preparePrompt()
+          if (connection !== attachedHostConnectionRef.current) return null
           const action = queueAttachedHostStateAction(
             connection.record,
             {
@@ -877,16 +985,20 @@ export function App({
             },
             { home }
           )
-          dispatch({ type: "TURN_START", prompt })
+          const finished = projection.begin(action.actionId, prompt)
           const rows = await flushAttachedHostStateOutbox(connection, { home })
           const row = rows.find((candidate) => candidate.action.actionId === action.actionId)
-          if (row?.status === "rejected" || row?.status === "conflicted") {
-            throw new Error(row.receipt?.rejection?.code ?? `host_state_${row.status}`)
+          if (!row?.receipt) throw new Error(row?.lastError ?? "host_state_receipt_missing")
+          if (row.status === "rejected" || row.status === "conflicted") {
+            throw new Error(row.receipt.rejection?.code ?? `host_state_${row.status}`)
           }
+          await finished
         } catch (error) {
+          if (connection !== attachedHostConnectionRef.current) return null
+          projection.end()
           dispatch({
             type: "TURN_ERROR",
-            message: error instanceof Error ? error.message : String(error),
+            message: errorMessage(error),
           })
         }
         return null
@@ -896,11 +1008,22 @@ export function App({
           standaloneAgent.abort()
           return
         }
-        void submitAttachedIntent({ kind: "turn.abort" }).catch((error: unknown) =>
+        const expectedTurnId = projectionRef.current?.turnId
+        if (!expectedTurnId) {
           dispatch({
             type: "NOTICE",
             message: resolveHostStateMessage("abortPending", {
-              error: error instanceof Error ? error.message : String(error),
+              error: "host_state_turn_not_running",
+            }),
+            severity: "warn",
+          })
+          return
+        }
+        void submitAttachedIntent({ kind: "turn.abort", expectedTurnId }).catch((error: unknown) =>
+          dispatch({
+            type: "NOTICE",
+            message: resolveHostStateMessage("abortPending", {
+              error: errorMessage(error),
             }),
             severity: "warn",
           })
@@ -919,45 +1042,166 @@ export function App({
           return
         }
         if (state.overlay.kind !== "permission") return
+        const projection = projectionRef.current
+        if (
+          !projection ||
+          projection.permission?.req !== state.overlay.req ||
+          !projection.permission.choices.some((choice) => choice.value === decision.decision)
+        )
+          return
         const requestId = state.overlay.req.requestId
         void submitAttachedIntent({
           kind: "approval.respond",
           requestId,
           decision: decision.decision,
         })
-          .then(() => dispatch({ type: "OVERLAY_CLOSE" }))
+          .then(() => {
+            if (projectionRef.current === projection) projection.resolve(requestId)
+          })
           .catch((error: unknown) =>
             dispatch({
               type: "NOTICE",
               message: resolveHostStateMessage("approvalPending", {
-                error: error instanceof Error ? error.message : String(error),
+                error: errorMessage(error),
               }),
               severity: "warn",
             })
           )
       },
-      async forkConversationAt(cellCount, cells) {
-        if (!attachedHostConnectionRef.current) {
-          return standaloneAgent.forkConversationAt(cellCount, cells)
-        }
-        dispatch({
-          type: "NOTICE",
-          message: resolveHostStateMessage("transcriptBoundaryRequired"),
-          severity: "warn",
-        })
+      ...(standaloneAgent.isCurrentPermission
+        ? { isCurrentPermission: standaloneAgent.isCurrentPermission }
+        : {}),
+      rememberApproval: standaloneAgent.rememberApproval,
+      // Identity changes start a local session: leave the Host first.
+      async clear(id) {
+        await leaveHost()
+        return standaloneAgent.clear(id)
       },
-    }),
-    [dispatch, home, standaloneAgent, state.overlay, submitAttachedIntent]
-  )
+      async resume(id, cells) {
+        await leaveHost()
+        return standaloneAgent.resume(id, cells)
+      },
+      async switchBackend(backend) {
+        await leaveHost()
+        return standaloneAgent.switchBackend(backend)
+      },
+      async switchProvider(provider, model) {
+        await leaveHost()
+        return standaloneAgent.switchProvider(provider, model)
+      },
+      async changeCwd(dir) {
+        await leaveHost()
+        return standaloneAgent.changeCwd(dir)
+      },
+      // Settings of the local session; they take effect when it next runs.
+      switchModel: standaloneAgent.switchModel,
+      listModels: standaloneAgent.listModels,
+      listThinkingLevels: standaloneAgent.listThinkingLevels,
+      applyThinkingLevel: standaloneAgent.applyThinkingLevel,
+      switchMode: standaloneAgent.switchMode,
+      switchThinking: standaloneAgent.switchThinking,
+      switchAgentMode: standaloneAgent.switchAgentMode,
+      invalidate: standaloneAgent.invalidate,
+      ...(standaloneAgent.reloadHooks ? { reloadHooks: standaloneAgent.reloadHooks } : {}),
+      ...(standaloneAgent.prepareForSubagent
+        ? { prepareForSubagent: standaloneAgent.prepareForSubagent }
+        : {}),
+      ...(standaloneAgent.requestSubagentPermission
+        ? { requestSubagentPermission: standaloneAgent.requestSubagentPermission }
+        : {}),
+      ...(standaloneAgent.awaitSubagentApprovals
+        ? { awaitSubagentApprovals: standaloneAgent.awaitSubagentApprovals }
+        : {}),
+      // History and context of the local session: not the one on screen.
+      async compact(focus) {
+        if (hostOwned()) return
+        return standaloneAgent.compact(focus)
+      },
+      async stopTask(taskId) {
+        if (projectionRef.current) return false
+        return standaloneAgent.stopTask(taskId)
+      },
+      listCheckpoints() {
+        return projectionRef.current ? [] : standaloneAgent.listCheckpoints()
+      },
+      async rewind(seq, scope, cells) {
+        if (hostOwned()) return
+        return standaloneAgent.rewind(seq, scope, cells)
+      },
+      async listPatchRecoveries() {
+        return projectionRef.current ? [] : standaloneAgent.listPatchRecoveries()
+      },
+      async recoverPartialPatch(recoveryId) {
+        if (hostOwned()) return
+        return standaloneAgent.recoverPartialPatch(recoveryId)
+      },
+      async forkConversationAt(index, cells) {
+        if (hostOwned()) return false
+        return standaloneAgent.forkConversationAt(index, cells)
+      },
+      // Forward live mid-turn steering so `agent.steer` is actually reachable
+      // while a local turn streams (P12). Attached-Host turns queue synchronously.
+      ...(standaloneAgent.steer
+        ? {
+            async steer(text: string) {
+              if (projectionRef.current) return false
+              return standaloneAgent.steer!(text)
+            },
+          }
+        : {}),
+      // Copilot turns are local sends; the Host would receive them instead.
+      enterCopilot(workflowId) {
+        if (hostOwned()) return
+        standaloneAgent.enterCopilot(workflowId)
+      },
+      exitCopilot: standaloneAgent.exitCopilot,
+      close: standaloneAgent.close,
+    }
+  }, [
+    detachHost,
+    dispatch,
+    home,
+    resolveHostStateMessage,
+    standaloneAgent,
+    state.overlay,
+    submitAttachedIntent,
+  ])
   const busy = isBusy(state)
   const overlayOpen = state.overlay.kind !== "none"
+  // Track terminal focus via CSI ?1004h reports (CSI I / CSI O, P04/P08/P09).
+  const [terminalFocused, setTerminalFocused] = useState(true)
+  useTuiInput(
+    (chunk) => {
+      const ev = parseFocusEvent(chunk)
+      if (!ev) return false
+      setTerminalFocused(ev === "in")
+      return true
+    },
+    { priority: TUI_INPUT_PRIORITY.critical + 1, isActive: active }
+  )
+  // Keep AppErrorBoundary recovery & process-level crash Toast sink synced (P05/P06).
+  useEffect(() => {
+    if (active) onSessionIdChange?.(state.sessionId)
+  }, [active, state.sessionId, onSessionIdChange])
+  useEffect(() => {
+    if (!active || !onRegisterFaultSink) return
+    onRegisterFaultSink((source, err) => {
+      const msg = errorMessage(err)
+      dispatch({
+        type: "TOAST_PUSH",
+        severity: "error",
+        message: `${source}: ${msg.slice(0, 120)} (see ~/.cognia/logs/crash.log)`,
+      })
+    })
+    return () => onRegisterFaultSink(null)
+  }, [active, onRegisterFaultSink, dispatch])
+
   // Poll the OS clipboard so the composer can advertise the paste-image chord
-  // exactly when it would do something. Off while a modal owns input — the hint
-  // can't be acted on anyway — and entirely absent when no probe was wired
-  // (tests/embedders that render App directly).
+  // only while the terminal is focused and no modal owns input (P04/P08).
   const clipboardImageReady = useClipboardImageMonitor({
     probe: probeClipboardImage,
-    active: state.phase === "chat" && !overlayOpen,
+    active: active && state.phase === "chat" && !overlayOpen,
+    focused: terminalFocused,
   })
   const [interruptedBackgroundSubagents, setInterruptedBackgroundSubagents] = useState(0)
 
@@ -1020,6 +1264,10 @@ export function App({
   const handlePopupOpenChange = useCallback((open: boolean) => {
     composerPopupOpen.current = open
   }, [])
+  const vimNormalActiveRef = useRef(false)
+  const handleVimModeChange = useCallback((mode: "insert" | "normal" | "replace") => {
+    vimNormalActiveRef.current = mode === "normal"
+  }, [])
   const persistHistoryRef = useRef(persistHistory)
   useEffect(() => {
     persistHistoryRef.current = persistHistory
@@ -1032,7 +1280,7 @@ export function App({
   // agent calls `ask_user`, mirror the active prompt into an `askUser` overlay
   // and hand the dialog a resolver that settles the blocked tool call. Without
   // this the tool call never resolves and the turn hangs.
-  const askUser = useAskUserOverlay(state.overlay.kind, dispatch)
+  const askUser = useAskUserOverlay(state.overlay.kind, dispatch, state.sessionId, active, ids)
 
   // Composer inline-autosuggest tiers. The local one is opt-out; the model one
   // is opt-in (it bills) and resolves its client lazily on first use, so a
@@ -1087,10 +1335,17 @@ export function App({
   // don't), so the whole UI recolours in place on `/theme`. `resolveTheme` only
   // reads `config.theme`; pinning deps to the theme name avoids re-reading
   // reuse/custom theme files on every unrelated config change.
+  const [previewTheme, setPreviewTheme] = useState<string | null>(null)
+  const activeThemeName =
+    state.overlay.kind === "settings" && previewTheme ? previewTheme : state.config.theme
   const themePalette = useMemo(
-    () => resolveTheme(state.config, { osHome, cogniaHome: home, read: readThemeFile }),
+    () =>
+      resolveTheme(
+        { ...state.config, theme: activeThemeName },
+        { osHome, cogniaHome: home, read: readThemeFile }
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.config.theme, osHome, home]
+    [activeThemeName, osHome, home]
   )
   // Resolved transcript render preferences (highlight/line-numbers/truncation),
   // re-derived only when the `render` config object changes.
@@ -1184,6 +1439,8 @@ export function App({
     hasForegroundRun,
     sendInputToForeground,
     takeLastFailedBash,
+    takePendingBashContext,
+    restorePendingBashContext,
   } = useBashShellout(runShell, state.config.cwd, dispatch, runSuspendedInteractiveShell)
 
   // Double-Esc backtrack-to-edit selection (armed/disarmed state + timer).
@@ -1200,16 +1457,19 @@ export function App({
   const drainFollowUpsRef = useRef<() => Promise<void>>(async () => undefined)
   const deliverBackgroundResults = useCallback(
     async (framed: string) => {
-      await agent.send(framed)
-      await drainFollowUpsRef.current()
+      const sent = await agent.send(framed)
+      if (sent && modelContextRef.current.sessionId === state.sessionId)
+        await drainFollowUpsRef.current()
+      return sent !== null
     },
-    [agent]
+    [agent, state.sessionId]
   )
   const {
     takeBackgroundResults,
     pendingCount: pendingBackgroundResults,
     settleSeq: backgroundSettleSeq,
   } = useBackgroundResults({
+    enabled: !state.attached && state.phase === "chat",
     sessionId: state.sessionId,
     home,
     dispatch,
@@ -1217,11 +1477,73 @@ export function App({
     deliver: deliverBackgroundResults,
   })
 
+  const footerBackgroundSubagents = useMemo(() => {
+    void state.inflight.tools
+    void backgroundSettleSeq
+    // Scope to this chat session so the footer counts only the background
+    // subagents the current session started (the registry is process-global).
+    // Recomputed on each tool event AND on each settlement this session owns,
+    // so a run finishing while the model is idle drops the count at once.
+    return countRunningCliBackgroundRuns(state.sessionId)
+  }, [state.inflight.tools, backgroundSettleSeq, state.sessionId])
+  const persist = useCallback(
+    (key: string, value: string): boolean => {
+      try {
+        if (persistConfig) return persistConfig(key, value)
+        setConfigValue(home, key, value)
+        return true
+      } catch {
+        return false
+      }
+    },
+    [home, persistConfig]
+  )
+  const close = useCallback(() => {
+    dispatch({ type: "EXIT" })
+    agent.abort()
+    getRuntimeAbort()?.abort()
+    return (async () => {
+      try {
+        // Cancellation must finish journaling a manual child before its shared
+        // sidecar and database are retired.
+        await Promise.allSettled([...runtimeWork.current])
+        await agent.close()
+      } finally {
+        const lifecycle = lifecycleRef.current
+        if (lifecycle) await lifecycle.dispose()
+        else await disconnectBackend(connectionRef.current)
+        connectionRef.current = null
+      }
+    })().catch(() => {
+      // A stopped backend must not turn teardown into an unhandled rejection.
+    })
+  }, [agent, dispatch, getRuntimeAbort])
+  const awaitingInput = state.overlay.kind === "permission" || state.overlay.kind === "askUser"
+  const sidebar = useSessionSidebar({
+    workspace,
+    index,
+    state,
+    dispatch,
+    close,
+    fullscreen,
+    persist,
+    mintId,
+    shortcut: keybindings.sidebar,
+    onCopyId: (id) =>
+      copyWithNotice({ copyClipboard, dispatch, notices }, id, t("sidebar.copiedId"), "TOAST_PUSH"),
+    status: awaitingInput
+      ? "needsYou"
+      : busy || state.activity?.status === "running" || footerBackgroundSubagents > 0
+        ? "working"
+        : "ready",
+  })
   // Reactive terminal size. `columns` drives the full-width composer/overlays
   // (so the UI fills the terminal like Claude Code) and `rows` budgets how many
   // list rows fit before scrolling. The live frame reflows the instant this
   // updates; only the heavy `<Static>` repaint below is debounced.
-  const { columns, rows } = useTerminalSize()
+  const { heldElsewhere } = sidebar
+  const columns = workspace.size.columns - sidebar.width
+  const { rows } = workspace.size
   const layoutBudget = {
     ...terminalLayout(columns, rows),
     ...(screenReader ? { showMascot: false } : {}),
@@ -1239,31 +1561,26 @@ export function App({
   const mcpProbeCache = useMemo(() => createMcpProbeCache(), [])
 
   // Minimal MCP deps for the interactive panel's in-place actions (toggle /
-  // reconnect / tools / remove). Built per render so it tracks the live config;
-  // carries the shared probe cache so the panel reads cached status.
-  const mcpPanelDeps = () => ({
-    dispatch,
-    roots: [state.config.cwd, home],
-    home,
-    probeCache: mcpProbeCache,
-    config: state.config,
-    sessionId: state.sessionId,
-  })
+  // reconnect / tools / remove). Memoized against the live config/session so
+  // both AppOverlays and the live session-status effect share one builder.
+  const mcpPanelDeps = useCallback(
+    () => ({
+      dispatch,
+      roots: [state.config.cwd, home],
+      home,
+      probeCache: mcpProbeCache,
+      config: state.config,
+      sessionId: state.sessionId,
+    }),
+    [dispatch, state.config, home, mcpProbeCache, state.sessionId]
+  )
 
   useEffect(() => {
     if (state.overlay.kind !== "mcp") return
-    const sync = () =>
-      mcpSyncSessionPanel({
-        dispatch,
-        roots: [state.config.cwd, home],
-        home,
-        config: state.config,
-        sessionId: state.sessionId,
-        probeCache: mcpProbeCache,
-      })
+    const sync = () => mcpSyncSessionPanel(mcpPanelDeps())
     sync()
     return subscribeSessionMcpStatus(state.sessionId, sync)
-  }, [state.overlay.kind, state.sessionId, state.config, home, dispatch, mcpProbeCache])
+  }, [state.overlay.kind, state.sessionId, mcpPanelDeps])
 
   // One-time boot warm: probe every enabled MCP server once and seed the shared
   // cache (so `/mcp` opens instantly), and warn (via a NOTICE cell) about any
@@ -1301,7 +1618,6 @@ export function App({
   // Title/bell inputs, derived once and fed to the terminal-chrome hook below.
   const titleEnabled = state.config.terminalTitle !== false
   const titleSink: TitleStream = titleOut ?? (stdout as unknown as TitleStream)
-  const awaitingInput = state.overlay.kind === "permission" || state.overlay.kind === "askUser"
   const activityKind =
     state.activity && state.activity.status === "running" ? state.activity.kind : undefined
   const notifyEnabled = state.config.notify === true
@@ -1312,6 +1628,7 @@ export function App({
   // Terminal-integration effects: alt-screen + mouse lifecycle, dynamic
   // window/tab title, opt-in completion bell, and the scrollback resize repaint.
   useTerminalChrome({
+    ownsScreen: index === 0,
     fullscreen,
     screen,
     mouseMode,
@@ -1319,11 +1636,11 @@ export function App({
     // so it is seeded with the alt screen whenever selection is on.
     mouseDrag: selectionMode !== "off",
     altScreenPreEntered,
-    stdout,
+    stdout: active ? stdout : undefined,
     clearScreen,
     dispatch,
     extensionTitle: state.extensionUi?.title,
-    titleEnabled,
+    titleEnabled: active && titleEnabled,
     titleSink,
     titleEnv,
     busy,
@@ -1332,6 +1649,7 @@ export function App({
     cwd: state.config.cwd,
     notifyEnabled,
     desktopNotifyEnabled,
+    terminalFocused,
     lastCompletion: state.lastCompletion,
     now,
   })
@@ -1341,7 +1659,7 @@ export function App({
   // see `selection/selection-controller`. Only mounted in fullscreen, since the
   // frame the selection reads is the alt-screen frame.
   const selectionRef = useTextSelection({
-    frames: fullscreen ? frames : undefined,
+    frames: active && fullscreen ? frames : undefined,
     mode: selectionMode,
     copy: copyClipboard,
     notify: (message) => dispatch({ type: "NOTICE", message }),
@@ -1357,16 +1675,21 @@ export function App({
   const scrollReset = scroll.reset
   // Find-in-viewport cursor (fullscreen only). Drives the FindBar, the focused
   // cell's highlight, per-cell copy, and the jump-to-match scroll below.
-  const cursor = useTranscriptCursor(state.cells, fullscreen && renderPrefs.clickToExpand)
+  const cursor = useTranscriptCursor(
+    state.cells,
+    fullscreen && renderPrefs.clickToExpand,
+    fullscreen && state.backtrack ? state.cells[state.backtrack.index]?.id : undefined,
+    scroll.blockIndex
+  )
   // Jump the viewport so the focused match lands ~1/3 down, re-running as the
   // gated per-cell measurements settle (cursor.targetRow folds in their version).
   const cursorTargetRow = cursor.targetRow
   useEffect(() => {
     if (cursorTargetRow !== null) scroll.toRow(cursorTargetRow)
-    // `scroll.toRow` is rebuilt every render; depend only on the target so a jump
-    // fires when the focus/measurement changes, not on every render.
+    // Re-center after a resize even when the hit's absolute row stays the same.
+    // Keep ordinary manual scrolling independent of this jump.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cursorTargetRow])
+  }, [cursorTargetRow, scroll.viewportRows, columns])
 
   // Resolve the active model's context window + pricing from the models.dev
   // catalog whenever the provider or model changes, so the context gauge sizes
@@ -1425,14 +1748,14 @@ export function App({
     void initOpenRouterCatalog({ apiKey: openRouterApiKey })
   }, [activeProvider, initOpenRouterCatalog, openRouterApiKey])
 
-  // Discover user-authored `.claude/commands` / `.cognia/commands` prompt
-  // templates and register them as slash commands. Registration is guarded +
-  // idempotent, so the effect is safe to re-run; `matchSlash` reads the registry
-  // live, so the new commands surface the moment the async scan resolves — same
-  // contract as the OpenRouter catalog init above. Best-effort (swallows errors).
+  // The active pane's project supplies the user-authored `.claude/commands` /
+  // `.cognia/commands` prompt templates: each activation or `/cd` installs that
+  // project's set in place of the previous one. `matchSlash` reads the registry
+  // live, so the commands surface the moment the scan resolves — same contract
+  // as the OpenRouter catalog init above. Best-effort (a failed scan leaves none).
   useEffect(() => {
-    void registerCustomCommands({ cwd: state.config.cwd, osHome })
-  }, [registerCustomCommands, state.config.cwd, osHome])
+    if (active) void activateCustomCommands({ cwd: state.config.cwd, osHome }).catch(() => {})
+  }, [active, activateCustomCommands, state.config.cwd, osHome])
 
   // For a dynamic-catalog provider (OpenRouter) the synced live list may not be
   // primed when the `/model` picker opens. Kick off a sync and swap the full
@@ -1647,13 +1970,22 @@ export function App({
   // fraction so it fires once per crossing, not on every render — it re-arms once
   // the fraction falls back under the threshold after a compaction.
   const autoCompactArmed = useRef(true)
+  const engineMode = cliEngineSelection(state.config)?.mode
   useEffect(() => {
     if (state.turnStatus !== "idle") return
+    if (
+      state.phase !== "chat" ||
+      attachedHostConnectionRef.current ||
+      state.copilot ||
+      !supportsFeature(state.backendCapabilities, "compact")
+    )
+      return
     const fire = shouldAutoCompact({
       usage: state.usage,
       model: activeModel,
       contextWindow: state.modelMeta?.contextWindow,
       enabled: state.config.autoCompact !== false,
+      engineMode,
       threshold: state.config.autoCompactThreshold,
     })
     if (!fire) {
@@ -1664,11 +1996,15 @@ export function App({
     autoCompactArmed.current = false
     void agentRef.current.compact()
   }, [
+    state.phase,
+    state.backendCapabilities,
+    state.copilot,
     state.usage,
     state.turnStatus,
     activeModel,
     state.modelMeta?.contextWindow,
     state.config.autoCompact,
+    engineMode,
     state.config.autoCompactThreshold,
   ])
   const copilotWorkflowId = state.copilot?.workflowId
@@ -1681,30 +2017,13 @@ export function App({
   const doExit = useCallback(() => {
     if (exitingRef.current) return
     exitingRef.current = true
-    dispatch({ type: "EXIT" })
-    agent.abort()
-    getRuntimeAbort()?.abort()
-    const cleanup = (async () => {
-      try {
-        // Cancellation must finish journaling a manual child before its shared
-        // sidecar and database are retired.
-        await Promise.allSettled([...runtimeWork.current])
-        await agent.close()
-      } finally {
-        const lifecycle = lifecycleRef.current
-        if (lifecycle) await lifecycle.dispose()
-        else await disconnectBackend(connectionRef.current)
-        connectionRef.current = null
-      }
-    })().catch(() => {
-      // A stopped backend must not turn teardown into an unhandled rejection.
-    })
     // Restore Ink immediately, but hand the owner the actual cleanup promise.
     // Storage must remain writable until session/backend cleanup has settled.
+    const cleanup = shutdown()
     onShutdown?.(cleanup)
     if (onExit) onExit()
     else exit()
-  }, [agent, dispatch, exit, getRuntimeAbort, onExit, onShutdown])
+  }, [exit, onExit, onShutdown, shutdown])
 
   // Startup trust gate: "Yes, proceed" trusts the current cwd and enters chat.
   const trustCwd = useCallback(() => {
@@ -1747,11 +2066,23 @@ export function App({
   useEffect(() => {
     if (state.phase !== "connecting") return
     const backend = liveConfigRef.current.agentBackend ?? "builtin"
+    const previous = lifecycleRef.current
+    connectionRef.current = null
+    // Each attempt registers under its own id, unique in the process: a
+    // cancelled handshake that settles after a retry, or another pane showing
+    // the same session (reopened after /clear), never reuses a live agent's id,
+    // so registering or reclaiming one never removes another.
+    const agentId = `cli-backend-${sessionId}-${++backendRegistrationSeq}`
+    connectingAgentIdRef.current = agentId
     let failure: BackendConnectFailure | null = null
     const lifecycle = createBackendLifecycle<BackendConnection>({
       // Loaded on demand: the external protocol stack is ~200KB of manager + ACP
       // client that a built-in session must never pay to parse.
       connect: async (attempt) => {
+        // Release a live agent even when the next preflight never registers.
+        if (previous?.current()) await previous.dispose()
+        else void previous?.dispose()
+        if (attempt !== lifecycle.attempt || lifecycle.isDisposed()) return null
         const controllerModule = connectBackendFn
           ? undefined
           : await import("../runtime/backend-controller")
@@ -1760,7 +2091,7 @@ export function App({
         const result = await run({
           backend,
           config: liveConfigRef.current,
-          agentId: `cli-backend-${sessionId}`,
+          agentId,
           commandExists,
           ...(controllerModule
             ? { checkManagedRuntime: controllerModule.defaultCheckManagedRuntime }
@@ -1783,6 +2114,12 @@ export function App({
     })
     lifecycleRef.current = lifecycle
     void lifecycle.start().then(async (connection) => {
+      if (
+        lifecycle.isDisposed() ||
+        lifecycleRef.current !== lifecycle ||
+        connectingAgentIdRef.current !== agentId
+      )
+        return
       if (connection) {
         connectionRef.current = connection
         const pending = pendingBackendPersistRef.current
@@ -1796,7 +2133,7 @@ export function App({
           }
           dispatch({
             type: "NOTICE",
-            message: `Switched from ${pending.previous} to ${connection.backend} — the conversation above is not visible to ${connection.backend}.`,
+            message: `Switched from ${pending.previous} to ${connection.backend}. Previous messages are in /sessions.`,
           })
         } else if (pending) {
           pendingBackendPersistRef.current = null
@@ -1823,7 +2160,7 @@ export function App({
       // so the failure page can offer to run it in place.
       const resolveInstallOption = resolveInstallOptionFn ?? defaultResolveInstallOption
       const installOption = await resolveInstallOption(result.failure)
-      if (lifecycle.isDisposed()) return
+      if (lifecycle.isDisposed() || connectingAgentIdRef.current !== agentId) return
       installOptionRef.current = installOption
       dispatch({
         type: "BACKEND_CONNECT_FAIL",
@@ -1851,7 +2188,9 @@ export function App({
     // by-id removal stays as a belt-and-braces for a connect that never
     // reported (no lifecycle yet, e.g. cancelled before the effect ran).
     lifecycleRef.current?.cancel()
-    void disconnectBackend({ agentId: `cli-backend-${sessionId}` })
+    const agentId = connectingAgentIdRef.current
+    connectingAgentIdRef.current = null
+    if (agentId) void disconnectBackend({ agentId })
     connectionRef.current = null
     installOptionRef.current = null
     setFailureIndex(0)
@@ -1859,7 +2198,7 @@ export function App({
       type: "BACKEND_CONNECT_FAIL",
       failure: { kind: "handshake", stage: "launch", message: "Connection cancelled." },
     })
-  }, [dispatch, sessionId])
+  }, [dispatch])
 
   // Reclaim the external agent process on unmount. The controller — not the
   // session — owns the process it started, so exiting without this orphans the
@@ -1876,30 +2215,18 @@ export function App({
   }, [])
 
   // Reclaim the live external process when `/backend` switches to the built-in
-  // agent (no reconnect follows, so it would otherwise leak until exit). An
-  // external → external switch does NOT call this — its reconnect re-registers
-  // under the same id and reclaims the old process itself.
+  // agent. External reconnects retire the previous lifecycle before preflight.
   const reclaimBackend = useCallback(() => {
-    lifecycleRef.current?.cancel()
-    void disconnectBackend(connectionRef.current)
+    connectingAgentIdRef.current = null
+    const lifecycle = lifecycleRef.current
+    if (lifecycle) void lifecycle.dispose()
+    else void disconnectBackend(connectionRef.current)
     connectionRef.current = null
   }, [])
 
   // Best-effort write of a changed setting to `~/.cognia/config.json` so a
   // `/config`-panel switch survives the next launch. A failure (read-only home,
   // bad value) surfaces as a notice rather than throwing.
-  const persist = useCallback(
-    (key: string, value: string): boolean => {
-      try {
-        if (persistConfig) return persistConfig(key, value)
-        setConfigValue(home, key, value)
-        return true
-      } catch {
-        return false
-      }
-    },
-    [home, persistConfig]
-  )
   const persistRef = useRef(persist)
   useEffect(() => {
     persistRef.current = persist
@@ -1954,14 +2281,18 @@ export function App({
     (providerId: string, secret: string, kind: CredentialKind): boolean => {
       try {
         const account = providerAccounts?.[providerId]?.name
-        if (persistCredential)
-          return account
+        if (persistCredential) {
+          const ok = account
             ? persistCredential(providerId, secret, kind, account)
             : persistCredential(providerId, secret, kind)
+          if (ok) bumpInlineCompleteCredentialVersion()
+          return ok
+        }
         setCredential(home, providerId, secret, undefined, {
           kind,
           ...(account ? { account } : {}),
         })
+        bumpInlineCompleteCredentialVersion()
         return true
       } catch {
         return false
@@ -2046,7 +2377,7 @@ export function App({
         } catch (err) {
           dispatch({
             type: "NOTICE",
-            message: `Plan action failed: ${err instanceof Error ? err.message : String(err)}`,
+            message: `Plan action failed: ${errorMessage(err)}`,
           })
         } finally {
           planDecisionBusy.current = false
@@ -2071,68 +2402,80 @@ export function App({
     ]
   )
 
-  const openSessions = useCallback(() => {
+  const readSessions = useMemo(() => {
     const fsRead: ReadDir = readdir ?? ((dir) => fs.readdirSync(dir))
-    const items = listSessions(home, { readdir: fsRead, transcriptFs })
+    return () => listSessions(home, { readdir: fsRead, ...(transcriptFs ? { transcriptFs } : {}) })
+  }, [home, readdir, transcriptFs])
+
+  const openSessions = useCallback(() => {
+    const items = readSessions()
     if (items.length === 0) {
       dispatch({ type: "NOTICE", message: "No past sessions found." })
       return
     }
     dispatch({ type: "OVERLAY_OPEN", overlay: { kind: "sessions", items, index: 0 } })
-  }, [dispatch, home, readdir, transcriptFs])
+  }, [dispatch, readSessions])
 
   const doResume = useCallback(
     (id: string) => {
+      if (ids.has(id) && ids.get(id) !== index) {
+        open(id, liveConfigRef.current)
+        return
+      }
+      // Another process writing this session keeps it: two writers would
+      // interleave one transcript.
+      if (!ids.has(id) && heldElsewhere(id)) {
+        dispatch({
+          type: "NOTICE",
+          message: createCliTranslator(
+            liveConfigRef.current.locale,
+            "cliUiCommon"
+          )("sidebar.inUse"),
+        })
+        return
+      }
       void (async () => {
         try {
           // Stream the transcript straight into cells — materializing the
           // entries array first would keep a second copy of the whole history
           // resident during the replay (the resume-memory fix this mirrors).
-          const cells = transcriptToCells(iterTranscriptEntries(home, id, transcriptFs))
-          if (cells.length === 0)
-            throw new Error("Session transcript is missing or has no readable messages.")
+          const cells = transcriptToCells(iterStoredTranscript(home, id, transcriptFs))
+          if (cells.length === 0) {
+            dispatch({
+              type: "NOTICE",
+              message: `Could not resume session. No session "${id}" with readable messages — /sessions to browse.`,
+            })
+            return
+          }
           await agent.resume(id, cells)
         } catch (error) {
           dispatch({
             type: "NOTICE",
-            message: `Could not resume session: ${error instanceof Error ? error.message : String(error)}`,
+            message: `Could not resume session: ${errorMessage(error)}`,
           })
         }
       })()
     },
-    [agent, home, transcriptFs, dispatch]
+    [agent, home, transcriptFs, dispatch, heldElsewhere, ids, index, open]
   )
 
   // Resume the most-recently-active session directly (the `/resume` command),
   // reusing the same session-list + resume path the `/sessions` browser uses.
   const resumeMostRecent = useCallback(() => {
-    const fsRead: ReadDir = readdir ?? ((dir) => fs.readdirSync(dir))
-    const items = listSessions(home, { readdir: fsRead, transcriptFs })
+    const items = readSessions()
     if (items.length === 0) {
       dispatch({ type: "NOTICE", message: "No past sessions to resume." })
       return
     }
     doResume(items[0].sessionId)
-  }, [dispatch, doResume, home, readdir, transcriptFs])
+  }, [dispatch, doResume, readSessions])
 
-  // Resume a specific session by id (`/resume <id>` / `--resume <id>`). Validated
-  // against the session store so a typo'd id yields a notice, not an empty session.
-  const resumeSession = useCallback(
-    (id: string) => {
-      const fsRead: ReadDir = readdir ?? ((dir) => fs.readdirSync(dir))
-      const items = listSessions(home, { readdir: fsRead, transcriptFs })
-      const match = items.find((s) => s.sessionId === id)
-      if (!match) {
-        dispatch({ type: "NOTICE", message: `No session "${id}" — /sessions to browse.` })
-        return
-      }
-      doResume(match.sessionId)
-    },
-    [dispatch, doResume, home, readdir, transcriptFs]
-  )
+  // doResume validates the requested transcript without scanning other sessions.
+  const resumeSession = doResume
 
   // Interpret a pure CommandEffect produced by the dispatcher — see useApplyEffect.
   const applyEffect = useApplyEffect({
+    sidebar: sidebar.sidebar,
     agent,
     getBackendAgentId: () => connectionRef.current?.agentId,
     dispatch,
@@ -2184,6 +2527,16 @@ export function App({
     getRuntimeAbort,
     mcpProbeCache,
     sessionOnlyPermissionMode,
+    reloadCaches: async () => {
+      invalidateCustomCommandsCache()
+      mentionProviders.invalidate?.()
+      const loaded = await activateCustomCommands({ cwd: state.config.cwd, osHome })
+      return Array.isArray(loaded) ? loaded.length : 0
+    },
+    renameSession: (title) => {
+      workspace.catalog.edit(state.sessionId, { title })
+      workspace.refresh()
+    },
   })
 
   // Ctrl+click "smart action at point" needs two capabilities the resolver
@@ -2283,7 +2636,9 @@ export function App({
       dispatch({ type: "STARTUP_TRUST" })
       dispatch({
         type: "NOTICE",
-        message: `Switched to the built-in agent — ${backend} could not start.`,
+        message: createCliTranslator(localeRef.current, "cliUiStartup")("fallbackNotice", {
+          backend,
+        }),
       })
       if (action === "doctor") runCommandLine("/doctor")
     },
@@ -2301,11 +2656,12 @@ export function App({
   // the gate is up would fight the gate's own phase transition.
   const initialCommandRanRef = useRef(false)
   useEffect(() => {
-    if (!initialCommand || initialCommandRanRef.current) return
+    if ((!initialCommand && !replay) || initialCommandRanRef.current) return
     if (state.phase !== "chat") return
     initialCommandRanRef.current = true
-    runCommandLine(initialCommand)
-  }, [initialCommand, state.phase, runCommandLine])
+    if (replay) doResume(sessionId)
+    else if (initialCommand) runCommandLine(initialCommand)
+  }, [doResume, initialCommand, replay, sessionId, state.phase, runCommandLine])
 
   // Startup acknowledgement for a session that OPENS with no guardrails —
   // `--bypass` on the command line, or a `permissionMode` persisted in config.
@@ -2361,7 +2717,12 @@ export function App({
           })
         },
         dispatchAgent: async (id, prompt) => {
-          const agents = buildAgents(await discoverAgentFiles([state.config.cwd, home]))
+          // Share the EXACT same authoritative discovery source as `@agent:`
+          // autocomplete (`withBuiltinAgents(discoverDispatchableAgents)`), and
+          // execute over the CLI's live sidecar via `buildAgentsRunDispatch` (P26).
+          const agents = withBuiltinAgents(
+            await discoverDispatchableAgents([state.config.cwd, home])
+          )
           const match = agents.find((a) => a.id === id)
           if (!match) return { text: `subagent "${id}" not found`, ok: false }
           dispatch({
@@ -2370,11 +2731,19 @@ export function App({
             label: `${id}: ${prompt}`.slice(0, 60),
           })
           try {
-            const result = await dispatchSubagent(match.def, prompt, { cwd: state.config.cwd })
+            const runAgent = buildAgentsRunDispatch({
+              prepare: agent.prepareForSubagent,
+              gate: agent.requestSubagentPermission,
+              awaitApprovals: agent.awaitSubagentApprovals,
+              config: state.config,
+              home,
+              sessionId: state.sessionId,
+            })
+            const result = await runAgent(match.def, prompt, { cwd: state.config.cwd })
             dispatch({ type: "ACTIVITY_END", status: "done", summary: `Subagent "${id}" done` })
             return { text: result.text, ok: true }
           } catch (err) {
-            const message = err instanceof Error ? err.message : String(err)
+            const message = errorMessage(err)
             dispatch({ type: "ACTIVITY_END", status: "error", summary: `Subagent "${id}" failed` })
             return { text: message, ok: false }
           }
@@ -2410,7 +2779,8 @@ export function App({
   // the steer drain, and background results wait for the next idle edge).
   const drainFollowUps = useCallback(async () => {
     for (;;) {
-      if (runtimeAbort.current !== null) return
+      if (runtimeAbort.current !== null || modelContextRef.current.sessionId !== state.sessionId)
+        return
       const steer = takeSteer()
       if (steer !== null) {
         await agent.send(frameSteer(steer))
@@ -2418,12 +2788,14 @@ export function App({
       }
       const background = takeBackgroundResults()
       if (background !== null) {
-        await agent.send(background)
+        const sent = await agent.send(background.text)
+        background.settle(sent !== null)
+        if (!sent) return
         continue
       }
       return
     }
-  }, [agent, takeSteer, takeBackgroundResults])
+  }, [agent, takeSteer, takeBackgroundResults, state.sessionId])
   useEffect(() => {
     drainFollowUpsRef.current = drainFollowUps
   }, [drainFollowUps])
@@ -2432,16 +2804,28 @@ export function App({
   // interrupts the turn it was typed during.
   const sendThenDrainSteer = useCallback(
     async (text: string) => {
-      // Resolve @-mentions first: enable skills, run agents, rewrite the prompt.
-      await agent.send(text, async () => {
-        const { prompt, enabledSkills } = await runMentionPreprocess(text)
-        // Apply newly enabled skills to the backend after displaying the input.
-        if (enabledSkills.length > 0) agent.invalidate()
-        return prompt
-      })
+      // Resolve @-mentions + inject any completed non-silent `!command` output (P42).
+      // Restore captured notes if `agent.send` aborts or throws before starting.
+      let takenNotes: string[] = []
+      let result: unknown = null
+      try {
+        result = await agent.send(text, async () => {
+          const { prompt, enabledSkills } = await runMentionPreprocess(text)
+          // Apply newly enabled skills to the backend after displaying the input.
+          if (enabledSkills.length > 0) agent.invalidate()
+          takenNotes = takePendingBashContext()
+          return takenNotes.length > 0 ? `${takenNotes.join("\n\n")}\n\n${prompt}` : prompt
+        })
+      } catch (err) {
+        if (takenNotes.length > 0) restorePendingBashContext(takenNotes)
+        throw err
+      }
+      if (result === null && takenNotes.length > 0) {
+        restorePendingBashContext(takenNotes)
+      }
       await drainFollowUps()
     },
-    [agent, drainFollowUps, runMentionPreprocess]
+    [agent, drainFollowUps, restorePendingBashContext, runMentionPreprocess, takePendingBashContext]
   )
 
   // In copilot mode a plain message goes to the workflow-editor session; after
@@ -2469,11 +2853,16 @@ export function App({
         if (!text.startsWith("/") && parseBang(text) === null) {
           const cells = state.cells
           void (async () => {
-            await agent.forkConversationAt(editTarget.index, cells)
+            // Send only once the conversation was really cut there; otherwise
+            // the edit would land after the very turn it means to replace.
+            if (!(await agent.forkConversationAt(editTarget.index, cells))) {
+              dispatch({ type: "EDIT_CLEAR" })
+              dispatch({ type: "INPUT_SET", buffer: bufferFromText(text) })
+              return
+            }
             dispatch({
               type: "NOTICE",
-              message:
-                "Edited and re-ran from here. Earlier file changes were not reverted — use /rewind both to restore.",
+              message: createCliTranslator(state.config.locale, "cliUiRewind")("edited"),
             })
             await sendThenDrainSteer(text)
           })()
@@ -2488,9 +2877,21 @@ export function App({
         runCommandLine(`/remember ${memo}`)
         return
       }
-      const bang = parseBang(text)
+      const bang = parseBangMode(text)
       if (bang !== null) {
-        runBash(bang)
+        const cd = parseBangCd(bang.command)
+        if (cd?.kind === "cd") {
+          runCommandLine(`/cd ${cd.dir}`)
+          return
+        }
+        if (cd?.kind === "compound-cd") {
+          dispatch({
+            type: "NOTICE",
+            message:
+              "Subshell `cd` does not change the session directory — use `/cd <dir>` to switch permanently.",
+          })
+        }
+        runBash(bang.command, { silent: bang.silent })
         return
       }
       // A plain line submitted while a foreground `!command` holds the terminal
@@ -2508,6 +2909,27 @@ export function App({
         // without the synchronous check that message would open a second
         // concurrent turn instead of queueing.
         if (busy || agent.sendInFlight() || runtimeAbort.current !== null) {
+          // Try live mid-turn steering (`session.steer`, P12) for backends that
+          // support it (Pi / Codex); fall back to follow-up queue otherwise.
+          if (
+            !projectionRef.current &&
+            (busy || agent.sendInFlight()) &&
+            runtimeAbort.current === null &&
+            agent.steer
+          ) {
+            void agent.steer(text).then((delivered) => {
+              if (delivered) {
+                dispatch({ type: "NOTICE", message: "⚡ Steered active turn." })
+              } else {
+                dispatch({ type: "STEER_ENQUEUE", text })
+                dispatch({
+                  type: "NOTICE",
+                  message: "💬 Queued — will steer the run at the next turn boundary.",
+                })
+              }
+            })
+            return
+          }
           dispatch({ type: "STEER_ENQUEUE", text })
           dispatch({
             type: "NOTICE",
@@ -2531,6 +2953,7 @@ export function App({
       state.editTarget,
       state.cells,
       state.copilot?.workflowId,
+      state.config.locale,
       hasForegroundRun,
       sendInputToForeground,
       runCommandLine,
@@ -2546,7 +2969,8 @@ export function App({
   const submitForm = useCallback(() => {
     if (state.overlay.kind !== "form") return
     const form = state.overlay.form
-    const result = formSubmit(form)
+    const ts = createCliTranslator(state.config.locale, "cliUiSettings")
+    const result = formSubmit(form, (label) => ts("fieldRequired", { label }))
     if (!result.ok) {
       dispatch({ type: "FORM_UPDATE", form: result.form })
       return
@@ -2554,7 +2978,7 @@ export function App({
     dispatch({ type: "OVERLAY_CLOSE" })
     const sub = form.subcommand ? ` ${form.subcommand}` : ""
     runCommandLine(`/${form.commandName}${sub} ${result.args}`.trim())
-  }, [state.overlay, dispatch, runCommandLine])
+  }, [state.overlay, state.config.locale, dispatch, runCommandLine])
 
   // Apply an inline settings-panel edit (enum cycle / boolean toggle): persist
   // via the matching mutate helper, live-merge the config, then RE-OPEN the panel
@@ -2570,110 +2994,18 @@ export function App({
         dispatch({ type: "NOTICE", message: hooksText("data.busy") })
         return
       }
-      let patch: Partial<ResolvedConfig> = {}
-      let invalidate = false
-      try {
-        switch (target.kind) {
-          case "theme":
-            patch = { theme: String(value) }
-            setConfigValue(home, "theme", String(value))
-            break
-          case "outputStyle":
-            patch = { outputStyle: value as OutputStyle }
-            setConfigValue(home, "outputStyle", String(value))
-            invalidate = true
-            break
-          case "statusTheme":
-            patch = { statusBar: { ...cfg.statusBar, theme: value as StatusTheme } }
-            setStatusBarConfig(home, { theme: value as StatusTheme })
-            break
-          case "mascotEnabled":
-            patch = { mascot: { ...cfg.mascot, enabled: Boolean(value) } }
-            setMascotConfig(home, { enabled: Boolean(value) })
-            break
-          case "mascotStyle":
-            patch = { mascot: { ...cfg.mascot, style: value as MascotStyle } }
-            setMascotConfig(home, { style: value as MascotStyle })
-            break
-          case "flag":
-            patch = { [target.key]: Boolean(value) } as Partial<ResolvedConfig>
-            setBooleanFlag(home, target.key, Boolean(value))
-            invalidate = target.key !== "screenReader"
-            if (target.key === "screenReader")
-              dispatch({ type: "NOTICE", message: t("restartRequired") })
-            break
-          case "configValue":
-            patch = { [target.key]: String(value) } as Partial<ResolvedConfig>
-            setConfigValue(home, target.key, String(value))
-            invalidate = target.key !== "locale"
-            break
-          case "numberValue": {
-            // Arrives as a string from an enum row; the schema stores a number.
-            const num = Number(value)
-            patch = { [target.key]: num } as Partial<ResolvedConfig>
-            setNumberConfig(home, target.key, num)
-            invalidate = true
-            break
-          }
-          case "clipboard": {
-            // osc52 is a string mode; osc52MaxBytes a number. Read live at copy
-            // time from state.config, so no SendOptions invalidation needed.
-            const clipPatch = (
-              target.key === "osc52" ? { osc52: String(value) } : { osc52MaxBytes: Number(value) }
-            ) as ClipboardConfig
-            patch = { clipboard: { ...cfg.clipboard, ...clipPatch } }
-            setClipboardConfig(home, clipPatch)
-            break
-          }
-          case "builtinTool":
-            patch = { builtinTools: { ...cfg.builtinTools, [target.key]: Boolean(value) } }
-            setBuiltinTools(home, { [target.key]: Boolean(value) } as Partial<BuiltinToolsConfig>)
-            invalidate = true
-            break
-          case "gitWorkflow": {
-            // ON restores the default trailer/footer text (clears the key so the
-            // resolver's default applies); OFF stores an explicit `false`.
-            // Read live by the /commit and /pr controllers — no SendOptions
-            // invalidation needed.
-            const gitPatch = { [target.key]: value === true ? undefined : false }
-            patch = { git: { ...cfg.git, ...gitPatch } }
-            setGitWorkflowConfig(home, gitPatch)
-            break
-          }
-          case "logging": {
-            // fileLevel is a string enum; the rotation sizes are numbers. Read
-            // live by the log-file writers — no SendOptions invalidation needed.
-            const logPatch = (
-              target.key === "fileLevel"
-                ? { fileLevel: String(value) }
-                : { [target.key]: Number(value) }
-            ) as CliLoggingConfig
-            patch = { logging: { ...cfg.logging, ...logPatch } }
-            setLoggingConfig(home, logPatch)
-            break
-          }
-          case "hook":
-            patch = {
-              builtinHookOverrides: { ...cfg.builtinHookOverrides, [target.id]: Boolean(value) },
-            }
-            setBuiltinHookOverride(home, target.id, Boolean(value))
-            invalidate = true
-            break
-          case "render": {
-            // Numeric prefs arrive as a string from an enum row; booleans as a
-            // boolean from a toggle. Display-only — no SendOptions invalidation.
-            const rawValue = NUMERIC_RENDER_KEYS.has(target.key) ? Number(value) : Boolean(value)
-            patch = { render: { ...cfg.render, [target.key]: rawValue } }
-            setRenderConfig(home, { [target.key]: rawValue })
-            break
-          }
-        }
-      } catch {
+      const { patch, invalidate, persisted } = applyConfigFieldMutation(home, cfg, target, value)
+      if (!persisted) {
         if (target.kind === "hook") {
           dispatch({ type: "NOTICE", message: hooksText("data.saveFailed") })
           return
         }
-        dispatch({ type: "NOTICE", message: "Setting changed (couldn't save to config)." })
+        dispatch({
+          type: "NOTICE",
+          message: createCliTranslator(cfg.locale, "cliUiSettings")("saveFailed"),
+        })
+      } else if (target.kind === "flag" && target.key === "screenReader") {
+        dispatch({ type: "NOTICE", message: t("restartRequired") })
       }
       dispatch({ type: "SET_CONFIG_PATCH", patch })
       if (invalidate) {
@@ -2689,36 +3021,34 @@ export function App({
                 message: hooksText("data.reloadFailed", { error: String(error) }),
               })
             })
-        } else agent.invalidate()
+        } else agent.invalidate(patch)
       }
       const ov = state.overlay
-      const section = ov.kind === "settings" ? ov.section : 0
-      const index = ov.kind === "settings" ? ov.index : 0
-      dispatch({
-        type: "OVERLAY_OPEN",
-        overlay:
-          ov.kind === "hooks"
-            ? { kind: "hooks", ...readHooksPanel({ home, osHome, config: { ...cfg, ...patch } }) }
-            : {
-                kind: "settings",
-                sections: settingsSections({ ...cfg, ...patch }, state.backendCapabilities),
-                section,
-                index,
-              },
-      })
+      if (ov.kind === "hooks") {
+        dispatch({
+          type: "OVERLAY_OPEN",
+          replace: true,
+          overlay: {
+            kind: "hooks",
+            ...readHooksPanel({ home, osHome, config: { ...cfg, ...patch } }),
+          },
+        })
+      }
       // A theme change from the settings panel recolours the palette, but in
       // scrollback mode the committed transcript + banner live inside `<Static>`,
       // which never repaints in place — clear + bump the render epoch so they
       // re-print with the new colours (mirrors the `/theme` command path).
-      if (target.kind === "theme" && !fullscreen) {
-        clearScreen()
-        dispatch({ type: "REPAINT" })
+      if (target.kind === "theme") {
+        setPreviewTheme(null)
+        if (!fullscreen) {
+          clearScreen()
+          dispatch({ type: "REPAINT" })
+        }
       }
     },
     [
       state.config,
       state.overlay,
-      state.backendCapabilities,
       state.turnStatus,
       dispatch,
       agent,
@@ -2736,16 +3066,30 @@ export function App({
     (row: SettingsRow) => {
       const c = row.control
       if (c.type === "delegate") {
+        if (row.id.startsWith("root:") && c.command.startsWith("/add-dir remove ")) {
+          const ts = createCliTranslator(state.config.locale, "cliUiSettings")
+          dispatch({
+            type: "OVERLAY_OPEN",
+            overlay: {
+              kind: "confirm",
+              title: ts("confirmRemoveRootTitle"),
+              body: ts("confirmRemoveRootBody", { path: row.value }),
+              format: "markdown",
+              onConfirmCommand: c.command.slice(1),
+            },
+          })
+          return
+        }
         if (
           (c.command === "/cd" || c.command === "/add-dir") &&
           state.overlay.kind === "settings"
         ) {
           dispatch({
             type: "OVERLAY_OPEN",
+            push: true,
             overlay: {
               kind: "workspaceFolder",
               mode: c.command === "/cd" ? "cwd" : "add",
-              returnToSettings: { section: state.overlay.section, index: state.overlay.index },
             },
           })
           return
@@ -2767,6 +3111,30 @@ export function App({
           return
         }
         runCommandLine(c.command)
+        return
+      }
+      if (c.type === "keybind") {
+        const ts = createCliTranslator(state.config.locale, "cliUiSettings")
+        const bindings = resolveKeybindings(state.config.keybindings)
+        applyEffect({
+          kind: "openForm",
+          form: {
+            title: ts("rebindTitle", { action: row.label }),
+            commandName: "keybind",
+            subcommand: c.action,
+            specs: [
+              {
+                name: "key",
+                label: ts("rebindField"),
+                type: "string",
+                style: "positional",
+                required: true,
+                placeholder: "ctrl+j",
+                default: bindings[c.action],
+              },
+            ],
+          },
+        })
         return
       }
       if (c.type === "credential" && state.overlay.kind === "settings") {
@@ -2810,16 +3178,17 @@ export function App({
       else if (c.field === "gitProtectedBranches")
         current = resolveGitWorkflowConfig(cfg.git).protectedBranches.join(" ")
       else if (c.field === "gitBaseBranch") current = cfg.git?.baseBranch ?? ""
+      const cleanLabel = row.label.replace(/…$/, "")
       applyEffect({
         kind: "openForm",
         form: {
-          title: `Edit ${c.field}`,
+          title: cleanLabel,
           commandName: "settings",
           subcommand: c.field,
           specs: [
             {
               name: "value",
-              label: c.field,
+              label: cleanLabel,
               type: "string",
               style: "positional",
               default: current,
@@ -2850,7 +3219,7 @@ export function App({
         dispatch({ type: "NOTICE", message: "Setting changed (couldn't save to config)." })
       }
       dispatch({ type: "SET_CONFIG_PATCH", patch })
-      agent.invalidate()
+      agent.invalidate(patch)
       dispatch({
         type: "OVERLAY_OPEN",
         overlay: {
@@ -2953,6 +3322,8 @@ export function App({
   // Global key handler: Ctrl+C ladder, find-in-viewport, backtrack-to-edit,
   // fullscreen scroll/mouse routing, chord actions, Shift+Tab, double-Esc.
   useGlobalKeys({
+    active,
+    sidebar,
     state,
     dispatch,
     overlayOpen,
@@ -2978,6 +3349,43 @@ export function App({
     killForegroundBash,
     backgroundForegroundBash,
     copyClipboard,
+    composeInEditor: () => {
+      const draft = state.input.buffer.lines.join("\n")
+      const tmpFile = nodePath.join(os.tmpdir(), `cognia-draft-${process.pid}-${Date.now()}.md`)
+      try {
+        fs.writeFileSync(tmpFile, draft, "utf8")
+      } catch (err) {
+        dispatch({
+          type: "NOTICE",
+          message: `Couldn't create temp draft file: ${errorMessage(err)}`,
+        })
+        return
+      }
+      const { editor } = detectEditor(process.env, { config: state.config.editor })
+      const runEdit = async () => {
+        try {
+          const ok = await openInEditorFn(tmpFile, { editor, wait: true })
+          if (!ok) {
+            dispatch({
+              type: "NOTICE",
+              message: `Couldn't open ${editor.displayName} to edit the draft.`,
+            })
+            return
+          }
+          const updated = fs.readFileSync(tmpFile, "utf8").replace(/\r\n?/g, "\n")
+          dispatch({ type: "INPUT_SET", buffer: bufferFromText(updated) })
+        } finally {
+          try {
+            fs.unlinkSync(tmpFile)
+          } catch {
+            // ignore cleanup errors
+          }
+        }
+      }
+      if (suspendTerminal) void suspendTerminal(runEdit)
+      else void runEdit()
+    },
+    vimNormalActiveRef,
     runCommandLine,
     openModelPicker,
     openEffortPicker,
@@ -3030,15 +3438,6 @@ export function App({
   )
   const inflightTools = state.inflight.tools
   const footerSubagentRunning = useMemo(() => runningSubagents(inflightTools), [inflightTools])
-  const footerBackgroundSubagents = useMemo(() => {
-    void inflightTools
-    void backgroundSettleSeq
-    // Scope to this chat session so the footer counts only the background
-    // subagents the current session started (the registry is process-global).
-    // Recomputed on each tool event AND on each settlement this session owns,
-    // so a run finishing while the model is idle drops the count at once.
-    return countRunningCliBackgroundRuns(state.sessionId)
-  }, [inflightTools, backgroundSettleSeq, state.sessionId])
   const copilotName = state.copilot?.name
   const hasCopilot = state.copilot !== undefined
   const footerCopilot = useMemo(
@@ -3057,14 +3456,21 @@ export function App({
     return () => clearTimeout(t)
   }, [isStreaming])
 
-  // Timestamp the last live stream delta, for the BottomStatus stall hint. The
-  // reducer bumps `streamSeq` on every text/thinking/tool/usage delta; this
-  // effect re-stamps "now" whenever it changes while streaming (mirrors the
-  // `since` capture above — deferred set, no impure work during render).
-  const [lastActivityAt, setLastActivityAt] = useState<number | null>(null)
+  // Initial positional prompt (`cognia-agent chat "fix bug"`, P01): submit once
+  // after startup trust gate clears.
+  const initialPromptRanRef = useRef(false)
   useEffect(() => {
-    const t = setTimeout(() => setLastActivityAt(isStreaming ? Date.now() : null), 0)
-    return () => clearTimeout(t)
+    if (!initialPrompt || initialPromptRanRef.current) return
+    if (state.phase !== "chat") return
+    initialPromptRanRef.current = true
+    handleSubmit(initialPrompt)
+  }, [initialPrompt, state.phase, handleSubmit])
+
+  // Timestamp the last live stream delta in a ref (never calling setState per
+  // token, eliminating double full-tree App re-renders on every delta, P10).
+  const lastActivityAtRef = useRef<number | null>(null)
+  useEffect(() => {
+    lastActivityAtRef.current = isStreaming ? Date.now() : null
   }, [isStreaming, state.streamSeq])
 
   // Every pre-chat phase draws in the SAME shell (see LaunchShell): a fixed
@@ -3072,6 +3478,7 @@ export function App({
   // Before this they each replaced the whole layout tree, so in fullscreen the
   // frame collapsed and repainted on every transition, and a long install log or
   // failure message could hide the very rows the user had to act on.
+  if (!active) return null
   const launchShell = (body: React.ReactNode, hint?: string) => (
     <CliI18nProvider locale={state.config.locale}>
       <ThemeProvider palette={themePalette}>
@@ -3167,6 +3574,7 @@ export function App({
       persistPluginTools={persistPluginTools}
       applySettings={applySettings}
       activateSettings={activateSettings}
+      onPreviewTheme={setPreviewTheme}
       applySubagentModelEdit={applySubagentModelEdit}
       applyHistorySearch={applyHistorySearch}
       doResume={doResume}
@@ -3184,70 +3592,76 @@ export function App({
     <CliI18nProvider locale={state.config.locale}>
       <ThemeProvider palette={themePalette}>
         <RenderPrefsProvider prefs={renderPrefs} screenReader={screenReader}>
-          <TuiViewportFrame
-            columns={columns}
-            rows={rows}
-            fullscreen={fullscreen}
-            overlayOpen={overlayOpen}
-            overlayTakesScreen={takesOverlayScreen}
-            overlayRegionRef={overlayRegionRef}
-            transcript={
-              <TranscriptRegion
-                state={state}
-                fullscreen={fullscreen}
-                banner={screenReader ? null : banner}
-                identity={identity}
-                activeModel={activeModel}
-                columns={columns}
-                scroll={scroll}
-                scrollContentRef={scrollContentRef}
-                cursor={cursor}
-                mutedColor={themePalette.muted}
-                layout={layoutBudget}
-              />
-            }
-            overlays={overlays}
-            bottom={
-              <BottomRegion
-                home={home}
-                state={state}
-                dispatch={dispatch}
-                cursor={cursor}
-                overlayOpen={overlayOpen}
-                clipboardImageReady={clipboardImageReady}
-                columns={columns}
-                popupRows={popupRows}
-                composerRows={layoutBudget.composerRows}
-                layout={layoutBudget}
-                warningColor={themePalette.warning}
-                streamStartedAt={streamStartedAt}
-                lastActivityAt={lastActivityAt}
-                footerSubagentRunning={footerSubagentRunning}
-                footerBackgroundSubagents={footerBackgroundSubagents}
-                interruptedBackgroundSubagents={interruptedBackgroundSubagents}
-                pendingBackgroundResults={pendingBackgroundResults}
-                footerCopilot={footerCopilot}
-                backtrackArmed={backtrackArmed}
-                subagentChipRef={subagentChipRef}
-                agentTreeRef={agentTreeRef}
-                handleSubmit={handleSubmit}
-                handleHistoryPush={handleHistoryPush}
-                listDir={listDir}
-                mentionProviders={mentionProviders}
-                keybindings={keybindings}
-                enabledSkillIds={enabledSkillIds}
-                toggleSkillEnabled={toggleSkillEnabled}
-                handlePopupOpenChange={handlePopupOpenChange}
-                localSuggestEnabled={localSuggestEnabled}
-                aiComplete={aiComplete}
-                agentComplete={agentComplete}
-                suggestDebounceMs={state.config.autosuggest?.debounceMs}
-                footerPlanTitle={footerPlanTitle}
-                footerRowRef={footerRowRef}
-                footerSegmentsRef={footerSegmentsRef}
-              />
-            }
-          />
+          <GraphicsSinkProvider frames={frames} tokenRegistry={graphicsTokens}>
+            <TuiViewportFrame
+              sidebar={sidebar.panel}
+              columns={columns}
+              rows={rows}
+              fullscreen={fullscreen}
+              overlayOpen={overlayOpen}
+              overlayTakesScreen={takesOverlayScreen}
+              overlayRegionRef={overlayRegionRef}
+              transcript={
+                <TranscriptRegion
+                  state={state}
+                  fullscreen={fullscreen}
+                  banner={screenReader ? null : banner}
+                  identity={identity}
+                  activeModel={activeModel}
+                  columns={columns}
+                  scroll={scroll}
+                  scrollContentRef={scrollContentRef}
+                  cursor={cursor}
+                  mutedColor={themePalette.muted}
+                  popupOpenRef={composerPopupOpen}
+                  layout={layoutBudget}
+                />
+              }
+              overlays={overlays}
+              bottom={
+                <BottomRegion
+                  home={home}
+                  state={state}
+                  dispatch={dispatch}
+                  cursor={cursor}
+                  overlayOpen={overlayOpen}
+                  composerFocused={!sidebar.focused}
+                  clipboardImageReady={clipboardImageReady}
+                  columns={columns}
+                  popupRows={popupRows}
+                  composerRows={layoutBudget.composerRows}
+                  layout={layoutBudget}
+                  warningColor={themePalette.warning}
+                  streamStartedAt={streamStartedAt}
+                  lastActivityAtRef={lastActivityAtRef}
+                  footerSubagentRunning={footerSubagentRunning}
+                  footerBackgroundSubagents={footerBackgroundSubagents}
+                  interruptedBackgroundSubagents={interruptedBackgroundSubagents}
+                  pendingBackgroundResults={pendingBackgroundResults}
+                  footerCopilot={footerCopilot}
+                  backtrackArmed={backtrackArmed}
+                  subagentChipRef={subagentChipRef}
+                  agentTreeRef={agentTreeRef}
+                  handleSubmit={handleSubmit}
+                  handleHistoryPush={handleHistoryPush}
+                  listDir={listDir}
+                  mentionProviders={mentionProviders}
+                  keybindings={keybindings}
+                  enabledSkillIds={enabledSkillIds}
+                  toggleSkillEnabled={toggleSkillEnabled}
+                  handlePopupOpenChange={handlePopupOpenChange}
+                  handleVimModeChange={handleVimModeChange}
+                  localSuggestEnabled={localSuggestEnabled}
+                  aiComplete={aiComplete}
+                  agentComplete={agentComplete}
+                  suggestDebounceMs={state.config.autosuggest?.debounceMs}
+                  footerPlanTitle={footerPlanTitle}
+                  footerRowRef={footerRowRef}
+                  footerSegmentsRef={footerSegmentsRef}
+                />
+              }
+            />
+          </GraphicsSinkProvider>
         </RenderPrefsProvider>
       </ThemeProvider>
     </CliI18nProvider>

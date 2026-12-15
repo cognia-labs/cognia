@@ -360,12 +360,15 @@ export async function buildCliLimits(deps: CliLimitsDeps): Promise<ProviderLimit
   return results
 }
 
-/** Plain node-`fetch` authed GET — the CLI has no CORS, so no Tauri passthrough. */
+/** Plain node-`fetch` authed GET — bounded by a 15s timeout and HTTP status check (P58). */
 export async function nodeAuthedGet(
   url: string,
   headers: Record<string, string> = {}
 ): Promise<string> {
-  const res = await fetch(url, { headers })
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) })
+  if (res.ok === false) {
+    throw new Error(`HTTP ${res.status} ${res.statusText || "error"} from ${url}`)
+  }
   return await res.text()
 }
 

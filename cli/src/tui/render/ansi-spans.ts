@@ -13,51 +13,18 @@
  * Background colour has no place in a transcript row, and anything else in the
  * sequence is dropped rather than guessed at.
  */
+import { ANSI_16, rgbToHex, xterm256ToInkColor } from "../theme/color"
 import type { TerminalSpan, TerminalStyle } from "./terminal-block"
 
-/** SGR foreground parameter to a colour Ink accepts on `<Text color>`. */
-const BASIC_FG: Record<number, string> = {
-  30: "black",
-  31: "red",
-  32: "green",
-  33: "yellow",
-  34: "blue",
-  35: "magenta",
-  36: "cyan",
-  37: "white",
-  90: "gray",
-  91: "redBright",
-  92: "greenBright",
-  93: "yellowBright",
-  94: "blueBright",
-  95: "magentaBright",
-  96: "cyanBright",
-  97: "whiteBright",
-}
-
-/** The 6-value ramp each channel of the xterm 256-colour cube steps through. */
-const CUBE_STEPS = [0, 95, 135, 175, 215, 255]
-
-function hex(r: number, g: number, b: number): string {
-  const pair = (v: number) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0")
-  return `#${pair(r)}${pair(g)}${pair(b)}`
+/** Resolve an SGR basic foreground parameter (30–37, 90–97) to an Ink colour name. */
+function basicFgColor(code: number): string | undefined {
+  if (code >= 30 && code <= 37) return ANSI_16[code - 30]
+  if (code >= 90 && code <= 97) return ANSI_16[code - 90 + 8]
+  return undefined
 }
 
 /** Resolve an xterm-256 index to a colour Ink accepts. */
-export function xterm256Color(index: number): string | undefined {
-  if (!Number.isInteger(index) || index < 0 || index > 255) return undefined
-  if (index < 16) return BASIC_FG[index < 8 ? 30 + index : 90 + (index - 8)]
-  if (index < 232) {
-    const n = index - 16
-    return hex(
-      CUBE_STEPS[Math.floor(n / 36) % 6],
-      CUBE_STEPS[Math.floor(n / 6) % 6],
-      CUBE_STEPS[n % 6]
-    )
-  }
-  const level = 8 + (index - 232) * 10
-  return hex(level, level, level)
-}
+export { xterm256ToInkColor as xterm256Color } from "../theme/color"
 
 interface SgrState {
   color?: string
@@ -71,6 +38,7 @@ function applySgr(state: SgrState, params: number[]): SgrState {
   let next: SgrState = { ...state }
   for (let i = 0; i < params.length; i++) {
     const code = params[i]
+    const basic = basicFgColor(code)
     if (code === 0) next = {}
     else if (code === 1) next.bold = true
     else if (code === 3) next.italic = true
@@ -79,15 +47,15 @@ function applySgr(state: SgrState, params: number[]): SgrState {
     else if (code === 23) delete next.italic
     else if (code === 24) delete next.underline
     else if (code === 39) delete next.color
-    else if (BASIC_FG[code]) next.color = BASIC_FG[code]
+    else if (basic) next.color = basic
     else if (code === 38) {
       // Extended foreground: `38;5;<n>` or `38;2;<r>;<g>;<b>`.
       if (params[i + 1] === 5) {
-        const resolved = xterm256Color(params[i + 2] ?? -1)
+        const resolved = xterm256ToInkColor(params[i + 2] ?? -1)
         if (resolved) next.color = resolved
         i += 2
       } else if (params[i + 1] === 2) {
-        next.color = hex(params[i + 2] ?? 0, params[i + 3] ?? 0, params[i + 4] ?? 0)
+        next.color = rgbToHex(params[i + 2] ?? 0, params[i + 3] ?? 0, params[i + 4] ?? 0)
         i += 4
       }
     }

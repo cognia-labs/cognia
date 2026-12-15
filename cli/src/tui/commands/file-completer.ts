@@ -1,7 +1,13 @@
+import { execFileSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { fuzzyFilter } from "../runtime/fuzzy-filter"
+
 /**
- * `@path` file-path completion for the composer. Pure: the directory listing is
- * injected (`listDir`) so it unit-tests without touching the filesystem; the
- * `Input` component wires the real fs reader.
+ * `@path` file-path completion for the composer. Pure single-directory path
+ * completion uses an injected `listDir`; repo-wide recursive fuzzy search
+ * (`searchRepoFiles`) uses `rg --files` (respecting `.gitignore`) with a
+ * bounded fs walk fallback and short TTL cache (P31).
  */
 export interface DirEntry {
   name: string
@@ -9,6 +15,96 @@ export interface DirEntry {
 }
 
 export type ListDir = (dir: string) => DirEntry[]
+
+const IGNORED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".next",
+  "dist",
+  "out",
+  ".cache",
+  "target",
+  "__pycache__",
+  ".venv",
+])
+const REPO_FILE_CACHE_TTL_MS = 5_000
+const REPO_FILE_MAX_ENTRIES = 8_000
+const repoFileCache = new Map<string, { files: string[]; at: number }>()
+
+/** Clear cached recursive file indices (called on `/reload` or tests). */
+export function invalidateRepoFileCache(cwd?: string): void {
+  if (cwd === undefined) repoFileCache.clear()
+  else repoFileCache.delete(path.resolve(cwd))
+}
+
+function walkRepoFilesFallback(root: string): string[] {
+  const out: string[] = []
+  const stack = [""]
+  while (stack.length > 0 && out.length < REPO_FILE_MAX_ENTRIES) {
+    const rel = stack.pop()!
+    const abs = rel ? path.join(root, rel) : root
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(abs, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (out.length >= REPO_FILE_MAX_ENTRIES) break
+      if (entry.name.startsWith(".") && entry.name !== ".cognia" && entry.name !== ".claude")
+        continue
+      const nextRel = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        if (!IGNORED_DIRS.has(entry.name)) stack.push(nextRel)
+      } else if (entry.isFile()) {
+        out.push(nextRel)
+      }
+    }
+  }
+  return out
+}
+
+/** List repository files under `cwd` (respecting `.gitignore` via `rg --files`
+ * when available, falling back to a bounded fs walk). Cached for 5s. */
+export function listRepoFiles(cwd: string, now = Date.now()): string[] {
+  const key = path.resolve(cwd)
+  const cached = repoFileCache.get(key)
+  if (cached && now - cached.at < REPO_FILE_CACHE_TTL_MS) return cached.files
+  let files: string[]
+  try {
+    const raw = execFileSync("rg", ["--files", "--color=never"], {
+      cwd: key,
+      encoding: "utf8",
+      timeout: 800,
+      maxBuffer: 4 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    files = raw
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\\/g, "/").trim())
+      .filter(Boolean)
+      .slice(0, REPO_FILE_MAX_ENTRIES)
+  } catch {
+    files = walkRepoFilesFallback(key)
+  }
+  repoFileCache.set(key, { files, at: now })
+  return files
+}
+
+/** Recursive fuzzy search across `cwd`, returning `@<relPath>` matches ranked
+ * by `fuzzyFilter` (basename prioritized over full path, P31). */
+export function searchRepoFiles(
+  cwd: string,
+  query: string,
+  limit = 30,
+  filesOverride?: readonly string[]
+): string[] {
+  const q = query.trim()
+  if (!q) return []
+  const files = filesOverride ? [...filesOverride] : listRepoFiles(cwd)
+  const ranked = fuzzyFilter(files, q, (file) => [path.posix.basename(file), file])
+  return ranked.slice(0, limit).map((file) => `@${file}`)
+}
 
 /** Split a `@`-token into the directory to list and the prefix to match. */
 export function splitToken(token: string): { dir: string; prefix: string } {

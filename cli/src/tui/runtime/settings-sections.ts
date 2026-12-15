@@ -11,6 +11,8 @@
  * EXISTING overlays / commands / `mutate.ts` helpers. Keeping it pure means the
  * whole panel structure is unit-testable without rendering.
  */
+import os from "node:os"
+import path from "node:path"
 import {
   CLI_LOG_LEVELS,
   CLI_LOGGING_DEFAULTS,
@@ -31,6 +33,7 @@ import {
   type ResolvedConfig,
   type ResolvedRenderConfig,
 } from "../../config/schema"
+import { filterRowsByQuery } from "../components/select-list-state"
 import { DEFAULT_LAYOUT } from "../layout-mode"
 import {
   effectivePermissionMode,
@@ -47,10 +50,12 @@ import { BUILTIN_HOOKS } from "@/lib/ai/agent/execution/hooks/builtin-hooks"
 import { THEME_CHOICES } from "../theme/resolve"
 import { DEFAULT_THEME_NAME } from "../theme/builtins"
 import {
+  DEFAULT_KEYBINDINGS,
   KEYBINDABLE_ACTIONS,
   KEYBINDING_LABELS,
   formatKeySpec,
   resolveKeybindings,
+  type KeybindableAction,
 } from "../input/keybindings"
 import type { BooleanFlagKey, NumberConfigKey, SettableKey } from "../../config/mutate"
 
@@ -94,6 +99,10 @@ export type SettingsApplyTarget =
   | { kind: "hook"; id: string }
   /** A transcript render preference (boolean toggle or numeric enum). */
   | { kind: "render"; key: keyof ResolvedRenderConfig }
+  /** Inline ghost-text autosuggest toggle (`local` / `ai`). */
+  | { kind: "autosuggest"; key: "local" | "ai" }
+  /** OS/microVM sandbox enabled toggle (`sandbox.enabled`). */
+  | { kind: "sandbox"; key: "enabled" }
 
 /** A single-field editor the App opens via FormOverlay / a dedicated command. */
 export type SettingsFormField =
@@ -117,7 +126,9 @@ export type SettingsControl =
   | { type: "form"; field: SettingsFormField }
   /** Enter sets or replaces the active provider's credential. */
   | { type: "credential" }
-  /** Display-only (e.g. working dir, auth). */
+  /** Enter opens the keybinding editor for this action; `r` resets to default. */
+  | { type: "keybind"; action: KeybindableAction }
+  /** Display-only (e.g. log dir, custom limits). */
   | { type: "readonly" }
 
 export interface SettingsRow {
@@ -129,6 +140,21 @@ export interface SettingsRow {
   /** One-line help shown for the focused row (the panel's description strip). */
   description?: string
   /**
+   * Maps raw enum option tokens to localized/human-readable labels so both idle
+   * display and `‹ value ›` edit mode stay consistent.
+   */
+  optionLabels?: Record<string, string>
+  /** True when the row's active value differs from its product default. */
+  modified?: boolean
+  /** Optional qualifier shown next to a boolean checkbox (e.g. `[x] custom`). */
+  customBooleanNote?: string
+  /**
+   * Why this row is currently inactive due to a parent setting (e.g. bell off,
+   * scrollback layout, mascot disabled). Shown dimmed and explained in the help
+   * strip instead of silently no-oping on toggle.
+   */
+  disabledReason?: string
+  /**
    * Why this row cannot be used on the ACTIVE backend, when it cannot.
    *
    * Set rather than hiding the row: a setting that vanishes on Codex reads as a
@@ -137,6 +163,15 @@ export interface SettingsRow {
    * row still activates; its command re-states the same reason.
    */
   unavailable?: string
+}
+
+/** One hit from cross-section settings search. */
+export interface SettingsSearchHit {
+  sectionIndex: number
+  sectionId: SettingsSectionId
+  sectionTitle: string
+  rowIndex: number
+  row: SettingsRow
 }
 
 export interface SettingsSectionView {
@@ -158,6 +193,61 @@ function toolValue(config: ResolvedConfig, key: keyof BuiltinToolsConfig): boole
 /** The current value of a numeric config knob as a display string, or its default. */
 function numStr(value: number | undefined, fallback: number): string {
   return String(typeof value === "number" ? value : fallback)
+}
+
+function shortenHomePath(dir: string): string {
+  const homeDir = os.homedir()
+  if (homeDir && (dir === homeDir || dir.startsWith(homeDir + path.sep))) {
+    return `~${dir.slice(homeDir.length)}`
+  }
+  return dir
+}
+
+/** Format a millisecond timeout preset into a concise human-readable duration. */
+export function formatDurationOption(raw: string, offLabel: string): string {
+  const ms = Number(raw)
+  if (!Number.isFinite(ms)) return raw
+  if (ms === 0) return offLabel
+  if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000}m`
+  if (ms >= 1000 && ms % 1000 === 0) return `${ms / 1000}s`
+  return `${ms}ms`
+}
+
+/** Format an OSC 52 byte cap preset into human-readable KiB (`0` → unlimited). */
+export function formatByteCapOption(raw: string, unlimitedLabel: string): string {
+  const bytes = Number(raw)
+  if (!Number.isFinite(bytes)) return raw
+  if (bytes === 0) return unlimitedLabel
+  if (bytes % 1024 === 0) return `${bytes / 1024} KiB`
+  return `~${Math.round(bytes / 1024)} KiB`
+}
+
+/** Format a KiB log rotation cap (`0` → never, multiples of 1024 → MiB). */
+export function formatKibOption(raw: string, neverLabel: string): string {
+  const kib = Number(raw)
+  if (!Number.isFinite(kib)) return raw
+  if (kib === 0) return neverLabel
+  if (kib >= 1024 && kib % 1024 === 0) return `${kib / 1024} MiB`
+  return `${kib} KiB`
+}
+
+/** Format a 0–1 fraction preset as a percentage (`0.85` → `85%`). */
+export function formatPercentOption(raw: string): string {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return raw
+  return `${Math.round(n * 100)}%`
+}
+
+/** Render a raw option value using the row's localized `optionLabels` map when present. */
+export function formatOptionDisplay(row: SettingsRow, rawOption: string): string {
+  return row.optionLabels?.[rawOption] ?? rawOption
+}
+
+function mapOptionLabels(
+  options: readonly string[],
+  format: (opt: string) => string
+): Record<string, string> {
+  return Object.fromEntries(options.map((opt) => [opt, format(opt)]))
 }
 
 /** Friendly labels + help for the builtin-tools toggles, in schema order. */
@@ -234,11 +324,34 @@ export function settingsSections(
   config: ResolvedConfig,
   capabilities?: BackendCapabilities
 ): SettingsSectionView[] {
+  const text = createCliTranslator(config.locale, "cliUiSettings")
   const t = createCliTranslator(config.locale, "cliUiCommon")
   const identity = backendIdentity(config, capabilities?.presetId)
   const permissionMode = effectivePermissionMode(capabilities, config.permissionMode)
   const mascotEnabled = config.mascot?.enabled !== false
   const statusTheme = config.statusBar?.theme ?? "default"
+  const isScrollback = (config.layout ?? DEFAULT_LAYOUT) === "scrollback"
+  const notifyEnabled = config.notify === true
+  const autoCompactEnabled = config.autoCompact !== false
+  const cliHomeDir = config.cliHome ?? path.join(os.homedir(), ".cognia")
+  const logDirDisplay = `${shortenHomePath(cliHomeDir)}/logs`
+  const configFilePath = path.join(cliHomeDir, "config.json")
+  const durationLabels = (opts: readonly string[]) =>
+    mapOptionLabels(opts, (v) => formatDurationOption(v, text("values.off")))
+  const byteCapLabels = mapOptionLabels(OSC52_MAX_BYTES_OPTIONS, (v) =>
+    formatByteCapOption(v, text("values.unlimited"))
+  )
+  const mcpKibLabels = mapOptionLabels(MCP_LOG_MAX_KB_OPTIONS, (v) =>
+    formatKibOption(v, text("values.never"))
+  )
+  const crashKibLabels = mapOptionLabels(CRASH_LOG_MAX_KB_OPTIONS, (v) =>
+    formatKibOption(v, text("values.never"))
+  )
+  const pctLabels = mapOptionLabels(AUTO_COMPACT_THRESHOLD_OPTIONS, formatPercentOption)
+  const skillLoadLabels: Record<string, string> = {
+    name: text("values.nameOnly"),
+    full: text("values.fullBodies"),
+  }
   /** The reason a feature is unreachable here, or undefined when it is fine. */
   const blocked = (feature: BackendFeature): string | undefined =>
     supportsFeature(capabilities, feature)
@@ -318,6 +431,20 @@ export function settingsSections(
           return reason ? { unavailable: reason } : {}
         })(),
       },
+      {
+        id: "agentBackend",
+        label: "Agent backend",
+        value: config.agentBackend ?? "builtin",
+        control: { type: "delegate", command: "/backend" },
+        description: "Switch between the built-in Cognia runtime and external CLI agents.",
+      },
+      {
+        id: "agentMode",
+        label: "Agent mode",
+        value: config.agentMode ?? "default",
+        control: { type: "delegate", command: "/agent-mode" },
+        description: "Choose a built-in or custom agent mode (.cognia/modes/*.json).",
+      },
     ],
   }
 
@@ -394,6 +521,7 @@ export function settingsSections(
           apply: { kind: "mascotStyle" },
         },
         description: "Which mascot creature is shown (clawd / cat / robot).",
+        ...(!mascotEnabled ? { disabledReason: text("requiresMascot") } : {}),
       },
     ],
   }
@@ -492,14 +620,15 @@ export function settingsSections(
         },
         description:
           "Fullscreen only: a mouse click toggles just that cell (disables burst-folding).",
+        ...(isScrollback ? { disabledReason: text("requiresFullscreen") } : {}),
       },
       {
         id: "notify",
         label: "Ring the bell when a turn finishes",
-        value: onOff(config.notify === true),
+        value: onOff(notifyEnabled),
         control: {
           type: "boolean",
-          current: config.notify === true,
+          current: notifyEnabled,
           apply: { kind: "flag", key: "notify" },
         },
         description: "Ring the terminal bell after a long turn so you can tab away.",
@@ -507,7 +636,7 @@ export function settingsSections(
       {
         id: "desktopNotifications",
         label: "Desktop notifications",
-        value: onOff(config.notify === true && config.desktopNotifications !== false),
+        value: onOff(notifyEnabled && config.desktopNotifications !== false),
         control: {
           type: "boolean",
           current: config.desktopNotifications !== false,
@@ -515,6 +644,7 @@ export function settingsSections(
         },
         description:
           "Also fire an OS desktop notification on completion (only when the bell is on).",
+        ...(!notifyEnabled ? { disabledReason: text("requiresBell") } : {}),
       },
       {
         id: "maxLines",
@@ -549,6 +679,38 @@ export function settingsSections(
     title: "Tools & Skills",
     rows: [
       {
+        id: "mcpPanel",
+        label: "MCP servers…",
+        value: "open panel",
+        control: { type: "delegate", command: "/mcp" },
+        description: "Inspect, reconnect, and toggle MCP servers and their tools.",
+      },
+      {
+        id: "skillsPanel",
+        label: "Skills…",
+        value: "open panel",
+        control: { type: "delegate", command: "/skill" },
+        description: "Browse, enable, disable, or author SKILL.md skills.",
+      },
+      {
+        id: "pluginsPanel",
+        label: "Plugins…",
+        value: "open panel",
+        control: { type: "delegate", command: "/plugin" },
+        description: "Inspect and manage installed Cognia plugins.",
+      },
+      {
+        id: "sandbox",
+        label: "OS sandbox",
+        value: onOff(config.sandbox?.enabled === true),
+        control: {
+          type: "boolean",
+          current: config.sandbox?.enabled === true,
+          apply: { kind: "sandbox", key: "enabled" },
+        },
+        description: "Confine shell and file tools inside the OS/microVM sandbox.",
+      },
+      {
         id: "webTools",
         label: "Web tools (search/fetch)",
         value: onOff(config.webTools !== false),
@@ -573,7 +735,8 @@ export function settingsSections(
       {
         id: "skillLoadMode",
         label: "Skill loading",
-        value: (config.skillLoadMode ?? "name") === "name" ? "name-only" : "full bodies",
+        value: skillLoadLabels[config.skillLoadMode ?? "name"] ?? config.skillLoadMode ?? "name",
+        optionLabels: skillLoadLabels,
         control: {
           type: "enum",
           options: ["name", "full"],
@@ -662,16 +825,16 @@ export function settingsSections(
         description:
           "Tool names withheld from every turn (space-separated; empty = nothing disabled).",
       },
-      ...BUILTIN_TOOL_ROWS.map((t): SettingsRow => ({
-        id: `tool:${t.key}`,
-        label: t.label,
-        value: onOff(toolValue(config, t.key)),
+      ...BUILTIN_TOOL_ROWS.map((row): SettingsRow => ({
+        id: `tool:${row.key}`,
+        label: row.label,
+        value: onOff(toolValue(config, row.key)),
         control: {
           type: "boolean",
-          current: toolValue(config, t.key),
-          apply: { kind: "builtinTool", key: t.key },
+          current: toolValue(config, row.key),
+          apply: { kind: "builtinTool", key: row.key },
         },
-        description: t.desc,
+        description: row.desc,
       })),
     ],
   }
@@ -704,6 +867,9 @@ export function settingsSections(
             : gitCfg.coauthorTrailer === DEFAULT_COAUTHOR_TRAILER
               ? "on"
               : "custom",
+        ...(gitCfg.coauthorTrailer !== null && gitCfg.coauthorTrailer !== DEFAULT_COAUTHOR_TRAILER
+          ? { customBooleanNote: text("values.custom"), modified: true }
+          : {}),
         control: {
           type: "boolean",
           current: gitCfg.coauthorTrailer !== null,
@@ -721,6 +887,9 @@ export function settingsSections(
             : gitCfg.prFooter === DEFAULT_PR_FOOTER
               ? "on"
               : "custom",
+        ...(gitCfg.prFooter !== null && gitCfg.prFooter !== DEFAULT_PR_FOOTER
+          ? { customBooleanNote: text("values.custom"), modified: true }
+          : {}),
         control: {
           type: "boolean",
           current: gitCfg.prFooter !== null,
@@ -777,12 +946,21 @@ export function settingsSections(
         description: "Fullscreen (pinned banner/composer) vs native terminal scrollback.",
       },
       {
+        id: "sidebar",
+        label: "Session sidebar",
+        value: onOff(config.sidebar === true),
+        control: { type: "delegate", command: "/sidebar" },
+        description: "Show the session list in wide fullscreen terminals.",
+        ...(isScrollback ? { disabledReason: text("requiresFullscreen") } : {}),
+      },
+      {
         id: "mouse",
         label: "Mouse model",
         value: config.mouse ?? DEFAULT_MOUSE_MODE,
         control: { type: "delegate", command: "/mouse" },
         description:
           "Wheel-scroll the transcript vs native click-drag text selection (fullscreen).",
+        ...(isScrollback ? { disabledReason: text("requiresFullscreen") } : {}),
       },
       {
         id: "selection",
@@ -791,6 +969,7 @@ export function settingsSections(
         control: { type: "delegate", command: "/select" },
         description:
           "In-app text selection over the rendered frame; auto-copy puts it on the clipboard on release.",
+        ...(isScrollback ? { disabledReason: text("requiresFullscreen") } : {}),
       },
       {
         id: "vim",
@@ -802,6 +981,28 @@ export function settingsSections(
           apply: { kind: "flag", key: "vim" },
         },
         description: "Modal NORMAL/INSERT editing in the composer (also /vim).",
+      },
+      {
+        id: "autosuggestLocal",
+        label: "Local autosuggest",
+        value: onOff(config.autosuggest?.local !== false),
+        control: {
+          type: "boolean",
+          current: config.autosuggest?.local !== false,
+          apply: { kind: "autosuggest", key: "local" },
+        },
+        description: "Inline ghost-text completions from command and prompt history.",
+      },
+      {
+        id: "autosuggestAi",
+        label: "AI autosuggest",
+        value: onOff(config.autosuggest?.ai === true),
+        control: {
+          type: "boolean",
+          current: config.autosuggest?.ai === true,
+          apply: { kind: "autosuggest", key: "ai" },
+        },
+        description: "Model-powered inline ghost-text continuations while typing (opt-in).",
       },
       {
         id: "terminalTitle",
@@ -829,7 +1030,11 @@ export function settingsSections(
       {
         id: "clipboardMaxBytes",
         label: "Clipboard OSC 52 byte cap",
-        value: numStr(config.clipboard?.osc52MaxBytes, DEFAULT_OSC52_MAX_BYTES),
+        value: formatByteCapOption(
+          numStr(config.clipboard?.osc52MaxBytes, DEFAULT_OSC52_MAX_BYTES),
+          text("values.unlimited")
+        ),
+        optionLabels: byteCapLabels,
         control: {
           type: "enum",
           options: [...OSC52_MAX_BYTES_OPTIONS],
@@ -870,7 +1075,8 @@ export function settingsSections(
       {
         id: "loggingMcpLogMaxKb",
         label: "MCP log rotation size (KiB)",
-        value: String(loggingCfg.mcpLogMaxKb),
+        value: formatKibOption(String(loggingCfg.mcpLogMaxKb), text("values.never")),
+        optionLabels: mcpKibLabels,
         control: {
           type: "enum",
           options: [...MCP_LOG_MAX_KB_OPTIONS],
@@ -882,7 +1088,8 @@ export function settingsSections(
       {
         id: "loggingCrashLogMaxKb",
         label: "Crash log rotation size (KiB)",
-        value: loggingCfg.crashLogMaxKb === 0 ? "never" : String(loggingCfg.crashLogMaxKb),
+        value: formatKibOption(String(loggingCfg.crashLogMaxKb), text("values.never")),
+        optionLabels: crashKibLabels,
         control: {
           type: "enum",
           options: [...CRASH_LOG_MAX_KB_OPTIONS],
@@ -901,7 +1108,7 @@ export function settingsSections(
       {
         id: "loggingLogDir",
         label: "Log directory",
-        value: "~/.cognia/logs",
+        value: logDirDisplay,
         control: { type: "readonly" },
         description: "Where crash.log and mcp.log live on disk.",
       },
@@ -915,10 +1122,10 @@ export function settingsSections(
       {
         id: "autoCompact",
         label: "Auto-compact context",
-        value: onOff(config.autoCompact !== false),
+        value: onOff(autoCompactEnabled),
         control: {
           type: "boolean",
-          current: config.autoCompact !== false,
+          current: autoCompactEnabled,
           apply: { kind: "flag", key: "autoCompact" },
         },
         description: "Automatically compact the live context as it nears the model's window.",
@@ -926,7 +1133,8 @@ export function settingsSections(
       {
         id: "autoCompactThreshold",
         label: "Auto-compact threshold",
-        value: numStr(config.autoCompactThreshold, 0.85),
+        value: formatPercentOption(numStr(config.autoCompactThreshold, 0.85)),
+        optionLabels: pctLabels,
         control: {
           type: "enum",
           options: [...AUTO_COMPACT_THRESHOLD_OPTIONS],
@@ -935,11 +1143,13 @@ export function settingsSections(
         },
         description:
           "Fraction of the context window that triggers auto-compaction (clamped 0.5–0.98).",
+        ...(!autoCompactEnabled ? { disabledReason: text("requiresAutoCompact") } : {}),
       },
       {
         id: "streamIdleTimeoutMs",
         label: "Stream idle timeout (ms)",
-        value: numStr(config.streamIdleTimeoutMs, 60000),
+        value: formatDurationOption(numStr(config.streamIdleTimeoutMs, 60000), text("values.off")),
+        optionLabels: durationLabels(STREAM_IDLE_TIMEOUT_OPTIONS),
         control: {
           type: "enum",
           options: [...STREAM_IDLE_TIMEOUT_OPTIONS],
@@ -964,7 +1174,11 @@ export function settingsSections(
       {
         id: "toolExecutionTimeoutMs",
         label: "Read-only tool timeout (ms)",
-        value: numStr(config.toolExecutionTimeoutMs, 120000),
+        value: formatDurationOption(
+          numStr(config.toolExecutionTimeoutMs, 120000),
+          text("values.off")
+        ),
+        optionLabels: durationLabels(TOOL_EXEC_TIMEOUT_OPTIONS),
         control: {
           type: "enum",
           options: [...TOOL_EXEC_TIMEOUT_OPTIONS],
@@ -977,7 +1191,11 @@ export function settingsSections(
       {
         id: "subagentStreamIdleTimeoutMs",
         label: "Subagent stream idle timeout (ms)",
-        value: numStr(config.subagentStreamIdleTimeoutMs, 300000),
+        value: formatDurationOption(
+          numStr(config.subagentStreamIdleTimeoutMs, 300000),
+          text("values.off")
+        ),
+        optionLabels: durationLabels(SUBAGENT_IDLE_TIMEOUT_OPTIONS),
         control: {
           type: "enum",
           options: [...SUBAGENT_IDLE_TIMEOUT_OPTIONS],
@@ -1020,22 +1238,18 @@ export function settingsSections(
   const keybindings: SettingsSectionView = {
     id: "keybindings",
     title: "Keybindings",
-    rows: [
-      ...KEYBINDABLE_ACTIONS.map((action): SettingsRow => ({
+    rows: KEYBINDABLE_ACTIONS.map((action): SettingsRow => {
+      const bound = formatKeySpec(bindings[action])
+      const isModified = bound !== formatKeySpec(DEFAULT_KEYBINDINGS[action])
+      return {
         id: `key:${action}`,
         label: KEYBINDING_LABELS[action],
-        value: formatKeySpec(bindings[action]),
-        control: { type: "readonly" },
-        description: "Current binding — change it from Rebind a key… below.",
-      })),
-      {
-        id: "rebind",
-        label: "Rebind a key…",
-        value: "open editor",
-        control: { type: "delegate", command: "/keybind" },
-        description: "Open the interactive keybinding editor.",
-      },
-    ],
+        value: bound,
+        control: { type: "keybind", action },
+        ...(isModified ? { modified: true } : {}),
+        description: "Press Enter to rebind this shortcut, or r to reset it to default.",
+      }
+    }),
   }
 
   const workspace: SettingsSectionView = {
@@ -1066,6 +1280,13 @@ export function settingsSections(
         description: "",
       })),
       {
+        id: "openConfig",
+        label: "Open config.json…",
+        value: shortenHomePath(configFilePath),
+        control: { type: "delegate", command: `/open ${configFilePath}` },
+        description: "Open the user config file in your external editor.",
+      },
+      {
         id: "customLimits",
         label: "Custom limits sources",
         value: (config.customLimitsSources ?? []).length
@@ -1090,11 +1311,12 @@ export function settingsSections(
     keybindings,
     workspace,
   ]
-  const text = createCliTranslator(config.locale, "cliUiSettings")
   const count = (key: string, amount: number, empty = "none") =>
     text(`values.${amount ? key : empty}`, { count: amount })
   // Only generated labels are translated; user IDs, paths and control values stay literal.
   const values: Record<string, string | undefined> = {
+    agentBackend: config.agentBackend ? undefined : text("values.builtin"),
+    agentMode: config.agentMode ? undefined : text("values.default"),
     credential: text(
       config.providers[config.provider]?.apiKey
         ? "values.apiKey"
@@ -1116,20 +1338,20 @@ export function settingsSections(
     "status-segments": (config.statusBar?.segments ?? []).length
       ? undefined
       : text("values.default"),
-    skillLoadMode: text(
-      (config.skillLoadMode ?? "name") === "name" ? "values.nameOnly" : "values.fullBodies"
-    ),
+    mcpPanel: text("values.openPanel"),
+    skillsPanel: text("values.openPanel"),
+    pluginsPanel: text("values.openPanel"),
+    skillLoadMode: skillLoadLabels[config.skillLoadMode ?? "name"],
     skillDirs: count("dirs", config.skillDirs?.length ?? 0),
     allowedTools: count("tools", config.allowedTools?.length ?? 0, "all"),
     disabledTools: count("tools", config.disabledTools?.length ?? 0),
     gitProtectedBranches: gitCfg.protectedBranches.length ? undefined : text("values.none"),
     gitBaseBranch: gitCfg.baseBranch ? undefined : text("values.autoBranch"),
     systemPrompt: text(config.systemPrompt ? "values.set" : "values.none"),
+    sidebar: text(config.sidebar ? "values.on" : "values.off"),
     editor: config.editor?.command ? undefined : text("values.autoDetect"),
-    loggingCrashLogMaxKb: loggingCfg.crashLogMaxKb === 0 ? text("values.never") : undefined,
     hooksPanel: text("values.openPanel"),
     loggingViewMcpLogs: text("values.openPanel"),
-    rebind: text("values.openEditor"),
     additionalRoots: count("roots", config.additionalRoots?.length ?? 0),
     customLimits: count("customLimits", config.customLimitsSources?.length ?? 0),
   }
@@ -1162,10 +1384,14 @@ export function settingsSections(
           : row.id === "provider" || row.id === "credential"
             ? text(`${row.id}Description${identity.external ? "External" : ""}`)
             : text(`rows.${row.id}.description`, { key: formatKeySpec(bindings.collapseAll) })
+      const modified =
+        row.modified ??
+        (row.control.type === "boolean" || row.control.type === "enum" ? isRowModified(row) : false)
       return {
         ...row,
         label,
         description,
+        ...(modified ? { modified: true } : {}),
         value:
           values[row.id] ??
           (row.control.type === "boolean" ? text(`values.${row.value}`) : row.value),
@@ -1282,14 +1508,100 @@ export function applyTargetDefault(target: SettingsApplyTarget): string | boolea
       return NUMERIC_RENDER_KEYS.has(target.key)
         ? String(RENDER_DEFAULTS[target.key])
         : (RENDER_DEFAULTS[target.key] as boolean)
+    case "autosuggest":
+      return target.key === "local"
+    case "sandbox":
+      return false
   }
 }
 
-/** The next value when cycling an enum row by `delta` (wraps). */
+/** True when a boolean/enum row's active value differs from its product default. */
+export function isRowModified(row: SettingsRow): boolean {
+  if (row.modified) return true
+  const c = row.control
+  if (c.type !== "boolean" && c.type !== "enum") return false
+  const def = applyTargetDefault(c.apply)
+  if (def === undefined) return false
+  return c.current !== def
+}
+
+/** The next value when cycling an enum row by `delta` (wraps). When `current`
+ * is a hand-edited number outside `options`, steps to the nearest numeric
+ * neighbor in direction `delta` instead of jumping back to index 0. */
 export function cycleEnum(options: string[], current: string, delta: number): string {
   if (options.length === 0) return current
   const at = options.indexOf(current)
-  const from = at < 0 ? 0 : at
-  const next = (((from + delta) % options.length) + options.length) % options.length
+  if (at >= 0) {
+    const next = (((at + delta) % options.length) + options.length) % options.length
+    return options[next]
+  }
+  const curNum = Number(current)
+  const nums = options.map((o) => Number(o))
+  if (current.trim() !== "" && Number.isFinite(curNum) && nums.every((n) => Number.isFinite(n))) {
+    if (delta > 0) {
+      const idx = nums.findIndex((n) => n > curNum)
+      const base = idx >= 0 ? idx : 0
+      return options[(((base + delta - 1) % options.length) + options.length) % options.length]
+    }
+    if (delta < 0) {
+      let idx = -1
+      for (let i = nums.length - 1; i >= 0; i--) {
+        if (nums[i] < curNum) {
+          idx = i
+          break
+        }
+      }
+      const base = idx >= 0 ? idx : options.length - 1
+      return options[(((base + delta + 1) % options.length) + options.length) % options.length]
+    }
+    return current
+  }
+  const next = (((0 + delta) % options.length) + options.length) % options.length
   return options[next]
+}
+
+/** Filter rows across all settings sections by query, reusing the TUI's shared
+ * `filterRowsByQuery` matcher. */
+export function filterSettingsRows(
+  sections: readonly SettingsSectionView[],
+  query: string
+): SettingsSearchHit[] {
+  const flat: SettingsSearchHit[] = []
+  sections.forEach((section, sectionIndex) => {
+    section.rows.forEach((row, rowIndex) => {
+      flat.push({
+        sectionIndex,
+        sectionId: section.id,
+        sectionTitle: section.title,
+        rowIndex,
+        row,
+      })
+    })
+  })
+  return filterRowsByQuery(
+    flat,
+    query,
+    (hit) =>
+      `${hit.sectionTitle} ${hit.sectionId} ${hit.row.id} ${hit.row.label} ${hit.row.value} ${hit.row.description ?? ""}`
+  )
+}
+
+/** Resolve `/settings <arg>` into either a direct section jump or a cross-section
+ * initial search query. */
+export function resolveSettingsEntryTarget(
+  sections: readonly SettingsSectionView[],
+  args: string
+): { section: number; query: string } {
+  const trimmed = args.trim()
+  if (!trimmed) return { section: 0, query: "" }
+  const needle = trimmed.toLowerCase()
+  const exact = sections.findIndex(
+    (s) => s.id.toLowerCase() === needle || s.title.toLowerCase() === needle
+  )
+  if (exact >= 0) return { section: exact, query: "" }
+  const prefix = sections.findIndex(
+    (s) => s.id.toLowerCase().startsWith(needle) || s.title.toLowerCase().startsWith(needle)
+  )
+  if (prefix >= 0) return { section: prefix, query: "" }
+  return { section: 0, query: trimmed }
 }

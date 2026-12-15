@@ -429,12 +429,30 @@ describe("buildCliLimits", () => {
 })
 
 describe("nodeAuthedGet", () => {
-  it("fetches and returns the body text", async () => {
+  it("fetches with a timeout signal and returns the body text (P58)", async () => {
     const original = globalThis.fetch
-    globalThis.fetch = jest.fn(async () => ({ text: async () => "hello" })) as never
+    globalThis.fetch = jest.fn(async () => ({ ok: true, text: async () => "hello" })) as never
     try {
       expect(await nodeAuthedGet("https://x", { A: "b" })).toBe("hello")
-      expect(globalThis.fetch).toHaveBeenCalledWith("https://x", { headers: { A: "b" } })
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        "https://x",
+        expect.objectContaining({ headers: { A: "b" }, signal: expect.any(AbortSignal) })
+      )
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
+  it("throws on non-OK HTTP status codes (P58)", async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 502,
+      statusText: "Bad Gateway",
+      text: async () => "err",
+    })) as never
+    try {
+      await expect(nodeAuthedGet("https://x")).rejects.toThrow("HTTP 502")
     } finally {
       globalThis.fetch = original
     }

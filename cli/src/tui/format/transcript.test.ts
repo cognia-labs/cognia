@@ -13,7 +13,7 @@ describe("transcriptToCells", () => {
       { ts: 3, role: "system", content: "resumed" },
     ]
     expect(transcriptToCells(entries)).toEqual([
-      { id: "r0", kind: "user", text: "hi" },
+      { id: "r0", kind: "user", text: "hi", turn: 0 },
       { id: "r1", kind: "assistant", raw: "hello" },
       { id: "r2", kind: "notice", message: "resumed" },
     ])
@@ -27,8 +27,8 @@ describe("transcriptToCells", () => {
       { ts: 4, role: "assistant", content: "half done", meta: { interrupted: true } },
     ]
     expect(transcriptToCells(entries)).toEqual([
-      { id: "r0", kind: "user", text: "build it" },
-      { id: "r2", kind: "user", text: "again" },
+      { id: "r0", kind: "user", text: "build it", turn: 0 },
+      { id: "r2", kind: "user", text: "again", turn: 1 },
       { id: "r3", kind: "assistant", raw: "half done" },
     ])
   })

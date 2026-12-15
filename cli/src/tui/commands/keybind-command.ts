@@ -15,7 +15,7 @@ import {
   KEYBINDING_LABELS,
   findKeybindingConflicts,
   formatKeySpec,
-  parseKeySpec,
+  parseKeySequence,
   resolveKeybindings,
   type KeybindableAction,
 } from "../input/keybindings"
@@ -63,23 +63,28 @@ export function keybindHandler(ctx: CommandContext): CommandEffect {
     // Empty spec = reset to the built-in default.
     return { kind: "keybind", action, spec: "" }
   }
-  if (!parseKeySpec(spec)) {
+  if (!parseKeySequence(spec)) {
     return {
       kind: "notice",
-      message: `Invalid key "${spec}" — use ctrl/shift/alt + a single letter, e.g. ctrl+g`,
+      message: `Invalid key "${spec}" — use ctrl/shift/alt + a single letter, or a two-step chord like "ctrl+x n"`,
     }
   }
-  // Refuse a rebind that would collide with another action's binding — otherwise
-  // the first action in KEYBINDABLE_ACTIONS would silently win the key.
+  // Refuse a rebind that would collide with another action's binding or with the
+  // leader of a two-step binding — otherwise the first action in
+  // KEYBINDABLE_ACTIONS, or the single key over a whole chord family, would
+  // silently win.
   const next = { ...bindings, [action]: spec }
   const conflicts = findKeybindingConflicts(next)
   const key = formatKeySpec(spec)
   const clash = conflicts[key]?.filter((a) => a !== action) ?? []
   if (clash.length > 0) {
     const names = clash.map((a) => KEYBINDING_LABELS[a]).join(", ")
+    const leads = clash.some((a) => formatKeySpec(next[a]) !== key)
     return {
       kind: "notice",
-      message: `${key} is already bound to ${names} — pick another key, or reset that action with /keybind ${clash[0]} default first.`,
+      message: leads
+        ? `${key} starts the shortcuts for ${names} — binding it alone would make them unreachable. Pick another key.`
+        : `${key} is already bound to ${names} — pick another key, or reset that action with /keybind ${clash[0]} default first.`,
     }
   }
   return { kind: "keybind", action, spec }

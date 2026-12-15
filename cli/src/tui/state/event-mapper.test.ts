@@ -10,8 +10,11 @@ import {
   captureEventToActions,
   canonicalEnvelopeToActions,
   classifyCanonicalEvent,
+  hostStateSnapshotToActions,
+  createAttachedProjection,
   toolCallKey,
 } from "./event-mapper"
+import { createEmptyHostStateSession, hostStateDigest } from "@cognia/agent-config-types/host-state"
 import {
   CANONICAL_AGENT_EVENT_KINDS,
   type AgentEventEnvelope,
@@ -494,5 +497,113 @@ describe("canonicalEnvelopeToActions", () => {
         summary: "future-secret-event",
       },
     ])
+  })
+
+  it("reconciles settled and pending tool-approval decisions from a HostState snapshot (F08)", () => {
+    const state = {
+      ...createEmptyHostStateSession("target-a", "s1"),
+      revision: 4,
+      decisions: [
+        {
+          requestId: "req-done",
+          kind: "tool-approval" as const,
+          status: "resolved" as const,
+          label: "bash",
+          requestedAt: 1,
+        },
+        {
+          requestId: "req-open",
+          kind: "tool-approval" as const,
+          status: "pending" as const,
+          label: "write_file",
+          requestedAt: 2,
+        },
+      ],
+    }
+    const actions = hostStateSnapshotToActions({
+      channel: state.channel,
+      hostId: "host-a",
+      hostGeneration: 1,
+      cutHostSeq: 9,
+      revision: 4,
+      digest: hostStateDigest(state),
+      state,
+    })
+    expect(actions).toEqual([
+      { type: "REMOTE_PERMISSION_RESOLVED", requestId: "req-done" },
+      expect.objectContaining({
+        type: "OVERLAY_OPEN",
+        overlay: expect.objectContaining({
+          kind: "permission",
+          req: expect.objectContaining({
+            requestId: "req-open",
+            sessionId: "s1",
+            toolName: "write_file",
+          }),
+        }),
+      }),
+    ])
+  })
+
+  it("attached approval summaries cannot allow and the next request survives earlier acknowledgements", () => {
+    const state = createEmptyHostStateSession("target-a", "s1")
+    state.decisions = ["a", "b"].map((requestId) => ({
+      requestId,
+      kind: "tool-approval",
+      status: "pending",
+      label: "write_file",
+      requestedAt: 1,
+    }))
+    const dispatch = jest.fn()
+    const projection = createAttachedProjection(dispatch)
+    projection.snapshot({
+      channel: state.channel,
+      hostId: "host",
+      hostGeneration: 1,
+      cutHostSeq: 0,
+      revision: 0,
+      digest: hostStateDigest(state),
+      state,
+    })
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "OVERLAY_OPEN",
+        overlay: expect.objectContaining({
+          req: expect.objectContaining({ requestId: "a" }),
+          choices: [expect.objectContaining({ value: "deny" })],
+        }),
+      })
+    )
+    projection.agent(
+      envelope({
+        kind: "permission-request",
+        requestId: "b",
+        toolName: "write_file",
+        input: { path: "foo" },
+      })
+    )
+    projection.resolve("a")
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "OVERLAY_OPEN",
+        overlay: expect.objectContaining({
+          req: expect.objectContaining({ requestId: "b", input: { path: "foo" } }),
+        }),
+      })
+    )
+    dispatch.mockClear()
+    projection.resolve("a")
+    expect(dispatch).not.toHaveBeenCalled()
+    projection.resolve("b")
+    dispatch.mockClear()
+    projection.agent(
+      envelope({
+        kind: "permission-request",
+        requestId: "b",
+        toolName: "write_file",
+        input: { path: "foo" },
+      })
+    )
+    expect(dispatch).not.toHaveBeenCalled()
   })
 })

@@ -16,6 +16,7 @@ import {
 import { isModelLifecycleAllowed } from "@cognia/provider-types/model-catalog"
 import { getCachedOpenRouterCatalogModels } from "@cognia/provider-core/providers/openrouter-catalog-sync"
 
+import { formatTokens } from "../format/usage"
 import type { ResolvedConfig } from "../../config/schema"
 
 /**
@@ -29,14 +30,11 @@ export function formatModelOptionLabel(modelId: string, providerId: string): str
   return name && name !== modelId ? `${name} · ${modelId}` : modelId
 }
 
-/** Compact "200K" / "1M" context-window label. */
+/** Compact "200K" / "1M" context-window label, reusing {@link formatTokens}. */
 function formatContextWindow(tokens: number): string {
-  if (tokens >= 1_000_000) {
-    const v = tokens / 1_000_000
-    return `${Number.isInteger(v) ? v : v.toFixed(1)}M`
-  }
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`
-  return String(tokens)
+  return formatTokens(tokens)
+    .replace(/\.0([kM])$/, "$1")
+    .toUpperCase()
 }
 
 /**

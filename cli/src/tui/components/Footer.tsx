@@ -18,6 +18,7 @@ import {
   buildStatusBar,
   fitStatusSegments,
   fittedStatusWidth,
+  invalidateGitBranchCache,
   readGitBranch,
   resolveSegments,
   type StatusSegmentView,
@@ -87,6 +88,7 @@ function FooterImpl({
   totals,
   turnStatus,
   gitBranch,
+  gitRefreshKey,
   contextWindow,
   rateLimits,
   planTitle,
@@ -103,6 +105,9 @@ function FooterImpl({
   /** Pre-resolved git branch; when omitted it is read from `<cwd>/.git/HEAD`
    * only if the `git` segment is enabled. Injected by tests. */
   gitBranch?: string | null
+  /** Monotonic key (turn completion / `!` command completion) that invalidates
+   * and re-reads `.git/HEAD` so branch switches show up live (P22). */
+  gitRefreshKey?: number | string
   /** Per-model context window (from the catalog) for the `ctx` segment. */
   contextWindow?: number
   /** Live API rate-limit reading for the `ratelimit` segment. */
@@ -127,10 +132,12 @@ function FooterImpl({
   const busy = turnStatus !== "idle"
   const segmentsConfig = React.useMemo(() => resolveSegments(config), [config])
   const wantsGit = segmentsConfig.includes("git")
-  const git = React.useMemo(
-    () => (gitBranch !== undefined ? gitBranch : wantsGit ? readGitBranch(config.cwd) : null),
-    [gitBranch, wantsGit, config.cwd]
-  )
+  const git = React.useMemo(() => {
+    if (gitBranch !== undefined) return gitBranch
+    if (!wantsGit) return null
+    if (gitRefreshKey !== undefined) invalidateGitBranchCache(config.cwd)
+    return readGitBranch(config.cwd)
+  }, [gitBranch, wantsGit, config.cwd, gitRefreshKey])
   const allSegments = React.useMemo(
     () =>
       buildStatusBar({

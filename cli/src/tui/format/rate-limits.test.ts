@@ -118,6 +118,27 @@ describe("rateLimitResetText", () => {
   it("returns null when there is no reset", () => {
     expect(rateLimitResetText(null, NOW)).toBeNull()
   })
+
+  it("parses numeric seconds, duration strings, and OpenAI/IETF rate-limit headers accurately (P36)", () => {
+    expect(parseResetAt("60", NOW)).toBe(NOW + 60_000)
+    expect(parseResetAt("5", NOW)).toBe(NOW + 5_000)
+    expect(parseResetAt("3600", NOW)).toBe(NOW + 3_600_000)
+    expect(parseResetAt("1m30s", NOW)).toBe(NOW + 90_000)
+    expect(parseResetAt("500ms", NOW)).toBe(NOW + 500)
+    const openai = parseRateLimitHeaders(
+      {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "25",
+        "x-ratelimit-reset-requests": "1m30s",
+      },
+      NOW
+    )
+    expect(openai?.meters[0]).toMatchObject({
+      kind: "requests",
+      usedPct: 75,
+      resetAt: NOW + 90_000,
+    })
+  })
 })
 
 describe("rateLimitRightLabel", () => {

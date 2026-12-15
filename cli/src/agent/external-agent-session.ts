@@ -252,6 +252,7 @@ export interface ExternalAgentSessionManager {
     agentId: string
   ) => import("@/types/agent/external-agent").AcpCapabilities | undefined
   addAgent(config: ExternalAgentConfig): Promise<unknown>
+  compactSession?(agentId: string, sessionId: string, options?: { focus?: string }): Promise<void>
   execute(
     agentId: string,
     prompt: string,
@@ -355,6 +356,7 @@ function readLiveThinkingLevels(
 export interface ExternalAgentSessionParams {
   config: ResolvedConfig
   sessionId?: string
+  sessionKind?: import("@cognia/agent-config-types").SessionKind
   home?: string
   manager?: ExternalAgentSessionManager
   transcriptFs?: TranscriptFs
@@ -703,6 +705,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
     createCliContextAssembler({
       config: params.config,
       sessionId,
+      sessionKind: params.sessionKind,
       home,
       now,
       resolveMcpServers,
@@ -2119,12 +2122,19 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
         pendingRuntimeEvents.splice(0).forEach((event) => handleRuntimeEvent?.(event))
       }
     },
-    invalidateOptions() {
+    async compact(focus) {
+      if (closed || !externalSessionId)
+        throw new Error("Nothing to compact yet — send a message first.")
+      if (!manager.compactSession) throw new Error("This backend cannot compact a session.")
+      await manager.compactSession(agentId, externalSessionId, focus ? { focus } : undefined)
+    },
+    invalidateOptions(patch) {
       // Re-resolve the whole Cognia context. Whether that merely changes the
       // next turn's payload or forces a protocol-session restart is decided by
       // the context version in `reconcile`, so `/mcp`, `/mode`, `/skill` and a
       // system-prompt edit all land in the right layer without special cases.
-      assembler.invalidate()
+      assembler.invalidate(patch)
+      if (patch) params = { ...params, config: { ...params.config, ...patch } }
       markSessionMcpPending(sessionId)
       mcpServers = undefined
       skillsAnnounced = false

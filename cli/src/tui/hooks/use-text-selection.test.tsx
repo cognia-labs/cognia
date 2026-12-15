@@ -2,11 +2,11 @@ import React from "react"
 import { act, render } from "@testing-library/react"
 
 import { useTextSelection, type UseTextSelectionArgs } from "./use-text-selection"
-import type { FrameBuffer } from "../selection/frame-buffer"
+import type { FrameBuffer, FrameDirtyRows } from "../selection/frame-buffer"
 import type { SelectionController } from "../selection/selection-controller"
 
 function fakeFrames(lines: string[] = ["hello world"]): FrameBuffer & { emitFrame: () => void } {
-  const listeners = new Set<() => void>()
+  const listeners = new Set<(dirtyRows: FrameDirtyRows) => void>()
   return {
     stdout: null as never,
     frame: () => lines,
@@ -17,7 +17,7 @@ function fakeFrames(lines: string[] = ["hello world"]): FrameBuffer & { emitFram
       return () => void listeners.delete(cb)
     },
     emitFrame: () => {
-      for (const cb of listeners) cb()
+      for (const cb of listeners) cb("all")
     },
   }
 }

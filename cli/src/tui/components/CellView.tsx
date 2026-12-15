@@ -10,26 +10,20 @@ import { Spinner } from "./Spinner"
 import { Markdown } from "./Markdown"
 import { DiffView } from "./DiffView"
 import { useTheme } from "../theme/context"
-import { useRenderPrefs } from "../render/context"
+import { useRenderPrefs, useScreenReader } from "../render/context"
+import { useGraphicsProtocol, useGraphicsSink } from "../render/graphics-sink"
 import { useElapsedSeconds } from "../render/use-elapsed-seconds"
 import { sanitizeCell } from "../render/sanitize-cell"
-import { commandIsAutoApprovable } from "../../agent/command-approval"
-import { diffFilePath, formatEditDiff, tailDiffPreview } from "../markdown/diff"
+import {
+  describeContentPart,
+  prepareToolResultBody,
+  resolveToolCardModel,
+} from "../render/cell-view-model"
 import { stringWidth, truncateToWidth } from "../markdown/width"
-import { langFromPath } from "../markdown/highlight"
-import { renderResultLines, toolResultLang } from "../format/result-render"
+import { toolResultLang } from "../format/result-render"
+import { extractResultImages, type ExtractedImage } from "../format/result-images"
+import { buildImageEscape, describeInlineImage } from "../format/terminal-graphics"
 import {
-  extractResultImages,
-  elideImageData,
-  formatBytes,
-  type ExtractedImage,
-} from "../format/result-images"
-import { buildImageEscape, detectGraphics } from "../format/terminal-graphics"
-import {
-  isDiffTool,
-  resultPreview,
-  toolResultPreviewText,
-  summarizeToolCall,
   toolFileLine,
   toolFilePath,
   toolGlyph,
@@ -40,26 +34,16 @@ import {
   selectVisibleTodos,
 } from "../format/tools"
 import {
-  describeToolResult,
   formatResultDescriptor,
-  isDetailDescriptor,
   type ResultTone,
   type ToolResultDescriptor,
 } from "../format/tool-result"
-import {
-  isSubagentTool,
-  subagentDispatchCount,
-  subagentName,
-  subagentTask,
-} from "../format/subagent"
-import { isContextTool } from "../format/context-group"
 import { planStats, planTitle } from "../runtime/plan"
 import { useCliTranslations } from "../i18n"
-import { fileUri } from "../runtime/editor"
+import { terminalFileHref } from "../runtime/editor"
 import { osc8Link, supportsHyperlinks } from "../markdown/hyperlink"
-import path from "node:path"
-import { pathToFileURL } from "node:url"
 import { userMessageSpans } from "../render/cell-terminal-block"
+import { defaultStyleColors, TerminalSpans } from "./TerminalSpans"
 import type {
   AssistantCell,
   Cell,
@@ -78,23 +62,21 @@ import type {
 
 function UserView({ cell }: { cell: UserCell }) {
   const theme = useTheme()
+  const screenReader = useScreenReader()
+  const hyperlinks = !screenReader && supportsHyperlinks(process.env)
+  const colors = defaultStyleColors(theme, { plain: undefined })
   return (
     <Box>
       <Text color={theme.userPrompt} bold>
         ›{" "}
       </Text>
       <Text>
-        {userMessageSpans(cell.text).map((span, index) => (
-          <Text
-            key={index}
-            color={span.attachmentPath ? theme.accent : undefined}
-            underline={Boolean(span.attachmentPath)}
-          >
-            {span.attachmentPath && supportsHyperlinks(process.env)
-              ? osc8Link(pathToFileURL(path.resolve(span.attachmentPath)).href, span.text, true)
-              : span.text}
-          </Text>
-        ))}
+        <TerminalSpans
+          spans={userMessageSpans(cell.text)}
+          colors={colors}
+          hyperlinks={hyperlinks}
+          screenReader={screenReader}
+        />
       </Text>
     </Box>
   )
@@ -104,17 +86,27 @@ function AssistantView({ cell, columns }: { cell: AssistantCell; columns: number
   return <Markdown raw={cell.raw} columns={columns} />
 }
 
-function ThinkingView({ cell, columns }: { cell: ThinkingCell; columns: number }) {
+function ThinkingView({
+  cell,
+  columns,
+  forceExpanded = false,
+}: {
+  cell: ThinkingCell
+  columns: number
+  forceExpanded?: boolean
+}) {
   // `∴` (therefore) marks reasoning the way Claude Code / OpenCode do; the body
   // is rendered as markdown (reusing {@link Markdown}) so a model's structured
   // reasoning — lists, code, emphasis — reads properly when expanded.
   const theme = useTheme()
+  const t = useCliTranslations("cliUiCommon")
+  const collapsed = forceExpanded ? false : cell.collapsed
   return (
     <Box flexDirection="column">
       <Text color={theme.thinking} dimColor>
-        {cell.collapsed ? "▸" : "▾"} ∴ thinking
+        {collapsed ? "▸" : "▾"} ∴ {t("cell.thinking")}
       </Text>
-      {!cell.collapsed && (
+      {!collapsed && (
         <Box flexDirection="column" paddingLeft={2}>
           <Markdown raw={cell.text} columns={columns} />
         </Box>
@@ -130,10 +122,17 @@ const STATUS_ICON: Record<ToolCell["status"], string> = {
   cancelled: "○",
 }
 
-/** Generic cancellation text is lifecycle metadata, not useful tool output. */
-function isUserCancellationResult(cell: ToolCell): boolean {
-  if (cell.status !== "cancelled" || typeof cell.result !== "string") return false
-  return /^cancell?ed by user\.?$/i.test(cell.result.trim())
+function toolStatusColor(status: ToolCell["status"], theme: ReturnType<typeof useTheme>): string {
+  switch (status) {
+    case "running":
+      return theme.statusRunning
+    case "done":
+      return theme.statusDone
+    case "error":
+      return theme.statusError
+    case "cancelled":
+      return theme.muted
+  }
 }
 
 /** The leading status glyph for a tool/subagent card: an animated spinner while
@@ -185,10 +184,11 @@ function linkifyToolSummary(cell: ToolCell, summary: string): string {
   if (!summary) return summary
   const filePath = toolFilePath(cell.toolName, cell.input)
   if (!filePath || !supportsHyperlinks(process.env)) return summary
-  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(process.cwd(), filePath)
-  const vscodeTerm = (process.env.TERM_PROGRAM ?? "").toLowerCase() === "vscode"
-  const line = toolFileLine(cell.toolName, cell.input)
-  return osc8Link(fileUri(abs, line, vscodeTerm ? "vscode" : "generic"), summary, true)
+  return osc8Link(
+    terminalFileHref(filePath, toolFileLine(cell.toolName, cell.input)),
+    summary,
+    true
+  )
 }
 
 /** Colour of a result chip by tone. Neutral chips stay dim so a settled card
@@ -248,104 +248,92 @@ function CardBody({ children }: { children: React.ReactNode }) {
   )
 }
 
-function ToolView({ cell, columns }: { cell: ToolCell; columns: number }) {
+/**
+ * Unified presentation for both regular tool cards and delegated sub-agent
+ * dispatches (`task` / `dispatch_agent` / `agent`). All business rules live in
+ * {@link resolveToolCardModel} so Ink scrollback and fullscreen blocks agree.
+ */
+function ToolView({
+  cell,
+  columns,
+  forceExpanded = false,
+}: {
+  cell: ToolCell
+  columns: number
+  forceExpanded?: boolean
+}) {
   const theme = useTheme()
-  const STATUS_COLOR: Record<ToolCell["status"], string> = {
-    running: theme.statusRunning,
-    done: theme.statusDone,
-    error: theme.statusError,
-    cancelled: theme.muted,
-  }
-  const summary = summarizeToolCall(cell.toolName, cell.input)
-  const hasUsefulResult = cell.result != null && !isUserCancellationResult(cell)
+  const collapsed = forceExpanded ? false : cell.collapsed
+  const model = resolveToolCardModel(cell, !collapsed)
   // Make the file path a clickable OSC-8 hyperlink so a Ctrl/Cmd-click opens it
   // in the editor (vscode://file inside a VS Code terminal, else file://). Only
   // on terminals with confirmed OSC-8 support: the link bytes are zero-width, so
   // the displayed text and column math are unchanged.
-  const summaryDisplay = linkifyToolSummary(cell, summary)
-  const diff = isDiffTool(cell.toolName) ? formatEditDiff(cell.toolName, cell.input) : []
-  const diffLang = diff.length > 0 ? langFromPath(diffFilePath(cell.input) ?? "") : undefined
-  // A large diff keeps its tail, not its head — the newest content of a big
-  // write/edit lives at the end, and the card stays bounded.
-  const diffPreview = tailDiffPreview(diff)
-  // One descriptor answers "what did this produce" for both TUI renderers and
-  // for the web row, so the same call reads the same everywhere.
-  const descriptor = describeToolResult(cell)
-  const chip = descriptor && !isDetailDescriptor(descriptor) ? descriptor : null
-  // A read-only shell command that succeeded renders as a compact title-only
-  // card — the header already carries the command and the result-size chip, so
-  // an extra preview line is noise. Errors and unrecognized commands keep the
-  // detail row; expansion still reveals the full output.
-  const compactShell = cell.status === "done" && commandIsAutoApprovable(cell.toolName, cell.input)
-  // A failure's first line, and the first line of a result whose header chip
-  // only carries a size. Both land under the header where they have room.
-  const detail =
-    descriptor && isDetailDescriptor(descriptor)
-      ? { text: formatResultDescriptor(descriptor), tone: descriptor.tone }
-      : cell.collapsed &&
-          cell.status === "done" &&
-          cell.result != null &&
-          !compactShell &&
-          // A context tool's chip already says how much came back, and the first
-          // line of a file or a match list adds nothing. Preview the tools whose
-          // output IS the answer (a shell command, an MCP call) instead.
-          !isContextTool(cell.toolName)
-        ? { text: resultPreview(cell.result), tone: "neutral" as ResultTone }
-        : null
-  // A diff renders whether or not the card is collapsed, so only a hidden result
-  // body makes the card collapsible. Showing a caret next to an always-visible
-  // diff would advertise an expansion that reveals nothing.
-  const collapsible = diff.length === 0 && hasUsefulResult
-  // Some protocol adapters supply neither a usable input summary nor a result.
-  // Say so, instead of reducing a settled card to a bare tool name.
-  const missingDetails =
-    (cell.status === "done" || cell.status === "error") && !summary && !chip && !detail?.text
-      ? cell.status === "error"
-        ? "failed · no error details"
-        : "completed · no details"
-      : ""
+  const summaryDisplay = model.subagent ? "" : linkifyToolSummary(cell, model.summary)
   return (
     <Box flexDirection="column">
       <Text>
-        <StatusGlyph status={cell.status} color={STATUS_COLOR[cell.status]} />
-        <Disclosure shown={collapsible} collapsed={cell.collapsed} />
-        <ToolBadge toolName={cell.toolName} />
-        <Text color={theme.muted}>{toolGlyph(cell.toolName)} </Text>
-        {/* Label from the protocol when there is one, canonical name otherwise.
-            `cell.toolName` still drives every formatter above. */}
-        <Text bold>{cell.displayTitle ?? toolHeaderLabel(cell.toolName)}</Text>
-        {summary ? <Text color={theme.text}> {summaryDisplay}</Text> : null}
-        {cell.status === "cancelled" ? <Text color={theme.muted}> · stopped</Text> : null}
+        <StatusGlyph status={cell.status} color={toolStatusColor(cell.status, theme)} />
+        <Disclosure shown={model.collapsible} collapsed={collapsed} />
+        {model.subagent ? (
+          <>
+            <Text color={theme.accent} bold>
+              ◆ {model.subagent.name}
+            </Text>
+            <Text color={theme.muted} dimColor={cell.status !== "cancelled"}>
+              {" "}
+              {model.subagent.kindLabel} · {model.subagent.statusLabel}
+            </Text>
+          </>
+        ) : (
+          <>
+            <ToolBadge toolName={cell.toolName} />
+            <Text color={theme.muted}>{toolGlyph(cell.toolName)} </Text>
+            {/* Label from the protocol when there is one, canonical name otherwise.
+                `cell.toolName` still drives every formatter above. */}
+            <Text bold>{cell.displayTitle ?? toolHeaderLabel(cell.toolName)}</Text>
+            {model.summary ? <Text color={theme.text}> {summaryDisplay}</Text> : null}
+            {cell.status === "cancelled" ? <Text color={theme.muted}> · stopped</Text> : null}
+          </>
+        )}
         <ElapsedHint status={cell.status} />
-        {chip ? <ResultChip descriptor={chip} /> : null}
-        {missingDetails ? (
+        {model.chip ? <ResultChip descriptor={model.chip} /> : null}
+        {model.missingDetails ? (
           <Text color={cell.status === "error" ? theme.danger : theme.muted} dimColor>
             {" "}
-            · {missingDetails}
+            · {model.missingDetails}
           </Text>
         ) : null}
       </Text>
-      {cell.collapsed && detail?.text ? (
+      {model.subagent?.task ? (
         <Box paddingLeft={2}>
-          <Text color={detail.tone === "error" ? theme.danger : theme.text}>↳ {detail.text}</Text>
+          <Text color={theme.muted}>{model.subagent.task}</Text>
         </Box>
       ) : null}
-      {diffPreview.lines.length > 0 ? (
+      {collapsed && model.detail ? (
+        <Box paddingLeft={2}>
+          <Text color={model.detail.tone === "error" ? theme.danger : theme.text}>
+            ↳ {model.detail.text}
+          </Text>
+        </Box>
+      ) : null}
+      {model.diffPreview.lines.length > 0 ? (
         <CardBody>
-          {diffPreview.hidden > 0 ? (
+          {model.diffPreview.hidden > 0 ? (
             <Text color={theme.muted} dimColor>
-              {`    ⋯ ${diffPreview.hidden} earlier line${diffPreview.hidden === 1 ? "" : "s"} truncated`}
+              {`    ⋯ ${model.diffPreview.hidden} earlier line${model.diffPreview.hidden === 1 ? "" : "s"} truncated`}
             </Text>
           ) : null}
-          <DiffView diff={diffPreview.lines} lang={diffLang} />
+          <DiffView diff={model.diffPreview.lines} lang={model.diffLang} />
         </CardBody>
       ) : null}
-      {!cell.collapsed && diff.length === 0 && hasUsefulResult ? (
+      {!collapsed && model.diff.length === 0 && model.hasUsefulResult ? (
         <CardBody>
           <ToolResult
             columns={columns}
             result={cell.result}
-            lang={toolResultLang(cell.toolName, cell.input)}
+            input={cell.input}
+            lang={model.subagent ? undefined : toolResultLang(cell.toolName, cell.input)}
           />
         </CardBody>
       ) : null}
@@ -360,45 +348,69 @@ function ToolView({ cell, columns }: { cell: ToolCell; columns: number }) {
  */
 function ToolResult({
   result,
+  input,
   lang,
   columns,
 }: {
   result: unknown
+  input?: Record<string, unknown>
   lang?: string
   columns: number
 }) {
   const images = extractResultImages(result)
-  if (images.length === 0) return <ResultBody columns={columns} result={result} lang={lang} />
+  if (images.length === 0) {
+    return <ResultBody columns={columns} result={result} input={input} lang={lang} />
+  }
   return (
     <Box flexDirection="column">
-      <ToolImages images={images} />
-      <ResultBody columns={columns} result={elideImageData(result)} lang={lang} />
+      <ToolImages images={images} columns={columns} />
+      <ResultBody columns={columns} result={result} input={input} lang={lang} />
     </Box>
   )
 }
 
 /**
- * Renders the image blocks pulled out of a tool result. On a graphics-capable
- * terminal (iTerm2 / kitty / WezTerm) each image is emitted as an inline escape
- * sequence — the transcript is written once (`<Static>`), so the bytes reach the
- * terminal verbatim. Elsewhere it degrades to a one-line placeholder so the user
- * at least knows an image came back (instead of a base64 wall).
+ * Renders the image blocks pulled out of a tool result in `<Static>` scrollback.
+ * On a graphics-capable terminal backed by {@link GraphicsTokenRegistry}, each
+ * image registers a bounded Kitty/iTerm2 escape and emits an Ink-safe OSC-8
+ * sentinel rewritten to raw graphics bytes right before hitting stdout (bypassing
+ * Ink ≥7/8's APC/OSC-1337 stripping). Elsewhere it degrades cleanly to a one-line
+ * placeholder instead of dumping base64.
  */
-function ToolImages({ images }: { images: ExtractedImage[] }) {
+function ToolImages({ images, columns }: { images: ExtractedImage[]; columns: number }) {
   const theme = useTheme()
-  const protocol = detectGraphics(process.env)
+  const screenReader = useScreenReader()
+  const sink = useGraphicsSink()
+  const protocol = useGraphicsProtocol(screenReader)
+  const env = sink.env ?? process.env
+  const maxCols = Math.max(4, Math.min(60, columns - 4))
   return (
     <Box flexDirection="column">
       {images.map((img, i) => {
+        const desc = describeInlineImage(img, screenReader ? "none" : protocol, { maxCols })
         const seq =
-          protocol === "none"
-            ? null
-            : buildImageEscape(protocol, Buffer.from(img.data, "base64"), `image-${i}`)
-        if (seq) return <Text key={i}>{seq}</Text>
+          !screenReader && sink.tokenRegistry && desc.inline
+            ? buildImageEscape(protocol, desc.buffer, `image-${i}`, {
+                mediaType: img.mediaType,
+                maxCols: desc.cols,
+                maxRows: desc.rows,
+                env,
+              })
+            : null
+        if (seq && sink.tokenRegistry) {
+          const sentinel = sink.tokenRegistry.register(seq)
+          return (
+            <Box key={i} flexDirection="column">
+              <Text color={theme.muted} dimColor>
+                {desc.caption}
+              </Text>
+              <Text>{sentinel}</Text>
+            </Box>
+          )
+        }
         return (
           <Text key={i} color={theme.muted} dimColor>
-            🖼 image ({img.mediaType}, {formatBytes(img.bytes)}) — inline display needs
-            iTerm2/kitty/WezTerm
+            {desc.fallbackLine}
           </Text>
         )
       })}
@@ -414,44 +426,33 @@ function ToolImages({ images }: { images: ExtractedImage[] }) {
  */
 function ResultBody({
   result,
+  input,
   lang,
   columns,
 }: {
   result: unknown
+  input?: Record<string, unknown>
   lang?: string
   columns: number
 }) {
   const theme = useTheme()
   const prefs = useRenderPrefs()
-  const text = toolResultPreviewText(result)
-  if (!text) return null
-
-  const totalLines = text.split("\n").length
-  const colored = prefs.syntaxHighlightInline && Boolean(lang)
-  const tooBig = totalLines > prefs.pagerThresholdLines
-  const maxLines = tooBig ? Math.min(prefs.toolResultMaxLines, 20) : prefs.toolResultMaxLines
-
-  const bodyWidth = Math.max(
-    1,
-    columns - 4 - (prefs.fileLineNumbers ? String(totalLines).length + 3 : 0)
-  )
-  const rawLines = text.split("\n")
-  const visibleLines = rawLines.slice(0, maxLines > 0 ? maxLines : rawLines.length)
-  const fittedLines = visibleLines.map((line) => truncateToWidth(line, bodyWidth))
-  const clipped = fittedLines.some((line, index) => line !== visibleLines[index])
-  const rendered = renderResultLines(fittedLines.join("\n"), {
+  const body = prepareToolResultBody({
+    result,
+    input,
     lang,
-    highlight: prefs.syntaxHighlightInline,
-    lineNumbers: prefs.fileLineNumbers,
+    prefs,
     palette: theme,
-    maxLines,
+    maxWidth: columns,
+    gutterWidth: 4,
+    preview: true,
   })
+  if (!body) return null
 
-  const hiddenLines = totalLines - rendered.lines.length
   return (
     <Box flexDirection="column">
-      {rendered.lines.map((line, i) =>
-        colored ? (
+      {body.lines.map((line, i) =>
+        body.colored ? (
           <Text key={i}>{line}</Text>
         ) : (
           <Text key={i} color={theme.text}>
@@ -459,84 +460,15 @@ function ResultBody({
           </Text>
         )
       )}
-      {clipped ? <Text color={theme.warning}>/expand · long lines shortened</Text> : null}
-      {tooBig ? (
+      {body.clipped ? <Text color={theme.warning}>/expand · long lines shortened</Text> : null}
+      {body.tooBig ? (
         <Text color={theme.warning} dimColor>
-          {`… ${totalLines} lines total — open full output: /expand`}
+          {`… ${body.totalLines} lines total — open full output: /expand`}
         </Text>
-      ) : hiddenLines > 0 ? (
+      ) : body.hiddenLines > 0 ? (
         <Text color={theme.warning} dimColor>
-          {`… +${hiddenLines} more line${hiddenLines === 1 ? "" : "s"} hidden — /expand`}
+          {`… +${body.hiddenLines} more line${body.hiddenLines === 1 ? "" : "s"} hidden — /expand`}
         </Text>
-      ) : null}
-    </Box>
-  )
-}
-
-const SUBAGENT_STATUS_LABEL: Record<ToolCell["status"], string> = {
-  running: "running",
-  done: "done",
-  error: "failed",
-  cancelled: "stopped",
-}
-
-/**
- * A sub-agent dispatch (`task` / `dispatch_agent` / `agent`) rendered as a
- * first-class, inline-indented unit — a `◆` marker, the agent's name, the task
- * it was handed, a status badge, and (when expanded) its reply. The data all
- * rides the normal {@link ToolCell} pipeline; this view just frames it like a
- * delegated agent instead of an opaque tool card.
- */
-function SubagentView({ cell, columns }: { cell: ToolCell; columns: number }) {
-  const theme = useTheme()
-  const STATUS_COLOR: Record<ToolCell["status"], string> = {
-    running: theme.statusRunning,
-    done: theme.statusDone,
-    error: theme.statusError,
-    cancelled: theme.muted,
-  }
-  const name = subagentName(cell.input)
-  const task = subagentTask(cell.input)
-  const dispatchCount = subagentDispatchCount(cell.input)
-  const hasUsefulResult = cell.result != null && !isUserCancellationResult(cell)
-  const descriptor = describeToolResult(cell)
-  const chip = descriptor && !isDetailDescriptor(descriptor) ? descriptor : null
-  const detail =
-    descriptor && isDetailDescriptor(descriptor)
-      ? { text: formatResultDescriptor(descriptor), tone: descriptor.tone }
-      : cell.collapsed && cell.status === "done" && cell.result != null
-        ? { text: resultPreview(cell.result), tone: "neutral" as ResultTone }
-        : null
-  return (
-    <Box flexDirection="column">
-      <Text>
-        <StatusGlyph status={cell.status} color={STATUS_COLOR[cell.status]} />
-        <Disclosure shown={hasUsefulResult} collapsed={cell.collapsed} />
-        <Text color={theme.accent} bold>
-          ◆ {name}
-        </Text>
-        <Text color={theme.muted} dimColor={cell.status !== "cancelled"}>
-          {" "}
-          {dispatchCount > 1 ? `parallel batch · ${dispatchCount} agents` : "subagent"} ·{" "}
-          {SUBAGENT_STATUS_LABEL[cell.status]}
-        </Text>
-        <ElapsedHint status={cell.status} />
-        {chip ? <ResultChip descriptor={chip} /> : null}
-      </Text>
-      {task ? (
-        <Box paddingLeft={2}>
-          <Text color={theme.muted}>{task}</Text>
-        </Box>
-      ) : null}
-      {cell.collapsed && detail?.text ? (
-        <Box paddingLeft={2}>
-          <Text color={detail.tone === "error" ? theme.danger : theme.text}>↳ {detail.text}</Text>
-        </Box>
-      ) : null}
-      {!cell.collapsed && hasUsefulResult ? (
-        <CardBody>
-          <ToolResult columns={columns} result={cell.result} />
-        </CardBody>
       ) : null}
     </Box>
   )
@@ -618,16 +550,17 @@ function TodoView({
  * the persistent full text stays reachable via `/plan`. */
 function PlanView({ cell }: { cell: PlanCell }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiCommon")
   const { steps, lines } = planStats(cell.raw)
   const title = planTitle(cell.raw)
   const size = steps > 0 ? `${steps} step${steps === 1 ? "" : "s"}` : `${lines} lines`
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
       <Text color={theme.accent} bold>
-        📋 Plan ready for review
+        {t("cell.planReady")}
       </Text>
       <Text color={theme.muted} dimColor>
-        {`${title} · ${size} · review & approve below · full text via /plan`}
+        {`${title} · ${size} · ${t("cell.planHint")}`}
       </Text>
     </Box>
   )
@@ -685,22 +618,23 @@ function CommentaryView({ cell, columns }: { cell: CommentaryCell; columns: numb
 
 function ContentPartView({ cell }: { cell: ContentPartCell }) {
   const theme = useTheme()
-  const part = cell.part
-  switch (part.type) {
+  const desc = describeContentPart(cell.part, cell.partId)
+  switch (desc.type) {
     case "sources":
       return (
         <Box flexDirection="column">
           <Text color={theme.secondary} bold>
-            Sources ({part.sources.length})
+            {desc.header}
           </Text>
-          {part.sources.map((source, index) => {
-            const label = source.title ?? source.origin ?? source.url ?? source.id
+          {desc.sources.map((source) => {
             const display =
-              source.url && supportsHyperlinks(process.env) ? osc8Link(source.url, label) : label
+              source.safeUrl && supportsHyperlinks(process.env)
+                ? osc8Link(source.safeUrl, source.label)
+                : source.label
             return (
               <Text key={source.id} color={theme.muted}>
-                [{index + 1}] {display}
-                {typeof source.score === "number" ? ` · ${Math.round(source.score * 100)}%` : ""}
+                [{source.index}] {display}
+                {source.scoreLabel ? ` · ${source.scoreLabel}` : ""}
                 {source.snippet ? ` — ${source.snippet}` : ""}
               </Text>
             )
@@ -710,15 +644,11 @@ function ContentPartView({ cell }: { cell: ContentPartCell }) {
     case "file":
       return (
         <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
-          <Text bold>
-            File · {part.name}
-            {part.mediaType ? ` · ${part.mediaType}` : ""}
-            {typeof part.size === "number" ? ` · ${formatBytes(part.size)}` : ""}
-          </Text>
-          <Text color={theme.muted}>{part.uri}</Text>
-          {part.preview ? <Text>{part.preview}</Text> : null}
+          <Text bold>{desc.header}</Text>
+          <Text color={theme.muted}>{desc.uri}</Text>
+          {desc.preview ? <Text>{desc.preview}</Text> : null}
           <Text color={theme.accent} dimColor>
-            /open {cell.partId} · /view {cell.partId}
+            {desc.commandHint}
           </Text>
         </Box>
       )
@@ -726,34 +656,34 @@ function ContentPartView({ cell }: { cell: ContentPartCell }) {
       return (
         <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1}>
           <Text color={theme.accent} bold>
-            A2UI surface · {part.surfaceId}
+            {desc.header}
           </Text>
           <Text color={theme.muted}>
-            Source: {part.source} · open with /view {cell.partId}
+            {desc.sourceLabel} · open with {desc.commandHint}
           </Text>
         </Box>
       )
     case "artifact-ref":
       return (
         <Text color={theme.secondary}>
-          Artifact · {part.title ?? part.artifactId} · /view {cell.partId}
+          {desc.header} · {desc.commandHint}
         </Text>
       )
     case "canvas-ref":
       return (
         <Text color={theme.secondary}>
-          Canvas · {part.title ?? part.canvasId} · /open {cell.partId}
+          {desc.header} · {desc.commandHint}
         </Text>
       )
     case "custom":
       return (
         <Box flexDirection="column">
           <Text color={theme.secondary} bold>
-            {part.customType}
+            {desc.header}
           </Text>
-          <Text color={theme.muted}>{part.summary}</Text>
+          <Text color={theme.muted}>{desc.summary}</Text>
           <Text color={theme.accent} dimColor>
-            Structured fallback · /view {cell.partId}
+            {desc.commandHint}
           </Text>
         </Box>
       )
@@ -774,6 +704,7 @@ function CanonicalEventView({ cell }: { cell: CanonicalEventCell }) {
 
 function BashView({ cell }: { cell: BashCell }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiCommon")
   const color =
     cell.status === "error"
       ? theme.statusError
@@ -796,53 +727,50 @@ function BashView({ cell }: { cell: BashCell }) {
       ) : null}
       {cell.status === "running" ? (
         <Text color={theme.muted} dimColor>
-          {cell.background
-            ? "/bashes to view · kill · foreground"
-            : "Ctrl+C kill · Ctrl+B background"}
+          {cell.background ? t("cell.bashBgHint") : t("cell.bashFgHint")}
         </Text>
       ) : null}
     </Box>
   )
 }
 
-export function CellView({
+export const CellView = React.memo(function CellView({
   cell,
   columns = 80,
   todoMaxRows,
+  forceExpanded = false,
 }: {
   cell: Cell
   columns?: number
   todoMaxRows?: number
+  /** Expand collapsible cells (`tool` / `thinking`) without cloning `cell` (P21). */
+  forceExpanded?: boolean
 }) {
-  cell = sanitizeCell(cell)
-  switch (cell.kind) {
+  const safeCell = sanitizeCell(cell)
+  switch (safeCell.kind) {
     case "user":
-      return <UserView cell={cell} />
+      return <UserView cell={safeCell} />
     case "assistant":
-      return <AssistantView cell={cell} columns={columns} />
+      return <AssistantView cell={safeCell} columns={columns} />
     case "thinking":
-      return <ThinkingView cell={cell} columns={columns} />
+      return <ThinkingView cell={safeCell} columns={columns} forceExpanded={forceExpanded} />
     case "tool":
-      return isSubagentTool(cell.toolName) ? (
-        <SubagentView cell={cell} columns={columns} />
-      ) : (
-        <ToolView cell={cell} columns={columns} />
-      )
+      return <ToolView cell={safeCell} columns={columns} forceExpanded={forceExpanded} />
     case "todo":
-      return <TodoView cell={cell} columns={columns} maxRows={todoMaxRows} />
+      return <TodoView cell={safeCell} columns={columns} maxRows={todoMaxRows} />
     case "plan":
-      return <PlanView cell={cell} />
+      return <PlanView cell={safeCell} />
     case "error":
-      return <ErrorView cell={cell} />
+      return <ErrorView cell={safeCell} />
     case "notice":
-      return <NoticeView cell={cell} />
+      return <NoticeView cell={safeCell} />
     case "commentary":
-      return <CommentaryView cell={cell} columns={columns} />
+      return <CommentaryView cell={safeCell} columns={columns} />
     case "content-part":
-      return <ContentPartView cell={cell} />
+      return <ContentPartView cell={safeCell} />
     case "canonical-event":
-      return <CanonicalEventView cell={cell} />
+      return <CanonicalEventView cell={safeCell} />
     case "bash":
-      return <BashView cell={cell} />
+      return <BashView cell={safeCell} />
   }
-}
+})

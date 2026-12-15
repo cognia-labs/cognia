@@ -1,5 +1,7 @@
 /** @jest-environment node */
 import { execFileSync } from "node:child_process"
+import { mkdtempSync, rmSync } from "node:fs"
+import { join } from "node:path"
 import {
   cellToTerminalBlock,
   cellRenderRevision,
@@ -8,24 +10,47 @@ import {
   VERBATIM_RENDER_PREFS,
 } from "./cell-terminal-block"
 import { RENDER_DEFAULTS } from "../../config/schema"
+import { BUILTIN_THEMES } from "../theme/builtins"
 import { stringWidth } from "../markdown/width"
 import type { Cell, ToolCell } from "../state/types"
 
-function renderRealInkFixture(fixture: string): string {
-  const script = `
-    import {build} from 'esbuild';
-    import {spawnSync} from 'node:child_process';
-    import {cliEsbuildOptions} from './scripts/build/esbuild-shared.mjs';
-    const options=cliEsbuildOptions({root:process.cwd(),entry:'unused',outdir:process.cwd()+'/cli/src/tui/render',entryNames:'unused',banner:false});
-    const built=await build({...options,entryPoints:undefined,stdin:{contents:${JSON.stringify(fixture)},resolveDir:process.cwd(),sourcefile:'real-ink-task-check.tsx',loader:'tsx'},write:false,splitting:false,logLevel:'silent'});
-    const child=spawnSync(process.execPath,['--input-type=module'],{cwd:process.cwd()+'/cli',input:built.outputFiles[0].text,encoding:'utf8',timeout:20000,maxBuffer:8*1024*1024,env:{...process.env,CI:'',TERM:'xterm-256color',NO_COLOR:'1'}});
-    if(child.status!==0) throw new Error('Real Ink fixture failed: '+child.stderr+'\\n'+child.stdout);
-    process.stdout.write(child.stdout);
-  `
-  return execFileSync(process.execPath, ["--input-type=module"], {
-    input: script,
+it("uses the compact notice in a tiny viewport and keeps full text for export", () => {
+  const cell: Cell = {
+    id: "capture",
+    kind: "notice",
+    message: "Turn changes unavailable · The workspace helper is unavailable",
+    compactMessage: "The workspace helper is unavailable",
+  }
+  const tiny = cellToTerminalBlock(cell, { width: 19, verbose: false })
+  expect(tiny.plainText).toContain(cell.compactMessage)
+  expect(tiny.rowCount).toBeLessThanOrEqual(4)
+  expect(cellToTerminalBlock(cell, { width: 80, verbose: false }).plainText).toContain(cell.message)
+  expect(
+    cellToTerminalBlock(cell, { width: 19, verbose: false, prefs: VERBATIM_RENDER_PREFS }).plainText
+  ).toContain(cell.message)
+})
+
+// Scenario variants share code but still run in separate Node processes.
+const probes = new Map<string, string>()
+const probeDir = mkdtempSync(join(process.cwd(), "cli/node_modules/.real-ink-task-"))
+afterAll(() => rmSync(probeDir, { recursive: true, force: true }))
+
+function renderRealInkFixture(fixture: string, ...args: string[]): string {
+  let outfile = probes.get(fixture)
+  if (!outfile) {
+    outfile = join(probeDir, `task-${probes.size}.mjs`)
+    execFileSync(process.execPath, ["--input-type=module"], {
+      input: `import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs';
+        await bundleInkProbe(${JSON.stringify(outfile)}, ${JSON.stringify(fixture)});`,
+      timeout: 30_000,
+    })
+    probes.set(fixture, outfile)
+  }
+  return execFileSync(process.execPath, [outfile, ...args], {
+    cwd: join(process.cwd(), "cli"),
+    env: { ...process.env, CI: "", TERM: "xterm-256color", NO_COLOR: "1" },
     encoding: "utf8",
-    timeout: 30000,
+    timeout: 20_000,
     maxBuffer: 8 * 1024 * 1024,
   })
 }
@@ -186,7 +211,7 @@ it.each(["stream", "tool", "workflow", "slash", "approval", "task-error"])(
       import {tuiReducer} from './cli/src/tui/state/reducer';
       import {createInitialState} from './cli/src/tui/state/initial';
       import {DEFAULT_RESOLVED_CONFIG} from './cli/src/config/schema';
-      const scenario=${JSON.stringify(scenario)};
+      const scenario=process.argv[2];
       const rows=scenario==='slash'?9:scenario==='workflow'||scenario==='approval'?8:12;
       const initial=createInitialState({...DEFAULT_RESOLVED_CONFIG,cwd:'/work'},'real-layout');
       const base={...initial,cells:[{id:'user',kind:'user',text:'QUESTION'}]};
@@ -240,7 +265,7 @@ it.each(["stream", "tool", "workflow", "slash", "approval", "task-error"])(
       }
       console.log('real Ink '+scenario+' passed');
     `
-    expect(renderRealInkFixture(fixture)).toContain(`real Ink ${scenario} passed`)
+    expect(renderRealInkFixture(fixture, scenario)).toContain(`real Ink ${scenario} passed`)
   },
   35000
 )
@@ -297,7 +322,8 @@ describe("cellToTerminalBlock", () => {
       raw: "# Heading\n\n- [x] done\n- [ ] todo\n\n> quote\n\n| A | B |\n| - | - |\n| 你 | 🚀 |",
     }
     const block = cellToTerminalBlock(cell, { width: 20, verbose: false })
-    expect(block.plainText).toContain("# Heading")
+    expect(block.plainText).toContain("Heading")
+    expect(block.plainText).not.toContain("# Heading")
     expect(block.plainText).toContain("☑ done")
     expect(block.plainText).toContain("│ quote")
     expect(block.plainText).toContain("│ A  │ B  │")
@@ -492,6 +518,54 @@ describe("cellToTerminalBlock", () => {
     expect(block.lines[0].plain).not.toContain("Error: command failed")
     expect(block.plainText).toContain("↳ Error: command failed")
     expect(block.plainText).not.toContain("stack frame")
+  })
+
+  it("renders error detail above diff preview and explains missing details for bare settled tools", () => {
+    const failedEdit = cellToTerminalBlock(
+      {
+        id: "fe",
+        kind: "tool",
+        callKey: "fe",
+        toolName: "edit",
+        input: { file_path: "/a.ts", old_string: "before", new_string: "after" },
+        status: "error",
+        isError: true,
+        result: "old_string not found",
+        collapsed: true,
+      },
+      { width: 120, verbose: false }
+    )
+    expect(failedEdit.plainText).toContain("↳ old_string not found")
+    expect(failedEdit.plainText).toContain("+ after")
+
+    const bareDone = cellToTerminalBlock(
+      {
+        id: "bd",
+        kind: "tool",
+        callKey: "bd",
+        toolName: "read",
+        input: {},
+        status: "done",
+        collapsed: true,
+      },
+      { width: 120, verbose: false }
+    )
+    expect(bareDone.plainText).toContain("completed · no details")
+
+    const bareFailed = cellToTerminalBlock(
+      {
+        id: "bf",
+        kind: "tool",
+        callKey: "bf",
+        toolName: "git_log",
+        input: {},
+        status: "error",
+        isError: true,
+        collapsed: true,
+      },
+      { width: 120, verbose: false }
+    )
+    expect(bareFailed.plainText).toContain("failed · no error details")
   })
 
   it("frames a sub-agent dispatch as a delegated agent, not a tool card", () => {
@@ -934,5 +1008,160 @@ describe("fullscreen tool lifecycle boundaries", () => {
     )
     expect(block.plainText).toContain("stopped")
     expect(block.plainText).not.toContain("▾")
+  })
+
+  it("restores all 5 fullscreen rendering capabilities: headings h1-h6, strikethrough, inlineCodeBg, OSC-8 href, and inline images (P17)", () => {
+    const palette = {
+      ...BUILTIN_THEMES.cognia,
+      accent: "#d77757",
+      secondary: "#a78bfa",
+      info: "#60a5fa",
+      success: "#34d399",
+      warning: "#fbbf24",
+      danger: "#f87171",
+      muted: "#9ca3af",
+      text: "#e6e6e6",
+      heading1: "#ff0000",
+      heading2: "#00ff00",
+      heading3: "#0000ff",
+      inlineCode: "#f59e0b",
+      inlineCodeBg: "#1e293b",
+      link: "#38bdf8",
+      blockquote: "#94a3b8",
+      border: "#d77757",
+      borderSubtle: "#4b5563",
+      selected: "#d77757",
+      diffAdded: "#34d399",
+      diffRemoved: "#f87171",
+      statusRunning: "#fbbf24",
+      statusDone: "#34d399",
+      statusError: "#f87171",
+      thinking: "#9ca3af",
+      toolMcp: "#60a5fa",
+      toolPlugin: "#a78bfa",
+      codeKeyword: "#a78bfa",
+      codeString: "#34d399",
+      codeNumber: "#fbbf24",
+      codeComment: "#9ca3af",
+      codeFunction: "#60a5fa",
+      codeBuiltin: "#38bdf8",
+    }
+    const md = [
+      "# H1",
+      "## H2",
+      "### H3",
+      "#### H4",
+      "##### H5",
+      "",
+      "~~removed~~ `code` [Docs](https://example.com)",
+      "",
+      "- [x] completed task",
+    ].join("\n")
+    const block = cellToTerminalBlock(
+      { id: "p17-md", kind: "assistant", raw: md },
+      { width: 80, verbose: false, palette, hyperlinks: true }
+    )
+    const allSpans = block.lines.flatMap((l) => l.spans)
+    // No raw `#` markers on headings, distinct h1-h5 styling.
+    expect(block.plainText).not.toContain("# H1")
+    expect(allSpans.find((s) => s.text === "H1")).toMatchObject({
+      color: "#ff0000",
+      bold: true,
+      underline: true,
+    })
+    expect(allSpans.find((s) => s.text === "H4")).toMatchObject({
+      color: "#0000ff",
+      bold: true,
+      italic: true,
+    })
+    expect(allSpans.find((s) => s.text === "H5")).toMatchObject({
+      style: "muted",
+      italic: true,
+    })
+    // Strikethrough on ~~removed~~ and checked task item.
+    expect(allSpans.find((s) => s.text === "removed")).toMatchObject({ strikethrough: true })
+    expect(allSpans.find((s) => s.text.includes("completed task"))).toMatchObject({
+      strikethrough: true,
+    })
+    // inlineCodeBg background preserved.
+    expect(allSpans.find((s) => s.text === "code")).toMatchObject({ background: "#1e293b" })
+    // OSC-8 href carried on link span and noisy `(url)` dropped when hyperlinks=true.
+    expect(allSpans.find((s) => s.text === "Docs")).toMatchObject({
+      href: "https://example.com",
+    })
+    expect(block.plainText).not.toContain("(https://example.com)")
+
+    // Inline image placement reserved on expanded tool result with exact canvas rows.
+    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString(
+      "base64"
+    )
+    const imgBlock = cellToTerminalBlock(
+      tool({
+        toolName: "screenshot",
+        collapsed: false,
+        result: {
+          content: [
+            { type: "image", source: { type: "base64", media_type: "image/png", data: pngBase64 } },
+          ],
+        },
+      }),
+      { width: 80, verbose: true, palette, graphics: "kitty" }
+    )
+    expect(imgBlock.images).toHaveLength(1)
+    expect(imgBlock.images?.[0]).toMatchObject({ mediaType: "image/png", data: pngBase64 })
+    expect(imgBlock.images![0].rows).toBeGreaterThanOrEqual(2)
+    expect(imgBlock.rowCount).toBeGreaterThanOrEqual(
+      imgBlock.images![0].startRow + imgBlock.images![0].rows
+    )
+
+    // Narrow-width wrapping never duplicates image placements.
+    const narrowImgBlock = cellToTerminalBlock(
+      tool({
+        toolName: "screenshot",
+        collapsed: false,
+        result: {
+          content: [
+            { type: "image", source: { type: "base64", media_type: "image/png", data: pngBase64 } },
+          ],
+        },
+      }),
+      { width: 20, verbose: true, palette, graphics: "kitty" }
+    )
+    expect(narrowImgBlock.images).toHaveLength(1)
+
+    // OSC-8 parity on tool file summaries, user [Image N] badges, and sources content parts.
+    const fileToolBlock = cellToTerminalBlock(
+      tool({
+        toolName: "read",
+        input: { file_path: "/repo/a.ts", offset: 12 },
+        collapsed: true,
+      }),
+      { width: 80, verbose: false, palette, hyperlinks: true }
+    )
+    const fileSpan = fileToolBlock.lines.flatMap((l) => l.spans).find((s) => s.trustedHref)
+    expect(fileSpan?.href).toContain("/repo/a.ts")
+
+    const userImgBlock = cellToTerminalBlock(
+      { id: "u-img", kind: "user", text: 'check @"/tmp/shot.png"' },
+      { width: 80, verbose: false, palette, hyperlinks: true }
+    )
+    const userImgSpan = userImgBlock.lines.flatMap((l) => l.spans).find((s) => s.attachmentPath)
+    expect(userImgSpan?.trustedHref).toBe(true)
+    expect(userImgSpan?.href).toMatch(/^file:\/\//)
+
+    const sourcesBlock = cellToTerminalBlock(
+      {
+        id: "cp-src",
+        kind: "content-part",
+        partId: "src-1",
+        part: {
+          type: "sources",
+          sources: [{ id: "1", title: "Spec", url: "https://example.com/spec" }],
+        },
+      },
+      { width: 80, verbose: false, palette, hyperlinks: true }
+    )
+    const srcSpan = sourcesBlock.lines.flatMap((l) => l.spans).find((s) => s.href)
+    expect(srcSpan?.href).toBe("https://example.com/spec")
   })
 })

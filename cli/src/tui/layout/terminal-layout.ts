@@ -40,6 +40,8 @@ export function terminalLayout(columns: number, rows: number): TerminalLayoutBud
       composerRows: 2,
     }
   }
+  const dynamicComposerRows =
+    height <= 24 ? 3 : Math.max(3, Math.min(12, Math.floor(height * 0.25)))
   if (width < 100) {
     return {
       tier: "medium",
@@ -47,7 +49,7 @@ export function terminalLayout(columns: number, rows: number): TerminalLayoutBud
       showBanner: true,
       showMascot: true,
       showFooterHint: false,
-      composerRows: 3,
+      composerRows: dynamicComposerRows,
     }
   }
   return {
@@ -56,6 +58,6 @@ export function terminalLayout(columns: number, rows: number): TerminalLayoutBud
     showBanner: true,
     showMascot: true,
     showFooterHint: true,
-    composerRows: 3,
+    composerRows: dynamicComposerRows,
   }
 }

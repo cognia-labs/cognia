@@ -11,6 +11,7 @@
  */
 import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
+import { splitTemplateArgs } from "@/lib/slash-commands/apply-template"
 import path from "node:path"
 
 import { type Spawn } from "../../mcp/open-browser"
@@ -49,19 +50,30 @@ export interface EditorInfo {
 }
 
 /** Base-command → display name + family for the editors we recognise. */
-const EDITOR_TABLE: Record<string, { displayName: string; family: EditorFamily }> = {
-  code: { displayName: "Visual Studio Code", family: "vscode" },
-  "code-insiders": { displayName: "VS Code Insiders", family: "vscode" },
-  codium: { displayName: "VSCodium", family: "vscode" },
-  vscodium: { displayName: "VSCodium", family: "vscode" },
-  cursor: { displayName: "Cursor", family: "vscode" },
-  windsurf: { displayName: "Windsurf", family: "vscode" },
+const EDITOR_TABLE: Record<
+  string,
+  { displayName: string; family: EditorFamily; uriScheme?: string }
+> = {
+  code: { displayName: "Visual Studio Code", family: "vscode", uriScheme: "vscode" },
+  "code-insiders": {
+    displayName: "VS Code Insiders",
+    family: "vscode",
+    uriScheme: "vscode-insiders",
+  },
+  codium: { displayName: "VSCodium", family: "vscode", uriScheme: "vscodium" },
+  vscodium: { displayName: "VSCodium", family: "vscode", uriScheme: "vscodium" },
+  cursor: { displayName: "Cursor", family: "vscode", uriScheme: "cursor" },
+  windsurf: { displayName: "Windsurf", family: "vscode", uriScheme: "windsurf" },
+  zed: { displayName: "Zed", family: "sublime" },
+  hx: { displayName: "Helix", family: "sublime" },
   subl: { displayName: "Sublime Text", family: "sublime" },
   sublime_text: { displayName: "Sublime Text", family: "sublime" },
   vim: { displayName: "Vim", family: "vim" },
   vi: { displayName: "Vi", family: "vim" },
   nvim: { displayName: "Neovim", family: "vim" },
   gvim: { displayName: "gVim", family: "vim" },
+  emacs: { displayName: "Emacs", family: "vim" },
+  nano: { displayName: "Nano", family: "vim" },
   idea: { displayName: "IntelliJ IDEA", family: "jetbrains" },
   webstorm: { displayName: "WebStorm", family: "jetbrains" },
   pycharm: { displayName: "PyCharm", family: "jetbrains" },
@@ -97,14 +109,35 @@ function colonGoto(file: string, line?: number, col?: number): string {
   return col == null ? `${file}:${line}` : `${file}:${line}:${col}`
 }
 
-/** Build a `vscode://file/...[:line[:col]]` URI from an absolute path. */
-export function fileUri(file: string, line: number | undefined, family: EditorFamily): string {
+/** Build a `<scheme>://file/...[:line]` URI from an absolute path (percent-encoded, P58). */
+export function fileUri(
+  file: string,
+  line: number | undefined,
+  family: EditorFamily,
+  scheme = "vscode"
+): string {
   if (family !== "vscode") return pathToFileURL(file).href
-  // Forward-slash the path, keep the Windows drive colon, ensure exactly one
-  // leading slash after `file` (posix `/a` → `file//a`, win `C:/a` → `file/C:/a`).
   const fwd = file.replace(/\\/g, "/")
   const rooted = fwd.startsWith("/") ? fwd : `/${fwd}`
-  return `vscode://file${rooted}${line != null ? `:${line}` : ""}`
+  // Encode each path segment (spaces, #, %, ?) while preserving `/` and drive colons (`C:`).
+  const encoded = rooted
+    .split("/")
+    .map((seg, i) => (i === 1 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+    .join("/")
+  return `${scheme}://file${encoded}${line != null ? `:${line}` : ""}`
+}
+
+/** Resolve a relative or absolute file path to a terminal-clickable URI
+ * (`vscode://file/...:line` inside VS Code's terminal, else `file://...`). */
+export function terminalFileHref(
+  filePath: string,
+  line?: number,
+  env: Record<string, string | undefined> = process.env,
+  cwd: string = process.cwd()
+): string {
+  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(cwd, filePath)
+  const vscodeTerm = (env.TERM_PROGRAM ?? "").toLowerCase() === "vscode"
+  return fileUri(abs, line, vscodeTerm ? "vscode" : "generic")
 }
 
 /** The goto format implied by a family (used when no config override is given). */
@@ -118,14 +151,14 @@ function familyGoto(family: EditorFamily): EditorGotoFormat {
 
 /**
  * Describe an editor from its command string (which may carry embedded flags,
- * e.g. `"code --wait"`). `opts.args` are prepended before the file argument and
- * `opts.gotoFormat` overrides the family-derived goto behaviour.
+ * e.g. `"code --wait"` or a quoted path with spaces). Reuses canonical
+ * `splitTemplateArgs` for quote-aware tokenization.
  */
 export function describeEditor(
   command: string,
   opts: { args?: string[]; gotoFormat?: EditorGotoFormat } = {}
 ): EditorDescriptor {
-  const tokens = command.trim().split(/\s+/).filter(Boolean)
+  const tokens = splitTemplateArgs(command)
   const launcher = tokens[0] ?? "vi"
   const embedded = tokens.slice(1)
   const base = baseName(launcher)
@@ -160,7 +193,8 @@ export function describeEditor(
     supportsGoto,
     openArgs,
   }
-  if (family === "vscode") descriptor.uri = (file, line) => fileUri(file, line, "vscode")
+  if (family === "vscode")
+    descriptor.uri = (file, line) => fileUri(file, line, "vscode", known?.uriScheme)
   return descriptor
 }
 
@@ -261,7 +295,6 @@ export function openInEditor(
     wait?: boolean
   }
 ): Promise<boolean> {
-  const platform = opts.platform ?? process.platform
   const spawn = opts.spawn ?? nodeSpawn
   const argv = opts.editor.openArgs(file, opts.line, opts.col)
   if (
@@ -271,11 +304,26 @@ export function openInEditor(
   ) {
     argv.unshift("--wait")
   }
-  const cmd = platform === "win32" ? "cmd" : opts.editor.command
-  const args = platform === "win32" ? ["/c", opts.editor.command, ...argv] : argv
+  // Spawn directly with `shell: false` for all POSIX binaries and Windows `.exe`
+  // launchers so shell metacharacters (`&`, `|`, `^`, `%`) in file paths can
+  // never execute injected commands. Only explicit `.cmd`/`.bat` shims on
+  // Windows (which Node ≥ 20.12 refuses with EINVAL under `shell: false`,
+  // CVE-2024-27980) run through `cmd.exe /d /s /c`, and only after rejecting
+  // unsafe cmd metacharacters.
+  const platform = opts.platform ?? process.platform
+  const isWinBatchShim = platform === "win32" && /\.(cmd|bat)$/i.test(opts.editor.command)
+  if (isWinBatchShim && [opts.editor.command, ...argv].some((a) => /[&|<>^%!\r\n]/.test(a))) {
+    return Promise.resolve(false)
+  }
+  const cmd = isWinBatchShim ? process.env.COMSPEC || "cmd.exe" : opts.editor.command
+  const args = isWinBatchShim ? ["/d", "/s", "/c", opts.editor.command, ...argv] : argv
   return new Promise<boolean>((resolve) => {
     try {
-      const child = spawn(cmd, args, { stdio: opts.wait ? "inherit" : "ignore", detached: false })
+      const child = spawn(cmd, args, {
+        stdio: opts.wait ? "inherit" : "ignore",
+        detached: false,
+        shell: false,
+      })
       child.on("error", () => resolve(false))
       if (opts.wait) child.on("exit", (code: number | null) => resolve(code === 0))
       else child.on("spawn", () => resolve(true))

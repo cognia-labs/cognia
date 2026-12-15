@@ -9,16 +9,57 @@ import {
 
 describe("TerminalBlock", () => {
   it("preserves attachment targets across wrapping without merging adjacent different targets", () => {
-    const lines = wrapTerminalSpans(
+    // Word-wrap keeps each atomic attachment intact on its own row when it fits.
+    const wordWrapped = wrapTerminalSpans(
       [
         { text: "[Image 1]", style: "accent", attachmentPath: "/a.png" },
         { text: "[Image 2]", style: "accent", attachmentPath: "/b.png" },
       ],
       12
     )
-    expect(lines[0].spans).toHaveLength(2)
-    expect(lines[0].spans[1].attachmentPath).toBe("/b.png")
-    expect(lines[1].spans[0]).toMatchObject({ text: "age 2]", attachmentPath: "/b.png" })
+    expect(wordWrapped.map((l) => l.plain)).toEqual(["[Image 1]", "[Image 2]"])
+    expect(wordWrapped[0].spans[0].attachmentPath).toBe("/a.png")
+    expect(wordWrapped[1].spans[0].attachmentPath).toBe("/b.png")
+
+    // Hard-wrap (and oversized single-token wrap) still preserves attachment targets across a split.
+    const hardWrapped = wrapTerminalSpans(
+      [
+        { text: "[Image 1]", style: "accent", attachmentPath: "/a.png" },
+        { text: "[Image 2]", style: "accent", attachmentPath: "/b.png" },
+      ],
+      12,
+      { hard: true }
+    )
+    expect(hardWrapped[0].spans).toHaveLength(2)
+    expect(hardWrapped[0].spans[1].attachmentPath).toBe("/b.png")
+    expect(hardWrapped[1].spans[0]).toMatchObject({ text: "age 2]", attachmentPath: "/b.png" })
+  })
+
+  it("wraps English prose at word boundaries instead of splitting words in half (P16)", () => {
+    const lines = wrapTerminalSpans(
+      [{ text: "The configuration file was updated cleanly", style: "plain" }],
+      18
+    )
+    expect(lines.map((l) => l.plain)).toEqual(["The configuration", "file was updated", "cleanly"])
+    expect(lines.every((l) => terminalStringWidth(l.plain) <= 18)).toBe(true)
+  })
+
+  it("wraps mixed CJK/English at natural boundaries and hard-breaks only oversized tokens (P16)", () => {
+    const mixed = wrapTerminalSpans([{ text: "配置 configuration 完成", style: "plain" }], 16)
+    expect(mixed.map((l) => l.plain)).toEqual(["配置", "configuration 完", "成"])
+    expect(mixed.every((l) => terminalStringWidth(l.plain) <= 16)).toBe(true)
+
+    const longUrl = wrapTerminalSpans(
+      [{ text: "See supercalifragilisticexpialidocious now", style: "plain" }],
+      12
+    )
+    expect(longUrl.map((l) => l.plain)).toEqual([
+      "See",
+      "supercalifra",
+      "gilisticexpi",
+      "alidocious",
+      "now",
+    ])
   })
   it.each([20, 40, 80, 160])("reports exact wrapped rows at %i columns", (width) => {
     const text = "x".repeat(width * 2 + 1)
@@ -26,6 +67,18 @@ describe("TerminalBlock", () => {
     expect(block.rowCount).toBe(3)
     expect(block.lines.every((line) => terminalStringWidth(line.plain) <= width)).toBe(true)
     expect(block.plainText).toBe(text)
+  })
+
+  it("wraps a styled ASCII run following a full double-width row without losing its first byte", () => {
+    expect(
+      wrapTerminalSpans(
+        [
+          { style: "accent", text: "中文" },
+          { style: "plain", text: "abcde" },
+        ],
+        4
+      ).map((row) => row.plain)
+    ).toEqual(["中文", "abcd", "e"])
   })
 
   it("counts CJK, emoji graphemes, and combining marks in terminal columns", () => {

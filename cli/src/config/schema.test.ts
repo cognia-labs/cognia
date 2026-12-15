@@ -1,6 +1,7 @@
 import { SEARCH_PROVIDERS } from "@cognia/web-search/types"
 import { freshInstallWebReader } from "@/lib/web/reader/reader-settings"
 import {
+  cliEngineSelection,
   CLI_LOGGING_DEFAULTS,
   cliConfigFileSchema,
   cliLoggingSchema,
@@ -25,6 +26,30 @@ import {
   credentialsFileSchema,
   webReaderConfigSchema,
 } from "./schema"
+
+it("accepts the mode id but never persists its directory-specific model snapshot", () => {
+  expect(cliConfigFileSchema.safeParse({ agentMode: "reviewer" }).success).toBe(true)
+  expect(
+    cliConfigFileSchema.safeParse({ agentMode: "reviewer", agentModeModel: "stale" }).success
+  ).toBe(false)
+})
+
+it("resolves a mode for the selected built-in lane only", () => {
+  const config = {
+    ...DEFAULT_RESOLVED_CONFIG,
+    cwd: "/repo",
+    engine: "ai-sdk" as const,
+    engineMode: "minimal" as const,
+  }
+  expect(cliEngineSelection(config)).toEqual({ engine: "ai-sdk", mode: "minimal" })
+  expect(cliEngineSelection({ ...config, aiSdkRuntime: { minimalDisabled: true } })?.mode).toBe(
+    "enhanced"
+  )
+  expect(cliEngineSelection({ ...config, agentBackend: "codex" })).toBeUndefined()
+  expect(
+    cliConfigFileSchema.safeParse({ aiSdkRuntime: { bashMaxTimeoutMs: 86_400_001 } }).success
+  ).toBe(false)
+})
 
 describe("CLI deferred tool policy", () => {
   it("enables discovery by default and accepts explicit residency overrides", () => {

@@ -3,9 +3,10 @@ import { measureElement, type DOMElement, type Key } from "ink"
 import type { MutableRefObject } from "react"
 
 import { bufferText, bufferFromText } from "../../input/buffer"
+import { previousGraphemeBoundary } from "../../text/graphemes"
 import { clipboardFailureMessage } from "../../clipboard"
 import { cellToText } from "../../format/scrollback-search"
-import { parseMouseEvent } from "../../input/mouse"
+import { isMouseSequence, mouseEventPosition, parseMouseEvent } from "../../input/mouse"
 import { runningSubagents } from "../../format/subagent"
 import { countRunningCliBackgroundRuns } from "../../../agent/subagent-background-tasks"
 import { absoluteTopLeft } from "../../input/element-position"
@@ -38,7 +39,13 @@ import type { StatusSegmentView } from "../../format/status-bar"
 import { agentTreeRowTarget, type AgentTreeHit } from "../BottomStatus"
 import type { resolveKeybindings } from "../../input/keybindings"
 import { SELECTION_MODES } from "../../../config/schema"
-import { useCriticalInput, useGlobalInput } from "../../input/input-router"
+import type { useSessionSidebar } from "./use-session-workspace"
+import {
+  TUI_INPUT_PRIORITY,
+  useTuiInput,
+  useCriticalInput,
+  useGlobalInput,
+} from "../../input/input-router"
 import type {
   MouseMode,
   ResolvedNotices,
@@ -53,6 +60,8 @@ import type { SelectionController } from "../../selection/selection-controller"
  * reads the current values on every keypress, so passing the latest deps is enough.
  */
 export interface GlobalKeysDeps {
+  active?: boolean
+  sidebar?: ReturnType<typeof useSessionSidebar>
   state: TuiState
   dispatch: Dispatch<TuiAction>
   overlayOpen: boolean
@@ -88,6 +97,11 @@ export interface GlobalKeysDeps {
   hasForegroundRun: () => boolean
   killForegroundBash: () => boolean
   backgroundForegroundBash: () => boolean
+  /** Open the current draft in `$EDITOR` and load the edited text back (P29). */
+  composeInEditor?: () => void
+  /** Ref tracking whether the composer's Vim NORMAL mode is active so Ctrl+R
+   * reaches Vim redo instead of global historySearch (P25). */
+  vimNormalActiveRef?: MutableRefObject<boolean>
   copyClipboard: (text: string) => Promise<CopyResult>
   runCommandLine: (line: string) => void
   openModelPicker: () => void
@@ -109,6 +123,27 @@ export interface GlobalKeysDeps {
   backtrackArmedRef: MutableRefObject<boolean>
 }
 
+/** Share the configured clipboard writer and its failure notices across input surfaces. */
+export function copyWithNotice(
+  {
+    copyClipboard,
+    dispatch,
+    notices,
+  }: Pick<GlobalKeysDeps, "copyClipboard" | "dispatch" | "notices">,
+  text: string,
+  okMessage: string,
+  feedback: "NOTICE" | "TOAST_PUSH" = "NOTICE"
+) {
+  void copyClipboard(text).then((res) => {
+    const message = res.ok ? okMessage : clipboardFailureMessage(res.reason, notices)
+    dispatch(
+      feedback === "TOAST_PUSH"
+        ? { type: feedback, severity: res.ok ? "info" : "error", message }
+        : { type: feedback, message }
+    )
+  })
+}
+
 /**
  * The TUI's global key handler, lifted out of {@link App}: the Ctrl+C
  * interrupt/exit ladder, find-in-viewport keys, backtrack-to-edit selection,
@@ -128,7 +163,10 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
   // Armed leader-chord prefix (OpenCode-style `"ctrl+x n"` bindings) + when it
   // was armed; lapses after LEADER_TIMEOUT_MS.
   const chordPrefixRef = useRef<{ prefix: string; at: number } | null>(null)
-  const escapeInterruptsOverlay =
+  // A pending agent request (approval or ask_user) waits on the user without
+  // owning the session: Esc interrupts the turn behind it, and the sidebar may
+  // take focus over it. Every other overlay owns all of its keys.
+  const pendingRequestOverlay =
     deps.state.overlay.kind === "permission" || deps.state.overlay.kind === "askUser"
 
   const interruptConversation = (): void => {
@@ -162,6 +200,54 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
       tone: "interrupted",
     })
   }
+
+  function readChord(input: string, key: Key, peek = false) {
+    const pending = chordPrefixRef.current
+    const prefix = pending && deps.now() - pending.at <= LEADER_TIMEOUT_MS ? pending.prefix : null
+    const result = resolveChordEvent(deps.keybindings, input, key, prefix)
+    if (!peek || result.kind === "none") {
+      chordPrefixRef.current =
+        result.kind === "prefix" ? { prefix: result.prefix, at: deps.now() } : null
+    }
+    return result
+  }
+
+  // The sidebar can take focus over a pending approval without closing it; any
+  // other overlay keeps its own keys (the MCP and Skills panels bind Ctrl+X).
+  // Decline right-pane clicks so its existing hit tests use terminal coordinates.
+  useTuiInput(
+    (input, key) => {
+      const side = deps.sidebar
+      if (!side || deps.state.phase !== "chat") return false
+      const pos = mouseEventPosition(input)
+      if (pos) {
+        const mouse = parseMouseEvent(input)
+        if (pos.col > side.width) {
+          if (side.focused && mouse?.kind === "click") side.setFocus(false)
+          return false
+        }
+        if (mouse?.kind === "click" || mouse?.kind === "wheel") {
+          side.controls.current?.mouse(
+            pos.col - 1,
+            pos.row - 1,
+            mouse.kind === "wheel" ? mouse.dir : "click"
+          )
+        }
+        return true
+      }
+      if (!side.focused && !pendingRequestOverlay) return false
+      const chord = readChord(input, key)
+      if (chord.kind === "prefix") return true
+      if (chord.kind === "action" && chord.action === "sidebar") {
+        side.sidebar(side.focused ? "off" : "focus")
+        return true
+      }
+      if (!side.focused || (key.ctrl && input === "c")) return false
+      side.controls.current?.input(input, key)
+      return true
+    },
+    { priority: TUI_INPUT_PRIORITY.critical + 1, isActive: deps.active !== false && !!deps.sidebar }
+  )
 
   useCriticalInput(
     (input, key) => {
@@ -224,37 +310,46 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         deps.cancelBackendInstall()
         return
       }
-      if (key.escape && deps.busy && escapeInterruptsOverlay) interruptConversation()
+      if (key.escape && deps.busy && pendingRequestOverlay) interruptConversation()
     },
     {
+      isActive: deps.active,
       shouldHandle: (input, key) =>
         (key.ctrl && input === "c") ||
         (key.escape &&
           (deps.state.phase === "connecting" ||
             deps.state.phase === "installing" ||
-            (deps.busy && escapeInterruptsOverlay))),
+            (deps.busy && pendingRequestOverlay))),
     }
   )
 
   const shouldHandleGlobal = (input: string, key: Key): boolean => {
     if (deps.state.phase !== "chat") return true
     if (deps.cursor.state.find || deps.state.backtrack) return true
+    // In Vim NORMAL mode, Ctrl+R is Vim redo — never hijack it for historySearch (P25).
+    if (deps.vimNormalActiveRef?.current && key.ctrl && input === "r") return false
+    const draftEmpty = bufferText(deps.state.input.buffer).length === 0
     if (deps.fullscreen && !deps.overlayOpen) {
+      const mouse = parseMouseEvent(input)
+      // While a composer popup (/ or @) is open, let the popup own clicks & wheels (P25).
+      if (
+        mouse &&
+        deps.composerPopupOpen.current &&
+        (mouse.kind === "click" || mouse.kind === "wheel")
+      ) {
+        return false
+      }
       if (
         key.pageUp ||
         key.pageDown ||
-        (key.ctrl && (input === "u" || input === "d" || key.upArrow || key.downArrow)) ||
-        (bufferText(deps.state.input.buffer).length === 0 && (input === "g" || input === "G")) ||
-        parseMouseEvent(input)
+        (key.ctrl && (key.upArrow || key.downArrow)) ||
+        (draftEmpty && (key.home || key.end || (key.ctrl && (input === "u" || input === "d")))) ||
+        mouse
       ) {
         return true
       }
     }
-    if (!deps.overlayOpen) {
-      const pending = chordPrefixRef.current
-      const active = pending && deps.now() - pending.at <= LEADER_TIMEOUT_MS ? pending.prefix : null
-      if (resolveChordEvent(deps.keybindings, input, key, active).kind !== "none") return true
-    }
+    if (!deps.overlayOpen && readChord(input, key, true).kind !== "none") return true
     return Boolean(
       (key.tab && key.shift && !deps.overlayOpen && !deps.composerPopupOpen.current) ||
       (key.escape && !deps.overlayOpen)
@@ -276,13 +371,10 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         fileExists,
         openFileAt,
         notices,
-        keybindings,
         renderPrefs,
-        now,
         abortRuntime,
         hasForegroundRun,
         backgroundForegroundBash,
-        copyClipboard,
         runCommandLine,
         openModelPicker,
         openEffortPicker,
@@ -302,18 +394,6 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         backtrackArmedRef,
       } = deps
 
-      /** Copy `text`, then report success with `okMessage` or the clipboard's own
-       * failure reason. Every copy path in this handler funnels through here so
-       * the OSC 52 "too large" / "unavailable" notices stay consistent. */
-      const copyWithNotice = (text: string, okMessage: string): void => {
-        void Promise.resolve(copyClipboard(text)).then((res) =>
-          dispatch({
-            type: "NOTICE",
-            message: res.ok ? okMessage : clipboardFailureMessage(res.reason, notices),
-          })
-        )
-      }
-
       /** Copy `text` when it exists, else surface `emptyMessage`. The shape every
        * "copy the last X" chord shares. */
       const copyOrNotice = (
@@ -321,7 +401,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         okMessage: string,
         emptyMessage: string
       ): void => {
-        if (text) copyWithNotice(text, okMessage)
+        if (text) copyWithNotice(deps, text, okMessage)
         else dispatch({ type: "NOTICE", message: emptyMessage })
       }
 
@@ -341,11 +421,16 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
       if (state.phase === "installing") {
         return
       }
+      // A mouse report is never text. While find or backtrack owns the keyboard,
+      // the fullscreen viewport below still takes the wheel and clicks; anywhere
+      // else the report is swallowed instead of landing in the query or draft.
+      const mouseReport = isMouseSequence(input)
+      const viewportTakesMouse = mouseReport && fullscreen && !overlayOpen
       // Find-in-viewport (Ctrl+F): while the find bar is open it owns all input —
       // printable keys extend the query (live incremental search), arrows / Enter
       // step matches, Ctrl+Y copies the focused match, Esc closes. The composer is
       // unmounted during find (see the render below), so this is the only consumer.
-      if (cursor.state.find) {
+      if (cursor.state.find && !viewportTakesMouse) {
         const find = cursor.state.find
         if (key.escape) {
           cursor.clear()
@@ -362,22 +447,17 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         }
         if (key.ctrl && input === "y") {
           const cell = cursor.focused
-          if (cell) {
-            void Promise.resolve(copyClipboard(cellToText(cell))).then((res) =>
-              dispatch({
-                type: "NOTICE",
-                message: res.ok ? notices.copiedCell : clipboardFailureMessage(res.reason, notices),
-              })
-            )
-          }
+          if (cell) copyWithNotice(deps, cellToText(cell), notices.copiedCell)
           return
         }
         if (key.backspace || key.delete) {
-          cursor.setQuery(find.query.slice(0, -1))
+          cursor.setQuery(
+            find.query.slice(0, previousGraphemeBoundary(find.query, find.query.length))
+          )
           return
         }
         // A printable character extends the query; control/meta chords are ignored.
-        if (input && !key.ctrl && !key.meta && !key.tab) {
+        if (input && !mouseReport && !key.ctrl && !key.meta && !key.tab) {
           cursor.setQuery(find.query + input)
           return
         }
@@ -387,7 +467,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
       // a prior user message is highlighted. ↑/↓ walk between user messages, Esc
       // cancels, Enter (or typing) loads the message into the composer as the edit
       // target — submitting then forks the conversation there.
-      if (state.backtrack) {
+      if (state.backtrack && !viewportTakesMouse) {
         const idx = state.backtrack.index
         const targetText = () => {
           const cell = state.cells[idx]
@@ -422,7 +502,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
           return
         }
         // Start typing to edit: load the message and append the typed character.
-        if (input && !key.ctrl && !key.meta && !key.tab) {
+        if (input && !mouseReport && !key.ctrl && !key.meta && !key.tab) {
           repaintHighlight()
           dispatch({ type: "INPUT_SET", buffer: bufferFromText(targetText() + input) })
           dispatch({ type: "BACKTRACK_COMMIT", index: idx })
@@ -444,14 +524,6 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
           scroll.pageDown()
           return
         }
-        if (key.ctrl && input === "u") {
-          scroll.halfPageUp()
-          return
-        }
-        if (key.ctrl && input === "d") {
-          scroll.halfPageDown()
-          return
-        }
         if (key.ctrl && key.upArrow) {
           scroll.lineUp()
           return
@@ -460,11 +532,11 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
           scroll.lineDown()
           return
         }
-        if (bufferText(state.input.buffer).length === 0 && input === "g") {
+        if (key.home) {
           scroll.toTop()
           return
         }
-        if (bufferText(state.input.buffer).length === 0 && input === "G") {
+        if (key.end) {
           scroll.toBottom()
           return
         }
@@ -475,6 +547,11 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         // still swallowed here rather than inserted.
         const mouse = parseMouseEvent(input)
         if (mouse) {
+          // While a composer popup (/ or @) owns input, never let transcript
+          // click-to-expand or drag selection steal clicks/wheel over the popup (P25).
+          if (composerPopupOpen.current && (mouse.kind === "click" || mouse.kind === "wheel")) {
+            return false
+          }
           // Ctrl+click is the "smart action at point": open the file path under
           // the pointer, copy the URL under it, or copy the whole clicked row.
           // Checked before the selection so a modified click never starts a drag.
@@ -483,15 +560,16 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
             if (row !== undefined) {
               const target = resolveClickTarget(row, mouse.col - 1, fileExists)
               if (target.kind === "file") openFileAt(target.path, target.line, target.col)
-              else if (target.kind === "url") copyWithNotice(target.url, "Copied the link.")
-              else if (target.kind === "line") copyWithNotice(target.text, "Copied the line.")
+              else if (target.kind === "url") copyWithNotice(deps, target.url, "Copied the link.")
+              else if (target.kind === "line") copyWithNotice(deps, target.text, "Copied the line.")
               return
             }
           }
           // A mapped transcript card is an interactive target, so it gets the
           // first chance at a plain press before the selection controller turns
-          // that same press into a drag anchor. Empty transcript rows still fall
-          // through to normal text selection.
+          // that same press into a drag anchor. Clip strictly to the visible
+          // ScrollView window so overflow rows behind the composer/popups cannot
+          // be toggled (P25).
           if (
             mouse.kind === "click" &&
             fullscreen &&
@@ -502,7 +580,13 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
             if (contentPos) {
               const contentHeight = measureElement(scrollContentRef.current).height || 0
               const contentRow = mouse.row - 1 - contentPos.top
-              if (contentRow >= 0 && contentRow < contentHeight) {
+              const visibleTop = scroll.offset ?? 0
+              const visibleBottom =
+                (scroll.viewportRows ?? 0) > 0 ? visibleTop + scroll.viewportRows : contentHeight
+              if (
+                contentRow >= Math.max(0, visibleTop) &&
+                contentRow < Math.min(contentHeight, visibleBottom)
+              ) {
                 const cellId = cursor.cellIdAtContentRow(contentRow)
                 if (cellId) {
                   dispatch({ type: "TOGGLE_COLLAPSE", id: cellId })
@@ -517,7 +601,8 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
           if (selection.current?.handleMouse(mouse)) return
           // While the composer popup owns input, let it consume the wheel (it
           // scrolls the popup) instead of paging the transcript underneath.
-          if (mouse.kind === "wheel" && mouseMode === "scroll" && !composerPopupOpen.current) {
+          if (mouse.kind === "wheel" && composerPopupOpen.current) return false
+          if (mouse.kind === "wheel" && mouseMode === "scroll") {
             for (let i = 0; i < WHEEL_SCROLL_LINES; i++) {
               if (mouse.dir === "up") scroll.lineUp()
               else scroll.lineDown()
@@ -563,7 +648,10 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
               if (pos) {
                 const height = measureElement(subagentChipRef.current).height || 1
                 const clickRow = mouse.row - 1
-                if (clickRow >= pos.top && clickRow < pos.top + height) runCommandLine("/agents")
+                if (clickRow >= pos.top && clickRow < pos.top + height) {
+                  runCommandLine("/agents")
+                  return
+                }
               }
             }
             // A click on a footer segment opens its picker: model/provider → model
@@ -586,8 +674,11 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
                   const cmd = footerSegmentCommand(id)
                   if (cmd) runCommandLine(cmd)
                 }
+                return
               }
             }
+            // The composer knows its own wrapped rows and completion popup.
+            return false
           }
           return
         }
@@ -604,23 +695,77 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
       // historic chords (Ctrl+T/R/O/V/I) plus the new Ctrl+G inspector.
       let chord: KeybindableAction | undefined
       if (!overlayOpen) {
-        // Chord-aware resolution: single chords match directly; a leader binding
-        // (`"ctrl+x n"`) arms its prefix on the first key and completes (or
-        // lapses after LEADER_TIMEOUT_MS / on a non-matching key) on the next.
-        const pending = chordPrefixRef.current
-        chordPrefixRef.current = null
-        const active = pending && now() - pending.at <= LEADER_TIMEOUT_MS ? pending.prefix : null
-        const res = resolveChordEvent(keybindings, input, key, active)
-        if (res.kind === "action") {
-          chord = res.action
-        } else if (res.kind === "prefix") {
-          chordPrefixRef.current = { prefix: res.prefix, at: now() }
-          return // leader consumed; the next key completes or drops the chord
-        }
+        const res = readChord(input, key)
+        if (res.kind === "prefix") return
+        if (res.kind === "action") chord = res.action
+      }
+      // Page with Ctrl+U / Ctrl+D only when the draft is empty and no leader chord won (P25).
+      const draftEmpty = bufferText(state.input.buffer).length === 0
+      if (
+        fullscreen &&
+        key.ctrl &&
+        input === "u" &&
+        (!chord || chord === "lineKillToStart") &&
+        draftEmpty
+      ) {
+        scroll.halfPageUp()
+        return
+      }
+      if (fullscreen && key.ctrl && input === "d" && !chord && draftEmpty) {
+        scroll.halfPageDown()
+        return
+      }
+      // Support both single-step AND two-step chord bindings for editor actions (P30):
+      // single-step bindings let Input.tsx handle them via `interpretKey`; two-step
+      // bindings already consumed the leader here so dispatch them directly.
+      const isTwoStep = (action: KeybindableAction) =>
+        (deps.keybindings[action] ?? "").trim().includes(" ")
+      if (chord === "lineHome") {
+        if (!isTwoStep(chord)) return false
+        dispatch({ type: "INPUT_EDIT", edit: { op: "move", dir: "home" } })
+        return
+      }
+      if (chord === "lineEnd") {
+        if (!isTwoStep(chord)) return false
+        dispatch({ type: "INPUT_EDIT", edit: { op: "move", dir: "end" } })
+        return
+      }
+      if (chord === "deleteWord") {
+        if (!isTwoStep(chord)) return false
+        dispatch({ type: "INPUT_EDIT", edit: { op: "delete-word" } })
+        return
+      }
+      if (chord === "lineKillToStart") {
+        if (!isTwoStep(chord)) return false
+        dispatch({ type: "INPUT_EDIT", edit: { op: "kill-to-start" } })
+        return
+      }
+      if (chord === "lineKillToEnd") {
+        if (!isTwoStep(chord)) return false
+        dispatch({ type: "INPUT_EDIT", edit: { op: "kill-to-end" } })
+        return
+      }
+      if (chord === "undo") {
+        if (!isTwoStep(chord)) return false
+        dispatch({ type: "INPUT_UNDO" })
+        return
+      }
+      if (chord === "redo") {
+        if (!isTwoStep(chord)) return false
+        dispatch({ type: "INPUT_REDO" })
+        return
+      }
+      if (chord === "composeInEditor") {
+        deps.composeInEditor?.()
+        return
       }
       // Toggle tool/thinking output for the whole transcript. The transcript lives
       // in `<Static>` (write-once), so clear the screen and let the bumped epoch
       // re-print every cell with the new collapsed state.
+      if (chord === "sidebar") {
+        deps.sidebar?.sidebar("focus")
+        return
+      }
       if (chord === "collapseAll") {
         clearScreen()
         dispatch({ type: "TOGGLE_COLLAPSE_ALL" })
@@ -633,9 +778,10 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         else dispatch({ type: "NOTICE", message: "Find is available in the fullscreen layout." })
         return
       }
-      // Reverse-history-search over the composer history (readline parity). The
-      // overlay owns input once open; here we seed it empty with no match yet.
+      // Reverse-history-search over the composer history (readline parity). Yield
+      // Ctrl+R to Vim NORMAL mode so Vim redo keeps working (P25).
       if (chord === "historySearch") {
+        if (deps.vimNormalActiveRef?.current && key.ctrl && input === "r") return false
         dispatch({
           type: "OVERLAY_OPEN",
           overlay: {
@@ -804,7 +950,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         // completion popup is open (its Esc closes the popup) or while the composer
         // holds a draft (don't clobber unsent text). The selection highlights the
         // last user message; ↑/↓ walk earlier/later, Enter loads it for editing.
-        if (composerPopupOpen.current) return
+        if (composerPopupOpen.current) return false
         // Esc while editing a backtracked message cancels: drop the edit target and
         // clear the composer (the loaded text is discarded).
         if (state.editTarget) {
@@ -813,6 +959,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
           disarmBacktrack()
           return
         }
+        if (state.config.vim) return false
         if (bufferText(state.input.buffer).length > 0) {
           disarmBacktrack()
           return
@@ -827,6 +974,6 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         }
       }
     },
-    { shouldHandle: shouldHandleGlobal }
+    { isActive: deps.active, shouldHandle: shouldHandleGlobal }
   )
 }

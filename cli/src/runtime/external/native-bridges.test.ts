@@ -23,7 +23,7 @@ describe("verified native bridge registry", () => {
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "native-bridge-host-test-"))
     pins = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       bridges: {
         codebuff: {
           file: "codebuff.cjs",
@@ -47,11 +47,15 @@ describe("verified native bridge registry", () => {
         },
       },
       dependencyFiles: { "node_modules/sdk/asset.wasm": sha("asset") },
+      platformFiles: {
+        [`${process.arch}-${process.platform}`]: { "node_modules/sdk/rg": sha("rg") },
+      },
     }
     for (const [id, pin] of Object.entries(pins.bridges))
       fs.writeFileSync(path.join(root, pin.file), `// ${id}`)
     fs.mkdirSync(path.join(root, "node_modules/sdk"), { recursive: true })
     fs.writeFileSync(path.join(root, "node_modules/sdk/asset.wasm"), "asset")
+    fs.writeFileSync(path.join(root, "node_modules/sdk/rg"), "rg")
     for (const file of ["integrity.json", "pins.json"])
       fs.writeFileSync(path.join(root, file), JSON.stringify(pins))
     registry = new NativeAgentBridgeRegistry(root, pins, process.execPath)
@@ -92,7 +96,7 @@ describe("verified native bridge registry", () => {
       fs.unlinkSync(executable)
     }
   })
-  it.each(["codebuff.cjs", "node_modules/sdk/asset.wasm"])(
+  it.each(["codebuff.cjs", "node_modules/sdk/asset.wasm", "node_modules/sdk/rg"])(
     "rechecks %s at spawn and revokes authority after tampering",
     (file) => {
       const launch = registry.resolve("codebuff")
@@ -100,6 +104,26 @@ describe("verified native bridge registry", () => {
       expect(() => registry.permits(launch.command, launch.args)).toThrow(/integrity mismatch/)
       expect(registry.permits(launch.command, launch.args)).toBe(false)
       expect(() => registry.resolve("codebuff")).toThrow(/rebuild\/reinstall/)
+    }
+  )
+  it.each(["hermes-acp", "hermes-probe", "crush-http"])(
+    "verifies %s without reading the unrelated SDK bytes, then rechecks its own code",
+    (id) => {
+      const reader = jest.spyOn(fs, "readFileSync")
+      try {
+        const launch = registry.resolve(id)
+        expect(registry.authorize(launch.command, launch.args)).toEqual({
+          id,
+          root: fs.realpathSync(root),
+        })
+        expect(reader.mock.calls.some(([file]) => String(file).includes("node_modules"))).toBe(
+          false
+        )
+        fs.writeFileSync(launch.args[0], "changed")
+        expect(() => registry.permits(launch.command, launch.args)).toThrow(/integrity mismatch/)
+      } finally {
+        reader.mockRestore()
+      }
     }
   )
   it("refuses repinning adjacent metadata, extra files, and missing files", () => {

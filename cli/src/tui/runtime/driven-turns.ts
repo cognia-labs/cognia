@@ -19,7 +19,7 @@
 
 import type { RunAndCaptureResult } from "@/lib/ai/agent/execution/capture-types"
 import { frameSteer } from "@/lib/chat/steer"
-import { formatTokens } from "../format/usage"
+import { formatTokens, totalUsageTokens } from "../format/usage"
 import type { ActivityKind, TuiAction } from "../state/types"
 
 export interface DrivenAdvanceInput {
@@ -129,7 +129,7 @@ export async function runDrivenTurns(deps: DrivenTurnsDeps): Promise<void> {
         return
       }
 
-      const tokensDelta = (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0)
+      const tokensDelta = totalUsageTokens(result.usage)
       totalTokens += tokensDelta
       const decision = await advance({ text: result.text, tokensDelta, capturedResult: result })
       if (signal.aborted) {

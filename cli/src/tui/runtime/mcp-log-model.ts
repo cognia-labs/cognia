@@ -7,14 +7,13 @@
  */
 import type { McpLogEntry, McpLogLevel, McpLogSource } from "../state/types"
 
-/** Level filter options, in cycle order (`all` first). */
-export const MCP_LOG_LEVEL_FILTERS: Array<McpLogLevel | "all"> = [
-  "all",
-  "error",
-  "warn",
-  "info",
-  "debug",
-]
+export type LogLevelFilter = McpLogLevel | "all"
+
+/** Level filter options, in cycle order (`all` first). Shared across `/logs` and `/mcp logs`. */
+export const LOG_LEVEL_FILTERS: LogLevelFilter[] = ["all", "error", "warn", "info", "debug"]
+
+/** Alias preserved for `/mcp logs` callers. */
+export const MCP_LOG_LEVEL_FILTERS: Array<McpLogLevel | "all"> = LOG_LEVEL_FILTERS
 
 /** Palette token (see `theme/palette.ts`) for a log level's colour. */
 export function levelToken(level: McpLogLevel): "danger" | "warning" | "info" | "muted" {
@@ -49,11 +48,18 @@ export function distinctServers(logs: McpLogEntry[]): string[] {
   return [...seen].sort((a, b) => a.localeCompare(b))
 }
 
-/** Per-level counts across the buffer — feeds the panel header summary. */
-export function levelCounts(logs: McpLogEntry[]): Record<McpLogLevel, number> {
+/** Per-level counts across any log entry list — shared by `/logs` and `/mcp logs`. */
+export function countLogLevels(
+  entries: ReadonlyArray<{ level: McpLogLevel }>
+): Record<McpLogLevel, number> {
   const counts: Record<McpLogLevel, number> = { error: 0, warn: 0, info: 0, debug: 0 }
-  for (const l of logs) counts[l.level]++
+  for (const l of entries) counts[l.level]++
   return counts
+}
+
+/** Per-level counts across the MCP log buffer — feeds the panel header summary. */
+export function levelCounts(logs: McpLogEntry[]): Record<McpLogLevel, number> {
+  return countLogLevels(logs)
 }
 
 export interface McpLogFilter {
@@ -63,24 +69,64 @@ export interface McpLogFilter {
 }
 
 /**
+ * Shared filter core for log buffers: filters by level, optional scope
+ * (channel/server), and a case-insensitive substring query. Returns the input
+ * array by reference when no filter is active so panel memos keep identity.
+ */
+export function filterLogEntries<T extends { level: McpLogLevel; message: string }>(
+  entries: T[],
+  opts: {
+    query: string
+    level: LogLevelFilter
+    scope?: string | "all"
+    scopeOf?: (entry: T) => string | undefined
+    searchTextOf?: (entry: T) => string
+  }
+): T[] {
+  const q = opts.query.trim().toLowerCase()
+  const scope = opts.scope ?? "all"
+  if (!q && opts.level === "all" && scope === "all") return entries
+  return entries.filter((e) => {
+    if (opts.level !== "all" && e.level !== opts.level) return false
+    if (scope !== "all" && opts.scopeOf?.(e) !== scope) return false
+    if (q) {
+      const hay = (opts.searchTextOf ? opts.searchTextOf(e) : e.message).toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+}
+
+/**
  * Filter the buffer by level, server, and a case-insensitive substring query
  * (matched against the message + server name). Preserves insertion order
  * (oldest→newest).
  */
 export function filterMcpLogs(logs: McpLogEntry[], filter: McpLogFilter): McpLogEntry[] {
-  const q = filter.query.trim().toLowerCase()
-  return logs.filter((l) => {
-    if (filter.level !== "all" && l.level !== filter.level) return false
-    if (filter.server !== "all" && l.server !== filter.server) return false
-    if (q && !`${l.message} ${l.server ?? ""}`.toLowerCase().includes(q)) return false
-    return true
+  return filterLogEntries(logs, {
+    query: filter.query,
+    level: filter.level,
+    scope: filter.server,
+    scopeOf: (l) => l.server,
+    searchTextOf: (l) => `${l.message} ${l.server ?? ""}`,
   })
 }
 
+/** Advance a scope filter over `["all", ...values]`, falling back to `all` when stale. */
+export function cycleFilterValue<T extends string>(
+  current: T | "all",
+  values: readonly T[]
+): T | "all" {
+  const cycle: Array<T | "all"> = ["all", ...values]
+  const i = cycle.indexOf(current)
+  if (i === -1) return "all"
+  return cycle[(i + 1) % cycle.length]
+}
+
 /** Advance the level filter to the next value in the cycle. */
-export function nextLevelFilter(current: McpLogLevel | "all"): McpLogLevel | "all" {
-  const i = MCP_LOG_LEVEL_FILTERS.indexOf(current)
-  return MCP_LOG_LEVEL_FILTERS[(i + 1) % MCP_LOG_LEVEL_FILTERS.length]
+export function nextLevelFilter(current: LogLevelFilter): LogLevelFilter {
+  const i = LOG_LEVEL_FILTERS.indexOf(current)
+  return LOG_LEVEL_FILTERS[(i + 1) % LOG_LEVEL_FILTERS.length]
 }
 
 /**
@@ -89,10 +135,7 @@ export function nextLevelFilter(current: McpLogLevel | "all"): McpLogLevel | "al
  * falls back to `all`.
  */
 export function nextServerFilter(current: string | "all", logs: McpLogEntry[]): string | "all" {
-  const cycle: Array<string | "all"> = ["all", ...distinctServers(logs)]
-  const i = cycle.indexOf(current)
-  if (i === -1) return "all"
-  return cycle[(i + 1) % cycle.length]
+  return cycleFilterValue(current, distinctServers(logs))
 }
 
 /** `HH:MM:SS` for a captured line's epoch-ms timestamp. */
@@ -102,15 +145,31 @@ export function formatLogTime(ts: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** Shared plain-text formatter for one log entry with an optional bracketed tag. */
+export function formatLogLine(
+  entry: { ts: number; level: McpLogLevel; message: string },
+  tag?: string
+): string {
+  const scope = tag ? ` ${tag}` : ""
+  return `${formatLogTime(entry.ts)} ${levelLabel(entry.level).trim()}${scope} ${entry.message}`
+}
+
+/** Join formatted log rows into a copy-to-clipboard blob. */
+export function formatEntriesForCopy<T>(
+  entries: readonly T[],
+  formatRow: (entry: T) => string
+): string {
+  return entries.map(formatRow).join("\n")
+}
+
 /** One row's plain-text form (for clipboard copy / non-coloured contexts). */
 export function formatLogRow(entry: McpLogEntry): string {
-  const server = entry.server ? ` [${entry.server}]` : ""
-  return `${formatLogTime(entry.ts)} ${levelLabel(entry.level).trim()}${server} ${entry.message}`
+  return formatLogLine(entry, entry.server ? `[${entry.server}]` : undefined)
 }
 
 /** Join filtered rows into a copy-to-clipboard blob. */
 export function formatLogsForCopy(logs: McpLogEntry[]): string {
-  return logs.map(formatLogRow).join("\n")
+  return formatEntriesForCopy(logs, formatLogRow)
 }
 
 /** One server's status for the panel header summary. */
@@ -145,13 +204,31 @@ export function formatServerStatusSummary(servers: ServerStatusLite[]): string {
   return servers.map((s) => `${statusGlyph(s.status)} ${s.name}`).join("  ")
 }
 
+/** Shared one-line summary of active filter dimensions for log panel headers. */
+export function describeLogFilterParts(
+  total: number,
+  shown: number,
+  parts: readonly (string | null | undefined)[],
+  query: string
+): string {
+  const bits: string[] = [`${shown}/${total}`]
+  for (const part of parts) if (part) bits.push(part)
+  const q = query.trim()
+  if (q) bits.push(`“${q}”`)
+  return bits.join(" · ")
+}
+
 /** A one-line summary of the current filter state for the panel header. */
 export function describeFilter(filter: McpLogFilter, total: number, shown: number): string {
-  const bits: string[] = [`${shown}/${total}`]
-  if (filter.level !== "all") bits.push(`level:${filter.level}`)
-  if (filter.server !== "all") bits.push(`server:${filter.server}`)
-  if (filter.query.trim()) bits.push(`“${filter.query.trim()}”`)
-  return bits.join(" · ")
+  return describeLogFilterParts(
+    total,
+    shown,
+    [
+      filter.level !== "all" ? `level:${filter.level}` : null,
+      filter.server !== "all" ? `server:${filter.server}` : null,
+    ],
+    filter.query
+  )
 }
 
 /** Coerce an arbitrary level token to a known {@link McpLogLevel} (defaults to

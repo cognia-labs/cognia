@@ -28,8 +28,16 @@ describe("highlightMentions", () => {
     ])
   })
 
-  it("does not treat a bare @path (no prefix) as a token", () => {
-    expect(highlightMentions("@src/app.ts")).toEqual([{ text: "@src/app.ts" }])
+  it("highlights bare @path file mentions while ignoring email addresses (P31)", () => {
+    expect(highlightMentions("@src/app.ts")).toEqual([{ text: "@src/app.ts", kind: "file" }])
+    expect(highlightMentions("read @package.json#L10-20 now")).toEqual([
+      { text: "read " },
+      { text: "@package.json#L10-20", kind: "file" },
+      { text: " now" },
+    ])
+    expect(highlightMentions("email user@example.com")).toEqual([
+      { text: "email user@example.com" },
+    ])
   })
 
   it("handles a token at the very end with no trailing text", () => {

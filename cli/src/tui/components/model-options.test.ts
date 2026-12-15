@@ -192,8 +192,20 @@ describe("modelInfoHint", () => {
       ],
     })
     const hint = modelInfoHint("x-ai/grok-4", "openrouter")
-    expect(hint).toMatch(/K|M/)
-    expect(hint).toContain("tools")
-    expect(hint).toContain("vision")
+    expect(hint).toBe("256K · tools, vision")
+  })
+
+  it("formats 1M and sub-1K context windows cleanly via formatTokens", () => {
+    primeOpenRouterCatalogCache({
+      id: "singleton",
+      fetchedAt: 1,
+      source: "remote",
+      models: [
+        { id: "vendor/million", name: "Million", contextLength: 1_000_000, supportsTools: true },
+        { id: "vendor/tiny", name: "Tiny", contextLength: 512 },
+      ],
+    })
+    expect(modelInfoHint("vendor/million", "openrouter")).toBe("1M · tools")
+    expect(modelInfoHint("vendor/tiny", "openrouter")).toBe("512")
   })
 })

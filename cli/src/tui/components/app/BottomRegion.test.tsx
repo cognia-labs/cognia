@@ -106,7 +106,7 @@ describe("BottomRegion", () => {
     await waitFor(() => expect(aiComplete).toHaveBeenCalledTimes(1))
     expect(aiComplete.mock.calls[0][0].prompt).toContain("Canonical final result")
     expect(aiComplete.mock.calls[0][0].prompt).not.toContain("B final result")
-    expect(read).toHaveBeenCalledWith("/configured", "s1", undefined)
+    expect(read).toHaveBeenCalledWith("/configured", "s1", undefined, "stored")
     view.rerender(
       <ThemeProvider palette={BUILTIN_THEMES.ansi}>
         <RenderPrefsProvider prefs={resolveRenderConfig(undefined)}>
@@ -124,6 +124,15 @@ describe("BottomRegion", () => {
     // The Input composer renders its prompt prefix; the footer renders the cwd.
     expect(container.textContent).toContain("/work")
     expect(container.textContent).toContain("zzz")
+    expect(container.textContent).toContain("█")
+  })
+
+  it("keeps the draft visible without a caret while the sidebar has focus", () => {
+    const state = baseState()
+    state.input.buffer = bufferFromText("my draft")
+    const { container } = wrap(<BottomRegion {...baseProps({ state, composerFocused: false })} />)
+    expect(container.textContent).toContain("my draft")
+    expect(container.textContent).not.toContain("█")
   })
 
   it("renders the find bar instead of the composer while finding", () => {

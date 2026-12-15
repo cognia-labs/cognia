@@ -3,6 +3,7 @@
  */
 import {
   customThemePath,
+  setAutosuggestConfig,
   setBooleanFlag,
   setBuiltinHookOverride,
   setBuiltinTools,
@@ -16,7 +17,9 @@ import {
   setNumberConfig,
   setMascotConfig,
   setPluginToolsConfig,
+  setSandboxConfig,
   setBackendExtensionPolicy,
+  setProviderAccount,
   setProviderBaseURL,
   setProviderModel,
   setAgentBackendModel,
@@ -42,6 +45,22 @@ function memFs(seed: Record<string, string> = {}) {
 }
 
 describe("setConfigValue", () => {
+  it("stores a built-in engine and mode separately from the external backend", () => {
+    const m = memFs()
+    setConfigValue(HOME, "engine", "ai-sdk", m.fsx)
+    const file = setConfigValue(HOME, "engineMode", "minimal", m.fsx)
+    expect(JSON.parse(m.files.get(file)!)).toEqual({ engine: "ai-sdk", engineMode: "minimal" })
+    expect(() => setConfigValue(HOME, "engineMode", "other", m.fsx)).toThrow()
+  })
+  it("persists the sidebar visibility as a boolean and rejects invalid text", () => {
+    const m = memFs()
+    for (const sidebar of [true, false]) {
+      const file = setConfigValue(HOME, "sidebar", String(sidebar), m.fsx)
+      expect(JSON.parse(m.files.get(file)!)).toEqual({ sidebar })
+    }
+    expect(() => setConfigValue(HOME, "sidebar", "typo", m.fsx)).toThrow()
+  })
+
   it.each([
     ["layout", "scrollback"],
     ["mouse", "select"],
@@ -96,11 +115,15 @@ describe("setConfigValue", () => {
     const valueFor: Partial<Record<(typeof SETTABLE_KEYS)[number], string>> = {
       permissionMode: "default",
       bypassConfirmation: "ask",
+      engine: "ai-sdk",
+      engineMode: "minimal",
+
       thinkingLevel: "high",
       outputStyle: "concise",
       skillLoadMode: "name",
       locale: "zh-CN",
       layout: "fullscreen",
+      sidebar: "true",
       mouse: "scroll",
       selection: "off",
     }
@@ -589,6 +612,22 @@ describe("setClipboardConfig", () => {
   })
 })
 
+describe("setAutosuggestConfig & setSandboxConfig", () => {
+  it("merges autosuggest and sandbox patches while dropping cleared keys", () => {
+    const m = memFs()
+    setAutosuggestConfig(HOME, { ai: true }, m.fsx)
+    setSandboxConfig(HOME, { enabled: true }, m.fsx)
+    expect(JSON.parse(m.files.get(userConfigPath(HOME))!)).toEqual({
+      autosuggest: { ai: true },
+      sandbox: { enabled: true },
+    })
+    setAutosuggestConfig(HOME, { ai: undefined }, m.fsx)
+    expect(JSON.parse(m.files.get(userConfigPath(HOME))!)).toEqual({
+      sandbox: { enabled: true },
+    })
+  })
+})
+
 describe("setStringArrayConfig", () => {
   it("writes a skillDirs array", () => {
     const m = memFs()
@@ -661,6 +700,44 @@ describe("setCustomTheme", () => {
     const m = memFs()
     const target = setCustomTheme(HOME, "plain", { base: "dark" }, m.fsx)
     expect(JSON.parse(m.files.get(target)!)).toEqual({ base: "dark" })
+  })
+
+  it("rejects path traversal slugs", () => {
+    const m = memFs()
+    expect(() => customThemePath(HOME, "../evil")).toThrow(/invalid custom theme slug/)
+    expect(() => setCustomTheme(HOME, "../../pwn", { base: "dark" }, m.fsx)).toThrow(
+      /invalid custom theme slug/
+    )
+    expect(() => customThemePath(HOME, "a/b")).toThrow(/invalid custom theme slug/)
+    expect(() => customThemePath(HOME, "")).toThrow(/invalid custom theme slug/)
+  })
+})
+
+describe("setProviderAccount", () => {
+  it("sets, trims, and clears a provider's default named account", () => {
+    const m = memFs({
+      [userConfigPath(HOME)]: JSON.stringify({
+        providers: { openai: { model: "gpt-5" } },
+      }),
+    })
+    const target = setProviderAccount(HOME, " openai ", " work ", m.fsx)
+    expect(target).toBe(userConfigPath(HOME))
+    expect(JSON.parse(m.files.get(target)!)).toEqual({
+      providers: { openai: { model: "gpt-5", account: "work" } },
+    })
+
+    setProviderAccount(HOME, "openai", null, m.fsx)
+    expect(JSON.parse(m.files.get(target)!)).toEqual({
+      providers: { openai: { model: "gpt-5" } },
+    })
+  })
+
+  it("rejects blank provider id or account name", () => {
+    const m = memFs()
+    expect(() => setProviderAccount(HOME, "   ", "work", m.fsx)).toThrow(/provider id is required/)
+    expect(() => setProviderAccount(HOME, "openai", "   ", m.fsx)).toThrow(
+      /provider account name is required/
+    )
   })
 })
 

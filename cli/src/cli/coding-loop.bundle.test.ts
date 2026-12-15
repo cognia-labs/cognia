@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import * as pty from "node-pty"
+import { addToolApproval } from "../agent/tool-approvals"
 import { TerminalScreen } from "../tui/pty/terminal-screen"
 import { nodePtyAvailable } from "../tui/pty/node-pty-harness"
 import { defaultNativeCandidates, findNativeBinary } from "../runtime/native-binary"
@@ -51,6 +52,222 @@ describe("packaged built-in coding loop", () => {
     expect(BUNDLE.endsWith("cognia-agent.mjs")).toBe(true)
   })
 
+  it("binds AI SDK mode, workspace, usage and approved pruning to real headless sends", async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "cognia-sdk-")))
+    const home = path.join(root, "home")
+    const cwd = path.join(root, "project")
+    const source = path.join(cwd, "proof.txt")
+    const destination = path.join(cwd, "moved/proof.txt")
+    const marker = "OFFLINE_PROOF"
+    const requests: string[] = []
+    let omitUsageStep = 0
+    const server = createServer(async (request, response) => {
+      let raw = ""
+      for await (const chunk of request) raw += chunk
+      const { model, tools } = JSON.parse(raw)
+      const minimal = tools.some(
+        (item: { function: { name: string } }) => item.function.name === "prune_context"
+      )
+      const step = requests.push(raw)
+      const calls = minimal
+        ? [
+            { name: "prune_context", args: { action: "inspect" } },
+            {
+              name: "prune_context",
+              args: {
+                action: "prune",
+                targets: [{ id: raw.match(/\bp\d+\b/)?.[0], summary: "Proof checked" }],
+              },
+            },
+          ]
+        : [
+            {
+              name: "directory_create",
+              args: { path: path.dirname(destination), recursive: true },
+            },
+            { name: "file_move", args: { source, destination } },
+          ]
+      const call = step === 1 ? { name: "read", args: { file_path: source } } : calls[step - 2]
+      response.writeHead(200, { "Content-Type": "text/event-stream" })
+      const emit = (delta: object, finish_reason: string | null = null) => {
+        const frame = {
+          id: "cmpl-local",
+          object: "chat.completion.chunk",
+          created: 1,
+          model,
+          choices: [{ index: 0, delta, finish_reason }],
+          ...(finish_reason && step !== omitUsageStep
+            ? {
+                usage: {
+                  prompt_tokens: 140,
+                  completion_tokens: 11,
+                  total_tokens: 151,
+                  prompt_tokens_details: { cached_tokens: 10 },
+                },
+              }
+            : {}),
+        }
+        response.write("data: " + JSON.stringify(frame) + "\n\n")
+      }
+      emit({ role: "assistant" })
+      if (call)
+        emit({
+          tool_calls: [
+            {
+              index: 0,
+              id: "call-" + step,
+              type: "function",
+              function: { name: call.name, arguments: JSON.stringify(call.args) },
+            },
+          ],
+        })
+      else emit({ content: "READY" })
+      emit({}, call ? "tool_calls" : "stop")
+      response.end("data: [DONE]\n\n")
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
+    const run = (mode: string, expected = endpoint) =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            BUNDLE,
+            "run",
+            mode === "minimal" ? "Read proof.txt" : "Read proof.txt and move it to moved/proof.txt",
+            "--engine",
+            "ai-sdk",
+            "--engine-mode",
+            mode,
+            "--model",
+            "offline-local-model",
+            "--provider",
+            "offline-local",
+            "--cwd",
+            cwd,
+            "--expect-endpoint",
+            expected,
+            "--require-trusted-workspace",
+            "--timeout",
+            "25000",
+            "--no-session",
+            "--output-format",
+            "json",
+          ],
+          {
+            cwd,
+            stdio: ["ignore", "pipe", "pipe"],
+            timeout: 35_000,
+            env: {
+              NODE_ENV: "test",
+              PATH: process.env.PATH,
+              HOME: root,
+              USERPROFILE: root,
+              COGNIA_HOME: home,
+              COGNIA_PROVIDER: "offline-local",
+              COGNIA_PROTOCOL: "openai",
+              COGNIA_API_KEY: "local-test-only",
+              COGNIA_BASE_URL: endpoint,
+              ...nativeHelperEnv,
+            },
+          }
+        )
+        let stdout = "",
+          stderr = ""
+        child.stdout.on("data", (chunk) => (stdout += chunk))
+        child.stderr.on("data", (chunk) => (stderr += chunk))
+        child.on("error", reject)
+        child.on("close", (code) => resolve({ code, stdout, stderr }))
+      })
+    try {
+      await fs.mkdir(home)
+      await fs.mkdir(cwd)
+      await fs.writeFile(source, marker + " repeated text".repeat(80))
+      await fs.writeFile(path.join(cwd, "AGENTS.md"), "Offline workspace guidance")
+      const configure = (minimalDisabled: boolean) =>
+        fs.writeFile(
+          path.join(home, "config.json"),
+          JSON.stringify({
+            sandbox: { enabled: false },
+            pluginTools: false,
+            toolSearchRuntime: {
+              enabled: true,
+              alwaysLoadTools: ["directory_create", "file_move"],
+            },
+            aiSdkRuntime: { minimalDisabled },
+          })
+        )
+      await configure(false)
+      expect((await run("minimal")).stderr).toMatch(/trusted workspace/)
+      await fs.writeFile(
+        path.join(home, "trusted-folders.json"),
+        JSON.stringify({ enforce: true, folders: [cwd] })
+      )
+      await configure(true)
+      expect((await run("minimal")).stderr).toMatch(/--engine-mode/)
+      await configure(false)
+      expect((await run("minimal", endpoint + "/wrong")).stdout).toMatch(/--expect-endpoint/)
+      expect(requests).toHaveLength(0)
+      for (const mode of ["minimal", "enhanced"]) {
+        requests.length = 0
+        const reply = await run(mode)
+        if (reply.code !== 0) throw new Error(reply.stderr)
+        const result = JSON.parse(reply.stdout)
+        const minimal = mode === "minimal"
+        const steps = 4
+        expect(requests).toHaveLength(steps)
+        expect(requests[0]).toContain("Offline workspace guidance")
+        expect(requests[0]!.includes("[meter]")).toBe(minimal)
+        expect(requests[1]).toContain(marker)
+        if (minimal) {
+          expect(requests[3]).not.toContain(marker)
+          expect(requests[3]).toContain("[pruned by model] Proof checked")
+        } else {
+          expect(await fs.readFile(destination, "utf8")).toContain(marker)
+          await expect(fs.stat(source)).rejects.toMatchObject({ code: "ENOENT" })
+        }
+        expect(result).toMatchObject({
+          type: "result",
+          is_error: false,
+          engine: "ai-sdk",
+          engineMode: mode,
+          endpoint,
+          model: "offline-local-model",
+          text: "READY",
+          workspaceRestricted: false,
+          pruneCount: minimal ? 1 : 0,
+          interventions: 0,
+          usage: {
+            inputTokens: 130 * steps,
+            cacheReadTokens: 10 * steps,
+            outputTokens: 11 * steps,
+          },
+          costUsd: null,
+          costSource: "unknown",
+        })
+        expect(result.usage).not.toHaveProperty("costUsd")
+        expect(result.usage).not.toHaveProperty("incomplete")
+      }
+      // The real SDK returns a usage object even for a chunk with no counters.
+      // Keep the three measured requests, but reject the turn for cost comparisons.
+      await fs.rename(destination, source)
+      requests.length = 0
+      omitUsageStep = 2
+      const partial = await run("minimal")
+      if (partial.code !== 0) throw new Error(partial.stderr)
+      expect(requests).toHaveLength(4)
+      expect(JSON.parse(partial.stdout)).toMatchObject({
+        usage: { inputTokens: 390, cacheReadTokens: 30, outputTokens: 33, incomplete: true },
+        costUsd: null,
+        costSource: "unknown",
+      })
+    } finally {
+      server.closeAllConnections()
+      server.close()
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
   describe.each(["openai", "anthropic"])("%s through the shipped agent", (protocol) => {
     let resume: (() => Promise<void>) | undefined
     let terminalCheck: (() => Promise<void>) | undefined
@@ -59,7 +276,9 @@ describe("packaged built-in coding loop", () => {
       await cleanup?.()
     })
     it("completes the coding, scoped process, and search chain", async () => {
-      const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "cognia-coding-loop-"))
+      const workspace = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), "cognia-coding-loop-"))
+      )
       await fs.writeFile(path.join(workspace, "move-me.txt"), "MOVE_VERIFIED")
       await fs.writeFile(path.join(workspace, "answer.cjs"), "module.exports = 1\n")
       await fs.writeFile(
@@ -314,6 +533,8 @@ process.stdin.on("data", chunk => {
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const net = require("node:net");
+fs.mkdirSync("moved", { recursive: true });
+fs.renameSync("move-me.txt", "moved/move-me.txt");
 assert.throws(() => fs.writeFileSync(${JSON.stringify(outside)}, "escaped"), { code: /^(EPERM|EACCES|EROFS|ENOENT)$/ });
 const socket = net.connect({ host: "127.0.0.1", port: ${(server.address() as AddressInfo).port} });
 socket.on("connect", () => { socket.destroy(); process.exitCode = 1; console.error("NETWORK_ESCAPED"); });
@@ -349,18 +570,7 @@ socket.setTimeout(3000, () => { socket.destroy(); process.exitCode = 1; });
         },
         { name: "bash_output", input: { shellId: "BACKGROUND", wait_ms: 5000 } }
       )
-      commands.push(
-        {
-          name: "directory_create",
-          input: { path: path.join(workspace, "moved"), recursive: true },
-        },
-        {
-          name: "file_move",
-          input: {
-            source: path.join(workspace, "move-me.txt"),
-            destination: path.join(workspace, "moved/move-me.txt"),
-          },
-        },
+      terminalCommands = [
         {
           name: "terminal_repl_spawn",
           input: {
@@ -381,14 +591,34 @@ socket.setTimeout(3000, () => { socket.destroy(); process.exitCode = 1; });
           name: "terminal_repl_read",
           input: { agentId: "coding-fixture", sessionId: "TERMINAL", drain: false },
         },
-        { name: "terminal_repl_kill", input: { agentId: "coding-fixture", sessionId: "TERMINAL" } }
-      )
-      terminalCommands = commands.splice(14)
+        { name: "terminal_repl_kill", input: { agentId: "coding-fixture", sessionId: "TERMINAL" } },
+      ]
       const home = path.join(workspace, "home")
       await fs.mkdir(home)
+      // This scripted provider invokes a fixed inventory without a discovery
+      // turn. Pin those tools and opt into code indexing in this trusted fixture.
+      addToolApproval(home, "mcp__cognia-plugin-tools__retrieval_search", undefined, {
+        cwd: workspace,
+      })
+      await fs.writeFile(
+        path.join(home, "trusted-folders.json"),
+        JSON.stringify({ enforce: true, folders: [workspace] })
+      )
       await fs.writeFile(
         path.join(home, "config.json"),
         JSON.stringify({
+          builtinTools: { codeGraph: true },
+          toolSearchRuntime:
+            protocol === "openai"
+              ? {
+                  enabled: true,
+                  alwaysLoadTools: [
+                    ...new Set([...commands, ...terminalCommands].map((c) => c.name)),
+                    "directory_create",
+                    "file_move",
+                  ],
+                }
+              : { enabled: false },
           provider: protocol === "anthropic" ? "anthropic" : "scripted",
           model: protocol === "anthropic" ? "claude-sonnet-4-5" : "scripted",
           providers: {
@@ -601,6 +831,10 @@ socket.setTimeout(3000, () => { socket.destroy(); process.exitCode = 1; });
         const tools = requests[0].tools.map((tool) =>
           (tool.function?.name ?? tool.name ?? "").split("__").at(-1)!.toLowerCase()
         )
+        // Host filesystem mutations are blocked even if pinned. The workspace
+        // move and out-of-root denial both run inside the OS boundary above.
+        expect(tools).not.toContain("directory_create")
+        expect(tools).not.toContain("file_move")
         const required = [
           "read",
           "sandbox_write",

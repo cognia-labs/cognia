@@ -240,19 +240,22 @@ describe("chatCommand", () => {
     expect(mockCaptureFinish).not.toHaveBeenCalled()
   })
 
-  it("refuses no-session in persistent TUI mode before starting a session", async () => {
+  it("supports --no-session incognito mode and initial prompt in TUI mode (P01)", async () => {
     const f = fakeSessionFactory()
     const out = sink()
+    const renderTui = jest.fn(async () => 0)
     expect(
-      await chatCommand(parseArgv(["chat", "--no-session"]), {
+      await chatCommand(parseArgv(["chat", "--no-session", "fix", "bug"]), {
         ...baseDeps(),
         out: out.out,
         createSession: f.factory,
+        renderTui: renderTui as never,
         isTty: () => true,
       })
-    ).toBe(2)
-    expect(f.factory).not.toHaveBeenCalled()
-    expect(out.stderr()).toMatch(/requires session storage/)
+    ).toBe(0)
+    expect(renderTui).toHaveBeenCalledWith(
+      expect.objectContaining({ noSession: true, initialPrompt: "fix bug" })
+    )
   })
 
   it("hands the TUI both session factories so /backend can switch mid-session", async () => {

@@ -5,12 +5,19 @@
  */
 import { buildArgs, firstMissingRequired } from "@/lib/slash-commands/build-args"
 
+import { moveIndex } from "../components/select-list-state"
+import { applyInputEdit, deleteForward } from "../input/buffer"
 import type { CommandArgSpec } from "../commands/types"
+import type { InputBuffer, InputEditOp } from "./types"
 
 export interface FormFieldState {
   spec: CommandArgSpec
   value: string
+  /** UTF-16 caret offset inside `value` (defaults to `value.length`). */
+  cursor?: number
 }
+
+export type FormTextEditOp = Exclude<InputEditOp, { op: "newline" }> | { op: "delete-forward" }
 
 export interface FormOverlayState {
   title: string
@@ -32,22 +39,46 @@ export function createForm(
     title,
     commandName,
     subcommand,
-    fields: specs.map((spec) => ({ spec, value: spec.default ?? "" })),
+    fields: specs.map((spec) => {
+      const value = spec.default ?? ""
+      return { spec, value, cursor: value.length }
+    }),
     activeField: 0,
   }
 }
 
-/** Set the active field's value, clearing any prior validation error. */
+/** Set the active field's value, moving the cursor to the end and clearing any prior error. */
 export function formSetValue(form: FormOverlayState, value: string): FormOverlayState {
-  const fields = form.fields.map((f, i) => (i === form.activeField ? { ...f, value } : f))
+  const fields = form.fields.map((f, i) =>
+    i === form.activeField ? { ...f, value, cursor: value.length } : f
+  )
+  return { ...form, fields, error: undefined }
+}
+
+/** Apply a cursor-aware single-line edit to the active text field by reusing
+ * `cli/src/tui/input/buffer.ts`'s shared {@link applyInputEdit} helper. */
+export function formEditField(form: FormOverlayState, edit: FormTextEditOp): FormOverlayState {
+  const active = form.fields[form.activeField]
+  if (!active) return form
+  const cursor = Math.max(0, Math.min(active.cursor ?? active.value.length, active.value.length))
+  const buf: InputBuffer = { lines: [active.value], cursorRow: 0, cursorCol: cursor }
+  const next =
+    edit.op === "delete-forward"
+      ? deleteForward(buf)
+      : applyInputEdit(
+          buf,
+          edit.op === "insert" ? { op: "insert", text: edit.text.replace(/[\r\n]+/g, " ") } : edit
+        )
+  const value = next.lines[0] ?? ""
+  const fields = form.fields.map((f, i) =>
+    i === form.activeField ? { ...f, value, cursor: next.cursorCol } : f
+  )
   return { ...form, fields, error: undefined }
 }
 
 function moveField(form: FormOverlayState, delta: number): FormOverlayState {
-  const len = form.fields.length
-  if (len === 0) return form
-  const next = (((form.activeField + delta) % len) + len) % len
-  return { ...form, activeField: next }
+  if (form.fields.length === 0) return form
+  return { ...form, activeField: moveIndex(form.activeField, delta, form.fields.length) }
 }
 
 export function formNextField(form: FormOverlayState): FormOverlayState {
@@ -61,7 +92,10 @@ export function formPrevField(form: FormOverlayState): FormOverlayState {
 export type FormSubmitResult = { ok: true; args: string } | { ok: false; form: FormOverlayState }
 
 /** Validate required fields and, when satisfied, emit the args string. */
-export function formSubmit(form: FormOverlayState): FormSubmitResult {
+export function formSubmit(
+  form: FormOverlayState,
+  formatMissing?: (label: string) => string
+): FormSubmitResult {
   const specs = form.fields.map((f) => f.spec)
   const values = Object.fromEntries(form.fields.map((f) => [f.spec.name, f.value]))
   const missing = firstMissingRequired(specs, values)
@@ -72,7 +106,7 @@ export function formSubmit(form: FormOverlayState): FormSubmitResult {
       form: {
         ...form,
         activeField: idx >= 0 ? idx : form.activeField,
-        error: `${missing.label} is required`,
+        error: formatMissing ? formatMissing(missing.label) : `${missing.label} is required`,
       },
     }
   }

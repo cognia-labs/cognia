@@ -28,6 +28,7 @@ interface ResizeStdout {
 }
 
 export interface TerminalChromeOptions {
+  ownsScreen?: boolean
   /** Effective layout — only fullscreen owns the alt-screen + mouse + skips resize repaint. */
   fullscreen: boolean
   /** Sink for the alt-screen enter/exit + mouse escapes. */
@@ -66,6 +67,10 @@ export interface TerminalChromeOptions {
   /** Whether OSC desktop notifications are enabled (notify on AND
    * `config.desktopNotifications !== false`). */
   desktopNotifyEnabled: boolean
+  /** Whether the terminal window currently has focus (from CSI ?1004h, P04/P09).
+   * When explicitly `true`, desktop popups are suppressed so they don't spam the
+   * active window. When `false` or omitted, notifications fire normally. */
+  terminalFocused?: boolean
   /** Latest turn/background-run completion signal (drives bell + desktop
    * notification). A fresh object per completion so the effect fires once. */
   lastCompletion: CompletionSignal | undefined
@@ -99,6 +104,7 @@ export function useTerminalChrome(opts: TerminalChromeOptions): void {
     cwd,
     notifyEnabled,
     desktopNotifyEnabled,
+    terminalFocused,
     lastCompletion,
     now,
   } = opts
@@ -114,7 +120,7 @@ export function useTerminalChrome(opts: TerminalChromeOptions): void {
   // buffers in the mutation phase so entering cannot wipe that new frame.
   // This effect only writes terminal modes; it never schedules React updates.
   useInsertionEffect(() => {
-    if (!fullscreen) return
+    if (!fullscreen || opts.ownsScreen === false) return
     if (!altScreenActive.current) {
       enterAltScreen(screen)
       // Mouse handling lives with the alt-screen lifecycle: it is only meaningful
@@ -131,7 +137,7 @@ export function useTerminalChrome(opts: TerminalChromeOptions): void {
     // `mouseMode` / `mouseDrag` are intentionally NOT deps: the initial
     // application is gated by `altScreenActive`, and live changes go through
     // `applyEffect` so a re-enter never re-issues CLEAR_HOME.
-  }, [fullscreen, screen])
+  }, [fullscreen, screen, opts.ownsScreen])
 
   // Dynamic terminal title: reflect the live session state in the window / tab
   // caption. Independent of the alt-screen layout (works in scrollback too), so
@@ -192,11 +198,38 @@ export function useTerminalChrome(opts: TerminalChromeOptions): void {
     else shouldRing = notifyEnabled
     if (!shouldRing) return
     emitCompletionBell(titleSink, titleEnv)
-    if (desktopNotifyEnabled) {
+    if (desktopNotifyEnabled && terminalFocused !== true) {
       const title = c.status === "error" ? "cognia — error" : "cognia"
       emitDesktopNotification(title, c.label, titleSink, titleEnv)
     }
-  }, [lastCompletion, notifyEnabled, desktopNotifyEnabled, now, titleSink, titleEnv])
+  }, [
+    lastCompletion,
+    notifyEnabled,
+    desktopNotifyEnabled,
+    terminalFocused,
+    now,
+    titleSink,
+    titleEnv,
+  ])
+
+  // Notify on awaitingInput rising edge (permission approval or AskUserDialog
+  // blocking the turn, P09) so a tabbed-away user knows input is needed.
+  const prevAwaitingRef = useRef(awaitingInput)
+  useEffect(() => {
+    const rising = awaitingInput && !prevAwaitingRef.current
+    prevAwaitingRef.current = awaitingInput
+    if (!rising || !notifyEnabled) return
+    if (terminalFocused === true) return
+    emitCompletionBell(titleSink, titleEnv)
+    if (desktopNotifyEnabled) {
+      emitDesktopNotification(
+        "cognia — input needed",
+        "Waiting for approval or response",
+        titleSink,
+        titleEnv
+      )
+    }
+  }, [awaitingInput, notifyEnabled, desktopNotifyEnabled, terminalFocused, titleSink, titleEnv])
 
   // Terminal resize recovery (scrollback mode only). `<Static>` wrote the
   // transcript into the scrollback at the OLD width; on resize Ink reflows its

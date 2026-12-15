@@ -56,7 +56,14 @@ function killTree(
   }
   if (isWindows) {
     try {
-      nodeSpawn("taskkill", ["/pid", String(pid), "/T", "/F"])
+      const task = nodeSpawn("taskkill", ["/pid", String(pid), "/T", "/F"])
+      task.once("error", () => {
+        try {
+          child.kill(signal)
+        } catch {
+          /* already gone */
+        }
+      })
       return
     } catch {
       // fall through to the direct kill
@@ -278,6 +285,8 @@ function concat(parts: Uint8Array[]): Uint8Array {
 }
 
 export function runShell(command: string, opts: RunShellOpts = {}): Promise<ShellResult> {
+  if (opts.signal?.aborted)
+    return Promise.resolve({ stdout: "", stderr: "", code: 130, aborted: true })
   const spawn = opts.spawn ?? realSpawn
   return new Promise<ShellResult>((resolve) => {
     const out = makeCollector(opts.onChunk ? (t) => opts.onChunk!(t, "stdout") : undefined)
@@ -294,18 +303,14 @@ export function runShell(command: string, opts: RunShellOpts = {}): Promise<Shel
     const onAbort = () => {
       aborted = true
       // SIGTERM first so the process can clean up, then SIGKILL if it ignores it.
-      child.kill?.("SIGTERM")
       killTimer = setTimeout(() => child.kill?.("SIGKILL"), ABORT_KILL_GRACE_MS)
       // Don't keep the event loop alive just to escalate a kill.
       ;(killTimer as { unref?: () => void }).unref?.()
+      child.kill?.("SIGTERM")
     }
     const cleanup = () => {
       if (killTimer) clearTimeout(killTimer)
       opts.signal?.removeEventListener("abort", onAbort)
-    }
-    if (opts.signal) {
-      if (opts.signal.aborted) onAbort()
-      else opts.signal.addEventListener("abort", onAbort, { once: true })
     }
     if (opts.registerInput && child.stdin) {
       const stdin = child.stdin
@@ -340,5 +345,7 @@ export function runShell(command: string, opts: RunShellOpts = {}): Promise<Shel
         ...(aborted ? { aborted: true } : {}),
       })
     })
+    if (opts.signal?.aborted) onAbort()
+    else opts.signal?.addEventListener("abort", onAbort, { once: true })
   })
 }

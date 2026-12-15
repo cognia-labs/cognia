@@ -79,6 +79,7 @@ function harness() {
     pluginSourcesList: make("pluginSourcesList", false),
     pluginSourcesAdd: make("pluginSourcesAdd", true),
     pluginSourcesRemove: make("pluginSourcesRemove", true),
+    pluginFrontendTrust: make("pluginFrontendTrust", true),
     pluginTrustList: make("pluginTrustList", false),
     pluginTrustAdd: make("pluginTrustAdd", true),
     pluginTrustRemove: make("pluginTrustRemove", true),
@@ -157,6 +158,21 @@ describe("runRuntimeRequest", () => {
       }
     }
   )
+
+  it("uses the configured CLI home for the mode picker and context report", async () => {
+    const { deps, impl } = harness()
+    const invoke = jest.fn(async () => undefined)
+    await runRuntimeRequest({ feature: "agentMode", action: "list" }, deps, {
+      ...impl,
+      agentModeList: invoke,
+    })
+    await runRuntimeRequest({ feature: "context", action: "show" }, deps, {
+      ...impl,
+      runContextReport: invoke,
+    })
+    expect(invoke).toHaveBeenNthCalledWith(1, expect.objectContaining({ home: deps.home }))
+    expect(invoke).toHaveBeenNthCalledWith(2, expect.objectContaining({ home: deps.home }))
+  })
 
   it.each(["limits", "provider"] as const)(
     "routes the live backend identity into %s quota reads",
@@ -268,6 +284,8 @@ describe("runRuntimeRequest", () => {
     [{ feature: "plugin", action: "sources", arg: "list" }, "pluginSourcesList"],
     [{ feature: "plugin", action: "sources", arg: "add o/r" }, "pluginSourcesAdd"],
     [{ feature: "plugin", action: "sources", arg: "remove o/r" }, "pluginSourcesRemove"],
+    [{ feature: "plugin", action: "trust", arg: "frontend demo" }, "pluginFrontendTrust"],
+    [{ feature: "plugin", action: "trust", arg: "revoke-frontend demo" }, "pluginFrontendTrust"],
     [{ feature: "plugin", action: "trust", arg: "list" }, "pluginTrustList"],
     [{ feature: "plugin", action: "trust", arg: "add acme" }, "pluginTrustAdd"],
     [{ feature: "plugin", action: "trust", arg: "remove acme" }, "pluginTrustRemove"],

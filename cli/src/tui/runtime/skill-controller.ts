@@ -4,8 +4,6 @@
  * skills). Enabled ids persist to `skill-state.json` and are threaded into the
  * `ephemeralSkillIds` build-options seam by `session-runner`.
  */
-import os from "node:os"
-
 import {
   createSkill,
   deleteSkill,
@@ -17,7 +15,6 @@ import type { Skill } from "@cognia/agent-config-types"
 
 import { buildSkillRows } from "./skill-panel-model"
 
-import { ensureCliDb } from "../../db/bootstrap"
 import { readEnabled, setEnabled, setManyEnabled } from "../../skill/skill-state"
 import {
   findDiskSkillByCanonicalId,
@@ -25,10 +22,12 @@ import {
   seedDiskSkills,
   skillOriginLabel,
   type SkillBundledFile,
-  type SkillScanOptions,
 } from "../../skill/discover-skills"
-import { openDocument } from "./shared"
+import { skillScanOptionsOf } from "../mention/providers"
+import { ensureDbOf, openDocument, parseCliFlags } from "./shared"
 import type { TuiAction } from "../state/types"
+
+export { parseCliFlags as parseSkillFlags } from "./shared"
 
 export interface SkillDeps {
   /** Suppress late results and new work after the runtime request is cancelled. */
@@ -40,7 +39,7 @@ export interface SkillDeps {
   cwd?: string
   /** OS home (`~`). Claude Code (`~/.claude/skills`), Codex (`~/.agents/skills`)
    * and OpenCode (`~/.opencode/skills`) dirs hang off this. Defaults to
-   * {@link os.homedir}; injected in tests. */
+   * `os.homedir()`; injected in tests. */
   osHome?: string
   /** Reuse external agent dirs (Claude Code / Codex / OpenCode) + {@link skillDirs}.
    * Defaults to on; `false` scans only the CLI's own `.cognia` dirs. */
@@ -71,29 +70,16 @@ export interface SkillDeps {
   remove?: (id: string) => Promise<void>
 }
 
-const dbOf = (d: SkillDeps) => d.ensureDb ?? (() => ensureCliDb())
 const enabledOf = (d: SkillDeps) => (d.getEnabled ?? (() => readEnabled(d.home)))()
-
-/** Build the directory-scan options from the deps — the CLI's own `.cognia`
- * dirs plus, when external reuse is on, Claude Code / Codex / configured dirs. */
-function scanOptionsOf(deps: SkillDeps): SkillScanOptions {
-  return {
-    cwd: deps.cwd ?? ".",
-    home: deps.home,
-    osHome: deps.osHome ?? os.homedir(),
-    customDirs: deps.skillDirs,
-    external: deps.externalSkills !== false,
-  }
-}
 
 /** Ensure the db is open, then import any disk SKILL.md skills (idempotent) so
  * `/skill list|show|toggle` all see the CLI's own skills AND the reused Claude
  * Code / Codex / OpenCode / configured skills, not just built-ins. */
 async function ensureSkillsReady(deps: SkillDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   if (deps.signal?.aborted) return
   const seed =
-    deps.seedDisk ?? (() => seedDiskSkills(scanOptionsOf(deps), upsertSkillByCanonicalId))
+    deps.seedDisk ?? (() => seedDiskSkills(skillScanOptionsOf(deps), upsertSkillByCanonicalId))
   await seed()
 }
 
@@ -167,7 +153,7 @@ export async function skillPanel(deps: SkillDeps): Promise<void> {
  */
 export async function skillCreate(args: string, deps: SkillDeps): Promise<void> {
   if (deps.signal?.aborted) return
-  const flags = parseSkillFlags(args)
+  const flags = parseCliFlags(args)
   const name = flags.name?.trim()
   if (!name) {
     deps.dispatch({
@@ -176,7 +162,7 @@ export async function skillCreate(args: string, deps: SkillDeps): Promise<void> 
     })
     return
   }
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   if (deps.signal?.aborted) return
   const make =
     deps.create ??
@@ -201,7 +187,7 @@ export async function skillCreate(args: string, deps: SkillDeps): Promise<void> 
  */
 export async function skillDelete(id: string, deps: SkillDeps): Promise<void> {
   if (deps.signal?.aborted) return
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   if (deps.signal?.aborted) return
   const skill = await (deps.get ?? getSkill)(id)
   if (deps.signal?.aborted) return
@@ -225,29 +211,6 @@ export async function skillDelete(id: string, deps: SkillDeps): Promise<void> {
   ;(deps.setSkillEnabled ?? ((i, on) => setEnabled(deps.home, i, on)))(id, false)
   deps.dispatch({ type: "NOTICE", message: `Deleted skill "${skill.name}".` })
   await skillPanel(deps)
-}
-
-/** Parse `--flag value …` pairs for `/skill create` (values may span tokens). */
-export function parseSkillFlags(args: string): Record<string, string> {
-  const tokens = args.trim().split(/\s+/).filter(Boolean)
-  const out: Record<string, string> = {}
-  let key: string | null = null
-  let val: string[] = []
-  const flush = () => {
-    if (key) out[key] = val.join(" ")
-    key = null
-    val = []
-  }
-  for (const t of tokens) {
-    if (t.startsWith("--")) {
-      flush()
-      key = t.slice(2)
-    } else if (key) {
-      val.push(t)
-    }
-  }
-  flush()
-  return out
 }
 
 /** Whether a skill was imported from disk (so it may bundle files to browse). */
@@ -289,7 +252,7 @@ export async function skillShow(id: string, deps: SkillDeps): Promise<void> {
   }
   if (isDiskSkill(skill) && skill.canonicalId) {
     const find =
-      deps.findDisk ?? ((cid: string) => findDiskSkillByCanonicalId(scanOptionsOf(deps), cid))
+      deps.findDisk ?? ((cid: string) => findDiskSkillByCanonicalId(skillScanOptionsOf(deps), cid))
     const discovered = await find(skill.canonicalId)
     if (deps.signal?.aborted) return
     if (discovered?.dir) {
@@ -328,7 +291,7 @@ export async function skillFiles(id: string, deps: SkillDeps): Promise<void> {
     return
   }
   const find =
-    deps.findDisk ?? ((cid: string) => findDiskSkillByCanonicalId(scanOptionsOf(deps), cid))
+    deps.findDisk ?? ((cid: string) => findDiskSkillByCanonicalId(skillScanOptionsOf(deps), cid))
   const discovered = await find(skill.canonicalId)
   if (deps.signal?.aborted) return
   if (!discovered?.dir) {

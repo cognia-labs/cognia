@@ -1,7 +1,7 @@
 /**
  * Pure formatters for `/export` — render a session's on-disk transcript
  * (`TranscriptEntry[]`, the CLI's append-only JSONL store) to markdown / json /
- * jsonl. `jsonl` is the raw persisted shape (one record per line); `json` is a
+ * jsonl. `jsonl` is the portable checkpoint shape (one record per line); `json` is a
  * pretty array; `markdown` is a readable document. Kept pure so the controller's
  * fs side is the only thing that needs a fake in tests.
  */
@@ -91,6 +91,22 @@ const FENCED_KINDS = new Set<Cell["kind"]>(["tool", "bash"])
  * are actually looking at. Both share {@link cellToText} with find/search, so a
  * cell renders to the same text everywhere.
  */
+/** Pick a backtick fence strictly longer than any run of backticks in `body`
+ * so embedded triple-backtick blocks never corrupt exported Markdown (P39). */
+export function markdownFence(body: string): string {
+  let maxRun = 0
+  for (const m of body.matchAll(/`+/g)) {
+    if (m[0].length > maxRun) maxRun = m[0].length
+  }
+  return "`".repeat(Math.max(3, maxRun + 1))
+}
+
+/** Wrap `body` in a backtick code fence strictly longer than any embedded run. */
+export function wrapMarkdownFence(body: string, language = ""): string {
+  const fence = markdownFence(body)
+  return `${fence}${language}\n${body}\n${fence}`
+}
+
 export function formatCellsAsMarkdown(cells: readonly Cell[]): string {
   const parts: string[] = []
   for (const cell of cells) {
@@ -98,7 +114,7 @@ export function formatCellsAsMarkdown(cells: readonly Cell[]): string {
     if (heading === null || heading === undefined) continue
     const body = cellToText(cell).trim()
     if (!body) continue
-    parts.push(heading, "", FENCED_KINDS.has(cell.kind) ? `\`\`\`\n${body}\n\`\`\`` : body, "")
+    parts.push(heading, "", FENCED_KINDS.has(cell.kind) ? wrapMarkdownFence(body) : body, "")
   }
   return parts.length === 0 ? "" : `# Conversation\n\n${parts.join("\n")}`
 }

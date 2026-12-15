@@ -26,10 +26,25 @@ export interface AskUserOverlayApi {
 
 export function useAskUserOverlay(
   overlayKind: Overlay["kind"],
-  dispatch: (action: TuiAction) => void
+  dispatch: (action: TuiAction) => void,
+  sessionId?: string,
+  foreground = true,
+  sessions?: ReadonlyMap<string, number>
 ): AskUserOverlayApi {
-  const active = useAskUserStore((s) => s.active)
-  const resolveActive = useAskUserStore((s) => s.resolveActive)
+  // Direct questions belong to their session; unscoped and child prompts go
+  // to the foreground pane. Each pane shows the first pending question it
+  // owns, so a question waiting in a background session never holds back the
+  // one asked here.
+  const head = useAskUserStore((s) => s.active)
+  const queue = useAskUserStore((s) => s.queue)
+  const active = useMemo(() => {
+    const owns = (prompt: NonNullable<typeof head>) =>
+      prompt.sessionId && sessions?.has(prompt.sessionId)
+        ? prompt.sessionId === sessionId
+        : foreground
+    return [head, ...queue].find((prompt) => prompt !== null && owns(prompt)) ?? null
+  }, [head, queue, sessions, sessionId, foreground])
+  const resolveRequest = useAskUserStore((s) => s.resolveRequest)
 
   useEffect(() => {
     if (active && (overlayKind === "none" || overlayKind === "askUser")) {
@@ -44,11 +59,11 @@ export function useAskUserOverlay(
 
   const resolve = useCallback(
     (answer: AskUserAnswer, requestId?: string) => {
-      if (requestId && useAskUserStore.getState().active?.id !== requestId) return
-      resolveActive(answer)
+      if (!active || (requestId ?? active.id) !== active.id) return
+      resolveRequest(active.id, answer)
       dispatch({ type: "OVERLAY_CLOSE", ifKind: "askUser" })
     },
-    [resolveActive, dispatch]
+    [active, resolveRequest, dispatch]
   )
 
   return useMemo(() => ({ resolve }), [resolve])

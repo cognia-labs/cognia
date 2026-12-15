@@ -40,8 +40,20 @@ const bunTextUtils = resolveBunTextUtils(
   (globalThis as typeof globalThis & { Bun?: Partial<BunTextUtils> }).Bun
 )
 
-const ANSI_SEQUENCE =
-  /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b[()#][\s\S]|\x1b[0-~]/g
+/**
+ * Matches one terminal escape sequence (CSI, OSC, APC/DCS/PM/SOS, charset select,
+ * or two-byte escape). Shared with `selection/ansi-columns.ts` so width math and
+ * selection stripping never drift on Kitty APC or tmux DCS graphics escapes.
+ */
+export const ANSI_ESCAPE_SEQUENCE =
+  /\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]_P^X][\s\S]*?(?:\x07|\x1b\\)|\x1b[()#][\s\S]|\x1b[0-~]/
+
+const ANSI_SEQUENCE = new RegExp(ANSI_ESCAPE_SEQUENCE.source, "g")
+
+/** Strip every terminal escape sequence, leaving the characters the terminal displays. */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_SEQUENCE, "")
+}
 
 /** True for code points rendered two columns wide in a monospace terminal. */
 function isWide(cp: number): boolean {
@@ -126,7 +138,7 @@ function isEmoji(cp: number): boolean {
 
 function fallbackStringWidth(text: string): number {
   let width = 0
-  for (const { segment } of graphemeSegments(text.replace(ANSI_SEQUENCE, ""))) {
+  for (const { segment } of graphemeSegments(stripAnsi(text))) {
     // Keycap sequences use an ASCII base plus U+20E3, and U+FE0F asks for the
     // emoji *presentation* of an otherwise-narrow symbol ("☝️"). Terminals paint
     // both as a two-cell glyph, whatever the base character measures alone.
@@ -186,4 +198,27 @@ export function fitToWidth(text: string, width: number): string {
   if (width <= 0) return ""
   const cut = truncateToWidth(text, width)
   return cut + " ".repeat(Math.max(0, width - stringWidth(cut)))
+}
+
+/**
+ * Terminal cell width of a single Intl.Segmenter grapheme cluster (shared by
+ * `render/terminal-block.ts` and `selection/ansi-columns.ts`). Accounts for
+ * ZWJ sequences, emoji variation selectors, multi-scalar pictographs, and
+ * regional-indicator flag pairs as 2 columns.
+ */
+export function graphemeDisplayWidth(grapheme: string): number {
+  if (grapheme.length === 1) {
+    const code = grapheme.charCodeAt(0)
+    if (code >= 32 && code <= 126) return 1
+    if (code >= 0x4e00 && code <= 0x9fff) return 2
+  }
+  if (
+    grapheme.includes("\u200d") ||
+    grapheme.includes("\ufe0f") ||
+    (/\p{Extended_Pictographic}/u.test(grapheme) && Array.from(grapheme).length > 1) ||
+    /^\p{Regional_Indicator}{2}$/u.test(grapheme)
+  ) {
+    return 2
+  }
+  return stringWidth(grapheme)
 }

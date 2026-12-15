@@ -11,6 +11,7 @@ import {
   nextMatch,
   openFind,
   prevMatch,
+  refreshFind,
   setFindQuery,
 } from "./transcript-cursor"
 import type { Cell } from "../state/types"
@@ -92,6 +93,46 @@ describe("transcript-cursor", () => {
 
     it("stepping with find closed is a no-op", () => {
       expect(nextMatch(INITIAL_CURSOR)).toBe(INITIAL_CURSOR)
+    })
+  })
+
+  describe("refreshFind", () => {
+    const open = (query: string, over: Cell[] = cells) =>
+      setFindQuery(openFind(INITIAL_CURSOR), over, query)
+
+    it("adds hits from cells that land while the query is open", () => {
+      const s = open("planet")
+      expect(s.find?.matches).toHaveLength(0)
+      const next = refreshFind(s, [...cells, { id: "d", kind: "assistant", raw: "a planet" }])
+      expect(next.find?.matches.map((m) => m.cellId)).toEqual(["d"])
+      expect(next.focusedCellId).toBe("d")
+    })
+
+    it("keeps the selected hit selected when earlier hits change", () => {
+      const s = nextMatch(open("world")) // second hit, in "b"
+      expect(currentMatch(s)?.cellId).toBe("b")
+      const grown = refreshFind(s, [{ id: "z", kind: "user", text: "world first" }, ...cells])
+      expect(currentMatch(grown)?.cellId).toBe("b")
+      expect(grown.find?.index).toBe(2)
+      const dropped = refreshFind(s, cells.slice(1))
+      expect(currentMatch(dropped)?.cellId).toBe("b")
+      expect(dropped.find?.index).toBe(0)
+    })
+
+    it("falls back to the hit at the same index when the selected one is cut away", () => {
+      const s = nextMatch(open("world"))
+      const cut = refreshFind(s, cells.slice(0, 1))
+      expect(cut.find?.matches.map((m) => m.cellId)).toEqual(["a"])
+      expect(cut.find?.index).toBe(0)
+      expect(cut.focusedCellId).toBe("a")
+    })
+
+    it("returns the same state when nothing changed, or find is closed or empty", () => {
+      const s = open("world")
+      expect(refreshFind(s, [...cells])).toBe(s)
+      expect(refreshFind(INITIAL_CURSOR, cells)).toBe(INITIAL_CURSOR)
+      const empty = openFind(INITIAL_CURSOR)
+      expect(refreshFind(empty, cells)).toBe(empty)
     })
   })
 

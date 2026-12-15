@@ -200,7 +200,7 @@ describe("bounded session reads", () => {
   })
 
   it("survives the real async-read/JSON-parser path under a 96 MiB child heap", () => {
-    const buildDir = mkdtempSync(path.join(process.cwd(), "node_modules/.session-read-test-"))
+    const buildDir = mkdtempSync(path.join(process.cwd(), "cli/node_modules/.session-read-test-"))
     const file = path.join(dir, "rollout.jsonl")
     const fd = openSync(file, "w")
     const record = JSON.stringify({ text: "中", nested: [{ value: 1 }, 2, 3] })
@@ -234,8 +234,8 @@ describe("bounded session reads", () => {
           "--input-type=module",
           "-e",
           `
-        import {build} from 'esbuild';
-        await build({stdin:{contents:${JSON.stringify(contents)},resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',tsconfig:'tsconfig.json',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
+        import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs';
+        await bundleInkProbe(${JSON.stringify(outfile)}, ${JSON.stringify(contents)});
       `,
         ],
         { timeout: 30000 }

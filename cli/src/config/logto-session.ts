@@ -54,6 +54,8 @@ const SESSION_LOCK_NAME = "logto-session"
  */
 const SESSION_LOCK_CATEGORY = "lineage"
 
+import { writeAtomicFile } from "./credentials"
+
 export interface LogtoSessionFs {
   read(absPath: string): string | null
   write(absPath: string, content: string, mode: number): void
@@ -81,12 +83,7 @@ export const realLogtoSessionFs: LogtoSessionFs = {
     }
   },
   write: (p, content, mode) => {
-    fs.writeFileSync(p, content, { mode })
-    try {
-      fs.chmodSync(p, mode)
-    } catch {
-      // Best-effort — Windows ignores chmod.
-    }
+    writeAtomicFile(p, content, mode)
   },
   remove: (p) => {
     try {

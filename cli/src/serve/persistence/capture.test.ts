@@ -166,6 +166,15 @@ describe("installTransactionCapture", () => {
     ])
   })
 
+  it("includes only successful deletions in the commit", async () => {
+    const table = fakeTable("sessions", { failures: [1] })
+    const { core, commits } = harness({ sessions: table })
+    const trans = core.transaction(["sessions"], "readwrite") as unknown as FakeTransaction
+    await core.table("sessions").mutate({ type: "delete", trans, keys: ["a", "b"] })
+    trans.dispatch("complete")
+    expect(commits[0].map((mutation) => mutation.key)).toEqual([encodeKey("a")])
+  })
+
   it("expands deleteRange into explicit key deletions", async () => {
     const table = fakeTable("sessions", { keyPath: "id", rangeKeys: ["a", "b"] })
     const { core, commits } = harness({ sessions: table })
@@ -174,6 +183,19 @@ describe("installTransactionCapture", () => {
     trans.dispatch("complete")
     expect(commits[0].map((m) => m.key)).toEqual([encodeKey("a"), encodeKey("b")])
     expect(commits[0].every((m) => m.value === null)).toBe(true)
+  })
+
+  it("aborts an issued range delete if its key scan fails", async () => {
+    const table = fakeTable("sessions")
+    table.query = async () => {
+      throw new Error("cannot scan")
+    }
+    const { core } = harness({ sessions: table })
+    const trans = Object.assign(core.transaction(["sessions"], "readwrite"), { abort: jest.fn() })
+    await expect(
+      core.table("sessions").mutate({ type: "deleteRange", trans, range: {} })
+    ).rejects.toThrow("cannot scan")
+    expect(trans.abort).toHaveBeenCalledTimes(1)
   })
 
   it("asks DBCore for generated keys and records them", async () => {

@@ -57,6 +57,29 @@ describe("/open", () => {
   it("returns a notice when bare with no file in the transcript", () => {
     expect(run("")).toMatchObject({ kind: "notice" })
   })
+
+  it("resolves /open <partId> for file and canvas-ref content-part cells (P20)", () => {
+    const cells: Cell[] = [
+      {
+        id: "cp-1",
+        kind: "content-part",
+        partId: "part-file-1",
+        part: { type: "file", name: "report.pdf", uri: "file:///tmp/report.pdf" },
+      },
+      {
+        id: "cp-2",
+        kind: "content-part",
+        partId: "part-canvas-1",
+        part: { type: "canvas-ref", canvasId: "cv-9", title: "Architecture" },
+      },
+    ]
+    expect(run("part-file-1", cells)).toEqual({ kind: "openFile", file: "/tmp/report.pdf" })
+    const canvas = run("part-canvas-1", cells)
+    expect(canvas).toMatchObject({
+      kind: "openOverlay",
+      overlay: { kind: "document", title: "Canvas · Architecture" },
+    })
+  })
 })
 
 describe("/editor", () => {

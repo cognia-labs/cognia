@@ -1,8 +1,8 @@
-import { parseMouseEvent, mouseEventPosition } from "../../input/mouse"
-import { absoluteTopLeft } from "../../input/element-position"
+import { parseMouseEvent } from "../../input/mouse"
 import { usePanelClick } from "../../input/use-panel-click"
+import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
 import React from "react"
-import { Box, Text, type DOMElement } from "ink"
+import { Text, type DOMElement } from "ink"
 import { useCriticalInput } from "../../input/input-router"
 import { useCliLocale, useCliTranslations } from "../../i18n"
 import { langFromPath } from "../../markdown/highlight"
@@ -14,7 +14,7 @@ import {
 } from "../../runtime/git-diff"
 import { useScreenReader } from "../../render/context"
 import { useTheme } from "../../theme/context"
-import { DocumentViewer } from "./DocumentViewer"
+import { computeSplitLayout, hitTestSplitPane, SplitDocumentOverlay } from "./SplitDocumentOverlay"
 
 /** Keep one terminal row per path, including filenames with tabs/newlines. */
 const displayPath = (path: string) => JSON.stringify(path).slice(1, -1)
@@ -44,6 +44,7 @@ export function GitDiffOverlay({
   const theme = useTheme()
   const screenReader = useScreenReader()
   const [scope, setScope] = React.useState<GitDiffScope>(review.baseRef ? "branch" : "all")
+  const bodyRef = React.useRef<DOMElement | null>(null)
   const listRef = React.useRef<DOMElement | null>(null)
   const [query, setQuery] = React.useState("")
   const [searchDraft, setSearchDraft] = React.useState<string | null>(null)
@@ -71,9 +72,7 @@ export function GitDiffOverlay({
   )
   const selectIndex = (next: number) => setSelectedPath(files[next]?.path ?? null)
   const file = files[index]
-  const wide = columns >= 110 && !screenReader
-  const width = Math.max(5, columns - 1)
-  const listWidth = wide ? Math.min(38, Math.floor(width / 3)) : width
+  const layout = computeSplitLayout(columns, viewportRows, screenReader, 110)
   const listRows = Math.max(1, viewportRows - 6)
   const start = Math.floor(index / listRows) * listRows
   const scopeLabel = t(scope, { ref: review.baseRef ?? "" })
@@ -86,7 +85,7 @@ export function GitDiffOverlay({
     visibleCount: Math.min(listRows, files.length - start),
     onPick: (offset) => {
       selectIndex(start + offset)
-      setFocus(wide ? "files" : "patch")
+      setFocus(layout.wide ? "files" : "patch")
     },
     onWheel: (dir) =>
       selectIndex(Math.max(0, Math.min(files.length - 1, index + (dir === "up" ? -1 : 1)))),
@@ -108,9 +107,7 @@ export function GitDiffOverlay({
           setSearchDraft(null)
           return
         }
-        if (key.backspace || key.delete) return setSearchDraft((value) => value?.slice(0, -1) ?? "")
-        if (input && !key.ctrl && !key.meta && !key.tab)
-          setSearchDraft((value) => (value ?? "") + input)
+        handleSingleLineTextKey(input, key, searchDraft, { onChange: setSearchDraft })
         return
       }
       if (key.ctrl && input === "r") return onRefresh?.()
@@ -164,17 +161,8 @@ export function GitDiffOverlay({
     {
       shouldHandle: (input, key) => {
         const mouse = parseMouseEvent(input)
-        if (mouse && wide) {
-          const pos = absoluteTopLeft(listRef.current)
-          const point = mouseEventPosition(input)
-          return Boolean(
-            pos &&
-            point &&
-            point.col - 1 >= pos.left &&
-            point.col - 1 < pos.left + listWidth &&
-            point.row - 1 >= pos.top &&
-            point.row - 1 < pos.top + viewportRows - 2
-          )
+        if (mouse && layout.wide) {
+          return hitTestSplitPane(input, bodyRef, layout) === "left"
         }
         return (
           searchDraft !== null ||
@@ -186,100 +174,99 @@ export function GitDiffOverlay({
     }
   )
 
-  const showList = wide || focus === "files" || !file
-  const showPatch = Boolean(file) && (wide || focus === "patch")
   return (
-    <Box flexDirection="column" width={width} height={viewportRows} overflow="hidden">
-      <Text bold color={theme.accent} wrap="truncate-end">
-        {t("title")} · {scopeLabel} ·{" "}
-        {status && !review.files.length
-          ? t(status)
-          : t(files.length === 1 ? "file" : "files", { count: files.length })}
-        {stats
-          ? ` · ${t("selectedFile")} +${stats.additions} −${stats.deletions} · ${file?.untrackedDirectory ? t("directory") : stats.binary ? t("binary") : t("hunks", { count: stats.hunks })}`
-          : ""}
-        {viewedPaths.size > 0 ? ` · ${t("viewedCount", { count: viewedPaths.size })}` : ""}
-      </Text>
-      <Box flexDirection={wide ? "row" : "column"} height={Math.max(1, viewportRows - 2)}>
-        {showList && (
-          <Box
-            ref={listRef}
-            flexDirection="column"
-            width={listWidth}
-            borderStyle={screenReader ? undefined : "round"}
-            borderColor={focus === "files" ? theme.accent : theme.border}
-            overflow="hidden"
-          >
-            <Text color={theme.muted} wrap="truncate-end">
-              {searchDraft !== null
-                ? t("pathSearch", { query: searchDraft })
-                : t("pathFilter", { query: query || t("allPaths") })}
+    <SplitDocumentOverlay
+      title={
+        <>
+          {t("title")} · {scopeLabel} ·{" "}
+          {status && !review.files.length
+            ? t(status)
+            : t(files.length === 1 ? "file" : "files", { count: files.length })}
+          {stats
+            ? ` · ${t("selectedFile")} +${stats.additions} −${stats.deletions} · ${file?.untrackedDirectory ? t("directory") : stats.binary ? t("binary") : t("hunks", { count: stats.hunks })}`
+            : ""}
+          {viewedPaths.size > 0 ? ` · ${t("viewedCount", { count: viewedPaths.size })}` : ""}
+        </>
+      }
+      footer={
+        <>
+          {t(focus === "files" ? "navigation" : "detailNavigation")}
+          {focus === "files" && onRefresh ? ` · ${t("refresh")}` : ""}
+          {focus === "files" && file
+            ? ` · ${t("markViewed")} · ${t(hideViewed ? "showViewed" : "hideViewed")}`
+            : ""}
+        </>
+      }
+      layout={layout}
+      viewportRows={viewportRows}
+      focus={focus === "files" ? "left" : "right"}
+      hasRightPane={Boolean(file)}
+      bodyRef={bodyRef}
+      leftRef={listRef}
+      leftBorderUnfocused={theme.border}
+      left={
+        <>
+          <Text color={theme.muted} wrap="truncate-end">
+            {searchDraft !== null
+              ? t("pathSearch", { query: searchDraft })
+              : t("pathFilter", { query: query || t("allPaths") })}
+          </Text>
+          {files.length === 0 && (
+            <Text color={theme.muted}>
+              {t(status && !review.files.length ? status : query ? "noMatches" : "empty")}
             </Text>
-            {files.length === 0 && (
-              <Text color={theme.muted}>
-                {t(status && !review.files.length ? status : query ? "noMatches" : "empty")}
+          )}
+          {files.slice(start, start + listRows).map((entry, offset) => {
+            const isSelected = start + offset === index
+            const isViewed = viewedPaths.has(entry.path)
+            return (
+              <Text
+                key={entry.path}
+                color={isSelected ? theme.accent : undefined}
+                dimColor={isViewed && !isSelected}
+                wrap="truncate-middle"
+              >
+                {isSelected ? "› " : isViewed ? "✓ " : "  "}
+                {displayPath(entry.path)}
+                {entry.untrackedDirectory
+                  ? `  ${t("directory")}`
+                  : `  +${statsByPath.get(entry.path)!.additions} −${statsByPath.get(entry.path)!.deletions}`}
               </Text>
-            )}
-            {files.slice(start, start + listRows).map((entry, offset) => {
-              const isSelected = start + offset === index
-              const isViewed = viewedPaths.has(entry.path)
-              return (
-                <Text
-                  key={entry.path}
-                  color={isSelected ? theme.accent : undefined}
-                  dimColor={isViewed && !isSelected}
-                  wrap="truncate-middle"
-                >
-                  {isSelected ? "› " : isViewed ? "✓ " : "  "}
-                  {displayPath(entry.path)}
-                  {entry.untrackedDirectory
-                    ? `  ${t("directory")}`
-                    : `  +${statsByPath.get(entry.path)!.additions} −${statsByPath.get(entry.path)!.deletions}`}
-                </Text>
-              )
-            })}
-            {(!status || review.files.length > 0) && (
-              <Text color={theme.muted} wrap="truncate-end">
-                {t("pages", {
-                  page: files.length ? Math.floor(index / listRows) + 1 : 0,
-                  pages: Math.ceil(files.length / listRows),
-                  shown: files.length,
-                  total: scopedFiles.length,
-                })}
-              </Text>
-            )}
-          </Box>
-        )}
-        {showPatch && file && (
-          <DocumentViewer
-            key={`${scope}:${file.path}`}
-            title={displayPath(file.path)}
-            body={gitDiffFileBody(file, scope, locale)}
-            format={screenReader ? "text" : "diff"}
-            lang={screenReader ? "diff" : langFromPath(file.path)}
-            diffSections={
-              !screenReader && scope === "all" && !file.untrackedDirectory
-                ? [
-                    { label: t("sectionStaged"), body: file.staged },
-                    { label: t("sectionUnstaged"), body: file.unstaged },
-                    { label: t("sectionUntracked"), body: file.untracked },
-                  ].filter((section) => section.body.trim())
-                : undefined
+            )
+          })}
+          {(!status || review.files.length > 0) && (
+            <Text color={theme.muted} wrap="truncate-end">
+              {t("pages", {
+                page: files.length ? Math.floor(index / listRows) + 1 : 0,
+                pages: Math.ceil(files.length / listRows),
+                shown: files.length,
+                total: scopedFiles.length,
+              })}
+            </Text>
+          )}
+        </>
+      }
+      documentKey={file ? `${scope}:${file.path}` : undefined}
+      document={
+        file
+          ? {
+              title: displayPath(file.path),
+              body: gitDiffFileBody(file, scope, locale),
+              format: screenReader ? "text" : "diff",
+              lang: screenReader ? "diff" : langFromPath(file.path),
+              diffSections:
+                !screenReader && scope === "all" && !file.untrackedDirectory
+                  ? [
+                      { label: t("sectionStaged"), body: file.staged },
+                      { label: t("sectionUnstaged"), body: file.unstaged },
+                      { label: t("sectionUntracked"), body: file.untracked },
+                    ].filter((section) => section.body.trim())
+                  : undefined,
+              onCopy,
+              onClose: () => setFocus("files"),
             }
-            columns={wide ? width - listWidth : width}
-            viewportRows={Math.max(1, viewportRows - 2)}
-            onCopy={onCopy}
-            onClose={() => setFocus("files")}
-          />
-        )}
-      </Box>
-      <Text color={theme.muted} wrap="truncate-end">
-        {t(focus === "files" ? "navigation" : "detailNavigation")}
-        {focus === "files" && onRefresh ? ` · ${t("refresh")}` : ""}
-        {focus === "files" && file
-          ? ` · ${t("markViewed")} · ${t(hideViewed ? "showViewed" : "hideViewed")}`
-          : ""}
-      </Text>
-    </Box>
+          : undefined
+      }
+    />
   )
 }

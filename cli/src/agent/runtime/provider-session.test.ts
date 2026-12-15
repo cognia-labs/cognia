@@ -128,6 +128,26 @@ describe("createProviderSessionLease", () => {
 })
 
 describe("providerSessionKey", () => {
+  it("invalidates reused sessions on engine, mode, meter and rollback changes", () => {
+    const base = {
+      sessionId: "s",
+      backendId: "builtin",
+      provider: "openai",
+      engine: "ai-sdk",
+      engineMode: "minimal",
+    }
+    const key = providerSessionKey(base)
+    for (const patch of [
+      { engine: "claude-agent-sdk" },
+      { engineMode: "enhanced" },
+      { provider: "other" },
+      { aiSdkRuntime: { runtimeMeterEnabled: false } },
+      { aiSdkRuntime: { minimalDisabled: true } },
+    ]) {
+      expect(providerSessionKey({ ...base, ...patch })).not.toBe(key)
+    }
+  })
+
   it("separates sessions that are genuinely not interchangeable", () => {
     const base = { sessionId: "s1", backendId: "builtin", model: "opus", cwd: "/repo" }
     expect(providerSessionKey(base)).toBe(providerSessionKey({ ...base }))

@@ -600,3 +600,83 @@ describe("proxy-server egress", () => {
     expect(direct).toBe(0)
   })
 })
+
+const mockReserve = jest.fn()
+const mockSettle = jest.fn()
+const mockDb = {
+  mode: "writer",
+  ensureFusionSnapshot: async () => true,
+  flush: jest.fn(async () => {}),
+}
+jest.mock("@/cli/src/db/bootstrap", () => ({
+  cliStoreMayHoldRows: () => Boolean(mockReserve.getMockImplementation()),
+  ensureCliDb: async () => mockDb,
+}))
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () => ({
+    routerFusion: { enabled: true, surfaces: { gatewayPassthroughLedger: true } },
+  }),
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  loadRouterFusionHost: async () => ({
+    reservePassthroughCall: mockReserve,
+    settlePassthroughCall: mockSettle,
+  }),
+}))
+
+it.each([undefined, "custom-relay"])(
+  "denies a refused OpenAI call and books an accepted SSE response once on %s",
+  async (providerId) => {
+    mockReserve.mockReset()
+    mockSettle.mockReset()
+    mockReserve
+      .mockResolvedValueOnce({ kind: "refused", code: "BUDGET_EXCEEDED" })
+      .mockResolvedValue({ kind: "reserved", runId: "r", attemptId: "a" })
+    mockSettle.mockResolvedValue({ sealed: true })
+    const onRequest = jest.fn((_req: http.IncomingMessage, res: http.ServerResponse) => {
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.write('data: {"type":"response.completed","response":{"us')
+      res.end('age":{"input_tokens":4,"output_tokens":3}}}\n\n')
+    })
+    const upstream = http.createServer(onRequest)
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+    const proxy = await startProxyServer({
+      openaiApiKey: "fixture",
+      openaiProviderId: providerId,
+      openaiBaseUrl: "http://127.0.0.1:" + (upstream.address() as { port: number }).port,
+    })
+    const send = () =>
+      httpRequest(proxy.baseUrl + "/v1/responses", {
+        method: "POST",
+        headers: { authorization: "Bearer " + proxy.apiKey },
+        body: JSON.stringify({
+          model: "fixture",
+          input: "hello",
+          max_output_tokens: 24,
+          stream: true,
+        }),
+      })
+    try {
+      const refused = await send()
+      expect(refused.status).toBe(402)
+      expect(onRequest).not.toHaveBeenCalled()
+      const accepted = await send()
+      expect(accepted.headers["x-cognia-ledger"]).toBe("ledgered")
+      expect(accepted.body).toContain("response.completed")
+      expect(mockReserve).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: providerId ?? "openai", maxOutputTokens: 24 }),
+        expect.anything()
+      )
+      expect(mockSettle).toHaveBeenCalledTimes(1)
+      expect(mockSettle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: "succeeded",
+          usage: { inputTokens: 4, outputTokens: 3 },
+        })
+      )
+    } finally {
+      await proxy.shutdown()
+      upstream.close()
+    }
+  }
+)

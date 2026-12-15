@@ -126,11 +126,19 @@ export function formatPresetSnippets(): string {
   return out.join("\n").trimEnd()
 }
 
-/** The reset subtitle for a window meter, or `null` when there's no reset. */
-export function meterResetText(m: LimitsMeter, now: number): string | null {
-  if (m.resetAt == null) return null
-  const c = splitCountdown(m.resetAt - now)
+/** Format a future epoch-ms reset timestamp as a countdown subtitle, or `null` when absent. */
+export function formatResetCountdown(
+  resetAt: number | null | undefined,
+  now: number
+): string | null {
+  if (resetAt == null) return null
+  const c = splitCountdown(resetAt - now)
   if (c.expired) return "Resets shortly"
   if (c.hours > 0) return `Resets in ${c.hours}h ${c.minutes}m`
   return `Resets in ${c.minutes}m`
+}
+
+/** The reset subtitle for a window meter, or `null` when there's no reset. */
+export function meterResetText(m: LimitsMeter, now: number): string | null {
+  return formatResetCountdown(m.resetAt, now)
 }

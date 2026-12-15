@@ -23,10 +23,9 @@ import {
 import { CLI_COMMIT_MESSAGE_PROMPT } from "@/lib/agent/prompts/cli-prompts"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import type { PromptResolutionContext } from "@/lib/prompts/types"
-import { runGit as defaultRunGit, type ExecResult } from "../../agent/run-git"
 import { generateText } from "../../agent/generate-text"
 import { primeCliPromptContext } from "../../agent/prompt-overrides"
-import { errorMessage } from "./shared"
+import { errorMessage, gitRunnerOf, readCurrentBranch, type GitRunner } from "./shared"
 import type { TuiAction } from "../state/types"
 
 /** The default trailer generated commits end with (re-exported for tests /
@@ -36,7 +35,19 @@ export const COAUTHOR_TRAILER = DEFAULT_COAUTHOR_TRAILER
 /** Cap the diff fed to the model — the message only needs the shape of the change. */
 const MAX_DIFF_CHARS = 12_000
 
-export type CommitGit = (args: string[], cwd: string, input?: string) => Promise<ExecResult>
+/** Lockfiles excluded from the LLM diff body so they never eat the 12KB budget (P54). */
+const LOCKFILE_DIFF_EXCLUDES = [
+  ":!pnpm-lock.yaml",
+  ":!package-lock.json",
+  ":!yarn.lock",
+  ":!Cargo.lock",
+  ":!bun.lock",
+  ":!bun.lockb",
+  ":!uv.lock",
+  ":!poetry.lock",
+]
+
+export type CommitGit = GitRunner
 
 export interface CommitDeps {
   dispatch: (action: TuiAction) => void
@@ -129,21 +140,7 @@ export async function formatCommitMessage(
   return { message: `${res.stdout.trimEnd()}\n` }
 }
 
-const gitOf = (deps: CommitDeps): CommitGit =>
-  deps.runGit ??
-  ((args: string[], cwd: string, input?: string) => defaultRunGit(args, cwd, undefined, input))
 const generateOf = (deps: CommitDeps) => deps.generate ?? generateText
-
-async function currentBranch(deps: CommitDeps): Promise<{ branch: string } | { error: string }> {
-  const git = gitOf(deps)
-  const res = await git(["rev-parse", "--abbrev-ref", "HEAD"], deps.cwd)
-  if (res.code !== 0) {
-    return {
-      error: `Not a git repository (or no commits yet): ${res.stderr.trim() || "git failed"}`,
-    }
-  }
-  return { branch: res.stdout.trim() }
-}
 
 /** Generate the message, stage it, and open the confirm overlay. */
 async function generateAndStage(deps: CommitDeps, branch: string): Promise<void> {
@@ -151,11 +148,16 @@ async function generateAndStage(deps: CommitDeps, branch: string): Promise<void>
     deps.dispatch({ type: "NOTICE", message: "/commit needs an active model config." })
     return
   }
-  const git = gitOf(deps)
-  const [diffRes, filesRes] = await Promise.all([
-    git(["diff", "--cached"], deps.cwd),
+  const git = gitRunnerOf(deps)
+  const [statRes, diffRes, filesRes] = await Promise.all([
+    git(["diff", "--cached", "--stat"], deps.cwd),
+    git(["diff", "--cached", "--", ".", ...LOCKFILE_DIFF_EXCLUDES], deps.cwd),
     git(["diff", "--cached", "--name-only"], deps.cwd),
   ])
+  const diffBody =
+    statRes.code === 0 && statRes.stdout.trim()
+      ? `${statRes.stdout.trim()}\n\n${diffRes.stdout}`
+      : diffRes.stdout
 
   deps.dispatch({ type: "NOTICE", message: "Writing a commit message from the staged diff…" })
   const promptContext = await primeCliPromptContext(deps.cwd, deps.home)
@@ -164,7 +166,7 @@ async function generateAndStage(deps: CommitDeps, branch: string): Promise<void>
     raw = await generateOf(deps)({
       prompt: buildCommitMessagePrompt(
         {
-          diff: diffRes.stdout,
+          diff: diffBody,
           changedFiles: filesRes.stdout,
           branch,
         },
@@ -215,9 +217,18 @@ async function generateAndStage(deps: CommitDeps, branch: string): Promise<void>
 
 /** Entry flow: branch guard → staged check → generate. */
 async function runFlow(deps: CommitDeps): Promise<void> {
-  const cur = await currentBranch(deps)
+  const git = gitRunnerOf(deps)
+  const cur = await readCurrentBranch(git, deps.cwd)
   if ("error" in cur) {
     deps.dispatch({ type: "NOTICE", message: cur.error })
+    return
+  }
+  if (cur.branch === "HEAD") {
+    deps.dispatch({
+      type: "NOTICE",
+      message:
+        "Refusing to commit on a detached HEAD. Checkout or create a branch first (e.g. `git checkout -b feature/…`).",
+    })
     return
   }
   const protectedBranches = resolveGitWorkflowConfig(deps.config?.git).protectedBranches
@@ -228,10 +239,19 @@ async function runFlow(deps: CommitDeps): Promise<void> {
     })
     return
   }
-  const git = gitOf(deps)
   // `git diff --cached --quiet` exits 0 when NOTHING is staged, 1 when there is.
   const staged = await git(["diff", "--cached", "--quiet"], deps.cwd)
   if (staged.code === 0) {
+    // Check working tree before offering to stage — on a clean repo, offering
+    // `git add -A` then re-entering `runFlow` created an infinite loop (P54).
+    const status = await git(["status", "--porcelain"], deps.cwd)
+    if (status.code === 0 && status.stdout.trim().length === 0) {
+      deps.dispatch({
+        type: "NOTICE",
+        message: "Nothing to commit — working tree clean.",
+      })
+      return
+    }
     deps.dispatch({
       type: "OVERLAY_OPEN",
       overlay: {
@@ -250,12 +270,22 @@ async function runFlow(deps: CommitDeps): Promise<void> {
 
 /** `stage-all`: `git add -A`, then re-enter the generate flow. */
 async function runStageAll(deps: CommitDeps): Promise<void> {
-  const git = gitOf(deps)
+  const git = gitRunnerOf(deps)
   const added = await git(["add", "-A"], deps.cwd)
   if (added.code !== 0) {
     deps.dispatch({
       type: "NOTICE",
       message: `git add failed: ${added.stderr.trim() || "unknown error"}`,
+    })
+    return
+  }
+  // Guard against a clean repo / ignored-only changes so we never loop back
+  // into the "Nothing staged" confirm overlay (P54).
+  const staged = await git(["diff", "--cached", "--quiet"], deps.cwd)
+  if (staged.code === 0) {
+    deps.dispatch({
+      type: "NOTICE",
+      message: "Nothing to commit — working tree clean.",
     })
     return
   }
@@ -269,7 +299,7 @@ async function runApply(deps: CommitDeps): Promise<void> {
     deps.dispatch({ type: "NOTICE", message: "No pending commit to apply." })
     return
   }
-  const git = gitOf(deps)
+  const git = gitRunnerOf(deps)
   const res = await git(["commit", "-m", draft.message], deps.cwd)
   deps.dispatch({ type: "CLEAR_COMMIT_DRAFT" })
   if (res.code !== 0) {

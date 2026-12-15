@@ -305,3 +305,22 @@ describe("F22/F23: locking, atomic writes and redacted parse diagnostics", () =>
     }
   })
 })
+
+it.each(["file", "lock"])("refuses a lost %s before atomic publication", (kind) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "credential-fence-"))
+  const target = credentialsPath(root)
+  const original = fs.fsyncSync
+  const sync = jest.spyOn(fs, "fsyncSync").mockImplementationOnce((fd) => {
+    original(fd)
+    fs.writeFileSync(kind === "file" ? target : target + ".lock", '{"token":"other"}')
+  })
+  try {
+    expect(() => setCredential(root, "openai", "value")).toThrow(/changed|lock/)
+    expect(fs.readFileSync(kind === "file" ? target : target + ".lock", "utf8")).toBe(
+      '{"token":"other"}'
+    )
+  } finally {
+    sync.mockRestore()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

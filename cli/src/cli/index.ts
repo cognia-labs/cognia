@@ -5,40 +5,63 @@
  */
 
 import { boolFlag, parseArgv } from "./args"
-import { runCommand as defaultRun } from "./run-command"
-import { authCommand as defaultAuth } from "./auth-command"
-import { configCommand as defaultConfig } from "./config-command"
-import { handoffCommand as defaultHandoff, resumeCommand as defaultResume } from "./handoff-cmd"
-import { chatCommand as defaultChat } from "./chat"
-import { logtoCommand as defaultLogto } from "./logto-command"
-import { accountSyncCommand as defaultAccountSync } from "./account-sync-command"
-import { promptsCommand as defaultPrompts } from "./prompts-command"
-import { larkCommand as defaultLark } from "./lark-command"
-import { evalCommand as defaultEval } from "./eval-command"
-import { durabilityCommand as defaultDurability } from "./durability-command"
-import { sdkCommand as defaultSdk } from "./sdk-command"
-import { serveCommand as defaultServe } from "../serve/serve-command"
-import { backendCommand as defaultBackend } from "./backend-command"
-import { xCommand as defaultX } from "./x-command"
-import { rpcCommand as defaultRpc } from "./rpc-command"
-import { workerCommand as defaultWorker } from "./worker-command"
-import { securityCommand as defaultSecurity } from "./security-command"
-import { providerCommand as defaultProvider } from "./provider-command"
-import { updateCommand as defaultUpdate } from "./update-command"
-import {
+import type { runCommand as defaultRun } from "./run-command"
+import type { authCommand as defaultAuth } from "./auth-command"
+import type { configCommand as defaultConfig } from "./config-command"
+import type {
+  handoffCommand as defaultHandoff,
+  resumeCommand as defaultResume,
+} from "./handoff-cmd"
+import type { chatCommand as defaultChat } from "./chat"
+import type { logtoCommand as defaultLogto } from "./logto-command"
+import type { accountSyncCommand as defaultAccountSync } from "./account-sync-command"
+import type { promptsCommand as defaultPrompts } from "./prompts-command"
+import type { larkCommand as defaultLark } from "./lark-command"
+import type { evalCommand as defaultEval } from "./eval-command"
+import type { durabilityCommand as defaultDurability } from "./durability-command"
+import type { sdkCommand as defaultSdk } from "./sdk-command"
+import type { serveCommand as defaultServe } from "../serve/serve-command"
+import type { backendCommand as defaultBackend } from "./backend-command"
+import type { xCommand as defaultX } from "./x-command"
+import type { rpcCommand as defaultRpc } from "./rpc-command"
+import type { workerCommand as defaultWorker } from "./worker-command"
+import type { securityCommand as defaultSecurity } from "./security-command"
+import type { providerCommand as defaultProvider } from "./provider-command"
+import type { updateCommand as defaultUpdate } from "./update-command"
+import type {
   attachCommand as defaultAttach,
   detachCommand as defaultDetach,
   syncStatusCommand as defaultSyncStatus,
 } from "../handoff/host-state-client"
-import { apiCommand as defaultApi } from "./api-command"
-import { dispatchDerived, matchDerived } from "./api-dispatch"
-import { hostCommand as defaultHost } from "./host-command"
-import { filesCommand as defaultFiles } from "./files-command"
+import type { apiCommand as defaultApi } from "./api-command"
+import type { hostCommand as defaultHost } from "./host-command"
+import type { filesCommand as defaultFiles } from "./files-command"
 import { KNOWN_COMMANDS } from "./known-commands"
 import { realOutput, type OutputSink } from "./output"
 import { VERSION } from "../version"
 
 export { VERSION }
+
+export const CHAT_CLI_HELP = `cognia-agent chat — interactive terminal coding agent
+
+Usage:
+  cognia-agent [flags]                        (interactive TTY enters chat)
+  cognia-agent chat ["<initial prompt>"] [flags]
+
+Flags:
+  -c, --continue        resume the most recent session at launch
+      --resume [id]     resume a session by id (bare → session picker)
+      --no-session      ephemeral incognito session (do not persist transcript/history)
+      --model m         override the active model
+      --provider p      override the active provider
+      --backend id      host builtin (default) or an external-agent preset
+      --cwd dir         working directory
+      --plugin-tools    expose in-tree first-party plugin tools
+      --dev-plugins     load repo plugins/<id> as live dev plugins
+      --bypass          disarm approval gates for this session only
+      --verbose         show info + debug library logs on stderr
+  -h, --help            show this help
+`
 
 export const HELP = `cognia-agent — standalone Cognia coding agent
 
@@ -91,7 +114,7 @@ Usage:
                        Pi only: how much of your own Pi stack a Cognia session
                        loads. Default isolated (--no-extensions), which also
                        hides every model an extension of yours contributes.
-  cognia eval <preflight|run|status|report|export> ...
+  cognia-agent eval <preflight|run|status|report|export> ...
   cognia-agent lark <list|approve|reject|disable|enable|unlink|tenant|sweep>
                      [--adapter id] [--user id] [--server-url u] [--json]
                      Feishu identity registry admin for headless installs
@@ -109,8 +132,7 @@ Usage:
                      balance and probe follow the selected Host, the rest answer here
   cognia-agent api <call|list|groups|describe|schema|request> ...
                      every command a Cognia Host exposes, driven from the frozen
-                     protocol contract (656 on the headless wire, 527 on the
-                     paired-device wire). Derived resource commands mirror it:
+                     protocol contract. Derived resource commands mirror it:
                      \`cognia-agent plugin list\` is \`api call plugin_list\`
   cognia-agent host <add|list|use|show|login|remove|path> ...
                      the hosts this CLI can call, and where each value came from
@@ -150,6 +172,12 @@ Flags:
   -y, --yes             approve all tool requests (non-interactive / CI)
   -c, --continue        chat: resume the most recent session at launch
       --resume [id]     chat: resume a session by id (bare → session picker)
+      --engine id       built-in engine for run/chat (ai-sdk or claude-agent-sdk)
+      --engine-mode id  enhanced, minimal (ai-sdk) or pure (claude-agent-sdk)
+      --runtime-meter on|off       show per-step AI SDK resource facts
+      --bash-max-timeout-ms n      AI SDK shell limit (1000–86400000)
+      --expect-endpoint url        run only on this endpoint or provider-default
+      --require-trusted-workspace  fail before running in a restricted folder
       --backend id      chat: host builtin (default) or an external-agent preset
       --output-format   text (default) | json (one result object) | stream-json (JSONL)
       --json            alias for --output-format stream-json
@@ -195,6 +223,8 @@ export interface MainDeps {
   host?: typeof defaultHost
   files?: typeof defaultFiles
   out?: OutputSink
+  /** Injectable TTY probe for bare-launch routing (`cognia-agent` → chat on TTY, P01). */
+  isTty?: () => boolean
 }
 
 export async function main(argv: string[], deps: MainDeps = {}): Promise<number> {
@@ -206,39 +236,55 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     return 0
   }
   if (args.help) {
-    // The API plane and the derived resource commands print their own help,
-    // which for a derived command is a description of that command's fields.
-    // Every older command still reaches the global block, because most of them
-    // never learned to handle `--help` themselves.
-    if (args.command === "api") return (deps.api ?? defaultApi)(args, { out, argv })
-    if (args.command === "host") return (deps.host ?? defaultHost)(args, { out })
-    if (args.command === "files") return (deps.files ?? defaultFiles)(args, { out, argv })
-    const derivedHelp = matchDerived(args)
-    if (derivedHelp) return dispatchDerived(args, derivedHelp, { out, argv })
+    if (args.command === "chat") {
+      out.write(CHAT_CLI_HELP)
+      return 0
+    }
+    if (args.command === "api") {
+      const fn = deps.api ?? (await import("./api-command")).apiCommand
+      return fn(args, { out, argv })
+    }
+    if (args.command === "host") {
+      const fn = deps.host ?? (await import("./host-command")).hostCommand
+      return fn(args, { out })
+    }
+    if (args.command === "files") {
+      const fn = deps.files ?? (await import("./files-command")).filesCommand
+      return fn(args, { out, argv })
+    }
+    if (args.command === "provider") {
+      const fn = deps.provider ?? (await import("./provider-command")).providerCommand
+      return fn(args, { out })
+    }
+    if (args.command) {
+      const { matchDerived, dispatchDerived } = await import("./api-dispatch")
+      const derivedHelp = matchDerived(args)
+      if (derivedHelp) return dispatchDerived(args, derivedHelp, { out, argv })
+    }
     out.write(HELP)
     return 0
   }
 
-  // Headless shorthand: `cognia-agent -p "<prompt>"` (no `run` keyword). The
-  // parser shifts the first prompt word into `args.command`, so reconstruct the
-  // prompt from command + positionals and hand it to `run`. Only triggers when
-  // `--print` is set and the command isn't one of the real subcommands, so
-  // `run`/`chat`/… keep their own `-p` handling. A bare `-p` with only piped
-  // stdin (no positionals) still works — the prompt resolves to "".
+  // Headless shorthand: `cognia-agent -p "<prompt>"` (no `run` keyword).
   if (boolFlag(args, "print") && !KNOWN_COMMANDS.has(args.command ?? "")) {
     const promptOverride = [args.command, ...args.positionals].filter(Boolean).join(" ")
-    return (deps.run ?? defaultRun)(args, { out, promptOverride })
+    const fn = deps.run ?? (await import("./run-command")).runCommand
+    return fn(args, { out, promptOverride })
   }
 
   if (!args.command) {
+    const isTty = deps.isTty ?? (() => Boolean(process.stdout.isTTY && process.stdin.isTTY))
+    if (isTty()) {
+      const fn = deps.chat ?? (await import("./chat")).chatCommand
+      return fn({ ...args, command: "chat" }, { out })
+    }
     out.error(HELP)
     return 2
   }
 
+  // Lazy dynamic imports keep `--version`, `--help`, and interactive `chat`
+  // from parsing all 27 subcommand trees at startup (P02).
   switch (args.command) {
-    // `help` / `version` subcommands mirror the `-h` / `-v` flags and exit 0.
-    // Placed after the `-p` shorthand above so `cognia-agent -p help` still
-    // treats "help" as the prompt rather than printing usage.
     case "help":
       out.write(HELP)
       return 0
@@ -246,66 +292,78 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       out.write(`${VERSION}\n`)
       return 0
     case "run":
-      return (deps.run ?? defaultRun)(args, { out })
+      return (deps.run ?? (await import("./run-command")).runCommand)(args, { out })
     case "auth":
-      return (deps.auth ?? defaultAuth)(args, { out })
+      return (deps.auth ?? (await import("./auth-command")).authCommand)(args, { out })
     case "config":
-      return (deps.config ?? defaultConfig)(args, { out })
+      return (deps.config ?? (await import("./config-command")).configCommand)(args, { out })
     case "handoff":
-      return (deps.handoff ?? defaultHandoff)(args, { out })
+      return (deps.handoff ?? (await import("./handoff-cmd")).handoffCommand)(args, { out })
     case "resume":
-      return (deps.resume ?? defaultResume)(args, { out })
+      return (deps.resume ?? (await import("./handoff-cmd")).resumeCommand)(args, { out })
     case "chat":
-      return (deps.chat ?? defaultChat)(args, { out })
+      return (deps.chat ?? (await import("./chat")).chatCommand)(args, { out })
     case "logto":
-      return (deps.logto ?? defaultLogto)(args, { out })
+      return (deps.logto ?? (await import("./logto-command")).logtoCommand)(args, { out })
     case "account-sync":
-      return (deps.accountSync ?? defaultAccountSync)(args, { out })
+      return (deps.accountSync ?? (await import("./account-sync-command")).accountSyncCommand)(
+        args,
+        { out }
+      )
     case "prompts":
-      return (deps.prompts ?? defaultPrompts)(args, { out })
+      return (deps.prompts ?? (await import("./prompts-command")).promptsCommand)(args, { out })
     case "serve":
-      return (deps.serve ?? defaultServe)(args, { out })
+      return (deps.serve ?? (await import("../serve/serve-command")).serveCommand)(args, { out })
     case "lark":
-      return (deps.lark ?? defaultLark)(args, { out })
+      return (deps.lark ?? (await import("./lark-command")).larkCommand)(args, { out })
     case "eval":
-      return (deps.eval ?? defaultEval)(args, { out })
+      return (deps.eval ?? (await import("./eval-command")).evalCommand)(args, { out })
     case "durability":
-      return (deps.durability ?? defaultDurability)(args, { out })
-    case "sdk":
-      return (deps.sdk ?? defaultSdk)(args, { out }).catch((error) => {
-        out.error(error instanceof Error ? error.message : String(error))
-        return 1
+      return (deps.durability ?? (await import("./durability-command")).durabilityCommand)(args, {
+        out,
       })
+    case "sdk":
+      return (deps.sdk ?? (await import("./sdk-command")).sdkCommand)(args, { out }).catch(
+        (error) => {
+          out.error(error instanceof Error ? error.message : String(error))
+          return 1
+        }
+      )
     case "backend":
-      return (deps.backend ?? defaultBackend)(args, { out })
+      return (deps.backend ?? (await import("./backend-command")).backendCommand)(args, { out })
     case "x":
-      return (deps.x ?? defaultX)(args, { out })
+      return (deps.x ?? (await import("./x-command")).xCommand)(args, { out })
     case "rpc":
-      return (deps.rpc ?? defaultRpc)(args, { out })
+      return (deps.rpc ?? (await import("./rpc-command")).rpcCommand)(args, { out })
     case "worker":
-      return (deps.worker ?? defaultWorker)(args, { out })
+      return (deps.worker ?? (await import("./worker-command")).workerCommand)(args, { out })
     case "attach":
-      return (deps.attach ?? defaultAttach)(args, { out })
+      return (deps.attach ?? (await import("../handoff/host-state-client")).attachCommand)(args, {
+        out,
+      })
     case "detach":
-      return (deps.detach ?? defaultDetach)(args, { out })
+      return (deps.detach ?? (await import("../handoff/host-state-client")).detachCommand)(args, {
+        out,
+      })
     case "sync":
-      return (deps.syncStatus ?? defaultSyncStatus)(args, { out })
+      return (deps.syncStatus ?? (await import("../handoff/host-state-client")).syncStatusCommand)(
+        args,
+        { out }
+      )
     case "security":
-      return (deps.security ?? defaultSecurity)(args, { out })
+      return (deps.security ?? (await import("./security-command")).securityCommand)(args, { out })
     case "update":
-      return (deps.update ?? defaultUpdate)(args, { out })
+      return (deps.update ?? (await import("./update-command")).updateCommand)(args, { out })
     case "provider":
-      return (deps.provider ?? defaultProvider)(args, { out })
+      return (deps.provider ?? (await import("./provider-command")).providerCommand)(args, { out })
     case "api":
-      return (deps.api ?? defaultApi)(args, { out, argv })
+      return (deps.api ?? (await import("./api-command")).apiCommand)(args, { out, argv })
     case "host":
-      return (deps.host ?? defaultHost)(args, { out })
+      return (deps.host ?? (await import("./host-command")).hostCommand)(args, { out })
     case "files":
-      return (deps.files ?? defaultFiles)(args, { out, argv })
+      return (deps.files ?? (await import("./files-command")).filesCommand)(args, { out, argv })
     default: {
-      // Derived resource commands are consulted only after every hand-written
-      // command has declined, so a protocol group can never take a name this
-      // CLI already owns.
+      const { matchDerived, dispatchDerived } = await import("./api-dispatch")
       const derived = matchDerived(args)
       if (derived) return dispatchDerived(args, derived, { out, argv })
       out.error(`unknown command "${args.command}"\n\n${HELP}`)

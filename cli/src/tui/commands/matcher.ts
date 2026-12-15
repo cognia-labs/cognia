@@ -1,7 +1,9 @@
 /**
  * Slash-command parsing + palette matching. Pure helpers over the registry.
  */
+import { parseCommandLine } from "./dispatch"
 import { getCommand, listVisibleCommands } from "./registry"
+import { fuzzyFilter } from "../runtime/fuzzy-filter"
 import type { CommandDescriptor } from "./types"
 
 export interface ParsedSlash {
@@ -18,10 +20,9 @@ export interface MatchSlashOptions {
 
 /** Parse a `/command rest of line` into its parts, or null if not a slash line. */
 export function parseSlash(line: string): ParsedSlash | null {
-  const trimmed = line.trim()
-  if (!trimmed.startsWith("/")) return null
-  const [word, ...rest] = trimmed.slice(1).split(/\s+/)
-  return { command: word.toLowerCase(), args: rest.join(" ") }
+  const parsed = parseCommandLine(line)
+  if (!parsed) return null
+  return { command: parsed.name, args: parsed.rest.replace(/\s+/g, " ").trim() }
 }
 
 /** Resolve a typed command name (or alias) to its registry entry. */
@@ -41,15 +42,6 @@ function recentCommandIndex(history: string[]): Map<string, number> {
   return index
 }
 
-/** Whether every char of `q` appears in `s` in order (a loose fuzzy match). */
-function isSubsequence(q: string, s: string): boolean {
-  let i = 0
-  for (let j = 0; j < s.length && i < q.length; j++) {
-    if (s[j] === q[i]) i++
-  }
-  return i === q.length
-}
-
 /**
  * Filter the palette by what's typed after `/` (empty → all commands). Matching
  * is tiered so the common case is unchanged and discovery improves only when a
@@ -67,56 +59,75 @@ export function matchSlash(query: string, opts: MatchSlashOptions = {}): Command
     const nested = /^([^\s]+)[ \t]+([^\s]*)$/.exec(q)
     if (!nested) return []
     const root = getCommand(nested[1])
-    if (!root || root.hidden || !root.subcommands?.length) return []
-    const children: CommandDescriptor[] = root.subcommands.map((child) => ({
-      ...child,
-      name: `${root.name} ${child.name}`,
-      category: root.category,
-    }))
+    if (!root || root.hidden) return []
+    const visibleSubs = (root.subcommands ?? []).filter((s) => !s.hidden)
     const partial = nested[2]
-    const prefix = children.filter((child) =>
-      child.name.slice(root.name.length + 1).startsWith(partial)
-    )
-    if (prefix.length) return prefix
-    const fuzzy = children.filter((child) =>
-      isSubsequence(partial, child.name.slice(root.name.length + 1))
-    )
-    return fuzzy.length
-      ? fuzzy
-      : children.filter((child) => child.description.toLowerCase().includes(partial))
+    if (visibleSubs.length > 0) {
+      const children: CommandDescriptor[] = visibleSubs.map((child) => ({
+        ...child,
+        name: `${root.name} ${child.name}`,
+        category: root.category,
+      }))
+      return fuzzyFilter(children, partial, (child) => [
+        child.name.slice(root.name.length + 1),
+        child.description,
+      ])
+    }
+    // Argument value completion for commands implementing `completeArg` (P44).
+    if (root.completeArg) {
+      const suggestions = root.completeArg({ config: {} as never, state: {} as never }, 0, partial)
+      return suggestions.map((s) => ({
+        name: `${root.name} ${s.value}`,
+        description: s.description ?? root.description,
+        category: root.category,
+      }))
+    }
+    return []
   }
   const all = listVisibleCommands()
-  let matches: CommandDescriptor[]
-  if (q.length === 0) {
-    matches = all
-  } else {
-    const prefix = all.filter(
-      (c) => c.name.startsWith(q) || c.aliases?.some((a) => a.startsWith(q))
-    )
-    if (prefix.length > 0) {
-      matches = prefix
-    } else {
-      const fuzzy = all.filter(
-        (c) => isSubsequence(q, c.name) || c.aliases?.some((a) => isSubsequence(q, a))
-      )
-      matches =
-        fuzzy.length > 0 ? fuzzy : all.filter((c) => c.description.toLowerCase().includes(q))
-    }
-  }
   const recent = opts.history ? recentCommandIndex(opts.history) : new Map<string, number>()
-  return matches.sort((a, b) => {
-    const ia = recent.get(a.name)
-    const ib = recent.get(b.name)
-    if (ia !== undefined && ib !== undefined) return ib - ia
-    if (ia !== undefined) return -1
-    if (ib !== undefined) return 1
-    return 0
-  })
+  const sortByRecent = (items: CommandDescriptor[]) =>
+    [...items].sort((a, b) => {
+      const ia = recent.get(a.name)
+      const ib = recent.get(b.name)
+      if (ia !== undefined && ib !== undefined) return ib - ia
+      if (ia !== undefined) return -1
+      if (ib !== undefined) return 1
+      return 0
+    })
+
+  if (q.length === 0) return sortByRecent(all)
+
+  // Weighted tiered matching (P44):
+  //   1. Name/alias prefix matches lead (ordered by recency then registration order).
+  //   2. Non-prefix substring matches on name/alias follow (so `/st` surfaces
+  //      both `/status` and `/agent-stats`, ranked by `fuzzyFilter`).
+  //   3. If neither matches, fall back to weighted fuzzy subsequence on name/alias,
+  //      then description keyword match.
+  const prefix = sortByRecent(
+    all.filter((c) => c.name.startsWith(q) || c.aliases?.some((a) => a.startsWith(q)))
+  )
+  const prefixNames = new Set(prefix.map((c) => c.name))
+  const substring = fuzzyFilter(
+    all.filter(
+      (c) =>
+        !prefixNames.has(c.name) &&
+        (c.name.includes(q) || Boolean(c.aliases?.some((a) => a.includes(q))))
+    ),
+    q,
+    (c) => [c.name, ...(c.aliases ?? [])]
+  )
+  if (prefix.length > 0 || substring.length > 0) {
+    return [...prefix, ...substring]
+  }
+  const fuzzy = fuzzyFilter(all, q, (c) => [c.name, ...(c.aliases ?? [])])
+  if (fuzzy.length > 0) return sortByRecent(fuzzy)
+  return sortByRecent(all.filter((c) => c.description.toLowerCase().includes(q)))
 }
 
 /**
- * Return the palette query while typing a root command or its first subcommand.
- * Arguments and multiline input belong to the editor, not the command palette.
+ * Return the palette query while typing a root command, its first visible
+ * subcommand, or a completable argument (P44).
  */
 export function slashQuery(text: string): string | null {
   if (!text.startsWith("/") || /[\r\n]/.test(text)) return null
@@ -125,5 +136,7 @@ export function slashQuery(text: string): string | null {
   const nested = /^([^\s]+)[ \t]+([^\s]*)$/.exec(query)
   if (!nested) return null
   const root = getCommand(nested[1])
-  return root && !root.hidden && root.subcommands?.length ? query : null
+  if (!root || root.hidden) return null
+  const hasVisibleSubs = (root.subcommands ?? []).some((s) => !s.hidden)
+  return hasVisibleSubs || Boolean(root.completeArg) ? query : null
 }

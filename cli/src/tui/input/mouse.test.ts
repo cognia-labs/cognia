@@ -1,5 +1,9 @@
-import { mouseEventPosition } from "./mouse"
-import { isMouseSequence, parseMouseEvent } from "./mouse"
+import {
+  extractSgrMouseSequences,
+  isMouseSequence,
+  mouseEventPosition,
+  parseMouseEvent,
+} from "./mouse"
 
 /** No modifier keys held — the common case for the button reports below. */
 const NO_MODS = { ctrl: false, alt: false, shift: false }
@@ -88,4 +92,24 @@ it("retains wheel coordinates for independent pane hit-testing", () => {
   expect(mouseEventPosition("\x1b[<65;60;5M")).toEqual({ col: 60, row: 5 })
   expect(mouseEventPosition("[<0;3;7M")).toEqual({ col: 3, row: 7 })
   expect(mouseEventPosition("plain text")).toBeNull()
+})
+
+describe("extractSgrMouseSequences", () => {
+  it("extracts complete SGR mouse sequences while preserving surrounding text", () => {
+    expect(extractSgrMouseSequences("a\x1b[<0;10;5Mb\x1b[<64;2;3Mc")).toEqual({
+      text: "abc",
+      mouse: ["\x1b[<0;10;5M", "\x1b[<64;2;3M"],
+      carry: "",
+    })
+  })
+
+  it("carries a split SGR mouse sequence across chunk boundaries without buffering bare Escape", () => {
+    const first = extractSgrMouseSequences("x\x1b[<0;12;")
+    expect(first).toEqual({ text: "x", mouse: [], carry: "\x1b[<0;12;" })
+    const second = extractSgrMouseSequences("4My", first.carry)
+    expect(second).toEqual({ text: "y", mouse: ["\x1b[<0;12;4M"], carry: "" })
+    // Bare ESC and arrow keys are never held back.
+    expect(extractSgrMouseSequences("\x1b")).toEqual({ text: "\x1b", mouse: [], carry: "" })
+    expect(extractSgrMouseSequences("\x1b[A")).toEqual({ text: "\x1b[A", mouse: [], carry: "" })
+  })
 })

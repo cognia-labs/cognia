@@ -8,6 +8,7 @@
  */
 import type { McpServerStatus } from "../../mcp/probe-mcp-server"
 import { fuzzyFilter } from "./fuzzy-filter"
+import { truncate } from "./shared"
 
 /** A server's status as the panel shows it — the probe's four states plus a
  * `pending` placeholder shown while the async probe has not yet resolved. */
@@ -99,7 +100,9 @@ export function fixHint(server: McpPanelServer): string | null {
     case "needs_auth":
       return "enter authorizes"
     case "failed":
-      return server.error ? `enter reconnects · ${truncate(server.error, 40)}` : "enter reconnects"
+      return server.error
+        ? `enter reconnects · ${truncate(server.error.replace(/\s+/g, " "), 40)}`
+        : "enter reconnects"
     case "pending":
     case "unknown":
       return null
@@ -171,11 +174,6 @@ export function enterAction(server: McpPanelServer): McpEnterAction {
     case "unknown":
       return "reconnect"
   }
-}
-
-function truncate(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim()
-  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine
 }
 
 /** Fuzzy-filter the server list by name (empty query keeps original order). */

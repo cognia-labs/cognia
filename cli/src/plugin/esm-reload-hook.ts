@@ -17,7 +17,7 @@
  * where the ESM loader it hooks actually runs.
  */
 import { existsSync, realpathSync } from "node:fs"
-import { registerHooks, type RegisterHooksOptions } from "node:module"
+import Module, { type RegisterHooksOptions } from "node:module"
 import { dirname, join, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
@@ -78,9 +78,12 @@ let installed = false
 
 /** Register the resolve hook once per process. */
 export function installPluginReloadHook(
-  register: (options: RegisterHooksOptions) => unknown = registerHooks
+  register: (options: RegisterHooksOptions) => unknown = Module.registerHooks
 ): void {
   if (installed) return
+  // Only the source plugin importer needs Node's synchronous resolve hook.
+  // Bun also imports this module when starting the packaged CLI.
+  if (!register) throw new Error("Use the Node CLI for ESM or TypeScript plugin development")
   register({
     resolve(specifier, context, nextResolve) {
       const result = nextResolve(specifier, context)

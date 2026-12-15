@@ -27,6 +27,7 @@ import type { SendContent, SendOptions, SessionKind, McpServer } from "@cognia/a
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
 import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
+import { createLogger } from "@cognia/logging"
 
 import { buildAttachmentContent, type BuiltAttachmentContent } from "./attachments/build"
 import { type ResolvedConfig } from "../config/schema"
@@ -47,7 +48,7 @@ import {
   type AgentSummary,
 } from "./discover-agents"
 import { withBuiltinAgents } from "./builtin-agents"
-import { discoverCustomAgentModes, resolveAgentMode as selectAgentMode } from "../config/agent-mode"
+import { loadAgentMode } from "../config/agent-mode"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
 import { buildCliSubagentToolManifest } from "./subagent-dispatch"
 import {
@@ -147,6 +148,7 @@ export interface CliContextAssemblerParams {
   sessionId: string
   home: string
   sessionKind?: SessionKind
+  allowUserInteraction?: boolean
   now?: () => number
   resolveOptions?: (ctx: BuildOptionsContext) => Promise<SendOptions>
   buildContent?: (
@@ -195,7 +197,7 @@ export interface CliContextAssembler {
   /** Resolve one turn against an already-resolved session context. */
   resolveTurn(prompt: string, session: ResolvedCliSessionContext): Promise<ResolvedCliTurn>
   /** Drop the cached session context so the next resolve re-reads everything. */
-  invalidate(): void
+  invalidate(patch?: Partial<ResolvedConfig>): void
   /** The cached context, or null before the first resolve. Never resolves. */
   peek(): ResolvedCliSessionContext | null
   /** Re-read the user's MCP rows / approvals without a full re-resolve. */
@@ -209,7 +211,8 @@ export interface CliContextAssembler {
  */
 export function createCliContextAssembler(params: CliContextAssemblerParams): CliContextAssembler {
   const now = params.now ?? Date.now
-  const { config, home, sessionId } = params
+  const { home, sessionId } = params
+  let config = params.config
   const resolveOptions = params.resolveOptions ?? defaultResolveSendOptions
   const resolveHooks =
     params.resolveHooks ??
@@ -218,7 +221,6 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
     params.resolveMcpServers ??
     (() => applyDisabled(loadMcpServers([config.cwd, home]), readDisabled(home)))
   const resolveSkillIds = params.resolveSkillIds ?? (() => [...readEnabled(home)])
-  const skillLoadMode = config.skillLoadMode ?? "name"
   const resolveLoadableSkills =
     params.resolveLoadableSkills ??
     (async (ids: string[]): Promise<LoadableSkill[]> => {
@@ -240,21 +242,6 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
     ((cwd: string) => primeCliPromptOverrides(cwd, { home, ensureDb }))
   const resolveApprovedTools =
     params.resolveApprovedTools ?? (() => readToolApprovals(home, undefined, config.cwd))
-  const devPluginsEnabled = config.devPlugins === true
-  // Sandbox mode implies the plugin runtime, the same way `devPlugins` does.
-  // The four `sandbox_*` tools ARE plugin tools, and sandbox mode denies the
-  // unsandboxed Bash / Edit / Write, so a sandboxed session without the plugin
-  // runtime would reach the model with no shell tool at all. The runtime
-  // bootstrap is also what registers the OS-tier executor, so without it
-  // `sandbox/status` would report unconfined on a host that has the helper
-  // sitting next to the executable.
-  const sandboxEnabled = config.sandbox?.enabled === true
-  const pluginToolsEnabled = config.pluginTools === true || devPluginsEnabled || sandboxEnabled
-  const devPluginsDir = devPluginsEnabled
-    ? (resolveDevPluginsDir(config.devPluginsDir, config.cwd) ?? undefined)
-    : undefined
-  const loadPluginRuntime =
-    params.loadPluginRuntime ?? (() => ensurePluginRuntime({ devPluginsDir }))
   const resolveAgents =
     params.resolveAgents ??
     (async () =>
@@ -264,11 +251,16 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       ))
   const resolveAgentMode =
     params.resolveAgentMode ??
-    (async () =>
-      selectAgentMode(config.agentMode, await discoverCustomAgentModes([config.cwd, home])) ?? null)
+    (async ({ agentMode, cwd }: ResolvedConfig) => {
+      if (!agentMode) return null
+      const { mode, diagnostics } = await loadAgentMode(agentMode, { cwd, home })
+      for (const { message } of diagnostics) {
+        createLogger("cli.agent-mode").warn(message, { modeId: mode.id })
+      }
+      return mode
+    })
   const buildContentOverride = params.buildContent
   const fetchTwin = params.fetchTwin ?? defaultFetchTwinContext
-  const twinEnabled = config.twin?.enabled === true && !!config.twin.characterId
 
   let cached: ResolvedCliSessionContext | null = null
   let inflight: Promise<ResolvedCliSessionContext> | null = null
@@ -277,12 +269,17 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
   let twinStableEmitted = false
   let twinNoticeShown = false
 
-  async function build(): Promise<ResolvedCliSessionContext> {
+  async function build(config: ResolvedConfig): Promise<ResolvedCliSessionContext> {
     // Hydrate the in-tree plugin runtime BEFORE resolving options so
     // `buildPluginToolsManifest` (inside `resolveSendOptions`) sees the plugins.
     // A missing runtime would silently remove the sandbox's write tools.
-    if (pluginToolsEnabled) {
-      const result = await loadPluginRuntime()
+    if (config.pluginTools || config.devPlugins || config.sandbox?.enabled) {
+      const devPluginsDir = config.devPlugins
+        ? (resolveDevPluginsDir(config.devPluginsDir, config.cwd) ?? undefined)
+        : undefined
+      const result = await (params.loadPluginRuntime
+        ? params.loadPluginRuntime()
+        : ensurePluginRuntime({ devPluginsDir }))
       if (result && typeof result === "object" && "ok" in result && result.ok === false) {
         const reason = "error" in result ? String(result.error) : "Unknown startup failure"
         throw Object.assign(
@@ -298,8 +295,8 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
     let databaseReady = false
     // The desktop build-options pipeline reads enabled skills from Dexie via
     // `getDb()`, which throws unless the CLI-local db (and its `window` +
-    // IndexedDB shims) is open. Plain chat touches no Dexie table, so open it
-    // lazily — only when a skill is enabled.
+    // IndexedDB shims) is open. Open it before option resolution for explicitly
+    // selected skills. Discovery and capture can open it later on demand.
     if (ephemeralSkillIds.length > 0) {
       try {
         await ensureDb()
@@ -313,7 +310,10 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
         ephemeralSkillIds = []
       }
     }
-    const agentMode = await resolveAgentMode().catch(() => null)
+    const agentMode = await resolveAgentMode(config).catch((error) => {
+      if (config.agentMode) throw error
+      return null
+    })
     const mcpServers = resolveMcpServers()
     // Prompt Center overrides (ADR-0236). Skipped when the store was found
     // unsafe above: the user's data was moved aside and is reported once.
@@ -328,9 +328,10 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       ...(agentMode ? { agentMode } : {}),
       // Live TUI turn: request token-level partials so the deltas keep feeding
       // the idle watchdog through a long single generation (large file write).
-      interactive: true,
+      interactive: params.allowUserInteraction !== false,
       now: now(),
     })
+    if (params.agentKind === "subagent") ctx.isDispatchedSubagent = true
     ctx.onResolvedExecutionSpec = params.onResolvedExecutionSpec
     let skillLoadScope: ResolvedCliSessionContext["skillLoadScope"]
     ctx.onResolvedSkillLoadScope = (scope) => {
@@ -346,6 +347,8 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       // the user's config `disabledTools` deny-list (any tool name).
       [...resolveDisabledMcpTools(), ...(config.disabledTools ?? [])]
     )
+    const minimal = sendOptions.engineMode === "minimal"
+    const skillLoadMode = minimal ? "name" : (config.skillLoadMode ?? "name")
     let contextualSkills: Array<LoadableSkill & { intents: string[] }> = []
     if (skillLoadMode === "name" && databaseError === null) {
       try {
@@ -449,12 +452,15 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
   }
 
   return {
-    config,
+    get config() {
+      return config
+    },
     home,
     peek() {
       return cached
     },
-    invalidate() {
+    invalidate(patch) {
+      if (patch) config = { ...config, ...patch }
       releaseCliSkillLoadContext(sessionId)
       cached = null
       inflight = null
@@ -465,17 +471,21 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       // Dedupe concurrent first turns: two sends racing the first resolve must
       // not each hydrate the plugin runtime and resolve options.
       if (!inflight) {
-        inflight = build().then(
+        const pending = build(config).then(
           (ctx) => {
-            cached = ctx
-            inflight = null
+            // A stale resolve must not replace options invalidated during startup.
+            if (inflight === pending) {
+              cached = ctx
+              inflight = null
+            }
             return ctx
           },
           (err) => {
-            inflight = null
+            if (inflight === pending) inflight = null
             throw err
           }
         )
+        inflight = pending
       }
       return inflight
     },
@@ -486,9 +496,9 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       let twinNotice: string | undefined
       // Digital-twin grounding (opt-in): REDACTED context from the running
       // desktop. Unreachable desktop → one notice, turn ungrounded.
-      if (twinEnabled) {
+      if (sendOptions.engineMode !== "minimal" && config.twin?.enabled && config.twin.characterId) {
         const twin = await fetchTwin({
-          characterId: config.twin!.characterId!,
+          characterId: config.twin.characterId,
           message: prompt,
           sessionId,
         })
@@ -528,6 +538,14 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
             isAnthropic: activeProvider === "anthropic",
             anthropicKey: () =>
               config.providers["anthropic"]?.apiKey ?? process.env.ANTHROPIC_API_KEY ?? null,
+            openaiKey: () =>
+              config.providers["openai"]?.apiKey ?? process.env.OPENAI_API_KEY ?? null,
+            geminiKey: () =>
+              config.providers["google"]?.apiKey ??
+              config.providers["gemini"]?.apiKey ??
+              process.env.GOOGLE_GENERATIVE_AI_API_KEY ??
+              process.env.GEMINI_API_KEY ??
+              null,
           }))
       const touched =
         built.imageCount > 0 ||

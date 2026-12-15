@@ -29,16 +29,30 @@ import path from "node:path"
 import { randomUUID } from "node:crypto"
 
 import { detectDesktop } from "./client"
+import { resolveHome } from "../config/load"
+import { withCliFileLockSync } from "../plugin/file-lock"
 import { sessionIndexChannel, sessionStateChannel } from "@cognia/agent-config-types/host-state"
 import { stringFlag, type ParsedArgs } from "../cli/args"
 import { realOutput, type OutputSink } from "../cli/output"
 
 const HOST_STATE_BASE_PATH = "/api/dev/host-state"
 
+export interface AgentEventsGapInfo {
+  /** Highest cursor carried by this gap response (end of retained tail). */
+  latestCursor: number
+  /** Cursor immediately preceding the first retained event in this response. */
+  retainedStartCursor: number
+  /** Retained events still held by the Host ring after the evicted hole. */
+  retainedEvents: readonly AgentEventEnvelope[]
+}
+
 export interface LocalHostStateClient {
-  snapshot(request: HostStateSnapshotRequest): Promise<HostStateSnapshot>
-  submit(request: HostStateSubmitRequest): Promise<HostStateSubmitResponse>
-  status(request: { accountId: string; runtimeTargetId: string }): Promise<HostStateStatus>
+  snapshot(request: HostStateSnapshotRequest, signal?: AbortSignal): Promise<HostStateSnapshot>
+  submit(request: HostStateSubmitRequest, signal?: AbortSignal): Promise<HostStateSubmitResponse>
+  status(
+    request: { accountId: string; runtimeTargetId: string },
+    signal?: AbortSignal
+  ): Promise<HostStateStatus>
   nextEvents(afterHostSeq: number, signal?: AbortSignal): Promise<HostStateAppliedAction[]>
   subscribe(
     afterHostSeq: number,
@@ -49,7 +63,8 @@ export interface LocalHostStateClient {
   nextAgentEvents(signal?: AbortSignal): Promise<AgentEventEnvelope[]>
   subscribeAgentEvents(
     onEvent: (event: AgentEventEnvelope) => void,
-    signal: AbortSignal
+    signal: AbortSignal,
+    onResyncRequired?: (latestCursor: number, info?: AgentEventsGapInfo) => Promise<number | void>
   ): Promise<void>
 }
 
@@ -59,7 +74,7 @@ export function createLocalHostStateClient(
 ): LocalHostStateClient {
   const fetcher = deps.fetch ?? fetch
 
-  const post = async <T>(path: string, payload: unknown): Promise<T> => {
+  const post = async <T>(path: string, payload: unknown, signal?: AbortSignal): Promise<T> => {
     const response = await fetcher(`${endpoint.baseUrl}${HOST_STATE_BASE_PATH}/${path}`, {
       method: "POST",
       headers: {
@@ -67,6 +82,7 @@ export function createLocalHostStateClient(
         [DEV_TOKEN_HEADER]: endpoint.devToken,
       },
       body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
     })
     if (!response.ok) throw new Error(`host_state_bridge_http_${response.status}`)
     const envelope = (await response.json()) as { ok?: unknown; result?: unknown; error?: unknown }
@@ -109,7 +125,7 @@ export function createLocalHostStateClient(
   const pollAgentEvents = async (
     afterCursor: number,
     signal?: AbortSignal
-  ): Promise<{ cursor: number; events: AgentEventEnvelope[] }> => {
+  ): Promise<{ cursor: number; events: AgentEventEnvelope[]; gap: boolean }> => {
     const response = await fetcher(
       `${endpoint.baseUrl}${HOST_STATE_BASE_PATH}/agent-events?afterCursor=${afterCursor}`,
       {
@@ -134,26 +150,28 @@ export function createLocalHostStateClient(
     ) {
       throw new Error("host_state_agent_events_malformed")
     }
-    if (envelope.gap === true) throw new Error("host_state_agent_events_resync_required")
-    return { cursor: envelope.cursor, events: envelope.events }
+    return { cursor: envelope.cursor, events: envelope.events, gap: envelope.gap === true }
   }
 
-  const nextAgentEvents = async (signal?: AbortSignal): Promise<AgentEventEnvelope[]> =>
-    (await pollAgentEvents(0, signal)).events
+  const nextAgentEvents = async (signal?: AbortSignal): Promise<AgentEventEnvelope[]> => {
+    const result = await pollAgentEvents(0, signal)
+    if (result.gap) throw new Error("host_state_agent_events_resync_required")
+    return result.events
+  }
 
   return {
-    async snapshot(request) {
-      const result = await post<unknown>("snapshot", request)
+    async snapshot(request, signal) {
+      const result = await post<unknown>("snapshot", request, signal)
       if (!isHostStateSnapshot(result)) throw new Error("host_state_snapshot_malformed")
       return result
     },
-    async submit(request) {
-      const result = await post<unknown>("submit", request)
+    async submit(request, signal) {
+      const result = await post<unknown>("submit", request, signal)
       if (!isHostStateSubmitResponse(result)) throw new Error("host_state_submit_malformed")
       return result
     },
-    async status(request) {
-      const result = await post<unknown>("status", request)
+    async status(request, signal) {
+      const result = await post<unknown>("status", request, signal)
       if (!isHostStateStatus(result)) throw new Error("host_state_status_malformed")
       return result
     },
@@ -177,6 +195,7 @@ export function createLocalHostStateClient(
           throw error
         }
         for (const event of events) {
+          if (signal.aborted) return
           if (event.hostSeq <= cursor) continue
           // `hostSeq` is one global counter, so the bridge stream is contiguous.
           // A jump means events were lost; resuming would silently skip actions,
@@ -193,10 +212,52 @@ export function createLocalHostStateClient(
         }
       }
     },
-    async subscribeAgentEvents(onEvent, signal) {
+    async subscribeAgentEvents(onEvent, signal, onResyncRequired) {
+      const MAX_CONSECUTIVE_GAPS = 5
       let cursor = 0
+      let consecutiveGaps = 0
       while (!signal.aborted) {
         const result = await pollAgentEvents(cursor, signal)
+        if (result.gap) {
+          if (signal.aborted) return
+          if (!onResyncRequired) throw new Error("host_state_agent_events_resync_required")
+          consecutiveGaps += 1
+          if (consecutiveGaps > MAX_CONSECUTIVE_GAPS) {
+            throw new Error("host_state_agent_events_resync_required")
+          }
+          const retainedStartCursor = Math.max(0, result.cursor - result.events.length)
+          const resyncedCursor = await onResyncRequired(result.cursor, {
+            latestCursor: result.cursor,
+            retainedStartCursor,
+            retainedEvents: result.events,
+          })
+          if (signal.aborted) return
+          // State was recovered at `recoveredCursor` (defaulting to the cursor
+          // immediately before the retained tail). Replay any retained events
+          // strictly after that cursor rather than silently dropping them (F08).
+          const recoveredCursor =
+            typeof resyncedCursor === "number" &&
+            Number.isSafeInteger(resyncedCursor) &&
+            resyncedCursor >= 0
+              ? resyncedCursor
+              : retainedStartCursor
+          let replayedAny = false
+          for (let i = 0; i < result.events.length; i += 1) {
+            if (signal.aborted) return
+            const eventCursor = retainedStartCursor + 1 + i
+            if (eventCursor > recoveredCursor) {
+              onEvent(result.events[i])
+              replayedAny = true
+            }
+          }
+          const nextCursor = Math.max(recoveredCursor, result.cursor)
+          if (replayedAny && nextCursor > cursor) {
+            consecutiveGaps = 0
+          }
+          cursor = nextCursor
+          continue
+        }
+        consecutiveGaps = 0
         cursor = result.cursor
         for (const event of result.events) onEvent(event)
       }
@@ -213,8 +274,8 @@ export interface AttachedHostStateRecord {
   attachedAt: number
 }
 
-export function attachedHostStatePath(home = os.homedir()): string {
-  return path.join(home, ".cognia", "attached-host.json")
+export function attachedHostStatePath(home = resolveHome(process.env, os.homedir())): string {
+  return path.join(home, "attached-host.json")
 }
 
 export interface HostStateCommandDeps extends HandoffClientDeps {
@@ -251,8 +312,8 @@ export interface QueueAttachedHostStateActionOptions extends HostStateCommandDep
 const MAX_ATTACHED_PENDING_ACTIONS = 1_000
 const MAX_ATTACHED_SUBMIT_BATCH = 50
 
-export function attachedHostStateOutboxPath(home = os.homedir()): string {
-  return path.join(home, ".cognia", "attached-host-outbox.json")
+export function attachedHostStateOutboxPath(home = resolveHome(process.env, os.homedir())): string {
+  return path.join(home, "attached-host-outbox.json")
 }
 
 export function readAttachedHostStateOutbox(
@@ -270,38 +331,59 @@ export function queueAttachedHostStateAction(
   intent: AllowedHostStateIntent,
   options: QueueAttachedHostStateActionOptions = {}
 ): HostStateAction {
-  if (!record.sessionId) throw new Error("attached_session_required")
-  const file = readOutboxFile(options)
-  const activeRows = file.rows.filter((row) => row.status === "pending" || row.status === "sending")
-  if (activeRows.length >= MAX_ATTACHED_PENDING_ACTIONS) {
-    throw new Error("attached_host_outbox_full")
-  }
-  const action: HostStateAction = {
-    channel: sessionStateChannel(record.runtimeTargetId, record.sessionId),
-    accountId: record.accountId,
-    runtimeTargetId: record.runtimeTargetId,
-    hostId: record.hostId,
-    hostGeneration: record.hostGeneration,
-    sessionId: record.sessionId,
-    clientId: file.clientId,
-    clientSeq: file.nextClientSeq,
-    actionId: `tui-${(options.randomId ?? randomUUID)()}`,
-    ...(options.baseRevision === undefined ? {} : { baseRevision: options.baseRevision }),
-    createdAt: (options.now ?? Date.now)(),
-    action: intent,
-  }
-  if (!isHostStateAction(action)) throw new Error("attached_host_action_invalid")
-  file.nextClientSeq += 1
-  file.rows.push({ action, status: "pending" })
-  writeOutboxFile(file, options)
-  return action
+  const sessionId = record.sessionId
+  if (!sessionId) throw new Error("attached_session_required")
+  return mutateOutbox(options, (file) => {
+    const activeRows = file.rows.filter(
+      (row) => row.status === "pending" || row.status === "sending"
+    )
+    if (activeRows.length >= MAX_ATTACHED_PENDING_ACTIONS) {
+      throw new Error("attached_host_outbox_full")
+    }
+    const action: HostStateAction = {
+      channel: sessionStateChannel(record.runtimeTargetId, sessionId),
+      accountId: record.accountId,
+      runtimeTargetId: record.runtimeTargetId,
+      hostId: record.hostId,
+      hostGeneration: record.hostGeneration,
+      sessionId,
+      clientId: file.clientId,
+      clientSeq: file.nextClientSeq,
+      actionId: `tui-${(options.randomId ?? randomUUID)()}`,
+      ...(options.baseRevision === undefined ? {} : { baseRevision: options.baseRevision }),
+      createdAt: (options.now ?? Date.now)(),
+      action: intent,
+    }
+    if (!isHostStateAction(action)) throw new Error("attached_host_action_invalid")
+    file.nextClientSeq += 1
+    file.rows.push({ action, status: "pending" })
+    return action
+  })
 }
 
 /**
  * Reconcile only rows bound to the current account/target/generation. Rows for
  * an old target or fenced Host stay visible and are never replayed elsewhere.
  */
+const activeFlushes = new Map<string, Promise<AttachedHostStateOutboxRow[]>>()
+
 export async function flushAttachedHostStateOutbox(
+  connection: Pick<AttachedHostConnection, "record" | "client">,
+  deps: HostStateCommandDeps = {}
+): Promise<AttachedHostStateOutboxRow[]> {
+  const key = attachedHostStateOutboxPath(deps.home)
+  const previous = activeFlushes.get(key)
+  const run = () => flushPendingRows(connection, deps)
+  const flush = previous ? previous.then(run, run) : run()
+  activeFlushes.set(key, flush)
+  try {
+    return await flush
+  } finally {
+    if (activeFlushes.get(key) === flush) activeFlushes.delete(key)
+  }
+}
+
+async function flushPendingRows(
   connection: Pick<AttachedHostConnection, "record" | "client">,
   deps: HostStateCommandDeps = {}
 ): Promise<AttachedHostStateOutboxRow[]> {
@@ -313,7 +395,8 @@ export async function flushAttachedHostStateOutbox(
         row.action.accountId === connection.record.accountId &&
         row.action.runtimeTargetId === connection.record.runtimeTargetId &&
         row.action.hostId === connection.record.hostId &&
-        row.action.hostGeneration === connection.record.hostGeneration
+        row.action.hostGeneration === connection.record.hostGeneration &&
+        row.action.sessionId === connection.record.sessionId
     )
     .sort((left, right) => left.action.clientSeq - right.action.clientSeq)
   if (pending.length === 0) return file.rows
@@ -329,13 +412,23 @@ export async function flushAttachedHostStateOutbox(
     return file.rows
   }
 
+  // Keep the network outside the file lock. Merge just this batch into the
+  // latest file so concurrent enqueues and other sessions survive each await.
+  let rows = file.rows
   for (let offset = 0; offset < pending.length; offset += MAX_ATTACHED_SUBMIT_BATCH) {
     const batch = pending.slice(offset, offset + MAX_ATTACHED_SUBMIT_BATCH)
-    for (const row of batch) {
-      row.status = "sending"
-      delete row.lastError
-    }
-    writeOutboxFile(file, deps)
+    const ids = new Set(batch.map((row) => row.action.actionId))
+    const reconcile = (update: (row: AttachedHostStateOutboxRow) => void) =>
+      mutateOutbox(deps, (latest) => {
+        for (const row of latest.rows) {
+          if (
+            ids.has(row.action.actionId) &&
+            (row.status === "pending" || row.status === "sending")
+          )
+            update(row)
+        }
+        return latest.rows
+      })
     let response: HostStateSubmitResponse
     try {
       response = await connection.client.submit({
@@ -344,20 +437,19 @@ export async function flushAttachedHostStateOutbox(
         actions: batch.map((row) => row.action),
       })
     } catch (error) {
-      for (const row of batch) {
+      reconcile((row) => {
         row.status = "pending"
         row.lastError = error instanceof Error ? error.message : String(error)
-      }
-      writeOutboxFile(file, deps)
+      })
       throw error
     }
     const receipts = new Map(response.results.map((receipt) => [receipt.actionId, receipt]))
-    for (const row of batch) {
+    rows = reconcile((row) => {
       const receipt = receipts.get(row.action.actionId)
       if (!receipt) {
         row.status = "pending"
         row.lastError = "host_state_receipt_missing"
-        continue
+        return
       }
       row.receipt = receipt
       delete row.lastError
@@ -367,10 +459,9 @@ export async function flushAttachedHostStateOutbox(
           : receipt.outcome === "conflicted"
             ? "conflicted"
             : "sent"
-    }
-    writeOutboxFile(file, deps)
+    })
   }
-  return file.rows
+  return rows
 }
 
 export interface AttachLocalHostOptions {
@@ -381,6 +472,40 @@ export interface AttachLocalHostOptions {
   onHostStateEvent?: (event: HostStateAppliedAction) => void
   onHostStateSnapshot?: (snapshot: HostStateSnapshot) => void
   onAgentEvent?: (event: AgentEventEnvelope) => void
+  /**
+   * Optional recovery hook invoked after an agent-event gap resyncs the
+   * HostState snapshot and before retained tail events are replayed. May
+   * return the explicit cursor up to which session state was restored; when
+   * omitted, recovery resumes at `retainedStartCursor` so retained events are
+   * replayed in order.
+   */
+  onAgentEventGap?: (context: {
+    snapshot: HostStateSnapshot
+    latestCursor: number
+    retainedStartCursor: number
+    retainedEvents: readonly AgentEventEnvelope[]
+  }) => Promise<number | void> | number | void
+}
+
+function attachAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason
+  if (reason instanceof Error) return reason
+  const error = new Error("attach_aborted")
+  error.name = "AbortError"
+  return error
+}
+
+function sameAttachedBinding(
+  current: AttachedHostStateRecord | null,
+  expected: AttachedHostStateRecord
+): boolean {
+  return Boolean(
+    current &&
+    current.accountId === expected.accountId &&
+    current.runtimeTargetId === expected.runtimeTargetId &&
+    current.sessionId === expected.sessionId &&
+    current.attachedAt === expected.attachedAt
+  )
 }
 
 export interface AttachedHostConnection {
@@ -394,14 +519,20 @@ export async function attachLocalHost(
   options: AttachLocalHostOptions,
   deps: HostStateCommandDeps = {}
 ): Promise<AttachedHostConnection> {
+  if (options.signal?.aborted) throw attachAbortError(options.signal)
   const endpoint = await detectDesktop(deps)
+  if (options.signal?.aborted) throw attachAbortError(options.signal)
   if (!endpoint) throw new Error("no_running_cognia_desktop")
   const accountId = options.accountId ?? "local-default"
   const client = createLocalHostStateClient(endpoint, deps)
-  const status = await client.status({
-    accountId,
-    runtimeTargetId: options.targetId,
-  })
+  const status = await client.status(
+    {
+      accountId,
+      runtimeTargetId: options.targetId,
+    },
+    options.signal
+  )
+  if (options.signal?.aborted) throw attachAbortError(options.signal)
   const channel = options.sessionId
     ? sessionStateChannel(options.targetId, options.sessionId)
     : sessionIndexChannel(options.targetId)
@@ -414,57 +545,119 @@ export async function attachLocalHost(
     attachedAt: Date.now(),
   }
   const buffered: HostStateAppliedAction[] = []
+  const bufferedAgentEvents: AgentEventEnvelope[] = []
   let snapshotReady = false
+  let initialRecordPersisted = false
+  const isBindingActive = (): boolean => {
+    if (options.signal?.aborted) return false
+    if (!initialRecordPersisted) return true
+    try {
+      return sameAttachedBinding(readAttachedHost(deps), record)
+    } catch {
+      return false
+    }
+  }
+  const resyncSnapshot = async (): Promise<HostStateSnapshot> => {
+    if (!isBindingActive()) throw attachAbortError(options.signal)
+    const fresh = await client.snapshot(
+      {
+        accountId,
+        runtimeTargetId: options.targetId,
+        channel,
+      },
+      options.signal
+    )
+    // A detach or re-attach may have completed while the snapshot request was
+    // in flight; never rewrite `attached-host.json` or notify the TUI for a
+    // stale binding (F09).
+    if (!isBindingActive()) throw attachAbortError(options.signal)
+    record.hostId = fresh.hostId
+    record.hostGeneration = fresh.hostGeneration
+    ;(deps.writeFile ?? defaultWriteFile)(
+      attachedHostStatePath(deps.home),
+      JSON.stringify(record, null, 2)
+    )
+    options.onHostStateSnapshot?.(fresh)
+    return fresh
+  }
   const subscriptions: Promise<void>[] = []
   if (options.signal && options.onHostStateEvent) {
     subscriptions.push(
       client.subscribe(
         status.hostSeq,
         (event) => {
+          if (!isBindingActive()) return
           if (event.channel !== channel) return
           if (snapshotReady) options.onHostStateEvent?.(event)
           else buffered.push(event)
         },
         options.signal,
-        async () => {
-          const fresh = await client.snapshot({
-            accountId,
-            runtimeTargetId: options.targetId,
-            channel,
-          })
-          record.hostId = fresh.hostId
-          record.hostGeneration = fresh.hostGeneration
-          ;(deps.writeFile ?? defaultWriteFile)(
-            attachedHostStatePath(deps.home),
-            JSON.stringify(record, null, 2)
-          )
-          options.onHostStateSnapshot?.(fresh)
-          return fresh.cutHostSeq
-        }
+        async () => (await resyncSnapshot()).cutHostSeq
       )
     )
   }
   if (options.signal && options.onAgentEvent && options.sessionId) {
-    subscriptions.push(client.subscribeAgentEvents(options.onAgentEvent, options.signal))
+    subscriptions.push(
+      client.subscribeAgentEvents(
+        (event) => {
+          if (!isBindingActive()) return
+          if (snapshotReady) options.onAgentEvent?.(event)
+          else bufferedAgentEvents.push(event)
+        },
+        options.signal,
+        async (latestCursor, info) => {
+          const fresh = await resyncSnapshot()
+          if (!isBindingActive()) throw attachAbortError(options.signal)
+          const retainedStartCursor = info?.retainedStartCursor ?? latestCursor
+          const explicitCursor = await options.onAgentEventGap?.({
+            snapshot: fresh,
+            latestCursor,
+            retainedStartCursor,
+            retainedEvents: info?.retainedEvents ?? [],
+          })
+          if (!isBindingActive()) throw attachAbortError(options.signal)
+          if (
+            typeof explicitCursor === "number" &&
+            Number.isSafeInteger(explicitCursor) &&
+            explicitCursor >= 0
+          ) {
+            return explicitCursor
+          }
+          // Default to the cursor immediately before retained tail events so
+          // `subscribeAgentEvents` replays them after the state resync (F08).
+          return retainedStartCursor
+        }
+      )
+    )
   }
-  const snapshot = await client.snapshot({
-    accountId,
-    runtimeTargetId: options.targetId,
-    channel,
-  })
+  const snapshot = await client.snapshot(
+    {
+      accountId,
+      runtimeTargetId: options.targetId,
+      channel,
+    },
+    options.signal
+  )
+  if (options.signal?.aborted) throw attachAbortError(options.signal)
   record.hostId = snapshot.hostId
   record.hostGeneration = snapshot.hostGeneration
-  options.onHostStateSnapshot?.(snapshot)
-  snapshotReady = true
-  for (const event of buffered.sort((left, right) => left.hostSeq - right.hostSeq)) {
-    if (event.hostGeneration === snapshot.hostGeneration && event.hostSeq > snapshot.cutHostSeq) {
-      options.onHostStateEvent?.(event)
-    }
-  }
   ;(deps.writeFile ?? defaultWriteFile)(
     attachedHostStatePath(deps.home),
     JSON.stringify(record, null, 2)
   )
+  initialRecordPersisted = true
+  options.onHostStateSnapshot?.(snapshot)
+  snapshotReady = true
+  for (const event of buffered.sort((left, right) => left.hostSeq - right.hostSeq)) {
+    if (!isBindingActive()) break
+    if (event.hostGeneration === snapshot.hostGeneration && event.hostSeq > snapshot.cutHostSeq) {
+      options.onHostStateEvent?.(event)
+    }
+  }
+  for (const event of bufferedAgentEvents) {
+    if (!isBindingActive()) break
+    options.onAgentEvent?.(event)
+  }
   return { record, client, snapshot, subscriptions }
 }
 
@@ -472,10 +665,23 @@ export function detachLocalHost(deps: HostStateCommandDeps = {}): void {
   ;(deps.removeFile ?? defaultRemoveFile)(attachedHostStatePath(deps.home))
 }
 
+function parseHostRecord(raw: string, message: string) {
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (value && typeof value === "object" && !Array.isArray(value)) return value
+  } catch {
+    // Avoid printing persisted content in syntax diagnostics.
+  }
+  throw new Error(message)
+}
+
 export function readAttachedHost(deps: HostStateCommandDeps = {}): AttachedHostStateRecord | null {
   const raw = (deps.readFile ?? defaultReadFile)(attachedHostStatePath(deps.home))
-  if (!raw) return null
-  const value = JSON.parse(raw) as Partial<AttachedHostStateRecord>
+  if (raw === null) return null
+  const value = parseHostRecord(
+    raw,
+    "attached_host_record_malformed"
+  ) as Partial<AttachedHostStateRecord>
   if (
     typeof value.accountId !== "string" ||
     typeof value.runtimeTargetId !== "string" ||
@@ -548,7 +754,15 @@ export async function syncStatusCommand(
     out.error("sync: usage — cognia-agent sync status")
     return 2
   }
-  const record = readAttachedHost(deps)
+  let record: AttachedHostStateRecord | null
+  let rows: AttachedHostStateOutboxRow[]
+  try {
+    record = readAttachedHost(deps)
+    rows = record ? readAttachedHostStateOutbox(deps) : []
+  } catch (error) {
+    out.error(error instanceof Error ? error.message : "attached_host_state_unreadable")
+    return 1
+  }
   if (!record) {
     out.write("standalone (not attached)\n")
     return 0
@@ -565,7 +779,7 @@ export async function syncStatusCommand(
   }
   if (!connection) return 0
   const { status } = connection
-  const scopedRows = readAttachedHostStateOutbox(deps).filter(
+  const scopedRows = rows.filter(
     (row) =>
       row.action.accountId === record.accountId &&
       row.action.runtimeTargetId === record.runtimeTargetId
@@ -619,10 +833,13 @@ function defaultRemoveFile(file: string): void {
 
 function readOutboxFile(deps: HostStateCommandDeps): AttachedHostStateOutboxFile {
   const raw = (deps.readFile ?? defaultReadFile)(attachedHostStateOutboxPath(deps.home))
-  if (!raw) {
+  if (raw === null) {
     return { version: 1, clientId: `tui-${randomUUID()}`, nextClientSeq: 1, rows: [] }
   }
-  const value = JSON.parse(raw) as Partial<AttachedHostStateOutboxFile>
+  const value = parseHostRecord(
+    raw,
+    "attached_host_outbox_malformed"
+  ) as Partial<AttachedHostStateOutboxFile>
   if (
     value.version !== 1 ||
     typeof value.clientId !== "string" ||
@@ -648,9 +865,31 @@ function isAttachedOutboxRow(value: unknown): value is AttachedHostStateOutboxRo
   )
 }
 
-function writeOutboxFile(file: AttachedHostStateOutboxFile, deps: HostStateCommandDeps): void {
-  ;(deps.writeFile ?? defaultWriteFile)(
-    attachedHostStateOutboxPath(deps.home),
-    JSON.stringify(file, null, 2)
-  )
+function mutateOutbox<T>(
+  deps: HostStateCommandDeps,
+  change: (file: AttachedHostStateOutboxFile) => T
+): T {
+  const pathName = attachedHostStateOutboxPath(deps.home)
+  const apply = (assertHeld?: () => void) => {
+    const file = readOutboxFile(deps)
+    const result = change(file)
+    // Bound receipt history independently of live intents. Keep failed
+    // receipts visible even if many subsequent sends succeed.
+    let sent = 0
+    let failures = 0
+    file.rows = file.rows
+      .slice()
+      .reverse()
+      .filter((row) => {
+        if (row.status === "sent") return ++sent <= 128
+        if (row.status === "rejected" || row.status === "conflicted") return ++failures <= 128
+        return true
+      })
+      .reverse()
+    assertHeld?.()
+    ;(deps.writeFile ?? defaultWriteFile)(pathName, JSON.stringify(file))
+    return result
+  }
+  if (deps.writeFile) return apply()
+  return withCliFileLockSync(path.dirname(pathName), "attached-host-outbox", apply, "host-state")
 }

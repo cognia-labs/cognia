@@ -1,13 +1,15 @@
 import React from "react"
 import { Box, Text, type DOMElement } from "ink"
 
+import { recordRenderer } from "../../runtime/render-diagnostics"
+import { useCliTranslations } from "../../i18n"
 import { Banner } from "../Banner"
 import { ScrollView } from "../ScrollView"
-import { Transcript } from "../Transcript"
+import { Transcript, renderedMatchRow } from "../Transcript"
 import { VirtualizedTranscript } from "../VirtualizedTranscript"
 import { Inflight } from "../Inflight"
 import { WorkflowRunPanel } from "../WorkflowRunPanel"
-import { contextPercent } from "../../format/usage"
+import { contextPercent, totalSessionTokens } from "../../format/usage"
 import { externalWithoutKnownWindow } from "../../format/status-bar"
 import type { BackendIdentity } from "../../runtime/backend-identity"
 import { VERSION } from "../../../version"
@@ -38,6 +40,8 @@ export interface TranscriptRegionProps {
   cursor: TranscriptCursor
   /** `themePalette.muted` — colour of the "scrolled up" hint. */
   mutedColor: string
+  /** Live ref telling whether a composer popup (/ or @) is open above the transcript (P21). */
+  popupOpenRef?: React.RefObject<boolean>
   layout?: TerminalLayoutBudget
 }
 
@@ -70,6 +74,7 @@ export function TranscriptRegion({
   scrollContentRef,
   cursor,
   mutedColor,
+  popupOpenRef,
   layout = {
     tier: "full",
     bannerDensity: "full",
@@ -79,9 +84,43 @@ export function TranscriptRegion({
     composerRows: 3,
   },
 }: TranscriptRegionProps): React.ReactElement {
+  const t = useCliTranslations("cliUiCommon")
   const hasUserMessage = state.cells.some((cell) => cell.kind === "user")
+  // Find, backtrack and click-to-expand keep the virtualized renderer: they
+  // position from its block model instead of mounting and measuring every cell.
+  const virtualized = process.env.COGNIA_TUI_RENDERER !== "legacy"
+  const focusedRef = React.useRef<DOMElement | null>(null)
+  const { match, focused, reportMatchRow } = cursor
+  const query = cursor.state.find?.query
+  React.useEffect(() => {
+    if (!fullscreen || virtualized || state.backtrack || !match || !query) return
+    if (match.cellId !== focused?.id) return
+    // Run Ink's isolated text layout outside the live commit. Editing a query
+    // or stepping within this cell leaves the memoized transcript untouched.
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled || !focusedRef.current) return
+      const row = renderedMatchRow(focusedRef.current, match, query)
+      reportMatchRow(match, row ?? match.lineIndex)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    fullscreen,
+    virtualized,
+    state.backtrack,
+    match,
+    query,
+    focused,
+    columns,
+    state.verbose,
+    reportMatchRow,
+  ])
+  React.useEffect(() => {
+    recordRenderer(!fullscreen ? "scrollback" : virtualized ? "virtualized" : "legacy")
+  }, [fullscreen, virtualized])
   if (fullscreen) {
-    const virtualized = process.env.COGNIA_TUI_RENDERER !== "legacy"
     return (
       <>
         {/* Once conversation starts, the footer already carries this status. */}
@@ -108,14 +147,14 @@ export function TranscriptRegion({
                       state.modelMeta?.contextWindow
                     ),
                   }),
-              sessionTokens: state.sessionTotals.inputTokens + state.sessionTotals.outputTokens,
+              sessionTokens: totalSessionTokens(state.sessionTotals),
             }}
           />
         ) : null}
         {/* Scrollable middle: history + the live turn, clipped to the space
             between the banner and the composer. */}
         <ScrollView offset={scroll.offset} onMeasure={scroll.measure} contentRef={scrollContentRef}>
-          {virtualized && !cursor.measuring && !state.backtrack ? (
+          {virtualized ? (
             <VirtualizedTranscript
               cells={state.cells}
               width={columns}
@@ -123,6 +162,16 @@ export function TranscriptRegion({
               viewportRows={scroll.viewportRows}
               verbose={state.verbose}
               onMetrics={scroll.setBlockMetrics}
+              addressable={cursor.measuring}
+              focusedCellId={
+                (state.backtrack ? state.cells[state.backtrack.index]?.id : undefined) ??
+                cursor.state.focusedCellId
+              }
+              revealCellId={match?.cellId ?? null}
+              match={match && query ? { hit: match, query } : null}
+              onMatchRow={reportMatchRow}
+              clickActive={state.overlay.kind === "none"}
+              popupOpenRef={popupOpenRef}
             />
           ) : (
             <Transcript
@@ -134,7 +183,9 @@ export function TranscriptRegion({
                 (state.backtrack ? state.cells[state.backtrack.index]?.id : undefined) ??
                 cursor.state.focusedCellId
               }
+              revealCellId={match?.cellId ?? null}
               onCellHeight={cursor.reportCellHeight}
+              focusedRef={focusedRef}
               columns={columns}
             />
           )}
@@ -156,7 +207,13 @@ export function TranscriptRegion({
           <Box flexShrink={0} height={1}>
             {!scroll.atBottom && (
               <Text color={mutedColor} dimColor>
-                {`↑ ${scroll.hidden.below} more line${scroll.hidden.below === 1 ? "" : "s"} below${scroll.newRowsBelow > 0 ? ` · ${scroll.newRowsBelow} new` : ""} · End to jump to latest`}
+                {(scroll.hidden.below === 1
+                  ? t("transcriptScroll.moreBelowOne")
+                  : t("transcriptScroll.moreBelowMany", { count: scroll.hidden.below })) +
+                  (scroll.newRowsBelow > 0
+                    ? t("transcriptScroll.newCount", { count: scroll.newRowsBelow })
+                    : "") +
+                  t("transcriptScroll.jumpHint")}
               </Text>
             )}
           </Box>

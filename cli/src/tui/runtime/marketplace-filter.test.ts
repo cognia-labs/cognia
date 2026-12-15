@@ -129,6 +129,12 @@ describe("isNewerVersion", () => {
     expect(isNewerVersion("1.2", "1")).toBe(true)
     expect(isNewerVersion("x.y", "0.0")).toBe(false)
   })
+  it("compares Semver prerelease tags accurately (P66)", () => {
+    expect(isNewerVersion("1.0.0", "1.0.0-beta.1")).toBe(true)
+    expect(isNewerVersion("1.0.0-beta.1", "1.0.0")).toBe(false)
+    expect(isNewerVersion("1.0.0-beta.2", "1.0.0-beta.1")).toBe(true)
+    expect(isNewerVersion("1.0.0-rc.1", "1.0.0-beta.9")).toBe(true)
+  })
 })
 
 describe("annotateInstallState", () => {

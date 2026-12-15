@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import {
   recordBlockCacheStats,
+  recordRenderer,
   recordRenderDuration,
   recordResizeDuration,
   recordUnknownPart,
@@ -11,6 +12,16 @@ import {
 describe("render diagnostics", () => {
   beforeEach(() => resetRenderDiagnostics())
 
+  it("records the mounted renderer and distinguishes an unmeasured frame from a zero", () => {
+    recordRenderer("scrollback")
+    expect(snapshotRenderDiagnostics()).toMatchObject({
+      engine: "scrollback",
+      renderDurationMs: null,
+      resizeDurationMs: null,
+    })
+    recordRenderDuration(0)
+    expect(snapshotRenderDiagnostics().renderDurationMs?.latest).toBe(0)
+  })
   it("reports aggregate counters without prompt/path/payload data", () => {
     recordRenderDuration(12)
     recordRenderDuration(20)
@@ -33,5 +44,11 @@ describe("render diagnostics", () => {
 
   it("uses the supplied environment when selecting the renderer", () => {
     expect(snapshotRenderDiagnostics({ COGNIA_TUI_RENDERER: "legacy" }).engine).toBe("legacy")
+  })
+
+  it("respects NO_COLOR (non-empty disables color, empty keeps it) and TERM=dumb", () => {
+    expect(snapshotRenderDiagnostics({ NO_COLOR: "1" }).capabilities.color).toBe(false)
+    expect(snapshotRenderDiagnostics({ NO_COLOR: "" }).capabilities.color).toBe(true)
+    expect(snapshotRenderDiagnostics({ TERM: "dumb" }).capabilities.color).toBe(false)
   })
 })

@@ -226,7 +226,13 @@ describe("resolvePluginCommandHooks", () => {
       return p === path.join(PLUGINS, "guard", "manifest.json") ? manifest() : null
     }
     const layers = resolvePluginHookLayers({ pluginDirs: [PLUGINS], readDir, readFile })
-    expect(layers.map((l) => l.origin)).toEqual(["guard"])
+    expect(layers.filter((l) => !l.failure).map((l) => l.origin)).toEqual(["guard"])
+    expect(layers.filter((l) => l.failure)).toEqual([
+      expect.objectContaining({
+        origin: path.join(PLUGINS, "locked", "manifest.json"),
+        failure: expect.objectContaining({ kind: "denied" }),
+      }),
+    ])
   })
 
   it("merges multiple plugins in deterministic id order per event", () => {

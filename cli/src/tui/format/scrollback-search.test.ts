@@ -54,6 +54,11 @@ describe("searchCells", () => {
     ])
   })
 
+  it("counts preceding occurrences within one cell for rendered position lookup", () => {
+    const hits = searchCells([{ ...assistant, raw: "Find FIND\n# Find\nFind" }, user], "find")
+    expect(hits.map((hit) => hit.occurrence ?? 0)).toEqual([0, 2, 3])
+  })
+
   it("returns [] when nothing matches", () => {
     expect(searchCells([user, assistant], "kubernetes")).toEqual([])
   })

@@ -24,7 +24,18 @@ export type MdLine =
   // boundary lines so the renderer can draw a framed top rule (with the language
   // label) and a closing rule around the highlighted body. `width` is the block's
   // widest line (display columns) so the frame can be sized to its content.
-  | { kind: "code"; lang?: string; text: string; first?: boolean; last?: boolean; width?: number }
+  // `blockText` + `lineIndex` allow whole-block syntax highlighting (P19) so
+  // multi-line comments, template strings and docstrings preserve lexer state.
+  | {
+      kind: "code"
+      lang?: string
+      text: string
+      first?: boolean
+      last?: boolean
+      width?: number
+      blockText?: string
+      lineIndex?: number
+    }
   // A blockquote line. `depth` is the nesting level (1 = outermost) so the
   // renderer can cascade the `│ ` gutter for `> >` quotes.
   | { kind: "blockquote"; spans: MdSpan[]; depth?: number; child?: MdLine }
@@ -50,6 +61,12 @@ export interface HiSegment {
   color?: string
 }
 
+/** A changed-token range inside an add/del line. `hot` marks the edited part. */
+export interface PatchSegment {
+  text: string
+  hot?: boolean
+}
+
 /** A line of a rendered file diff. */
 export interface DiffLine {
   kind: "add" | "del" | "context" | "meta"
@@ -58,4 +75,6 @@ export interface DiffLine {
   oldNo?: number
   /** 1-based line number on the new (added) side, when applicable. */
   newNo?: number
+  /** Intra-line changed-token segments (from `patch-view.ts` LCS word diff). */
+  segments?: PatchSegment[]
 }

@@ -66,11 +66,36 @@ export const COGNIA_COMMANDS: CommandDescriptor[] = [
     // control verbs below stay router calls (plain db reads/writes).
     handler: (ctx) => ({ kind: "goalRun", objective: ctx.args }),
     subcommands: [
-      { name: "status", description: "show the active goal", handler: rt("goal", "status") },
-      { name: "pause", description: "pause the active goal", handler: rt("goal", "pause") },
-      { name: "resume", description: "resume the active goal", handler: rt("goal", "resume") },
-      { name: "stop", description: "stop the active goal", handler: rt("goal", "stop") },
-      { name: "list", description: "list this session's goals", handler: rt("goal", "list") },
+      {
+        name: "status",
+        description: "show the active goal",
+        exactOnly: true,
+        handler: rt("goal", "status"),
+      },
+      {
+        name: "pause",
+        description: "pause the active goal",
+        exactOnly: true,
+        handler: rt("goal", "pause"),
+      },
+      {
+        name: "resume",
+        description: "resume the active goal",
+        exactOnly: true,
+        handler: rt("goal", "resume"),
+      },
+      {
+        name: "stop",
+        description: "stop the active goal",
+        exactOnly: true,
+        handler: rt("goal", "stop"),
+      },
+      {
+        name: "list",
+        description: "list this session's goals",
+        exactOnly: true,
+        handler: rt("goal", "list"),
+      },
     ],
   },
   {
@@ -200,10 +225,16 @@ export const COGNIA_COMMANDS: CommandDescriptor[] = [
     aliases: ["mem"],
     description: "list, add, or remove stored memories",
     category: "cognia",
-    argumentHint: "<list | add <text> | show <id> | delete <id>>",
+    argumentHint: "<list | search <query> | add <text> | show <id> | delete <id>>",
     handler: rt("memory", "list"),
     subcommands: [
       { name: "list", description: "list stored memories", handler: rt("memory", "list") },
+      {
+        name: "search",
+        description: "search stored memories offline: search <query>",
+        argumentHint: "<query>",
+        handler: rt("memory", "search"),
+      },
       {
         name: "add",
         description: "save a memory: add <text>",

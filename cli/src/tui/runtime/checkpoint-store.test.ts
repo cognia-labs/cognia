@@ -2,427 +2,425 @@ import nodeFs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { createCheckpointStore, realCheckpointFs, type CheckpointFs } from "./checkpoint-store"
+import {
+  createCheckpointStore,
+  realCheckpointFs,
+  type CheckpointFs,
+  type PathKind,
+} from "./checkpoint-store"
 
 /** Build an on-disk checkpoint path the same way the store does (platform sep). */
 function diskPath(...parts: string[]): string {
   return path.join("/home", "checkpoints", ...parts)
 }
 
-function memFs(): CheckpointFs & { files: Map<string, string> } {
+/** An in-memory tree: files with text, and directories (explicit or implied by a child). */
+function memFs(): CheckpointFs & { files: Map<string, string>; dirs: Set<string> } {
   const files = new Map<string, string>()
+  const dirs = new Set<string>()
+  const under = (p: string) => (k: string) => k.startsWith(p + path.sep)
+  const kind = (p: string): PathKind => {
+    if (files.has(p)) return "file"
+    if (dirs.has(p) || [...files.keys()].some(under(p)) || [...dirs].some(under(p)))
+      return "directory"
+    return "absent"
+  }
   return {
     files,
-    read: (p: string) => (files.has(p) ? files.get(p)! : null),
-    write: (p: string, d: string) => void files.set(p, d),
-    rm: (p: string) => void files.delete(p),
-    exists: (p: string) => files.has(p),
-    mkdirp: () => {},
-    listDir: (d: string) => [...files.keys()].filter((k) => k.startsWith(d)),
+    dirs,
+    read: (p) => files.get(p) ?? null,
+    write: (p, d) => void files.set(p, d),
+    kind,
+    remove: (p) => {
+      if (files.delete(p)) return "removed"
+      if ([...files.keys()].some(under(p)) || [...dirs].some(under(p))) return "not-empty"
+      dirs.delete(p)
+      return "removed"
+    },
+    removeTree: (p) => {
+      for (const k of [...files.keys()]) if (k === p || under(p)(k)) files.delete(k)
+      for (const k of [...dirs]) if (k === p || under(p)(k)) dirs.delete(k)
+    },
+    mkdirp: (p) => void dirs.add(p),
+    listDir: (d) => [...files.keys()].filter(under(d)),
   }
 }
 
-describe("checkpoint store", () => {
-  it("records a pre-mutation backup once per segment", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    fs.files.set("/proj/a.ts", "edited")
-    store.recordPreMutation("sess1", "/proj/a.ts") // no-op second time
-    const cp = store.commitCheckpoint("sess1", { cellCount: 4, label: "t1", ts: 1, seq: 1 })
-    expect(cp.files).toHaveLength(1)
-    expect(cp.files[0].absPath).toBe("/proj/a.ts")
-  })
-
-  it("restores file contents from a checkpoint", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    fs.files.set("/proj/a.ts", "edited")
-    const cp = store.commitCheckpoint("sess1", { cellCount: 4, label: "t1", ts: 1, seq: 1 })
-    store.restore(cp, { files: true, conversation: false })
-    expect(fs.read("/proj/a.ts")).toBe("original")
-  })
-
-  it("records a tombstone for a file that did not exist (restore deletes)", () => {
-    const fs = memFs()
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/new.ts")
-    fs.files.set("/proj/new.ts", "created")
-    const cp = store.commitCheckpoint("sess1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-    store.restore(cp, { files: true, conversation: false })
-    expect(fs.exists("/proj/new.ts")).toBe(false)
-  })
-
-  it("listCheckpoints returns committed checkpoints newest-first", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    store.commitCheckpoint("sess1", { cellCount: 1, label: "first", ts: 10, seq: 1 })
-    // commit already opened the next segment.
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    store.commitCheckpoint("sess1", { cellCount: 2, label: "second", ts: 20, seq: 2 })
-    const list = store.listCheckpoints("sess1")
-    expect(list).toHaveLength(2)
-    expect(list[0].label).toBe("second")
-    expect(list[1].label).toBe("first")
-  })
-
-  it("committing opens the next segment (subsequent recordPreMutation lands in a new segment)", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "v1")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    const cp1 = store.commitCheckpoint("sess1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-    expect(cp1.files[0].shadowPath).not.toBeNull()
-
-    // Mutate again — a new segment is already open after the commit, so this is
-    // captured fresh rather than deduped against the previous segment.
-    fs.files.set("/proj/a.ts", "v2")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    const cp2 = store.commitCheckpoint("sess1", { cellCount: 2, label: "t2", ts: 2, seq: 2 })
-    expect(cp2.files).toHaveLength(1)
-
-    // The second checkpoint backed up "v2" (the bytes at the start of segment 2).
-    fs.files.set("/proj/a.ts", "v3")
-    store.restore(cp2, { files: true, conversation: false })
-    expect(fs.read("/proj/a.ts")).toBe("v2")
-  })
-
-  it("restore with {files:false} does nothing to files", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    fs.files.set("/proj/a.ts", "edited")
-    const cp = store.commitCheckpoint("sess1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-    store.restore(cp, { files: false, conversation: true })
-    expect(fs.read("/proj/a.ts")).toBe("edited")
-  })
-
-  it("recordPreMutation without an open segment opens one implicitly", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    // No openSegment() call.
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    fs.files.set("/proj/a.ts", "edited")
-    const cp = store.commitCheckpoint("sess1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-    expect(cp.files).toHaveLength(1)
-    store.restore(cp, { files: true, conversation: false })
-    expect(fs.read("/proj/a.ts")).toBe("original")
-  })
-
-  it("commit with no recorded mutations yields an empty checkpoint", () => {
-    const fs = memFs()
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    const cp = store.commitCheckpoint("sess1", { cellCount: 0, label: "empty", ts: 5, seq: 1 })
-    expect(cp.files).toHaveLength(0)
-    expect(cp.label).toBe("empty")
-    expect(cp.seq).toBe(1)
-    expect(cp.ts).toBe(5)
-  })
-
-  it("isolates segments per session", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "a-orig")
-    fs.files.set("/proj/b.ts", "b-orig")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sessA")
-    store.openSegment("sessB")
-    store.recordPreMutation("sessA", "/proj/a.ts")
-    store.recordPreMutation("sessB", "/proj/b.ts")
-    const cpA = store.commitCheckpoint("sessA", { cellCount: 1, label: "a", ts: 1, seq: 1 })
-    const cpB = store.commitCheckpoint("sessB", { cellCount: 1, label: "b", ts: 1, seq: 1 })
-    expect(cpA.files[0].absPath).toBe("/proj/a.ts")
-    expect(cpB.files[0].absPath).toBe("/proj/b.ts")
-    expect(store.listCheckpoints("sessA")).toHaveLength(1)
-    expect(store.listCheckpoints("sessB")).toHaveLength(1)
-  })
-
-  it("listCheckpoints returns an empty array for an unknown session", () => {
-    const fs = memFs()
-    const store = createCheckpointStore({ home: "/home", fs })
-    expect(store.listCheckpoints("nope")).toEqual([])
-  })
-
-  it("listCheckpoints reads committed meta.json from disk (survives a fresh store)", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    store.commitCheckpoint("sess1", { cellCount: 1, label: "persisted", ts: 7, seq: 1 })
-
-    // A brand-new store instance over the same fs sees the committed checkpoint.
-    const reopened = createCheckpointStore({ home: "/home", fs })
-    const list = reopened.listCheckpoints("sess1")
-    expect(list).toHaveLength(1)
-    expect(list[0].label).toBe("persisted")
-    expect(list[0].files[0].absPath).toBe("/proj/a.ts")
-  })
-
-  it("skips a corrupt meta.json rather than throwing", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    store.commitCheckpoint("sess1", { cellCount: 1, label: "good", ts: 1, seq: 1 })
-    // Corrupt the committed meta on a second segment.
-    fs.files.set(diskPath("sess1", "9", "meta.json"), "{not json")
-    const list = store.listCheckpoints("sess1")
-    expect(list).toHaveLength(1)
-    expect(list[0].label).toBe("good")
-  })
-
-  it("ignores non-numeric directory entries when computing the next index", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    // Stray, non-segment entry directly under the session dir.
-    fs.files.set(diskPath("sess1", "notes.txt"), "hi")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    const cp = store.commitCheckpoint("sess1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-    // First real segment index is 0 (the stray entry is ignored).
-    expect(cp.id).toBe("sess1-0")
-  })
-
-  it("resumes the next index above committed segments after reopening", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const first = createCheckpointStore({ home: "/home", fs })
-    first.openSegment("sess1")
-    first.recordPreMutation("sess1", "/proj/a.ts")
-    first.commitCheckpoint("sess1", { cellCount: 1, label: "s0", ts: 1, seq: 1 })
-    first.recordPreMutation("sess1", "/proj/a.ts")
-    first.commitCheckpoint("sess1", { cellCount: 1, label: "s1", ts: 2, seq: 2 })
-
-    // A fresh store must scan the two committed segments (0 and 1) and resume at 2.
-    const reopened = createCheckpointStore({ home: "/home", fs })
-    reopened.recordPreMutation("sess1", "/proj/a.ts")
-    const cp = reopened.commitCheckpoint("sess1", { cellCount: 1, label: "s2", ts: 3, seq: 3 })
-    expect(cp.id).toBe("sess1-2")
-  })
-
-  it("skips restore when the shadow bytes are missing", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    const cp = store.commitCheckpoint("sess1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-    // Delete the shadow copy out from under the checkpoint.
-    fs.rm(cp.files[0].shadowPath!)
-    fs.files.set("/proj/a.ts", "edited")
-    store.restore(cp, { files: true, conversation: false })
-    // Best-effort: the live file is left as-is rather than wiped.
-    expect(fs.read("/proj/a.ts")).toBe("edited")
-  })
-
-  it("reopened store allocates segment 0 when the session dir is empty", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    // A reopened store with no committed segments must scan disk (empty) and
-    // start at index 0.
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    const cp = store.commitCheckpoint("sess1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-    expect(cp.id).toBe("sess1-0")
-  })
-
-  it("skips a meta entry that reads back as null", () => {
-    const fs = memFs()
-    // A listed meta.json whose read returns null (e.g. race/removal) is skipped.
-    fs.files.set(diskPath("sess1", "0", "meta.json"), "x")
-    const realRead = fs.read
-    fs.read = (p: string) => (p.endsWith("meta.json") ? null : realRead(p))
-    const store = createCheckpointStore({ home: "/home", fs })
-    expect(store.listCheckpoints("sess1")).toEqual([])
-  })
-
-  it("breaks newest-first ties by higher seq when ts is equal", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    store.commitCheckpoint("sess1", { cellCount: 1, label: "lo", ts: 5, seq: 1 })
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    store.commitCheckpoint("sess1", { cellCount: 1, label: "hi", ts: 5, seq: 2 })
-    const list = store.listCheckpoints("sess1")
-    expect(list.map((c) => c.label)).toEqual(["hi", "lo"])
-  })
-
-  it("restore reads shadow bytes back from a reopened store", () => {
-    const fs = memFs()
-    fs.files.set("/proj/a.ts", "original")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("sess1")
-    store.recordPreMutation("sess1", "/proj/a.ts")
-    store.commitCheckpoint("sess1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-    fs.files.set("/proj/a.ts", "edited")
-
-    const reopened = createCheckpointStore({ home: "/home", fs })
-    const cp = reopened.listCheckpoints("sess1")[0]
-    reopened.restore(cp, { files: true, conversation: false })
-    expect(fs.read("/proj/a.ts")).toBe("original")
-  })
+const meta = (seq: number, userTurns = seq, label = `t${seq}`) => ({
+  userTurns,
+  label,
+  ts: seq,
+  seq,
 })
 
-describe("pre-run snapshots", () => {
-  it("lets a pre-run snapshot replace a disk read that landed after the write", () => {
+describe("checkpoint store", () => {
+  it("records a pre-mutation backup once per segment, with the state the turn left", () => {
     const fs = memFs()
-    fs.files.set("/proj/a.ts", "already-new")
+    fs.files.set("/proj/a.ts", "original")
     const store = createCheckpointStore({ home: "/home", fs })
     store.openSegment("s1")
-    store.recordPreMutation("s1", "/proj/a.ts") // raced: read the new content
-    store.recordSnapshot("s1", {
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/a.ts", "edited")
+    store.recordPreMutation("s1", "/proj/a.ts") // no-op second time
+    const cp = store.commitCheckpoint("s1", meta(0))
+    expect(cp.files).toHaveLength(1)
+    expect(cp.files[0]).toMatchObject({
       absPath: "/proj/a.ts",
       before: "file",
-      content: Buffer.from("original"),
+      after: { kind: "file" },
     })
-    // A second snapshot of the same path in the segment is ignored.
-    store.recordSnapshot("s1", { absPath: "/proj/a.ts", before: "file", content: Buffer.from("x") })
-    store.recordPreMutation("s1", "/proj/a.ts") // and a disk read never overrides it
-    const cp = store.commitCheckpoint("s1", { cellCount: 0, label: "t", ts: 1, seq: 1 })
-    store.restore(cp, { files: true, conversation: false })
+    expect(cp.userTurns).toBe(0)
+  })
+
+  it("restores file contents and removes what the turn created", () => {
+    const fs = memFs()
+    fs.files.set("/proj/a.ts", "original")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.recordPreMutation("s1", "/proj/a.ts")
+    store.recordPreMutation("s1", "/proj/new.ts")
+    fs.files.set("/proj/a.ts", "edited")
+    fs.files.set("/proj/new.ts", "created")
+    store.commitCheckpoint("s1", meta(0))
+    const report = store.rewindFiles("s1", 0)
+    expect(report.notRestored).toEqual([])
     expect(fs.read("/proj/a.ts")).toBe("original")
+    expect(fs.kind("/proj/new.ts")).toBe("absent")
+  })
+
+  it("going back to an early checkpoint undoes every later turn too", () => {
+    const fs = memFs()
+    fs.files.set("/proj/a.ts", "a0")
+    fs.files.set("/proj/b.ts", "b0")
+    const store = createCheckpointStore({ home: "/home", fs })
+    // Turn 0 edits A; turn 1 edits B and A again.
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/a.ts", "a1")
+    store.commitCheckpoint("s1", meta(0))
+    store.recordPreMutation("s1", "/proj/b.ts")
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/b.ts", "b1")
+    fs.files.set("/proj/a.ts", "a2")
+    store.commitCheckpoint("s1", meta(1))
+
+    const report = store.rewindFiles("s1", 0)
+    expect(report.notRestored).toEqual([])
+    expect(report.restored.sort()).toEqual(["/proj/a.ts", "/proj/b.ts"])
+    expect(fs.read("/proj/a.ts")).toBe("a0")
+    expect(fs.read("/proj/b.ts")).toBe("b0")
+  })
+
+  it("keeps a file the user edited after the turn and reports it", () => {
+    const fs = memFs()
+    fs.files.set("/proj/untouched.ts", "v0")
+    fs.files.set("/proj/edited.ts", "e0")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.recordPreMutation("s1", "/proj/untouched.ts")
+    store.recordPreMutation("s1", "/proj/edited.ts")
+    fs.files.set("/proj/untouched.ts", "v1")
+    fs.files.set("/proj/edited.ts", "e1")
+    store.commitCheckpoint("s1", meta(0))
+    fs.files.set("/proj/edited.ts", "user-manual-edit")
+
+    const report = store.rewindFiles("s1", 0)
+    expect(report.restored).toEqual(["/proj/untouched.ts"])
+    expect(report.notRestored).toEqual([{ absPath: "/proj/edited.ts", reason: "changed" }])
+    expect(fs.read("/proj/untouched.ts")).toBe("v0")
+    expect(fs.read("/proj/edited.ts")).toBe("user-manual-edit")
+  })
+
+  it("keeps a user edit across several turns that touched the same file", () => {
+    const fs = memFs()
+    fs.files.set("/proj/a.ts", "a0")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/a.ts", "a1")
+    store.commitCheckpoint("s1", meta(0))
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/a.ts", "a2")
+    store.commitCheckpoint("s1", meta(1))
+    fs.files.set("/proj/a.ts", "mine")
+
+    expect(store.rewindFiles("s1", 0).notRestored).toEqual([
+      { absPath: "/proj/a.ts", reason: "changed" },
+    ])
+    expect(fs.read("/proj/a.ts")).toBe("mine")
+  })
+
+  it("removes a directory the turn created only once it is empty (R02)", () => {
+    const fs = memFs()
+    const store = createCheckpointStore({ home: "/home", fs })
+    // The turn creates the directory and one file in it.
+    store.recordSnapshot("s1", { absPath: "/proj/out", before: "absent" })
+    store.recordSnapshot("s1", { absPath: "/proj/out/gen.txt", before: "absent" })
+    fs.dirs.add("/proj/out")
+    fs.files.set("/proj/out/gen.txt", "generated")
+    store.commitCheckpoint("s1", meta(0))
+    // Later the user keeps a note there.
+    fs.files.set("/proj/out/note.md", "my notes")
+
+    const report = store.rewindFiles("s1", 0)
+    expect(fs.kind("/proj/out/gen.txt")).toBe("absent")
+    expect(fs.read("/proj/out/note.md")).toBe("my notes")
+    expect(report.restored).toEqual(["/proj/out/gen.txt"])
+    expect(report.notRestored).toEqual([{ absPath: "/proj/out", reason: "not-empty" }])
+
+    // Without the note the directory goes too.
+    fs.files.delete("/proj/out/note.md")
+    store.rewindFiles("s1", 0)
+    expect(fs.kind("/proj/out")).toBe("absent")
+  })
+
+  it("reports a removal that fails instead of claiming it", () => {
+    const fs = memFs()
+    const store = createCheckpointStore({
+      home: "/home",
+      fs: {
+        ...fs,
+        remove: () => {
+          throw new Error("EACCES: permission denied")
+        },
+      },
+    })
+    store.recordSnapshot("s1", { absPath: "/proj/new.ts", before: "absent" })
+    fs.files.set("/proj/new.ts", "created")
+    store.commitCheckpoint("s1", meta(0))
+    expect(store.rewindFiles("s1", 0)).toEqual({
+      restored: [],
+      notRestored: [
+        { absPath: "/proj/new.ts", reason: "failed", detail: "EACCES: permission denied" },
+      ],
+    })
+  })
+
+  it("follows a chain whose later turns were already rewound", () => {
+    const fs = memFs()
+    fs.files.set("/proj/a.ts", "a0")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/a.ts", "a1")
+    store.commitCheckpoint("s1", meta(0))
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/a.ts", "a2")
+    store.commitCheckpoint("s1", meta(1))
+    // Files only back to #1, conversation kept: segment 1 no longer matches.
+    store.rewindFiles("s1", 1)
+    expect(fs.read("/proj/a.ts")).toBe("a1")
+    // Going further back still reaches the oldest state.
+    expect(store.rewindFiles("s1", 0).notRestored).toEqual([])
+    expect(fs.read("/proj/a.ts")).toBe("a0")
   })
 
   it("undoes a move: removes the destination and rewrites the source", () => {
     const fs = memFs()
     fs.files.set("/proj/b.ts", "moved")
     const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("s1")
     store.recordSnapshot("s1", { absPath: "/proj/a.ts", before: "file", content: Buffer.from("A") })
     store.recordSnapshot("s1", { absPath: "/proj/b.ts", before: "absent" })
-    const cp = store.commitCheckpoint("s1", { cellCount: 0, label: "t", ts: 1, seq: 1 })
-    store.restore(cp, { files: true, conversation: false })
+    store.commitCheckpoint("s1", meta(0))
+    store.rewindFiles("s1", 0)
     expect(fs.read("/proj/a.ts")).toBe("A")
-    expect(fs.exists("/proj/b.ts")).toBe(false)
+    expect(fs.kind("/proj/b.ts")).toBe("absent")
   })
 
-  it("records what it cannot restore instead of tombstoning it", () => {
+  it("lets a pre-run snapshot replace a disk read that landed after the write", () => {
+    const fs = memFs()
+    fs.files.set("/proj/a.ts", "already-new")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.recordPreMutation("s1", "/proj/a.ts") // raced: read the new content
+    store.recordSnapshot("s1", {
+      absPath: "/proj/a.ts",
+      before: "file",
+      content: Buffer.from("original"),
+    })
+    store.recordSnapshot("s1", { absPath: "/proj/a.ts", before: "file", content: Buffer.from("x") })
+    store.recordPreMutation("s1", "/proj/a.ts") // and a disk read never overrides it
+    store.commitCheckpoint("s1", meta(0))
+    store.rewindFiles("s1", 0)
+    expect(fs.read("/proj/a.ts")).toBe("original")
+  })
+
+  it("reports what it could not snapshot", () => {
     const fs = memFs()
     fs.files.set("/proj/huge.bin", "kept")
     const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("s1")
     store.recordSnapshot("s1", { absPath: "/proj/huge.bin", before: "file", omitted: "too-large" })
-    const cp = store.commitCheckpoint("s1", { cellCount: 0, label: "t", ts: 1, seq: 1 })
+    const cp = store.commitCheckpoint("s1", meta(0))
     expect(cp.files).toEqual([])
     expect(cp.unrestorable).toEqual([{ absPath: "/proj/huge.bin", reason: "too-large" }])
-    store.restore(cp, { files: true, conversation: false })
+    expect(store.rewindFiles("s1", 0).notRestored).toEqual([
+      { absPath: "/proj/huge.bin", reason: "too-large" },
+    ])
     expect(fs.read("/proj/huge.bin")).toBe("kept")
-    // Survives a reload from disk.
+  })
+
+  it("reports a missing shadow", () => {
+    const fs = memFs()
+    fs.files.set("/proj/a.ts", "v0")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/a.ts", "v1")
+    const cp = store.commitCheckpoint("s1", meta(0))
+    fs.files.delete(cp.files[0]!.shadowPath!)
+    expect(store.rewindFiles("s1", 0).notRestored).toEqual([
+      { absPath: "/proj/a.ts", reason: "shadow-missing" },
+    ])
+    expect(fs.read("/proj/a.ts")).toBe("v1")
+  })
+
+  it("lists committed checkpoints newest-first and reads them back from disk", () => {
+    const fs = memFs()
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.commitCheckpoint("s1", meta(0, 0, "first"))
+    store.commitCheckpoint("s1", meta(1, 1, "second"))
+    expect(store.listCheckpoints("s1").map((c) => c.label)).toEqual(["second", "first"])
     const reopened = createCheckpointStore({ home: "/home", fs })
-    expect(reopened.listCheckpoints("s1")[0]!.unrestorable).toEqual(cp.unrestorable)
+    expect(reopened.listCheckpoints("s1").map((c) => [c.seq, c.userTurns])).toEqual([
+      [1, 1],
+      [0, 0],
+    ])
+    expect(reopened.listCheckpoints("nope")).toEqual([])
+  })
+
+  it("skips a corrupt meta and one in a shape this store never wrote", () => {
+    const fs = memFs()
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.commitCheckpoint("s1", meta(0, 0, "good"))
+    fs.files.set(diskPath("s1", "8", "meta.json"), "{not json")
+    fs.files.set(
+      diskPath("s1", "9", "meta.json"),
+      JSON.stringify({
+        id: "s1-9",
+        seq: 9,
+        sessionId: "s1",
+        ts: 9,
+        label: "x",
+        cellCount: 3,
+        files: [],
+      })
+    )
+    expect(store.listCheckpoints("s1").map((c) => c.label)).toEqual(["good"])
+  })
+
+  it("isolates sessions and continues segment numbering after reopening", () => {
+    const fs = memFs()
+    fs.files.set(diskPath("s1", "notes.txt"), "stray")
+    const store = createCheckpointStore({ home: "/home", fs })
+    expect(store.commitCheckpoint("s1", meta(0)).id).toBe("s1-0")
+    expect(store.commitCheckpoint("s2", meta(0)).id).toBe("s2-0")
+    const reopened = createCheckpointStore({ home: "/home", fs })
+    expect(reopened.commitCheckpoint("s1", meta(1)).id).toBe("s1-1")
+    expect(reopened.listCheckpoints("s2")).toHaveLength(1)
+  })
+
+  it("detaches the checkpoints of removed turns and keeps their files undoable", () => {
+    const fs = memFs()
+    fs.files.set("/proj/a.ts", "a0")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.commitCheckpoint("s1", meta(0, 0))
+    store.recordPreMutation("s1", "/proj/a.ts")
+    fs.files.set("/proj/a.ts", "a1")
+    store.commitCheckpoint("s1", meta(1, 1))
+    store.commitCheckpoint("s1", meta(2, 2))
+
+    store.detachFrom("s1", 1)
+    expect(store.listCheckpoints("s1").map((c) => [c.seq, c.detached === true])).toEqual([
+      [2, true],
+      [1, true],
+      [0, false],
+    ])
+    store.rewindFiles("s1", 1)
+    expect(fs.read("/proj/a.ts")).toBe("a0")
+  })
+
+  it("drops a checkpoint and every later one with their shadows", () => {
+    const fs = memFs()
+    fs.files.set("/proj/a.ts", "a0")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.commitCheckpoint("s1", meta(0))
+    store.recordPreMutation("s1", "/proj/a.ts")
+    const cp1 = store.commitCheckpoint("s1", meta(1))
+    store.commitCheckpoint("s1", meta(2))
+    store.dropFrom("s1", 1)
+    expect(store.listCheckpoints("s1").map((c) => c.seq)).toEqual([0])
+    expect(fs.read(cp1.files[0]!.shadowPath!)).toBeNull()
   })
 })
 
 describe("realCheckpointFs", () => {
+  let home: string
+  beforeEach(() => {
+    home = nodeFs.mkdtempSync(path.join(os.tmpdir(), "cp-"))
+  })
+  afterEach(() => nodeFs.rmSync(home, { recursive: true, force: true }))
+
   it("restores binary bytes and a recursively deleted tree", () => {
-    const home = nodeFs.mkdtempSync(path.join(os.tmpdir(), "cp-bin-"))
-    try {
-      const work = path.join(home, "work")
-      const bin = path.join(work, "img.bin")
-      const tree = path.join(work, "tree")
-      const store = createCheckpointStore({ home, fs: realCheckpointFs })
-      store.openSegment("s1")
-      const bytes = Buffer.from([0, 255, 254, 10, 13, 0x80, 0xc3])
-      store.recordSnapshot("s1", { absPath: bin, before: "file", content: bytes })
-      store.recordSnapshot("s1", { absPath: tree, before: "directory" })
-      store.recordSnapshot("s1", { absPath: path.join(tree, "empty"), before: "directory" })
-      store.recordSnapshot("s1", {
-        absPath: path.join(tree, "a.txt"),
-        before: "file",
-        content: Buffer.from("A"),
-      })
-      // A directory the turn created is removed with what it holds.
-      const created = path.join(work, "created")
-      store.recordSnapshot("s1", { absPath: created, before: "absent" })
-      nodeFs.mkdirSync(path.join(created, "deep"), { recursive: true })
-      nodeFs.writeFileSync(path.join(created, "deep", "x"), "x")
-      nodeFs.writeFileSync(bin, "garbled")
-      const cp = store.commitCheckpoint("s1", { cellCount: 0, label: "t", ts: 1, seq: 1 })
+    const work = path.join(home, "work")
+    const bin = path.join(work, "img.bin")
+    const tree = path.join(work, "tree")
+    const store = createCheckpointStore({ home, fs: realCheckpointFs })
+    const bytes = Buffer.from([0, 255, 254, 10, 13, 0x80, 0xc3])
+    store.recordSnapshot("s1", { absPath: bin, before: "file", content: bytes })
+    store.recordSnapshot("s1", { absPath: tree, before: "directory" })
+    store.recordSnapshot("s1", { absPath: path.join(tree, "empty"), before: "directory" })
+    store.recordSnapshot("s1", {
+      absPath: path.join(tree, "a.txt"),
+      before: "file",
+      content: Buffer.from("A"),
+    })
+    nodeFs.mkdirSync(work, { recursive: true })
+    nodeFs.writeFileSync(bin, "garbled")
+    store.commitCheckpoint("s1", meta(0))
 
-      createCheckpointStore({ home, fs: realCheckpointFs }).restore(cp, {
-        files: true,
-        conversation: false,
-      })
-      expect(nodeFs.readFileSync(bin)).toEqual(bytes)
-      expect(nodeFs.readFileSync(path.join(tree, "a.txt"), "utf8")).toBe("A")
-      expect(nodeFs.statSync(path.join(tree, "empty")).isDirectory()).toBe(true)
-      expect(nodeFs.existsSync(created)).toBe(false)
-    } finally {
-      nodeFs.rmSync(home, { recursive: true, force: true })
-    }
+    const report = createCheckpointStore({ home, fs: realCheckpointFs }).rewindFiles("s1", 0)
+    expect(report.notRestored).toEqual([])
+    expect(nodeFs.readFileSync(bin)).toEqual(bytes)
+    expect(nodeFs.readFileSync(path.join(tree, "a.txt"), "utf8")).toBe("A")
+    expect(nodeFs.statSync(path.join(tree, "empty")).isDirectory()).toBe(true)
   })
 
-  it("round-trips a real checkpoint on disk (write/read/list/restore/rm)", () => {
-    const home = nodeFs.mkdtempSync(path.join(os.tmpdir(), "cp-"))
-    try {
-      const target = path.join(home, "a.ts")
-      nodeFs.writeFileSync(target, "v0")
-      const store = createCheckpointStore({ home, fs: realCheckpointFs })
-      store.openSegment("s1")
-      store.recordPreMutation("s1", target)
-      nodeFs.writeFileSync(target, "v1")
-      const cp = store.commitCheckpoint("s1", { cellCount: 1, label: "t1", ts: 1, seq: 1 })
-      expect(realCheckpointFs.exists(cp.files[0].shadowPath as string)).toBe(true)
+  it("keeps a created directory that now holds a file the checkpoint never saw", () => {
+    const created = path.join(home, "work", "created")
+    const store = createCheckpointStore({ home, fs: realCheckpointFs })
+    store.recordPreMutation("s1", created)
+    nodeFs.mkdirSync(created, { recursive: true })
+    store.commitCheckpoint("s1", meta(0))
+    nodeFs.writeFileSync(path.join(created, "note.md"), "mine")
 
-      const fresh = createCheckpointStore({ home, fs: realCheckpointFs })
-      const listed = fresh.listCheckpoints("s1")
-      expect(listed).toHaveLength(1)
-      fresh.restore(listed[0], { files: true, conversation: false })
-      expect(nodeFs.readFileSync(target, "utf8")).toBe("v0")
-    } finally {
-      nodeFs.rmSync(home, { recursive: true, force: true })
-    }
+    expect(store.rewindFiles("s1", 0).notRestored).toEqual([
+      { absPath: created, reason: "not-empty" },
+    ])
+    expect(nodeFs.readFileSync(path.join(created, "note.md"), "utf8")).toBe("mine")
+
+    nodeFs.rmSync(path.join(created, "note.md"))
+    expect(store.rewindFiles("s1", 0).notRestored).toEqual([])
+    expect(nodeFs.existsSync(created)).toBe(false)
   })
 
-  it("read returns null for a missing file and listDir [] for a missing dir", () => {
-    expect(realCheckpointFs.read(path.join(os.tmpdir(), "nope-cp-xyz"))).toBeNull()
-    expect(realCheckpointFs.listDir(path.join(os.tmpdir(), "missing-cp-dir-xyz"))).toEqual([])
+  it("round-trips a checkpoint through a fresh store", () => {
+    const target = path.join(home, "a.ts")
+    nodeFs.writeFileSync(target, "v0")
+    const store = createCheckpointStore({ home, fs: realCheckpointFs })
+    store.recordPreMutation("s1", target)
+    nodeFs.writeFileSync(target, "v1")
+    store.commitCheckpoint("s1", meta(0))
+
+    const fresh = createCheckpointStore({ home, fs: realCheckpointFs })
+    expect(fresh.listCheckpoints("s1")).toHaveLength(1)
+    fresh.rewindFiles("s1", 0)
+    expect(nodeFs.readFileSync(target, "utf8")).toBe("v0")
   })
-})
 
-describe("restoreVerified (version-checked rewind)", () => {
-  it("refuses to overwrite files modified after the checkpoint and restores untouched files", () => {
-    const fs = memFs()
-    fs.files.set("/proj/untouched.ts", "v0")
-    fs.files.set("/proj/edited.ts", "e0")
-    const store = createCheckpointStore({ home: "/home", fs })
-    store.openSegment("s1")
-    store.recordPreMutation("s1", "/proj/untouched.ts")
-    store.recordPreMutation("s1", "/proj/edited.ts")
-    fs.files.set("/proj/untouched.ts", "v1")
-    fs.files.set("/proj/edited.ts", "e1")
-    const cp = store.commitCheckpoint("s1", { cellCount: 1, label: "turn", ts: 1, seq: 1 })
-
-    // User subsequently edits `/proj/edited.ts` after the checkpoint committed.
-    fs.files.set("/proj/edited.ts", "user-manual-edit")
-
-    const report = store.restoreVerified(cp, { files: true, conversation: false })
-    expect(report.restored).toEqual(["/proj/untouched.ts"])
-    expect(report.conflicts).toHaveLength(1)
-    expect(report.conflicts[0]!.absPath).toBe("/proj/edited.ts")
-    expect(fs.read("/proj/untouched.ts")).toBe("v0")
-    expect(fs.read("/proj/edited.ts")).toBe("user-manual-edit")
-
-    // Explicit `force: true` overrides the conflict when requested.
-    const forced = store.restoreVerified(cp, { files: true, conversation: false }, { force: true })
-    expect(forced.conflicts).toEqual([])
-    expect(fs.read("/proj/edited.ts")).toBe("e0")
+  it("reports kinds and refuses to remove a non-empty directory", () => {
+    const dir = path.join(home, "d")
+    nodeFs.mkdirSync(dir)
+    nodeFs.writeFileSync(path.join(dir, "f"), "x")
+    expect(realCheckpointFs.kind(dir)).toBe("directory")
+    expect(realCheckpointFs.kind(path.join(dir, "f"))).toBe("file")
+    expect(realCheckpointFs.kind(path.join(dir, "missing"))).toBe("absent")
+    expect(realCheckpointFs.remove(dir)).toBe("not-empty")
+    expect(realCheckpointFs.remove(path.join(dir, "f"))).toBe("removed")
+    expect(realCheckpointFs.remove(dir)).toBe("removed")
+    expect(realCheckpointFs.read(path.join(home, "nope"))).toBeNull()
+    expect(realCheckpointFs.listDir(path.join(home, "missing"))).toEqual([])
   })
 })

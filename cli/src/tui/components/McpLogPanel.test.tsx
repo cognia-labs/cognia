@@ -155,6 +155,13 @@ describe("McpLogPanel", () => {
     expect(text).toContain("github ✓ · filesystem ✗")
   })
 
+  it("does not leak a carriage return into the filter query when Enter is pressed", () => {
+    const { container } = wrap()
+    key("\r", { return: true })
+    expect(container.textContent ?? "").toContain("boom happened")
+    expect(container.textContent ?? "").not.toContain("no matches")
+  })
+
   it("shows scroll hints for a buffer taller than maxRows", () => {
     const many: McpLogEntry[] = Array.from({ length: 30 }, (_, i) =>
       log({ level: "info", message: `line ${i}`, ts: i })

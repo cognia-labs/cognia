@@ -15,6 +15,7 @@ import { startLogIngest, type LogIngestSubscriptions } from "../runtime/log-inge
 import type { LogInput, TuiAction } from "../state/types"
 
 export interface UseLogIngestOptions {
+  active?: boolean
   dispatch: Dispatch<TuiAction>
   timers?: LogTimers
   subs?: LogIngestSubscriptions
@@ -31,6 +32,7 @@ export interface LogIngestHandle {
 }
 
 export function useLogIngest({
+  active = true,
   dispatch,
   timers,
   subs,
@@ -55,13 +57,15 @@ export function useLogIngest({
 
   useEffect(
     () =>
-      startLogIngest({
-        emit: coalescer.push,
-        now,
-        ...(subs ? { subs } : {}),
-        ...(captureStdout === undefined ? {} : { captureStdout }),
-      }),
-    [coalescer, now, subs, captureStdout]
+      !active
+        ? undefined
+        : startLogIngest({
+            emit: coalescer.push,
+            now,
+            ...(subs ? { subs } : {}),
+            ...(captureStdout === undefined ? {} : { captureStdout }),
+          }),
+    [active, coalescer, now, subs, captureStdout]
   )
 
   const pushLog = useCallback((entry: LogInput) => coalescer.push(entry), [coalescer])

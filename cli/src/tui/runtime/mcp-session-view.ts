@@ -36,8 +36,11 @@ export function sessionMcpRows(
       sessionStatus = "unsupported"
       sessionError = t("mcpSession.unsupported")
     } else if (backend === "builtin") {
-      sessionStatus = "unknown"
-      sessionError = t("mcpSession.probeOnly")
+      // Built-in backend relies on local probe status (`row.status`); leaving
+      // `sessionStatus` undefined lets healthy connected servers display green
+      // `● connected` instead of being masked as gray `○ unknown` (P61).
+      sessionStatus = undefined
+      sessionError = undefined
     } else if (!applied || live?.pending || applied.configVersion !== mcpConfigVersion(desired)) {
       sessionStatus = "pending"
     } else {

@@ -178,3 +178,23 @@ describe("session binding", () => {
     expect(hasSessionHostRuntime("a")).toBe(false)
   })
 })
+
+it("blocks private plugin content before model creation or embedding", async () => {
+  const buildClient = jest.fn(() => client())
+  const embed = jest.fn(async () => ({
+    embeddings: [],
+    provider: "openai" as const,
+    model: "model",
+  }))
+  const runtime = createCliHostRuntime(config(), "private", { buildClient, embed })
+  const text = "contact alice@example.com"
+  await expect(
+    runtime
+      .chat([{ role: "system", content: text }])
+      [Symbol.asyncIterator]()
+      .next()
+  ).rejects.toThrow(/PII/)
+  await expect(runtime.embed([text])).rejects.toThrow(/PII/)
+  expect(buildClient).not.toHaveBeenCalled()
+  expect(embed).not.toHaveBeenCalled()
+})

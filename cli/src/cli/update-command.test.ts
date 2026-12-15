@@ -7,6 +7,7 @@ import {
   PACKAGE_MANAGERS,
   updateCommand,
   upgradeCommand,
+  upgradeSpawnSpec,
 } from "./update-command"
 
 function sink() {
@@ -35,6 +36,30 @@ describe("upgradeCommand", () => {
 
   it("never requests elevation", () => {
     for (const m of PACKAGE_MANAGERS) expect(upgradeCommand(m)).not.toContain("sudo")
+  })
+
+  it("wraps npm/pnpm/yarn via cmd.exe /d /c on Windows instead of spawning .cmd with shell:false (F13)", () => {
+    for (const manager of ["npm", "pnpm", "yarn"] as const) {
+      const spec = upgradeSpawnSpec(manager, "1.2.3", "win32", {
+        ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      })
+      expect(spec.executable).toBe("C:\\Windows\\System32\\cmd.exe")
+      expect(spec.argv[0]).toBe("/d")
+      expect(spec.argv[1]).toBe("/c")
+      expect(spec.argv[2]).toBe(`${manager}.cmd`)
+      expect(spec.argv.at(-1)).toBe(`${CLI_PACKAGE}@1.2.3`)
+      expect(spec.options).toEqual({ shell: false, stdio: "inherit" })
+    }
+
+    // Bun ships a native .exe on Windows and does not need cmd.exe.
+    const bunWin = upgradeSpawnSpec("bun", "1.2.3", "win32", {})
+    expect(bunWin.executable).toBe("bun")
+    expect(bunWin.argv).toEqual(["add", "-g", `${CLI_PACKAGE}@1.2.3`])
+
+    // POSIX spawns the package manager directly with shell: false.
+    const npmPosix = upgradeSpawnSpec("npm", "1.2.3", "linux", {})
+    expect(npmPosix.executable).toBe("npm")
+    expect(npmPosix.argv).toEqual(["install", "-g", `${CLI_PACKAGE}@1.2.3`])
   })
 })
 
@@ -260,5 +285,69 @@ describe("updateCommand", () => {
       run: async () => 7,
     })
     expect(code).toBe(7)
+  })
+
+  it("rejects unknown update subcommands with exit code 2 instead of upgrading", async () => {
+    const s = sink()
+    const run = jest.fn()
+    const code = await updateCommand(args(["update", "status", "--yes"]), {
+      out: s.sink,
+      currentVersion: "1.0.0",
+      scriptPath: "/u/Library/pnpm/cognia-agent",
+      fetchVersions: async () => ({ latest: "2.0.0" }),
+      run,
+    })
+    expect(code).toBe(2)
+    expect(run).not.toHaveBeenCalled()
+    expect(s.errors.join("")).toContain('unknown subcommand "status"')
+  })
+
+  it("rejects malicious non-semver registry versions (command injection guard)", async () => {
+    const s = sink()
+    const run = jest.fn()
+    const code = await updateCommand(args(["update", "--yes"]), {
+      out: s.sink,
+      currentVersion: "1.0.0",
+      scriptPath: "/u/Library/pnpm/cognia-agent",
+      fetchVersions: async () => ({ latest: "99.0.0-0; touch /tmp/pwn" }),
+      run,
+    })
+    expect(code).toBe(1)
+    expect(run).not.toHaveBeenCalled()
+    expect(s.errors.join("")).toContain("Refusing invalid version")
+    expect(() => upgradeCommand("npm", "1.0.0; rm -rf /")).toThrow(/unsafe version specifier/)
+  })
+
+  it("drops invalid registry versions inside fetchPublishedVersions", async () => {
+    const res = await fetchPublishedVersions("https://registry.example", (async () => ({
+      ok: true,
+      json: async () => ({ "dist-tags": { latest: "2.0.0 && whoami" } }),
+    })) as unknown as typeof fetch)
+    expect(res).toBeNull()
+  })
+
+  it("handles SemVer 2.0.0 pre-release precedence accurately (P05)", async () => {
+    expect(isNewer("1.0.0", "1.0.0-rc.1")).toBe(true)
+    expect(isNewer("1.0.0-rc.10", "1.0.0-rc.2")).toBe(true)
+    expect(isNewer("1.0.0-beta.1", "1.0.0-alpha.9")).toBe(true)
+    expect(isNewer("1.0.0-alpha.1", "1.0.0-alpha")).toBe(true)
+    expect(isNewer("1.0.0-alpha", "1.0.0-1")).toBe(true)
+    expect(isNewer("1.0.0-rc.01.2", "1.0.0-rc.1.1")).toBe(true)
+    expect(isNewer("1.0.0-20261211132810999999", "1.0.0-20261211132810999998")).toBe(true)
+    expect(isNewer("1.0.0-rc.1", "1.0.0")).toBe(false)
+    expect(isNewer("1.0.0+build.2", "1.0.0+build.1")).toBe(false)
+    expect(isNewer("1.0.0-..", "1.0.0")).toBe(false)
+    expect(isNewer("not-a-version", "1.0.0")).toBe(false)
+
+    // Full check command path: 1.0.0-rc.1 must report 1.0.0 as an available update.
+    const s = sink()
+    const code = await updateCommand(args(["update", "check"]), {
+      out: s.sink,
+      currentVersion: "1.0.0-rc.1",
+      fetchVersions: async () => ({ latest: "1.0.0" }),
+    })
+    expect(code).toBe(0)
+    expect(s.out.join("\n")).toContain("1.0.0")
+    expect(s.out.join("\n")).not.toContain("up to date")
   })
 })

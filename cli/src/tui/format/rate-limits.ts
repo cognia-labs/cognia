@@ -15,9 +15,7 @@
  *
  * Kept pure (clock injected) so the reset math stays deterministic + tested.
  */
-import { splitCountdown } from "@/lib/subscription/anthropic/usage-analytics"
-
-import { meterColor, type MeterColorToken } from "./limits"
+import { formatResetCountdown, meterColor, type MeterColorToken } from "./limits"
 import type { LimitsMeterStatus } from "@/types/subscription"
 
 /** The four per-window quotas Anthropic reports on a response. */
@@ -59,18 +57,46 @@ function num(value: string | undefined): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+/** Parse a Go/OpenAI-style duration string like `"1m30s"`, `"500ms"`, `"2h15m"`. */
+function parseDurationMs(value: string): number | null {
+  const re = /(\d+(?:\.\d+)?)(ms|d|h|m|s)/gi
+  let total = 0
+  let consumed = 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(value)) !== null) {
+    if (match.index !== consumed) return null
+    consumed += match[0].length
+    const amount = Number(match[1])
+    const unit = match[2].toLowerCase()
+    if (!Number.isFinite(amount)) return null
+    if (unit === "ms") total += amount
+    else if (unit === "s") total += amount * 1_000
+    else if (unit === "m") total += amount * 60_000
+    else if (unit === "h") total += amount * 3_600_000
+    else if (unit === "d") total += amount * 86_400_000
+  }
+  return consumed > 0 && consumed === value.length ? Math.round(total) : null
+}
+
 /**
- * Parse a `*-reset` header into epoch ms. Anthropic sends an RFC-3339 timestamp
- * (e.g. `2024-01-01T00:00:00Z`); a bare number is treated as seconds-from-now (the
- * `retry-after` lineage). Returns null when neither shape parses.
+ * Parse a `*-reset` header into epoch ms (P36):
+ *  1. Pure numeric seconds (`"0"`, `"5"`, `"60"`, `"3600"`) → `now + secs * 1000`
+ *     (checked BEFORE `Date.parse`, because V8 parses `"60"` as 1959-12-31!).
+ *  2. Duration strings (`"1m30s"`, `"500ms"`, OpenAI `x-ratelimit-reset-*`) → `now + ms`.
+ *  3. RFC-3339 / HTTP-date strings → `Date.parse`.
  */
 export function parseResetAt(value: string | undefined, now: number): number | null {
   if (value == null) return null
-  const iso = Date.parse(value)
-  if (Number.isFinite(iso)) return iso
-  const secs = Number(value)
-  if (Number.isFinite(secs)) return now + secs * 1000
-  return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed)
+    return Number.isFinite(secs) ? now + secs * 1000 : null
+  }
+  const durationMs = parseDurationMs(trimmed)
+  if (durationMs !== null) return now + durationMs
+  const iso = Date.parse(trimmed)
+  return Number.isFinite(iso) ? iso : null
 }
 
 /** usedPct = (limit - remaining) / limit, clamped to 0-100 (limit 0 → 0). */
@@ -81,19 +107,22 @@ function usedPctOf(limit: number, remaining: number): number {
 }
 
 /**
- * Fold a captured `anthropic-ratelimit-*` header bag into a snapshot. Header
- * keys are lowercased by the interceptor. Returns null when no quota window had
- * both a limit and a remaining figure (e.g. a non-Anthropic response).
+ * Fold captured API rate-limit headers into a snapshot (P36). Supports:
+ *  - Anthropic `anthropic-ratelimit-<kind>-{limit,remaining,reset}`
+ *  - OpenAI / OpenRouter `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`
+ *  - Standard IETF `ratelimit-{limit,remaining,reset}`
  */
 export function parseRateLimitHeaders(
   headers: Record<string, string>,
   now: number
 ): RateLimitSnapshot | null {
+  const lower: Record<string, string> = {}
+  for (const [k, v] of Object.entries(headers)) lower[k.toLowerCase()] = v
   const meters: RateLimitMeter[] = []
   for (const { kind, label, unit } of KINDS) {
     const prefix = `anthropic-ratelimit-${kind}-`
-    const limit = num(headers[`${prefix}limit`])
-    const remaining = num(headers[`${prefix}remaining`])
+    const limit = num(lower[`${prefix}limit`])
+    const remaining = num(lower[`${prefix}remaining`])
     if (limit == null || remaining == null) continue
     meters.push({
       kind,
@@ -102,8 +131,41 @@ export function parseRateLimitHeaders(
       limit,
       remaining,
       usedPct: usedPctOf(limit, remaining),
-      resetAt: parseResetAt(headers[`${prefix}reset`], now),
+      resetAt: parseResetAt(lower[`${prefix}reset`], now),
     })
+  }
+  if (meters.length === 0) {
+    // OpenAI / OpenRouter `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`
+    for (const { kind, label, unit } of KINDS.slice(0, 2)) {
+      const limit = num(lower[`x-ratelimit-limit-${kind}`])
+      const remaining = num(lower[`x-ratelimit-remaining-${kind}`])
+      if (limit == null || remaining == null) continue
+      meters.push({
+        kind,
+        label,
+        unit,
+        limit,
+        remaining,
+        usedPct: usedPctOf(limit, remaining),
+        resetAt: parseResetAt(lower[`x-ratelimit-reset-${kind}`], now),
+      })
+    }
+  }
+  if (meters.length === 0) {
+    // IETF standard `ratelimit-{limit,remaining,reset}`
+    const limit = num(lower["ratelimit-limit"] ?? lower["x-ratelimit-limit"])
+    const remaining = num(lower["ratelimit-remaining"] ?? lower["x-ratelimit-remaining"])
+    if (limit != null && remaining != null) {
+      meters.push({
+        kind: "requests",
+        label: "Requests",
+        unit: "req",
+        limit,
+        remaining,
+        usedPct: usedPctOf(limit, remaining),
+        resetAt: parseResetAt(lower["ratelimit-reset"] ?? lower["x-ratelimit-reset"], now),
+      })
+    }
   }
   if (meters.length === 0) return null
   return { meters, capturedAt: now }
@@ -165,11 +227,7 @@ export function rateLimitWarning(snapshot: RateLimitSnapshot): RateLimitWarning 
 
 /** Reset subtitle for a live meter, or null when there's no parseable reset. */
 export function rateLimitResetText(resetAt: number | null, now: number): string | null {
-  if (resetAt == null) return null
-  const c = splitCountdown(resetAt - now)
-  if (c.expired) return "Resets shortly"
-  if (c.hours > 0) return `Resets in ${c.hours}h ${c.minutes}m`
-  return `Resets in ${c.minutes}m`
+  return formatResetCountdown(resetAt, now)
 }
 
 /** Right-aligned figure: "1,234 tok left" (uses the meter's own unit). */

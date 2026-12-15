@@ -8,11 +8,10 @@ import { BUILTIN_TOOL_CATEGORIES, namespaced } from "@/lib/settings/builtin-tool
 import { createMessageResolver } from "@/lib/headless/i18n"
 import enToolSettings from "@/i18n/messages/en/toolSettings.json"
 import zhToolSettings from "@/i18n/messages/zh-CN/toolSettings.json"
-import { CODE_GRAPH_TOOL_NAMES } from "../../../../sidecar/src/tools/builtin/code-graph/names.ts"
 import { createCliTranslator, type CliLocale } from "../i18n"
 
 import { backendIdentity } from "../runtime/backend-identity"
-import type { ResolvedConfig } from "../../config/schema"
+import { cliEngineSelection, type ResolvedConfig } from "../../config/schema"
 
 /** Human-readable label for each built-in tool category. */
 const TOOL_LABELS: Record<string, string> = {
@@ -52,101 +51,23 @@ export interface BuiltinToolCategory {
   tools: string[]
 }
 
-/**
- * The built-in tool catalog — what each `BuiltinToolsConfig` category provides.
- * Descriptions + tool names track `sidecar/builtin-tools/` and the
- * {@link BuiltinToolsConfig} doc comments; used only to render the `/tools`
- * reference document, so it is documentation, not a runtime source of truth.
- */
+const toolDescription = createMessageResolver(enToolSettings)
+
+/** The CLI and settings browser share canonical names and descriptions. */
 export const BUILTIN_TOOL_CATALOG: BuiltinToolCategory[] = [
-  {
-    key: "coreFiles",
-    label: "core file tools",
-    description:
-      "Unified file-tool suite for the non-Anthropic path (mutating tools are approval-gated).",
-    tools: ["read", "write", "edit", "multi_edit", "ls", "glob", "grep", "bash", "todowrite"],
-  },
+  ...BUILTIN_TOOL_CATEGORIES.map((category) => ({
+    key: category.id,
+    label: TOOL_LABELS[category.id],
+    description: toolDescription(category.descriptionKey),
+    tools: category.tools.map((tool) => tool.name),
+  })),
   {
     key: "coreFilesOnAnthropic",
-    label: "core file tools on Anthropic",
-    description:
-      "Escape hatch that also registers the core suite on the Anthropic path (normally off — the SDK ships native equivalents).",
-    tools: ["read", "write", "edit", "multi_edit", "ls", "glob", "grep", "bash"],
-  },
-  {
-    key: "fileExtras",
-    label: "file extras",
-    description: "Advanced file ops the SDK's Read/Write/Glob/Grep don't cover.",
-    tools: ["hash", "diff", "content_search"],
-  },
-  {
-    key: "git",
-    label: "git",
-    description: "Structured git_* tools backed by the local git CLI.",
-    tools: ["git_status", "git_diff", "git_log", "git_show", "git_blame"],
-  },
-  {
-    key: "process",
-    label: "process",
-    description: "Manage host processes (high-risk — off by default).",
-    tools: [
-      "list_processes",
-      "get_process",
-      "search_processes",
-      "start_process",
-      "terminate_process",
-    ],
-  },
-  {
-    key: "environment",
-    label: "environment",
-    description: "Read-only environment inspection with secret redaction.",
-    tools: ["list_env", "get_env", "system_info"],
-  },
-  {
-    key: "shellAdvanced",
-    label: "advanced shell",
-    description: "Allowlist-gated single-program shell (overlaps SDK Bash — off by default).",
-    tools: ["shell_execute_advanced"],
-  },
-  {
-    key: "terminalRepl",
-    label: "terminal REPL",
-    description: "Interactive PTY sessions in the sidecar via node-pty (off by default).",
-    tools: ["terminal_start", "terminal_write", "terminal_read", "terminal_close"],
-  },
-  {
-    key: "lsp",
-    label: "LSP",
-    description: "Code-intelligence tools plus the diagnostics-after-edit loop (desktop only).",
-    tools: ["goto_definition", "find_references", "hover", "document_symbols", "diagnostics"],
-  },
-  {
-    key: "codeGraph",
-    label: "code graph",
-    description:
-      "Structural code intelligence over the repository's Code Graph index — a symbol's source, who calls it, blast radius. Find code with retrieval_search. Read-only.",
-    tools: [...CODE_GRAPH_TOOL_NAMES],
-  },
-  {
-    key: "astGrep",
-    label: "AST search & rewrite",
-    description: "Structural search and rewrite over the syntax tree. Rewrites are approval-gated.",
-    tools: ["ast_grep_search", "ast_grep_replace"],
-  },
-  {
-    key: "dependencyResearch",
-    label: "dependency source",
-    description:
-      "Clone a dependency's source repository into an ignored workspace so the agent can read library internals. HTTPS only, no build scripts run.",
-    tools: ["clone_dep_source", "list_cloned_deps"],
-  },
-  {
-    key: "webclone",
-    label: "web page snapshot",
-    description:
-      "Snapshot a live page with its CSS/JS/image/font assets into a self-contained file or bundle. Private/loopback targets blocked unless opted in.",
-    tools: ["web_clone", "web_clone_convert"],
+    label: TOOL_LABELS.coreFilesOnAnthropic,
+    description: "Also register the core tools when the engine supplies native equivalents.",
+    tools: BUILTIN_TOOL_CATEGORIES.find((category) => category.id === "coreFiles")!.tools.map(
+      (tool) => tool.name
+    ),
   },
 ]
 
@@ -216,34 +137,16 @@ export function buildToolCatalogEntries(
 }
 
 /**
- * Build the `/tools` reference document: each built-in tool category with its
- * enabled state, description, and the tools it registers, followed by pointers
- * to the external (MCP / plugin) tool viewers. Pure markdown.
- */
-export function buildToolsCatalogDocument(builtin: BuiltinToolsConfig): string {
-  const lines: string[] = ["# Built-in tools", "", describeBuiltinTools(builtin), ""]
-  for (const cat of BUILTIN_TOOL_CATALOG) {
-    const on = builtin[cat.key] === true
-    lines.push(`## ${cat.label}  ${on ? "✓ enabled" : "✗ disabled"}`)
-    lines.push("", cat.description, "", `Tools: ${cat.tools.join(", ")}`, "")
-  }
-  lines.push(
-    "---",
-    "",
-    "External tools: `/mcp tools <server>` for MCP servers · `/plugin tools <id>` for plugin tools."
-  )
-  return lines.join("\n")
-}
-
-/**
  * One-line summary of the active config for `/about`: provider, model, auth
  * mode, and permission mode.
  */
 export function aboutLine(config: ResolvedConfig, version: string, presetId?: string): string {
   const identity = backendIdentity(config, presetId)
+  const selection = cliEngineSelection(config)
   return [
     `cognia-agent v${version}`,
     identity.provider,
+    ...(!identity.external && selection ? [selection.engine, selection.mode] : []),
     ...(identity.model ? [identity.model] : identity.external ? [] : ["default"]),
     ...(!identity.external ? [authMode(config)] : []),
     `${config.permissionMode} mode`,

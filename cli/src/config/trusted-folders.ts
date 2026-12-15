@@ -41,6 +41,7 @@ import nodeFs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { FileLockTimeoutError, withGuardSync } from "../plugin/file-lock"
 import { gitCommonDir, locateGitDir } from "../util/git-dir"
 
 export const TRUST_FILE_NAME = "trusted-folders.json"
@@ -239,9 +240,30 @@ export function repositoryRoot(canonical: string, home: string | null): string |
   if (!found.linked || !found.gitDir) return found.worktree
   // A `.git` file: a linked worktree records its main repository's `.git` as
   // its common directory; a submodule has none and is its own repository.
-  const shared = gitCommonDir(found.gitDir)
-  const common = shared ? canonicalPath(shared) : null
-  return common && path.basename(common) === ".git" ? path.dirname(common) : found.worktree
+  try {
+    const dotGit = path.join(found.worktree, ".git")
+    if (!nodeFs.lstatSync(dotGit).isFile()) return found.worktree
+    const admin = nodeFs.realpathSync.native(found.gitDir)
+    const shared = gitCommonDir(admin)
+    if (!shared) return found.worktree
+    const common = nodeFs.realpathSync.native(shared)
+    const root = path.dirname(common)
+    if (
+      path.basename(common) !== ".git" ||
+      path.dirname(admin) !== path.join(common, "worktrees") ||
+      path.dirname(root) === root ||
+      (home !== null && within(root, home))
+    ) {
+      return found.worktree
+    }
+    // Only the main repository can confirm this checkout's registration.
+    const backlink = nodeFs.readFileSync(path.join(admin, "gitdir"), "utf8").trim()
+    return nodeFs.realpathSync.native(path.resolve(admin, backlink)) === dotGit
+      ? root
+      : found.worktree
+  } catch {
+    return found.worktree
+  }
 }
 
 function osHomeOf(location: TrustLocation): string | null {
@@ -424,32 +446,6 @@ function lockIsStale(raw: Buffer, modifiedMs: number): boolean {
   return processGone(record.pid) || Date.now() - record.at > TRUST_LOCK_STALE_MS
 }
 
-/** Move a stale lock aside; put it back when it changed after it was judged. */
-function reapLock(lock: string, judged: Buffer): void {
-  const aside = `${lock}.stale.${randomBytes(16).toString("hex")}`
-  try {
-    nodeFs.renameSync(lock, aside)
-  } catch {
-    return
-  }
-  let moved: Buffer | null = null
-  try {
-    moved = nodeFs.readFileSync(aside)
-  } catch {
-    moved = null
-  }
-  if (!moved || !moved.equals(judged)) {
-    // A live writer's lock: give it back. If a third writer got in meanwhile,
-    // the restored holder's `assertHeld` refuses to publish.
-    try {
-      nodeFs.linkSync(aside, lock)
-    } catch {
-      /* the restored holder notices */
-    }
-  }
-  nodeFs.rmSync(aside, { force: true })
-}
-
 /** Publish a complete lock for `token`; false while another writer holds it. */
 function tryCreateLock(lock: string, token: string): boolean {
   const temporary = `${lock}.${process.pid}.${token}.tmp`
@@ -475,7 +471,7 @@ function tryCreateLock(lock: string, token: string): boolean {
  * Run `task` holding the trust writers' lock at `lock` (the protocol is the
  * desktop's `trust::lock`): a complete lock is published by hard-linking a
  * private temporary file, a lock whose process is gone or that is older than
- * {@link TRUST_LOCK_STALE_MS} is moved aside, and release removes the lock only
+ * {@link TRUST_LOCK_STALE_MS} is removed while holding the guard, and release removes the lock only
  * while it still carries this holder's token.
  */
 export function withTrustLock<T>(
@@ -483,44 +479,59 @@ export function withTrustLock<T>(
   waitMs: number,
   task: (assertHeld: () => void) => T
 ): T {
-  const token = randomBytes(16).toString("hex")
   const deadline = Date.now() + waitMs
-  const sleeper = new Int32Array(new SharedArrayBuffer(4))
-  for (;;) {
-    if (tryCreateLock(lock, token)) break
-    let raw: Buffer
-    let modifiedMs: number
-    try {
-      raw = nodeFs.readFileSync(lock)
-      modifiedMs = nodeFs.statSync(lock).mtimeMs
-    } catch {
-      continue // released in between: try again at once
-    }
-    if (lockIsStale(raw, modifiedMs)) {
-      reapLock(lock, raw)
-      continue
-    }
-    if (Date.now() >= deadline) {
-      const holder = readLockRecord(lock)
-      throw new TrustFileError(
-        `${TRUST_FILE_NAME} could not be written: another writer is changing it${
-          holder ? ` (process ${holder.pid})` : ""
-        }; try again`
-      )
-    }
-    Atomics.wait(sleeper, 0, 0, 10)
-  }
-  const assertHeld = () => {
-    if (readLockRecord(lock)?.token !== token) {
-      throw new TrustFileError(
-        `${TRUST_FILE_NAME} could not be written: another writer took over its lock`
-      )
-    }
-  }
   try {
-    return task(assertHeld)
-  } finally {
-    if (readLockRecord(lock)?.token === token) nodeFs.rmSync(lock, { force: true })
+    return withGuardSync(
+      lock + ".guard",
+      () => {
+        const token = randomBytes(16).toString("hex")
+        const sleeper = new Int32Array(new SharedArrayBuffer(4))
+        for (;;) {
+          if (tryCreateLock(lock, token)) break
+          let raw: Buffer
+          let modifiedMs: number
+          try {
+            raw = nodeFs.readFileSync(lock)
+            modifiedMs = nodeFs.statSync(lock).mtimeMs
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+            continue // released in between: try again at once
+          }
+          if (lockIsStale(raw, modifiedMs)) {
+            nodeFs.unlinkSync(lock)
+            continue
+          }
+          if (Date.now() >= deadline) {
+            const holder = readLockRecord(lock)
+            throw new TrustFileError(
+              `${TRUST_FILE_NAME} could not be written: another writer is changing it${
+                holder ? ` (process ${holder.pid})` : ""
+              }; try again`
+            )
+          }
+          Atomics.wait(sleeper, 0, 0, 10)
+        }
+        const assertHeld = () => {
+          if (readLockRecord(lock)?.token !== token) {
+            throw new TrustFileError(
+              `${TRUST_FILE_NAME} could not be written: another writer took over its lock`
+            )
+          }
+        }
+        try {
+          return task(assertHeld)
+        } finally {
+          if (readLockRecord(lock)?.token === token) nodeFs.rmSync(lock, { force: true })
+        }
+      },
+      waitMs
+    )
+  } catch (error) {
+    if (error instanceof FileLockTimeoutError)
+      throw new TrustFileError(
+        `${TRUST_FILE_NAME} could not be written: another writer is changing it; try again`
+      )
+    throw error
   }
 }
 

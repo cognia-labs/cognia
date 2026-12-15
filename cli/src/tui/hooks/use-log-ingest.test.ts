@@ -22,6 +22,17 @@ describe("useLogIngest", () => {
   beforeEach(() => jest.useFakeTimers())
   afterEach(() => jest.useRealTimers())
 
+  it("releases global log subscriptions when another pane takes focus", async () => {
+    const dispatch = jest.fn()
+    const { subs, offs } = fakeSubs()
+    const { rerender } = renderHook((active) => useLogIngest({ dispatch, active, subs }), {
+      initialProps: true,
+    })
+    await act(async () => rerender(false))
+    expect(offs.stderr).toHaveBeenCalledTimes(1)
+    expect(offs.state).toHaveBeenCalledTimes(1)
+  })
+
   it("coalesces many pushes into ONE LOG_APPEND_BATCH dispatch", () => {
     const dispatch = jest.fn<void, [TuiAction]>()
     const { subs } = fakeSubs()

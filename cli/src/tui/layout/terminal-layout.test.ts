@@ -20,7 +20,8 @@ describe("terminalLayout", () => {
   })
 
   it("assigns measured chrome budgets without starving the composer", () => {
-    expect(terminalLayout(120, 50)).toMatchObject({ bannerDensity: "full", composerRows: 3 })
+    expect(terminalLayout(120, 50)).toMatchObject({ bannerDensity: "full", composerRows: 12 })
+    expect(terminalLayout(120, 60).composerRows).toBeGreaterThan(3)
     expect(terminalLayout(80, 24)).toMatchObject({ bannerDensity: "medium", composerRows: 3 })
     expect(terminalLayout(50, 12)).toMatchObject({ bannerDensity: "compact", composerRows: 2 })
     expect(terminalLayout(20, 8).composerRows).toBeGreaterThanOrEqual(2)

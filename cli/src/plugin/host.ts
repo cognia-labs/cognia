@@ -18,6 +18,7 @@ import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
 
 import { discoverPlugins, type PluginFs } from "./discover-plugins"
 import type { StagedInstall } from "./install"
+import { frontendApprovalHint } from "./plugin-trust"
 import type { PluginManifest } from "@/types/plugin"
 
 export type PluginOrigin = "builtin" | "disk" | "marketplace"
@@ -57,6 +58,7 @@ export interface HostManager {
   withPluginPackageMutation: <T>(id: string, operation: () => Promise<T>) => Promise<T>
   reservePluginRuntimeGraph: (id: string) => PluginGraphReservation
   releasePluginRuntimeGraph: (reservation: PluginGraphReservation) => void
+  getPluginLifecycleState?: (id: string) => Promise<{ intent?: string; actual?: string }>
   isRuntimeStopped?: (id: string) => Promise<boolean>
   list: () => Array<{
     id: string
@@ -70,11 +72,17 @@ export interface HostManager {
 }
 
 export interface RegisterDeps {
-  manager: HostManager
+  manager: Pick<
+    HostManager,
+    "registerDiskPlugin" | "loadPlugin" | "enablePlugin" | "getPluginLifecycleState"
+  > & {
+    list?: () => Array<{ id: string; version: string; status: string }>
+  }
   /** Resolve disk plugins to full manifests. Default: {@link defaultDiscoverDiskPlugins}. */
   discover: () => Promise<DiskPluginEntry[]>
   /** Plugin ids the CLI `/plugin disable` overlay marks off. */
   disabled: Set<string>
+  reason?: "startup" | "headless-reconcile"
   notify: (message: string) => void
 }
 
@@ -89,6 +97,7 @@ function originOf(pluginPath: string): PluginOrigin {
  */
 export async function registerDiskPlugins(deps: RegisterDeps): Promise<void> {
   const discovered = (await deps.discover()).filter((entry) => entry.supported)
+  const disabled = new Set(deps.disabled)
   const registered: DiskPluginEntry[] = []
 
   // Phase 1: Register every supported plugin first so dependencies are visible
@@ -96,6 +105,9 @@ export async function registerDiskPlugins(deps: RegisterDeps): Promise<void> {
   for (const entry of discovered) {
     try {
       await deps.manager.registerDiskPlugin(entry.manifest, entry.dir)
+      if ((await deps.manager.getPluginLifecycleState?.(entry.id))?.intent === "disabled") {
+        disabled.add(entry.id)
+      }
       registered.push(entry)
     } catch (err) {
       deps.notify(
@@ -122,32 +134,34 @@ export async function registerDiskPlugins(deps: RegisterDeps): Promise<void> {
       version: entry.manifest.version,
       dependencies: entry.manifest.dependencies,
       optionalDependencies: entry.manifest.optionalDependencies,
-      status: deps.disabled.has(entry.id) ? ("disabled" as const) : ("installed" as const),
+      status: disabled.has(entry.id) ? ("disabled" as const) : ("installed" as const),
     })),
   ])
 
   for (const cycle of cycles) {
     for (const id of cycle) {
-      if (byId.has(id) && !deps.disabled.has(id)) {
+      if (byId.has(id) && !disabled.has(id)) {
         deps.notify(`Plugin "${id}" failed to load: dependency cycle (${cycle.join(" -> ")})`)
       }
     }
   }
   for (const [id, reasons] of blocked) {
-    if (!byId.has(id) || deps.disabled.has(id)) continue
+    if (!byId.has(id) || disabled.has(id)) continue
     const summary = reasons.map((r) => `${r.dependencyId} (${r.kind})`).join(", ")
     deps.notify(`Plugin "${id}" failed to load: missing or incompatible dependencies (${summary})`)
   }
 
   // Phase 3: Load & enable in topological dependency order.
   for (const id of order) {
-    if (!byId.has(id) || deps.disabled.has(id)) continue
+    if (!byId.has(id) || disabled.has(id)) continue
     try {
       await deps.manager.loadPlugin(id)
-      await deps.manager.enablePlugin(id)
+      await deps.manager.enablePlugin(id, deps.reason ?? "startup")
     } catch (err) {
       deps.notify(
-        `Plugin "${id}" failed to load: ${err instanceof Error ? err.message : String(err)}`
+        err instanceof Error && err.name === "PluginFrontendTrustError"
+          ? frontendApprovalHint(id)
+          : `Plugin "${id}" failed to load: ${err instanceof Error ? err.message : String(err)}`
       )
     }
   }

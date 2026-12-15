@@ -25,24 +25,11 @@ import {
   type Selection,
   type SelectionGranularity,
 } from "./text-selection"
+import { ERASE_TO_EOL, RESTORE_CURSOR, SAVE_CURSOR, moveToRow } from "../screen"
 import type { FrameBuffer } from "./frame-buffer"
 import type { MouseEvent } from "../input/mouse"
 import type { CopyResult } from "../clipboard"
 import type { SelectionMode } from "../../config/schema"
-
-/** Save / restore the hardware cursor (DEC private, honoured far more widely
- * than `CSI s` / `CSI u`). The repaint must leave the cursor exactly where Ink
- * left it, or `log-update`'s next erase rewinds from the wrong row. */
-const SAVE_CURSOR = "\x1b7"
-const RESTORE_CURSOR = "\x1b8"
-/** Erase from the cursor to the end of the line — clears the tail of a row whose
- * repaint is narrower than what was there (restoring a padded highlight). */
-const ERASE_TO_EOL = "\x1b[K"
-
-/** Move the cursor to the start of a 0-based frame row (terminal rows are 1-based). */
-function moveToRow(row: number): string {
-  return `\x1b[${row + 1};1H`
-}
 
 export interface SelectionControllerDeps {
   /** The captured Ink frame — the surface a selection is taken from. */

@@ -117,8 +117,21 @@ export function createProviderSessionLease(): ProviderSessionLease {
 export function providerSessionKey(input: {
   sessionId: string
   backendId: string
+  provider?: string
+  engine?: string
+  engineMode?: string
+  aiSdkRuntime?: import("@cognia/agent-contracts/engine-mode").AiSdkRuntimePreferences
   model?: string
   cwd?: string
 }): string {
-  return [input.sessionId, input.backendId, input.model ?? "", input.cwd ?? ""].join("\0")
+  return JSON.stringify([
+    input.sessionId,
+    input.backendId,
+    input.provider,
+    input.model,
+    input.cwd,
+    input.engine,
+    input.engineMode,
+    input.aiSdkRuntime,
+  ])
 }

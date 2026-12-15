@@ -160,6 +160,22 @@ describe("runHooks", () => {
     expect(res.decision.additionalContext).toBe("ctx line")
   })
 
+  it.each([true, false])(
+    "passes the Host cwd verdict (%s) instead of the caller's value",
+    async (trusted) => {
+      let child!: FakeChild
+      await runHooks({
+        event: "PreToolUse",
+        toolName: "Bash",
+        payload: { cwd: "/work/repo/sub", cwd_trusted: !trusted },
+        groups: [{ hooks: [cmd("guard")] }],
+        spawn: (() => (child = fakeChild(0))) as unknown as Spawn,
+        isTrustedFolder: () => trusted,
+      })
+      expect(JSON.parse(child.written!).cwd_trusted).toBe(trusted)
+    }
+  )
+
   it("pipes the JSON payload (incl. event name + tool) on stdin", async () => {
     const children: FakeChild[] = []
     const spawn = (() => {
@@ -289,6 +305,29 @@ describe("runHooks", () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it.each([
+    ["managed", false, true],
+    ["user", true, true],
+    ["user", false, false],
+  ] as const)(
+    "respects %s policy with failClosed=%s on unknown handlers",
+    async (source, failClosed, deny) => {
+      const handler = { type: "future-kind", failClosed } as unknown as HookGroup["hooks"][number]
+      const result = await runHooks({
+        event: "PreToolUse",
+        toolName: "Read",
+        payload: {},
+        groups: [{ source, hooks: [handler] }],
+        spawn: jest.fn(),
+      })
+      expect(result.deny).toBe(deny)
+      expect(result.audit[0]).toMatchObject({ stage: "skipped", skippedBecause: "unavailable" })
+      expect(result.decision.warnings).toEqual(
+        deny ? ["hook type future-kind cannot run on this runner"] : []
+      )
+    }
+  )
 
   it("says which handler kinds this rail cannot run, and leaves unknown kinds inert", async () => {
     const spawn = jest.fn() as unknown as Spawn
@@ -423,6 +462,22 @@ describe("runHooks", () => {
 })
 
 describe("entry records (F09)", () => {
+  it("skips trust and serialization when no handler applies", async () => {
+    const isTrustedFolder = jest.fn(() => true)
+    const toJSON = jest.fn(() => ({}))
+    const result = await runHooks({
+      event: "PreToolUse",
+      toolName: "Read",
+      payload: { cwd: "/work", tool_input: { toJSON } },
+      groups: [{ matcher: "Write", hooks: [cmd("guard")] }],
+      isTrustedFolder,
+      spawn: jest.fn(),
+    })
+    expect(result.audit[0]).toMatchObject({ stage: "unmatched", unmatchedBy: "matcher" })
+    expect(isTrustedFolder).not.toHaveBeenCalled()
+    expect(toJSON).not.toHaveBeenCalled()
+  })
+
   it("returns one record per configured entry, in config order, under its stable id", async () => {
     // The slow guard settles last; its record still comes first.
     const slow = () => {
@@ -465,7 +520,8 @@ describe("entry records (F09)", () => {
     try {
       const res = await runHooks({
         event: "Stop",
-        payload: {},
+        payload: { cwd: "/work" },
+        isTrustedFolder: () => true,
         groups: [{ source: "user", origin: "/home/u/.claude/settings.json", hooks: [cmd("ctx")] }],
         spawn: (() => fakeChild(0, { stdout: "remember this" })) as unknown as Spawn,
         trace: { sessionId: "s1", acts: ["observe"] },
@@ -477,6 +533,8 @@ describe("entry records (F09)", () => {
     expect(written).toHaveLength(1)
     expect(written[0]!.events[0]!.attributes).toMatchObject({
       provider: "cli",
+      trustCheckMs: expect.any(Number),
+      spawnMs: expect.any(Number),
       stage: "ran",
       effect: "observed",
     })

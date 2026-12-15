@@ -8,7 +8,6 @@
  * The store is best-effort — a read-only home or a corrupt file degrades to an
  * empty history rather than breaking the session.
  */
-import fs from "node:fs"
 import path from "node:path"
 
 import {
@@ -17,6 +16,8 @@ import {
   parseHistory,
   serializeHistory,
 } from "@/lib/cli-bridge/history-format"
+
+import { readTextFileOrNull, writeTextFile } from "../fs-helpers"
 
 export interface HistoryStoreDeps {
   readFile?: (absPath: string) => string | null
@@ -28,21 +29,9 @@ export function historyPath(home: string): string {
   return path.join(home, HISTORY_FILE_NAME)
 }
 
-const defaultRead = (absPath: string): string | null => {
-  try {
-    return fs.readFileSync(absPath, "utf8")
-  } catch {
-    return null
-  }
-}
-
-const defaultWrite = (absPath: string, data: string): void => {
-  fs.writeFileSync(absPath, data, "utf8")
-}
-
 /** Load persisted history (oldest → newest), capped, or `[]` when absent. */
 export function loadHistory(home: string, deps: HistoryStoreDeps = {}): string[] {
-  const read = deps.readFile ?? defaultRead
+  const read = deps.readFile ?? readTextFileOrNull
   const raw = read(historyPath(home))
   if (!raw) return []
   return capHistory(parseHistory(raw))
@@ -55,8 +44,8 @@ export function loadHistory(home: string, deps: HistoryStoreDeps = {}): string[]
  */
 export function appendHistory(home: string, entry: string, deps: HistoryStoreDeps = {}): string[] {
   const trimmed = entry.trim()
-  const read = deps.readFile ?? defaultRead
-  const write = deps.writeFile ?? defaultWrite
+  const read = deps.readFile ?? readTextFileOrNull
+  const write = deps.writeFile ?? writeTextFile
   const existing = loadHistory(home, { readFile: read })
   if (trimmed.length === 0) return existing
   const deduped = existing[existing.length - 1] === entry ? existing : [...existing, entry]

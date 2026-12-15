@@ -17,6 +17,7 @@
  * full target immediately, so non-streaming surfaces are unaffected.
  */
 import { useEffect, useRef, useState } from "react"
+import { nextGraphemeBoundary } from "../text/graphemes"
 
 /** Characters a reveal may stop just after — whitespace and sentence/clause
  * punctuation — so a word is never split mid-token. */
@@ -25,16 +26,15 @@ const BOUNDARY = /[\s.,!?;:)\]}…—–]/
 /**
  * Advance `n` forward to just past the next word/punctuation boundary in `text`,
  * looking ahead at most `lookahead` chars. If none is found within the window the
- * original `n` is returned (a long unbroken token reveals atomically on the next
- * tick). Exported for direct testing.
+ * cut is advanced only to the end of its grapheme cluster.
  */
 export function snapForward(text: string, n: number, lookahead = 8): number {
   if (n >= text.length) return text.length
   const limit = Math.min(text.length, n + lookahead)
   for (let i = n; i < limit; i++) {
-    if (BOUNDARY.test(text[i])) return i + 1
+    if (BOUNDARY.test(text[i])) return nextGraphemeBoundary(text, i)
   }
-  return n
+  return n === 0 ? 0 : nextGraphemeBoundary(text, n - 1)
 }
 
 /**
@@ -71,7 +71,7 @@ export function usePacedReveal(
   enabled: boolean,
   options: PacedRevealOptions = {}
 ): string {
-  const { paceMs = 24, epoch } = options
+  const { paceMs = 33, epoch } = options
   const [shown, setShown] = useState(() => (enabled ? 0 : target.length))
   // Previous inputs held as STATE, not refs, so the comparison below is React's
   // documented "adjust state while rendering" pattern rather than a ref read

@@ -28,6 +28,7 @@ import { Box, Text, type DOMElement } from "ink"
 import { useModalInput } from "../input/input-router"
 
 import { useTheme } from "../theme/context"
+import { useScreenReader } from "../render/context"
 import { EFFORT_SLIDER_LEVELS } from "../../config/schema"
 import type { EffortTier } from "@/lib/ai/thinking-level"
 import { parseMouseEvent } from "../input/mouse"
@@ -84,6 +85,7 @@ export function EffortSlider({
   isActive?: boolean
 }) {
   const theme = useTheme()
+  const screenReader = useScreenReader()
   // An empty ladder is not a renderable state — the caller shows a notice
   // instead — so fall back rather than dividing by zero.
   const LEVELS = levels && levels.length > 0 ? levels : EFFORT_SLIDER_LEVELS
@@ -145,6 +147,8 @@ export function EffortSlider({
       }
       if (key.leftArrow) return move(-1)
       if (key.rightArrow) return move(1)
+      if (key.home) return jump(0)
+      if (key.end) return jump(LAST)
       // "0" selects off; 1-9 jump to a tier (1-based).
       if (input === "0") {
         setOff(true)
@@ -168,7 +172,7 @@ export function EffortSlider({
     <Box
       ref={boxRef}
       flexDirection="column"
-      borderStyle="round"
+      borderStyle={screenReader ? undefined : "round"}
       borderColor={theme.border}
       paddingX={1}
       width={width}

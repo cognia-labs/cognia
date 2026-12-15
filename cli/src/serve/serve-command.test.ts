@@ -8,6 +8,8 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { PassThrough } from "node:stream"
+import { EventEmitter } from "node:events"
 
 import type { OutputSink } from "../cli/output"
 import { parseArgv } from "../cli/args"
@@ -16,11 +18,13 @@ import type { WebSocketLike } from "./bridge-client"
 import { HEADLESS_CATALOG_HASH, HEADLESS_CONTRACT_VERSION } from "./headless-contract-identity"
 import { durabilityRoot } from "./persistence/backend"
 import { openSqliteBackend, sqliteFile } from "./persistence/sqlite"
+import { hasLiveWriter } from "./persistence/writer-lock"
 import { BRIDGE_PROTOCOL_VERSION } from "./protocol"
 import { WorkerRpcPool, type WorkerRpcPoolOptions } from "@/lib/squads/workers/worker-rpc-pool"
 import { getRemoteWorkerRuntime } from "@/lib/squads/workers/remote-worker-runtime"
 import {
   actsForLine,
+  countActiveBrainRuns,
   projectWorkerPlacement,
   resolveServeCollabConfig,
   serveCommand,
@@ -233,7 +237,8 @@ class FakeServerSocket implements WebSocketLike {
 
 /**
  * The control-plane half of the scripted server: an injected HTTP response
- * that answers every `CompanionTransport.call` with a non-retryable 404.
+ * that supplies the required empty workflow recovery set and optional backup
+ * key, then answers other calls with a non-retryable 404.
  *
  * Booting the brain activates the whole built-in plugin roster, and each
  * activation awaits host RPCs (`mirrorDeclaredPermissionsToLedger`,
@@ -246,16 +251,16 @@ class FakeServerSocket implements WebSocketLike {
 async function startControlPlane(
   backupKey?: string
 ): Promise<{ url: string; close: () => Promise<void> }> {
-  const fetchMock = jest
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async (url) =>
-      backupKey && String(url).endsWith("/secret_store_get")
-        ? new Response(JSON.stringify({ result: backupKey }), { status: 200 })
-        : new Response(
-            JSON.stringify({ code: "unknown_command", message: "not served by the test brain" }),
-            { status: 404, headers: { "content-type": "application/json" } }
-          )
+  const fetchMock = jest.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (String(url).endsWith("/workflow_reload_in_flight_runs"))
+      return Response.json({ result: [] })
+    if (backupKey && String(url).endsWith("/secret_store_get"))
+      return Response.json({ result: backupKey })
+    return new Response(
+      JSON.stringify({ code: "unknown_command", message: "not served by the test brain" }),
+      { status: 404, headers: { "content-type": "application/json" } }
     )
+  })
   return {
     url: "http://127.0.0.1:7999",
     close: async () => {
@@ -470,6 +475,7 @@ describe("serveCommand", () => {
       await import("@/lib/browser/extension-engine")
     setExtensionHostFileReader(undefined)
     const accountId = "pb_693259bd42dbe0fbdd073e21"
+    const signals = new EventEmitter()
     const fetchMock = jest
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => new Response("{}", { status: 403 }))
@@ -491,7 +497,7 @@ describe("serveCommand", () => {
             COGNIA_LOCAL_ACCOUNT_ID: accountId,
           }),
           wsFactory: (url) => new FakeServerSocket(url),
-          shutdown: Promise.resolve(),
+          proc: Object.assign(signals, { memoryUsage: process.memoryUsage }) as NodeJS.Process,
           onStarted: async () => {
             // p6e: a person brain never keeps the CLI's local process table.
             expect(getInstalledExternalAgentHost()).toBeNull()
@@ -515,11 +521,15 @@ describe("serveCommand", () => {
               true
             )) as { hostStateScope: unknown }
             expect(manifest.hostStateScope).toEqual({ accountId, runtimeTargetId: "local-host" })
+            signals.emit("SIGTERM")
+            expect(hasLiveWriter(durabilityRoot(home, accountId), "sqlite")).toBe(true)
             verified = true
           },
         })
       ).toBe(0)
       expect(verified).toBe(true)
+      expect(hasLiveWriter(durabilityRoot(home, accountId), "sqlite")).toBe(false)
+      expect(signals.listenerCount("SIGTERM")).toBe(0)
     } finally {
       setExtensionHostFileReader(undefined)
       fetchMock.mockRestore()
@@ -537,10 +547,7 @@ describe("serveCommand", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-serve-e2e-"))
     const controlPlane = await startControlPlane()
     const out = sink()
-    let releaseShutdown: () => void = () => undefined
-    const shutdown = new Promise<void>((resolve) => {
-      releaseShutdown = resolve
-    })
+    const parentInput = new PassThrough()
 
     const onStarted = async (): Promise<void> => {
       // Seed one session row in the brain's Dexie.
@@ -663,7 +670,7 @@ describe("serveCommand", () => {
             if (i === 99) throw new Error("no runtime control answer arrived")
             await new Promise((r) => setTimeout(r, 20))
           }
-          releaseShutdown()
+          parentInput.end()
           return
         }
         await new Promise((r) => setTimeout(r, 50))
@@ -679,6 +686,7 @@ describe("serveCommand", () => {
         env: env({
           COGNIA_SERVER_URL: controlPlane.url,
           COGNIA_SERVICE_TOKEN: "svc-token-e2e",
+          COGNIA_BRAIN_PARENT_PIPE: "1",
           // Account sync on, with a CLI home that holds no sign-in.
           COGNIA_ACCOUNT_SYNC: "1",
           COGNIA_HOME: path.join(home, "cli-home"),
@@ -686,7 +694,7 @@ describe("serveCommand", () => {
           COGNIA_COLLAB_ORG_ID: "org_acme",
         }),
         wsFactory: (url) => new FakeServerSocket(url),
-        shutdown,
+        parentInput,
         onStarted,
       })
     } finally {
@@ -858,5 +866,31 @@ describe("actsForLine", () => {
     expect(
       actsForLine("/h", "acct", files({ [path.join(dir, "person.json")]: "garbage" }))
     ).toMatch(/^account acct acts for nobody: .*not a readable binding/)
+  })
+})
+
+describe("countActiveBrainRuns (A4)", () => {
+  it("counts paired remote external runs and scheduled work in addition to broker runs", () => {
+    expect(
+      countActiveBrainRuns({
+        broker: () => 0,
+        remoteExternal: () => 1,
+        scheduler: () => 2,
+      })
+    ).toBe(3)
+    expect(
+      countActiveBrainRuns({
+        broker: () => 2,
+        remoteExternal: () => 1,
+        scheduler: () => 0,
+      })
+    ).toBe(3)
+    expect(
+      countActiveBrainRuns({
+        broker: () => 0,
+        remoteExternal: () => 0,
+        scheduler: () => 0,
+      })
+    ).toBe(0)
   })
 })

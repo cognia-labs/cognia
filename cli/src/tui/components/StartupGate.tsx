@@ -10,7 +10,7 @@
  */
 import { useCliTranslations } from "../i18n"
 import React, { useState } from "react"
-import { Box, Text } from "ink"
+import { Box, Text, useApp } from "ink"
 
 import { SelectList } from "./SelectList"
 import { FolderPicker, type ListDirs } from "./FolderPicker"
@@ -18,12 +18,13 @@ import { moveIndex } from "./select-list-state"
 import { shortenCwd } from "../format/usage"
 import { useTheme } from "../theme/context"
 
-const CHOICES = ["proceed", "chooseOther"] as const
+const CHOICES = ["proceed", "chooseOther", "exitWithoutTrust"] as const
 
 export function StartupGate({
   cwd,
   onTrust,
   onChangeCwd,
+  onCancel,
   listDirs,
   width,
   maxRows,
@@ -33,12 +34,16 @@ export function StartupGate({
   onTrust: () => void
   /** Switch to `dir`, trust it, and enter chat. */
   onChangeCwd: (dir: string) => void
+  /** Exit cleanly without trusting (Esc or "No, exit", P07). Defaults to Ink `exit()`. */
+  onCancel?: () => void
   listDirs?: ListDirs
   /** Terminal columns so the gate spans the full width. */
   width?: number | string
   /** Row budget so the folder picker scrolls instead of overflowing. */
   maxRows?: number
 }) {
+  const { exit } = useApp()
+  const handleExit = onCancel ?? exit
   const theme = useTheme()
   const t = useCliTranslations("cliUiStartup")
   const [picking, setPicking] = useState(false)
@@ -70,7 +75,12 @@ export function StartupGate({
         width={width}
         maxRows={maxRows}
         onMove={(delta) => setIndex((cur) => moveIndex(cur, delta, CHOICES.length))}
-        onSelect={(i) => (i === 0 ? onTrust() : setPicking(true))}
+        onSelect={(i) => {
+          if (i === 0) onTrust()
+          else if (i === 1) setPicking(true)
+          else handleExit()
+        }}
+        onCancel={handleExit}
       />
     </Box>
   )

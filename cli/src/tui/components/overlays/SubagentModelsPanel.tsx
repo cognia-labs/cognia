@@ -1,29 +1,25 @@
 /**
- * The `/agents models` panel: a controlled master list that assigns a
- * provider/model to each dispatchable subagent. Stateless like
- * {@link SettingsOverlay} — the parent (App) owns the cursor `index` in the
- * reducer overlay and reopens the panel with fresh rows after each edit, so the
- * displayed value always reflects the just-persisted `config.subagentModels`.
- *
- * Keyboard: ↑/↓ move · ←/→ cycle the focused row's model · `p` cycle its
- * provider · `r` reset it to inherit · Esc close. Each non-move key fires a
- * callback the App turns into a {@link setSubagentModel} write.
+ * The `/agents models` panel: controlled master list assigning a provider/model
+ * to each dispatchable subagent, composing {@link FilterableListPanel}.
  */
 import React, { useRef } from "react"
 import { Box, Text, type DOMElement } from "ink"
-import { useModalInput } from "../../input/input-router"
 
 import { useTheme } from "../../theme/context"
+import { useScreenReader } from "../../render/context"
 import { windowList } from "../list-window"
 import { fitToWidth, stringWidth, truncateToWidth } from "../../markdown/width"
 import { panelColumns } from "../overlay-layout"
-import { OverlayFooter } from "../OverlayFooter"
+import {
+  DEFAULT_LIST_PANEL_MAX_ROWS,
+  FilterableListPanel,
+  clampListIndex,
+  listPanelBorderRows,
+  useListPanelInput,
+} from "../FilterableListPanel"
 import { usePanelClick } from "../../input/use-panel-click"
 import { SUBAGENT_MODELS_FOOTER, type SubagentModelRow } from "../../runtime/subagent-models-model"
 
-const DEFAULT_MAX_ROWS = 10
-
-/** Theme token + short label for a row's resolution source. */
 function sourceBadge(source: SubagentModelRow["source"]): {
   token: "accent" | "secondary" | "muted"
   label: string
@@ -51,9 +47,7 @@ export interface SubagentModelsPanelProps {
   width?: number | string
 }
 
-/** Border, padding and the four-space indent the focused row's description
- * line spends before its own text. It has to fit one row: a wrapped
- * description costs a row `windowList` never counted. */
+/** Border, padding and 4-space indent reserved before a focused row's description. */
 const DESCRIPTION_CHROME = 8
 
 export function SubagentModelsPanel({
@@ -65,35 +59,31 @@ export function SubagentModelsPanel({
   onReset,
   onClose,
   isActive = true,
-  maxRows = DEFAULT_MAX_ROWS,
+  maxRows = DEFAULT_LIST_PANEL_MAX_ROWS,
   width,
 }: SubagentModelsPanelProps): React.ReactElement {
   const theme = useTheme()
+  const screenReader = useScreenReader()
   const boxRef = useRef<DOMElement | null>(null)
-  const safeIndex = rows.length > 0 ? Math.min(index, rows.length - 1) : 0
+  const safeIndex = clampListIndex(index, rows.length)
   const current = rows[safeIndex]
 
   const overrides = rows.filter((r) => r.source === "override").length
   const win = windowList(rows.length, safeIndex, maxRows)
-  const visible = rows.slice(win.start, win.end)
-  // Agent names come from user-authored markdown, so they routinely run past
-  // the cap. The column has to cut at it rather than pad to it, or one long
-  // name shifts every provider/model cell on its row out of the column.
   const labelWidth = Math.min(24, Math.max(0, ...rows.map((r) => stringWidth(r.name))))
 
-  // The focused row renders an extra description line below it, so the rendered
-  // rows aren't 1:1 with items. Account for that one inserted line when mapping a
-  // click back to an item: a click focuses the row (then ←/→ cycles its model).
+  // Focused row renders an extra description line below it; shift click offsets
+  // past focusOffset+1 by -1 and ignore clicks on the description line itself.
   const descShown = Boolean(current?.description)
   const focusOffset = safeIndex - win.start
   const handleMouse = usePanelClick({
     boxRef,
     headerRows: 1,
+    borderRows: listPanelBorderRows(screenReader),
     hasAboveMore: win.above > 0,
-    visibleCount: visible.length + (descShown ? 1 : 0),
+    visibleCount: win.end - win.start + (descShown ? 1 : 0),
     onPick: (rendered) => {
-      // The description sits at rendered row focusOffset+1; rows after it shift +1.
-      if (descShown && rendered === focusOffset + 1) return // clicked the description
+      if (descShown && rendered === focusOffset + 1) return
       const itemOffset = descShown && rendered > focusOffset + 1 ? rendered - 1 : rendered
       const at = win.start + itemOffset
       if (rows[at]) onMove(at - safeIndex)
@@ -101,82 +91,66 @@ export function SubagentModelsPanel({
     onWheel: (dir) => onMove(dir === "up" ? -1 : 1),
   })
 
-  useModalInput(
-    (input, key) => {
-      if (handleMouse(input)) return
-      if (key.escape) return onClose()
-      if (key.upArrow) return onMove(-1)
-      if (key.downArrow) return onMove(1)
+  useListPanelInput({
+    isActive,
+    handleMouse,
+    onKey: (input, key) => {
       if (!current) return
       if (key.leftArrow) return onCycleModel(current, -1)
       if (key.rightArrow) return onCycleModel(current, 1)
       if (input === "p" || input === "P") return onCycleProvider(current, input === "P" ? -1 : 1)
       if (input === "r" || input === "R") return onReset(current)
     },
-    { isActive }
-  )
+    onNavigate: onMove,
+    onCancel: onClose,
+  })
 
   return (
-    <Box
-      ref={boxRef}
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={theme.border}
-      paddingX={1}
+    <FilterableListPanel
+      boxRef={boxRef}
       width={width}
-    >
-      <Text bold>
-        Subagent models{" "}
-        <Text color={theme.muted}>
-          · {rows.length} agent{rows.length === 1 ? "" : "s"} · {overrides} overridden
+      header={
+        <Text bold>
+          Subagent models{" "}
+          <Text color={theme.muted}>
+            · {rows.length} agent{rows.length === 1 ? "" : "s"} · {overrides} overridden
+          </Text>
         </Text>
-      </Text>
-      {rows.length === 0 ? (
-        <Text color={theme.muted} dimColor>
-          {"  "}no subagents found — add markdown files under .cognia/agents/
-        </Text>
-      ) : (
-        <>
-          {win.above > 0 ? (
-            <Text color={theme.muted} dimColor>{`  ↑ ${win.above} more`}</Text>
-          ) : null}
-          {visible.map((row, i) => {
-            const at = win.start + i
-            const focused = at === safeIndex
-            const badge = sourceBadge(row.source)
-            const model = row.model ?? "default"
-            return (
-              <Box key={row.id} flexDirection="column">
-                <Box>
-                  <Text color={focused ? theme.accent : undefined} bold={focused}>
-                    {focused ? "❯ " : "  "}
-                    {fitToWidth(row.name, labelWidth)}
-                    {"  "}
-                  </Text>
-                  <Text color={theme.muted}>{row.provider} / </Text>
-                  <Text color={focused ? theme.accent : theme.secondary} bold={focused}>
-                    {`‹ ${model} ›`}
-                  </Text>
-                  <Text color={theme[badge.token]}> {badge.label}</Text>
-                </Box>
-                {focused && row.description ? (
-                  <Text color={theme.muted} dimColor>
-                    {"    "}
-                    {truncateToWidth(
-                      row.description.replace(/\s+/g, " ").trim(),
-                      panelColumns(width) - DESCRIPTION_CHROME
-                    )}
-                  </Text>
-                ) : null}
-              </Box>
-            )
-          })}
-          {win.below > 0 ? (
-            <Text color={theme.muted} dimColor>{`  ↓ ${win.below} more`}</Text>
-          ) : null}
-        </>
-      )}
-      <OverlayFooter hint={SUBAGENT_MODELS_FOOTER} />
-    </Box>
+      }
+      emptyMessage="no subagents found — add markdown files under .cognia/agents/"
+      window={win}
+      items={rows}
+      selectedIndex={safeIndex}
+      renderItem={(row, _at, focused) => {
+        const badge = sourceBadge(row.source)
+        const model = row.model ?? "default"
+        return (
+          <Box key={row.id} flexDirection="column">
+            <Box>
+              <Text color={focused ? theme.accent : undefined} bold={focused}>
+                {focused ? "❯ " : "  "}
+                {fitToWidth(row.name, labelWidth)}
+                {"  "}
+              </Text>
+              <Text color={theme.muted}>{row.provider} / </Text>
+              <Text color={focused ? theme.accent : theme.secondary} bold={focused}>
+                {`‹ ${model} ›`}
+              </Text>
+              <Text color={theme[badge.token]}> {badge.label}</Text>
+            </Box>
+            {focused && row.description ? (
+              <Text color={theme.muted} dimColor>
+                {"    "}
+                {truncateToWidth(
+                  row.description.replace(/\s+/g, " ").trim(),
+                  Math.max(8, panelColumns(width) - DESCRIPTION_CHROME)
+                )}
+              </Text>
+            ) : null}
+          </Box>
+        )
+      }}
+      footerHints={SUBAGENT_MODELS_FOOTER}
+    />
   )
 }

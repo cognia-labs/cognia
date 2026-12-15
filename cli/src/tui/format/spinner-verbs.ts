@@ -6,11 +6,13 @@
  * stays trivially testable.
  */
 
+import { moveIndex } from "../components/select-list-state"
+
 /** The rotation. `Working` leads so the very first frame reads plainly. */
 export const SPINNER_VERBS: readonly string[] = [
   "Working",
   "Pondering",
-  "Clauding",
+  "Reasoning",
   "Brewing",
   "Conjuring",
   "Computing",
@@ -38,6 +40,5 @@ export const SPINNER_VERBS: readonly string[] = [
  * safely too (defensive — the ticker only ever counts up). */
 export function spinnerVerb(tick: number, verbs: readonly string[] = SPINNER_VERBS): string {
   if (verbs.length === 0) return "Working"
-  const i = ((Math.trunc(tick) % verbs.length) + verbs.length) % verbs.length
-  return verbs[i]
+  return verbs[moveIndex(0, Math.trunc(tick), verbs.length)]
 }

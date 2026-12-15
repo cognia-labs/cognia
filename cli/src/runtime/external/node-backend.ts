@@ -515,9 +515,7 @@ export class NodeExternalAgentBackend {
         return listPiSessions({
           ...(cwd ? { cwd } : {}),
           ...(agentDir ? { agentDir } : {}),
-          ...(sessionDir
-            ? { env: { ...process.env, PI_CODING_AGENT_SESSION_DIR: sessionDir } }
-            : {}),
+          ...(sessionDir ? { sessionDir } : {}),
         }) as T
       }
       // DeepSeek Harness is the one backend Cognia installs itself, so its

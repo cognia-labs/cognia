@@ -8,8 +8,9 @@ import { Box, Text, type DOMElement } from "ink"
 
 import { DiffView } from "../DiffView"
 import { useTheme } from "../../theme/context"
+import { useScreenReader } from "../../render/context"
 import { summarizeToolCall, isDiffTool } from "../../format/tools"
-import { diffFilePath, formatEditDiff } from "../../markdown/diff"
+import { bareToolName, diffFilePath, formatEditDiff } from "../../markdown/diff"
 import { langFromPath } from "../../markdown/highlight"
 import { listBuiltinTools, type BuiltinToolRiskLevel } from "@/lib/settings/builtin-tools"
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
@@ -18,9 +19,12 @@ import { classifyToolCommand, shellCommandOf } from "../../../agent/command-appr
 import type { CommandVerdict } from "@cognia/plugin-contract/lib/claude/permissions/command-safety"
 import { useCriticalInput, useModalInput } from "../../input/input-router"
 import { usePanelClick } from "../../input/use-panel-click"
+import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
 import { parseMouseEvent } from "../../input/mouse"
 import { wrapTerminalSpans, sanitizeTerminalText } from "../../render/terminal-block"
-import { clampScroll, maxScroll, positionLabel } from "../document-view"
+import { clampScroll, positionLabel } from "../document-view"
+import { applyDocumentScrollKey, ScrollableDocumentBody } from "../ScrollableDocumentBody"
+import { WHEEL_SCROLL_LINES } from "../app/app-helpers"
 import { useCliTranslations } from "../../i18n"
 
 export function choiceToDecision(
@@ -34,11 +38,10 @@ export function choiceToDecision(
   return { decision: choice.value }
 }
 
-/** Strip the MCP namespace (`mcp__<server>__<tool>` → `<tool>`) for display so
+/** Strip the MCP / plugin namespace (`mcp__<server>__<tool>` → `<tool>`) for display so
  * the prompt reads "Allow bash?" not "Allow mcp__cognia-tools__bash?". */
 export function prettyToolName(name: string): string {
-  const parts = name.split("__")
-  return parts.length >= 3 && parts[0] === "mcp" ? parts.slice(2).join("__") : name
+  return bareToolName(name)
 }
 
 const RISK_BY_NAME: Map<string, BuiltinToolRiskLevel> = new Map(
@@ -143,6 +146,7 @@ export function PermissionOverlay({
   columns?: number
 }) {
   const theme = useTheme()
+  const screenReader = useScreenReader()
   const choices = permissionChoicesForRequest(req, suppliedChoices)
   const t = useCliTranslations("cliUiApproval")
   const boxRef = React.useRef<DOMElement | null>(null)
@@ -208,6 +212,14 @@ export function PermissionOverlay({
   const showDescription = bodyRows >= 2 && req.description && req.description !== detail
   const showReason = bodyRows >= (showDescription ? 3 : 2) && reason
   const diffRows = Math.max(0, bodyRows - 1 - (showDescription ? 1 : 0) - (showReason ? 1 : 0))
+  const [denyFeedback, setDenyFeedback] = React.useState<{
+    req: PermissionRequestEvent
+    text: string | null
+  }>({
+    req,
+    text: null,
+  })
+  const feedbackText = denyFeedback.req === req ? denyFeedback.text : null
   const resolve = (target: number) => {
     const choice = choices[target]
     if (choice)
@@ -223,28 +235,47 @@ export function PermissionOverlay({
     onWheel: (dir) => onMove(dir === "up" ? -1 : 1),
   })
   // The global interrupt route treats permission Escape as deny-and-stop.
-  // Reading is a nested surface: return to the unchanged pending decision first.
+  // Reading / deny-feedback is a nested surface: return to the pending decision first.
   useCriticalInput(
     () => {
-      if (exitCommandRef.current.text) {
+      if (feedbackText !== null) {
+        setDenyFeedback({ req, text: null })
+      } else if (exitCommandRef.current.text) {
         exitCommandRef.current = { req, text: "" }
         setExitCommand({ req, text: "" })
       } else setReading((state) => ({ ...state, open: false }))
     },
     {
-      isActive: reading.open || Boolean(exitCommand.text),
+      isActive: reading.open || Boolean(exitCommand.text) || feedbackText !== null,
       shouldHandle: (_input, key) =>
-        key.escape && (reading.open || Boolean(exitCommandRef.current.text)),
+        key.escape &&
+        (reading.open || Boolean(exitCommandRef.current.text) || feedbackText !== null),
     }
   )
   useModalInput((input, key) => {
+    // Inline deny-with-feedback mode (`f` key, P47): lets the user guide the
+    // model on what to do instead when denying a tool call.
+    if (feedbackText !== null) {
+      if (key.escape) {
+        setDenyFeedback({ req, text: null })
+        return
+      }
+      if (key.return) {
+        const msg = feedbackText.trim() || t("denied", { name: req.toolName })
+        setDenyFeedback({ req, text: null })
+        onResolve(choiceToDecision({ label: "Deny", value: "deny" }, req.toolName, msg))
+        return
+      }
+      handleSingleLineTextKey(input, key, feedbackText, {
+        onChange: (next) => setDenyFeedback({ req, text: next.slice(0, 240) }),
+      })
+      return
+    }
     // A pending approval owns Enter. Buffer an explicit exit command here so
     // typing /exit can never accidentally approve the selected tool instead.
     const bufferedCommand = exitCommandRef.current.text
     if (onExit && !reading.open && (bufferedCommand || input.startsWith("/"))) {
       if (key.return || /[\r\n]/.test(input)) {
-        // Ink can deliver a whole terminal write, including Enter, as input.
-        // Consume that packet atomically rather than waiting for another key.
         const text = (bufferedCommand + input).replace(/[\r\n]+$/, "")
         exitCommandRef.current = { req, text }
         setExitCommand(exitCommandRef.current)
@@ -261,17 +292,34 @@ export function PermissionOverlay({
     if (reading.open) {
       if (key.escape || key.return || input === "q" || input === "v")
         return setReading((state) => ({ ...state, open: false }))
-      if (key.upArrow) return move(-1)
-      if (key.downArrow) return move(1)
-      if (key.pageUp || input === "b") return move(-viewport)
-      if (key.pageDown || input === " ") return move(viewport)
-      if (input === "g") return move(-start)
-      if (input === "G") return move(maxScroll(lines.length, viewport) - start)
+      if (applyDocumentScrollKey(input, key, { start, total: lines.length, viewport, move })) return
       const event = parseMouseEvent(input)
-      if (event?.kind === "wheel") move(event.dir === "up" ? -3 : 3)
+      if (event?.kind === "wheel")
+        move(event.dir === "up" ? -WHEEL_SCROLL_LINES : WHEEL_SCROLL_LINES)
       return
     }
     if (input === "v") return setReading((state) => ({ ...state, open: true }))
+    if (input === "f" && !key.ctrl && !key.meta) {
+      setDenyFeedback({ req, text: "" })
+      return
+    }
+    // Quick keys: 1-9 jump & resolve choice, y=allow, a=allow_always, n=deny (P47).
+    if (!key.ctrl && !key.meta && /^[1-9]$/.test(input)) {
+      const idx = Number(input) - 1
+      if (idx < choices.length) return resolve(idx)
+    }
+    if (!key.ctrl && !key.meta && (input === "y" || input === "Y")) {
+      const idx = choices.findIndex((c) => c.value === "allow")
+      if (idx >= 0) return resolve(idx)
+    }
+    if (!key.ctrl && !key.meta && (input === "a" || input === "A")) {
+      const idx = choices.findIndex((c) => c.value === "allow_always")
+      if (idx >= 0) return resolve(idx)
+    }
+    if (!key.ctrl && !key.meta && (input === "n" || input === "N")) {
+      const idx = choices.findIndex((c) => c.value === "deny")
+      if (idx >= 0) return resolve(idx)
+    }
     if (mouse(input)) return
     if (key.upArrow) return onMove(-1)
     if (key.downArrow) return onMove(1)
@@ -296,13 +344,14 @@ export function PermissionOverlay({
               </Text>
             </Box>
           ) : null}
-          <Box flexDirection="column" height={viewport} flexShrink={0}>
-            {lines.slice(start, start + viewport).map((line, i) => (
-              <Text key={start + i} wrap="truncate-end">
-                {line.plain || " "}
-              </Text>
-            ))}
-          </Box>
+          <ScrollableDocumentBody
+            lines={lines}
+            start={start}
+            viewport={viewport}
+            height={viewport}
+            screenReader={screenReader}
+            dimMuted={false}
+          />
           {height >= 2 ? (
             <Box height={1} flexShrink={0}>
               <Text color={theme.muted} wrap="truncate-end">
@@ -360,12 +409,14 @@ export function PermissionOverlay({
           </Box>
           {footerRows ? (
             <Box height={1} flexShrink={0}>
-              <Text color={theme.muted} wrap="truncate-end">
-                {exitCommand.text
-                  ? `› ${exitCommand.text}█`
-                  : width < 70
-                    ? t("compactActions")
-                    : `${t("inspect")} · ${t("actions")}`}
+              <Text color={feedbackText !== null ? theme.warning : theme.muted} wrap="truncate-end">
+                {feedbackText !== null
+                  ? t("denyReasonPrompt", { text: feedbackText })
+                  : exitCommand.text
+                    ? `› ${exitCommand.text}█`
+                    : width < 70
+                      ? t("compactActions")
+                      : `${t("inspect")} · ${t("denyWithFeedback")} · ${t("actions")}`}
               </Text>
             </Box>
           ) : null}

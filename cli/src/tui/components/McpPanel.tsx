@@ -5,16 +5,20 @@
  */
 import React, { useRef, useState } from "react"
 import { Box, Text, type DOMElement } from "ink"
-import { useModalInput } from "../input/input-router"
+
 import { Spinner } from "./Spinner"
 import { useCliTranslations, useCliLocale } from "../i18n"
-
 import { useTheme } from "../theme/context"
-import { isMouseSequence } from "../input/mouse"
+import { useScreenReader } from "../render/context"
 import { usePanelClick } from "../input/use-panel-click"
 import { windowListWithinRows } from "./list-window"
 import { OVERLAY_CHROME_ROWS, panelColumns, wrappedRows } from "./overlay-layout"
-import { OverlayFooter } from "./OverlayFooter"
+import {
+  FilterableListPanel,
+  listPanelBorderRows,
+  useListPanelCursor,
+  useListPanelInput,
+} from "./FilterableListPanel"
 import {
   enterAction,
   filterMcpServers,
@@ -60,14 +64,14 @@ export function McpPanel({
   width,
 }: McpPanelProps) {
   const theme = useTheme()
+  const screenReader = useScreenReader()
   const t = useCliTranslations("cliUiCommon")
   const locale = useCliLocale()
   const [query, setQuery] = useState("")
-  const [index, setIndex] = useState(0)
   const boxRef = useRef<DOMElement | null>(null)
 
   const filtered = filterMcpServers(servers, query)
-  const safeIndex = filtered.length > 0 ? Math.min(index, filtered.length - 1) : 0
+  const { index: safeIndex, setIndex, moveBy } = useListPanelCursor(filtered.length)
   const current = filtered[safeIndex]
   const editable = (server: McpPanelServer) =>
     !server.readOnly && (!server.source || server.source === "cognia")
@@ -134,7 +138,6 @@ export function McpPanel({
     }
   }
 
-  /** Run a server row's context action (shared by Enter and a click). */
   const activate = (s: McpPanelServer) => {
     switch (enterAction(s)) {
       case "tools":
@@ -150,8 +153,7 @@ export function McpPanel({
     }
   }
 
-  // Detail rows share the overlay's row budget with the server list. This keeps
-  // a verbose stderr tail inside the panel instead of squeezing other regions.
+  // Detail rows share the overlay's row budget with the server list.
   const scopeText = runtimeBackend
     ? t("mcp.scope", { backend: runtimeBackend })
     : t("mcp.localScope")
@@ -165,14 +167,13 @@ export function McpPanel({
   const shownDetails = detailLines.slice(0, Math.max(0, bodyRows - 4))
   const listRows = Math.max(1, bodyRows - (shownDetails.length ? shownDetails.length + 2 : 0))
   const win = windowListWithinRows(filtered.length, safeIndex, listRows)
-  const visible = filtered.slice(win.start, win.end)
 
-  // Mouse (fullscreen `scroll` only): header = title + filter line (2 rows).
   const handleMouse = usePanelClick({
     boxRef,
     headerRows: 2,
+    borderRows: listPanelBorderRows(screenReader),
     hasAboveMore: win.above > 0,
-    visibleCount: visible.length,
+    visibleCount: win.end - win.start,
     onPick: (offset) => {
       const target = filtered[win.start + offset]
       if (target) {
@@ -180,140 +181,40 @@ export function McpPanel({
         activate(target)
       }
     },
-    onWheel: (dir) =>
-      setIndex((i) =>
-        dir === "up"
-          ? Math.max(0, Math.min(i, filtered.length - 1) - 1)
-          : Math.min(filtered.length - 1, i + 1)
-      ),
+    onWheel: (dir) => moveBy(dir === "up" ? -1 : 1),
   })
 
-  useModalInput(
-    (input, key) => {
-      if (handleMouse(input)) return
-      if (key.escape) {
-        if (query) {
-          setQuery("")
-          setIndex(0)
-        } else onCancel()
-        return
-      }
-      if (key.ctrl && input.toLowerCase() === "r") return onRefresh?.()
-      if (key.ctrl && input.toLowerCase() === "a") return onApply?.()
-      if (key.ctrl && (input === "n" || input === "N")) return onAdd()
-      if (key.ctrl && (input === "x" || input === "X")) {
-        if (current && editable(current)) onRemove(rowId(current))
-        return
-      }
-      if (key.upArrow) {
-        setIndex((i) => Math.max(0, Math.min(i, filtered.length - 1) - 1))
-        return
-      }
-      if (key.downArrow) {
-        setIndex((i) => Math.min(filtered.length - 1, i + 1))
-        return
-      }
-      // Space toggles enable/disable (taken before the printable branch so it
-      // never lands in the filter).
+  useListPanelInput({
+    isActive,
+    handleMouse,
+    onKey: (input, key) => {
       if (input === " ") {
         if (current && editable(current)) onToggle(rowId(current))
-        return
+        return true
       }
-      if (key.return) {
-        if (current) activate(current)
-        return
-      }
-      if (key.backspace || key.delete) {
-        setQuery((q) => q.slice(0, -1))
-        setIndex(0)
-        return
-      }
-      if (input && !key.ctrl && !key.meta && !isMouseSequence(input)) {
-        setQuery((q) => q + input)
-        setIndex(0)
-      }
+      if (!key.ctrl) return
+      const ch = input.toLowerCase()
+      if (ch === "r") return onRefresh?.()
+      if (ch === "a") return onApply?.()
+      if (ch === "n") return onAdd()
+      if (ch === "x" && current && editable(current)) onRemove(rowId(current))
     },
-    { isActive }
-  )
+    onNavigate: moveBy,
+    onSelect: () => {
+      if (current) activate(current)
+    },
+    onCancel,
+    filter: {
+      query,
+      onQueryChange: (next) => {
+        setQuery(next)
+        setIndex(0)
+      },
+    },
+  })
 
-  return (
-    <Box
-      ref={boxRef}
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={theme.border}
-      paddingX={1}
-      width={width}
-    >
-      <Text bold wrap="truncate-end">
-        {t("mcp.title", { count: servers.length })}
-        {probing ? (
-          <Text color={theme.info}>
-            {"  "}
-            <Spinner /> {t("mcp.probing")}
-          </Text>
-        ) : null}
-      </Text>
-      <Text wrap="truncate-end">
-        <Text color={theme.muted}>{t("mcp.filter")}</Text>
-        {query ? (
-          <Text>{query}</Text>
-        ) : (
-          <Text color={theme.muted} dimColor>
-            {t("mcp.all")}
-          </Text>
-        )}
-      </Text>
-      {filtered.length === 0 ? (
-        <Text color={theme.muted} dimColor>
-          {"  "}
-          {t("mcp.noMatches")}
-        </Text>
-      ) : (
-        <>
-          {win.above > 0 ? (
-            <Text color={theme.muted} dimColor>
-              {t("moreAbove", { count: win.above })}
-            </Text>
-          ) : null}
-          {visible.map((s, i) => {
-            const row = win.start + i
-            const selected = row === safeIndex
-            const badge = statusBadge(s)
-            const hint = hintFor(s)
-            return (
-              <Text
-                key={rowId(s)}
-                color={selected ? theme.accent : undefined}
-                bold={selected}
-                wrap="truncate-end"
-              >
-                {selected ? "❯ " : "  "}
-                <Text color={theme[badge.token]}>{badge.glyph}</Text> {s.name}
-                <Text color={theme.muted}>
-                  {" "}
-                  · {s.transport} · {t(`mcp.sourceStatus.${s.source ?? "cognia"}`)}
-                  {s.sessionStatus
-                    ? ` · ${t(s.sessionScope === "agent" ? "mcp.agentInventory" : "mcp.session", { status: t(`mcp.sessionStatus.${s.sessionStatus}`) })}`
-                    : ""}
-                  {editable(s)
-                    ? ` · ${t("mcp.probe", { status: t(`mcp.probeStatus.${s.enabled ? s.status : "disabled"}`) })}`
-                    : ""}
-                  {s.sessionToolCount != null && editable(s)
-                    ? ` · ${t("mcp.sessionTools", { count: s.sessionToolCount })}`
-                    : ""}
-                  {hint ? ` · ${hint}` : ""}
-                </Text>
-              </Text>
-            )
-          })}
-          {win.below > 0 ? (
-            <Text color={theme.muted} dimColor>
-              {t("moreBelow", { count: win.below })}
-            </Text>
-          ) : null}
-        </>
-      )}
+  const aboveFooter = (
+    <>
       {current && shownDetails.length > 0 ? (
         <Box flexDirection="column" marginTop={1}>
           <Text
@@ -345,8 +246,60 @@ export function McpPanel({
       <Text color={theme.muted} wrap="wrap">
         {scopeText}
       </Text>
-      <OverlayFooter hint={t("mcp.footer")} />
-      {onApply || onRefresh ? <OverlayFooter hint={t("mcp.sessionFooter")} /> : null}
-    </Box>
+    </>
+  )
+
+  return (
+    <FilterableListPanel
+      boxRef={boxRef}
+      width={width}
+      header={
+        <Text bold wrap="truncate-end">
+          {t("mcp.title", { count: servers.length })}
+          {probing ? (
+            <Text color={theme.info}>
+              {"  "}
+              <Spinner /> {t("mcp.probing")}
+            </Text>
+          ) : null}
+        </Text>
+      }
+      filter={{ label: t("mcp.filter"), query, placeholder: t("mcp.all") }}
+      noMatchesMessage={t("mcp.noMatches")}
+      window={win}
+      items={filtered}
+      selectedIndex={safeIndex}
+      renderItem={(s, _row, selected) => {
+        const badge = statusBadge(s)
+        const hint = hintFor(s)
+        return (
+          <Text
+            key={rowId(s)}
+            color={selected ? theme.accent : undefined}
+            bold={selected}
+            wrap="truncate-end"
+          >
+            {selected ? "❯ " : "  "}
+            <Text color={theme[badge.token]}>{badge.glyph}</Text> {s.name}
+            <Text color={theme.muted}>
+              {" "}
+              · {s.transport} · {t(`mcp.sourceStatus.${s.source ?? "cognia"}`)}
+              {s.sessionStatus
+                ? ` · ${t(s.sessionScope === "agent" ? "mcp.agentInventory" : "mcp.session", { status: t(`mcp.sessionStatus.${s.sessionStatus}`) })}`
+                : ""}
+              {editable(s)
+                ? ` · ${t("mcp.probe", { status: t(`mcp.probeStatus.${s.enabled ? s.status : "disabled"}`) })}`
+                : ""}
+              {s.sessionToolCount != null && editable(s)
+                ? ` · ${t("mcp.sessionTools", { count: s.sessionToolCount })}`
+                : ""}
+              {hint ? ` · ${hint}` : ""}
+            </Text>
+          </Text>
+        )
+      }}
+      aboveFooter={aboveFooter}
+      footerHints={[t("mcp.footer"), Boolean(onApply || onRefresh) && t("mcp.sessionFooter")]}
+    />
   )
 }

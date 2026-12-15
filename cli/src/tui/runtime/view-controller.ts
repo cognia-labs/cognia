@@ -10,11 +10,11 @@
  */
 import nodeFs from "node:fs/promises"
 import { constants } from "node:fs"
-import { homedir } from "node:os"
 import { StringDecoder } from "node:string_decoder"
 import { createCliTranslator, type CliLocale } from "../i18n"
 import path from "node:path"
 
+import { expandTilde, isPathContainedIn } from "../fs-helpers"
 import { errorMessage, openDocument } from "./shared"
 import { langFromPath } from "../markdown/highlight"
 import type { DocumentFormat, TuiAction } from "../state/types"
@@ -94,7 +94,7 @@ export async function viewFile(arg: string, deps: ViewDeps): Promise<void> {
     deps.dispatch({ type: "NOTICE", message: t("viewUsage", { command: "/view <path>" }) })
     return
   }
-  const local = target.startsWith("~/") ? path.join(homedir(), target.slice(2)) : target
+  const local = expandTilde(target)
   const absPath = path.resolve(deps.cwd, local)
   const maxBytes =
     Number.isSafeInteger(deps.maxBytes) && deps.maxBytes! > 0
@@ -122,8 +122,7 @@ export async function readSkillFile(
   locale?: CliLocale
 ): Promise<DetectedFormat & { body: string }> {
   const [realRoot, realFile] = await Promise.all([nodeFs.realpath(root), nodeFs.realpath(file)])
-  const relative = path.relative(realRoot, realFile)
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+  if (realFile !== realRoot && !isPathContainedIn(realRoot, realFile)) {
     throw new Error(createCliTranslator(locale, "cliUiCommands")("viewOutsideSkill"))
   }
   return { ...detectFormat(file), body: await readPreview(realFile, DEFAULT_MAX_BYTES, locale) }

@@ -170,6 +170,20 @@ describe("copyToClipboard — OSC 52", () => {
     expect(written).toBe(osc52Sequence("remote"))
   })
 
+  it("prefers wl-copy on Wayland Linux and wraps OSC 52 for GNU screen (P08)", () => {
+    expect(
+      clipboardCommand("linux", { WAYLAND_DISPLAY: "wayland-0" } as unknown as NodeJS.ProcessEnv)
+    ).toEqual({ cmd: "wl-copy", args: [] })
+    expect(clipboardCommand("linux", {} as unknown as NodeJS.ProcessEnv)).toEqual({
+      cmd: "xclip",
+      args: ["-selection", "clipboard"],
+    })
+    const seq = osc52Sequence("hi")
+    expect(wrapForMultiplexer(seq, { STY: "123.pts" } as unknown as NodeJS.ProcessEnv)).toBe(
+      `\x1bP${seq}\x1b\\`
+    )
+  })
+
   it("auto mode uses OSC 52 when the platform has no native helper", async () => {
     let written = ""
     const ok = await copyToClipboard("x", {

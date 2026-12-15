@@ -17,8 +17,10 @@ import React, { useEffect, useRef, useState } from "react"
 import { Box, Text, type DOMElement } from "ink"
 import { Spinner } from "./Spinner"
 
+import { animationClock } from "../render/animation-clock"
 import { useScreenReader } from "../render/context"
 import { useTheme } from "../theme/context"
+import { truncateToWidth } from "../markdown/width"
 import { formatElapsed } from "../format/usage"
 import { runningToolLines } from "../format/tools"
 import { progressBar } from "../format/status-bar"
@@ -67,11 +69,6 @@ export function agentTreeRowTarget(
  * default 60s) so the user is told "still waiting" before any timeout fires. */
 const STALL_MS = 10_000
 
-function truncate(text: string, max: number): string {
-  if (max <= 0 || text.length <= max) return text
-  return text.slice(0, Math.max(0, max - 1)) + "…"
-}
-
 function BottomStatusImpl({
   turnStatus,
   turnActivity,
@@ -80,6 +77,7 @@ function BottomStatusImpl({
   steerQueue = [],
   since,
   lastActivityAt,
+  lastActivityAtRef,
   subagentRunning,
   backgroundSubagents = 0,
   interruptedBackgroundSubagents = 0,
@@ -107,6 +105,9 @@ function BottomStatusImpl({
   /** Timestamp (ms) of the last live stream delta, or null when idle. Drives the
    * stall hint when the stream goes silent past {@link STALL_MS}. */
   lastActivityAt?: number | null
+  /** Ref-backed timestamp of the last live stream delta — eliminates per-token
+   * root state updates in App.tsx (P10). */
+  lastActivityAtRef?: React.RefObject<number | null>
   /** The sub-agent dispatches running in the current turn. */
   subagentRunning?: { name: string; count: number } | null
   /** Detached background subagent runs still in flight. */
@@ -141,36 +142,48 @@ function BottomStatusImpl({
   const busy = turnStatus !== "idle"
   const streaming = turnStatus === "streaming"
 
-  // Elapsed-time ticker: only mounts while streaming, so an idle CLI never ticks.
+  // Tick-synced snapshot of `lastActivityAtRef` so we never read a ref during
+  // render (React Compiler safe) while App never calls setState per token (P10).
+  const [refActivityAt, setRefActivityAt] = useState<number | null>(null)
+  const effectiveActivityAt = lastActivityAt !== undefined ? lastActivityAt : refActivityAt
+
+  // Elapsed-time ticker: only subscribes to the shared 1s clock while streaming,
+  // so an idle CLI runs zero timers and stays in step with `useElapsedSeconds`.
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!streaming || since == null || screenReader) return
-    const tick = () => setNow(Date.now())
-    // Seed off the synchronous effect body (set-state-in-effect) so the baseline
-    // re-syncs on (re)mount without a cascading render, then tick once a second.
+    const tick = () => {
+      setNow(Date.now())
+      if (lastActivityAtRef) setRefActivityAt(lastActivityAtRef.current)
+    }
     const seed = setTimeout(tick, 0)
-    const id = setInterval(tick, 1000)
+    const stop = animationClock.subscribe(1000, tick)
     return () => {
       clearTimeout(seed)
-      clearInterval(id)
+      stop()
     }
-  }, [streaming, since, screenReader])
+  }, [streaming, since, screenReader, lastActivityAtRef])
   const elapsed = since != null && !screenReader ? formatElapsed(now - since) : null
 
   // Readers need the stall transition, not a fresh elapsed-time announcement
   // each second. A new stream event reschedules this single meaningful update.
   useEffect(() => {
-    if (!screenReader || !streaming || lastActivityAt == null) return
+    const activityTs = lastActivityAtRef ? lastActivityAtRef.current : lastActivityAt
+    if (!screenReader || !streaming || activityTs == null) return
     const timer = setTimeout(
-      () => setNow(Date.now()),
-      Math.max(0, lastActivityAt + STALL_MS - Date.now())
+      () => {
+        setNow(Date.now())
+        if (lastActivityAtRef) setRefActivityAt(lastActivityAtRef.current)
+      },
+      Math.max(0, activityTs + STALL_MS - Date.now())
     )
     return () => clearTimeout(timer)
-  }, [screenReader, streaming, lastActivityAt])
+  }, [screenReader, streaming, lastActivityAt, lastActivityAtRef])
 
   // Stall hint: the stream has gone quiet (no delta for ≥ STALL_MS) while still
   // streaming. Reuses the same once-a-second `now` tick as the elapsed timer.
-  const stalledMs = streaming && lastActivityAt != null ? Math.max(0, now - lastActivityAt) : 0
+  const stalledMs =
+    streaming && effectiveActivityAt != null ? Math.max(0, now - effectiveActivityAt) : 0
   const stalled = stalledMs >= STALL_MS
 
   const detailLines = runningToolLines(tools, columns, 3)
@@ -195,10 +208,10 @@ function BottomStatusImpl({
       setTreeRows(rows)
     }
     const seed = setTimeout(read, 0)
-    const id = setInterval(read, TREE_POLL_MS)
+    const stop = animationClock.subscribe(TREE_POLL_MS, read)
     return () => {
       clearTimeout(seed)
-      clearInterval(id)
+      stop()
     }
   }, [treePolling, sessionId, getLiveEntries])
   const visibleTree = React.useMemo(
@@ -416,7 +429,7 @@ function BottomStatusImpl({
         // `•` bullet, which a queued-but-unsent message used to be mistaken for.
         <Text key={`q-${i}`} color={theme.secondary}>
           {"  ⏵ "}
-          {truncate(entry.replace(/\s+/g, " ").trim(), Math.max(8, columns - 4))}
+          {truncateToWidth(entry.replace(/\s+/g, " ").trim(), Math.max(8, columns - 4))}
         </Text>
       ))}
 

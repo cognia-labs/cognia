@@ -1027,6 +1027,27 @@ describe("createExternalAgentSession", () => {
     expect(manager.removeAgent).toHaveBeenCalledTimes(1)
   })
 
+  it("compacts the provider thread by its native ID and carries the focus", async () => {
+    const { manager } = fakeManager()
+    manager.compactSession = jest.fn(async () => undefined)
+    const session = createExternalAgentSession({
+      disableToolHost: true,
+      config: { ...DEFAULT_RESOLVED_CONFIG, cwd: "/work", agentBackend: "claude-code" },
+      sessionId: "cli-session",
+      manager,
+      transcriptFs: memoryTranscript().fs,
+    })
+    await expect(session.compact!("focus")).rejects.toThrow(/message first/)
+    await session.send("go", { gate: async () => ({ decision: "allow" }) })
+    await session.compact!("focus")
+    expect(manager.compactSession).toHaveBeenCalledWith(
+      "cli-external-cli-session",
+      "acp-session-1",
+      { focus: "focus" }
+    )
+    await session.close()
+  })
+
   describe("setModel", () => {
     const newSession = (manager: ReturnType<typeof fakeManager>["manager"]) =>
       createExternalAgentSession({

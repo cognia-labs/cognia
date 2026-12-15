@@ -58,6 +58,14 @@ function baseOpts(over: Partial<TerminalChromeOptions> = {}): TerminalChromeOpti
 describe("useTerminalChrome — alt screen", () => {
   afterEach(() => jest.clearAllMocks())
 
+  it("keeps terminal modes under a single owner when a second session mounts", () => {
+    const { unmount } = renderHook(() => useTerminalChrome(baseOpts({ ownsScreen: false })))
+    unmount()
+    expect(screenMod.enterAltScreen).not.toHaveBeenCalled()
+    expect(screenMod.exitAltScreen).not.toHaveBeenCalled()
+    expect(screenMod.resetMouse).not.toHaveBeenCalled()
+  })
+
   it("enters the alt screen + applies the mouse mode on mount, restores on unmount", () => {
     const { unmount } = renderHook(() => useTerminalChrome(baseOpts()))
     expect(screenMod.enterAltScreen).toHaveBeenCalledWith(screen)

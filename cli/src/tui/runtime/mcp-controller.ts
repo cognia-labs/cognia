@@ -4,6 +4,7 @@
  * the `preloadedMcpServers` build-options seam (see `session-runner`). Toggling
  * writes the `mcp-state.json` disabled overlay; adding writes `~/.cognia/mcp.json`.
  */
+import { mcpOAuthScopes } from "@cognia/agent-contracts/mcp-oauth"
 import nodeFs from "node:fs"
 import {
   readSessionMcpStatus,
@@ -18,6 +19,7 @@ import type { McpPanelServer } from "./mcp-panel-model"
 import path from "node:path"
 
 import { denormalizeMcpEntry } from "@/lib/mcp/config-adapters/shared"
+import { splitTemplateArgs } from "@/lib/slash-commands/apply-template"
 
 import type { McpServer, McpTransport } from "@cognia/agent-config-types"
 
@@ -37,6 +39,7 @@ import {
   applyPresetFields,
   collectMcpPresets,
   findCatalogPreset,
+  isPresetFieldRequired,
   missingPresetFields,
   type CatalogPreset,
 } from "../../mcp/preset-catalog"
@@ -48,9 +51,11 @@ import {
 import { probeMcpTools, type McpToolInfo } from "../../mcp/probe-mcp-tools"
 import { type McpProbeCache, toCacheEntry } from "./mcp-cache"
 import { formatServerStatusSummary } from "./mcp-log-model"
-import { openDocument } from "./shared"
+import { errorMessage, openDocument, parseCliFlags } from "./shared"
 import { buildPromptsDocument, buildResourcesDocument, buildToolsDocument } from "./tool-doc"
 import type { TuiAction } from "../state/types"
+
+export { parseCliFlags as parseFlags } from "./shared"
 
 export interface McpDeps {
   config?: ResolvedConfig
@@ -170,7 +175,7 @@ export async function mcpRefreshSession(deps: McpDeps, quiet = false): Promise<v
     deps.dispatch({
       type: "NOTICE",
       message: t("mcpSession.refreshFailed", {
-        error: error instanceof Error ? error.message : String(error),
+        error: errorMessage(error),
       }),
     })
   }
@@ -221,7 +226,7 @@ export async function mcpApplySession(deps: McpDeps, allowRestart = false): Prom
       deps.dispatch({
         type: "NOTICE",
         message: t("mcpSession.applyFailed", {
-          error: error instanceof Error ? error.message : String(error),
+          error: errorMessage(error),
         }),
       })
   }
@@ -253,6 +258,7 @@ export function probeAuthProvider(home: string, server: McpServer): unknown {
     home,
     serverName: server.name,
     redirectUrl: "http://127.0.0.1/cognia-mcp-probe",
+    scope: mcpOAuthScopes(server.config).join(" ") || undefined,
     onRedirect: () => undefined,
   })
 }
@@ -281,28 +287,37 @@ function defaultAuthenticate(deps: McpDeps) {
     authenticateMcpServer(server, { home: deps.home, onAuthUrl, signal: deps.signal })
 }
 
-/** Parse a `--flag value …` arg string into a flat record (values may span
- * tokens until the next `--flag`). */
-export function parseFlags(args: string): Record<string, string> {
-  const tokens = args.trim().split(/\s+/).filter(Boolean)
-  const out: Record<string, string> = {}
-  let key: string | null = null
-  let val: string[] = []
-  const flush = () => {
-    if (key) out[key] = val.join(" ")
-    key = null
-    val = []
-  }
-  for (const t of tokens) {
-    if (t.startsWith("--")) {
-      flush()
-      key = t.slice(2)
-    } else if (key) {
-      val.push(t)
-    }
-  }
-  flush()
-  return out
+type ProbeServerFn = NonNullable<McpDeps["probeServer"]>
+
+interface StatusProbeSnapshot {
+  status: McpServerStatus
+  error?: string
+  tools: McpToolInfo[]
+  resources: McpProbeResult["resources"]
+  prompts: McpProbeResult["prompts"]
+}
+
+/** Run a status-only probe and normalize rejection into a `failed` snapshot. */
+function probeServerStatusOnly(
+  probe: ProbeServerFn,
+  server: McpServer
+): Promise<StatusProbeSnapshot> {
+  return probe(server, { statusOnly: true }).then(
+    (r) => ({
+      status: r.status,
+      error: r.error,
+      tools: r.tools,
+      resources: r.resources,
+      prompts: r.prompts,
+    }),
+    (e: unknown) => ({
+      status: "failed" as McpServerStatus,
+      error: errorMessage(e),
+      tools: [] as McpToolInfo[],
+      resources: [],
+      prompts: [],
+    })
+  )
 }
 
 /**
@@ -385,49 +400,32 @@ export async function mcpPanel(deps: McpDeps): Promise<void> {
   let remaining = toProbe.length
   await Promise.all(
     toProbe.map((s) =>
-      probe(s, { statusOnly: true })
-        .then(
-          (r) => ({
-            status: r.status,
-            error: r.error,
-            tools: r.tools,
-            resources: r.resources,
-            prompts: r.prompts,
-          }),
-          (e: unknown) => ({
-            status: "failed" as McpServerStatus,
-            error: e instanceof Error ? e.message : String(e),
-            tools: [] as McpToolInfo[],
-            resources: [],
-            prompts: [],
-          })
-        )
-        .then((result) => {
-          if (deps.signal?.aborted) return
-          remaining -= 1
-          if (!isCurrentServer(s, deps)) {
-            if (remaining === 0)
-              deps.dispatch({
-                type: "MCP_STATUS_PATCH",
-                name: s.name,
-                patch: {},
-                doneProbing: true,
-              })
-            return
-          }
-          cache?.set(s.name, toCacheEntry(result, now()), s)
-          deps.dispatch({
-            type: "MCP_STATUS_PATCH",
-            name: s.name,
-            patch: {
-              status: result.status,
-              error: result.error,
-              toolCount: result.tools.length,
-              probedAt: now(),
-            },
-            doneProbing: remaining === 0,
-          })
+      probeServerStatusOnly(probe, s).then((result) => {
+        if (deps.signal?.aborted) return
+        remaining -= 1
+        if (!isCurrentServer(s, deps)) {
+          if (remaining === 0)
+            deps.dispatch({
+              type: "MCP_STATUS_PATCH",
+              name: s.name,
+              patch: {},
+              doneProbing: true,
+            })
+          return
+        }
+        cache?.set(s.name, toCacheEntry(result, now()), s)
+        deps.dispatch({
+          type: "MCP_STATUS_PATCH",
+          name: s.name,
+          patch: {
+            status: result.status,
+            error: result.error,
+            toolCount: result.tools.length,
+            probedAt: now(),
+          },
+          doneProbing: remaining === 0,
         })
+      })
     )
   )
   await runtimeRefresh
@@ -479,44 +477,27 @@ export async function mcpAuthStartupNotices(deps: McpDeps): Promise<void> {
   const now = deps.now ?? Date.now
   await Promise.all(
     targets.map((s) =>
-      probe(s, { statusOnly: true })
-        .then(
-          (r) => ({
-            status: r.status,
-            error: r.error,
-            tools: r.tools,
-            resources: r.resources,
-            prompts: r.prompts,
-          }),
-          (e: unknown) => ({
-            status: "failed" as McpServerStatus,
-            error: e instanceof Error ? e.message : String(e),
-            tools: [] as McpToolInfo[],
-            resources: [],
-            prompts: [],
+      probeServerStatusOnly(probe, s).then((result) => {
+        if (deps.signal?.aborted || !isCurrentServer(s, deps)) return
+        cache?.set(s.name, toCacheEntry(result, now()), s)
+        if (result.status === "needs_auth" && s.transport !== "stdio") {
+          deps.dispatch({
+            type: "NOTICE",
+            message: `⚠ MCP server "${s.name}" needs authorization — run /mcp auth ${s.name}`,
           })
-        )
-        .then((result) => {
-          if (deps.signal?.aborted || !isCurrentServer(s, deps)) return
-          cache?.set(s.name, toCacheEntry(result, now()), s)
-          if (result.status === "needs_auth" && s.transport !== "stdio") {
-            deps.dispatch({
-              type: "NOTICE",
-              message: `⚠ MCP server "${s.name}" needs authorization — run /mcp auth ${s.name}`,
-            })
-          } else if (result.status === "failed") {
-            // A server that fails to load used to be visible only if the user
-            // opened /mcp. Surface it as a transient warn toast so a broken MCP
-            // config isn't silently swallowed at startup (probed once per server,
-            // so no de-dup needed).
-            deps.dispatch({
-              type: "TOAST_PUSH",
-              severity: "warn",
-              message: `MCP server "${s.name}" failed to load`,
-              hint: "Open /mcp to see the error.",
-            })
-          }
-        })
+        } else if (result.status === "failed") {
+          // A server that fails to load used to be visible only if the user
+          // opened /mcp. Surface it as a transient warn toast so a broken MCP
+          // config isn't silently swallowed at startup (probed once per server,
+          // so no de-dup needed).
+          deps.dispatch({
+            type: "TOAST_PUSH",
+            severity: "warn",
+            message: `MCP server "${s.name}" failed to load`,
+            hint: "Open /mcp to see the error.",
+          })
+        }
+      })
     )
   )
 }
@@ -533,22 +514,7 @@ export async function mcpReconnect(name: string, deps: McpDeps): Promise<void> {
   deps.dispatch({ type: "MCP_STATUS_PATCH", name, patch: { status: "pending" } })
   const probe = deps.probeServer ?? defaultProbeServer(deps.home, deps.signal)
   const now = deps.now ?? Date.now
-  const result = await probe(server, { statusOnly: true }).then(
-    (r) => ({
-      status: r.status,
-      error: r.error,
-      tools: r.tools,
-      resources: r.resources,
-      prompts: r.prompts,
-    }),
-    (e: unknown) => ({
-      status: "failed" as McpServerStatus,
-      error: e instanceof Error ? e.message : String(e),
-      tools: [] as McpToolInfo[],
-      resources: [],
-      prompts: [],
-    })
-  )
+  const result = await probeServerStatusOnly(probe, server)
   if (deps.signal?.aborted || !isCurrentServer(server, deps)) return
   // A reconnect is the one action that always re-probes — refresh the cache so
   // the panel reflects the fresh status and a later re-open stays instant.
@@ -651,8 +617,10 @@ export async function openMcpToolsPanel(name: string, deps: McpDeps): Promise<vo
       tools = await (deps.probe ?? defaultProbeTools(deps))(server)
     } catch (err) {
       if (deps.signal?.aborted) return
-      const reason = err instanceof Error ? err.message : String(err)
-      deps.dispatch({ type: "NOTICE", message: `Could not list tools for "${name}": ${reason}` })
+      deps.dispatch({
+        type: "NOTICE",
+        message: `Could not list tools for "${name}": ${errorMessage(err)}`,
+      })
       return
     }
     if (deps.signal?.aborted) return
@@ -841,8 +809,10 @@ async function probeAndRender(
     result = await (deps.probeServer ?? defaultProbeServer(deps.home, deps.signal))(server)
   } catch (err) {
     if (deps.signal?.aborted) return
-    const reason = err instanceof Error ? err.message : String(err)
-    deps.dispatch({ type: "NOTICE", message: `Could not connect to "${key}": ${reason}` })
+    deps.dispatch({
+      type: "NOTICE",
+      message: `Could not connect to "${key}": ${errorMessage(err)}`,
+    })
     return
   }
   if (deps.signal?.aborted) return
@@ -924,7 +894,7 @@ export async function mcpAuth(name: string, deps: McpDeps): Promise<void> {
     if (deps.signal?.aborted) return
     deps.dispatch({
       type: "NOTICE",
-      message: `Authorization failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Authorization failed: ${errorMessage(err)}`,
     })
   }
 }
@@ -965,8 +935,10 @@ export async function mcpTools(name: string, deps: McpDeps): Promise<void> {
     tools = await (deps.probe ?? defaultProbeTools(deps))(server)
   } catch (err) {
     if (deps.signal?.aborted) return
-    const reason = err instanceof Error ? err.message : String(err)
-    deps.dispatch({ type: "NOTICE", message: `Could not list tools for "${key}": ${reason}` })
+    deps.dispatch({
+      type: "NOTICE",
+      message: `Could not list tools for "${key}": ${errorMessage(err)}`,
+    })
     return
   }
   if (deps.signal?.aborted) return
@@ -1067,7 +1039,8 @@ export async function mcpRemove(name: string, deps: McpDeps): Promise<void> {
       ? `Removed MCP server "${key}". Re-add it any time with /mcp add.`
       : `"${key}" isn't in ~/.cognia/mcp.json — it likely comes from a project .mcp.json or a plugin; remove it there.`,
   })
-  await mcpPanel(deps)
+  // Only re-open the panel on successful removal so error notices aren't covered (P61).
+  if (removed) await mcpPanel(deps)
 }
 
 function loadCatalog(deps: McpDeps): Promise<CatalogPreset[]> {
@@ -1089,8 +1062,8 @@ export async function mcpPresets(deps: McpDeps): Promise<void> {
     const tag = source === "built-in" ? "built-in" : source
     lines.push(`### ${preset.icon ? `${preset.icon} ` : ""}${preset.name}  \`${preset.id}\``)
     lines.push("", `${preset.description || "—"}  ·  _${preset.transport}_  ·  _${tag}_`)
-    const required = preset.fields.filter((f) => f.placement !== "header")
-    const optional = preset.fields.filter((f) => f.placement === "header")
+    const required = preset.fields.filter((f) => isPresetFieldRequired(preset, f))
+    const optional = preset.fields.filter((f) => !isPresetFieldRequired(preset, f))
     if (required.length > 0) {
       lines.push("", `Required: ${required.map((f) => `\`--${f.key} <${f.label}>\``).join(", ")}`)
     }
@@ -1138,17 +1111,25 @@ async function mcpAddFromPreset(flags: Record<string, string>, deps: McpDeps): P
   }
   const config = applyPresetFields(preset, values)
   const name = flags.name?.trim() || preset.id
+  if (preset.auth === "oauth") {
+    // Write the disable overlay before an added preset can be probed on boot.
+    const disable = deps.setServerDisabled ?? ((n, d) => setDisabled(deps.home, n, d))
+    disable(name, true)
+  }
   ;(deps.addServer ?? defaultAddServer(deps.home))(name, preset.transport, config)
   deps.probeCache?.clear(name)
   deps.dispatch({
     type: "NOTICE",
-    message: `Added MCP server "${name}" from preset "${preset.id}" (${preset.transport}). Applies on the next turn.`,
+    message:
+      preset.auth === "oauth"
+        ? `Added "${name}" disabled. Authorize with /mcp auth ${name}, then enable with /mcp toggle ${name}.`
+        : `Added MCP server "${name}" from preset "${preset.id}" (${preset.transport}). Applies on the next turn.`,
   })
 }
 
 export async function mcpAdd(args: string, deps: McpDeps): Promise<void> {
   if (deps.signal?.aborted) return
-  const flags = parseFlags(args)
+  const flags = parseCliFlags(args)
   if (flags.preset) return mcpAddFromPreset(flags, deps)
   const name = flags.name?.trim()
   if (!name) {
@@ -1177,7 +1158,7 @@ export async function mcpAdd(args: string, deps: McpDeps): Promise<void> {
   }
   const config: Record<string, unknown> =
     transport === "stdio"
-      ? { command: flags.command, ...(flags.args ? { args: flags.args.split(/\s+/) } : {}) }
+      ? { command: flags.command, ...(flags.args ? { args: splitTemplateArgs(flags.args) } : {}) }
       : { url: flags.url }
   ;(deps.addServer ?? defaultAddServer(deps.home))(name, transport, config)
   deps.probeCache?.clear(name)

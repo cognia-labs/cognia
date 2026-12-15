@@ -17,9 +17,6 @@
  */
 
 import { spawn } from "node:child_process"
-import { readFile } from "node:fs/promises"
-import { homedir } from "node:os"
-import { join } from "node:path"
 
 import type { ParsedArgs } from "./args"
 import type { OutputSink } from "./output"
@@ -32,19 +29,39 @@ export type PackageManager = "npm" | "pnpm" | "yarn" | "bun"
 
 export const PACKAGE_MANAGERS: readonly PackageManager[] = ["npm", "pnpm", "yarn", "bun"]
 
-/** The upgrade command for one package manager. */
-export function upgradeCommand(manager: PackageManager, version = "latest"): string {
-  const spec = `${CLI_PACKAGE}@${version}`
+const STRICT_SEMVER =
+  /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/i
+
+/** Return true only for a valid semver string safe to pass to a package manager. */
+export function isValidSemver(value: string): boolean {
+  return STRICT_SEMVER.test(value.trim())
+}
+
+function assertSafeVersionSpec(version: string): string {
+  if (version === "latest" || isValidSemver(version)) return version
+  throw new Error(`unsafe version specifier: ${JSON.stringify(version)}`)
+}
+
+/** Structured argv for upgrading with a package manager (never invokes a shell). */
+export function upgradeArgs(manager: PackageManager, version = "latest"): [string, string[]] {
+  const safeVersion = assertSafeVersionSpec(version)
+  const spec = `${CLI_PACKAGE}@${safeVersion}`
   switch (manager) {
     case "npm":
-      return `npm install -g ${spec}`
+      return ["npm", ["install", "-g", spec]]
     case "pnpm":
-      return `pnpm add -g ${spec}`
+      return ["pnpm", ["add", "-g", spec]]
     case "yarn":
-      return `yarn global add ${spec}`
+      return ["yarn", ["global", "add", spec]]
     case "bun":
-      return `bun add -g ${spec}`
+      return ["bun", ["add", "-g", spec]]
   }
+}
+
+/** The upgrade command for one package manager. */
+export function upgradeCommand(manager: PackageManager, version = "latest"): string {
+  const [bin, argv] = upgradeArgs(manager, version)
+  return `${bin} ${argv.join(" ")}`
 }
 
 export type InstallSource =
@@ -100,52 +117,75 @@ export async function fetchPublishedVersions(
     if (!response.ok) return null
     const body = (await response.json()) as { "dist-tags"?: Record<string, string> }
     const latest = body["dist-tags"]?.latest
-    if (typeof latest !== "string") return null
-    return { latest, beta: body["dist-tags"]?.beta }
+    if (typeof latest !== "string" || !isValidSemver(latest)) return null
+    const rawBeta = body["dist-tags"]?.beta
+    const beta = typeof rawBeta === "string" && isValidSemver(rawBeta) ? rawBeta : undefined
+    return { latest, beta }
   } catch {
     return null
   }
 }
 
-interface CachedCheck {
-  checkedAt: number
-  latest: string
+interface ParsedSemver {
+  major: number
+  minor: number
+  patch: number
+  prerelease: string[]
 }
 
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000
-
-function cachePath(): string {
-  return join(process.env.COGNIA_HOME ?? join(homedir(), ".cognia"), "update-check.json")
-}
-
-/** Read the cached check. A missing or stale cache resolves to null. */
-export async function readCachedCheck(
-  now = Date.now(),
-  read: typeof readFile = readFile
-): Promise<CachedCheck | null> {
-  try {
-    const raw = await read(cachePath(), "utf8")
-    const parsed = JSON.parse(String(raw)) as CachedCheck
-    if (typeof parsed?.latest !== "string" || typeof parsed.checkedAt !== "number") return null
-    if (now - parsed.checkedAt > CACHE_TTL_MS) return null
-    return parsed
-  } catch {
+function parseSemver(raw: string): ParsedSemver | null {
+  const match = STRICT_SEMVER.exec(raw.trim())
+  if (!match) return null
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
     return null
   }
+  const prerelease = match[4] ? match[4].split(".") : []
+  if (prerelease.some((id) => id.length === 0)) return null
+  return { major, minor, patch, prerelease }
 }
 
-/** Numeric semver compare tolerating a `v` prefix. */
+/**
+ * Full SemVer 2.0.0 §11 precedence compare tolerating a leading `v` prefix (P05).
+ * Returns true strictly when `candidate > current`; invalid inputs return false.
+ */
 export function isNewer(candidate: string, current: string): boolean {
-  const parse = (v: string) =>
-    v
-      .replace(/^v/i, "")
-      .split("-", 1)[0]
-      .split(".")
-      .map((n) => Number.parseInt(n, 10) || 0)
-  const a = parse(candidate)
-  const b = parse(current)
-  for (let i = 0; i < 3; i += 1) {
-    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+  const a = parseSemver(candidate)
+  const b = parseSemver(current)
+  if (!a || !b) return false
+  if (a.major !== b.major) return a.major > b.major
+  if (a.minor !== b.minor) return a.minor > b.minor
+  if (a.patch !== b.patch) return a.patch > b.patch
+
+  // Stable release has higher precedence than any pre-release of the same version.
+  if (a.prerelease.length === 0 && b.prerelease.length === 0) return false
+  if (a.prerelease.length === 0) return true
+  if (b.prerelease.length === 0) return false
+
+  const len = Math.max(a.prerelease.length, b.prerelease.length)
+  for (let i = 0; i < len; i += 1) {
+    const ai = a.prerelease[i]
+    const bi = b.prerelease[i]
+    if (ai === undefined) return false
+    if (bi === undefined) return true
+    if (ai === bi) continue
+    const aNum = /^\d+$/.test(ai)
+    const bNum = /^\d+$/.test(bi)
+    if (aNum && bNum) {
+      const aBig = BigInt(ai)
+      const bBig = BigInt(bi)
+      if (aBig === bBig) continue
+      return aBig > bBig
+    }
+    // SemVer 2.0.0 §11.4.3: numeric identifiers always have lower precedence than non-numeric.
+    if (aNum !== bNum) return !aNum
+    return ai > bi
   }
   return false
 }
@@ -161,9 +201,53 @@ export interface UpdateCommandDeps {
   confirm?: (question: string) => Promise<boolean>
 }
 
-function defaultRun(command: string): Promise<number> {
+const SAFE_CMD_ARG = /^[A-Za-z0-9@/_.:+-]+$/
+
+/**
+ * Platform-aware spawn spec for running a package-manager self-upgrade.
+ *
+ * Node.js refuses to spawn `.cmd`/`.bat` shims directly with `shell: false`
+ * on Windows (`EINVAL`, CVE-2024-27980). For `npm`, `pnpm`, and `yarn` on
+ * Windows we therefore invoke `cmd.exe /d /c <bin>.cmd <validated-args>`
+ * explicitly with `shell: false` after asserting every argument token is
+ * strictly free of shell metacharacters, whitespace, and quotes (F13).
+ */
+export function upgradeSpawnSpec(
+  manager: PackageManager,
+  version: string,
+  platform: NodeJS.Platform = process.platform,
+  env: Record<string, string | undefined> = process.env
+): {
+  executable: string
+  argv: string[]
+  options: { shell: false; stdio: "inherit" }
+} {
+  const [bin, argv] = upgradeArgs(manager, version)
+  if (platform === "win32" && bin !== "bun") {
+    const tokens = [`${bin}.cmd`, ...argv]
+    for (const token of tokens) {
+      if (!SAFE_CMD_ARG.test(token)) {
+        throw new Error(`unsafe Windows upgrade argument: ${JSON.stringify(token)}`)
+      }
+    }
+    const comspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || "cmd.exe"
+    return {
+      executable: comspec,
+      argv: ["/d", "/c", ...tokens],
+      options: { shell: false, stdio: "inherit" },
+    }
+  }
+  return {
+    executable: bin,
+    argv,
+    options: { shell: false, stdio: "inherit" },
+  }
+}
+
+function defaultRun(manager: PackageManager, version: string): Promise<number> {
+  const spec = upgradeSpawnSpec(manager, version)
   return new Promise((resolve) => {
-    const child = spawn(command, { shell: true, stdio: "inherit" })
+    const child = spawn(spec.executable, spec.argv, spec.options)
     child.on("close", (code) => resolve(code ?? 1))
     child.on("error", () => resolve(1))
   })
@@ -186,8 +270,13 @@ async function defaultConfirm(question: string): Promise<boolean> {
 export async function updateCommand(args: ParsedArgs, deps: UpdateCommandDeps): Promise<number> {
   const out = deps.out
   const current = deps.currentVersion ?? VERSION
-  const checkOnly = args.subcommand === "check"
   const json = args.flags.json === true
+  if (args.subcommand !== undefined && args.subcommand !== "check") {
+    if (json) out.json({ ok: false, error: "unknown_subcommand", subcommand: args.subcommand })
+    else out.error(`update: unknown subcommand "${args.subcommand}" (expected "check" or none)`)
+    return 2
+  }
+  const checkOnly = args.subcommand === "check"
   const assumeYes = args.flags.yes === true
 
   const versions = await (deps.fetchVersions ?? (() => fetchPublishedVersions()))()
@@ -198,6 +287,11 @@ export async function updateCommand(args: ParsedArgs, deps: UpdateCommandDeps): 
   }
 
   const target = versions.latest
+  if (!isValidSemver(target)) {
+    if (json) out.json({ ok: false, error: "invalid_registry_version", current, latest: target })
+    else out.error(`Refusing invalid version from registry: ${target}`)
+    return 1
+  }
   const available = isNewer(target, current)
 
   if (!available) {
@@ -262,5 +356,5 @@ export async function updateCommand(args: ParsedArgs, deps: UpdateCommandDeps): 
     out.write(`Skipped. Run it yourself with:\n  ${command}\n`)
     return 0
   }
-  return (deps.run ?? defaultRun)(command)
+  return deps.run ? deps.run(command) : defaultRun(source.manager, target)
 }

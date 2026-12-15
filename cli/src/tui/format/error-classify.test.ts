@@ -55,4 +55,25 @@ describe("classifyError", () => {
   it("tolerates a missing message (undefined)", () => {
     expect(classifyError({ message: undefined as unknown as string }).category).toBe("generic")
   })
+
+  it("classifies contextOverflow, billing, modelNotFound, contentRefusal without false positives (P40)", () => {
+    expect(classifyError({ message: "context_length_exceeded: 210k > 200k" })).toMatchObject({
+      category: "contextOverflow",
+      hint: expect.stringContaining("/compact"),
+    })
+    expect(classifyError({ message: "HTTP 402 Payment Required" })).toMatchObject({
+      category: "billing",
+      hint: expect.stringContaining("/balance"),
+    })
+    expect(classifyError({ message: "model_not_found: gpt-99" })).toMatchObject({
+      category: "modelNotFound",
+      hint: expect.stringContaining("/model"),
+    })
+    expect(classifyError({ message: "Request rejected: content_policy violation" }).category).toBe(
+      "contentRefusal"
+    )
+    // Anti-false-positive guards: bare "idle" or "exit code 403" must NOT misfire.
+    expect(classifyError({ message: "worker became idle unexpectedly" }).category).toBe("generic")
+    expect(classifyError({ message: "command exited with code 403" }).category).toBe("generic")
+  })
 })

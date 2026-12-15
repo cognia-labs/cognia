@@ -296,6 +296,20 @@ export function cancelCliBackgroundRun(runId: string, owner?: string): boolean {
 }
 
 /**
+ * Cancel every live background run owned by `sessionId` (called on session
+ * close so detached background subagents never leak past teardown while still
+ * surviving foreground Ctrl+C turn interrupts, P71).
+ */
+export function cancelSessionCliBackgroundRuns(sessionId: string): number {
+  let cancelled = 0
+  for (const [runId, owner] of [...runOwners.entries()]) {
+    if (owner !== sessionId) continue
+    if (registry.cancel(runId)) cancelled += 1
+  }
+  return cancelled
+}
+
+/**
  * Stamp the parent-delivery state on settled rows (best-effort, serialized
  * through the journal queue). `delivered` also records `deliveredAt`.
  */

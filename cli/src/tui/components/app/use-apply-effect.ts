@@ -8,11 +8,14 @@ import { createForm } from "../../state/form"
 import { createCliLifecycleFirer } from "../../runtime/lifecycle-firer"
 import { computeAddDir } from "../../runtime/add-dir"
 import { buildBashAnalysisPrompt } from "../../commands/bash-shellout"
+import { REWIND_SUBCOMMAND } from "../../commands/parity-commands"
 import { buildReviewPrompt } from "../../commands/review-command"
 import { detectEditor, editorInfo, type openInEditor } from "../../runtime/editor"
 import { loadGitDiff } from "../../runtime/git-diff"
 import { applyMouseMode, type ScreenStream } from "../../screen"
 import { runRuntimeRequest } from "../../runtime"
+import { loadAgentMode } from "../../../config/agent-mode"
+import { buildAgentModeSessionUpdate } from "@/lib/agent/mode-session-update"
 import { CliDbSnapshotError } from "../../../db/bootstrap"
 import { primeCliPromptContext } from "../../../agent/prompt-overrides"
 import { VERSION } from "../../../version"
@@ -20,11 +23,18 @@ import {
   setConfigValue,
   setAdditionalRoots,
   setCustomTheme,
-  setGitWorkflowConfig,
-  setStringArrayConfig,
   setKeybindings,
-  setBooleanFlag,
 } from "../../../config/mutate"
+import {
+  DEFAULT_SANDBOX_CONFIG,
+  applyConfigFieldMutation,
+  applyMascotPatch,
+  applySandboxToggle,
+  applySettingsFieldUpdate,
+  applyStatusBarPatch,
+} from "../../runtime/config-mutations"
+import { errorMessage } from "../../runtime/shared"
+import { expandTilde } from "../../fs-helpers"
 import { planRefinePrompt } from "../../runtime/plan"
 import type { McpProbeCache } from "../../runtime/mcp-cache"
 import { clipboardFailureMessage, type CopyResult } from "../../clipboard"
@@ -95,6 +105,7 @@ export interface ApplyEffectDeps {
   detachHost?: () => Promise<string>
   hostSyncStatus?: () => Promise<string>
   openSessions: () => void
+  sidebar?: (action: Extract<CommandEffect, { kind: "sidebar" }>["action"]) => void
   /** Open the `/model` switcher — backend-aware, so it may query the external
    * agent for its own catalog before the overlay can be built. */
   openModelPicker: () => void
@@ -137,10 +148,8 @@ export interface ApplyEffectDeps {
   changeCwd: (dir: string) => void | Promise<void>
   /** Reclaim the live external-agent process (App-owned `connectionRef`). Called
    * on a `/backend` switch to the built-in agent, where nothing reconnects, so
-   * the old external process would otherwise leak until exit. On an external →
-   * external switch this is NOT called: `connectBackend`'s own idempotent
-   * re-register reclaims the old process as it comes back up, and an explicit
-   * removal here would race that re-register. */
+   * the old external process would otherwise leak until exit. Reconnects retire
+   * the previous lifecycle before starting the new one. */
   reclaimBackend: () => void
   /** Mark an external `/backend` switch as pending persistence & notice until
    * connect succeeds, or pass `null` to clear any pending switch. */
@@ -155,6 +164,10 @@ export interface ApplyEffectDeps {
   /** Mode injected by a session-only CLI flag such as `--bypass`. */
   sessionOnlyPermissionMode?: ResolvedConfig["permissionMode"]
   loadGitDiffFn?: typeof loadGitDiff
+  /** Reload custom commands + mention caches (`/reload`, P43/P45). */
+  reloadCaches?: () => Promise<number>
+  /** Rename the current session (`/rename <title>`, P45). */
+  renameSession?: (title: string) => void
 }
 
 type DrivenEffect = Extract<CommandEffect, { kind: "goalRun" | "loop" }>
@@ -193,6 +206,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
     detachHost,
     hostSyncStatus,
     openSessions,
+    sidebar,
     openModelPicker,
     openEffortPicker,
     resumeMostRecent,
@@ -229,6 +243,13 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
   } = deps
   const drivenJob = useRef<DrivenJob | null>(null)
   const diffRequest = useRef(0)
+  const modeRequest = useRef(0)
+  useEffect(
+    () => () => {
+      modeRequest.current++
+    },
+    [state.sessionId, state.config.cwd]
+  )
   useEffect(
     () => () => {
       const job = drivenJob.current
@@ -311,7 +332,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             emit({
               type: "ACTIVITY_END",
               status: "error",
-              summary: `Run failed: ${error instanceof Error ? error.message : String(error)}`,
+              summary: `Run failed: ${errorMessage(error)}`,
             })
           })
           .finally(() => {
@@ -427,6 +448,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
         clearScreen()
         dispatch({ type: "REPAINT" })
       }
+      const scalarPersist = (_home: string, key: string, value: string) => persist(key, value)
       switch (effect.kind) {
         case "none":
           break
@@ -457,9 +479,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           void agent.send(effect.prompt)
           break
         case "compact":
-          // `/compact` posts a control message to the built-in sidecar and waits
-          // for a boundary event nothing else emits, so on an external backend it
-          // used to hang silently. Refuse it outright instead.
+          // A supported external backend receives its own native control.
           if (!supportsFeature(state.backendCapabilities, "compact")) {
             dispatch({
               type: "NOTICE",
@@ -521,7 +541,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             .catch((error: unknown) =>
               dispatch({
                 type: "NOTICE",
-                message: `Handoff failed: ${error instanceof Error ? error.message : String(error)}`,
+                message: `Handoff failed: ${errorMessage(error)}`,
                 severity: "error",
               })
             )
@@ -530,7 +550,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (!attachHost) {
             dispatch({
               type: "NOTICE",
-              message: "Host attachment is unavailable.",
+              message: createCliTranslator(state.config.locale, "cliHostState")("unavailable"),
               severity: "warn",
             })
             break
@@ -544,7 +564,9 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             .catch((error: unknown) =>
               dispatch({
                 type: "NOTICE",
-                message: `Attach failed: ${error instanceof Error ? error.message : String(error)}`,
+                message: createCliTranslator(state.config.locale, "cliHostState")("attachFailed", {
+                  error: errorMessage(error),
+                }),
                 severity: "error",
               })
             )
@@ -553,7 +575,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (!detachHost) {
             dispatch({
               type: "NOTICE",
-              message: "Host attachment is unavailable.",
+              message: createCliTranslator(state.config.locale, "cliHostState")("unavailable"),
               severity: "warn",
             })
             break
@@ -563,7 +585,9 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             .catch((error: unknown) =>
               dispatch({
                 type: "NOTICE",
-                message: `Detach failed: ${error instanceof Error ? error.message : String(error)}`,
+                message: createCliTranslator(state.config.locale, "cliHostState")("detachFailed", {
+                  error: errorMessage(error),
+                }),
                 severity: "error",
               })
             )
@@ -572,7 +596,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (!hostSyncStatus) {
             dispatch({
               type: "NOTICE",
-              message: "Host attachment is unavailable.",
+              message: createCliTranslator(state.config.locale, "cliHostState")("unavailable"),
               severity: "warn",
             })
             break
@@ -582,7 +606,12 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             .catch((error: unknown) =>
               dispatch({
                 type: "NOTICE",
-                message: `Sync status failed: ${error instanceof Error ? error.message : String(error)}`,
+                message: createCliTranslator(state.config.locale, "cliHostState")(
+                  "syncStatusFailed",
+                  {
+                    error: errorMessage(error),
+                  }
+                ),
                 severity: "error",
               })
             )
@@ -603,28 +632,69 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           resumeSession(effect.id)
           break
         case "rewindList": {
-          const checkpoints = agent.listCheckpoints()
-          if (checkpoints.length === 0) {
+          if (state.attached) {
             dispatch({
               type: "NOTICE",
-              message: "No checkpoints yet — they're captured as the agent works.",
+              message: createCliTranslator(state.config.locale, "cliHostState")("hostOwned"),
+              severity: "warn",
             })
+            break
+          }
+          const t = createCliTranslator(state.config.locale, "cliUiRewind")
+          const { scope } = effect
+          // A checkpoint whose turn left the conversation can only restore files.
+          const checkpoints = agent
+            .listCheckpoints()
+            .filter((c) => scope === undefined || scope === "files" || !c.filesOnly)
+          if (checkpoints.length === 0) {
+            dispatch({ type: "NOTICE", message: t("empty") })
             break
           }
           dispatch({
             type: "OVERLAY_OPEN",
             overlay: {
               kind: "select",
-              title: "Rewind to checkpoint",
+              title: t("picker.title"),
               items: checkpoints.map((c) => {
                 const label = c.label.length > 48 ? `${c.label.slice(0, 47)}…` : c.label
-                const files = c.fileCount
-                  ? ` · ${c.fileCount} file${c.fileCount === 1 ? "" : "s"}`
-                  : ""
-                return { id: String(c.seq), label: `#${c.seq} · ${label}${files}` }
+                const parts = [`#${c.seq}`, label]
+                if (c.fileCount)
+                  parts.push(
+                    c.fileCount === 1
+                      ? t("picker.fileOne")
+                      : t("picker.files", { count: c.fileCount })
+                  )
+                if (c.filesOnly) parts.push(t("picker.filesOnly"))
+                return { id: String(c.seq), label: parts.join(" · ") }
               }),
               index: 0,
-              onSelectCommand: "rewind apply",
+              // No scope yet: the pick runs `/rewind <seq>`, which asks for one.
+              onSelectCommand: scope ? `rewind ${REWIND_SUBCOMMAND[scope]}` : "rewind",
+            },
+          })
+          break
+        }
+        case "rewindScopes": {
+          const t = createCliTranslator(state.config.locale, "cliUiRewind")
+          const checkpoint = agent.listCheckpoints().find((c) => c.seq === effect.seq)
+          if (!checkpoint) {
+            dispatch({ type: "NOTICE", message: t("notFound", { seq: effect.seq }) })
+            break
+          }
+          const scopes = checkpoint.filesOnly
+            ? (["files"] as const)
+            : (["both", "files", "conversation"] as const)
+          dispatch({
+            type: "OVERLAY_OPEN",
+            overlay: {
+              kind: "select",
+              title: t("picker.scopeTitle", { seq: checkpoint.seq, label: checkpoint.label }),
+              items: scopes.map((scope) => ({
+                id: `${REWIND_SUBCOMMAND[scope]} ${checkpoint.seq}`,
+                label: t(scope === "files" ? "picker.files_scope" : `picker.${scope}`),
+              })),
+              index: 0,
+              onSelectCommand: "rewind",
             },
           })
           break
@@ -637,26 +707,26 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             void agent.recoverPartialPatch(effect.recoveryId)
             break
           }
+          const t = createCliTranslator(state.config.locale, "cliUiRewind")
           void agent.listPatchRecoveries().then((recoveries) => {
             if (recoveries.length === 0) {
-              dispatch({
-                type: "NOTICE",
-                message: "No partial patch recovery snapshots available for this session.",
-              })
+              dispatch({ type: "NOTICE", message: t("patchNone") })
               return
             }
             dispatch({
               type: "OVERLAY_OPEN",
               overlay: {
                 kind: "select",
-                title: "Recover partial patch",
+                title: t("patchTitle"),
                 items: recoveries.map((r) => {
-                  const shortId = r.recoveryId.slice(0, 8)
-                  const count = r.written.length
-                  const failedName = nodePath.basename(r.failed.path)
+                  const params = {
+                    id: r.recoveryId.slice(0, 8),
+                    count: r.written.length,
+                    file: nodePath.basename(r.failed.path),
+                  }
                   return {
                     id: r.recoveryId,
-                    label: `${shortId} · ${count} file${count === 1 ? "" : "s"} written (failed at ${failedName})`,
+                    label: t(r.written.length === 1 ? "patchItemOne" : "patchItemMany", params),
                   }
                 }),
                 index: 0,
@@ -695,7 +765,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               })
             }
             dispatch({ type: "SET_ADDITIONAL_ROOTS", roots: r.roots })
-            agent.invalidate()
+            agent.invalidate({ additionalRoots: r.roots })
             // Light up the CwdChanged lifecycle hook (ADR-0040 follow-up): the
             // agent's readable working roots just changed. Fire-and-forget.
             void createCliLifecycleFirer({ home, osHome, cwd: state.config.cwd })(
@@ -712,6 +782,56 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           dispatch({ type: "NOTICE", message: r.message })
           break
         }
+        case "reloadAll": {
+          if (state.turnStatus !== "idle") {
+            dispatch({
+              type: "NOTICE",
+              message: "Finish or stop the current turn before reloading.",
+            })
+            break
+          }
+          void Promise.resolve()
+            .then(async () => {
+              const count = (await deps.reloadCaches?.()) ?? 0
+              await (agent.reloadHooks ? agent.reloadHooks() : agent.invalidate())
+              dispatch({
+                type: "NOTICE",
+                message: `Reloaded hooks, mention caches, and ${count} custom command${count === 1 ? "" : "s"}.`,
+              })
+            })
+            .catch((err: unknown) => {
+              dispatch({
+                type: "NOTICE",
+                message: `Reload failed: ${errorMessage(err)}`,
+              })
+            })
+          break
+        }
+        case "renameSession": {
+          deps.renameSession?.(effect.title)
+          dispatch({ type: "NOTICE", message: `Session renamed to "${effect.title}".` })
+          break
+        }
+        case "sandboxControl": {
+          if (effect.action === "status") {
+            const cur = state.config.sandbox ?? DEFAULT_SANDBOX_CONFIG
+            const net = cur.policy?.network ?? "off"
+            dispatch({
+              type: "NOTICE",
+              message: `Sandbox: ${cur.enabled !== false ? "on" : "off"} · tier: ${cur.tier ?? "os"} · network: ${net}`,
+            })
+            break
+          }
+          const nextEnabled = effect.action === "on"
+          const { patch, invalidate } = applySandboxToggle(home, state.config, nextEnabled, null)
+          dispatch({ type: "SET_CONFIG_PATCH", patch })
+          if (invalidate) agent.invalidate(patch)
+          dispatch({
+            type: "NOTICE",
+            message: `Sandbox ${nextEnabled ? "enabled" : "disabled"} for this session.`,
+          })
+          break
+        }
         case "reloadHooks": {
           const t = createCliTranslator(state.config.locale, "cliUiHooks")
           if (state.turnStatus !== "idle") {
@@ -724,7 +844,9 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               hooksList({ dispatch, config: state.config, home, osHome })
               notice(t("data.reloaded"))
             })
-            .catch((error) => notice(t("data.reloadFailed", { error: String(error) })))
+            .catch((error: unknown) =>
+              notice(t("data.reloadFailed", { error: errorMessage(error) }))
+            )
           break
         }
         case "changeCwd": {
@@ -733,13 +855,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             dispatch({ type: "NOTICE", message: t("workspaceBusy") })
             break
           }
-          const raw =
-            effect.dir === "~"
-              ? osHome
-              : effect.dir.startsWith("~/")
-                ? nodePath.join(osHome, effect.dir.slice(2))
-                : effect.dir
-          const target = nodePath.resolve(state.config.cwd, raw)
+          const target = nodePath.resolve(state.config.cwd, expandTilde(effect.dir, osHome))
           try {
             if (!fs.statSync(target).isDirectory()) throw new Error("not-directory")
             fs.accessSync(target, fs.constants.R_OK | fs.constants.X_OK)
@@ -760,7 +876,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               dispatch({
                 type: "NOTICE",
                 message: t("workspaceFailed", {
-                  error: error instanceof Error ? error.message : String(error),
+                  error: errorMessage(error),
                 }),
               })
             })
@@ -801,32 +917,36 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           void primeCliPromptContext(state.config.cwd, home).then((promptContext) =>
             agent.send(
               buildReviewPrompt(effect.base, promptContext, {
-                // On unless the config turned the Code Graph tools off.
-                codeGraph: state.config.builtinTools?.codeGraph !== false,
+                codeGraph: state.config.builtinTools?.codeGraph === true,
               })
             )
           )
           break
-        case "statusBar":
+        case "statusBar": {
           // Live-apply the footer change, then persist it to config.json so it
           // survives the next launch. A read-only home only loses persistence.
+          const { persisted } = applyStatusBarPatch(
+            home,
+            state.config,
+            effect.patch,
+            persistStatusBar
+          )
           dispatch({ type: "SET_STATUS_BAR", statusBar: effect.patch })
-          try {
-            persistStatusBar(home, effect.patch)
-          } catch {
+          if (!persisted) {
             dispatch({ type: "NOTICE", message: "Status bar updated (couldn't save to config)." })
           }
           break
-        case "mascot":
+        }
+        case "mascot": {
           // Live-apply the mascot change, then persist it. A read-only home only
           // loses persistence (the live change still takes effect this session).
+          const { persisted } = applyMascotPatch(home, state.config, effect.patch, persistMascot)
           dispatch({ type: "SET_MASCOT", mascot: effect.patch })
-          try {
-            persistMascot(home, effect.patch)
-          } catch {
+          if (!persisted) {
             dispatch({ type: "NOTICE", message: "Mascot updated (couldn't save to config)." })
           }
           break
+        }
         case "openFile": {
           // Resolve the editor from config/env and spawn it; report the outcome.
           const { editor } = detectEditor(process.env, { config: state.config.editor })
@@ -891,34 +1011,51 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               dispatch({
                 type: "GIT_DIFF_RESULT",
                 requestId,
-                error: error instanceof Error ? error.message : String(error),
+                error: errorMessage(error),
               })
           )
           break
         }
-        case "theme":
+        case "theme": {
           // Live-apply the colour theme (the reducer re-resolves the palette),
           // persist the scalar key, then force a scrollback re-print so the
           // already-printed transcript + banner recolour too. The theme is
           // display-only, so no SendOptions invalidation is needed.
+          const { persisted } = applyConfigFieldMutation(
+            home,
+            state.config,
+            { kind: "theme" },
+            effect.theme,
+            { setConfigValue: scalarPersist }
+          )
           dispatch({ type: "SET_THEME", theme: effect.theme })
-          if (!persist("theme", effect.theme)) {
-            dispatch({ type: "NOTICE", message: "Theme updated (couldn't save to config)." })
-          } else {
-            dispatch({ type: "NOTICE", message: `Theme: ${effect.theme}` })
-          }
+          dispatch({
+            type: "NOTICE",
+            message: persisted
+              ? `Theme: ${effect.theme}`
+              : "Theme updated (couldn't save to config).",
+          })
           repaintScrollback()
           break
-        case "outputStyle":
+        }
+        case "outputStyle": {
           // Live-apply the response mode, persist it (scalar config key), and
           // re-resolve SendOptions so the next turn uses the new system prompt.
+          const { patch, invalidate, persisted } = applyConfigFieldMutation(
+            home,
+            state.config,
+            { kind: "outputStyle" },
+            effect.style,
+            { setConfigValue: scalarPersist }
+          )
           dispatch({ type: "SET_OUTPUT_STYLE", style: effect.style })
-          if (!persist("outputStyle", effect.style)) {
+          if (!persisted) {
             dispatch({ type: "NOTICE", message: "Output style updated (couldn't save to config)." })
           }
-          agent.invalidate()
+          if (invalidate) agent.invalidate(patch)
           dispatch({ type: "NOTICE", message: `Output style: ${effect.style}` })
           break
+        }
         case "permissionMode": {
           // The ONE place a permission mode is applied. `/mode`, `/mode <name>`,
           // Shift+Tab and the footer click all arrive here, so the danger-tier
@@ -976,21 +1113,31 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           }
           break
         }
-        case "agentMode":
-          // Persist the active mode (scalar config key) and recreate the session
-          // (switchAgentMode dispatches SET_AGENT_MODE + drops the session) so the
-          // mode's prompt / tools / model / permission take effect next turn.
-          if (!persist("agentMode", effect.modeId)) {
-            dispatch({ type: "NOTICE", message: "Agent mode updated (couldn't save to config)." })
-          }
-          void agent.switchAgentMode(effect.modeId)
-          dispatch({
-            type: "NOTICE",
-            message:
-              effect.modeId === "general"
-                ? "Agent mode: none (plain chat)"
-                : `Agent mode: ${effect.modeId}`,
-          })
+        case "agentMode": {
+          const request = ++modeRequest.current
+          const work = loadAgentMode(effect.modeId, { cwd: state.config.cwd, home })
+            .then(async ({ mode, diagnostics }) => {
+              if (request !== modeRequest.current) return
+              const { model } = buildAgentModeSessionUpdate(mode)
+              await agent.switchAgentMode(mode.id, model)
+              if (request !== modeRequest.current) return
+              for (const { message } of diagnostics) notice(message)
+              if (!persist("agentMode", mode.id)) {
+                notice("Agent mode updated (couldn't save to config).")
+              }
+              notice(
+                mode.id === "general" ? "Agent mode: none (plain chat)" : `Agent mode: ${mode.id}`
+              )
+            })
+            .catch((error: unknown) => {
+              if (request === modeRequest.current) notice(errorMessage(error))
+            })
+          trackRuntimeWork?.(work)
+          break
+        }
+        case "sidebar":
+          if (state.overlay.kind === "settings") dispatch({ type: "OVERLAY_CLOSE" })
+          sidebar?.(effect.action)
           break
         case "layout":
           // Live-apply the layout (the alt-screen useEffect below enters/exits
@@ -1008,36 +1155,26 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // A backend switch is a lifecycle event, not a setting: the live
           // session belongs to the old agent and its context cannot follow it.
           const previous = state.config.agentBackend ?? "builtin"
-          void agent.switchBackend(effect.backend)
-          // Only an external backend has anything to connect to; the built-in
-          // one is already reachable, and routing it through the connect flow
-          // would fail on a preset lookup that will never match.
-          if (effect.backend !== "builtin") {
-            // Defer persisting `agentBackend` and announcing the completed switch
-            // until `connectBackend` succeeds so a failing backend neither
-            // overwrites config.json nor leaves a false "Switched" notice.
-            markBackendSwitchPending?.({ previous, backend: effect.backend })
-            // The reconnect reuses the stable agent id, and connectBackend's own
-            // idempotent removeAgent reclaims the previous process as it comes
-            // back up — so no explicit reclaim here (which would race that
-            // re-register and could remove the freshly-added agent).
-            dispatch({ type: "BACKEND_CONNECT_RETRY", backend: effect.backend })
-          } else {
-            markBackendSwitchPending?.(null)
-            if (!persist("agentBackend", effect.backend)) {
-              dispatch({
-                type: "NOTICE",
-                message: `Backend: ${effect.backend} (couldn't save to config)`,
-              })
-            }
-            dispatch({
-              type: "NOTICE",
-              message: `Switched from ${previous} to ${effect.backend} — the conversation above is not visible to ${effect.backend}.`,
+          const work = agent
+            .switchBackend(effect.backend)
+            .then(() => {
+              if (effect.backend !== "builtin") {
+                // Persist only when the connection has succeeded.
+                markBackendSwitchPending?.({ previous, backend: effect.backend })
+                dispatch({ type: "BACKEND_CONNECT_RETRY", backend: effect.backend })
+                return
+              }
+              markBackendSwitchPending?.(null)
+              reclaimBackend()
+              if (!persist("agentBackend", effect.backend)) {
+                notice(`Backend: ${effect.backend} (couldn't save to config)`)
+              }
+              notice(
+                `Switched from ${previous} to ${effect.backend}. Previous messages are in /sessions.`
+              )
             })
-            // Switching to the built-in agent: nothing reconnects, so the old
-            // external process would otherwise live until exit. Reclaim it now.
-            reclaimBackend()
-          }
+            .catch((error: unknown) => notice(`Backend switch failed: ${errorMessage(error)}`))
+          trackRuntimeWork?.(work)
           break
         }
         case "mouse": {
@@ -1093,11 +1230,10 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           break
         }
         case "customTheme": {
-          // Write the user's edited base colours to ~/.cognia/themes/cli.json and
-          // activate `custom:cli` (the reducer re-resolves the palette → expandPalette
-          // cascades each base edit to every derived token). A read-only home only
-          // loses persistence; the live recolour still applies this session.
-          const slug = "cli"
+          // Write the user's edited base colours to ~/.cognia/themes/<slug>.json
+          // and activate `custom:<slug>` (P41: honour optional slug instead of
+          // hardcoding `"cli"`).
+          const slug = effect.slug || "cli"
           try {
             setCustomTheme(home, slug, {
               base: effect.base,
@@ -1108,7 +1244,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             dispatch({ type: "NOTICE", message: "Custom theme applied (couldn't save to config)." })
           }
           dispatch({ type: "SET_THEME", theme: `custom:${slug}` })
-          dispatch({ type: "NOTICE", message: "Applied your custom theme." })
+          dispatch({ type: "NOTICE", message: `Applied custom theme (${slug}).` })
           repaintScrollback()
           break
         }
@@ -1116,51 +1252,43 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // Apply a previously file-only field edited from the settings panel's
           // single-field form (system prompt / skill dirs / allowed-tools list).
           const field = effect.field
-          let patch: Partial<ResolvedConfig> = {}
-          try {
-            if (field === "systemPrompt") {
-              patch = { systemPrompt: effect.value || undefined }
-              setConfigValue(home, "systemPrompt", effect.value)
-            } else if (
-              field === "skillDirs" ||
-              field === "allowedTools" ||
-              field === "disabledTools"
-            ) {
-              const arr = effect.value.split(/\s+/).filter(Boolean)
-              patch = { [field]: arr.length ? arr : undefined } as Partial<ResolvedConfig>
-              setStringArrayConfig(home, field, arr)
-            } else if (field === "gitProtectedBranches") {
-              // Empty clears the key → the resolver's master/main default.
-              const arr = effect.value.split(/\s+/).filter(Boolean)
-              const gitPatch = { protectedBranches: arr.length ? arr : undefined }
-              patch = { git: { ...state.config.git, ...gitPatch } }
-              setGitWorkflowConfig(home, gitPatch)
-            } else if (field === "gitBaseBranch") {
-              // Empty clears the override → /pr auto-detects main → master.
-              const branch = effect.value.trim()
-              const gitPatch = { baseBranch: branch || undefined }
-              patch = { git: { ...state.config.git, ...gitPatch } }
-              setGitWorkflowConfig(home, gitPatch)
-            }
-          } catch {
-            dispatch({ type: "NOTICE", message: "Setting changed (couldn't save to config)." })
+          const { patch, invalidate, persisted } = applySettingsFieldUpdate(
+            home,
+            state.config,
+            field,
+            effect.value
+          )
+          if (!persisted) {
+            dispatch({
+              type: "NOTICE",
+              message: createCliTranslator(state.config.locale, "cliUiSettings")("saveFailed"),
+            })
           }
           dispatch({ type: "SET_CONFIG_PATCH", patch })
-          agent.invalidate()
-          dispatch({ type: "NOTICE", message: `Updated ${field}.` })
+          if (invalidate) agent.invalidate(patch)
+          dispatch({
+            type: "NOTICE",
+            message: createCliTranslator(state.config.locale, "cliUiSettings")("fieldUpdated", {
+              field,
+            }),
+          })
           break
         }
         case "flag": {
           // Toggle a top-level boolean config flag (e.g. `/route auto on|off`
           // → `autoRoute`). Persist to config.json, live-merge, and re-resolve
           // SendOptions so the next turn honors it.
-          try {
-            setBooleanFlag(home, effect.key, effect.value)
-          } catch {
+          const { patch, invalidate, persisted } = applyConfigFieldMutation(
+            home,
+            state.config,
+            { kind: "flag", key: effect.key },
+            effect.value
+          )
+          if (!persisted) {
             dispatch({ type: "NOTICE", message: "Setting changed (couldn't save to config)." })
           }
-          dispatch({ type: "SET_CONFIG_PATCH", patch: { [effect.key]: effect.value } })
-          agent.invalidate()
+          dispatch({ type: "SET_CONFIG_PATCH", patch })
+          if (invalidate) agent.invalidate(patch)
           dispatch({
             type: "NOTICE",
             message: `${effect.key} ${effect.value ? "enabled" : "disabled"}.`,
@@ -1197,7 +1325,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           break
         case "loopControl":
           void controlDriven("loop", effect.action).catch((error: unknown) =>
-            notice(`Loop control failed: ${String(error)}`)
+            notice(`Loop control failed: ${errorMessage(error)}`)
           )
           break
         case "fixRun": {
@@ -1230,7 +1358,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               ((action === "pause" || action === "stop") && drivenJob.current)
             ) {
               void controlDriven("goalRun", action).catch((error: unknown) =>
-                notice(`Goal control failed: ${String(error)}`)
+                notice(`Goal control failed: ${errorMessage(error)}`)
               )
               break
             }
@@ -1275,7 +1403,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               }
               dispatch({
                 type: "NOTICE",
-                message: `Runtime error: ${err instanceof Error ? err.message : String(err)}`,
+                message: `Runtime error: ${errorMessage(err)}`,
               })
             })
             .finally(() => {
@@ -1327,7 +1455,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             } catch (error) {
               dispatch({
                 type: "NOTICE",
-                message: `Plan refinement failed: ${error instanceof Error ? error.message : String(error)}`,
+                message: `Plan refinement failed: ${errorMessage(error)}`,
               })
             }
           })()
@@ -1339,6 +1467,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
     },
     [
       agent,
+      state.attached,
       state.lastPlan,
       state.turnStatus,
       state.overlay,
@@ -1350,6 +1479,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
       osHome,
       mintId,
       openSessions,
+      sidebar,
       openModelPicker,
       openEffortPicker,
       persist,

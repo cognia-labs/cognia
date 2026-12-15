@@ -87,11 +87,12 @@ export async function preprocessMentions(
   // The agent runs against the user's intent WITHOUT the mention tokens.
   const agentPrompt = stripMentionTokens(text)
 
-  // Build the final prompt: start from the skill-stripped text, then replace
-  // each agent token with its result block (or leave unknown tokens in place).
-  let prompt = text.replace(SKILL_TOKEN, "")
+  // Build the final prompt: start from the skill-stripped text, dispatch each
+  // distinct known agent id once, then replace exact `@agent:<id>` tokens in a
+  // single regex pass so overlapping prefixes (`@agent:dev` vs `@agent:devops`)
+  // can never corrupt each other (P26).
+  const blocks = new Map<string, string>()
   for (const id of new Set(agentMatches.map((m) => m[1]))) {
-    const token = `@agent:${id}`
     if (!knownAgents.has(id)) {
       deps.notice(`Unknown agent "${id}" — ignored. Try /agents to list available subagents.`)
       continue
@@ -106,8 +107,12 @@ export async function preprocessMentions(
       const message = err instanceof Error ? err.message : String(err)
       block = `\n<agent id="${id}" status="error">\n${message}\n</agent>\n`
     }
-    prompt = prompt.split(token).join(block)
+    blocks.set(id, block)
   }
+
+  const prompt = text
+    .replace(SKILL_TOKEN, "")
+    .replace(AGENT_TOKEN, (full, id: string) => blocks.get(id) ?? full)
 
   return { prompt: prompt.replace(/[ \t]{2,}/g, " ").trim(), enabledSkills }
 }

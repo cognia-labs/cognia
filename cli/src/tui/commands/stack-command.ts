@@ -40,5 +40,15 @@ export const stackCommand: CommandDescriptor = {
       description: "push every layer with a lease",
       handler: rt("stack", "push"),
     },
+    {
+      name: "continue",
+      description: "continue an in-progress stack rebase after resolving conflicts",
+      handler: rt("stack", "continue"),
+    },
+    {
+      name: "abort",
+      description: "abort an in-progress stack rebase",
+      handler: rt("stack", "abort"),
+    },
   ],
 }

@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { completeAtPath, splitToken, type DirEntry } from "./file-completer"
+import { completeAtPath, searchRepoFiles, splitToken, type DirEntry } from "./file-completer"
 
 const listing: Record<string, DirEntry[]> = {
   ".": [
@@ -52,5 +52,13 @@ describe("completeAtPath", () => {
     expect(completeAtPath("@", listDir)).toEqual(["@spec/", "@src/", "@readme.md"])
     // ...a leading dot reveals them.
     expect(completeAtPath("@.", listDir)).toEqual(["@.git/", "@.env"])
+  })
+  it("fuzzy-ranks recursive repository paths by basename and full path (P31)", () => {
+    const matches = searchRepoFiles("/repo", "reducer", 10, [
+      "cli/src/tui/state/types.ts",
+      "cli/src/tui/state/reducer.ts",
+      "cli/src/tui/components/App.tsx",
+    ])
+    expect(matches[0]).toBe("@cli/src/tui/state/reducer.ts")
   })
 })

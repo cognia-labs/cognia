@@ -30,7 +30,8 @@ import { hostAgentStateDataDir, type StateIsolationPlan } from "./state-isolatio
 import { assertDshWritableRoots } from "./dsh-installer"
 import {
   registeredNativeBridgeId,
-  registeredNativeBridgeRoot,
+  registeredNativeBridge,
+  hermesProbeOwnedStateRoot,
   registeredHermesProbeStateRoot,
 } from "./native-bridges"
 import { toolHostRuntimeDir } from "../../agent/tool-host/protocol"
@@ -320,14 +321,13 @@ export function buildSandboxLauncherArgs(
 ): string[] {
   validateExternalAgentSandboxPolicy(config.sandboxPolicy)
   const managedDsh = managedDshSandboxRoots(config)
-  const nativeBridgeRoot = registeredNativeBridgeRoot(config.command, config.args ?? [])
-  const crushBridge = registeredNativeBridgeId(config.command, config.args ?? []) === "crush-http"
-  const hermesProbeRoot = registeredHermesProbeStateRoot(
-    config.command,
-    config.args ?? [],
-    config.env,
-    hostAgentStateDataDir()
-  )
+  const bridge = registeredNativeBridge(config.command, config.args ?? [])
+  const nativeBridgeRoot = bridge?.root
+  const crushBridge = bridge?.id === "crush-http"
+  const hermesProbeRoot =
+    bridge?.id === "hermes-probe" || bridge?.id === "hermes-acp"
+      ? hermesProbeOwnedStateRoot(config.env?.COGNIA_AGENT_STATE_KEY, hostAgentStateDataDir())
+      : undefined
   const privateState = privateStateOf(config, isolation)
   // A private launch's relocation is checked even though its private state is
   // already its whole writable scope.

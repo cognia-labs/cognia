@@ -5,6 +5,7 @@ import { RenderPrefsProvider } from "./context"
 import { RENDER_DEFAULTS } from "../../config/schema"
 import { renderHook, act } from "@testing-library/react"
 
+import { animationClock } from "./animation-clock"
 import { useElapsedSeconds } from "./use-elapsed-seconds"
 
 describe("useElapsedSeconds", () => {
@@ -54,6 +55,27 @@ describe("useElapsedSeconds", () => {
       rerender({ on: false })
       expect(result.current).toBe(0)
     } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("shares one animationClock timer across concurrent active hooks", () => {
+    jest.useFakeTimers()
+    try {
+      const a = renderHook(() => useElapsedSeconds(true))
+      const b = renderHook(() => useElapsedSeconds(true))
+      expect(animationClock.timerCount).toBe(1)
+      act(() => {
+        jest.advanceTimersByTime(2000)
+      })
+      expect(a.result.current).toBe(2)
+      expect(b.result.current).toBe(2)
+      a.unmount()
+      expect(animationClock.timerCount).toBe(1)
+      b.unmount()
+      expect(animationClock.timerCount).toBe(0)
+    } finally {
+      animationClock.stopAll()
       jest.useRealTimers()
     }
   })

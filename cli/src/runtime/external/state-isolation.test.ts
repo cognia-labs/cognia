@@ -156,7 +156,7 @@ describe("agent state isolation (CLI host)", () => {
       Object.keys(
         applyStateIsolation({ id: "x", command, args, env: { [KEY]: "k" } }, h).config.env!
       )
-    expect(env("pi")).toEqual(["PI_CODING_AGENT_DIR"])
+    expect(env("pi")).toEqual(["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"])
     expect(env("copilot")).toEqual(["COPILOT_HOME"])
     expect(env("claude-agent-acp")).toEqual(["CLAUDE_CONFIG_DIR"])
     expect(() => env("npx", ["pi-something"])).toThrow("state isolation unsupported for npx")

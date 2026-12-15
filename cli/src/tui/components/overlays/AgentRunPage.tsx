@@ -224,7 +224,7 @@ export function AgentRunPage({
   return (
     <Box
       flexDirection="column"
-      borderStyle="round"
+      borderStyle={screenReader ? undefined : "round"}
       borderColor={theme.border}
       paddingX={1}
       width={width}

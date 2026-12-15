@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import React from "react"
-import { act, render } from "@testing-library/react"
+import { act, render, waitFor } from "@testing-library/react"
 import { __fireInput, __resetInk } from "ink"
 
 import { FolderPicker } from "./FolderPicker"
@@ -194,31 +194,48 @@ describe("FolderPicker", () => {
     expect(onCancel).toHaveBeenCalled()
   })
 
-  it("lists real sub-directories (and skips files) with the default fs lister", () => {
+  it("lists real sub-directories asynchronously (and skips files) with the default fs lister (P07)", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "folderpicker-"))
     try {
       fs.mkdirSync(path.join(tmp, "alpha"))
       fs.mkdirSync(path.join(tmp, "beta"))
       fs.writeFileSync(path.join(tmp, "notes.txt"), "x")
-      // No `listDirs` prop → exercises the real-filesystem default reader.
       const { container } = render(
         <FolderPicker initialDir={tmp} onConfirm={() => {}} onCancel={() => {}} />
       )
-      const text = container.textContent ?? ""
-      expect(text).toContain("alpha/")
-      expect(text).toContain("beta/")
-      expect(text).not.toContain("notes.txt")
+      await waitFor(() => {
+        expect(container.textContent ?? "").toContain("alpha/")
+        expect(container.textContent ?? "").toContain("beta/")
+      })
+      expect(container.textContent ?? "").not.toContain("notes.txt")
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
   })
 
-  it("surfaces directory read failures", () => {
+  it("surfaces directory read failures asynchronously (P07)", async () => {
     const missing = path.join(os.tmpdir(), "folderpicker-does-not-exist-xyz")
     const { container } = render(
       <FolderPicker initialDir={missing} onConfirm={() => {}} onCancel={() => {}} />
     )
-    expect(container.textContent ?? "").toContain("ENOENT")
+    await waitFor(() => expect(container.textContent ?? "").toContain("ENOENT"))
+  })
+
+  it("filters subdirectories live when pressing / (P07)", () => {
+    const { container } = render(
+      <FolderPicker
+        initialDir={START}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+        listDirs={() => ["alpha", "beta", "gamma"]}
+      />
+    )
+    act(() => __fireInput("/", {}))
+    act(() => __fireInput("g", {}))
+    act(() => __fireInput("a", {}))
+    expect(container.textContent).toContain("gamma/")
+    expect(container.textContent).not.toContain("alpha/")
+    expect(container.textContent).not.toContain("beta/")
   })
 })
 
@@ -241,7 +258,7 @@ it("renders Chinese startup copy and preserves technical content", () => {
 describe("FolderPicker filesystem changes", () => {
   beforeEach(() => __resetInk())
 
-  it("includes symlink directories but skips file and broken links", () => {
+  it("includes symlink directories but skips file and broken links", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "picker-links-"))
     try {
       fs.mkdirSync(path.join(tmp, "directory"))
@@ -252,7 +269,7 @@ describe("FolderPicker filesystem changes", () => {
       const { container } = render(
         <FolderPicker initialDir={tmp} onConfirm={() => {}} onCancel={() => {}} />
       )
-      expect(container.textContent).toContain("directory-link/")
+      await waitFor(() => expect(container.textContent).toContain("directory-link/"))
       expect(container.textContent).not.toContain("file-link/")
       expect(container.textContent).not.toContain("broken-link/")
     } finally {
@@ -260,7 +277,7 @@ describe("FolderPicker filesystem changes", () => {
     }
   })
 
-  it("refuses a selected directory deleted since listing and can refresh", () => {
+  it("refuses a selected directory deleted since listing and can refresh", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "picker-delete-"))
     try {
       const child = path.join(tmp, "child")
@@ -269,6 +286,7 @@ describe("FolderPicker filesystem changes", () => {
       const { container } = render(
         <FolderPicker initialDir={tmp} onConfirm={onConfirm} onCancel={() => {}} />
       )
+      await waitFor(() => expect(container.textContent).toContain("child/"))
       key({ downArrow: true })
       key({ downArrow: true })
       fs.rmdirSync(child)
@@ -276,14 +294,14 @@ describe("FolderPicker filesystem changes", () => {
       expect(onConfirm).not.toHaveBeenCalled()
       expect(container.textContent).toContain("ENOENT")
       act(() => __fireInput("r", {}))
-      expect(container.textContent).not.toContain("child/")
+      await waitFor(() => expect(container.textContent).not.toContain("child/"))
       expect(container.textContent).not.toContain("ENOENT")
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
   })
 
-  it("rejects a path replaced with a file and surfaces permission failures", () => {
+  it("rejects a path replaced with a file and surfaces permission failures", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "picker-permission-"))
     try {
       const child = path.join(tmp, "child")
@@ -292,6 +310,7 @@ describe("FolderPicker filesystem changes", () => {
       const { container } = render(
         <FolderPicker initialDir={tmp} onConfirm={onConfirm} onCancel={() => {}} />
       )
+      await waitFor(() => expect(container.textContent).toContain("child/"))
       key({ downArrow: true })
       key({ downArrow: true })
       fs.rmdirSync(child)
@@ -318,7 +337,7 @@ describe("FolderPicker filesystem changes", () => {
     }
   })
 
-  it("keeps the directory just left selected when navigating to its parent", () => {
+  it("keeps the directory just left selected when navigating to its parent", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "picker-parent-"))
     try {
       const child = path.join(tmp, ".child")
@@ -328,7 +347,7 @@ describe("FolderPicker filesystem changes", () => {
         <FolderPicker initialDir={child} onConfirm={onConfirm} onCancel={() => {}} />
       )
       key({ backspace: true })
-      expect(container.textContent).toContain(".child/")
+      await waitFor(() => expect(container.textContent).toContain(".child/"))
       key({ return: true })
       expect(onConfirm).toHaveBeenCalledWith(child)
     } finally {

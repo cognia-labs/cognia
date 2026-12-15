@@ -15,6 +15,7 @@
  * registry in `use-bash-shellout`.
  */
 import { createCliTranslator, type CliLocale } from "../i18n"
+import { truncate } from "../runtime/shared"
 import type { BashCell, SelectItem } from "../state/types"
 import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
 
@@ -29,8 +30,7 @@ function findBashCell(ctx: CommandContext, id: string): BashCell | undefined {
 
 /** One-line command label, truncated so picker rows stay single-line. */
 export function bashRunLabel(cell: BashCell, max = 60): string {
-  const cmd = cell.command.replace(/\s+/g, " ").trim()
-  return cmd.length > max ? `${cmd.slice(0, max - 1)}…` : cmd
+  return truncate(cell.command.replace(/\s+/g, " "), max)
 }
 
 /** Build the `/bashes` picker rows from the live bash cells. */
@@ -180,6 +180,7 @@ export const BASHES_COMMANDS: CommandDescriptor[] = [
         name: "actions",
         description: "pick an action (view / kill / foreground) for one run",
         argumentHint: "<id>",
+        hidden: true,
         handler: bashesActionsHandler,
       },
       {

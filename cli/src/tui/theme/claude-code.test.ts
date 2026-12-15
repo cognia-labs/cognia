@@ -89,4 +89,16 @@ describe("readClaudeCodeTheme", () => {
     const p = readClaudeCodeTheme({ osHome: HOME, read })!
     expect(p.accent.toLowerCase()).toBe("#d77757")
   })
+
+  it.each(["custom:../credentials", "custom:../../a/b", "custom:a..\\b", "custom:/etc/passwd"])(
+    "rejects path-traversal Claude custom theme %s without reading the target",
+    (malicious) => {
+      const read = jest.fn((p: string) =>
+        p.endsWith("settings.json") ? JSON.stringify({ theme: malicious }) : '{"base":"light"}'
+      )
+      expect(readClaudeCodeTheme({ osHome: HOME, read })).toBeNull()
+      // Only settings.json was read — never the traversed theme path.
+      expect(read).toHaveBeenCalledTimes(1)
+    }
+  )
 })

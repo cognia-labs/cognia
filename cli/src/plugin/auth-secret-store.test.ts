@@ -153,10 +153,11 @@ it("two independent managers over one home refresh a rotated lineage once", asyn
     scopes: ["read"],
     expiresAt: "2000-01-01T00:00:00Z",
   })
-  expect(await Promise.all([first.getCredentials(ref), manager().getCredentials(ref)])).toEqual([
-    fresh,
-    fresh,
-  ])
+  const authority = await import("@/lib/execution/acting-authority")
+  const options = { credentialContext: { localAuthorization: authority.LOCAL_PERSON_RUN } } as const
+  expect(
+    await Promise.all([first.getCredentials(ref, options), manager().getCredentials(ref, options)])
+  ).toEqual([fresh, fresh])
   expect(provider.refresh).toHaveBeenCalledTimes(1)
 })
 

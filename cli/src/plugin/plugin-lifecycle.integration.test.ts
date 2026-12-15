@@ -24,7 +24,7 @@ import {
 } from "@/lib/plugin/lifecycle/contract"
 import { runtimeResumeStateOf } from "@/lib/plugin/lifecycle/runtime-state"
 
-import { pluginUpdate } from "../tui/runtime/plugin-controller"
+import { pluginInstall, pluginUpdate } from "../tui/runtime/plugin-controller"
 import { recordOrigin, getOrigin } from "./plugin-origins"
 import type { HostManager } from "./host"
 import type { TuiAction } from "../tui/state/types"
@@ -161,6 +161,52 @@ describe("plugin update — real refetch + origins store", () => {
     expect(origin?.fingerprint).toMatch(/^[0-9a-f]{64}$/)
     // Notice reports the bump.
     expect((actions[0] as { message: string }).message).toContain("v1.0.0 → v2.0.0")
+  })
+
+  it("reinstallation warns before replacing a live plugin and the next callback uses the new bytes", async () => {
+    const dir = path.join(home, ".cognia", "plugins", "demo.plugin")
+    nodeFs.mkdirSync(dir, { recursive: true })
+    const main = path.join(dir, "main.js")
+    nodeFs.writeFileSync(main, "module.exports = { read: () => 1 }")
+    nodeFs.writeFileSync(path.join(dir, "plugin.json"), manifestText("1.0.0"))
+    installFetch(() => ({
+      "plugin.json": manifestText("2.0.0"),
+      "": [
+        { type: "file", path: "plugin.json" },
+        { type: "file", path: "main.js" },
+      ],
+      "main.js": "module.exports = { read: () => 2 }",
+    }))
+    const { makeNodeFrontendImporter } = await import("./node-importer")
+    const load = makeNodeFrontendImporter()
+    let active = await load(main, "demo.plugin")
+    const { host, events } = recordingHost(home, "enabled")
+    const enable = host.enablePlugin
+    host.enablePlugin = async (id) => {
+      await enable(id)
+      active = await load(main, id)
+    }
+    const actions: TuiAction[] = []
+    const deps = {
+      home,
+      roots: [home],
+      dispatch: (a: TuiAction) => actions.push(a),
+      host: async () => host,
+    }
+    expect((active.read as () => number)()).toBe(1)
+    await pluginInstall("owner/repo", deps)
+    expect(actions[0]).toMatchObject({
+      overlay: { body: expect.stringContaining("already installed") },
+    })
+    await pluginInstall(`owner/repo --confirmed --pinned owner/repo@${HEAD_SHA}`, deps)
+    expect(events).toEqual([
+      "disable:demo.plugin",
+      "unload:demo.plugin",
+      "register:demo.plugin@2.0.0",
+      "enable:demo.plugin",
+    ])
+    expect((active.read as () => number)()).toBe(2)
+    expect(getOrigin(home, "demo.plugin")?.version).toBe("2.0.0")
   })
 
   it("check-all reports an available update for a stale origin", async () => {

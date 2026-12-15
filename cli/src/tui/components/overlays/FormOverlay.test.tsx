@@ -56,4 +56,32 @@ describe("FormOverlay", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
+
+  it("supports cursor movement, mid-string insertion, and Ctrl+U clear", () => {
+    let state: FormOverlayState = {
+      title: "Edit",
+      commandName: "settings",
+      activeField: 0,
+      fields: [
+        { spec: { name: "value", label: "Prompt", type: "string" }, value: "abcd", cursor: 4 },
+      ],
+    }
+    const onUpdate = (next: FormOverlayState) => {
+      state = next
+    }
+    const { rerender } = render(
+      <FormOverlay form={state} onUpdate={onUpdate} onSubmit={() => {}} onCancel={() => {}} />
+    )
+    fire("", { leftArrow: true })
+    rerender(
+      <FormOverlay form={state} onUpdate={onUpdate} onSubmit={() => {}} onCancel={() => {}} />
+    )
+    fire("X")
+    expect(state.fields[0].value).toBe("abcXd")
+    rerender(
+      <FormOverlay form={state} onUpdate={onUpdate} onSubmit={() => {}} onCancel={() => {}} />
+    )
+    fire("u", { ctrl: true })
+    expect(state.fields[0].value).toBe("d")
+  })
 })

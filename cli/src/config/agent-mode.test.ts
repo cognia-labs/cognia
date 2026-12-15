@@ -92,6 +92,20 @@ function memFs(files: Record<string, string>): ModeFs {
 }
 
 describe("discoverCustomAgentModes", () => {
+  it("rejects command aliases and ids altered by the picker before offering them", async () => {
+    const names = ["Off", "default", "NONE", "clear", " trim", "focus"]
+    const fs = memFs(
+      Object.fromEntries(
+        names.map((id) => [`/proj/.cognia/modes/${id}.json`, JSON.stringify({ name: id })])
+      )
+    )
+    const { modes, diagnostics } = await discoverCustomAgentModesWithDiagnostics(["/proj"], fs)
+    expect(modes.map((m) => m.id)).toEqual(["focus"])
+    expect(diagnostics).toHaveLength(5)
+    expect(diagnostics.every((row) => row.kind === "invalid")).toBe(true)
+    expect(resolveAgentMode("Off", [])?.id).toBe("general")
+  })
+
   it("parses *.json modes, deriving id from the filename stem", async () => {
     const fs = memFs({
       "/proj/.cognia/modes/reviewer.json": JSON.stringify({ name: "Reviewer", tools: ["grep"] }),
@@ -173,6 +187,10 @@ describe("CLI_BUILTIN_AGENT_MODES", () => {
 })
 
 describe("listAgentModes", () => {
+  it("shows just the built-in identity for a shadowed mode", () => {
+    const modes = listAgentModes([customModeToConfig("plan", { name: "Custom shadow" })])
+    expect(modes.filter((mode) => mode.id === "plan")).toEqual([resolveAgentMode("plan", [])])
+  })
   it("lists CLI built-ins first, then custom modes", () => {
     const custom = [customModeToConfig("reviewer", { name: "Reviewer" })]
     const all = listAgentModes(custom)
@@ -204,6 +222,28 @@ it("lets Plan constrain defaulted editing autonomy", () => {
 })
 
 describe("GUI ↔ CLI custom mode JSON interoperability (F11)", () => {
+  it("uses the GUI overrides consistently when flat aliases disagree, independent of key order", () => {
+    const mode = {
+      name: "Demo",
+      model: "a",
+      modelOverride: "b",
+      maxTokens: 2,
+      maxTokensOverride: 3,
+      temperature: 1,
+      temperatureOverride: 0,
+    }
+    for (const payload of [mode, Object.fromEntries(Object.entries(mode).reverse())]) {
+      expect(parseInteroperableModeJson(JSON.stringify(payload))).toMatchObject({
+        ok: true,
+        file: { model: "b", maxTokens: 3, temperature: 0 },
+      })
+    }
+  })
+  it("rejects invalid model overrides instead of silently using a conflicting flat field", () => {
+    expect(
+      parseInteroperableModeJson(JSON.stringify({ name: "Demo", model: "a", modelOverride: "  " }))
+    ).toMatchObject({ ok: false })
+  })
   it("loads a GUI exportMode envelope in the CLI and surfaces ignored GUI-only fields", async () => {
     const guiEnvelope = JSON.stringify({
       version: "1.0",

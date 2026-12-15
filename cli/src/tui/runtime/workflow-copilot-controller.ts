@@ -12,8 +12,6 @@
  * propose against; `useProposalStore` holds staged batches; `applyProposalOps` +
  * `replaceWorkflow` are the desktop's own apply+persist path.
  */
-import { liveQuery } from "dexie"
-
 import { createWorkflow, getWorkflow, replaceWorkflow } from "@/lib/db/workflows"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
 import { loadLastRunSummaryByStep } from "@/lib/workflow/runtime/last-run-summary"
@@ -26,9 +24,8 @@ import { useProposalStore } from "@/lib/workflow/editor/proposal-store"
 import type { ProposalOp } from "@/lib/workflow/editor/proposal-types"
 import type { VisualWorkflow, WorkflowRow } from "@/types/workflow/visual"
 
-import { ensureCliDb } from "../../db/bootstrap"
 import { ensurePluginRuntime } from "../../plugin/plugin-runtime"
-import { errorMessage } from "./shared"
+import { createDexieLiveWatch, dexieLiveQuerySubscribe, ensureDbOf, errorMessage } from "./shared"
 import { buildProposalDoc, type ProjectEdge } from "./workflow-proposal-doc"
 import type { DagNodeLike } from "./workflow-dag"
 import type { TuiAction } from "../state/types"
@@ -91,14 +88,11 @@ export interface CopilotDeps {
  */
 export type LastRunMirror = (workflowId: string, store: EditorStore) => () => void
 
-const defaultMirrorLastRun: LastRunMirror = (workflowId, store) => {
-  const subscription = liveQuery(() => loadLastRunSummaryByStep(workflowId)).subscribe({
-    next: (summaries) => store.getState().setLastRunByStepId(summaries),
-    // A failed read leaves the previous summaries; the next change retries.
-    error: () => undefined,
-  })
-  return () => subscription.unsubscribe()
-}
+const defaultMirrorLastRun: LastRunMirror = (workflowId, store) =>
+  createDexieLiveWatch<Awaited<ReturnType<typeof loadLastRunSummaryByStep>>>(
+    (next) => dexieLiveQuerySubscribe(() => loadLastRunSummaryByStep(workflowId), next),
+    (summaries) => store.getState().setLastRunByStepId(summaries)
+  ).stop
 
 /** Live mirrors by workflow id, stopped when copilot mode leaves the workflow. */
 const lastRunMirrors = new Map<string, () => void>()
@@ -108,7 +102,6 @@ function stopLastRunMirror(workflowId: string): void {
   lastRunMirrors.delete(workflowId)
 }
 
-const dbOf = (d: CopilotDeps) => d.ensureDb ?? (() => ensureCliDb())
 const createOf = (d: CopilotDeps) => d.create ?? createWorkflow
 const getOf = (d: CopilotDeps) => d.get ?? getWorkflow
 const replaceOf = (d: CopilotDeps) => d.replace ?? replaceWorkflow
@@ -170,7 +163,7 @@ function snapshotGraph(store: EditorStoreLike | null): {
 
 /** `/workflow create [name]` — start a new draft and enter copilot mode. */
 export async function copilotCreate(name: string, deps: CopilotDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   let row: WorkflowRow
   try {
     row = await createOf(deps)({ name: name.trim() || "Untitled workflow" })
@@ -193,7 +186,7 @@ export async function copilotEdit(id: string, deps: CopilotDeps): Promise<void> 
     deps.dispatch({ type: "NOTICE", message: "Usage: /workflow edit <id>" })
     return
   }
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const row = await getOf(deps)(id.trim())
   if (!row) {
     deps.dispatch({ type: "NOTICE", message: `Workflow ${id} not found.` })

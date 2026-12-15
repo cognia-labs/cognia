@@ -19,8 +19,7 @@ import {
   type ExecuteDeployedWorkflowInput,
 } from "@/lib/workflow/runtime/execution-authority"
 
-import { ensureCliDb } from "../../db/bootstrap"
-import { errorMessage } from "./shared"
+import { ensureDbOf, errorMessage } from "./shared"
 import { buildWorkflowDocument, formatRunDuration, runStatusIcon } from "./workflow-doc"
 import {
   buildInitialSteps,
@@ -60,10 +59,8 @@ function runLabel(r: WorkflowRunRow): string {
   return `${when} · ${dur}`
 }
 
-const dbOf = (d: WorkflowDeps) => d.ensureDb ?? (() => ensureCliDb())
-
 export async function workflowList(deps: WorkflowDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const rows = await (deps.list ?? listWorkflows)()
   if (rows.length === 0) {
     deps.dispatch({ type: "NOTICE", message: "No workflows found." })
@@ -82,7 +79,7 @@ export async function workflowList(deps: WorkflowDeps): Promise<void> {
 }
 
 export async function workflowRun(id: string, deps: WorkflowDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const wf = await (deps.get ?? getWorkflow)(id)
   if (!wf) {
     deps.dispatch({ type: "NOTICE", message: `Workflow ${id} not found.` })
@@ -167,7 +164,7 @@ export async function workflowRun(id: string, deps: WorkflowDeps): Promise<void>
 }
 
 export async function workflowInspect(id: string, deps: WorkflowDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const wf = await (deps.get ?? getWorkflow)(id)
   if (!wf) {
     deps.dispatch({ type: "NOTICE", message: `Workflow ${id} not found.` })
@@ -194,16 +191,37 @@ export async function workflowInspect(id: string, deps: WorkflowDeps): Promise<v
   // mounted. Teardown rides the runtime abort signal (Esc/cancel) so we add no
   // App.tsx wiring and never leak the subscription.
   if (deps.signal?.aborted) return
+  // Stop any previously active inspect watcher before starting a new one so
+  // repeated opens never accumulate leaked Dexie liveQuery subscriptions (P63).
+  stopActiveWorkflowInspectWatch()
   const watch = startRunsWatch({
     workflowId: id,
     ...(deps.subscribeRuns ? { subscribe: deps.subscribeRuns } : {}),
     onRuns: open,
   })
-  deps.signal?.addEventListener("abort", () => watch.stop(), { once: true })
+  activeWorkflowInspectWatch = watch
+  deps.signal?.addEventListener(
+    "abort",
+    () => {
+      if (activeWorkflowInspectWatch === watch) activeWorkflowInspectWatch = null
+      watch.stop()
+    },
+    { once: true }
+  )
+}
+
+let activeWorkflowInspectWatch: { stop(): void } | null = null
+
+/** Explicitly stop the live workflow-inspect subscription (e.g. on overlay close, P63). */
+export function stopActiveWorkflowInspectWatch(): void {
+  if (!activeWorkflowInspectWatch) return
+  const w = activeWorkflowInspectWatch
+  activeWorkflowInspectWatch = null
+  w.stop()
 }
 
 export async function workflowRuns(id: string, deps: WorkflowDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const wf = await (deps.get ?? getWorkflow)(id)
   if (!wf) {
     deps.dispatch({ type: "NOTICE", message: `Workflow ${id} not found.` })
@@ -237,7 +255,7 @@ export async function workflowRuns(id: string, deps: WorkflowDeps): Promise<void
  * snapshot + persisted event log (reusing `foldRunEvents` + the doc builders).
  */
 export async function workflowReplay(runId: string, deps: WorkflowDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const run = await (deps.getRun ?? getWorkflowRun)(runId)
   if (!run) {
     deps.dispatch({ type: "NOTICE", message: `Run ${runId} not found.` })

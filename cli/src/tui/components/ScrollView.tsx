@@ -16,8 +16,8 @@
  * everything, no clip) when a ref isn't laid out yet — e.g. under the jsdom test
  * mock where there is no real Yoga layout.
  */
-import React, { useEffect, useRef } from "react"
-import { Box, measureElement, type DOMElement } from "ink"
+import React, { useCallback, useEffect, useRef } from "react"
+import { Box, measureElement, useBoxMetrics, type DOMElement } from "ink"
 
 /** Measured row-height of an Ink node, or 0 when it isn't laid out yet (no ref
  * on the first commit, or the jsdom test mock with no real Yoga layout). */
@@ -45,11 +45,22 @@ export function ScrollView({
   const contentRef = useRef<DOMElement | null>(null)
 
   // Set both the internal ref (for measurement) and the optional external one
-  // (for the App's click hit-test) from the single Box node.
-  const setContent = (node: DOMElement | null) => {
-    contentRef.current = node
-    if (externalContentRef) externalContentRef.current = node
-  }
+  // (for the App's click hit-test) from the single Box node. Stable, so React
+  // keeps it attached across commits: a fresh callback is detached and
+  // re-attached on every commit, and Ink's layout listeners run in between.
+  const setContent = useCallback(
+    (node: DOMElement | null) => {
+      contentRef.current = node
+      if (externalContentRef) externalContentRef.current = node
+    },
+    [externalContentRef]
+  )
+
+  // A child that re-renders on its own (Inflight's paced streaming reveal)
+  // changes the content height without re-rendering this pane. Ink's box
+  // metrics follow every layout commit, so tracking the content box re-renders
+  // the pane, and runs the measure below, whenever that height moves.
+  useBoxMetrics(contentRef)
 
   // Runs after every render (no deps): re-measure so streamed output and window
   // resizes keep the offset accurate. `onMeasure` ignores unchanged values, so

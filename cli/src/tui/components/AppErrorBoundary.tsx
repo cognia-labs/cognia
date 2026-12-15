@@ -23,6 +23,8 @@ import { useCriticalInput } from "../input/input-router"
 export interface AppErrorBoundaryProps {
   children: React.ReactNode
   locale?: CliLocale
+  /** Active session id getter so pressing `r` restores the crashed session (P06). */
+  getSessionId?: () => string | undefined
   /** Called once per caught error with the error + the React component stack
    * (which React may report as null). */
   onCrash?: (error: Error, componentStack?: string | null) => void
@@ -34,6 +36,8 @@ interface AppErrorBoundaryState {
   error: Error | null
   /** Bumped on reset so `children` fully remount from scratch. */
   resetKey: number
+  /** Session id captured right before reset so the remounted App can `/resume` it (P06). */
+  recoverSessionId?: string
 }
 
 export class AppErrorBoundary extends React.Component<
@@ -55,9 +59,14 @@ export class AppErrorBoundary extends React.Component<
       this.props.onReset()
       return
     }
+    const recoverSessionId = this.props.getSessionId?.()
     // Clear the error AND bump the remount key so the child subtree is rebuilt
-    // from a clean slate (re-rendering the same tree would just re-throw).
-    this.setState((s) => ({ error: null, resetKey: s.resetKey + 1 }))
+    // and automatically resumes the active session (P06).
+    this.setState((s) => ({
+      error: null,
+      resetKey: s.resetKey + 1,
+      recoverSessionId,
+    }))
   }
 
   render(): React.ReactNode {
@@ -68,8 +77,16 @@ export class AppErrorBoundary extends React.Component<
         </CliI18nProvider>
       )
     }
+    const content =
+      this.state.recoverSessionId &&
+      React.isValidElement<{ initialCommand?: string; initialPrompt?: string }>(this.props.children)
+        ? React.cloneElement(this.props.children, {
+            initialCommand: `/resume ${this.state.recoverSessionId}`,
+            initialPrompt: undefined,
+          })
+        : this.props.children
     // `key` forces a full remount when reset is pressed.
-    return <React.Fragment key={this.state.resetKey}>{this.props.children}</React.Fragment>
+    return <React.Fragment key={this.state.resetKey}>{content}</React.Fragment>
   }
 }
 

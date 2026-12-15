@@ -35,6 +35,10 @@ export interface ImageDeps {
   model: string
   /** Resolves the Anthropic API key for the OCR fallback. */
   anthropicKey?: () => string | null
+  /** Optional OpenAI API key for multi-provider OCR fallback (P72). */
+  openaiKey?: () => string | null
+  /** Optional Google/Gemini API key for multi-provider OCR fallback (P72). */
+  geminiKey?: () => string | null
   /** Injectable image-block encoder; defaults to the real `encodeImageBlock`. */
   encodeImageBlock?: (ref: string, cwd: string) => ImageBlock | null
   readFileBytes?: (absPath: string) => ArrayBuffer
@@ -87,11 +91,20 @@ export async function resolveImageRef(
   } catch {
     return { kind: "failed" }
   }
+  // Guardrail against oversized raw images exceeding provider limits (20 MiB, P72).
+  if (data.byteLength > 20 * 1024 * 1024) {
+    return { kind: "failed", reason: "image-too-large" }
+  }
 
   const runOcr =
     deps.runOcr ??
     ((d: ArrayBuffer, mime: string) =>
-      ocrExtractText(d, mime, { anthropicKey: deps.anthropicKey ?? (() => null) }))
+      ocrExtractText(d, mime, {
+        anthropicKey: deps.anthropicKey ?? (() => null),
+        ...(deps.openaiKey ? { openaiKey: deps.openaiKey } : {}),
+        ...(deps.geminiKey ? { geminiKey: deps.geminiKey } : {}),
+        preferredProvider: deps.provider,
+      }))
   const ocr = await runOcr(data, mediaType)
   if (ocr.ok) return { kind: "text", text: `<file path="${ref}">\n${ocr.text}\n</file>` }
   return { kind: "failed", reason: ocr.reason }

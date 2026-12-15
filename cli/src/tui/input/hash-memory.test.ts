@@ -7,8 +7,8 @@ describe("parseHashMemory", () => {
     expect(parseHashMemory("#   spaced   ")).toBe("spaced")
   })
 
-  it("captures a multi-line fact", () => {
-    expect(parseHashMemory("# line one\nline two")).toBe("line one\nline two")
+  it("does not hijack pasted multi-line Markdown headings (P32)", () => {
+    expect(parseHashMemory("# Heading\nline two")).toBeNull()
   })
 
   it("does not hijack a heading with no space (sent to the model)", () => {

@@ -14,14 +14,10 @@ import chalk from "chalk"
 import { highlight, type Theme } from "cli-highlight"
 import { supportsLanguage } from "cli-highlight"
 
+import { isNoColorEnv } from "../theme/resolve"
 import type { ThemePalette } from "../theme/palette"
 
-const ANSI_RE = /\[[0-9;]*m/g
-
-/** Remove ANSI color escapes — used for width measurement and test assertions. */
-export function stripAnsi(s: string): string {
-  return s.replace(ANSI_RE, "")
-}
+export { stripAnsi } from "./width"
 
 /** Named ANSI chalk styles, for palette values that are colour keywords. */
 const NAMED: Record<string, (s: string) => string> = {
@@ -223,12 +219,63 @@ export function paletteCodeTheme(palette: ThemePalette): Theme | undefined {
  */
 export function highlightCode(code: string, lang?: string, theme?: Theme): string {
   if (!code) return ""
+  if (isNoColorEnv()) return code
   try {
     const language = lang && supportsLanguage(lang) ? lang : undefined
     return highlight(code, { language, ignoreIllegals: true, ...(theme ? { theme } : {}) })
   } catch {
     return code
   }
+}
+
+/**
+ * Split an ANSI-styled multiline string into per-line strings while closing
+ * active SGR codes at each line break and re-opening them on the next line.
+ * Keeps multi-line comments, template strings, and docstrings properly coloured
+ * after per-line splitting (P19).
+ */
+export function splitAnsiLines(ansi: string): string[] {
+  const rawLines = ansi.split("\n")
+  if (rawLines.length <= 1) return rawLines
+  const out: string[] = []
+  let activeCodes: string[] = []
+  const tokenRe = /\u001b\[([0-9;]*)m/g
+
+  for (const line of rawLines) {
+    const prefix = activeCodes.join("")
+    tokenRe.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = tokenRe.exec(line)) !== null) {
+      const params = match[1] === "" ? ["0"] : match[1].split(";")
+      if (params.includes("0")) {
+        activeCodes = []
+      } else if (params.includes("39")) {
+        activeCodes = activeCodes.filter((c) => !/^\u001b\[(?:3[0-8]|9[0-7])/.test(c))
+      } else if (params.includes("49")) {
+        activeCodes = activeCodes.filter((c) => !/^\u001b\[(?:4[0-8]|10[0-7])/.test(c))
+      } else {
+        activeCodes.push(match[0])
+      }
+    }
+    const suffix = activeCodes.length > 0 ? "\u001b[0m" : ""
+    out.push(`${prefix}${line}${suffix}`)
+  }
+  return out
+}
+
+/**
+ * Highlight an entire fenced code block in one pass so highlight.js keeps
+ * multi-line lexer state (block comments, template literals, Python docstrings),
+ * then split into per-line ANSI-balanced strings (P19).
+ */
+export function highlightBlockLines(code: string, lang?: string, theme?: Theme): string[] {
+  if (!code) return [""]
+  const rawCount = code.split("\n").length
+  const highlighted = highlightCode(code, lang, theme)
+  const split = splitAnsiLines(highlighted)
+  // Guard against a trailing newline added/removed by the highlighter.
+  if (split.length > rawCount && split[split.length - 1] === "") split.pop()
+  return split.length === rawCount ? split : code.split("\n")
 }
 
 /**
@@ -285,7 +332,13 @@ const RESET_FG = "[39m"
  * back to `color`, so plain spans take the role colour while highlighted tokens
  * keep their own. An unknown colour returns the text untouched.
  */
-export function tintAnsi(text: string, color: string): string {
+export function tintAnsi(
+  text: string,
+  color: string,
+  env: Record<string, string | undefined> = process.env
+): string {
+  // Honour NO_COLOR (https://no-color.org, P37).
+  if (isNoColorEnv(env)) return text
   const code = fgCode(color)
   if (!code) return text
   const open = `${OPEN_FG}${code}m`

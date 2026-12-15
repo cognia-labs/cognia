@@ -1,5 +1,29 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react"
-import { useInput, type Key } from "ink"
+import { useInput, useStdin, type Key } from "ink"
+import { extractSgrMouseSequences } from "./mouse"
+
+const EMPTY_KEY: Key = {
+  upArrow: false,
+  downArrow: false,
+  leftArrow: false,
+  rightArrow: false,
+  pageDown: false,
+  pageUp: false,
+  home: false,
+  end: false,
+  return: false,
+  escape: false,
+  ctrl: false,
+  shift: false,
+  tab: false,
+  backspace: false,
+  delete: false,
+  meta: false,
+  super: false,
+  hyper: false,
+  capsLock: false,
+  numLock: false,
+}
 
 export type TuiInputHandler = (input: string, key: Key) => boolean
 type CapturedInputHandler = (input: string, key: Key) => void
@@ -31,6 +55,39 @@ interface InputRouterContextValue {
 
 const InputRouterContext = createContext<InputRouterContextValue | null>(null)
 
+function installSgrMouseTap(stream: unknown, onMouse: (sequence: string) => void): () => void {
+  const candidate = stream as { read?: (size?: number) => string | Buffer | null } | undefined
+  if (!candidate || typeof candidate.read !== "function") return () => {}
+  const origRead = candidate.read.bind(candidate)
+  let carry = ""
+  const tappedRead = (size?: number): string | Buffer | null => {
+    while (true) {
+      const chunk = origRead(size)
+      if (chunk === null) return null
+      const isBuffer = Buffer.isBuffer(chunk)
+      const str = isBuffer ? chunk.toString("utf8") : String(chunk)
+      if (!carry && !str.includes("\x1b[<")) return chunk
+      const parsed = extractSgrMouseSequences(str, carry)
+      carry = parsed.carry
+      for (const seq of parsed.mouse) {
+        onMouse(seq)
+      }
+      if (parsed.text.length > 0) {
+        return isBuffer ? Buffer.from(parsed.text, "utf8") : parsed.text
+      }
+      // Only mouse bytes arrived in this chunk; keep draining `origRead` so
+      // Ink's `while ((chunk = stdin.read()) !== null)` does not stall if
+      // another chunk is already buffered.
+    }
+  }
+  candidate.read = tappedRead
+  return () => {
+    if (candidate.read === tappedRead) {
+      candidate.read = origRead
+    }
+  }
+}
+
 export function TuiInputProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const routes = useRef(new Map<symbol, RouteRegistration>())
   const sequence = useRef(0)
@@ -42,14 +99,25 @@ export function TuiInputProvider({ children }: { children: React.ReactNode }): R
     }
   }, [])
 
-  useInput((input, key) => {
+  const dispatchRoute = useCallback((input: string, key: Key) => {
     const ordered = [...routes.current.values()]
       .filter((route) => route.active)
       .sort((a, b) => b.priority - a.priority || b.sequence - a.sequence)
     for (const route of ordered) {
       if (route.handler(input, key)) break
     }
-  })
+  }, [])
+
+  useInput(dispatchRoute)
+
+  // Ink ≥8 drops unrecognized CSI sequences (including SGR mouse reports
+  // `ESC[<b;col;row(M|m)`) before `useInput`. Tap `stdin.read()` in paused mode
+  // (never attaching a `data` listener) so SGR mouse events still reach routes
+  // without interfering with Ink's `readable` loop or keyboard/paste parsing.
+  const { stdin } = useStdin()
+  useEffect(() => {
+    return installSgrMouseTap(stdin, (seq) => dispatchRoute(seq, EMPTY_KEY))
+  }, [stdin, dispatchRoute])
 
   const value = useMemo(() => ({ register }), [register])
   return <InputRouterContext.Provider value={value}>{children}</InputRouterContext.Provider>
@@ -91,15 +159,15 @@ export function useTuiInput(
 }
 
 function useCapturedInput(
-  handler: CapturedInputHandler,
+  handler: CapturedInputHandler | TuiInputHandler,
   priority: number,
   options: CapturedInputOptions = {}
 ): void {
   useTuiInput(
     (input, key) => {
       if (options.shouldHandle && !options.shouldHandle(input, key)) return false
-      handler(input, key)
-      return true
+      const handled = handler(input, key)
+      return priority !== TUI_INPUT_PRIORITY.global || handled !== false
     },
     { priority, ...(options.isActive === undefined ? {} : { isActive: options.isActive }) }
   )
@@ -132,9 +200,9 @@ export function useComposerInput(
   )
 }
 
-/** Global shortcuts intentionally fall through to the focused composer. */
+/** A global hit test can decline a key or click after inspecting its target. */
 export function useGlobalInput(
-  handler: CapturedInputHandler,
+  handler: CapturedInputHandler | TuiInputHandler,
   options: CapturedInputOptions = {}
 ): void {
   useCapturedInput(handler, TUI_INPUT_PRIORITY.global, options)

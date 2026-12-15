@@ -233,6 +233,8 @@ export async function stageFromGithubRef(
       await fs.mkdir(pluginsRoot(deps.home), { recursive: true })
       const previous = `${staging}.previous`
       const hadPrevious = await fs.exists(destRoot)
+      // Last cancellable point, after host quiescence and asynchronous filesystem checks.
+      signal?.throwIfAborted()
       if (hadPrevious) await fs.rename(destRoot, previous)
       try {
         await fs.rename(staging, destRoot)

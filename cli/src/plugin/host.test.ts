@@ -100,6 +100,7 @@ describe("registerDiskPlugins", () => {
       disabled: new Set<string>(),
       notify: () => {},
     })
+    expect(mgr.enablePlugin).toHaveBeenCalledWith("demo", "startup")
     expect(mgr.events).toEqual([
       "register:demo@/home/u/.cognia/plugins/demo",
       "load:demo",
@@ -127,6 +128,24 @@ describe("registerDiskPlugins", () => {
       notify: () => {},
     })
     expect(mgr.events).toEqual([])
+  })
+
+  it("shows the per-id approval command on startup without enabling the unapproved plugin", async () => {
+    const mgr = fakeManager()
+    mgr.loadPlugin = jest.fn(async () => {
+      throw Object.assign(new Error("open the Permissions tab"), {
+        name: "PluginFrontendTrustError",
+      })
+    })
+    const notify = jest.fn()
+    await registerDiskPlugins({
+      manager: mgr,
+      discover: async () => [entry("demo", "/d")],
+      disabled: new Set(),
+      notify,
+    })
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining("/plugin trust frontend demo"))
+    expect(mgr.enablePlugin).not.toHaveBeenCalled()
   })
 
   it("notifies and continues when a plugin fails to load", async () => {

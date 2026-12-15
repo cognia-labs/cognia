@@ -352,7 +352,7 @@ it("renders minimal-width frames, unbounded nested blocks, and one target per st
 
 it("fits long nested content in real Ink and fullscreen rendering at narrow widths", () => {
   // The usual Ink mock cannot exercise Yoga's marker/body width allocation.
-  const dir = mkdtempSync(join(process.cwd(), "node_modules/.markdown-render-test-"))
+  const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.markdown-render-test-"))
   const outfile = join(dir, "render.mjs")
   const raw =
     "- [x] first task with a long explanation\n\n  continuation\n\n  > - [ ] quoted task\n  >\n  > ~~~diff file.patch\n  > -old\n  > +new\n  > ~~~\n\n| A | B |\n| --- | --- |\n| alpha | beta |\n\n![map](./map.png)"
@@ -363,15 +363,12 @@ it("fits long nested content in real Ink and fullscreen rendering at narrow widt
         "--input-type=module",
         "-e",
         `
-      import {build} from 'esbuild';
+      import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs';
       import {renderToString} from 'ink';
       import React from 'react';
       import assert from 'node:assert/strict';
       import {pathToFileURL} from 'node:url';
-      await build({
-        stdin: {contents: "export {Markdown} from './cli/src/tui/components/Markdown'; export {VirtualizedTranscript} from './cli/src/tui/components/VirtualizedTranscript';", resolveDir: process.cwd()},
-        bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile: ${JSON.stringify(outfile)}, logLevel: 'silent'
-      });
+      await bundleInkProbe(${JSON.stringify(outfile)}, "export {Markdown} from './cli/src/tui/components/Markdown'; export {VirtualizedTranscript} from './cli/src/tui/components/VirtualizedTranscript';");
       const {Markdown, VirtualizedTranscript} = await import(pathToFileURL(${JSON.stringify(outfile)}).href);
       const raw = ${JSON.stringify(raw)};
       for (const columns of [10, 20, 40, 80]) {

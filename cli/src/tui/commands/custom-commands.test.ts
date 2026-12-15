@@ -2,11 +2,12 @@ import path from "node:path"
 import os from "node:os"
 import nodeFs from "node:fs/promises"
 import {
+  activateCustomCommands,
   loadCustomCommandDescriptors,
-  registerCustomCommands,
   __resetCustomCommandsForTesting,
   type CommandFs,
 } from "./custom-commands"
+import { getCommand, listCommands } from "./registry"
 import type { CommandContext } from "./types"
 
 const CWD = path.join(path.sep, "proj")
@@ -93,7 +94,8 @@ describe("loadCustomCommandDescriptors", () => {
       (await loadCustomCommandDescriptors({ cwd: CWD, osHome: HOME, fs })).map((d) => [d.name, d])
     )
     expect(map.get("hidden1")?.hidden).toBe(true)
-    expect(map.get("hidden2")?.hidden).toBe(true)
+    // `disable-model-invocation: true` restricts only the model, NOT user invocation (P43).
+    expect(map.get("hidden2")?.hidden).toBeUndefined()
     expect(map.get("shown")?.hidden).toBeUndefined()
   })
 
@@ -164,43 +166,67 @@ describe("loadCustomCommandDescriptors", () => {
   })
 })
 
-describe("registerCustomCommands", () => {
+describe("activateCustomCommands", () => {
   beforeEach(() => __resetCustomCommandsForTesting())
+  afterAll(() => __resetCustomCommandsForTesting())
 
-  it("registers discovered commands and returns them", async () => {
-    const fs = memFs({ [path.join(claudeDir(CWD), "hello.md")]: "hi" })
-    const registered: string[] = []
-    const added = await registerCustomCommands({
-      cwd: CWD,
-      osHome: HOME,
-      fs,
-      isTaken: () => false,
+  const expand = (name: string, args = "") =>
+    getCommand(name)?.handler?.({ args } as CommandContext)
+
+  it("makes the project's commands resolvable and skips a built-in's name", async () => {
+    const fs = memFs({
+      [path.join(claudeDir(CWD), "hello.md")]: "hi $ARGUMENTS",
+      [path.join(claudeDir(CWD), "help.md")]: "hijack",
     })
-    registered.push(...added.map((d) => d.name))
-    // NOTE: registerCommand mutates the real registry; assert on the returned list.
-    expect(registered).toContain("hello")
+    const active = await activateCustomCommands({ cwd: CWD, osHome: HOME, fs })
+    // Built-in collision (`help.md`) is disambiguated as `project:help` rather than dropped (P43).
+    expect(active.map((d) => d.name)).toEqual(["hello", "project:help"])
+    expect(expand("hello", "there")).toEqual({ kind: "send", prompt: "hi there" })
+    expect(getCommand("help")?.category).not.toBe("custom")
+    expect(getCommand("project:help")?.category).toBe("custom")
+    expect(listCommands().filter((c) => c.name === "hello")).toHaveLength(1)
   })
 
-  it("skips a command whose name collides with a built-in (never throws)", async () => {
-    const fs = memFs({ [path.join(claudeDir(CWD), "goal.md")]: "hijack" })
-    const added = await registerCustomCommands({
-      cwd: CWD,
-      osHome: HOME,
-      fs,
-      isTaken: (name) => name === "goal",
+  it("expands the template of the project on screen, A → B → A (S07)", async () => {
+    const alpha = path.join(path.sep, "alpha")
+    const beta = path.join(path.sep, "beta")
+    const fs = memFs({
+      [path.join(claudeDir(alpha), "myreview.md")]: "from Alpha",
+      [path.join(claudeDir(beta), "myreview.md")]: "from Beta",
+      [path.join(claudeDir(beta), "betaonly.md")]: "beta",
     })
-    expect(added).toHaveLength(0)
+    await activateCustomCommands({ cwd: alpha, osHome: HOME, fs })
+    expect(expand("myreview")).toEqual({ kind: "send", prompt: "from Alpha" })
+    await activateCustomCommands({ cwd: beta, osHome: HOME, fs })
+    expect(expand("myreview")).toEqual({ kind: "send", prompt: "from Beta" })
+    await activateCustomCommands({ cwd: alpha, osHome: HOME, fs })
+    expect(expand("myreview")).toEqual({ kind: "send", prompt: "from Alpha" })
+    expect(getCommand("betaonly")).toBeUndefined()
   })
 
-  it("is idempotent — a second call registers nothing", async () => {
-    const fs = memFs({ [path.join(claudeDir(CWD), "once.md")]: "x" })
-    await registerCustomCommands({ cwd: CWD, osHome: HOME, fs, isTaken: () => false })
-    const second = await registerCustomCommands({
-      cwd: CWD,
-      osHome: HOME,
-      fs,
-      isTaken: () => false,
+  it("never installs a scan that lands after another project was activated", async () => {
+    const alpha = path.join(path.sep, "alpha")
+    const beta = path.join(path.sep, "beta")
+    const files = memFs({
+      [path.join(claudeDir(alpha), "slow.md")]: "alpha",
+      [path.join(claudeDir(beta), "fast.md")]: "beta",
     })
-    expect(second).toEqual([])
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const slowFs: CommandFs = {
+      ...files,
+      async exists(p) {
+        if (p.startsWith(alpha)) await gate
+        return files.exists(p)
+      },
+    }
+    const first = activateCustomCommands({ cwd: alpha, osHome: HOME, fs: slowFs })
+    await activateCustomCommands({ cwd: beta, osHome: HOME, fs: slowFs })
+    release()
+    expect(await first).toEqual([])
+    expect(getCommand("slow")).toBeUndefined()
+    expect(expand("fast")).toEqual({ kind: "send", prompt: "beta" })
   })
 })

@@ -1,7 +1,7 @@
 /**
  * Sidecar bootstrap: spawn `node claude-host.mjs`, wrap it in a
- * {@link StdioTransport}, install that as the process-wide transport, and wait
- * for the sidecar's `ready` line. After this resolves, the desktop's
+ * {@link StdioTransport}, and wait for the sidecar's `ready` line. Once
+ * `./shared-sidecar` forwards the process transport to it, the desktop's
  * `runAndCaptureAssistantReply` loop runs unchanged against the local sidecar.
  *
  * `spawn` is injectable so the wiring unit-tests without launching Node.
@@ -16,7 +16,6 @@ import { StringDecoder } from "node:string_decoder"
 import { stripVTControlCharacters } from "node:util"
 import { fileURLToPath } from "node:url"
 
-import { setTransport } from "@/lib/tauri"
 import { setExtensionHostFileReader } from "@/lib/browser/extension-engine"
 import { redactCredentialText } from "@/lib/security/redact-credentials"
 import { DEFAULT_REDACTION_KEYS } from "@/packages/logging/src/redaction-patterns"
@@ -96,8 +95,6 @@ export interface BootstrapOptions {
   execPath?: string
   /** `host_rpc` handlers. Defaults to {@link cliHostRpcHandlers}. */
   hostRpc?: Readonly<Record<string, HostRpcHandler>>
-  /** Runtime-service authority, bound to this sidecar's logical session. */
-  workerToolAdmission?: { sessionId: string; admit: WorkerToolAdmitter }
 }
 
 export interface SidecarBootstrap {
@@ -406,21 +403,23 @@ function startupDiagnostics(stderr: SpawnedChild["stderr"], env: NodeJS.ProcessE
  */
 export function cliHostRpcHandlers(
   resolvePortEnv: (cwd: string) => Promise<Record<string, string>> = resolveWorkspacePortEnv,
-  worker?: BootstrapOptions["workerToolAdmission"]
+  /** The runtime-service authority of the session a call names, if it has one. */
+  admitterFor?: (sessionId: string) => WorkerToolAdmitter | undefined
 ): Readonly<Record<string, HostRpcHandler>> {
   return Object.freeze({
     ...CLI_HOST_RPC_HANDLERS,
     "worker.admitTool": (params: unknown) => {
-      if (!worker || !params || typeof params !== "object") return { allowed: false }
+      if (!params || typeof params !== "object") return { allowed: false }
       const { sessionId, toolName, toolUseId } = params as Record<string, unknown>
+      const admit = typeof sessionId === "string" ? admitterFor?.(sessionId) : undefined
       if (
-        sessionId !== worker.sessionId ||
+        !admit ||
         typeof toolName !== "string" ||
         !toolName ||
         (toolUseId !== undefined && typeof toolUseId !== "string")
       )
         return { allowed: false }
-      return worker.admit(sessionId)
+      return admit(sessionId as string)
     },
     "workspace.portEnv": async (params: unknown) => {
       const cwd =
@@ -434,7 +433,11 @@ export function cliHostRpcHandlers(
   })
 }
 
-/** Spawn the sidecar, install the StdioTransport, and await readiness. */
+/**
+ * Spawn a sidecar and await readiness. Sessions do not call this: they lease
+ * the process's one sidecar through `acquireCliSidecar` (`./shared-sidecar`),
+ * which makes it the transport the shared execution layer uses.
+ */
 export async function bootstrapSidecar(opts: BootstrapOptions = {}): Promise<SidecarBootstrap> {
   const env = opts.env ?? process.env
   const packaged = opts.packaged ?? isPackaged()
@@ -455,9 +458,8 @@ export async function bootstrapSidecar(opts: BootstrapOptions = {}): Promise<Sid
   })
   const diagnostics = startupDiagnostics(child.stderr, env)
   const transport = new StdioTransport(toHandle(child), {
-    hostRpc: opts.hostRpc ?? cliHostRpcHandlers(undefined, opts.workerToolAdmission),
+    hostRpc: opts.hostRpc ?? cliHostRpcHandlers(),
   })
-  setTransport(transport)
   setExtensionHostFileReader(async (file) => new Uint8Array(await fs.promises.readFile(file)))
   installCodeSearchBackend()
 

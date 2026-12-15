@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { createMentionProviders, skillMentionSlug } from "./providers"
+import { createMentionProviders, skillMentionSlug, skillScanOptionsOf } from "./providers"
 import type { Skill } from "@cognia/agent-config-types"
 import type { DirEntry } from "../commands/file-completer"
 import type { AgentSummary } from "../../agent/discover-agents"
@@ -57,6 +57,41 @@ describe("skillMentionSlug", () => {
     expect(skillMentionSlug(skill({ id: "legacy_custom", canonicalId: undefined }))).toBe(
       "legacy_custom"
     )
+    expect(skillMentionSlug(skill({ id: "legacy_custom", canonicalId: "   " }))).toBe(
+      "legacy_custom"
+    )
+  })
+})
+
+describe("skillScanOptionsOf", () => {
+  it("builds scan options with default cwd and external reuse", () => {
+    expect(
+      skillScanOptionsOf({
+        home: "/home/.cognia",
+        osHome: "/home",
+        skillDirs: ["/custom"],
+      })
+    ).toEqual({
+      cwd: ".",
+      home: "/home/.cognia",
+      osHome: "/home",
+      customDirs: ["/custom"],
+      external: true,
+    })
+    expect(
+      skillScanOptionsOf({
+        cwd: "/proj",
+        home: "/home/.cognia",
+        osHome: "/home",
+        externalSkills: false,
+      })
+    ).toEqual({
+      cwd: "/proj",
+      home: "/home/.cognia",
+      osHome: "/home",
+      customDirs: undefined,
+      external: false,
+    })
   })
 })
 

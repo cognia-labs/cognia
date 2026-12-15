@@ -57,12 +57,18 @@ function guardedFs(files: Record<string, number>) {
 }
 
 describe("diskReportTargets", () => {
-  it("lists the three config-home directories, plus the build dirs inside a checkout", () => {
-    expect(diskReportTargets(HOME).map((t) => t.label)).toEqual(["Sessions", "Logs", "Checkpoints"])
+  it("lists the config-home directories, plus the build dirs inside a checkout", () => {
+    expect(diskReportTargets(HOME).map((t) => t.label)).toEqual([
+      "Sessions",
+      "Logs",
+      "Checkpoints",
+      "Plugins",
+    ])
     expect(diskReportTargets(HOME, process.cwd()).map((t) => t.path)).toEqual([
       `${HOME}/sessions`,
       `${HOME}/logs`,
       `${HOME}/checkpoints`,
+      `${HOME}/plugins`,
       path.join(process.cwd(), "cli/dist"),
       path.join(process.cwd(), "target"),
     ])
@@ -78,9 +84,10 @@ describe("diskReportTargets", () => {
         "Sessions",
         "Logs",
         "Checkpoints",
+        "Plugins",
       ])
       fs.writeFileSync(path.join(root, "package.json"), "{broken")
-      expect(diskReportTargets(HOME, root)).toHaveLength(3)
+      expect(diskReportTargets(HOME, root)).toHaveLength(4)
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
@@ -88,9 +95,34 @@ describe("diskReportTargets", () => {
 
   it("passes shell metacharacters literally in every printed path", () => {
     const home = '/tmp/doctor $HOME `echo injected` $(echo injected) \' "quoted"'
-    for (const entry of diskReportTargets(home).filter((entry) => entry.label !== "Sessions")) {
-      const command = entry.reclaim!.replace(/^rm -rf(?: --)? /, "printf '%s' ")
+    for (const entry of diskReportTargets(home)) {
+      const command = entry
+        .reclaim!.replace(/^rm -rf(?: --)? /, "printf '%s' ")
+        .replace(/^find (.*) -type f .*$/, "printf '%s' $1")
       expect(execFileSync("/bin/sh", ["-c", command], { encoding: "utf8" })).toBe(entry.path)
+    }
+  })
+
+  it("names the session files the advice would remove, not another store's (R09)", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-sessions-"))
+    try {
+      const sessions = path.join(home, "sessions")
+      fs.mkdirSync(sessions)
+      const old = path.join(sessions, "old.jsonl")
+      const link = path.join(sessions, "old.external.json")
+      fs.writeFileSync(old, "{}\n")
+      fs.writeFileSync(link, "{}")
+      fs.writeFileSync(path.join(sessions, "recent.jsonl"), "{}\n")
+      const longAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000)
+      for (const file of [old, link]) fs.utimesSync(file, longAgo, longAgo)
+      const entry = diskReportTargets(home).find((target) => target.label === "Sessions")!
+      expect(entry.reclaim).not.toContain("sdk")
+      const listed = execFileSync("/bin/sh", ["-c", entry.reclaim!.replace(/\s+#.*$/, "")], {
+        encoding: "utf8",
+      })
+      expect(listed.trim().split("\n").sort()).toEqual([link, old].sort())
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
     }
   })
 
@@ -137,12 +169,13 @@ describe("buildDiskReport", () => {
       ["Sessions", 1000],
       ["Logs", 5000],
       ["Checkpoints", undefined],
+      ["Plugins", undefined],
       ["CLI build", undefined],
       ["Cargo target", 4_000_000],
     ])
     // An absent directory has nothing to reclaim, so it carries no command.
     expect(report.entries[2]!.reclaim).toBeUndefined()
-    expect(report.entries[4]!.reclaim).toBe(
+    expect(report.entries[5]!.reclaim).toBe(
       `cargo clean --manifest-path '${path.join(process.cwd(), "Cargo.toml")}'`
     )
   })

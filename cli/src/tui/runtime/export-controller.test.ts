@@ -1,7 +1,12 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { appendTranscript } from "../../agent/transcript"
+import {
+  appendTranscript,
+  createTransientTranscriptFs,
+  TranscriptSnapshots,
+  writeTranscript,
+} from "../../agent/transcript"
 import { exportSession } from "./export-controller"
 import type { TranscriptEntry } from "../../agent/transcript"
 import type { TuiAction } from "../state/types"
@@ -29,6 +34,37 @@ const sample: TranscriptEntry[] = [
 ]
 
 describe("exportSession", () => {
+  it("exports provider deltas as self-contained JSONL checkpoints", async () => {
+    const transcriptFs = createTransientTranscriptFs()
+    const { deps, writes } = harness([])
+    const rows = sample.map((item, i) => ({
+      ...item,
+      role: "assistant" as const,
+      meta: {
+        runtimeHistory: {
+          version: 1,
+          runtime: "ai-sdk",
+          provider: "demo",
+          messages: sample.slice(0, i + 1),
+        },
+      },
+    }))
+    const snapshots = new TranscriptSnapshots()
+    writeTranscript(
+      deps.home,
+      deps.sessionId,
+      rows.map((row) => snapshots.encode(row)),
+      transcriptFs
+    )
+    await exportSession("jsonl", { ...deps, read: undefined, transcriptFs })
+    expect(
+      writes[0].content
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toEqual(rows)
+  })
+
   it.each(["md", "json", "jsonl"])("exports a real persisted session as %s", async (format) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-export-check-"))
     try {

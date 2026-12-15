@@ -16,6 +16,7 @@ import https from "node:https"
 import { randomBytes } from "node:crypto"
 import { URL } from "node:url"
 
+import { openProxyLedger, type ProxyAttempt } from "../proxy-ledger"
 import { shouldBypass } from "@/lib/network/proxy-config"
 import { createTunnelAgent, formatAuthority, type ProxyEndpoint } from "./egress-tunnel"
 
@@ -24,6 +25,9 @@ import { createTunnelAgent, formatAuthority, type ProxyEndpoint } from "./egress
 // ────────────────────────────────────────────────────────────────────────────
 
 export interface ProxyConfig {
+  /** Account deployment IDs can differ from the transport protocol on relays. */
+  anthropicProviderId?: string
+  openaiProviderId?: string
   /** Upstream base URL for Anthropic API (default: https://api.anthropic.com) */
   anthropicBaseUrl?: string
   /** Upstream base URL for OpenAI API (default: https://api.openai.com) */
@@ -287,15 +291,18 @@ export async function startProxyServer(config: ProxyConfig): Promise<ProxyServer
     }
 
     // Route to upstream
+    let providerId: string
     let upstreamBase: string
     let upstreamKey: string | undefined
     let upstreamAuthScheme: "x-api-key" | "bearer"
 
     if (ANTHROPIC_PATHS.has(pathname)) {
+      providerId = config.anthropicProviderId ?? "anthropic"
       upstreamBase = anthropicBase
       upstreamKey = config.anthropicApiKey
       upstreamAuthScheme = "x-api-key"
     } else if (OPENAI_PATHS.has(pathname)) {
+      providerId = config.openaiProviderId ?? "openai"
       upstreamBase = openaiBase
       upstreamKey = config.openaiApiKey
       upstreamAuthScheme = "bearer"
@@ -323,7 +330,8 @@ export async function startProxyServer(config: ProxyConfig): Promise<ProxyServer
     // Preserve query parameters when forwarding
     const fullPath = pathname + url.search
     const upstreamUrl = new URL(fullPath, upstreamBase)
-    proxyRequest(req, res, {
+    void forwardRequest(req, res, {
+      providerId,
       upstreamBase,
       upstreamKey,
       upstreamAuthScheme,
@@ -331,6 +339,9 @@ export async function startProxyServer(config: ProxyConfig): Promise<ProxyServer
       verbose,
       agent: egress.agentFor(upstreamUrl),
       route: egress.describe(upstreamUrl),
+    }).catch(() => {
+      if (!res.headersSent) res.writeHead(502)
+      res.end()
     })
   })
 
@@ -382,6 +393,7 @@ export async function startProxyServer(config: ProxyConfig): Promise<ProxyServer
 // ────────────────────────────────────────────────────────────────────────────
 
 interface ProxyTarget {
+  providerId: string
   upstreamBase: string
   upstreamKey: string
   upstreamAuthScheme: "x-api-key" | "bearer"
@@ -393,10 +405,52 @@ interface ProxyTarget {
   route?: string
 }
 
+async function forwardRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  target: ProxyTarget
+) {
+  if (req.method !== "POST" || target.path.split("?")[0] === "/v1/messages/count_tokens")
+    return proxyRequest(req, res, target)
+  const reserve = await openProxyLedger(res)
+  if (!reserve) return proxyRequest(req, res, target)
+  // Only metered sends require the model and output cap before opening the
+  // upstream. Keep ordinary request piping unchanged when the switch is off.
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length
+    if (size > MAX_BODY_BYTES) {
+      req.resume()
+      res.writeHead(413, { "content-type": "application/json" })
+      res.end(
+        JSON.stringify({ error: { message: "Request body too large", type: "payload_too_large" } })
+      )
+      return
+    }
+    chunks.push(chunk)
+  }
+  const body = Buffer.concat(chunks)
+  const attempt = await reserve(target.providerId, body.toString("utf8"), res)
+  if (res.writableEnded) return
+  if (res.destroyed) {
+    await attempt?.finish()
+    return
+  }
+  try {
+    proxyRequest(req, res, target, body, attempt)
+  } catch (error) {
+    await attempt?.finish()
+    throw error
+  }
+}
+
 function proxyRequest(
   clientReq: http.IncomingMessage,
   clientRes: http.ServerResponse,
-  target: ProxyTarget
+  target: ProxyTarget,
+  body?: Buffer,
+  attempt?: ProxyAttempt | null
 ): void {
   const upstreamUrl = new URL(target.path, target.upstreamBase)
   const isHttps = upstreamUrl.protocol === "https:"
@@ -445,7 +499,7 @@ function proxyRequest(
       // Pass through status and headers from upstream
       const responseHeaders: Record<string, string | string[]> = {}
       for (const [key, val] of Object.entries(proxyRes.headers)) {
-        if (val !== undefined) {
+        if (val !== undefined && !key.toLowerCase().startsWith("x-cognia-")) {
           responseHeaders[key] = val as string | string[]
         }
       }
@@ -454,19 +508,30 @@ function proxyRequest(
       // Reset idle timeout on each data chunk (keeps active SSE streams alive)
       proxyRes.on("data", (chunk: Buffer) => {
         proxyReq.setTimeout(UPSTREAM_IDLE_TIMEOUT_MS)
+        attempt?.observe(chunk)
         clientRes.write(chunk)
       })
       proxyRes.on("end", () => {
-        clientRes.end()
+        if (attempt) void attempt.finish(proxyRes.statusCode).then(() => clientRes.end())
+        else clientRes.end()
       })
       proxyRes.on("error", () => {
+        void attempt?.finish()
         clientRes.end()
       })
     }
   )
 
+  if (attempt)
+    clientRes.once("close", () => {
+      if (!clientRes.writableEnded) {
+        proxyReq.destroy()
+        void attempt.finish()
+      }
+    })
   // Set upstream idle timeout — abort if no response within the window
   proxyReq.setTimeout(UPSTREAM_IDLE_TIMEOUT_MS, () => {
+    void attempt?.finish()
     proxyReq.destroy()
     if (!clientRes.headersSent) {
       clientRes.writeHead(504, { "content-type": "application/json" })
@@ -481,6 +546,7 @@ function proxyRequest(
   })
 
   proxyReq.on("error", (err) => {
+    void attempt?.finish()
     if (!clientRes.headersSent) {
       clientRes.writeHead(502, { "content-type": "application/json" })
       clientRes.end(
@@ -493,9 +559,14 @@ function proxyRequest(
     }
   })
 
+  if (body) {
+    proxyReq.end(body)
+    return
+  }
   // Pipe the client request body to the upstream with size limit
   let bytesReceived = 0
   clientReq.on("data", (chunk: Buffer) => {
+    if (clientRes.writableEnded) return
     bytesReceived += chunk.length
     if (bytesReceived > MAX_BODY_BYTES) {
       proxyReq.destroy()
@@ -510,7 +581,8 @@ function proxyRequest(
           })
         )
       }
-      clientReq.destroy()
+      // Drain the remaining body so a socket reset cannot hide the 413.
+      clientReq.resume()
       return
     }
     proxyReq.write(chunk)

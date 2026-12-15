@@ -8,16 +8,85 @@
  * Ink prints `<Static>` content above the live frame, in insertion order.
  */
 import React from "react"
-import { Box, Static, Text, measureElement, useStdout, type DOMElement } from "ink"
+import {
+  Box,
+  Static,
+  Transform,
+  measureElement,
+  renderToString,
+  useStdout,
+  type DOMElement,
+} from "ink"
 
 import { CellView } from "./CellView"
-import { useTheme } from "../theme/context"
+import { ContextGroupView, FocusedCellFrame } from "./ContextGroupView"
 import { useRenderPrefs } from "../render/context"
-import { groupContextRuns, contextGroupLines } from "../format/context-group"
-import type { Cell, ToolCell } from "../state/types"
+import { groupContextRuns } from "../format/context-group"
+import type { Cell } from "../state/types"
 import type { ResolvedRenderConfig } from "../../config/schema"
 import { cellToTerminalBlock } from "../render/cell-terminal-block"
 import { readSize } from "../hooks/useTerminalSize"
+import type { SearchHit } from "../format/scrollback-search"
+import { stripAnsi } from "../selection/ansi-columns"
+
+/** Inline Markdown spans share their enclosing Ink text node's wrap. */
+function textContent(node: DOMElement): string {
+  return node.childNodes
+    .map((child) => (child.nodeName === "#text" ? child.nodeValue : textContent(child)))
+    .join("")
+}
+
+/**
+ * Visit the focused cell only. Yoga already placed every heading, code frame,
+ * paragraph and gutter. Only a hit inside a multi-row Text needs wrapping:
+ * let Ink split that one run at its real width, before viewport clipping.
+ */
+export function renderedMatchRow(root: DOMElement, hit: SearchHit, query: string): number | null {
+  const needle = query.trim().toLowerCase()
+  if (!needle || !root.yogaNode) return null
+  let skip = hit.occurrence ?? 0
+  function visit(node: DOMElement, top: number): number | null {
+    if (node.nodeName === "ink-text" && node.yogaNode) {
+      const text = stripAnsi(textContent(node))
+      const lower = text.toLowerCase()
+      let index = lower.indexOf(needle)
+      while (index !== -1 && skip > 0) {
+        skip--
+        index = lower.indexOf(needle, index + needle.length)
+      }
+      if (index === -1) return null
+      const { height, width } = measureElement(node)
+      if (height <= 1 || width <= 0) return top
+
+      // Transform sees the exact physical rows including trailing spaces.
+      // Explicit newlines separate rows but occupy no character on them.
+      let remaining = lower.slice(0, index).replace(/\n/g, "").normalize().length
+      let row = 0
+      renderToString(
+        <Transform
+          transform={(line, rowIndex) => {
+            if (remaining >= 0) {
+              remaining -= line.toLowerCase().length
+              if (remaining < 0) row = rowIndex
+            }
+            return ""
+          }}
+        >
+          {text}
+        </Transform>,
+        { columns: width }
+      )
+      return top + row
+    }
+    for (const child of node.childNodes) {
+      if (child.nodeName === "#text" || !child.yogaNode) continue
+      const row = visit(child, top + child.yogaNode.getComputedTop())
+      if (row !== null) return row
+    }
+    return null
+  }
+  return visit(root, 0)
+}
 
 /** Reports its measured row-height for the find cursor's row map. Wraps a cell
  * only while find is active (measurement is gated), so the static-history path
@@ -38,20 +107,6 @@ function MeasuredCell({
   return (
     <Box ref={ref} flexDirection="column">
       {children}
-    </Box>
-  )
-}
-
-/** A compact completed run with readable actions and bounded target previews. */
-function ContextGroupView({ tools, columns }: { tools: ToolCell[]; columns: number }) {
-  const theme = useTheme()
-  return (
-    <Box flexDirection="column">
-      {contextGroupLines(tools, columns).map((line, index) => (
-        <Text key={index} color={index === 0 ? theme.statusDone : theme.text}>
-          {line}
-        </Text>
-      ))}
     </Box>
   )
 }
@@ -106,7 +161,9 @@ function TranscriptImpl({
   mode = "static",
   measuring = false,
   focusedCellId = null,
+  revealCellId = null,
   onCellHeight,
+  focusedRef,
   replayMaxRows = 10000,
   columns = 80,
 }: {
@@ -129,6 +186,12 @@ function TranscriptImpl({
   measuring?: boolean
   /** The cell the find cursor points at — highlighted with a left accent bar. */
   focusedCellId?: string | null
+  /** The cell holding the current find match. It renders expanded so the hit
+   * is on screen even inside collapsed tool output; its own collapse state is
+   * untouched, so stepping away or closing find folds it again. */
+  revealCellId?: string | null
+  /** Stable handle for lookup inside the focused cell without re-rendering history per key. */
+  focusedRef?: React.RefObject<DOMElement | null>
   /** Receives `(cellId, height)` for every cell while {@link measuring}. */
   onCellHeight?: (id: string, height: number) => void
   /** Native-scrollback repaint cap. Zero replays the complete transcript. */
@@ -136,9 +199,15 @@ function TranscriptImpl({
   /** Root terminal width used for deterministic resize replay accounting. */
   columns?: number
 }) {
-  const theme = useTheme()
   const prefs = useRenderPrefs()
   const { stdout } = useStdout()
+  // Ink Static consumes items by index. Freeze the skipped prefix for this
+  // replay so a later append always grows its item list.
+  const [replayStart] = React.useState(() => {
+    if (mode === "live" || !epoch || !replayMaxRows) return 0
+    const history = cells.filter((cell) => cell.kind !== "todo")
+    return history.length - limitReplayCells(history, replayMaxRows, columns, verbose, prefs).length
+  })
   const taskCells = cells.filter((cell) => cell.kind === "todo")
   const taskRef = React.useRef<DOMElement | null>(null)
   const summaryRef = React.useRef<DOMElement | null>(null)
@@ -205,20 +274,13 @@ function TranscriptImpl({
   }, [hasTasks, mode, stdout])
   const renderCell = (cell: Cell) => {
     const focused = cell.id === focusedCellId
-    const body = <CellView cell={applyVerbose(cell, verbose)} columns={columns} />
-    const inner = focused ? (
-      <Box
-        borderStyle="single"
-        borderTop={false}
-        borderRight={false}
-        borderBottom={false}
-        borderColor={theme.accent}
-        paddingLeft={1}
-      >
+    const body = (
+      <CellView cell={applyVerbose(cell, verbose || cell.id === revealCellId)} columns={columns} />
+    )
+    const inner = (
+      <FocusedCellFrame focused={focused} boxRef={focusedRef}>
         {body}
-      </Box>
-    ) : (
-      body
+      </FocusedCellFrame>
     )
     return (
       <Box key={cell.id} marginBottom={1}>
@@ -257,16 +319,13 @@ function TranscriptImpl({
   // never repaints a printed row, so keep this one current list in the live
   // region below append-only history (as the GUI does).
   const historyCells = cells.filter((cell) => cell.kind !== "todo")
-  const replayCells =
-    epoch > 0
-      ? limitReplayCells(historyCells, replayMaxRows, columns, verbose, prefs)
-      : historyCells
+  const replayCells = historyCells.slice(replayStart)
   const rows: Row[] = header
     ? [{ id: HEADER_ID }, ...replayCells.map((cell) => ({ id: cell.id, cell }))]
     : replayCells.map((cell) => ({ id: cell.id, cell }))
   return (
     <>
-      <Static key={epoch} items={rows}>
+      <Static items={rows}>
         {(row: Row) =>
           row.cell ? (
             renderCell(row.cell)
@@ -307,4 +366,8 @@ function TranscriptImpl({
   )
 }
 
-export const Transcript = React.memo(TranscriptImpl)
+export const Transcript = React.memo(function Transcript(
+  props: React.ComponentProps<typeof TranscriptImpl>
+) {
+  return <TranscriptImpl key={props.epoch ?? 0} {...props} />
+})

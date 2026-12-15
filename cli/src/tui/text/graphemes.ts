@@ -28,10 +28,8 @@ export function previousGraphemeBoundary(text: string, offset: number): number {
 
 export function nextGraphemeBoundary(text: string, offset: number): number {
   const clamped = Math.max(0, Math.min(offset, text.length))
-  for (const grapheme of graphemeSegments(text)) {
-    if (grapheme.end > clamped) return grapheme.end
-  }
-  return text.length
+  const cluster = segmenter.segment(text).containing(clamped)
+  return cluster ? cluster.index + cluster.segment.length : text.length
 }
 
 /** Snap an arbitrary UTF-16 offset backward to the containing cluster's start. */

@@ -246,6 +246,45 @@ the desktop app. See the subsystem docs:
 [Agent CLI TUI](../docs/content/docs/en/subsystems/cognia-agent-tui.mdx) and
 [ADR-0050](../docs/content/docs/en/adr/0050-cli-tui-operation-experience.md).
 
+### Session sidebar
+
+Press **Ctrl+X Ctrl+E** to open or focus the sidebar. Repeat while focused to
+hide it, or press Escape to return to the conversation. The same control is
+available in `/settings` and through `/sidebar [on|off|toggle|focus]`. Visibility
+is saved in the `sidebar` preference, initially off. The panel needs fullscreen
+mode and at least 96 columns by 10 rows. It returns when the terminal grows.
+
+- Press `?` for shortcuts. Use Up/Down, Page Up/Down or Home/End to browse.
+  Left/Right folds or expands a project. Press `z` to fold or expand all projects
+  in the current filter and `c` for a compact one-line list.
+- Press Enter to switch, `n` for a new session and `b` to alternate between
+  the last two local sessions. Search by title, project, branch or session ID
+  with `/`. Search temporarily shows matches inside folded projects.
+- Tab and Shift+Tab cycle through All, Needs you, Running, Archived, Unread,
+  Pinned and Open here. Open here includes archived sessions still running
+  in this terminal. Pinned excludes archived sessions.
+- A ◆ marks results or errors that arrived in the background. Press `u` to
+  switch between Unread and All. Visiting a session clears its mark. Unread
+  marks and compact mode last for the current terminal session.
+- Press `s` or click the sidebar title to show recent activity across projects.
+  This view sorts by update time, including pinned sessions. Switch back to
+  restore project grouping, folds and pin order.
+- Press `i` to inspect the selected session's title, status, ID, update time,
+  branch and project. Scroll with the arrows or mouse wheel, press Enter to
+  open the session, or Escape to return. Press `y` in either view to copy its ID.
+- Press `w` to switch to another local session waiting for input. The request
+  remains pending until you answer it. If none is waiting locally, the sidebar
+  shows the Needs you filter, including requests in other terminals.
+- Press `r` to rename, `p` to pin, `a` to archive or restore, and `q` to hide.
+  With `/mouse scroll`, click a row or scroll over the list.
+- Switching preserves live agents, pending approvals, drafts and scroll positions.
+  Archiving organizes the list and leaves running work intact. Quitting closes
+  all local agents. Opening past history uses the same replay path as `/resume`.
+- Other terminals sharing the CLI home publish their status. Continue a live
+  session in the terminal that owns it. The list refreshes every three seconds
+  while visible. Sidebar metadata and local presence live under
+  `$COGNIA_HOME/tui-sidebar/` separately from conversation transcripts.
+
 ### Reviewing work and finding commands
 
 - In an approval, press `v` to read the full command, parameters and proposed diff.
@@ -420,9 +459,10 @@ when opened from settings it returns to the same settings row. Directory
 symlinks are included, and unreadable or deleted targets are rejected.
 
 Switching waits for agent teardown and clears workspace-scoped approvals.
-Finish or stop the current response before switching. The displayed transcript
-remains, but the next message starts a new agent context in the selected
-workspace; the previous external session is not resumed under the new cwd.
+Finish or stop the current response before switching. It starts a new session
+in the selected workspace: the screen clears, and the previous conversation
+stays in `/sessions`. Nothing from it carries over to the new workspace's
+agent.
 
 **Additional roots** opens the browser to add a directory. Each existing root
 has a removal row. These settings apply on the next turn; actual access depends

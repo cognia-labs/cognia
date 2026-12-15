@@ -18,8 +18,8 @@ import { windowList } from "../list-window"
 import { panelColumns } from "../overlay-layout"
 import { OverlayFooter } from "../OverlayFooter"
 import { sparkline, stackedBar } from "../../format/charts"
-import { progressBar } from "../../format/status-bar"
 import { formatCostBucket, formatTokens } from "../../format/usage"
+import { TopToolsBarList } from "./StatsSections"
 import {
   convRowMetrics,
   convRowTitle,
@@ -102,8 +102,11 @@ export function AgentStatsPanel({
   )
   const convSeries = overview.convsPerDay.map((d) => d.count)
   const tokenSeries = overview.tokensPerDay.map((d) => d.tokens)
-  const topTools = overview.topTools.slice(0, 5)
-  const maxToolCalls = topTools[0]?.count ?? 0
+  const topTools = overview.topTools.slice(0, 5).map((t) => ({
+    name: t.name,
+    count: t.count,
+    countLabel: formatTokens(t.count),
+  }))
 
   return (
     <Box
@@ -174,18 +177,7 @@ export function AgentStatsPanel({
       ) : null}
 
       {/* Top tools */}
-      {topTools.length > 0 ? (
-        <Text>
-          <Text color={theme.muted}>{"Top tools  "}</Text>
-          {topTools.map((t, i) => (
-            <Text key={t.name}>
-              {i > 0 ? "  " : ""}
-              <Text color={theme.accent}>{progressBar(t.count, maxToolCalls, 5)}</Text> {t.name}{" "}
-              <Text color={theme.muted}>{formatTokens(t.count)}</Text>
-            </Text>
-          ))}
-        </Text>
-      ) : null}
+      <TopToolsBarList mode="inline" items={topTools} />
 
       {overview.notes.map((note) => (
         <Text key={note} color={theme.warning} dimColor>

@@ -68,9 +68,35 @@ export function findCatalogPreset(catalog: CatalogPreset[], id: string): Catalog
   return catalog.find((c) => c.preset.id === id)
 }
 
-/** Field keys the user must supply — every field except optional headers. */
+/**
+ * Single source of truth for whether a preset field is required (P61).
+ *
+ * - An explicit `required: boolean` on the field wins when present.
+ * - Otherwise, an `env` or `header` field that already has a non-empty default
+ *   value in `preset.config` (e.g. GitLab's `GITLAB_API_URL`) is optional.
+ * - A `header` field without a default (e.g. GitHub's `Authorization`) is
+ *   REQUIRED — previously treating all headers as optional produced broken 401
+ *   servers.
+ */
+export function isPresetFieldRequired(preset: McpPreset, field: McpPresetField): boolean {
+  const explicit = (field as McpPresetField & { required?: boolean }).required
+  if (typeof explicit === "boolean") return explicit
+  if (field.placement === "env") {
+    const env = preset.config.env as Record<string, unknown> | undefined
+    const def = env?.[field.key]
+    if (typeof def === "string" && def.trim().length > 0) return false
+  }
+  if (field.placement === "header") {
+    const headers = preset.config.headers as Record<string, unknown> | undefined
+    const def = headers?.[field.key]
+    if (typeof def === "string" && def.trim().length > 0) return false
+  }
+  return true
+}
+
+/** Field keys the user must supply before saving a preset server. */
 export function requiredFieldKeys(preset: McpPreset): string[] {
-  return preset.fields.filter((f) => f.placement !== "header").map((f) => f.key)
+  return preset.fields.filter((f) => isPresetFieldRequired(preset, f)).map((f) => f.key)
 }
 
 /** The required fields the user hasn't provided a non-empty value for. */
@@ -79,7 +105,7 @@ export function missingPresetFields(
   values: Record<string, string>
 ): McpPresetField[] {
   return preset.fields.filter(
-    (f) => f.placement !== "header" && !(values[f.key] && values[f.key].trim())
+    (f) => isPresetFieldRequired(preset, f) && !(values[f.key] && values[f.key].trim())
   )
 }
 

@@ -1,4 +1,5 @@
 import { RenderPrefsProvider } from "../render/context"
+import { animationClock } from "../render/animation-clock"
 import { RENDER_DEFAULTS } from "../../config/schema"
 import React from "react"
 import { act, render } from "@testing-library/react"
@@ -391,6 +392,33 @@ it("keeps screen-reader output stable until a meaningful stall transition", () =
     expect(container.textContent).toBe(stalled)
     unmount()
   } finally {
+    jest.useRealTimers()
+  }
+})
+
+it("shares animationClock across elapsed, spinner, verb, and tree polling and releases on unmount", () => {
+  jest.useFakeTimers()
+  try {
+    const start = Date.now()
+    const { container, unmount } = render(
+      <BottomStatus
+        turnStatus="streaming"
+        since={start}
+        steerQueue={["a very long queued steer message that needs truncation"]}
+        columns={20}
+        getLiveEntries={() => [liveEntry()]}
+      />
+    )
+    // Channels: 80ms (Spinner), 1000ms (elapsed + tree shared!), 1800ms (WorkingIndicator).
+    expect(animationClock.timerCount).toBe(3)
+    expect(container.textContent).toContain("…")
+    act(() => jest.advanceTimersByTime(2000))
+    expect(container.textContent).toContain("2s")
+    expect(container.textContent).toContain("Running 1 agent…")
+    unmount()
+    expect(animationClock.timerCount).toBe(0)
+  } finally {
+    animationClock.stopAll()
     jest.useRealTimers()
   }
 })

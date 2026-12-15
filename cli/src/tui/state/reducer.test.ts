@@ -24,6 +24,59 @@ function reduce(state: TuiState, ...actions: TuiAction[]): TuiState {
   return actions.reduce(tuiReducer, state)
 }
 
+it("keeps the selected mode model through provider switches and clears it on reset", () => {
+  const mode = reduce(base(), {
+    type: "SET_AGENT_MODE",
+    modeId: "reviewer",
+    modeModel: "claude-sonnet-4-6",
+  })
+  expect(mode.config.model).toBe("claude-sonnet-4-6")
+  const switched = reduce(mode, { type: "SET_PROVIDER", provider: "deepseek" })
+  expect(switched.config.model).toBe("claude-sonnet-4-6")
+  const cleared = reduce(switched, { type: "SET_AGENT_MODE", modeId: "general" })
+  expect(cleared.config.model).toMatch(/deepseek/)
+  expect(cleared.config.agentModeModel).toBeUndefined()
+  expect(
+    reduce(mode, { type: "SET_CWD", cwd: "/other", modeModel: "other-model" }).config.model
+  ).toBe("other-model")
+})
+
+it("restores the selected provider model after leaving an external backend", () => {
+  const state = createInitialState(
+    {
+      ...config,
+      provider: "openai",
+      providers: { openai: { model: "local-choice" } },
+      agentBackends: { codex: { model: "remote-choice" } },
+    },
+    "s"
+  )
+  const external = reduce(state, { type: "SET_BACKEND", backend: "codex" })
+  expect(external.config.model).toBe("remote-choice")
+  expect(reduce(external, { type: "SET_BACKEND", backend: "builtin" }).config.model).toBe(
+    "local-choice"
+  )
+})
+
+it("changes background ownership together with the transcript", () => {
+  const remote = reduce(base(), { type: "RESET", sessionId: "remote", attached: true })
+  expect(remote.attached).toBe(true)
+  expect(reduce(remote, { type: "RESET", sessionId: "local" }).attached).toBeFalsy()
+})
+
+it("does not replay pending messages, costs or steers after switching sessions", () => {
+  const state = {
+    ...base(),
+    costHistory: [1],
+    steerQueue: ["A steer"],
+    pendingCells: [{ kind: "user" as const, id: "old", text: "A text" }],
+  }
+  const next = reduce(state, { type: "RESET", sessionId: "B" })
+  expect(next.pendingCells).toEqual([])
+  expect(next.steerQueue).toEqual([])
+  expect(next.costHistory).toEqual([])
+})
+
 describe("tuiReducer — incremental tasks", () => {
   const call = (callKey: string, toolName: string, input: Record<string, unknown>): TuiAction => ({
     type: "TOOL_CALL",
@@ -1545,6 +1598,12 @@ describe("tuiReducer", () => {
   it("NOTICE appends a notice cell", () => {
     const s = reduce(base(), { type: "NOTICE", message: "Pushed" })
     expect(s.cells.at(-1)).toMatchObject({ kind: "notice", message: "Pushed" })
+  })
+
+  it("preserves both the original notice and its narrow display variant", () => {
+    const notice = { message: "Updates unavailable", compactMessage: "Offline" }
+    const s = reduce(base(), { type: "NOTICE", ...notice })
+    expect(s.cells.at(-1)).toMatchObject(notice)
   })
 
   it("COMPACT_BOUNDARY appends a formatted notice cell", () => {
@@ -3508,18 +3567,80 @@ describe("tuiReducer — MCP logs", () => {
     expect(typeof s.mcpLogs[0].id).toBe("string")
   })
 
-  it("MCP_LOG_APPEND caps the ring buffer at 1000 (oldest drop)", () => {
+  it("MCP_LOG_APPEND trims amortized at 2x high-water mark down to 1000 (P15)", () => {
     let s = base()
-    for (let i = 0; i < 1005; i++) {
+    for (let i = 0; i < 2005; i++) {
       s = reduce(s, {
         type: "MCP_LOG_APPEND",
         entry: { ts: i, level: "info", source: "stderr", message: `line ${i}` },
       })
     }
-    expect(s.mcpLogs).toHaveLength(1000)
-    // The oldest 5 were dropped; newest is retained.
-    expect(s.mcpLogs[0].message).toBe("line 5")
-    expect(s.mcpLogs.at(-1)?.message).toBe("line 1004")
+    expect(s.mcpLogs.length).toBeLessThanOrEqual(2000)
+    expect(s.mcpLogs.length).toBeGreaterThanOrEqual(1000)
+    expect(s.mcpLogs.at(-1)?.message).toBe("line 2004")
+  })
+
+  it("OVERLAY_OPEN pushes underlying overlay onto overlayStack and OVERLAY_CLOSE restores it (P11)", () => {
+    let s = reduce(base(), {
+      type: "OVERLAY_OPEN",
+      overlay: { kind: "document", title: "Diff", body: "a", format: "diff" },
+    })
+    s = reduce(s, {
+      type: "OVERLAY_OPEN",
+      overlay: {
+        kind: "permission",
+        req: { requestId: "r1", toolName: "Bash", input: {} } as never,
+        choices: [],
+        index: 0,
+      },
+    })
+    expect(s.overlay.kind).toBe("permission")
+    s = reduce(s, { type: "OVERLAY_CLOSE" })
+    expect(s.overlay).toMatchObject({ kind: "document", title: "Diff" })
+    s = reduce(s, { type: "OVERLAY_CLOSE" })
+    expect(s.overlay.kind).toBe("none")
+  })
+
+  it("SET_* config actions pop back to a stacked settings overlay instead of closing to chat", () => {
+    let s = reduce(base(), {
+      type: "OVERLAY_OPEN",
+      overlay: { kind: "settings", sections: [], section: 2, index: 3 },
+    })
+    s = reduce(s, {
+      type: "OVERLAY_OPEN",
+      push: true,
+      overlay: { kind: "select", title: "Theme", items: [], index: 0 },
+    })
+    expect(s.overlay.kind).toBe("select")
+    s = reduce(s, { type: "SET_THEME", theme: "light" })
+    expect(s.config.theme).toBe("light")
+    expect(s.overlay).toMatchObject({ kind: "settings", section: 2, index: 3 })
+    expect(s.overlayStack).toBeUndefined()
+  })
+
+  it("manual back-navigation between sibling panels does not push a return loop onto overlayStack", () => {
+    let s = reduce(base(), {
+      type: "OVERLAY_OPEN",
+      overlay: { kind: "provider", options: [], index: 0 },
+    })
+    s = reduce(s, {
+      type: "OVERLAY_OPEN",
+      overlay: {
+        kind: "providerKey",
+        providerId: "openai",
+        providerName: "OpenAI",
+        credentialKind: "apiKey",
+        value: "",
+        reveal: false,
+      },
+    })
+    // Returning to provider via OVERLAY_OPEN replaces rather than pushing providerKey back onto stack.
+    s = reduce(s, {
+      type: "OVERLAY_OPEN",
+      overlay: { kind: "provider", options: [], index: 0 },
+    })
+    s = reduce(s, { type: "OVERLAY_CLOSE" })
+    expect(s.overlay.kind).toBe("none")
   })
 
   it("MCP_LOG_CLEAR empties the buffer and is a no-op when already empty", () => {

@@ -10,7 +10,9 @@
  * line the user actually sees. The overlay/App wiring lives elsewhere.
  */
 import type { Cell, ToolCell } from "../state/types"
-import { summarizeToolCall, toolDisplayName, todoLabel } from "./tools"
+import { isDiffTool, summarizeToolCall, toolDisplayName, todoLabel } from "./tools"
+import { formatEditDiff } from "../markdown/diff"
+import { resultToText } from "./result-render"
 
 /** A single matching line within a committed cell. */
 export interface SearchHit {
@@ -20,8 +22,10 @@ export interface SearchHit {
   kind: string
   /** The matching line, trimmed with ellipses when long (see {@link EXCERPT_MAX}). */
   excerpt: string
-  /** Zero-based index of the matching line within the cell's rendered text. */
+  /** Zero-based line in the source text (before wrapping and Markdown layout). */
   lineIndex: number
+  /** Earlier occurrences in this cell, including repeats on the same line. */
+  occurrence?: number
 }
 
 /** Max excerpt width before the matched line is trimmed around the hit. */
@@ -29,25 +33,28 @@ const EXCERPT_MAX = 120
 /** Leading context kept before the match when an excerpt is trimmed. */
 const EXCERPT_LEAD = 30
 
-/** Render a tool result (string passthrough, else pretty JSON) to text. */
-function resultText(result: unknown): string {
-  if (result == null) return ""
-  if (typeof result === "string") return result
-  try {
-    return JSON.stringify(result, null, 2)
-  } catch {
-    return String(result)
-  }
-}
-
-/** Flatten a tool cell to a searchable header line plus its result body. */
+/** Flatten a tool cell to a searchable header line, any diff lines (Edit/Write/
+ * apply_patch code, P39), plus its result body. */
 function toolToText(cell: ToolCell): string {
   const summary = summarizeToolCall(cell.toolName, cell.input)
   const header = summary
     ? `${toolDisplayName(cell.toolName)} ${summary}`
     : toolDisplayName(cell.toolName)
-  const body = resultText(cell.result)
-  return body ? `${header}\n${body}` : header
+  const parts = [header]
+  if (isDiffTool(cell.toolName)) {
+    const diff = formatEditDiff(cell.toolName, cell.input)
+    if (diff.length > 0) {
+      parts.push(
+        diff
+          .filter((l) => l.kind !== "meta")
+          .map((l) => `${l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}${l.text}`)
+          .join("\n")
+      )
+    }
+  }
+  const body = resultToText(cell.result)
+  if (body) parts.push(body)
+  return parts.join("\n")
 }
 
 /**
@@ -108,9 +115,8 @@ export function cellToText(cell: Cell): string {
  * {@link EXCERPT_MAX} it is returned verbatim; otherwise it is trimmed to a
  * window around the (case-insensitive) match, with ellipses marking elision.
  */
-function makeExcerpt(line: string, lowerQuery: string): string {
+function makeExcerpt(line: string, hit: number): string {
   if (line.length <= EXCERPT_MAX) return line
-  const hit = line.toLowerCase().indexOf(lowerQuery)
   // Keep a little lead context before the match, then a window of EXCERPT_MAX.
   const start = Math.max(0, hit - EXCERPT_LEAD)
   const end = Math.min(line.length, start + EXCERPT_MAX)
@@ -135,14 +141,21 @@ export function searchCells(cells: Cell[], query: string): SearchHit[] {
   const hits: SearchHit[] = []
   for (const cell of cells) {
     const lines = cellToText(cell).split("\n")
+    let occurrence = 0
     lines.forEach((line, lineIndex) => {
-      if (line.toLowerCase().includes(lowerQuery)) {
+      const lower = line.toLowerCase()
+      const first = lower.indexOf(lowerQuery)
+      if (first !== -1) {
         hits.push({
           cellId: cell.id,
           kind: cell.kind,
-          excerpt: makeExcerpt(line, lowerQuery),
+          excerpt: makeExcerpt(line, first),
           lineIndex,
+          ...(occurrence ? { occurrence } : {}),
         })
+        for (let at = first; at !== -1; at = lower.indexOf(lowerQuery, at + lowerQuery.length)) {
+          occurrence++
+        }
       }
     })
   }

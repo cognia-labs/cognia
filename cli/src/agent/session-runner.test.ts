@@ -45,12 +45,20 @@ import {
   appendTranscript,
   createTransientTranscriptFs,
   readTranscript,
+  sessionTranscriptPath,
   type TranscriptFs,
 } from "./transcript"
+import fs from "node:fs"
+import { PassThrough } from "node:stream"
+import os from "node:os"
+import path from "node:path"
 import { prepareCliPersonalHistory } from "./personal-history"
+import { cutTranscript } from "./transcript-cut"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../config/schema"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 import type { SidecarBootstrap } from "../runtime/bootstrap"
+import { acquireCliSidecar, type SidecarLeaseOptions } from "../runtime/shared-sidecar"
+import { StdioTransport } from "../runtime/stdio-transport"
 import {
   RunAndCaptureError,
   type RunAndCaptureResult,
@@ -401,6 +409,70 @@ describe("createAgentSession", () => {
     expect(subscribePluginTools).toHaveBeenCalledTimes(2)
     expect(capture).toHaveBeenCalledTimes(1)
     await session.close()
+  })
+
+  it("binds headless run diagnostics to the send, strips URL secrets and rejects a mismatch before capture", async () => {
+    const capture = jest.fn(async (_sessionId, _content, _options, cap) => {
+      cap.onCanonicalEvent?.({
+        kind: "diagnostic",
+        runtime: "ai-sdk",
+        payload: { type: "system", subtype: "context_pruned", prunedCount: 3 },
+      })
+      return result("hello")
+    })
+    const session = createAgentSession({
+      config: cfg({ engine: "ai-sdk", engineMode: "minimal" }),
+      sessionId: "s_endpoint",
+      home: HOME,
+      bootstrap: jest
+        .fn()
+        .mockResolvedValue({ transport: {}, shutdown: jest.fn() } as unknown as SidecarBootstrap),
+      resolveOptions: async () =>
+        ({
+          model: "actual-model",
+          provider: "openai",
+          engineMode: "minimal",
+          execution: { runtimeAdapter: "ai-sdk", capabilities: { effective: [] } },
+          providerCredentials: {
+            baseURL: "https://user:pass@api.example.org/v1/?secret=x#ignored",
+          },
+        }) as unknown as SendOptions,
+      capture: capture as never,
+      transcriptFs: memFs().fsx,
+    })
+    const onRuntime = jest.fn()
+    const onPrune = jest.fn()
+    const opts = {
+      gate: createPermissionGate({ yes: true }),
+      onEnvelope: jest.fn(),
+      onRuntime,
+      onPrune,
+    }
+    try {
+      await expect(
+        session.send("no", { ...opts, expectedEndpoint: "https://different.example.org" })
+      ).rejects.toThrow(/endpoint/)
+      expect(capture).not.toHaveBeenCalled()
+      await expect(session.send("no", { ...opts, requireTrustedWorkspace: true })).rejects.toThrow(
+        /trusted workspace/
+      )
+      expect(capture).not.toHaveBeenCalled()
+      await session.send("ok", { ...opts, expectedEndpoint: "https://api.example.org/v1" })
+      expect(onRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({
+          engine: "ai-sdk",
+          engineMode: "minimal",
+          model: "actual-model",
+          provider: "openai",
+          endpoint: "https://api.example.org/v1",
+        })
+      )
+      expect(onPrune).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(onRuntime.mock.calls)).not.toMatch(/secret|pass@/)
+      expect(capture).toHaveBeenCalledTimes(1)
+    } finally {
+      await session.close()
+    }
   })
 
   it("prefers canonical envelopes and never double-applies the legacy callback", async () => {
@@ -863,6 +935,114 @@ describe("createAgentSession", () => {
     // The mode's permission ruleset folds onto the session when the user hasn't
     // explicitly chosen one (so picking Plan actually makes the agent read-only).
     expect(ctx.session?.permissionMode).toBe("plan")
+  })
+
+  describe("shared process session ownership", () => {
+    function sharedRunner() {
+      const processes: Array<{
+        crash: () => void
+        shutdown: jest.Mock
+        writes: unknown[]
+      }> = []
+      const start = async () => {
+        let onExit: (code: number | null) => void = () => {}
+        const writes: unknown[] = []
+        const transport = new StdioTransport({
+          stdin: { write: (frame) => void writes.push(JSON.parse(frame)) },
+          stdout: new PassThrough(),
+          onExit: (cb) => {
+            onExit = cb
+          },
+        })
+        const shutdown = jest.fn(async () => onExit(0))
+        processes.push({ crash: () => onExit(1), shutdown, writes })
+        return { transport, shutdown }
+      }
+      const bootstrap = (cwd: string, options?: SidecarLeaseOptions) =>
+        acquireCliSidecar(cwd, options, start)
+      const transcriptFs = createTransientTranscriptFs()
+      const snapshot = [
+        { role: "user", content: "first" },
+        { role: "assistant", content: "reply" },
+      ]
+      const dispatched: SendOptions[] = []
+      const open = () =>
+        createAgentSession({
+          config: cfg({ provider: "openai" }),
+          sessionId: "shared-runner",
+          home: HOME,
+          transcriptFs,
+          bootstrap,
+          resolveOptions: async () => ({ provider: "openai", model: "m" }),
+          capture: async (_id, _content, options) => {
+            dispatched.push({ ...options })
+            return { ...result("reply"), conversationSnapshot: snapshot }
+          },
+        })
+      return { open, bootstrap, processes, dispatched, snapshot, transcriptFs }
+    }
+
+    it("closes the retained runtime before reusing an id after a rewind to zero", async () => {
+      const { open, bootstrap, processes, dispatched, transcriptFs } = sharedRunner()
+      const peer = await bootstrap("/other")
+      let session = open()
+      const gate = createPermissionGate({ yes: true })
+      try {
+        await session.send("first", { gate })
+        await session.close()
+        expect(processes[0]!.writes).toContainEqual(
+          expect.objectContaining({ type: "close", sessionId: "shared-runner" })
+        )
+        expect(processes[0]!.shutdown).not.toHaveBeenCalled()
+        expect(cutTranscript(HOME, "shared-runner", 0, transcriptFs).ok).toBe(true)
+        session = open()
+        await session.send("edited", { gate })
+        expect(dispatched[1]!.initialConversation).toBeUndefined()
+      } finally {
+        await session.close()
+        await peer.shutdown()
+      }
+    })
+
+    it("does not close a replacement session when releasing an expired lease", async () => {
+      const { open, bootstrap, processes } = sharedRunner()
+      const session = open()
+      await session.send("first", { gate: createPermissionGate({ yes: true }) })
+      processes[0]!.crash()
+      const peer = await bootstrap("/other")
+      try {
+        await session.close()
+        expect(processes[1]!.writes).toEqual([])
+        expect(processes[1]!.shutdown).not.toHaveBeenCalled()
+      } finally {
+        await peer.shutdown()
+      }
+    })
+
+    it("reacquires a crashed process and seeds its replacement exactly once", async () => {
+      const { open, bootstrap, processes, dispatched, snapshot } = sharedRunner()
+      const session = open()
+      const gate = createPermissionGate({ yes: true })
+      try {
+        await session.send("first", { gate })
+        processes[0]!.crash()
+        const peer = await bootstrap("/other")
+        try {
+          expect(session.isLive!()).toBe(false)
+          await session.send("again", { gate })
+          expect(dispatched[1]!.initialConversation).toEqual(snapshot)
+        } finally {
+          await peer.shutdown()
+        }
+        expect(processes[1]!.shutdown).not.toHaveBeenCalled()
+        await session.send("more", { gate })
+        expect(dispatched[2]!.initialConversation).toBeUndefined()
+        expect(processes).toHaveLength(2)
+      } finally {
+        await session.close()
+      }
+      expect(processes[1]!.shutdown).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("bootstraps once and reuses options + session across sends", async () => {
@@ -1706,6 +1886,94 @@ describe("createAgentSession", () => {
 })
 
 describe("createAgentSession.setPermissionMode", () => {
+  it.each(["minimal", "enhanced"] as const)(
+    "rehydrates AI SDK %s across acknowledged plan boundaries only",
+    async (engineMode) => {
+      const closeSession = jest.fn(async () => {})
+      const setSessionMode = jest
+        .fn()
+        .mockResolvedValueOnce("acceptEdits")
+        .mockRejectedValueOnce(new Error("switch refused"))
+        .mockResolvedValueOnce("acceptEdits")
+        .mockResolvedValueOnce("plan")
+      const resolved: Array<SendOptions["permissionMode"]> = []
+      const history: Array<{ role: string; content: string }> = []
+      const restored: Array<SendOptions["initialConversation"]> = []
+      const session = createAgentSession({
+        config: cfg({
+          provider: "openai",
+          engine: "ai-sdk",
+          engineMode,
+          permissionMode: "plan",
+        }),
+        sessionId: "s_plan_" + engineMode,
+        home: HOME,
+        transcriptFs: memFs().fsx,
+        bootstrap: jest.fn().mockResolvedValue({ transport: {}, shutdown: jest.fn() }),
+        resolveAgents: async () => [],
+        resolveOptions: async (ctx) => {
+          const permissionMode = ctx.session?.permissionMode
+          resolved.push(permissionMode)
+          // Keep the rest of the payload identical. The sidecar itself filters
+          // tools and connects MCP servers according to the initial plan state.
+          return {
+            provider: "openai",
+            model: "m",
+            engineMode,
+            permissionMode,
+            execution: { runtimeAdapter: "ai-sdk", capabilities: { effective: [] } },
+          } as unknown as SendOptions
+        },
+        capture: async (_id, prompt, options) => {
+          restored.push(options?.initialConversation)
+          if (history.length === 0) {
+            // A plan approval can arrive before the turn saves its snapshot.
+            await expect(session.setPermissionMode!("acceptEdits")).resolves.toBe("acceptEdits")
+            expect(closeSession).not.toHaveBeenCalled()
+          }
+          history.push(
+            { role: "user", content: String(prompt) },
+            { role: "assistant", content: "reply" }
+          )
+          return { ...result("reply"), conversationSnapshot: [...history] }
+        },
+        closeSession,
+        setSessionMode,
+      })
+      const gate = createPermissionGate({ yes: true })
+      try {
+        await session.send("one", { gate })
+        await session.send("two", { gate })
+        expect(resolved).toEqual(["plan", "acceptEdits"])
+        expect(restored[1]).toEqual(history.slice(0, 2))
+        await expect(session.setPermissionMode!("plan")).rejects.toThrow("switch refused")
+        await expect(session.setPermissionMode!("plan")).resolves.toBe("acceptEdits")
+        await session.send("three", { gate })
+        expect(resolved).toHaveLength(2)
+        expect(restored[2]).toBeUndefined()
+        expect(closeSession).toHaveBeenCalledTimes(1)
+        // A control receipt can race the async pre-dispatch history read.
+        let switching: Promise<SendOptions["permissionMode"] | null> | undefined
+        await session.send("pending", {
+          gate,
+          onRuntime: () => {
+            switching = session.setPermissionMode!("plan")
+          },
+        })
+        await expect(switching).resolves.toBe("plan")
+        closeSession.mockRejectedValueOnce(new Error("executor busy"))
+        await expect(session.send("four", { gate })).rejects.toThrow("executor busy")
+        expect(restored).toHaveLength(4)
+        await session.send("four", { gate })
+        expect(resolved).toEqual(["plan", "acceptEdits", "plan"])
+        expect(restored[4]).toEqual(history.slice(0, 8))
+        expect(closeSession).toHaveBeenCalledTimes(3)
+      } finally {
+        await session.close()
+      }
+    }
+  )
+
   it("no-ops before the sidecar has spawned (no control message, no throw)", async () => {
     const setSessionMode = jest.fn().mockResolvedValue("plan")
     const session = createAgentSession({
@@ -1862,6 +2130,44 @@ describe("createAgentSession — twin grounding", () => {
 })
 
 describe("createAgentSession — liveness and defaults", () => {
+  it("queues a mode on an idle Claude Query and applies it on resume", async () => {
+    const setSessionMode = jest.fn()
+    const capture = jest.fn(async (..._args: unknown[]) => result("ok"))
+    const session = createAgentSession({
+      config: cfg(),
+      home: HOME,
+      transcriptFs: memFs().fsx,
+      bootstrap: async () => ({ transport: {}, shutdown: async () => {} }) as SidecarBootstrap,
+      resolveOptions: async () =>
+        ({
+          provider: "custom",
+          model: "m",
+          execution: {
+            runtimeAdapter: "claude-agent-sdk",
+            capabilities: { effective: [] },
+            identity: {},
+          },
+        }) as never,
+      capture,
+      setSessionMode,
+      resolveMcpServers: () => [],
+      resolveSkillIds: () => [],
+      ensureDb: async () => undefined,
+      loadPluginRuntime: async () => undefined,
+      subscribePluginTools: async () => () => undefined,
+      resolveAgents: async () => [],
+      resolveAgentMode: async () => null,
+    })
+    const gate = createPermissionGate({ yes: true })
+    await session.send("hi", { gate })
+    expect(session.isLive?.()).toBe(false)
+    await session.setPermissionMode!("plan")
+    expect(setSessionMode).not.toHaveBeenCalled()
+    await session.send("again", { gate })
+    expect((capture.mock.calls[1][2] as SendOptions).permissionMode).toBe("plan")
+    await session.close()
+  })
+
   it("reports liveness only between the first send and close", async () => {
     const session = createAgentSession({
       config: cfg(),
@@ -2208,9 +2514,21 @@ describe("durable runtime history", () => {
         dispatched.push({ ...opts })
         return { ...result("continued"), conversationSnapshot }
       })
+      const onResolvedExecutionSpec = jest.fn()
       const next = createAgentSession({
         ...params,
-        resolveOptions: async () => ({ provider, model: "m", cwd: "/changed" }),
+        onResolvedExecutionSpec,
+        resolveOptions: async (ctx) => {
+          ctx.onResolvedExecutionSpec?.({ runtimeAdapter: "claude-agent-sdk" } as never)
+          return {
+            provider,
+            model: "m",
+            cwd: "/changed",
+            ...(provider === "anthropic"
+              ? { claudeAgentSdk: { version: 1 as const, enableFileCheckpointing: true } }
+              : {}),
+          }
+        },
         capture: nextCapture as never,
       })
       await next.send("FOLLOWUP_REQUEST", { gate: createPermissionGate({ yes: true }) })
@@ -2222,6 +2540,11 @@ describe("durable runtime history", () => {
       const sent = dispatched[0]!
       if (provider === "anthropic") {
         expect(sent.resumeSessionId).toBe("sdk-original")
+        expect(sent.claudeAgentSdk?.enableFileCheckpointing).toBeUndefined()
+        expect(onResolvedExecutionSpec).toHaveBeenCalledWith(
+          expect.objectContaining({ runtimeAdapter: "claude-agent-sdk" }),
+          false
+        )
         expect(sent.cwd).toBe("/changed")
         expect(sent.claudeAgentSdk?.sessionStore).toEqual({
           backend: "host-sqlite",
@@ -2235,6 +2558,104 @@ describe("durable runtime history", () => {
       await next.close()
     }
   )
+})
+
+it("forks the native conversation where a rewind cut it, then continues the fork (R08)", async () => {
+  const files = new Map<string, string>()
+  const fsx: TranscriptFs = {
+    append: (p, line) => files.set(p, (files.get(p) ?? "") + line),
+    read: (p) => files.get(p) ?? null,
+    mkdirp: () => undefined,
+    write: (p, content) => files.set(p, content),
+  }
+  const gate = { gate: createPermissionGate({ yes: true }) }
+  const params = {
+    config: cfg({ provider: "anthropic" }),
+    home: HOME,
+    sessionId: "s-fork",
+    transcriptFs: fsx,
+    bootstrap: async () => ({ transport: {}, shutdown: async () => {} }) as never,
+    resolveOptions: async () => ({ provider: "anthropic", model: "claude-x" }) as SendOptions,
+  }
+  let entry = 0
+  const first = createAgentSession({
+    ...params,
+    capture: (async () => {
+      entry += 1
+      return { ...result(`A${entry}`), sdkSessionId: "sdk-a", sdkEntryId: `entry-${entry}` }
+    }) as never,
+  })
+  await first.send("Q1", gate)
+  await first.send("Q2", gate)
+  await first.close()
+  const replies = () =>
+    readTranscript(HOME, "s-fork", fsx, "stored")
+      .filter((e) => e.role === "assistant")
+      .map((e) => e.meta?.runtimeHistory as Record<string, unknown>)
+  expect(replies().map((h) => h.sdkEntryId)).toEqual(["entry-1", "entry-2"])
+
+  expect(cutTranscript(HOME, "s-fork", 1, fsx).ok).toBe(true)
+  const dispatched: SendOptions[] = []
+  const next = createAgentSession({
+    ...params,
+    capture: (async (_id: string, _content: unknown, opts: SendOptions) => {
+      dispatched.push({
+        ...opts,
+        claudeAgentSdk: opts.claudeAgentSdk && { ...opts.claudeAgentSdk },
+      })
+      return { ...result("forked"), sdkSessionId: "sdk-fork", sdkEntryId: "entry-f" }
+    }) as never,
+  })
+  // Options rebuilt (`/mcp`, `/skill`) before the first turn keep the fork.
+  await next.prepareForSubagent?.()
+  next.invalidateOptions?.()
+  await next.send("Q2 edited", gate)
+  expect(dispatched[0]).toMatchObject({ forkFromSessionId: "sdk-a" })
+  expect(dispatched[0]!.resumeSessionId).toBeUndefined()
+  expect(dispatched[0]!.claudeAgentSdk?.resumeSessionAt).toBe("entry-1")
+
+  await next.send("Q3", gate)
+  expect(dispatched[1]).toMatchObject({ resumeSessionId: "sdk-fork" })
+  expect(dispatched[1]!.forkFromSessionId).toBeUndefined()
+  expect(dispatched[1]!.claudeAgentSdk?.resumeSessionAt).toBeUndefined()
+  await next.close()
+  expect(replies().map((h) => [h.sdkSessionId, h.sdkEntryId, h.resumeAt])).toEqual([
+    ["sdk-a", "entry-1", "entry-1"],
+    ["sdk-fork", "entry-f", undefined],
+    ["sdk-fork", "entry-f", undefined],
+  ])
+})
+
+it("retains AI SDK snapshots when upgrading legacy visibility on real disk", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-resume-"))
+  const messages = [
+    { role: "user", content: "question" },
+    { role: "assistant", content: "answer" },
+  ]
+  const sessionId = "legacy"
+  appendTranscript(home, sessionId, {
+    role: "assistant",
+    content: "answer",
+    meta: { runtimeHistory: { version: 1, runtime: "ai-sdk", provider: "deepseek", messages } },
+  })
+  const session = createAgentSession({
+    config: cfg({ provider: "deepseek" }),
+    home,
+    sessionId,
+    bootstrap: async () => ({ transport: {}, shutdown: async () => {} }) as never,
+    resolveOptions: async () => ({ provider: "deepseek", model: "m", cwd: "/w" }) as never,
+    capture: (async () => result("ok")) as never,
+  })
+  try {
+    await session.send("next", { gate: createPermissionGate({ yes: true }) })
+    expect(readTranscript(home, sessionId)[0].meta?.runtimeHistory).toMatchObject({
+      messages,
+      personalVisibilityDigest: personalVisibilityDigest([], []),
+    })
+  } finally {
+    await session.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
 })
 
 it("keeps the restored snapshot for a retry when the first resumed turn fails", async () => {
@@ -2469,6 +2890,71 @@ describe("interrupted turns", () => {
   const interrupted = (partial: ConstructorParameters<typeof RunAndCaptureError>[2]) =>
     new RunAndCaptureError("aborted by signal", "aborted", partial)
 
+  it("restores an interrupted delta from disk and refuses a broken chain before dispatch", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-delta-"))
+    const sessionId = "restart"
+    const params = {
+      config: cfg({ provider: "deepseek" }),
+      home,
+      sessionId,
+      bootstrap: async () => ({ transport: {}, shutdown: async () => {} }) as never,
+      resolveOptions: async () => ({ provider: "deepseek", model: "m" }) as never,
+    }
+    const saved = [
+      { role: "user", content: "first" },
+      { role: "assistant", content: "ok" },
+    ]
+    const interruptedSnapshot = [
+      ...saved,
+      { role: "user", content: "second" },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "c1", toolName: "bash" }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "c1", output: "ok" }] },
+    ]
+    const gate = createPermissionGate({ yes: true })
+    let first = true
+    let session = createAgentSession({
+      ...params,
+      capture: (async () => {
+        if (first) {
+          first = false
+          return { ...result("ok"), conversationSnapshot: saved }
+        }
+        throw interrupted({
+          partial: { text: "partial", conversationSnapshot: interruptedSnapshot },
+        })
+      }) as never,
+    })
+    try {
+      await session.send("first", { gate })
+      await expect(session.send("second", { gate })).rejects.toMatchObject({ code: "aborted" })
+      await session.close()
+      const file = sessionTranscriptPath(home, sessionId)
+      const rows = fs.readFileSync(file, "utf8").trimEnd().split("\n")
+      expect(JSON.parse(rows.at(-1)!)).toMatchObject({
+        meta: {
+          interrupted: true,
+          runtimeHistory: { version: 2, addedMessages: interruptedSnapshot.slice(2) },
+        },
+      })
+      let restored: unknown
+      const capture = jest.fn(async (_id: string, _content: unknown, opts: SendOptions) => {
+        restored = opts.initialConversation
+        return result("ok")
+      })
+      session = createAgentSession({ ...params, capture: capture as never })
+      await session.send("third", { gate })
+      expect(restored).toEqual(interruptedSnapshot)
+      await session.close()
+      fs.writeFileSync(file, rows.slice(2).join("\n") + "\n")
+      session = createAgentSession({ ...params, capture: capture as never })
+      await expect(session.send("fourth", { gate })).rejects.toThrow(/checkpoint/)
+      expect(capture).toHaveBeenCalledTimes(1)
+    } finally {
+      await session.close()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it("saves the interrupted work so --continue resumes from it", async () => {
     const { fsx } = memFs()
     const snapshot = [
@@ -2618,7 +3104,7 @@ it.each([false, undefined])(
 it("binds the sidecar session to the runtime authority and stamps only fenced sends", async () => {
   const admit = jest.fn(() => ({ allowed: true, leaseTtlMs: 1000 }))
   const bootstrap = jest.fn(
-    async (_cwd: string, _options?: import("../runtime/bootstrap").BootstrapOptions) => ({
+    async (_cwd: string, _options?: import("../runtime/shared-sidecar").SidecarLeaseOptions) => ({
       transport: {} as never,
       shutdown: jest.fn(async () => {}),
     })

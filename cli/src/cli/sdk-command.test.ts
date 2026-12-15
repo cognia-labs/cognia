@@ -1,5 +1,5 @@
-jest.mock("../runtime/bootstrap", () => ({
-  bootstrapSidecar: jest.fn(async () => ({ shutdown: jest.fn() })),
+jest.mock("../runtime/shared-sidecar", () => ({
+  acquireCliSidecar: jest.fn(async () => ({ shutdown: jest.fn() })),
 }))
 jest.mock("@/lib/ai/agent/execution/claude-session-api", () =>
   Object.fromEntries(
@@ -142,13 +142,24 @@ it.each([
     "--cwd",
     "/original",
     "--storage",
-    "host-sqlite",
+    "filesystem",
   ])
   expect(await sdkCommand(args, { out: state.deps.out })).toBe(0)
   const mock = jest.requireMock("@/lib/ai/agent/execution/claude-session-api")[method] as jest.Mock
   expect(mock.mock.calls.at(-1)?.at(-1)).toMatchObject({
     cwd: "/original",
     execution: { hostRef: "headless-agent-host" },
-    claudeAgentSdk: { version: 1, persistSession: true, sessionStore: { backend: "host-sqlite" } },
+    claudeAgentSdk: { version: 1 },
   })
+  expect(mock.mock.calls.at(-1)?.at(-1).claudeAgentSdk.sessionStore).toBeUndefined()
+  if (verb === "settings") expect(mock.mock.calls.at(-1)?.[0]).toEqual({ cwd: "/original" })
+})
+
+it("rejects unsupported SQLite before starting the CLI sidecar", async () => {
+  const state = setup()
+  expect(
+    await sdkCommand(parseArgv(["sdk", "sessions", "--storage", "host-sqlite"]), state.deps)
+  ).toBe(2)
+  expect(state.stderr.join("")).toMatch(/host-sqlite.*unavailable/)
+  expect(state.deps.bootstrap).not.toHaveBeenCalled()
 })

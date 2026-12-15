@@ -3,7 +3,7 @@
  */
 import type { McpServer } from "@cognia/agent-config-types"
 
-import type { McpClientLike, OpenedMcp } from "./mcp-client"
+import { createMcpConnection, type McpClientLike, type OpenedMcp } from "./mcp-client"
 import type { CallbackServer } from "./oauth-callback-server"
 import { authenticateMcpServer, type AuthFlowDeps } from "./oauth-flow"
 import { type McpAuthFs } from "./oauth-store"
@@ -65,6 +65,84 @@ const baseDeps = (over: Partial<AuthFlowDeps>): AuthFlowDeps => ({
 })
 
 describe("authenticateMcpServer", () => {
+  it("limits dynamic registration and consent with the CLI's real MCP client", async () => {
+    const server = remote({
+      enabled: false,
+      config: { url: "https://mcp.example/mcp", scope: "treg:catalog" },
+    })
+    let registration: Record<string, unknown> | undefined
+    const openBrowser = jest.fn(async (_url: string) => true)
+    const result = await authenticateMcpServer(
+      server,
+      baseDeps({
+        openBrowser,
+        startCallbackServer: async () => fakeCallback({ state: "STATE", error: "access_denied" }),
+        createConnection: (target, options) =>
+          createMcpConnection(target, options, {
+            createEgressGuard: async () => ({
+              async close() {},
+              async fetch(input, init) {
+                const url = new URL(input instanceof Request ? input.url : input)
+                if (url.pathname === "/mcp")
+                  return new Response(null, {
+                    status: 401,
+                    headers: { "WWW-Authenticate": 'Bearer scope="treg:catalog extra"' },
+                  })
+                if (url.pathname.startsWith("/.well-known/oauth-protected-resource"))
+                  return Response.json({
+                    resource: "https://mcp.example/mcp",
+                    authorization_servers: ["https://auth.example"],
+                    scopes_supported: ["treg:catalog", "extra"],
+                  })
+                if (url.pathname === "/.well-known/oauth-authorization-server")
+                  return Response.json({
+                    issuer: "https://auth.example",
+                    authorization_endpoint: "https://auth.example/authorize",
+                    token_endpoint: "https://auth.example/token",
+                    registration_endpoint: "https://auth.example/new-client",
+                    scopes_supported: ["treg:catalog", "offline_access", "extra"],
+                    response_types_supported: ["code"],
+                    code_challenge_methods_supported: ["S256"],
+                  })
+                if (url.pathname === "/new-client") {
+                  registration = JSON.parse(String(init?.body))
+                  return Response.json(
+                    { ...registration, client_id: "local-test" },
+                    { status: 201 }
+                  )
+                }
+                throw new Error("Unexpected route " + url.pathname)
+              },
+            }),
+          }),
+      })
+    )
+    expect(result).toMatchObject({ status: "denied" })
+    expect(registration?.scope).toBe("treg:catalog")
+    expect(openBrowser).toHaveBeenCalledTimes(1)
+    const url = new URL(openBrowser.mock.calls[0][0])
+    expect(url.searchParams.getAll("scope")).toEqual(["treg:catalog"])
+    expect(url.searchParams.get("state")).toBe("STATE")
+  })
+
+  it.each([{ scope: "treg:catalog" }, { scopes: ["treg:catalog"] }])(
+    "sends the preset scope %p without widening the grant",
+    async (config) => {
+      let observed: unknown
+      await authenticateMcpServer(
+        remote({ config: { url: "https://treg.to/mcp/", ...config } }),
+        baseDeps({
+          createConnection: async (_server, options) => {
+            observed = (options.authProvider as { clientMetadata: { scope?: string } })
+              .clientMetadata.scope
+            return { client: fakeClient(jest.fn()), transport: {} }
+          },
+        })
+      )
+      expect(observed).toBe("treg:catalog")
+    }
+  )
+
   it.each([undefined, "", "WRONG"])(
     "rejects callback state %p before token exchange",
     async (state) => {

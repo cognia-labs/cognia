@@ -9,34 +9,18 @@
  * the style appends an instruction to the system prompt. Mirrors `/mascot`.
  */
 import { OUTPUT_STYLES, type OutputStyle } from "../../config/schema"
-import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
+import { createEnumPickerHandler } from "./command-builders"
+import type { CommandDescriptor } from "./types"
 
-function handle(ctx: CommandContext): CommandEffect {
-  const value = ctx.args.trim().toLowerCase()
-  if (!value) {
-    return {
-      kind: "openOverlay",
-      overlay: {
-        kind: "select",
-        title: "Output style",
-        items: OUTPUT_STYLES.map((s) => ({
-          id: s,
-          label: s,
-          hint: (ctx.config.outputStyle ?? "default") === s ? "current" : undefined,
-        })),
-        index: 0,
-        onSelectCommand: "output-style",
-      },
-    }
-  }
-  if (!(OUTPUT_STYLES as readonly string[]).includes(value)) {
-    return {
-      kind: "notice",
-      message: `Unknown output style "${value}" — choose: ${OUTPUT_STYLES.join(", ")}`,
-    }
-  }
-  return { kind: "outputStyle", style: value as OutputStyle }
-}
+const handle = createEnumPickerHandler<OutputStyle>({
+  modes: OUTPUT_STYLES,
+  title: "Output style",
+  noun: "output style",
+  onSelectCommand: "output-style",
+  getCurrent: (ctx) => ctx.config.outputStyle ?? "default",
+  selectCurrentIndex: false,
+  effect: (style) => ({ kind: "outputStyle", style }),
+})
 
 export const outputStyleCommand: CommandDescriptor = {
   name: "output-style",

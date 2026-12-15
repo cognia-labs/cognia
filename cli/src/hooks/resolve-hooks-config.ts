@@ -82,6 +82,8 @@ export interface ResolveCliHooksDeps {
   settingsFs?: Partial<SettingsFs>
   /** Injected for tests; lists plugin directories (missing → `[]`). */
   readDir?: DirLister
+  /** A broker can retain parsed plugin hook contributions between dispatches. */
+  resolvePluginLayers?: (deps: Parameters<typeof resolvePluginHookLayers>[0]) => HookLayer[]
 }
 
 /** What the CLI runs, and why anything was skipped. */
@@ -124,7 +126,7 @@ export function resolveCliHooks(deps: ResolveCliHooksDeps): CliHooks {
     .filter((root) => path.resolve(root) !== projectRoot || trustedCwd !== undefined)
     .map((root) => path.join(root, ".cognia", "plugins"))
   layers.push(
-    ...resolvePluginHookLayers({
+    ...(deps.resolvePluginLayers ?? resolvePluginHookLayers)({
       pluginDirs,
       disabled: readDisabledPlugins(deps.home),
       readDir: deps.readDir ?? defaultReadDir,
@@ -134,24 +136,22 @@ export function resolveCliHooks(deps: ResolveCliHooksDeps): CliHooks {
 
   const effective = mergeHookLayers(layers, { builtins: BUILTIN_HOOKS })
   // The kernel's records are open; every group it returns passed validation.
-  let hooks = effective.hooks as unknown as HooksConfig
-  const builtinDir =
-    deps.builtinHooksDir === undefined ? resolveBuiltinHooksDir().expected : deps.builtinHooksDir
-  if (builtinDir !== null && effective.enabledBuiltins.length > 0) {
+  let hooks: KernelHooksConfig = effective.hooks
+  if (effective.enabledBuiltins.length > 0) {
+    const install = deps.builtinHooksDir === undefined ? resolveBuiltinHooksDir() : undefined
     hooks = mergeBuiltinUnder(
-      hooks,
+      hooks as unknown as HooksConfig,
       buildBuiltinHookGroups({
-        baseDir: builtinDir,
+        baseDir: deps.builtinHooksDir ?? install?.expected ?? null,
+        ...(install?.dir === null ? { scriptExists: settingsFs.isFile } : {}),
+        onDiagnostic: (diagnostic) => effective.diagnostics.push(diagnostic),
         enabled: effective.enabledBuiltins,
         launcher: deps.builtinHookLauncher ?? builtinHookLauncher(),
       })
     )
   }
   return {
-    hooks: withManagedFailure(
-      hooks as KernelHooksConfig,
-      effective.managedFailure
-    ) as unknown as HooksConfig,
+    hooks: withManagedFailure(hooks, effective.managedFailure) as unknown as HooksConfig,
     enabledBuiltins: effective.enabledBuiltins,
     diagnostics: effective.diagnostics,
   }

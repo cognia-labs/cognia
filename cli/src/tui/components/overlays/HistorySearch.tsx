@@ -16,7 +16,7 @@ import React from "react"
 import { Box, Text } from "ink"
 import { useModalInput } from "../../input/input-router"
 
-import { isMouseSequence } from "../../input/mouse"
+import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
 import { useTheme } from "../../theme/context"
 
 export function HistorySearch({
@@ -52,13 +52,7 @@ export function HistorySearch({
       onAccept()
       return
     }
-    if (key.backspace || key.delete) {
-      onBackspace()
-      return
-    }
-    // Printable text only (ignore other control chords so they don't pollute
-    // the query — Ctrl+R is handled above).
-    if (input && !key.ctrl && !key.meta && !isMouseSequence(input)) onChar(input)
+    handleSingleLineTextKey(input, key, query, { onChar, onBackspace })
   })
 
   const hasMatch = match !== null

@@ -13,7 +13,7 @@
  *   5. `BridgeClient.connect()` + hello — the data plane the three
  *      installers answer on
  *   6. `bootstrapHeadlessRuntimes()` over the registered roster
- *   7. block on SIGINT/SIGTERM
+ *   7. block on SIGINT/SIGTERM or EOF from the supervising Host
  *
  * The sidecar is spawned by cognia-server (R8), NOT by the brain — no
  * transport conflict, and the WebView↔Tauri isomorphism holds exactly.
@@ -92,6 +92,8 @@ export interface ServeDeps {
   wsFactory?: (url: string) => WebSocketLike
   /** Resolves to trigger graceful shutdown (tests; defaults to SIGINT/SIGTERM). */
   shutdown?: Promise<void>
+  /** The Host's lifetime pipe when running under its supervisor. */
+  parentInput?: NodeJS.ReadableStream
   /** Test hook: runs after the runtimes started, before blocking. */
   onStarted?: () => Promise<void> | void
   proc?: Pick<NodeJS.Process, "on" | "off" | "memoryUsage">
@@ -147,6 +149,25 @@ export function projectWorkerPlacement(worker: RemoteWorkerDescriptor) {
     placementReady: placementReason === undefined,
     ...(placementReason ? { placementReason } : {}),
   }
+}
+
+let liveRemoteExternalRunCount: () => number = () => 0
+let liveSchedulerRunCount: () => number = () => 0
+
+/**
+ * Total live work executing inside this headless Brain for Host-update idle
+ * checks (A4): execution-broker runs, paired external runs (streaming or
+ * admitting), and scheduled task executions (running or draining).
+ */
+export function countActiveBrainRuns(sources?: {
+  broker?: () => number
+  remoteExternal?: () => number
+  scheduler?: () => number
+}): number {
+  const broker = sources?.broker ?? (() => getExecutionBroker().countRunning())
+  const remoteExternal = sources?.remoteExternal ?? liveRemoteExternalRunCount
+  const scheduler = sources?.scheduler ?? liveSchedulerRunCount
+  return broker() + remoteExternal() + scheduler()
 }
 
 export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<number> {
@@ -215,10 +236,13 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   if (personBrain) out.write("serve: person partition profile (data only)\n")
 
   // ── 3. Durability ──────────────────────────────────────────────────────────
+  // A signal during startup must survive until the runtimes can be drained.
+  const shutdown = Promise.withResolvers<void>()
   const durability = await startDurability({
     home,
     accountId: localAccountId,
     proc,
+    onShutdownRequested: shutdown.resolve,
   })
   out.write(`serve: durability ${durability.backend}\n`)
 
@@ -292,7 +316,10 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
         .call("fleet_project_worker_load", {
           loads: workers.map(projectWorkerPlacement),
         })
-        .catch(() => undefined)
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err)
+          out.error(`serve: fleet_project_worker_load failed: ${message}\n`)
+        })
     },
   })
   // Hello advertises runtime-health before bootstrap; publish changes immediately.
@@ -339,8 +366,9 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     },
     ...workerHandlers,
     rss: () => durability.rss(),
-    // Every agent run and chat turn holds an execution-broker lease.
-    activeRuns: () => getExecutionBroker().countRunning(),
+    // Include broker runs, paired external runs, and active/draining scheduled
+    // executions so host updates never treat an active Brain as idle (A4).
+    activeRuns: () => countActiveBrainRuns(),
     runtimeHealth: () => ({
       bootstrapped,
       failedRequiredRuntimes: (runtimeStatus?.() ?? currentRuntimeStatus)
@@ -386,7 +414,8 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
 
   // ── 6. Runtimes ────────────────────────────────────────────────────────────
   await import("@/lib/headless/runtimes")
-  const resolveMessage = await loadMessageResolver("en")
+  const locale = env.COGNIA_LOCALE?.trim().toLowerCase().startsWith("zh") ? "zh-CN" : "en"
+  const resolveMessage = await loadMessageResolver(locale)
   const backupFilesystem = backupFailure
     ? createUnavailableBackupFilesystem(backupFailure)
     : createNodeBackupFilesystem(backupInstallationId)
@@ -432,6 +461,32 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     const { usePluginStore } = await import("@/stores/plugin-runtime")
     startupPlugins = () => Object.values(usePluginStore.getState().plugins)
   }
+  // A4 + P2-7: bind live active-run counters lazily (after Node shims + runtimes
+  // boot) so paired external turns and active/draining scheduled runs are never
+  // dropped from the Brain's heartbeat `activeRuns` gauge. Skip `getTaskScheduler`
+  // on `personBrain` where no operator scheduler singleton should be constructed.
+  const [remoteRunMod, schedulerMod] = await Promise.all([
+    import("@/lib/ai/agent/external/runtimes/remote/remote-run-service").catch(() => null),
+    personBrain
+      ? Promise.resolve(null)
+      : import("@/lib/scheduler/task-scheduler").catch(() => null),
+  ])
+  if (remoteRunMod?.countActiveRemoteExternalRuns) {
+    liveRemoteExternalRunCount = remoteRunMod.countActiveRemoteExternalRuns
+  }
+  if (!personBrain && schedulerMod?.getTaskScheduler) {
+    liveSchedulerRunCount = () => schedulerMod.getTaskScheduler().getActiveWorkCount()
+  }
+  // A6 + P2-7: reconcile any persisted external-agent revision leases orphaned
+  // by a previous hard exit before declaring the Brain bootstrapped; log errors.
+  if (!personBrain) {
+    await import("@/lib/ai/agent/external/policy/run-admission")
+      .then(({ reconcileExternalAgentRunLeases }) => reconcileExternalAgentRunLeases(new Set()))
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err)
+        out.error(`serve: external-agent lease reconciliation failed: ${message}\n`)
+      })
+  }
   bootstrapped = true
   bridge.publishRuntimeStatus()
   const uninstallRuntimeControl = await installRuntimeControl(
@@ -453,14 +508,19 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   await deps.onStarted?.()
 
   // ── 7. Block until shutdown ────────────────────────────────────────────────
-  await (deps.shutdown ??
-    new Promise<void>((resolve) => {
-      const onSignal = (): void => resolve()
-      proc.on("SIGINT", onSignal)
-      proc.on("SIGTERM", onSignal)
-    }))
+  const parent: NodeJS.ReadableStream | undefined =
+    !deps.shutdown && env.COGNIA_BRAIN_PARENT_PIPE === "1"
+      ? (deps.parentInput ?? process.stdin)
+      : undefined
+  parent?.once("end", shutdown.resolve)
+  parent?.resume()
+  await (deps.shutdown ? Promise.race([deps.shutdown, shutdown.promise]) : shutdown.promise)
+  parent?.off("end", shutdown.resolve)
+  parent?.pause()
 
   out.write("serve: shutting down…\n")
+  liveRemoteExternalRunCount = () => 0
+  liveSchedulerRunCount = () => 0
   stopBootGate()
   uninstallRuntimeControl()
   await runtimes.stop()

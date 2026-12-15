@@ -57,7 +57,7 @@ export const COGNIA_LIGHT: BaseColors = {
 }
 
 // Tokyo-Night-storm-ish dark truecolour palette.
-const DARK: BaseColors = {
+export const DARK: BaseColors = {
   accent: "#7dcfff",
   secondary: "#bb9af7",
   info: "#7aa2f7",
@@ -69,7 +69,7 @@ const DARK: BaseColors = {
 }
 
 // GitHub-light-ish palette.
-const LIGHT: BaseColors = {
+export const LIGHT: BaseColors = {
   accent: "#0969da",
   secondary: "#8250df",
   info: "#0550ae",

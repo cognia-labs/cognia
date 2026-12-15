@@ -22,7 +22,7 @@ describe("agentModeCommand", () => {
   })
 
   it("clear words map to the no-op general mode", () => {
-    for (const w of ["none", "off", "clear", "default", "NONE"]) {
+    for (const w of ["none", "off", "clear", "default", "NONE", " Off ", "Default"]) {
       expect(agentModeCommand.handler?.(ctx(w))).toEqual({ kind: "agentMode", modeId: "general" })
     }
   })

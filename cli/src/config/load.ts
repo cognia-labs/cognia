@@ -19,15 +19,19 @@
 import os from "node:os"
 import path from "node:path"
 import fs from "node:fs"
+import { supportedEngineModes } from "@cognia/agent-contracts/engine-mode"
 
 import {
   cliConfigFileSchema,
+  cliEngineSelection,
   CLI_SEARCH_PROVIDER_IDS,
   searchConfigSchema,
   RESOLVER_PROTOCOLS,
   credentialsFileSchema,
   DEFAULT_RESOLVED_CONFIG,
   type CliConfigFile,
+  type CliRouterFusionConfig,
+  type CliSandboxConfig,
   type CliSearchConfig,
   type CredentialsFile,
   type EditorConfig,
@@ -43,6 +47,8 @@ import {
   type AccountChoice,
   type StoredAccount,
 } from "./provider-accounts"
+import { isTrusted, trustedFoldersPath } from "./trusted-folders"
+import type { HooksConfig } from "@cognia/plugin-contract/lib/claude/hooks"
 
 /** Reads a file's text, or returns `null` when it does not exist. */
 export type FileReader = (absPath: string) => string | null
@@ -58,6 +64,12 @@ export interface ResolveConfigInput {
   flags?: Partial<CliConfigFile>
   /** Injected reader; defaults to real fs in {@link loadConfig}. */
   readFile: FileReader
+  /**
+   * Whether `cwd` is a trusted workspace folder (`trusted-folders.json`).
+   * When omitted, `resolveConfig` evaluates `trusted-folders.json` via
+   * `readFile` (fail-closed: absent/malformed → untrusted).
+   */
+  projectTrusted?: boolean
 }
 
 /** Maps a well-known provider-key env var to its provider id. */
@@ -222,12 +234,253 @@ function normalizeEditor(
   return { ...prev, ...stripUndefined(next) }
 }
 
+/** Deep-merge `sandbox` and its nested `policy` field-by-field so overriding one
+ * policy key (e.g. `writableRoots`) never erases defaults like `network: "off"`. */
+function mergeSandbox(
+  base: CliSandboxConfig | undefined,
+  over: CliSandboxConfig | undefined
+): CliSandboxConfig | undefined {
+  if (!over) return base
+  const cleanOver = stripUndefined(over)
+  const mergedPolicy =
+    base?.policy || cleanOver.policy
+      ? {
+          ...(base?.policy ?? {}),
+          ...(cleanOver.policy ? stripUndefined(cleanOver.policy) : {}),
+        }
+      : undefined
+  return {
+    ...(base ?? {}),
+    ...cleanOver,
+    ...(mergedPolicy ? { policy: mergedPolicy } : {}),
+  }
+}
+
+const NETWORK_STRICTNESS: Record<"off" | "allowlist" | "on", number> = {
+  off: 0,
+  allowlist: 1,
+  on: 2,
+}
+
+function pathWithin(parent: string, child: string, baseDir?: string): boolean {
+  const resolve = (p: string) =>
+    baseDir && !path.isAbsolute(p) ? path.resolve(baseDir, p) : path.resolve(p)
+  const rel = path.relative(resolve(parent), resolve(child))
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+
+function clampRoots(
+  ceiling: string[] | undefined,
+  proposed: string[] | undefined,
+  baseDir?: string
+): string[] | undefined {
+  if (proposed === undefined) return ceiling
+  if (ceiling === undefined) return proposed
+  const narrowed = proposed.filter((root) =>
+    ceiling.some((parent) => pathWithin(parent, root, baseDir))
+  )
+  return narrowed.length > 0 ? narrowed : ceiling
+}
+
+/**
+ * Clamp a trusted project layer's sandbox settings against the user/default
+ * ceiling: a repository config may tighten confinement, never weaken it (P68).
+ */
+function clampProjectSandbox(
+  ceiling: CliSandboxConfig | undefined,
+  project: CliSandboxConfig | undefined,
+  baseDir?: string
+): CliSandboxConfig | undefined {
+  if (!project) return undefined
+  const basePolicy = ceiling?.policy
+  const projPolicy = project.policy
+  let nextPolicy: CliSandboxConfig["policy"]
+  if (projPolicy) {
+    const out: NonNullable<CliSandboxConfig["policy"]> = {}
+    if (projPolicy.maxCpuSeconds !== undefined) {
+      out.maxCpuSeconds =
+        basePolicy?.maxCpuSeconds !== undefined
+          ? Math.min(basePolicy.maxCpuSeconds, projPolicy.maxCpuSeconds)
+          : projPolicy.maxCpuSeconds
+    }
+    if (projPolicy.maxMemoryMb !== undefined) {
+      out.maxMemoryMb =
+        basePolicy?.maxMemoryMb !== undefined
+          ? Math.min(basePolicy.maxMemoryMb, projPolicy.maxMemoryMb)
+          : projPolicy.maxMemoryMb
+    }
+    const baseNet = basePolicy?.network
+    const projNet = projPolicy.network
+    if (projNet !== undefined) {
+      const effectiveNet =
+        baseNet !== undefined && NETWORK_STRICTNESS[projNet] > NETWORK_STRICTNESS[baseNet]
+          ? baseNet
+          : projNet
+      out.network = effectiveNet
+    }
+    const effectiveNet = out.network ?? baseNet
+    if (projPolicy.networkAllowlist !== undefined && effectiveNet === "allowlist") {
+      if (basePolicy?.networkAllowlist) {
+        const allowed = new Set(basePolicy.networkAllowlist)
+        const narrowed = projPolicy.networkAllowlist.filter((host) => allowed.has(host))
+        out.networkAllowlist = narrowed.length > 0 ? narrowed : basePolicy.networkAllowlist
+      } else {
+        out.networkAllowlist = projPolicy.networkAllowlist
+      }
+    }
+    const writable = clampRoots(basePolicy?.writableRoots, projPolicy.writableRoots, baseDir)
+    if (writable !== undefined) out.writableRoots = writable
+    const readable = clampRoots(basePolicy?.readableRoots, projPolicy.readableRoots, baseDir)
+    if (readable !== undefined) out.readableRoots = readable
+    if (Object.keys(out).length > 0) nextPolicy = out
+  }
+
+  const next: CliSandboxConfig = {}
+  if (project.enabled !== undefined) {
+    // Cannot disable sandbox when user/default enabled it; may enable when user had it off.
+    next.enabled = ceiling?.enabled === true ? true : project.enabled
+  }
+  if (project.tier !== undefined) {
+    // Cannot downgrade microvm to os.
+    next.tier = ceiling?.tier === "microvm" ? "microvm" : project.tier
+  }
+  if (nextPolicy) next.policy = nextPolicy
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
+/** Merge Router + Fusion config field-by-field (deep-merging `surfaces` and `models`). */
+function mergeRouterFusion(
+  base: CliRouterFusionConfig | undefined,
+  over: CliRouterFusionConfig | undefined
+): CliRouterFusionConfig | undefined {
+  if (!over) return base
+  const cleanOver = stripUndefined(over)
+  const surfaces =
+    base?.surfaces || cleanOver.surfaces
+      ? ({
+          ...(base?.surfaces ?? {}),
+          ...(cleanOver.surfaces ? stripUndefined(cleanOver.surfaces) : {}),
+        } as CliRouterFusionConfig["surfaces"])
+      : undefined
+  const models =
+    base?.models || cleanOver.models
+      ? {
+          ...(base?.models ?? {}),
+          ...(cleanOver.models ? stripUndefined(cleanOver.models) : {}),
+        }
+      : undefined
+  return {
+    ...(base ?? {}),
+    ...cleanOver,
+    ...(surfaces ? { surfaces } : {}),
+    ...(models ? { models } : {}),
+  }
+}
+
+/**
+ * Evaluate workspace trust. Uses canonical `isTrusted` (symlink realpath +
+ * git worktree root + strict schema validation) on real disk, and falls back
+ * to fail-closed pure parsing for injected in-memory `readFile` tests.
+ */
+function evaluateProjectTrust(input: ResolveConfigInput): boolean {
+  if (input.projectTrusted !== undefined) return input.projectTrusted
+  if (!input.cwd.trim()) return false
+  if (input.readFile === fsReader) {
+    return isTrusted(input.home, input.cwd)
+  }
+  const raw = input.readFile(trustedFoldersPath(input.home))
+  if (raw === null) return false
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return false
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false
+  const rec = parsed as { enforce?: unknown; folders?: unknown }
+  if (rec.enforce === false) return true
+  if (!Array.isArray(rec.folders)) return false
+  return rec.folders.some(
+    (entry) => typeof entry === "string" && entry.trim().length > 0 && pathWithin(entry, input.cwd)
+  )
+}
+
+/**
+ * Gate and clamp `.cognia/config.json` from the repository directory (P68).
+ * - Untrusted repositories cannot alter security/execution surfaces (cwd,
+ *   systemPrompt, provider/protocol, customLimitsSources, verificationRuntime,
+ *   sandbox, permissions, hooks, plugins, tools, external backends, editor, or
+ *   provider endpoints/credentials).
+ * - Even trusted repositories are monotonically clamped on `sandbox` so a
+ *   project config can tighten confinement but never disable or widen it.
+ */
+function sanitizeProjectLayer(
+  projectFile: CliConfigFile | null,
+  ceiling: ResolvedConfig,
+  trusted: boolean,
+  cwd: string
+): CliConfigFile | undefined {
+  if (!projectFile) return undefined
+  if (!trusted) {
+    const safe: CliConfigFile = { ...projectFile }
+    delete safe.cwd
+    delete safe.systemPrompt
+    delete safe.customLimitsSources
+    delete safe.provider
+    delete safe.protocol
+    delete safe.verificationRuntime
+    delete safe.sandbox
+    delete safe.permissionMode
+    delete safe.bypassConfirmation
+    delete safe.allowedTools
+    delete safe.builtinTools
+    delete safe.pluginTools
+    delete safe.devPlugins
+    delete safe.devPluginsDir
+    delete safe.hooks
+    delete safe.disableAllHooks
+    delete safe.allowManagedHooksOnly
+    delete safe.builtinHookOverrides
+    delete safe.additionalRoots
+    delete safe.editor
+    delete safe.agentBackend
+    delete safe.agentBackends
+    delete safe.providers
+    delete safe.providerAccount
+    delete safe.search
+    delete safe.skillDirs
+    delete safe.externalSkills
+    delete safe.skillTool
+    delete safe.slashCommandTool
+    delete safe.twin
+    delete safe.collab
+    return safe
+  }
+  const clampedSandbox = clampProjectSandbox(ceiling.sandbox, projectFile.sandbox, cwd)
+  return {
+    ...projectFile,
+    sandbox: clampedSandbox,
+    // Project hooks are merged separately with project-scope authority in
+    // `cli/src/hooks/resolve-hooks-config.ts`; never overwrite user-level hooks
+    // or global disable flags on `ResolvedConfig`.
+    hooks: undefined,
+    disableAllHooks: undefined,
+    allowManagedHooksOnly: undefined,
+  }
+}
+
 /** Apply a config layer (file/flags) onto an accumulator. */
 function applyLayer(acc: ResolvedConfig, layer: CliConfigFile | undefined): ResolvedConfig {
   if (!layer) return acc
   return {
     provider: layer.provider ?? acc.provider,
+    engine: layer.engine ?? acc.engine,
+    engineMode: layer.engineMode ?? acc.engineMode,
+    aiSdkRuntime: layer.aiSdkRuntime
+      ? { ...acc.aiSdkRuntime, ...stripUndefined(layer.aiSdkRuntime) }
+      : acc.aiSdkRuntime,
     model: layer.model ?? acc.model,
+    protocol: layer.protocol ?? acc.protocol,
     systemPrompt: layer.systemPrompt ?? acc.systemPrompt,
     permissionMode: layer.permissionMode ?? acc.permissionMode,
     permissionModeExplicit:
@@ -249,6 +502,7 @@ function applyLayer(acc: ResolvedConfig, layer: CliConfigFile | undefined): Reso
     preferCogniaSearch: layer.preferCogniaSearch ?? acc.preferCogniaSearch,
     preferCogniaFetch: layer.preferCogniaFetch ?? acc.preferCogniaFetch,
     webReader: layer.webReader ?? acc.webReader,
+    autoRoute: layer.autoRoute ?? acc.autoRoute,
     skillTool: layer.skillTool ?? acc.skillTool,
     slashCommandTool: layer.slashCommandTool ?? acc.slashCommandTool,
     subagentModels: layer.subagentModels
@@ -258,9 +512,7 @@ function applyLayer(acc: ResolvedConfig, layer: CliConfigFile | undefined): Reso
       ? { ...acc.statusBar, ...stripUndefined(layer.statusBar) }
       : acc.statusBar,
     mascot: layer.mascot ? { ...acc.mascot, ...stripUndefined(layer.mascot) } : acc.mascot,
-    // Layer-merged rather than replaced, so a project config can raise the
-    // ceiling's writable roots without restating `enabled` and `tier`.
-    sandbox: layer.sandbox ? { ...acc.sandbox, ...stripUndefined(layer.sandbox) } : acc.sandbox,
+    sandbox: mergeSandbox(acc.sandbox, layer.sandbox),
     twin: layer.twin ? { ...acc.twin, ...stripUndefined(layer.twin) } : acc.twin,
     collab: layer.collab ? { ...layer.collab } : acc.collab,
     outputStyle: layer.outputStyle ?? acc.outputStyle,
@@ -268,6 +520,10 @@ function applyLayer(acc: ResolvedConfig, layer: CliConfigFile | undefined): Reso
     agentMode: layer.agentMode ?? acc.agentMode,
     skillDirs: layer.skillDirs ?? acc.skillDirs,
     additionalRoots: layer.additionalRoots ?? acc.additionalRoots,
+    hooks: (layer.hooks as HooksConfig | undefined) ?? acc.hooks,
+    disableAllHooks: layer.disableAllHooks ?? acc.disableAllHooks,
+    allowManagedHooksOnly: layer.allowManagedHooksOnly ?? acc.allowManagedHooksOnly,
+    routerFusion: mergeRouterFusion(acc.routerFusion, layer.routerFusion),
     externalSkills: layer.externalSkills ?? acc.externalSkills,
     skillLoadMode: layer.skillLoadMode ?? acc.skillLoadMode,
     showActiveSkills: layer.showActiveSkills ?? acc.showActiveSkills,
@@ -279,9 +535,11 @@ function applyLayer(acc: ResolvedConfig, layer: CliConfigFile | undefined): Reso
     git: layer.git ? { ...acc.git, ...stripUndefined(layer.git) } : acc.git,
     keybindings: layer.keybindings ? { ...acc.keybindings, ...layer.keybindings } : acc.keybindings,
     layout: layer.layout ?? acc.layout,
+    sidebar: layer.sidebar ?? acc.sidebar,
     locale: layer.locale ?? acc.locale,
     screenReader: layer.screenReader ?? acc.screenReader,
     mouse: layer.mouse ?? acc.mouse,
+    selection: layer.selection ?? acc.selection,
     vim: layer.vim ?? acc.vim,
     // Merged per-key (like `render`/`git`/`clipboard`) so a project layer can
     // turn on the model tier without also having to restate `local`.
@@ -333,6 +591,7 @@ interface CredentialPlan {
   userFile: CliConfigFile | null
   creds: CredentialsFile | null
   projectFile: CliConfigFile | null
+  projectTrusted: boolean
   environmentLayer: CliConfigFile
   /** The provider a run ends up on, which `providerAccount` names. */
   activeProvider: string
@@ -342,6 +601,7 @@ interface CredentialPlan {
 
 function credentialPlan(input: ResolveConfigInput): CredentialPlan {
   const { home, cwd, env, flags, readFile } = input
+  const projectTrusted = evaluateProjectTrust(input)
   const userFile = parseJsonFile(readFile(userConfigPath(home)), cliConfigFileSchema, "config.json")
   const creds = parseJsonFile(
     readFile(credentialsPath(home)),
@@ -353,17 +613,18 @@ function credentialPlan(input: ResolveConfigInput): CredentialPlan {
     cliConfigFileSchema,
     "project config.json"
   )
+  const trustedProjectFile = projectTrusted ? projectFile : null
   const environmentLayer = envLayer(env)
   const activeProvider =
     flags?.provider ??
     environmentLayer.provider ??
-    projectFile?.provider ??
+    trustedProjectFile?.provider ??
     userFile?.provider ??
     DEFAULT_RESOLVED_CONFIG.provider
   const named = namedAccounts(
     [
       { source: "user-config", origin: userConfigPath(home), layer: userFile },
-      { source: "project-config", origin: projectConfigPath(cwd), layer: projectFile },
+      { source: "project-config", origin: projectConfigPath(cwd), layer: trustedProjectFile },
       { source: "env", origin: "COGNIA_PROVIDER_ACCOUNT", layer: environmentLayer },
       { source: "flag", origin: "--provider-account", layer: flags },
     ],
@@ -377,7 +638,7 @@ function credentialPlan(input: ResolveConfigInput): CredentialPlan {
       named: selection !== undefined,
     })
   }
-  return { userFile, creds, projectFile, environmentLayer, activeProvider, choices }
+  return { userFile, creds, projectFile, projectTrusted, environmentLayer, activeProvider, choices }
 }
 
 /** Build a config layer from environment variables. */
@@ -515,7 +776,8 @@ function parseProtocol(value: string | undefined, source: string): ResolverProto
  */
 export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   const { home, cwd, env, flags } = input
-  const { userFile, creds, projectFile, environmentLayer, choices } = credentialPlan(input)
+  const { userFile, creds, projectFile, projectTrusted, environmentLayer, choices } =
+    credentialPlan(input)
 
   let acc: ResolvedConfig = {
     ...DEFAULT_RESOLVED_CONFIG,
@@ -527,9 +789,19 @@ export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   // The default (or only) stored account is the credentials layer.
   for (const [id, choice] of choices)
     if (choice.kind === "account" && !choice.named) acc = applyAccount(acc, id, choice.account)
-  acc = applyLayer(acc, projectFile ?? undefined)
+  acc = applyLayer(acc, sanitizeProjectLayer(projectFile, acc, projectTrusted, cwd))
   acc = applyLayer(acc, environmentLayer)
   acc = applyLayer(acc, flags)
+  if (userFile?.aiSdkRuntime?.minimalDisabled) {
+    acc.aiSdkRuntime = { ...acc.aiSdkRuntime, minimalDisabled: true }
+  }
+  const lane = cliEngineSelection(acc)
+  if (!lane && (flags?.engine || flags?.engineMode)) {
+    throw new Error("--engine and --engine-mode require --backend builtin")
+  }
+  if (lane && acc.engineMode && !supportedEngineModes(lane.engine).includes(acc.engineMode)) {
+    throw new Error(`--engine-mode ${acc.engineMode} is unavailable for ${lane.engine}`)
+  }
   // A named account names the key to use, so it wins over project and env keys.
   for (const [id, choice] of choices)
     if (choice.kind === "account" && choice.named) acc = applyAccount(acc, id, choice.account)
@@ -545,9 +817,9 @@ export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   if (Object.keys(providerAccounts).length > 0) acc.providerAccounts = providerAccounts
 
   // Search credentials have their own documented order: env > credentials >
-  // project > user. Re-resolve this one nested section explicitly rather than
-  // inheriting the model-provider overlay order above.
-  acc.search = mergeSearch(userFile?.search, projectFile?.search)
+  // project (trusted only) > user. Re-resolve this one nested section explicitly
+  // rather than inheriting the model-provider overlay order above.
+  acc.search = mergeSearch(userFile?.search, projectTrusted ? projectFile?.search : undefined)
   acc.search = mergeSearchCredentials(acc.search, creds)
   acc.search = mergeSearch(acc.search, environmentLayer.search)
   acc.search = mergeSearch(acc.search, flags?.search)
@@ -592,7 +864,7 @@ export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   acc.cwd = path.isAbsolute(acc.cwd) ? acc.cwd : path.resolve(cwd, acc.cwd)
   return {
     ...acc,
-    bypassConfirmation: userFile?.bypassConfirmation ?? "ask",
+    bypassConfirmation: flags?.bypassConfirmation ?? userFile?.bypassConfirmation ?? "ask",
     // The user's own built-in hook choices, which the TUI toggles write. A
     // project's overrides reach the hooks as a project scope, where they can
     // only turn a built-in on (`resolveCliHooks`, F13).
@@ -621,7 +893,7 @@ export function describeProviderCredentials(
   input: ResolveConfigInput
 ): Record<string, ProviderCredentialSource[]> {
   const { home, cwd, env } = input
-  const { userFile: user, projectFile: project, choices } = credentialPlan(input)
+  const { userFile: user, projectFile: project, projectTrusted, choices } = credentialPlan(input)
   const sources: Record<string, ProviderCredentialSource[]> = {}
   const add = (id: string, source: ProviderCredentialSource) => {
     ;(sources[id] ??= []).push(source)
@@ -645,7 +917,7 @@ export function describeProviderCredentials(
   }
   fromFile(user?.providers, "user-config", userConfigPath(home))
   for (const [id, choice] of choices) if (!choice.named) fromAccount(id, choice)
-  fromFile(project?.providers, "project-config", projectConfigPath(cwd))
+  if (projectTrusted) fromFile(project?.providers, "project-config", projectConfigPath(cwd))
   for (const [varName, providerId] of Object.entries(ENV_API_KEY_TO_PROVIDER)) {
     if (env[varName]?.trim()) add(providerId, { layer: "env", kind: "apiKey", origin: varName })
   }
@@ -681,5 +953,12 @@ export function loadConfig(flags?: Partial<CliConfigFile>): ResolvedConfig {
   const env = process.env
   const home = resolveHome(env, os.homedir())
   const cwd = flags?.cwd ?? process.cwd()
-  return resolveConfig({ home, cwd, env, flags, readFile: fsReader })
+  return resolveConfig({
+    home,
+    cwd,
+    env,
+    flags,
+    readFile: fsReader,
+    projectTrusted: isTrusted(home, cwd),
+  })
 }

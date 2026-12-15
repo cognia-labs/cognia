@@ -5,6 +5,7 @@ import {
   blocksToLines,
   inlineToSpans,
   orderedMarker,
+  renderMathUnicode,
   toAlpha,
   toRoman,
   tokenizeMarkdown,
@@ -426,4 +427,12 @@ it("renders loose task checkboxes once and preserves continuation text", () => {
   const lines = tokenizeMarkdown("- [x] task\n\n  continuation")
   expect(lines[0]).toMatchObject({ kind: "listitem", checked: true, spans: [{ text: "task" }] })
   expect(JSON.stringify(lines)).not.toContain("[x]")
+})
+
+it("degrades LaTeX math symbols to Unicode without touching currency or shell vars (P23)", () => {
+  expect(renderMathUnicode("Cost is $5 and $100, path $HOME/bin")).toBe(
+    "Cost is $5 and $100, path $HOME/bin"
+  )
+  expect(renderMathUnicode("Area $\\pi r^2$ and $\\alpha \\le \\beta$")).toBe("Area π r² and α ≤ β")
+  expect(renderMathUnicode("$$\\sum_{i} x_i \\to \\infty$$")).toBe("∑ᵢ xᵢ → ∞")
 })

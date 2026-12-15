@@ -7,6 +7,7 @@ import { contextTokens, formatTokens, hasCacheTelemetry } from "../format/usage"
 import { contextGauge } from "../format/status-bar"
 import { backendContextWindow, backendIdentity } from "../runtime/backend-identity"
 import { createCliTranslator, type CliLocale } from "../i18n"
+import { resolveActiveModel } from "../../config/active-model"
 import { effectivePermissionMode, type AgentModeConfig } from "../../config/agent-mode"
 import type { ResolvedConfig } from "../../config/schema"
 
@@ -35,7 +36,7 @@ export function buildContextReport(
   const baseIdentity = backendIdentity(config, presetId)
   const identity =
     !baseIdentity.external && modeModelOverride
-      ? { ...baseIdentity, model: modeModelOverride }
+      ? { ...baseIdentity, model: resolveActiveModel(config, modeModelOverride) }
       : baseIdentity
   const effectivePermission = effectivePermissionMode(
     config.permissionMode,

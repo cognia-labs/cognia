@@ -11,7 +11,6 @@
  */
 import {
   fencedHookOutcome,
-  hookEntryIds,
   hookFailure,
   hookMatchTarget,
   piiSafeHookDecision,
@@ -22,8 +21,10 @@ import {
   runHttpHandler,
   policyForEntry,
   withToolKind,
+  type HandlerPolicy,
   type HookDecision,
   type HookEntryAudit,
+  type HookTimings,
   type HookHandler as KernelHookHandler,
   type HookOutcome,
   type HookSpawn,
@@ -51,6 +52,7 @@ const BLOCKING_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>([
 ])
 
 interface RunContext {
+  timings?: HookTimings
   event: HookEvent
   payloadJson: string
   spawn: Spawn
@@ -63,7 +65,8 @@ interface RunContext {
 /** Run one handler kind this rail supports. */
 function runOnThisRail(
   handler: KernelHookHandler,
-  ctx: RunContext
+  ctx: RunContext,
+  policy: HandlerPolicy
 ): Promise<HookOutcome> | HookOutcome {
   if (handler.type === "command" && typeof handler.command === "string") {
     if (handler.async === true) {
@@ -71,6 +74,8 @@ function runOnThisRail(
         payloadJson: ctx.payloadJson,
         timeout: handler.timeout,
         spawn: ctx.spawn,
+        timings: ctx.timings,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
         ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
       })
     }
@@ -78,6 +83,7 @@ function runOnThisRail(
       timeout: handler.timeout,
       payloadJson: ctx.payloadJson,
       spawn: ctx.spawn,
+      timings: ctx.timings,
       ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     })
@@ -94,12 +100,14 @@ function runOnThisRail(
     handler.type === "plugin" ||
     handler.type === "prompt" ||
     handler.type === "agent" ||
-    handler.type === "mcp_tool"
+    handler.type === "mcp_tool" ||
+    policy.policyClass === "managed" ||
+    policy.failClosed
   ) {
     return hookFailure.unavailable(handler.type)
   }
-  // An unknown kind round-trips through settings.json and has no opinion.
-  return {}
+  // Keep unknown user entries quiet while recording that they did not run.
+  return { failure: "unavailable" }
 }
 
 /** Handler kinds that open a channel off the machine or start a process. */
@@ -109,14 +117,15 @@ function opensEgress(handler: KernelHookHandler): boolean {
 
 async function execute(
   handler: KernelHookHandler | null | undefined,
-  ctx: RunContext
+  ctx: RunContext,
+  policy: HandlerPolicy
 ): Promise<HookOutcome> {
   if (!handler || typeof handler !== "object") return hookFailure.invalid("not an object")
-  if (!opensEgress(handler)) return runOnThisRail(handler, ctx)
+  if (!opensEgress(handler)) return runOnThisRail(handler, ctx, policy)
   try {
     return await runPersonalEgressOperation(
       ctx.credentialContext ?? {},
-      async () => runOnThisRail(handler, ctx),
+      async () => runOnThisRail(handler, ctx, policy),
       handler.type === "command"
     )
   } catch (error) {
@@ -180,33 +189,43 @@ export async function runHooks(opts: {
     ...(opts.identity?.agentRef ? { agent_ref: opts.identity.agentRef } : {}),
     ...opts.payload,
   })
-  let payloadJson: string
-  try {
-    payloadJson = JSON.stringify(input)
-  } catch {
-    payloadJson = "{}"
-  }
-  // A command runs in the session's directory, the `cwd` the payload names,
-  // while the Host trusts it, and in the home directory otherwise, as on the
-  // sidecar and the Rust runner (`hooks/runner-conformance.json`): a
-  // repository's own configuration never runs through a user's hook. Never
-  // in the CLI process's own directory.
-  const sessionCwd = typeof input.cwd === "string" && input.cwd ? input.cwd : undefined
-  const trusted =
-    opts.isTrustedFolder ??
-    ((folder: string) => isTrusted(resolveHome(process.env, os.homedir()), folder))
-  const cwd = sessionCwd ? (trusted(sessionCwd) ? sessionCwd : os.homedir()) : undefined
-  const ctx: RunContext = {
-    event: opts.event,
-    payloadJson,
-    spawn: opts.spawn,
-    ...(cwd ? { cwd } : {}),
-    ...(opts.signal ? { signal: opts.signal } : {}),
-    credentialContext: opts.credentialContext,
+  // Only matching entries need a trust verdict and serialized payload.
+  let ctx: RunContext | undefined
+  let trustCheckMs: number | undefined
+  function buildContext(): RunContext {
+    // A command runs in the session's directory, the `cwd` the payload names,
+    // while the Host trusts it, and in the home directory otherwise, as on the
+    // sidecar and the Rust runner (`hooks/runner-conformance.json`): a
+    // repository's own configuration never runs through a user's hook. Never
+    // in the CLI process's own directory.
+    const sessionCwd = typeof input.cwd === "string" && input.cwd ? input.cwd : undefined
+    const trusted =
+      opts.isTrustedFolder ??
+      ((folder: string) => isTrusted(resolveHome(process.env, os.homedir()), folder))
+    const start = sessionCwd !== undefined ? performance.now() : undefined
+    const cwdTrusted = sessionCwd !== undefined && trusted(sessionCwd)
+    if (start !== undefined) trustCheckMs = performance.now() - start
+    const cwd = sessionCwd ? (cwdTrusted ? sessionCwd : os.homedir()) : undefined
+    let payloadJson: string
+    try {
+      payloadJson = JSON.stringify({ ...input, cwd_trusted: cwdTrusted })
+    } catch {
+      payloadJson = "{}"
+    }
+    return {
+      event: opts.event,
+      payloadJson,
+      spawn: opts.spawn,
+      ...(cwd ? { cwd } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      credentialContext: opts.credentialContext,
+    }
   }
   const records: HookEntryAudit[] = []
-  const decision = await runHookGroups({
+  const safe = await runHookGroups({
     eventName: opts.event,
+    supportsDefer: false,
+    finalizeDecision: (decision) => piiSafeHookDecision(decision)!,
     groups: opts.groups,
     target: hookMatchTarget(opts.event, input),
     ...(typeof input.tool_kind === "string" ? { toolKind: input.tool_kind } : {}),
@@ -214,33 +233,18 @@ export async function runHooks(opts: {
       ...(opts.identity?.agentKind ? { agent_kind: opts.identity.agentKind } : {}),
       ...(opts.identity?.agentRef ? { agent_ref: opts.identity.agentRef } : {}),
     },
-    execute: (handler) => execute(handler, ctx),
+    execute: (handler, { policy, timings }) =>
+      execute(handler, { ...(ctx ??= buildContext()), timings }, policy),
     // `resolveCliHooks` tagged every group with its source (D04); a file
     // cannot raise its own authority.
     policyOf: (handler, group) => policyForEntry(group.source, handler),
-    onEntry: (record) => records.push(record),
+    onEntry: (record, _outcome, position) => {
+      if (record.stage !== "unmatched" && trustCheckMs !== undefined)
+        record.trustCheckMs = trustCheckMs
+      records[position] = opts.trace ? refineEntryEffect(record, opts.trace.acts) : record
+    },
   })
-  // Through the PII gate before any caller logs, shows or returns it (F24).
-  const safe = piiSafeHookDecision(decision)!
   const deny = BLOCKING_EVENTS.has(opts.event) && safe.block !== undefined
-  const audit = inConfigOrder(opts.event, opts.groups, records).map((record) =>
-    opts.trace ? refineEntryEffect(record, opts.trace.acts) : record
-  )
-  if (opts.trace) emitHookEntrySpans(opts.trace.sessionId, "cli", audit)
-  return { deny, ...(deny ? { reason: safe.block } : {}), decision: safe, audit }
-}
-
-/** Records arrive as handlers settle; a reader wants them as configured. */
-function inConfigOrder(
-  event: string,
-  groups: readonly HookGroup[],
-  records: readonly HookEntryAudit[]
-): HookEntryAudit[] {
-  const position = new Map(
-    hookEntryIds(event, groups)
-      .flat()
-      .map((id, index) => [id, index])
-  )
-  const at = (record: HookEntryAudit) => position.get(record.entryId) ?? Number.MAX_SAFE_INTEGER
-  return [...records].sort((a, b) => at(a) - at(b))
+  if (opts.trace) emitHookEntrySpans(opts.trace.sessionId, "cli", records)
+  return { deny, ...(deny ? { reason: safe.block } : {}), decision: safe, audit: records }
 }

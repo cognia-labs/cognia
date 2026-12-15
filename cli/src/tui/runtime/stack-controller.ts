@@ -19,7 +19,8 @@
  *
  * CLI is English-only.
  */
-import { runGit as defaultRunGit, type ExecResult } from "../../agent/run-git"
+import type { ExecResult } from "../../agent/run-git"
+import { gitRunnerOf, readCurrentBranch, stackParentConfigKey } from "./shared"
 import type { TuiAction } from "../state/types"
 
 export interface StackDeps {
@@ -32,11 +33,6 @@ export interface StackDeps {
   /** Argv git runner (defaults to the real one; faked in tests). */
   runGit?: (args: string[], cwd: string) => Promise<ExecResult>
 }
-
-const PARENT_KEY = (branch: string) => `branch.${branch}.cognia-parent`
-
-const gitOf = (deps: StackDeps) =>
-  deps.runGit ?? ((args: string[], cwd: string) => defaultRunGit(args, cwd))
 
 /**
  * A branch name git will accept, checked rather than trusted.
@@ -52,7 +48,7 @@ export function isValidBranchName(name: string): boolean {
 
 /** Every recorded pointer in this repository, as `[child, parent]`. */
 export async function readParents(deps: StackDeps): Promise<Array<[string, string]>> {
-  const res = await gitOf(deps)(
+  const res = await gitRunnerOf(deps)(
     ["config", "--get-regexp", "^branch\\..*\\.cognia-parent$"],
     deps.cwd
   )
@@ -126,15 +122,72 @@ export function chainContaining(chains: StackChain[], branch: string): StackChai
   return chains.find((chain) => chain.layers.includes(branch)) ?? null
 }
 
+/**
+ * Full topological branch tree sharing the same trunk as `branch` (P65).
+ * Unlike `chainContaining` (which picked only the first linear chain and
+ * silently ignored sibling branches in a Y-shaped forked stack), this visits
+ * every stacked descendant in parent-before-child order so `check`, `restack`,
+ * and `push` cover the entire tree.
+ */
+export function treeContaining(
+  rawParents: Map<string, string> | ReadonlyArray<readonly [string, string]>,
+  branch: string
+): { trunk: string; nodes: Array<{ branch: string; parent: string }> } | null {
+  const parents = rawParents instanceof Map ? rawParents : new Map(rawParents)
+  // Walk up from `branch` to find the trunk (root ancestor not in `parents`)
+  // AND `rootLayer` (the direct child of `trunk` on `branch`'s lineage).
+  // Starting BFS from `rootLayer` (not `trunk`) includes every sibling/descendant
+  // in a Y-shaped fork of THIS stack while NEVER touching unrelated independent
+  // stacks that merely share the same `trunk` (e.g. `main`).
+  const seen = new Set<string>()
+  let cur = branch
+  let rootLayer: string | null = null
+  while (parents.has(cur)) {
+    if (seen.has(cur)) return null
+    seen.add(cur)
+    rootLayer = cur
+    cur = parents.get(cur)!
+  }
+  const childrenOf = new Map<string, string[]>()
+  for (const [child, parent] of parents) {
+    const list = childrenOf.get(parent) ?? []
+    list.push(child)
+    childrenOf.set(parent, list)
+  }
+  for (const list of childrenOf.values()) list.sort()
+  if (!parents.has(branch) && !childrenOf.has(branch)) return null
+
+  const trunk = cur
+  const nodes: Array<{ branch: string; parent: string }> = []
+  const visited = new Set<string>([trunk])
+  const queue: string[] = []
+  if (rootLayer) {
+    visited.add(rootLayer)
+    nodes.push({ branch: rootLayer, parent: trunk })
+    queue.push(rootLayer)
+  } else {
+    queue.push(trunk)
+  }
+  while (queue.length > 0) {
+    const parent = queue.shift()!
+    for (const child of childrenOf.get(parent) ?? []) {
+      if (visited.has(child)) continue
+      visited.add(child)
+      nodes.push({ branch: child, parent })
+      queue.push(child)
+    }
+  }
+  return nodes.length > 0 ? { trunk, nodes } : null
+}
+
 async function currentBranch(deps: StackDeps): Promise<string | null> {
-  const res = await gitOf(deps)(["rev-parse", "--abbrev-ref", "HEAD"], deps.cwd)
-  const name = res.stdout.trim()
-  return res.code === 0 && name && name !== "HEAD" ? name : null
+  const cur = await readCurrentBranch(gitRunnerOf(deps), deps.cwd)
+  return "branch" in cur && cur.branch && cur.branch !== "HEAD" ? cur.branch : null
 }
 
 /** The parent recorded for a branch, or null. */
 export async function parentOf(deps: StackDeps, branch: string): Promise<string | null> {
-  const res = await gitOf(deps)(["config", "--get", PARENT_KEY(branch)], deps.cwd)
+  const res = await gitRunnerOf(deps)(["config", "--get", stackParentConfigKey(branch)], deps.cwd)
   const value = res.stdout.trim()
   return res.code === 0 && value ? value : null
 }
@@ -182,7 +235,7 @@ async function recordParent(deps: StackDeps): Promise<void> {
     notice(deps, `A branch cannot be stacked on itself (${branch}).`)
     return
   }
-  const git = gitOf(deps)
+  const git = gitRunnerOf(deps)
   const exists = await git(["rev-parse", "--verify", "--quiet", parent], deps.cwd)
   if (exists.code !== 0) {
     notice(deps, `No such branch: ${parent}`)
@@ -195,7 +248,7 @@ async function recordParent(deps: StackDeps): Promise<void> {
     notice(deps, `Recording ${parent} as ${branch}'s parent would make a loop.`)
     return
   }
-  const res = await git(["config", PARENT_KEY(branch), parent], deps.cwd)
+  const res = await git(["config", stackParentConfigKey(branch), parent], deps.cwd)
   if (res.code !== 0) {
     notice(deps, `Could not record the parent: ${res.stderr.trim() || `git exited ${res.code}`}`)
     return
@@ -210,7 +263,7 @@ async function clearParent(deps: StackDeps): Promise<void> {
     notice(deps, "Detached HEAD — check out a branch first.")
     return
   }
-  const res = await gitOf(deps)(["config", "--unset", PARENT_KEY(branch)], deps.cwd)
+  const res = await gitRunnerOf(deps)(["config", "--unset", stackParentConfigKey(branch)], deps.cwd)
   // Exit 5 is "the key was not there", which is the state the verb wanted.
   if (res.code !== 0 && res.code !== 5) {
     notice(deps, `Could not clear the parent: ${res.stderr.trim() || `git exited ${res.code}`}`)
@@ -233,16 +286,14 @@ async function checkChain(deps: StackDeps): Promise<void> {
     notice(deps, "Detached HEAD — check out a stacked branch first.")
     return
   }
-  const chain = chainContaining(chainsFrom(await readParents(deps)), branch)
-  if (!chain) {
+  const tree = treeContaining(await readParents(deps), branch)
+  if (!tree) {
     notice(deps, `${branch} is not stacked. Use \`/stack on <branch>\` to record a parent.`)
     return
   }
-  const git = gitOf(deps)
+  const git = gitRunnerOf(deps)
   const problems: string[] = []
-  const bases = [chain.trunk, ...chain.layers]
-  for (const [index, layer] of chain.layers.entries()) {
-    const parent = bases[index]
+  for (const { branch: layer, parent } of tree.nodes) {
     const head = await git(["rev-parse", "--verify", "--quiet", layer], deps.cwd)
     if (head.code !== 0) {
       problems.push(`${layer}: branch is missing`)
@@ -251,11 +302,12 @@ async function checkChain(deps: StackDeps): Promise<void> {
     const contains = await git(["merge-base", "--is-ancestor", parent, layer], deps.cwd)
     if (contains.code !== 0) problems.push(`${layer}: behind ${parent} — restack`)
   }
+  const names = tree.nodes.map((n) => n.branch)
   if (problems.length === 0) {
-    notice(deps, `${chain.layers.join(" → ")} on ${chain.trunk}: every layer contains its parent.`)
+    notice(deps, `${names.join(" → ")} on ${tree.trunk}: every layer contains its parent.`)
     return
   }
-  notice(deps, [`${chain.layers.length} layer(s) on ${chain.trunk}:`, ...problems].join("\n"))
+  notice(deps, [`${names.length} layer(s) on ${tree.trunk}:`, ...problems].join("\n"))
 }
 
 /**
@@ -277,12 +329,12 @@ async function restackChain(deps: StackDeps): Promise<void> {
     notice(deps, "Detached HEAD — check out a stacked branch first.")
     return
   }
-  const chain = chainContaining(chainsFrom(await readParents(deps)), branch)
-  if (!chain) {
+  const tree = treeContaining(await readParents(deps), branch)
+  if (!tree) {
     notice(deps, `${branch} is not stacked.`)
     return
   }
-  const git = gitOf(deps)
+  const git = gitRunnerOf(deps)
   const dirty = await git(["status", "--porcelain"], deps.cwd)
   if (dirty.stdout.trim()) {
     notice(deps, "Working tree is not clean — commit or set the changes aside before restacking.")
@@ -292,7 +344,7 @@ async function restackChain(deps: StackDeps): Promise<void> {
   // Every tip as it stands now. The upstream for layer n is its parent's tip
   // from BEFORE the restack started, not the one the previous iteration moved.
   const tips = new Map<string, string>()
-  for (const name of [chain.trunk, ...chain.layers]) {
+  for (const name of [tree.trunk, ...tree.nodes.map((n) => n.branch)]) {
     const res = await git(["rev-parse", "--verify", "--quiet", name], deps.cwd)
     if (res.code !== 0) {
       notice(deps, `Cannot restack: ${name} does not exist.`)
@@ -301,10 +353,8 @@ async function restackChain(deps: StackDeps): Promise<void> {
     tips.set(name, res.stdout.trim())
   }
 
-  const bases = [chain.trunk, ...chain.layers]
   const moved: string[] = []
-  for (const [index, layer] of chain.layers.entries()) {
-    const parent = bases[index]
+  for (const { branch: layer, parent } of tree.nodes) {
     const upstream = tips.get(parent)!
     const res = await git(["rebase", "--onto", parent, upstream, layer], deps.cwd)
     if (res.code !== 0) {
@@ -313,7 +363,7 @@ async function restackChain(deps: StackDeps): Promise<void> {
         [
           `Restack stopped at ${layer}.`,
           res.stderr.trim() || `git rebase exited ${res.code}`,
-          "Resolve the conflict, then `git rebase --continue`, or `git rebase --abort`.",
+          "Resolve the conflict, then `/stack continue` (`git rebase --continue`), or `/stack abort` (`git rebase --abort`).",
           moved.length > 0 ? `Already moved: ${moved.join(", ")}` : "",
         ]
           .filter(Boolean)
@@ -325,7 +375,7 @@ async function restackChain(deps: StackDeps): Promise<void> {
   }
   // Rebasing leaves HEAD on the last layer; put the user back where they were.
   await git(["checkout", branch], deps.cwd)
-  notice(deps, `Restacked ${moved.join(" → ")} onto ${chain.trunk}.`)
+  notice(deps, `Restacked ${moved.join(" → ")} onto ${tree.trunk}.`)
 }
 
 /**
@@ -344,24 +394,25 @@ async function pushChain(deps: StackDeps): Promise<void> {
     notice(deps, "Detached HEAD — check out a stacked branch first.")
     return
   }
-  const chain = chainContaining(chainsFrom(await readParents(deps)), branch)
-  if (!chain) {
+  const tree = treeContaining(await readParents(deps), branch)
+  if (!tree) {
     notice(deps, `${branch} is not stacked.`)
     return
   }
+  const layers = tree.nodes.map((n) => n.branch)
   const remote = deps.arg?.trim() || "origin"
   if (!isValidBranchName(remote)) {
     notice(deps, `Not a valid remote name: ${remote}`)
     return
   }
-  const git = gitOf(deps)
+  const git = gitRunnerOf(deps)
   const help = await git(["push", "-h"], deps.cwd)
   const hasIfIncludes = `${help.stdout}${help.stderr}`.includes("force-if-includes")
   const lease = hasIfIncludes
     ? ["--force-with-lease", "--force-if-includes"]
     : ["--force-with-lease"]
 
-  const res = await git(["push", ...lease, "--set-upstream", remote, ...chain.layers], deps.cwd)
+  const res = await git(["push", ...lease, "--set-upstream", remote, ...layers], deps.cwd)
   if (res.code !== 0) {
     notice(deps, `Push refused: ${res.stderr.trim() || `git exited ${res.code}`}`)
     return
@@ -369,13 +420,23 @@ async function pushChain(deps: StackDeps): Promise<void> {
   notice(
     deps,
     [
-      `Pushed ${chain.layers.join(", ")} to ${remote}.`,
+      `Pushed ${layers.join(", ")} to ${remote}.`,
       hasIfIncludes
         ? ""
         : "This git has no --force-if-includes; the lease is the weaker kind a background fetch can satisfy.",
     ]
       .filter(Boolean)
       .join("\n")
+  )
+}
+
+async function rebaseStep(deps: StackDeps, flag: "--continue" | "--abort"): Promise<void> {
+  const res = await gitRunnerOf(deps)(["rebase", flag], deps.cwd)
+  notice(
+    deps,
+    res.code === 0
+      ? `git rebase ${flag} succeeded.`
+      : `git rebase ${flag} failed: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`}`
   )
 }
 
@@ -391,6 +452,10 @@ export async function runStack(deps: StackDeps): Promise<void> {
       return restackChain(deps)
     case "push":
       return pushChain(deps)
+    case "continue":
+      return rebaseStep(deps, "--continue")
+    case "abort":
+      return rebaseStep(deps, "--abort")
     default:
       return listChains(deps)
   }

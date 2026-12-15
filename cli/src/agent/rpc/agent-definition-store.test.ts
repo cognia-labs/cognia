@@ -224,6 +224,13 @@ describe("createAgentDefinitionStore", () => {
     )
   })
 
+  it("normalizes malformed version files for get and list", () => {
+    store.create(definition({ agentId: "broken" }))
+    writeFileSync(path.join(home, "agents", "broken", "v1.json"), "{")
+    for (const read of [() => store.list(), () => store.get("broken")])
+      expect(read).toThrow(expect.objectContaining({ code: "invalid_definition" }))
+  })
+
   it("rejects corrupt archive state instead of silently treating the agent as active", () => {
     store.create(definition({ agentId: "corrupt-state" }))
     store.archive("corrupt-state")

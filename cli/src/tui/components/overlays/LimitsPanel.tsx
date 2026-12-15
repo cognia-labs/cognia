@@ -33,65 +33,56 @@ import {
   rateLimitColor,
   rateLimitResetText,
   rateLimitRightLabel,
-  type RateLimitMeter,
   type RateLimitSnapshot,
 } from "../../format/rate-limits"
 import { useTheme } from "../../theme/context"
 import { sessionInsights, type SessionAnalysis } from "../../format/usage-analysis"
-import type { LimitsMeter, ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@/types/subscription"
 
 /** Bar width in columns. */
 const BAR_WIDTH = 32
 
-function MeterRow({ meter, now }: { meter: LimitsMeter; now: number }) {
+export interface QuotaBarRowProps {
+  label: string
+  fillColor: string
+  usedPct: number | null
+  rightLabel: string
+  resetText?: string | null
+  /** Omit the bar when no percentage applies (e.g. a pure credit balance). */
+  showBar?: boolean
+}
+
+/** Shared utilization-bar row for subscription meters and live API rate limits. */
+export function QuotaBarRow({
+  label,
+  fillColor,
+  usedPct,
+  rightLabel,
+  resetText,
+  showBar = true,
+}: QuotaBarRowProps): React.ReactElement {
   const theme = useTheme()
-  // A pure credit balance has no computable percentage, so a full-width bar is
-  // meaningless (it always renders empty/gray). Show just the figure, colored by
-  // severity — so a depleted/negative balance reads red instead of a stray bar.
-  if (meter.kind === "balance" && meter.usedPct == null) {
+  if (!showBar) {
     return (
       <Box flexDirection="column" marginTop={1}>
-        <Text bold>{meterLabel(meter)}</Text>
-        <Text color={theme[meterColor(meter.status)]}>{meterRightLabel(meter)}</Text>
+        <Text bold>{label}</Text>
+        <Text color={fillColor}>{rightLabel}</Text>
       </Box>
     )
   }
-  const filled = meterFill(meter.usedPct, BAR_WIDTH)
-  const reset = meter.kind === "window" ? meterResetText(meter, now) : null
+  const filled = meterFill(usedPct, BAR_WIDTH)
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text bold>{meterLabel(meter)}</Text>
+      <Text bold>{label}</Text>
       <Text>
-        <Text color={theme[meterColor(meter.status)]}>{"█".repeat(filled)}</Text>
+        <Text color={fillColor}>{"█".repeat(filled)}</Text>
         <Text color={theme.muted}>{"█".repeat(BAR_WIDTH - filled)}</Text>
         <Text>{"  "}</Text>
-        <Text color={theme.muted}>{meterRightLabel(meter)}</Text>
+        <Text color={theme.muted}>{rightLabel}</Text>
       </Text>
-      {reset && (
+      {resetText && (
         <Text color={theme.muted} dimColor>
-          {reset}
-        </Text>
-      )}
-    </Box>
-  )
-}
-
-function RateLimitRow({ meter, now }: { meter: RateLimitMeter; now: number }) {
-  const theme = useTheme()
-  const filled = meterFill(meter.usedPct, BAR_WIDTH)
-  const reset = rateLimitResetText(meter.resetAt, now)
-  return (
-    <Box flexDirection="column" marginTop={1}>
-      <Text bold>{meter.label}</Text>
-      <Text>
-        <Text color={theme[rateLimitColor(meter.usedPct)]}>{"█".repeat(filled)}</Text>
-        <Text color={theme.muted}>{"█".repeat(BAR_WIDTH - filled)}</Text>
-        <Text>{"  "}</Text>
-        <Text color={theme.muted}>{rateLimitRightLabel(meter)}</Text>
-      </Text>
-      {reset && (
-        <Text color={theme.muted} dimColor>
-          {reset}
+          {resetText}
         </Text>
       )}
     </Box>
@@ -104,7 +95,14 @@ function RateLimitBlock({ snapshot, now }: { snapshot: RateLimitSnapshot; now: n
     <Box flexDirection="column" marginTop={1}>
       <Text color={theme.accent}>API rate limits (live)</Text>
       {snapshot.meters.map((m) => (
-        <RateLimitRow key={m.kind} meter={m} now={now} />
+        <QuotaBarRow
+          key={m.kind}
+          label={m.label}
+          fillColor={theme[rateLimitColor(m.usedPct)]}
+          usedPct={m.usedPct}
+          rightLabel={rateLimitRightLabel(m)}
+          resetText={rateLimitResetText(m.resetAt, now)}
+        />
       ))}
     </Box>
   )
@@ -136,7 +134,17 @@ function ProviderBlock({
       {snapshot.error ? (
         <Text color={theme.danger}>{snapshot.error}</Text>
       ) : snapshot.meters.length > 0 ? (
-        snapshot.meters.map((m) => <MeterRow key={m.id} meter={m} now={now} />)
+        snapshot.meters.map((m) => (
+          <QuotaBarRow
+            key={m.id}
+            label={meterLabel(m)}
+            fillColor={theme[meterColor(m.status)]}
+            usedPct={m.usedPct}
+            rightLabel={meterRightLabel(m)}
+            resetText={m.kind === "window" ? meterResetText(m, now) : null}
+            showBar={!(m.kind === "balance" && m.usedPct == null)}
+          />
+        ))
       ) : !snapshot.notice ? (
         // The active provider is always rendered even with no usable source, so
         // the panel never collapses to "only the credit provider that happened

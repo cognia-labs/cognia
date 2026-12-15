@@ -15,7 +15,8 @@
  *
  * Pure and Ink-free so the parse/layout is unit-tested without rendering.
  */
-import { highlightCode, paletteCodeTheme } from "../markdown/highlight"
+import { highlightBlockLines, paletteCodeTheme } from "../markdown/highlight"
+import type { DiffLine, PatchSegment } from "../markdown/types"
 import { ansiToSpans } from "../render/ansi-spans"
 import {
   terminalStringWidth,
@@ -25,6 +26,8 @@ import {
   type TerminalSpan,
 } from "../render/terminal-block"
 import type { ThemePalette } from "../theme/palette"
+
+export type { PatchSegment }
 
 export type PatchLayout = "unified" | "split"
 
@@ -49,12 +52,6 @@ export interface PatchViewOptions {
   /** Active theme palette; undefined yields the classic ANSI look. */
   palette?: ThemePalette
   translate: (key: string, params?: Record<string, string | number>) => string
-}
-
-/** A changed-token range inside an add/del line. `hot` marks the edited part. */
-export interface PatchSegment {
-  text: string
-  hot?: boolean
 }
 
 export interface PatchRow {
@@ -190,27 +187,37 @@ export function diffSegments(
   return { old: toSegments(a, matchedA), next: toSegments(b, matchedB) }
 }
 
-/** Walk a hunk's rows and pair each del-run with the add-run that follows it. */
-function pairChangedRows(rows: PatchRow[]): void {
+/**
+ * Walk diff rows and attach token-level word-diff `segments` to every paired
+ * `del`-run followed immediately by an `add`-run. When `requireMixed` is true,
+ * segments are only attached if at least one side contains both changed (`hot`)
+ * and unchanged tokens.
+ */
+export function pairDelAddLines<
+  T extends { kind: string; text: string; segments?: PatchSegment[] },
+>(rows: T[], opts?: { requireMixed?: boolean }): void {
+  const requireMixed = opts?.requireMixed ?? false
+  const isMixed = (segs: PatchSegment[]) => segs.some((s) => s.hot) && segs.some((s) => !s.hot)
   let i = 0
   while (i < rows.length) {
     if (rows[i].kind !== "del") {
       i++
       continue
     }
-    let j = i
-    while (rows[j]?.kind === "del") j++
-    let k = j
-    while (rows[k]?.kind === "add") k++
-    const pairs = Math.min(j - i, k - j)
+    const delStart = i
+    while (i < rows.length && rows[i].kind === "del") i++
+    const addStart = i
+    while (i < rows.length && rows[i].kind === "add") i++
+    const pairs = Math.min(addStart - delStart, i - addStart)
     for (let p = 0; p < pairs; p++) {
-      const del = rows[i + p]
-      const add = rows[j + p]
-      const segments = diffSegments(del.text, add.text)
-      del.segments = segments.old
-      add.segments = segments.next
+      const del = rows[delStart + p]
+      const add = rows[addStart + p]
+      const { old: oldSegs, next: nextSegs } = diffSegments(del.text, add.text)
+      if (!requireMixed || isMixed(oldSegs) || isMixed(nextSegs)) {
+        del.segments = oldSegs
+        add.segments = nextSegs
+      }
     }
-    i = k
   }
 }
 
@@ -315,7 +322,7 @@ export function parsePatchBody(body: string): ParsedPatchBody {
   let inBinaryPayload = false
 
   const endHunk = () => {
-    if (hunk) pairChangedRows(hunk.rows)
+    if (hunk) pairDelAddLines(hunk.rows)
     hunk = null
     state = null
   }
@@ -601,8 +608,81 @@ function highlightHunk(
 ): TerminalSpan[][] | null {
   if (!lang) return null
   const code = hunk.rows.map((row) => row.text).join("\n")
-  const highlighted = highlightCode(code, lang, codeTheme)
-  return highlighted.split("\n").map((line) => ansiToSpans(line, "plain"))
+  return highlightBlockLines(code, lang, codeTheme).map((line) => ansiToSpans(line, "plain"))
+}
+
+/**
+ * Shared renderer from `DiffLine[]` (edit/write/apply_patch tool cards and
+ * permission approval prompts) to styled `TerminalSpan[][]` rows — reuses the
+ * exact same `patchColors`, whole-block syntax highlight, dynamic line-number
+ * gutter, subtle row tint (`addBg`/`delBg`) and word-diff `hot` emphasis as the
+ * `/diff` viewer (P18).
+ */
+export function renderDiffRows(
+  diff: readonly DiffLine[],
+  options: {
+    lang?: string
+    palette?: ThemePalette
+    rulePrefix?: string
+  } = {}
+): TerminalSpan[][] {
+  const colors = patchColors(options.palette)
+  let maxNo = 0
+  for (const line of diff) {
+    maxNo = Math.max(maxNo, line.oldNo ?? 0, line.newNo ?? 0)
+  }
+  const digits = Math.max(3, String(maxNo).length)
+
+  // Highlight non-meta lines together in one pass so multi-line constructs
+  // (block comments, template strings, docstrings) keep accurate colour.
+  const codeIndices: number[] = []
+  const codeLines: string[] = []
+  diff.forEach((line, index) => {
+    if (line.kind !== "meta") {
+      codeIndices.push(index)
+      codeLines.push(line.text)
+    }
+  })
+  const highlightedByIndex = new Map<number, TerminalSpan[]>()
+  if (options.lang && codeLines.length > 0) {
+    const highlighted = highlightBlockLines(codeLines.join("\n"), options.lang, colors.codeTheme)
+    codeIndices.forEach((origIndex, i) => {
+      highlightedByIndex.set(origIndex, ansiToSpans(highlighted[i] ?? codeLines[i], "code"))
+    })
+  }
+
+  return diff.map((line, index) => {
+    const out: TerminalSpan[] = []
+    if (options.rulePrefix) out.push(span(options.rulePrefix, "muted"))
+    if (line.kind === "meta") {
+      out.push(span(" ".repeat(digits * 2 + 4), "muted"), span(line.text, "muted"))
+      return out
+    }
+    const role = line.kind === "add" ? colors.add : line.kind === "del" ? colors.del : undefined
+    const rowBg =
+      line.kind === "add" ? colors.addBg : line.kind === "del" ? colors.delBg : undefined
+    const oldTxt = line.oldNo !== undefined ? String(line.oldNo) : ""
+    const newTxt = line.newNo !== undefined ? String(line.newNo) : ""
+    const sign = line.kind === "add" ? "+ " : line.kind === "del" ? "- " : "  "
+    const signStyle: TerminalSpan["style"] =
+      line.kind === "add" ? "success" : line.kind === "del" ? "danger" : "muted"
+    out.push(
+      span(`${oldTxt.padStart(digits)} ${newTxt.padStart(digits)} `, signStyle, {
+        ...(role ? { color: role } : {}),
+        ...(rowBg ? { background: rowBg } : {}),
+      }),
+      span(sign, signStyle, {
+        bold: true,
+        ...(role ? { color: role } : {}),
+        ...(rowBg ? { background: rowBg } : {}),
+      })
+    )
+    const body = codeSpans(line, highlightedByIndex.get(index) ?? null, colors)
+    for (const s of body) {
+      out.push(rowBg && s.background === undefined ? { ...s, background: rowBg } : s)
+    }
+    return out
+  })
 }
 
 /** Row spans for one code line: gutter numbers + sign + code (no bg yet). */
@@ -655,7 +735,7 @@ function pushWrapped(
   bg?: string
 ): void {
   const prefixCells = terminalStringWidth(prefix.map((s) => s.text).join(""))
-  const rows = wrapTerminalSpans(content, Math.max(1, ctx.width - prefixCells))
+  const rows = wrapTerminalSpans(content, Math.max(1, ctx.width - prefixCells), { hard: true })
   rows.forEach((row, i) => {
     const indent = i === 0 || prefixCells === 0 ? [] : [span(" ".repeat(prefixCells), "muted")]
     const line: TerminalLine = {

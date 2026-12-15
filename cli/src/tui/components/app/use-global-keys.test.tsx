@@ -19,7 +19,7 @@ import type { TranscriptCursor } from "../../hooks/useTranscriptCursor"
 import type { AgentSessionApi } from "../../hooks/useAgentSession"
 import type { AskUserOverlayApi } from "../../hooks/use-ask-user-overlay"
 import type { SelectionController } from "../../selection/selection-controller"
-import { TuiInputProvider, useModalInput } from "../../input/input-router"
+import { TuiInputProvider, useComposerInput, useModalInput } from "../../input/input-router"
 import { AgentRunPage } from "../overlays/AgentRunPage"
 
 jest.mock("../../input/element-position", () => ({ absoluteTopLeft: jest.fn(() => null) }))
@@ -93,6 +93,150 @@ function ModalHarness({ onInput }: { onInput: () => void }) {
 afterEach(() => __resetInk())
 
 describe("useGlobalKeys", () => {
+  function withComposer(deps: GlobalKeysDeps) {
+    const receive = jest.fn()
+    function Composer() {
+      useComposerInput(receive, { popupOpen: deps.composerPopupOpen.current })
+      return null
+    }
+    render(
+      <TuiInputProvider>
+        <Harness deps={deps} />
+        <Composer />
+      </TuiInputProvider>
+    )
+    return receive
+  }
+
+  it("routes printable letters and unclaimed clicks to the composer while Home and End scroll", () => {
+    const toTop = jest.fn()
+    const toBottom = jest.fn()
+    const deps = buildDeps({
+      fullscreen: true,
+      scroll: { toTop, toBottom, halfPageUp: jest.fn() } as unknown as ScrollController,
+    })
+    const receive = withComposer(deps)
+    act(() => {
+      __fireInput("g")
+      __fireInput("G", { shift: true })
+      __fireInput("[<0;7;15M")
+      __fireInput("g", { ctrl: true })
+    })
+    expect(receive.mock.calls.map(([input]) => input)).toEqual(["g", "G", "[<0;7;15M"])
+    expect(deps.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "NOTICE" }))
+    expect(toTop).not.toHaveBeenCalled()
+    expect(toBottom).not.toHaveBeenCalled()
+    act(() => {
+      __fireInput("", { home: true })
+      __fireInput("", { end: true })
+    })
+    expect(toTop).toHaveBeenCalledTimes(1)
+    expect(toBottom).toHaveBeenCalledTimes(1)
+  })
+
+  it("pages with Ctrl+U on an empty draft but respects the copy-user leader", () => {
+    const deps = buildDeps({
+      fullscreen: true,
+      scroll: { halfPageUp: jest.fn() } as unknown as ScrollController,
+    })
+    deps.state.cells = [{ kind: "user", id: "u", text: "hello" }]
+    withComposer(deps)
+    act(() => {
+      __fireInput("u", { ctrl: true })
+      __fireInput("x", { ctrl: true })
+      __fireInput("u", { ctrl: true })
+    })
+    expect(deps.scroll.halfPageUp).toHaveBeenCalledTimes(1)
+    expect(deps.copyClipboard).toHaveBeenCalledWith("hello")
+  })
+
+  it.each([true, false])("leaves editing chords to the draft (fullscreen=%s)", (fullscreen) => {
+    const deps = buildDeps({
+      fullscreen,
+      scroll: { halfPageUp: jest.fn() } as unknown as ScrollController,
+    })
+    deps.state.input.buffer = bufferFromText("draft")
+    const receive = withComposer(deps)
+    const chords = ["a", "e", "w", "u", "k", "z", "y"]
+    act(() => {
+      for (const input of chords) __fireInput(input, { ctrl: true })
+    })
+    expect(receive.mock.calls.map(([input]) => input)).toEqual(chords)
+    expect(deps.scroll.halfPageUp).not.toHaveBeenCalled()
+  })
+
+  it("leaves wheel and escape to an open popup, and escape to idle Vim", () => {
+    const deps = buildDeps({ fullscreen: true, composerPopupOpen: { current: true } })
+    const receive = withComposer(deps)
+    act(() => {
+      __fireInput("[<65;4;3M")
+      __fireInput("", { escape: true })
+    })
+    deps.composerPopupOpen.current = false
+    deps.state.config = { ...deps.state.config, vim: true }
+    act(() => __fireInput("", { escape: true }))
+    expect(receive.mock.calls.map(([input]) => input)).toEqual(["[<65;4;3M", "", ""])
+    expect(deps.armBacktrack).not.toHaveBeenCalled()
+  })
+
+  it("deletes one whole grapheme from the find query", () => {
+    const setQuery = jest.fn()
+    const cursor = { state: { find: { query: "x👩‍💻" } }, setQuery } as unknown as TranscriptCursor
+    render(<Harness deps={buildDeps({ cursor })} />)
+    act(() => __fireInput("", { backspace: true }))
+    expect(setQuery).toHaveBeenCalledWith("x")
+  })
+
+  it("never types a wheel report into the find query, and scrolls it in fullscreen", () => {
+    const setQuery = jest.fn()
+    const lineUp = jest.fn()
+    const cursor = { state: { find: { query: "abc" } }, setQuery } as unknown as TranscriptCursor
+    render(<Harness deps={buildDeps({ cursor })} />)
+    act(() => __fireInput("[<64;4;5M"))
+    expect(setQuery).not.toHaveBeenCalled()
+    __resetInk()
+    render(
+      <Harness
+        deps={buildDeps({
+          cursor,
+          fullscreen: true,
+          scroll: { lineUp, lineDown: jest.fn() } as unknown as ScrollController,
+        })}
+      />
+    )
+    act(() => __fireInput("[<64;4;5M"))
+    expect(setQuery).not.toHaveBeenCalled()
+    expect(lineUp).toHaveBeenCalled()
+  })
+
+  it("never loads a wheel report into a backtrack edit draft", () => {
+    const base = createInitialState(config, "s1", true, [])
+    const state = {
+      ...base,
+      cells: [{ kind: "user", id: "u1", text: "first-request" }],
+      backtrack: { index: 0 },
+    } as unknown as TuiState
+    for (const fullscreen of [false, true]) {
+      __resetInk()
+      const deps = buildDeps({
+        state,
+        fullscreen,
+        scroll: { lineUp: jest.fn(), lineDown: jest.fn() } as unknown as ScrollController,
+      })
+      render(<Harness deps={deps} />)
+      act(() => __fireInput("[<64;4;5M"))
+      expect(deps.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "INPUT_SET" }))
+      expect(deps.dispatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "BACKTRACK_COMMIT" })
+      )
+      act(() => __fireInput("x"))
+      expect(deps.dispatch).toHaveBeenCalledWith({
+        type: "INPUT_SET",
+        buffer: bufferFromText("first-requestx"),
+      })
+    }
+  })
+
   it("clears the draft on Ctrl+C when the composer holds text", () => {
     const deps = buildDeps({
       state: {
@@ -197,6 +341,56 @@ describe("useGlobalKeys", () => {
     act(() => __fireInput("c", { ctrl: true }))
     expect(deps.agent.abort).toHaveBeenCalled()
     expect(deps.dispatch).not.toHaveBeenCalledWith({ type: "INPUT_CLEAR" })
+  })
+
+  it("leaves a panel's Ctrl+X to the panel and reaches the sidebar only over a pending request", () => {
+    const base = createInitialState(config, "s1", true, [])
+    for (const width of [0, 30]) {
+      const sidebarToggle = jest.fn()
+      const sidebar = {
+        width,
+        focused: false,
+        controls: { current: null },
+        setFocus: jest.fn(),
+        sidebar: sidebarToggle,
+      } as unknown as NonNullable<GlobalKeysDeps["sidebar"]>
+      const panel = jest.fn()
+      __resetInk()
+      const view = render(
+        <TuiInputProvider>
+          <Harness
+            deps={buildDeps({
+              sidebar,
+              overlayOpen: true,
+              state: { ...base, overlay: { kind: "mcp" } } as unknown as TuiState,
+            })}
+          />
+          <ModalHarness onInput={panel} />
+        </TuiInputProvider>
+      )
+      act(() => __fireInput("x", { ctrl: true }))
+      expect(panel).toHaveBeenCalledTimes(1)
+      view.unmount()
+
+      __resetInk()
+      const approval = jest.fn()
+      render(
+        <TuiInputProvider>
+          <Harness
+            deps={buildDeps({
+              sidebar,
+              overlayOpen: true,
+              state: { ...base, overlay: { kind: "permission" } } as unknown as TuiState,
+            })}
+          />
+          <ModalHarness onInput={approval} />
+        </TuiInputProvider>
+      )
+      act(() => __fireInput("x", { ctrl: true }))
+      act(() => __fireInput("e", { ctrl: true }))
+      expect(sidebarToggle).toHaveBeenCalledWith("focus")
+      expect(approval).not.toHaveBeenCalled()
+    }
   })
 
   it("routes Ctrl+C through the critical path before a modal exactly once", () => {
@@ -559,25 +753,43 @@ describe("useGlobalKeys — text selection", () => {
     expect(deps.agent.abort).toHaveBeenCalled()
   })
 
-  it("the copy chord copies the selection", () => {
+  it("the copy chord copies the selection (Ctrl+X Ctrl+Y, P30)", () => {
     const selection = fakeSelection({ copySelection: jest.fn(() => true) })
     const deps = buildDeps({ selection: { current: selection } })
     render(<Harness deps={deps} />)
-    act(() => __fireInput("s", { ctrl: true }))
+    act(() => __fireInput("x", { ctrl: true }))
+    act(() => __fireInput("y", { ctrl: true }))
     expect(selection.copySelection).toHaveBeenCalled()
     expect(deps.dispatch).not.toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining("Nothing selected") })
     )
   })
 
-  it("the copy chord says so when nothing is selected", () => {
+  it("the copy chord says so when nothing is selected (Ctrl+X Ctrl+Y, P30)", () => {
     const deps = buildDeps({ selection: { current: fakeSelection() } })
     render(<Harness deps={deps} />)
-    act(() => __fireInput("s", { ctrl: true }))
+    act(() => __fireInput("x", { ctrl: true }))
+    act(() => __fireInput("y", { ctrl: true }))
     expect(deps.dispatch).toHaveBeenCalledWith({
       type: "NOTICE",
       message: resolveNotices(undefined).noSelectionToCopy,
     })
+  })
+
+  it("yields Ctrl+R to Vim NORMAL mode and popup clicks to the composer popup (P25)", () => {
+    const deps = buildDeps({
+      vimNormalActiveRef: { current: true },
+      composerPopupOpen: { current: true },
+    })
+    render(<Harness deps={deps} />)
+    act(() => __fireInput("r", { ctrl: true }))
+    expect(deps.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "OVERLAY_OPEN" })
+    )
+    act(() => __fireInput("[<0;5;3M"))
+    expect(deps.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "TOGGLE_COLLAPSE" })
+    )
   })
 })
 
@@ -608,6 +820,19 @@ describe("useGlobalKeys — Ctrl+click smart action", () => {
     act(() => __fireInput("[<16;5;2M"))
     expect(deps.copyClipboard).toHaveBeenCalledWith("https://example.com/x")
     expect(deps.openFileAt).not.toHaveBeenCalled()
+  })
+
+  it("reports a failed clipboard write with the configured notice", async () => {
+    const deps = clickDeps()
+    deps.copyClipboard = async () => ({ ok: false, reason: "unavailable" })
+    render(<Harness deps={deps} />)
+    await act(async () => {
+      __fireInput("[<16;5;2M")
+    })
+    expect(deps.dispatch).toHaveBeenCalledWith({
+      type: "NOTICE",
+      message: deps.notices.clipboardUnavailable,
+    })
   })
 
   it("falls back to copying the whole row", () => {

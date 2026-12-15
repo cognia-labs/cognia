@@ -1136,6 +1136,19 @@ describe("plugin update check failures", () => {
     b: { repoRef: "owner/b", version: "1.0.0", fingerprint: "", installedAt: 1 },
   }
 
+  it("reports a changed upstream identity even when its version is higher", async () => {
+    const { dispatch, actions } = recorder()
+    await pluginUpdate("", {
+      ...base,
+      dispatch,
+      getOrigins: () => ({ a: origins.a }),
+      preview: async () => ({ manifest: manifest({ id: "other", version: "9.0.0" }) }),
+    })
+    const message = (actions[0] as { message: string }).message
+    expect(message).toContain('now provides plugin "other"')
+    expect(message).not.toContain("Updates available")
+  })
+
   it("reports all failed lookups instead of claiming plugins are current", async () => {
     const { dispatch, actions } = recorder()
     await pluginUpdate("", {
@@ -1163,7 +1176,7 @@ describe("plugin update check failures", () => {
         getOrigins: () => origins,
         preview: async (ref) => {
           if (ref === "owner/b") throw "unavailable"
-          return { manifest: manifest({ version }) }
+          return { manifest: manifest({ id: "a", version }) }
         },
       })
       const message = (actions[0] as { message: string }).message

@@ -397,53 +397,37 @@ function buildProxyConfig(
 ): ProxyConfig {
   const providers = config.providers ?? {}
 
-  // For Claude agents, look for anthropic provider credentials
-  // For Codex agents, look for openai provider credentials
-  let anthropicKey: string | undefined
-  let openaiKey: string | undefined
-
-  for (const [, prov] of Object.entries(providers)) {
-    if (prov.apiKey) {
-      // Heuristic: match protocol to determine which key it is
-      if (prov.protocol === "anthropic" || prov.baseURL?.includes("anthropic")) {
-        anthropicKey ??= prov.apiKey
-      }
-      if (prov.protocol === "openai" || prov.baseURL?.includes("openai")) {
-        openaiKey ??= prov.apiKey
-      }
-    }
-  }
-
-  // Also check env vars as fallback
-  anthropicKey ??= env.ANTHROPIC_API_KEY
-  openaiKey ??= env.OPENAI_API_KEY
+  const anthropic = selectProxyProvider(providers, "anthropic", env.ANTHROPIC_API_KEY)
+  const openai = selectProxyProvider(providers, "openai", env.OPENAI_API_KEY)
 
   return {
-    anthropicApiKey: anthropicKey,
-    openaiApiKey: openaiKey,
-    // Let the proxy use default upstream URLs unless the provider config overrides
-    anthropicBaseUrl: findBaseUrl(providers, "anthropic"),
-    openaiBaseUrl: findBaseUrl(providers, "openai"),
+    anthropicProviderId: anthropic.providerId,
+    openaiProviderId: openai.providerId,
+    anthropicApiKey: anthropic.apiKey,
+    openaiApiKey: openai.apiKey,
+    anthropicBaseUrl: anthropic.baseURL,
+    openaiBaseUrl: openai.baseURL,
     verbose,
     egress: egress.kind === "proxy" ? { endpoint: egress.endpoint, bypass: egress.bypass } : null,
   }
 }
 
-/**
- * Find the base URL for a given protocol from provider entries. The config
- * field is `baseURL` (see `providerConfigSchema`), so a self-hosted or
- * relay endpoint configured there is the one the fallback proxy dials.
- */
-export function findBaseUrl(
-  providers: Record<string, { protocol?: string; baseURL?: string }>,
-  protocol: string
-): string | undefined {
-  for (const [, prov] of Object.entries(providers)) {
-    if (prov.protocol === protocol && prov.baseURL) {
-      return prov.baseURL
-    }
+// Keep the transport endpoint and the deployment charged for it on the
+// same provider row as its credential. The environment is the last resort.
+export function selectProxyProvider(
+  providers: NonNullable<ResolvedConfig["providers"]>,
+  protocol: "anthropic" | "openai",
+  envKey?: string
+) {
+  const matching = Object.entries(providers).filter(
+    ([, row]) => row.protocol === protocol || (!row.protocol && row.baseURL?.includes(protocol))
+  )
+  const selected = matching.find(([, row]) => row.apiKey) ?? matching.find(([, row]) => row.baseURL)
+  return {
+    providerId: selected?.[0] ?? protocol,
+    apiKey: selected?.[1].apiKey || envKey,
+    baseURL: selected?.[1].baseURL,
   }
-  return undefined
 }
 
 /**

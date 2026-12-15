@@ -119,7 +119,8 @@ function accumulateUsage(
   raw: Record<string, unknown>
 ): AgentRunUsage {
   const out: AgentRunUsage = { ...(base ?? {}) }
-  const map: Array<[keyof AgentRunUsage, string[]]> = [
+  if (raw.incomplete === true) out.incomplete = true
+  const map: Array<[Exclude<keyof AgentRunUsage, "incomplete">, string[]]> = [
     ["inputTokens", ["inputTokens", "input_tokens", "promptTokens"]],
     ["outputTokens", ["outputTokens", "output_tokens", "completionTokens"]],
     ["cacheReadTokens", ["cacheReadTokens", "cache_read_input_tokens"]],
@@ -194,6 +195,7 @@ export function materializeSession(envelopes: readonly AgentEventEnvelope[]): Ma
         })
         break
       case "text-delta":
+        if (event.parentToolCallId) break
         ensureAssistant(turnId, envelope.timestamp)
         assistantText.set(turnId, (assistantText.get(turnId) ?? "") + event.delta)
         break
@@ -292,6 +294,7 @@ export function materializeSession(envelopes: readonly AgentEventEnvelope[]): Ma
         ...(turnUsage
           ? {
               usage: {
+                ...(turnUsage.incomplete ? { incomplete: true } : {}),
                 ...(turnUsage.inputTokens !== undefined
                   ? { inputTokens: turnUsage.inputTokens }
                   : {}),

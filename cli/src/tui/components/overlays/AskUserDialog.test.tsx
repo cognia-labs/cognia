@@ -173,4 +173,62 @@ describe("AskUserDialog component", () => {
     expect(container.textContent).not.toContain("Option 0")
     expect(container.textContent).toContain("more")
   })
+
+  it("renders header, step, context, visual, recommended, description, preview, and supports 1-9 quick pick (P46)", () => {
+    const onResolve = jest.fn()
+    const request = choice({
+      header: "Database",
+      step: { current: 2, total: 4 },
+      context: "Choose the primary storage engine.",
+      visual: {
+        kind: "table",
+        title: "Comparison",
+        columns: [{ name: "engine", label: "Engine" }],
+        rows: [{ engine: "SQLite" }],
+      },
+      options: [
+        {
+          value: "sqlite",
+          label: "SQLite",
+          description: "Zero-config embedded file",
+          recommended: true,
+          preview: "file: ./data.sqlite",
+        },
+        { value: "pg", label: "Postgres", description: "Client-server RDBMS" },
+      ],
+    })
+    const { container } = render(
+      <AskUserDialog request={request} maxRows={24} columns={100} onResolve={onResolve} />
+    )
+    expect(container.textContent).toContain("[Database]")
+    expect(container.textContent).toContain("Step 2/4")
+    expect(container.textContent).toContain("Choose the primary storage engine.")
+    expect(container.textContent).toContain("Comparison:")
+    expect(container.textContent).toContain("Recommended")
+    expect(container.textContent).toContain("Zero-config embedded file")
+    expect(container.textContent).toContain("file: ./data.sqlite")
+
+    __fireInput("2")
+    expect(onResolve).toHaveBeenCalledWith({ selected: ["pg"], text: "", cancelled: false })
+  })
+
+  it("windows multi-line described options by their wrapped row heights", () => {
+    const request = choice({
+      options: Array.from({ length: 5 }, (_, index) => ({
+        value: `v${index}`,
+        label: `Choice ${index}`,
+        description: `Detailed explanation for option ${index}`,
+      })),
+    })
+    const { container } = render(
+      <AskUserDialog request={request} maxRows={9} columns={80} onResolve={() => {}} />
+    )
+    expect(container.textContent).toContain("Choice 0")
+    expect(container.textContent).not.toContain("Choice 4")
+    expect(container.textContent).toContain("more")
+
+    for (let i = 0; i < 4; i += 1) __fireInput("", { downArrow: true })
+    expect(container.textContent).toContain("Choice 4")
+    expect(container.textContent).not.toContain("Choice 0")
+  })
 })

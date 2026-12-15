@@ -10,6 +10,7 @@
  * re-dispatches `/theme set <id>` through the generic select overlay — no
  * bespoke wiring (mirrors `/mascot` and `/statusbar`).
  */
+import { isValidThemeSlug } from "../../config/mutate"
 import { THEME_CHOICES } from "../theme/resolve"
 import { DEFAULT_THEME_NAME, getBuiltinTheme } from "../theme/builtins"
 import { normalizeInkColor } from "../theme/color"
@@ -22,7 +23,10 @@ import type {
 } from "./types"
 
 function isValid(value: string): boolean {
-  return THEME_CHOICES.includes(value) || value.startsWith("custom:")
+  return (
+    THEME_CHOICES.includes(value) ||
+    (value.startsWith("custom:") && isValidThemeSlug(value.slice("custom:".length)))
+  )
 }
 
 /** The 8 editable base roles, in form order. `text` is optional (terminal default). */
@@ -136,10 +140,18 @@ function handle(ctx: CommandContext): CommandEffect {
   }
 
   const [verb, ...rest] = args.split(/\s+/)
-  // `/theme custom` → open the colour editor; with flags → apply the edited theme.
+  // `/theme custom [--slug <name>] --accent #x …` → open the colour editor or apply.
   if (verb.toLowerCase() === "custom") {
     const flags = rest.join(" ").trim()
     if (!flags) return { kind: "openForm", form: buildCustomThemeForm(ctx) }
+    const slugMatch = /(?:^|\s)--slug\s+(\S+)/.exec(flags)
+    let slug: string | undefined
+    if (slugMatch) {
+      if (!isValidThemeSlug(slugMatch[1])) {
+        return { kind: "notice", message: `Invalid custom theme slug "${slugMatch[1]}".` }
+      }
+      slug = slugMatch[1]
+    }
     const { base, overrides } = parseCustomTheme(flags)
     if (Object.keys(base).length === 0 && Object.keys(overrides).length === 0) {
       return {
@@ -149,6 +161,7 @@ function handle(ctx: CommandContext): CommandEffect {
     }
     return {
       kind: "customTheme",
+      ...(slug ? { slug } : {}),
       base,
       ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
     }
@@ -167,6 +180,12 @@ export const themeCommand: CommandDescriptor = {
   name: "theme",
   description: "switch the TUI colour theme (reuse Claude Code / Codex themes)",
   category: "config",
-  argumentHint: "[<name> | set <name> | custom]",
+  argumentHint: "[<name> | set <name> | custom [--slug <name>]]",
+  completeArg: (_ctx, argIndex, token) =>
+    argIndex === 0
+      ? [...THEME_CHOICES, "custom"]
+          .filter((name) => name.startsWith(token.toLowerCase()))
+          .map((value) => ({ value }))
+      : [],
   handler: handle,
 }

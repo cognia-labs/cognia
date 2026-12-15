@@ -65,6 +65,25 @@ describe("Transcript", () => {
     mockStaticRenders.length = 0
   })
 
+  it("applies the replay cap once and keeps growing the Static items after a repaint", () => {
+    const view = (count: number, epoch = 1) => (
+      <Transcript
+        cells={Array.from({ length: count }, (_, i) => ({
+          kind: "user",
+          id: String(i),
+          text: String(i),
+        }))}
+        epoch={epoch}
+        replayMaxRows={4}
+      />
+    )
+    const { rerender } = render(view(2))
+    const replayCount = mockStaticRenders.at(-1)!
+    rerender(view(5))
+    expect(mockStaticRenders.at(-1)).toBe(replayCount + 3)
+    rerender(view(5, 2))
+    expect(mockStaticRenders.at(-1)).toBe(replayCount)
+  })
   it("keeps mutable session tasks outside Static so results repaint the current list", () => {
     const cells: Cell[] = [
       { id: "u", kind: "user", text: "question" },
@@ -244,6 +263,29 @@ describe("Transcript", () => {
     expect(collapsed.container.textContent ?? "").not.toContain("SECRET_FILE_BODY")
     const verbose = render(<Transcript cells={cells} verbose />)
     expect(verbose.container.textContent ?? "").toContain("SECRET_FILE_BODY")
+  })
+
+  it("shows the find hit inside collapsed tool output only while that cell holds the match", () => {
+    const tool: Cell = {
+      id: "t1",
+      kind: "tool",
+      callKey: "k",
+      toolName: "read",
+      input: { path: "f" },
+      status: "done",
+      result: "preview\nhiddenWord",
+      collapsed: true,
+    }
+    const cells: Cell[] = [tool, { id: "u1", kind: "user", text: "other" }]
+    const view = render(
+      <Transcript cells={cells} mode="live" measuring focusedCellId="t1" revealCellId="t1" />
+    )
+    expect(view.container.textContent ?? "").toContain("hiddenWord")
+    view.rerender(
+      <Transcript cells={cells} mode="live" measuring focusedCellId="u1" revealCellId="u1" />
+    )
+    expect(view.container.textContent ?? "").not.toContain("hiddenWord")
+    expect(tool.kind === "tool" && tool.collapsed).toBe(true)
   })
 
   it("limits repaint replay by rendered rows while keeping complete newest cells", () => {

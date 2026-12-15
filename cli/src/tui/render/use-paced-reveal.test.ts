@@ -4,6 +4,10 @@ import { act, renderHook } from "@testing-library/react"
 import { shouldResetReveal, snapForward, usePacedReveal } from "./use-paced-reveal"
 
 describe("snapForward", () => {
+  it.each(["😀", "👩‍💻", "e\u0301", "🇨🇳"])("reveals the whole %s cluster", (cluster) => {
+    expect(snapForward(cluster + "abcd", 1)).toBe(cluster.length)
+  })
+
   it("stops just after the next boundary within the lookahead", () => {
     // "hello world" — from index 2, the next boundary is the space at index 5.
     expect(snapForward("hello world", 2)).toBe(6)

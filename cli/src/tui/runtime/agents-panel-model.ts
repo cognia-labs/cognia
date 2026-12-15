@@ -16,7 +16,7 @@ import type {
 import type { CliBackgroundRunInfo } from "../../agent/subagent-background-tasks"
 import { liveTokenCount, type SubagentLiveEntry } from "../../agent/subagent-live-output"
 import { bareToolName } from "../markdown/diff"
-import { toolDisplayName } from "../format/tools"
+import { toolDisplayName, toolIconKey, type ToolIconKey } from "../format/tools"
 import { stringWidth, truncateToWidth } from "../markdown/width"
 import type { InflightSubagentRow } from "../format/subagent"
 
@@ -32,6 +32,8 @@ export interface AgentPanelRow {
   task: string
   status: AgentRowStatus
   startedAt?: number
+  /** Epoch ms when the run finished — freezes elapsed timers on settled rows (P58). */
+  settledAt?: number
   /** Set for background rows — the journal run id used to collect output. */
   runId?: string
   /** Set when a live-output entry exists — Enter/click opens the live run page. */
@@ -95,6 +97,7 @@ function liveEntryRow(entry: SubagentLiveEntry, bgRunIds: Set<string>): AgentPan
     task: entry.task,
     status: entry.status,
     startedAt: entry.startedAt,
+    ...(entry.settledAt !== undefined ? { settledAt: entry.settledAt } : {}),
     liveId: entry.liveId,
     ...(entry.runtimeTaskId ? { runtimeTaskId: entry.runtimeTaskId } : {}),
     ...(isBackground ? { runId: entry.liveId } : {}),
@@ -195,6 +198,7 @@ export function buildAgentPanelRows({
       // "running" for a run that just settled, or vice-versa.
       status: liveRunning.has(rec.runId) ? "running" : rec.status,
       startedAt: rec.startedAt,
+      ...(typeof rec.settledAt === "number" ? { settledAt: rec.settledAt } : {}),
       runId: rec.runId,
       ...((rec.resultText ?? rec.error) ? { output: rec.resultText ?? rec.error } : {}),
     })
@@ -271,41 +275,48 @@ export function formatTokenCount(tokens: number): string {
   return `${(n / 1_000_000).toFixed(1)}M`
 }
 
-/** Verb buckets for the live activity phrase, keyed by bare tool name. */
-const ACTIVITY_BUCKETS: Array<{
-  names: Set<string>
+type ActivityBucketKey = "search" | "read" | "edit" | "terminal" | "web"
+
+/** Ordered verb buckets for the live activity phrase. */
+const ACTIVITY_BUCKETS: ReadonlyArray<{
+  key: ActivityBucketKey
   phrase: (n: number) => string
 }> = [
-  {
-    names: new Set(["grep", "search", "content_search", "glob", "find", "retrieval_search"]),
-    phrase: (n) => `searching for ${n} pattern${n === 1 ? "" : "s"}`,
-  },
-  {
-    names: new Set(["read", "notebookread"]),
-    phrase: (n) => `reading ${n} file${n === 1 ? "" : "s"}`,
-  },
-  {
-    names: new Set([
-      "edit",
-      "write",
-      "multi_edit",
-      "multiedit",
-      "str_replace",
-      "apply_patch",
-      "notebookedit",
-      "file_append",
-    ]),
-    phrase: (n) => `editing ${n} file${n === 1 ? "" : "s"}`,
-  },
-  {
-    names: new Set(["bash", "shell", "shell_execute_advanced", "bash_output"]),
-    phrase: (n) => `running ${n} command${n === 1 ? "" : "s"}`,
-  },
-  {
-    names: new Set(["webfetch", "web_fetch", "fetch", "websearch", "web_search"]),
-    phrase: (n) => `fetching ${n} page${n === 1 ? "" : "s"}`,
-  },
+  { key: "search", phrase: (n) => `searching for ${n} pattern${n === 1 ? "" : "s"}` },
+  { key: "read", phrase: (n) => `reading ${n} file${n === 1 ? "" : "s"}` },
+  { key: "edit", phrase: (n) => `editing ${n} file${n === 1 ? "" : "s"}` },
+  { key: "terminal", phrase: (n) => `running ${n} command${n === 1 ? "" : "s"}` },
+  { key: "web", phrase: (n) => `fetching ${n} page${n === 1 ? "" : "s"}` },
 ]
+
+/** Map shared `toolIconKey` buckets into the live activity verbs. */
+const ICON_TO_ACTIVITY_BUCKET: Partial<Record<ToolIconKey, ActivityBucketKey>> = {
+  search: "search",
+  glob: "search",
+  read: "read",
+  edit: "edit",
+  write: "edit",
+  notebook: "edit",
+  terminal: "terminal",
+  web: "web",
+}
+
+/** Subagent-specific tool aliases not covered by `toolIconKey`. */
+const EXTRA_ACTIVITY_BUCKET: Record<string, ActivityBucketKey> = {
+  content_search: "search",
+  find: "search",
+  retrieval_search: "search",
+  notebookread: "read",
+  file_append: "edit",
+  shell_execute_advanced: "terminal",
+  bash_output: "terminal",
+}
+
+function activityBucketFor(toolName: string): ActivityBucketKey | undefined {
+  const fromIcon = ICON_TO_ACTIVITY_BUCKET[toolIconKey(toolName)]
+  if (fromIcon) return fromIcon
+  return EXTRA_ACTIVITY_BUCKET[bareToolName(toolName).toLowerCase()]
+}
 
 /**
  * One-line "what is it doing right now" phrase for a live run — Claude Code's
@@ -322,16 +333,15 @@ export function liveAgentActivity(entry: SubagentLiveEntry): string {
     if (last.kind === "text") return "Responding…"
     return "Working…"
   }
-  const counts = new Map<number, number>()
+  const counts = new Map<ActivityBucketKey, number>()
   const other: string[] = []
   for (const tool of running) {
-    const bare = bareToolName(tool.name).toLowerCase()
-    const idx = ACTIVITY_BUCKETS.findIndex((b) => b.names.has(bare))
-    if (idx >= 0) counts.set(idx, (counts.get(idx) ?? 0) + 1)
+    const bucket = activityBucketFor(tool.name)
+    if (bucket) counts.set(bucket, (counts.get(bucket) ?? 0) + 1)
     else other.push(toolDisplayName(tool.name))
   }
-  const parts = ACTIVITY_BUCKETS.flatMap((bucket, idx) => {
-    const n = counts.get(idx)
+  const parts = ACTIVITY_BUCKETS.flatMap((bucket) => {
+    const n = counts.get(bucket.key)
     return n ? [bucket.phrase(n)] : []
   })
   if (other.length > 0) {
@@ -467,7 +477,9 @@ export function spanElapsed(
 /** The row's hint line. `now` undefined drops the live elapsed time (reader mode). */
 export function agentRowHint(row: AgentPanelRow, now: number | undefined): string {
   const parts: string[] = [row.kind === "inflight" ? "in-turn" : "background"]
-  const elapsed = spanElapsed(row.startedAt, undefined, now)
+  // Pass `row.settledAt` so completed runs freeze their elapsed duration instead
+  // of ticking upward forever (P58).
+  const elapsed = spanElapsed(row.startedAt, row.settledAt, now)
   if (elapsed) parts.push(elapsed)
   if (row.toolUses !== undefined && row.toolUses > 0) parts.push(`${row.toolUses} tools`)
   // A live estimate (~4 chars per token) is marked so it never reads as the

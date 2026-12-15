@@ -27,9 +27,13 @@ export interface ToolApprovalsFs {
   writeText(path: string, data: string): void
 }
 
-/** One persisted approval, optionally scoped to a cwd and/or an expiry. */
+export type ToolRuleEffect = "allow" | "deny" | "ask"
+
+/** One persisted approval or layered rule, optionally scoped to a cwd and/or an expiry (P62). */
 export interface ToolApprovalEntry {
   tool: string
+  /** Layered rule effect; defaults to `"allow"` for backward compatibility. */
+  effect?: ToolRuleEffect
   /** When set, the approval only applies while running in this directory. */
   cwd?: string
   /** Epoch-ms expiry; the approval is ignored once `Date.now()` passes it. */
@@ -62,9 +66,10 @@ export function readToolApprovalEntries(
     if (Array.isArray(parsed.approvals)) {
       for (const e of parsed.approvals) {
         if (e && typeof e === "object" && typeof (e as ToolApprovalEntry).tool === "string") {
-          const { tool, cwd, expiresAt } = e as ToolApprovalEntry
+          const { tool, effect, cwd, expiresAt } = e as ToolApprovalEntry
           out.push({
             tool,
+            ...(effect === "allow" || effect === "deny" || effect === "ask" ? { effect } : {}),
             ...(typeof cwd === "string" ? { cwd } : {}),
             ...(typeof expiresAt === "number" ? { expiresAt } : {}),
           })
@@ -100,7 +105,11 @@ export function readToolApprovals(
   cwd?: string
 ): Set<string> {
   const now = Date.now()
-  const live = readToolApprovalEntries(home, fs).filter((e) => isLive(e, now, cwd))
+  // Only `"allow"` entries belong in `suppressApprovalForTools`; `"deny"` and
+  // `"ask"` rules must NEVER be auto-approved.
+  const live = readToolApprovalEntries(home, fs).filter(
+    (e) => isLive(e, now, cwd) && (e.effect ?? "allow") === "allow"
+  )
   return new Set(live.map((e) => e.tool))
 }
 
@@ -144,6 +153,71 @@ export function removeToolApproval(
   if (next.length === entries.length) return false
   writeEntries(home, next, fs)
   return true
+}
+
+/**
+ * Match a persisted permission rule against a concrete approval key (P62).
+ * Supports:
+ * - exact match (`Bash(git status)` === `Bash(git status)`)
+ * - Claude Code prefix glob (`Bash(pnpm test:*)` matches `Bash(pnpm test foo.ts)`)
+ * - wildcard globs (`Edit(src/**)` / `Read(.env*)`)
+ * - bare tool matching (`Bash` matches `mcp__cognia-tools__Bash` and vice versa)
+ */
+export function matchApprovalRule(rule: string, candidate: string): boolean {
+  if (rule === candidate) return true
+  const stripNs = (s: string) =>
+    s.startsWith("mcp__cognia-tools__") ? s.slice("mcp__cognia-tools__".length) : s
+  const r = stripNs(rule)
+  const c = stripNs(candidate)
+  if (r === c) return true
+
+  const parse = (s: string): { tool: string; scope?: string } => {
+    const open = s.indexOf("(")
+    if (open > 0 && s.endsWith(")")) {
+      return { tool: s.slice(0, open), scope: s.slice(open + 1, -1) }
+    }
+    return { tool: s }
+  }
+  const pr = parse(r)
+  const pc = parse(c)
+  if (pr.tool.toLowerCase() !== pc.tool.toLowerCase()) return false
+  if (pr.scope === undefined) return true
+  if (pc.scope === undefined) return false
+
+  // `prefix:*` syntax (Claude Code convention: matches `prefix` or `prefix ...`).
+  if (pr.scope.endsWith(":*")) {
+    const prefix = pr.scope.slice(0, -2)
+    return pc.scope === prefix || pc.scope.startsWith(`${prefix} `)
+  }
+  if (pr.scope.includes("*")) {
+    const escaped = pr.scope
+      .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*\*/g, ".*")
+      .replace(/\*/g, "[^/]*")
+    return new RegExp(`^${escaped}$`).test(pc.scope)
+  }
+  return pr.scope === pc.scope
+}
+
+/**
+ * Evaluate layered permission rules with strict precedence: `deny` > `ask` > `allow` (P62).
+ */
+export function evaluateToolRules(
+  entries: readonly ToolApprovalEntry[],
+  candidateKey: string,
+  opts: { cwd?: string; now?: number } = {}
+): ToolRuleEffect | null {
+  const now = opts.now ?? Date.now()
+  let best: ToolRuleEffect | null = null
+  for (const entry of entries) {
+    if (!isLive(entry, now, opts.cwd)) continue
+    if (!matchApprovalRule(entry.tool, candidateKey)) continue
+    const effect: ToolRuleEffect = entry.effect ?? "allow"
+    if (effect === "deny") return "deny"
+    if (effect === "ask") best = "ask"
+    else if (best === null) best = "allow"
+  }
+  return best
 }
 
 /**

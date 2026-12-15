@@ -53,19 +53,38 @@ function isCogniaCheckout(root: string): boolean {
   }
 }
 
+/** Format a platform-appropriate directory removal hint (P56). */
+function removeDirCmd(target: string, platform: NodeJS.Platform): string {
+  if (platform === "win32") {
+    return `Remove-Item -Recurse -Force '${target.replace(/'/g, "''")}'`
+  }
+  return `rm -rf -- ${shellQuote(target)}`
+}
+
 /** The directories the report measures, with the reclaim command for each. */
-export function diskReportTargets(home: string, repoRoot?: string): DiskReportEntry[] {
+export function diskReportTargets(
+  home: string,
+  repoRoot?: string,
+  platform: NodeJS.Platform = process.platform
+): DiskReportEntry[] {
   const sessions = path.join(home, "sessions")
   const logs = path.join(home, "logs")
   const checkpoints = path.join(home, "checkpoints")
+  const plugins = path.join(home, "plugins")
   const targets: DiskReportEntry[] = [
     {
       label: "Sessions",
       path: sessions,
-      reclaim: "cognia-agent sdk sessions   # review, then: cognia-agent sdk delete <id>",
+      // The CLI's own transcripts (`<id>.jsonl`) and their external-session
+      // links: plain files no command manages. List the old ones first.
+      reclaim:
+        platform === "win32"
+          ? `Get-ChildItem '${sessions.replace(/'/g, "''")}' | Where-Object LastWriteTime -lt (Get-Date).AddDays(-30)`
+          : `find ${shellQuote(sessions)} -type f -mtime +30 -print   # review, then rerun with -delete`,
     },
-    { label: "Logs", path: logs, reclaim: `rm -rf -- ${shellQuote(logs)}` },
-    { label: "Checkpoints", path: checkpoints, reclaim: `rm -rf -- ${shellQuote(checkpoints)}` },
+    { label: "Logs", path: logs, reclaim: removeDirCmd(logs, platform) },
+    { label: "Checkpoints", path: checkpoints, reclaim: removeDirCmd(checkpoints, platform) },
+    { label: "Plugins", path: plugins, reclaim: removeDirCmd(plugins, platform) },
   ]
   if (repoRoot && isCogniaCheckout(repoRoot)) {
     const dist = path.join(repoRoot, "cli", "dist")
@@ -74,7 +93,7 @@ export function diskReportTargets(home: string, repoRoot?: string): DiskReportEn
       {
         label: "CLI build",
         path: dist,
-        reclaim: `rm -rf -- ${shellQuote(dist)}   # pnpm cli:build rebuilds it`,
+        reclaim: `${removeDirCmd(dist, platform)}   # pnpm cli:build rebuilds it`,
       },
       {
         label: "Cargo target",

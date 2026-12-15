@@ -21,7 +21,7 @@ describe("buildReviewPrompt", () => {
     const p = buildReviewPrompt("")
     expect(p).toContain("current working-tree changes")
     expect(p).toContain("git_status")
-    expect(p).toContain("codegraph_impact")
+    expect(p).not.toContain("codegraph_impact")
     expect(p).toContain("Correctness")
     expect(p).toContain("Security")
     expect(p).not.toContain("versus")

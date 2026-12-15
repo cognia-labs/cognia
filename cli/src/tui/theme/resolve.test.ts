@@ -155,4 +155,42 @@ describe("resolveTheme", () => {
     // legacy `classic` is a back-compat alias, not a picker choice
     expect(THEME_CHOICES).not.toContain("classic")
   })
+
+  it.each([
+    "custom:../credentials",
+    "custom:../../a/b",
+    "custom:a..\\b",
+    "custom:/etc/passwd",
+    "custom:.hidden",
+    "custom:",
+  ])("rejects path-traversal custom theme %s without reading any file", (malicious) => {
+    const read = jest.fn(() => JSON.stringify({ overrides: { accent: "#ff0000" } }))
+    const palette = resolveTheme(cfg(malicious), {
+      osHome: "/home/u",
+      cogniaHome: "/home/u/.cognia",
+      read,
+    })
+    expect(read).not.toHaveBeenCalled()
+    expect(palette).toEqual(getBuiltinTheme("cognia"))
+  })
+
+  it("supports auto light/dark, NO_COLOR, inlineCodeBg override, and blocks prototype keys (P37)", () => {
+    const light = resolveTheme(cfg("auto"), { ...deps(), env: { COLORFGBG: "0;15" } })
+    expect(light.text?.toLowerCase()).toBe("#1f2328")
+    const dark = resolveTheme(cfg("auto"), { ...deps(), env: { COLORFGBG: "15;0" } })
+    expect(dark.text?.toLowerCase()).toBe("#e6e6e6")
+    const noColor = resolveTheme(cfg("dark"), { ...deps(), env: { NO_COLOR: "1" } })
+    expect(noColor).toEqual(getBuiltinTheme("mono"))
+    const custom = resolveTheme(
+      cfg("custom:bg"),
+      deps({
+        ".cognia/themes/bg.json": JSON.stringify({
+          base: "dark",
+          overrides: { inlineCodeBg: "#112233", __proto__: "#ff0000", constructor: "#ff0000" },
+        }),
+      })
+    )
+    expect(custom.inlineCodeBg).toBe("#112233")
+    expect(Object.hasOwn(custom, "constructor")).toBe(false)
+  })
 })

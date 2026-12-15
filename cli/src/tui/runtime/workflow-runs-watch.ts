@@ -8,9 +8,9 @@
  * synchronous emitter. Failure to subscribe degrades silently — the overlay
  * simply shows its first (static) snapshot.
  */
-import Dexie, { type Subscription } from "dexie"
 import { listWorkflowRuns } from "@/lib/db/workflows"
 import type { WorkflowRunRow } from "@/types/workflow/visual"
+import { createDexieLiveWatch, dexieLiveQuerySubscribe } from "./shared"
 
 export type RunsWatchSubscribe = (
   workflowId: string,
@@ -25,40 +25,13 @@ export interface RunsWatchDeps {
 }
 
 function defaultSubscribe(workflowId: string, next: (runs: WorkflowRunRow[]) => void): () => void {
-  const sub: Subscription = Dexie.liveQuery(() => listWorkflowRuns({ workflowId })).subscribe({
-    next,
-    error: () => {},
-  })
-  return () => sub.unsubscribe()
+  return dexieLiveQuerySubscribe(() => listWorkflowRuns({ workflowId }), next)
 }
 
 export function startRunsWatch(deps: RunsWatchDeps): { stop: () => void } {
   const subscribe = deps.subscribe ?? defaultSubscribe
-  let unsub: (() => void) | null = null
-  let stopped = false
-  try {
-    unsub = subscribe(deps.workflowId, (runs) => {
-      if (stopped) return
-      try {
-        deps.onRuns(runs)
-      } catch {
-        // a render error must never crash the run-list watch
-      }
-    })
-  } catch {
-    // liveQuery unavailable — keep the static snapshot
-  }
-  return {
-    stop() {
-      if (stopped) return
-      stopped = true
-      try {
-        unsub?.()
-      } catch {
-        // ignore unsubscribe errors
-      } finally {
-        unsub = null
-      }
-    },
-  }
+  return createDexieLiveWatch<WorkflowRunRow[]>(
+    (next) => subscribe(deps.workflowId, next),
+    (runs) => deps.onRuns(runs)
+  )
 }

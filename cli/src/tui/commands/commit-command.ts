@@ -17,16 +17,19 @@ export const commitCommand: CommandDescriptor = {
     {
       name: "apply",
       description: "create the commit from the confirmed message",
+      hidden: true,
       handler: rt("commit", "apply"),
     },
     {
       name: "stage-all",
       description: "stage all changes, then commit",
+      hidden: true,
       handler: rt("commit", "stage-all"),
     },
     {
       name: "cancel",
       description: "discard the pending commit message",
+      hidden: true,
       handler: rt("commit", "cancel"),
     },
   ],

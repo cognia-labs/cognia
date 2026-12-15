@@ -7,8 +7,10 @@
  * so it unit-tests without real disk.
  */
 
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import { writeAtomicFile } from "../config/credentials"
 
 export type TranscriptRole = "user" | "assistant" | "system"
 
@@ -25,6 +27,8 @@ export interface TranscriptEntry {
 }
 
 export interface TranscriptFs {
+  /** A session writer can encode the structured row before serialization. */
+  appendEntry?: (absPath: string, record: TranscriptEntry) => void
   append: (absPath: string, line: string) => void
   read: (absPath: string) => string | null
   mkdirp: (dir: string) => void
@@ -59,7 +63,9 @@ export const realTranscriptFs: TranscriptFs = {
     }
   },
   mkdirp: (dir) => fs.mkdirSync(dir, { recursive: true }),
-  write: (p, content) => fs.writeFileSync(p, content),
+  // Reuse the canonical fsync + O_EXCL + rename helper so a mid-rewind crash
+  // can never leave a truncated JSONL transcript on disk (P70).
+  write: (p, content) => writeAtomicFile(p, content, 0o600),
 }
 
 export const SESSIONS_DIR = "sessions"
@@ -85,6 +91,7 @@ export function appendTranscript(
   if (entry.parts) record.parts = entry.parts
   if (entry.metadata) record.metadata = entry.metadata
   if (entry.schemaVersion) record.schemaVersion = entry.schemaVersion
+  if (fsx.appendEntry) return fsx.appendEntry(target, record)
   fsx.append(target, JSON.stringify(record) + "\n")
 }
 
@@ -120,14 +127,100 @@ function parseTranscriptLine(line: string): TranscriptEntry | undefined {
 }
 
 /**
- * Lazily yield a session's transcript entries, parsing one line at a time.
- * `readTranscript` materializes an entries array on top of the raw file text,
- * so a resume that maps straight to cells held two full copies of the history;
- * iterating here keeps a single line resident between yields. Consumers that
- * only need the tail should use {@link readTranscriptTail} instead — it scans
- * backwards and stops as soon as the entries it needs are found.
+ * v1 stores a complete AI SDK checkpoint. v2 stores only the new messages
+ * plus the identity of the preceding checkpoint. The identity covers the
+ * entire chain, so losing an intermediate line cannot splice two turns.
+ * Provider compaction, edits and runtime changes start a fresh v1 chain.
+ * All public replay/export paths return the original v1 shape.
  */
-export function* iterTranscriptEntries(
+export class TranscriptSnapshots {
+  private base?: string
+  private provider?: string
+  private messages: unknown[] = []
+
+  private advance(provider: string, base: string | undefined, added: unknown[], writing = false) {
+    this.provider = provider
+    const json = JSON.stringify(added)
+    this.base = createHash("sha256")
+      .update(base ?? "")
+      .update(json)
+      .digest("hex")
+    // The runner can mutate its conversation between turns. Compare with
+    // the persisted values even when a message object is reused in-place.
+    const items = writing ? (JSON.parse(json) as unknown[]) : added
+    if (!base) this.messages = items.slice()
+    else for (const item of items) this.messages.push(item)
+  }
+
+  /** Process one row in storage order, with no prefix copying on the tail path. */
+  read(entry: TranscriptEntry, materialize = true): TranscriptEntry {
+    if (entry.role !== "assistant") return entry
+    const h = entry.meta?.runtimeHistory as Record<string, unknown> | undefined
+    if (h?.runtime === "ai-sdk" && typeof h.provider === "string") {
+      if (h.version === 1 && Array.isArray(h.messages)) {
+        this.advance(h.provider, undefined, h.messages)
+        return entry
+      }
+      if (
+        h.version === 2 &&
+        this.base &&
+        h.base === this.base &&
+        h.provider === this.provider &&
+        Array.isArray(h.addedMessages)
+      ) {
+        const { base: _base, addedMessages, ...rest } = h
+        this.advance(h.provider, this.base, addedMessages)
+        if (!materialize) return entry
+        return {
+          ...entry,
+          meta: {
+            ...entry.meta,
+            runtimeHistory: { ...rest, version: 1, messages: this.messages.slice() },
+          },
+        }
+      }
+    }
+    // An incomplete v2 row stays incompatible with runtime restore. The
+    // canonical message is still available for display and export.
+    this.base = undefined
+    this.messages = []
+    return entry
+  }
+
+  encode(entry: TranscriptEntry): TranscriptEntry {
+    if (entry.role !== "assistant") return entry
+    const h = entry.meta?.runtimeHistory as Record<string, unknown> | undefined
+    if (
+      h?.runtime !== "ai-sdk" ||
+      h.version !== 1 ||
+      typeof h.provider !== "string" ||
+      !Array.isArray(h.messages)
+    )
+      return this.read(entry, false)
+    const { messages, ...rest } = h
+    const n = this.messages.length
+    if (
+      !this.base ||
+      h.provider !== this.provider ||
+      n === 0 ||
+      messages.length < n ||
+      JSON.stringify(messages.slice(0, n)) !== JSON.stringify(this.messages)
+    ) {
+      this.advance(h.provider, undefined, messages, true)
+      return entry
+    }
+    const base = this.base
+    const addedMessages = messages.slice(n)
+    this.advance(h.provider, base, addedMessages, true)
+    return {
+      ...entry,
+      meta: { ...entry.meta, runtimeHistory: { ...rest, version: 2, base, addedMessages } },
+    }
+  }
+}
+
+/** Raw rows for canonical-only consumers that never restore provider state. */
+export function* iterStoredTranscript(
   home: string,
   sessionId: string,
   fsx: TranscriptFs = realTranscriptFs
@@ -144,18 +237,30 @@ export function* iterTranscriptEntries(
   }
 }
 
+/** Decode snapshots lazily, keeping each yielded message list independent. */
+export function* iterTranscriptEntries(
+  home: string,
+  sessionId: string,
+  fsx: TranscriptFs = realTranscriptFs
+): Generator<TranscriptEntry> {
+  const snapshots = new TranscriptSnapshots()
+  for (const entry of iterStoredTranscript(home, sessionId, fsx)) yield snapshots.read(entry)
+}
+
 /** Read + parse a session transcript. Returns [] when the file is missing. */
 export function readTranscript(
   home: string,
   sessionId: string,
-  fsx: TranscriptFs = realTranscriptFs
+  fsx: TranscriptFs = realTranscriptFs,
+  format: "expanded" | "stored" = "expanded"
 ): TranscriptEntry[] {
-  return Array.from(iterTranscriptEntries(home, sessionId, fsx))
+  const iterate = format === "stored" ? iterStoredTranscript : iterTranscriptEntries
+  return Array.from(iterate(home, sessionId, fsx))
 }
 
 /**
  * The tail of a transcript that a provider-runtime resume needs, found by
- * scanning lines backwards — the whole file is never parsed for this.
+ * walking backwards to the latest complete provider checkpoint.
  */
 export interface TranscriptTail {
   /** Whether at least one structurally valid entry exists. */
@@ -172,9 +277,8 @@ export interface TranscriptTail {
 }
 
 /**
- * Backward scan for the resume-time tail. Stops as soon as both pieces it
- * looks for are found, so a fresh resume touches a handful of lines instead of
- * re-parsing a transcript the UI path already replayed.
+ * Walk backwards only to the newest complete provider checkpoint. Replay
+ * any appended deltas once, without materializing every historical prefix.
  */
 export function readTranscriptTail(
   home: string,
@@ -187,6 +291,7 @@ export function readTranscriptTail(
   let latestAssistant: TranscriptEntry | undefined
   let lastNonSystemRole: TranscriptRole | undefined
   let unfinishedUserTurns = 0
+  const deltas: TranscriptEntry[] = []
   let end = raw.length
   while (end > 0) {
     const nl = raw.lastIndexOf("\n", end - 1)
@@ -195,12 +300,23 @@ export function readTranscriptTail(
     const entry = parseTranscriptLine(line)
     if (!entry) continue
     hasEntries = true
-    if (entry.role === "assistant" && latestAssistant === undefined) latestAssistant = entry
+    if (entry.role === "assistant") latestAssistant ??= entry
     if (entry.role === "user" && latestAssistant === undefined) unfinishedUserTurns += 1
     if (entry.role !== "system" && lastNonSystemRole === undefined) {
       lastNonSystemRole = entry.role
     }
-    if (latestAssistant !== undefined && lastNonSystemRole !== undefined) break
+    if (entry.role !== "assistant") continue
+    if ((entry.meta?.runtimeHistory as { version?: number } | undefined)?.version === 2) {
+      deltas.push(entry)
+      continue
+    }
+    if (deltas.length) {
+      const snapshots = new TranscriptSnapshots()
+      snapshots.read(entry, false)
+      for (let i = deltas.length - 1; i >= 0; i--)
+        latestAssistant = snapshots.read(deltas[i], i === 0)
+    }
+    break
   }
   const tail: TranscriptTail = { hasEntries, unfinishedUserTurns }
   if (latestAssistant !== undefined) tail.latestAssistant = latestAssistant
@@ -222,7 +338,7 @@ export function truncateTranscriptToUserTurns(
 ): void {
   const kept: TranscriptEntry[] = []
   let users = 0
-  for (const entry of iterTranscriptEntries(home, sessionId, fsx)) {
+  for (const entry of iterStoredTranscript(home, sessionId, fsx)) {
     if (entry.role === "user") {
       if (users >= keepUserTurns) break
       users += 1

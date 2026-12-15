@@ -20,6 +20,7 @@
  * Ink-free + deterministic, so the windowing math unit-tests without a render.
  */
 import { windowList } from "./list-window"
+import { skillRowHint } from "../runtime/skill-panel-model"
 import type { MentionCandidate } from "../mention/types"
 
 /** One rendered line of the windowed candidate body. */
@@ -73,14 +74,18 @@ export const MENTION_GLYPH: Record<MentionCandidate["kind"], string> = {
 
 /**
  * The muted metadata segment shown after a skill's name: origin · category ·
- * `used N×`. Mirrors the `/skill` panel's `skillRowHint` so the two surfaces read
- * the same. Empty for files/agents (and skills with nothing to add).
+ * `used N×`. Delegates to the `/skill` panel's {@link skillRowHint} so both
+ * surfaces stay in lockstep. Empty for files/agents (and skills with nothing to add).
  */
 export function mentionRowMeta(cand: MentionCandidate): string {
   if (cand.kind !== "skill") return ""
-  const parts: string[] = []
-  if (cand.origin) parts.push(cand.origin)
-  if (cand.category && cand.category !== "custom") parts.push(cand.category)
-  if (cand.usageCount && cand.usageCount > 0) parts.push(`used ${cand.usageCount}×`)
-  return parts.join(" · ")
+  return skillRowHint({
+    id: cand.id,
+    name: cand.label,
+    origin: cand.origin ?? null,
+    category: cand.category,
+    enabled: Boolean(cand.enabled),
+    usageCount: cand.usageCount,
+    errorCount: 0,
+  })
 }

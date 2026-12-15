@@ -226,6 +226,16 @@ export function createGateController(
         })
     })
 
+  const denyAll = (message: string): number => {
+    const pending = queue.splice(0, queue.length)
+    const checking = [...preChecks]
+    preChecks.clear()
+    for (const entry of pending) entry.resolve({ decision: "deny", message })
+    for (const settle of checking) settle({ decision: "deny", message })
+    notifySettled()
+    return pending.length + checking.length
+  }
+
   return {
     responder,
     resolve(decision) {
@@ -246,24 +256,9 @@ export function createGateController(
       return new Promise<void>((wake) => settledWaiters.push(wake))
     },
     reset() {
-      const pending = queue.splice(0, queue.length)
-      const checking = [...preChecks]
-      preChecks.clear()
-      for (const entry of pending)
-        entry.resolve({ decision: "deny", message: "permission request reset" })
-      for (const settle of checking)
-        settle({ decision: "deny", message: "permission request reset" })
-      notifySettled()
+      denyAll("permission request reset")
     },
-    denyAll(message) {
-      const pending = queue.splice(0, queue.length)
-      const checking = [...preChecks]
-      preChecks.clear()
-      for (const entry of pending) entry.resolve({ decision: "deny", message })
-      for (const settle of checking) settle({ decision: "deny", message })
-      notifySettled()
-      return pending.length + checking.length
-    },
+    denyAll,
   }
 }
 

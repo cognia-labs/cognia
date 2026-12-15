@@ -36,6 +36,22 @@ function make(over: Partial<Parameters<typeof createMcpOAuthProvider>[0]> = {}) 
 }
 
 describe("createMcpOAuthProvider", () => {
+  it("keeps explicit scope at consent and refuses broader token grants", async () => {
+    const { provider, fs, redirects } = make({ scope: "catalog" })
+    const sdkUrl = new URL("https://issuer.example/auth?scope=catalog+extra&state=abc")
+    await provider.redirectToAuthorization(sdkUrl)
+    expect(redirects[0].searchParams.getAll("scope")).toEqual(["catalog"])
+    expect(redirects[0].searchParams.get("state")).toBe("abc")
+    expect(sdkUrl.searchParams.get("scope")).toBe("catalog extra")
+    const grant = { access_token: "fixture", token_type: "Bearer", scope: "catalog extra" }
+    expect(() => provider.saveTokens(grant)).toThrow(/scope/i)
+    expect(Object.keys(fs.files)).toHaveLength(0)
+    const unscoped = make({ fs }).provider
+    await unscoped.saveTokens(grant)
+    expect(await provider.tokens()).toBeUndefined()
+    expect(await unscoped.tokens()).toEqual(grant)
+  })
+
   it("exposes redirectUrl, state, and a PKCE public-client metadata document", () => {
     const { provider } = make({ scope: "read write" })
     expect(provider.redirectUrl).toBe("http://127.0.0.1:9000/callback")

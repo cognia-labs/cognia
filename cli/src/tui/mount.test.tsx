@@ -2,6 +2,10 @@
  * @jest-environment node
  */
 import { renderTui, enableBracketedPaste, disableBracketedPaste } from "./mount"
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { snapshotRenderDiagnostics } from "./runtime/render-diagnostics"
 import { DEFAULT_RESOLVED_CONFIG } from "../config/schema"
 import type { ResolvedConfig } from "../config/schema"
 
@@ -10,6 +14,41 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({ stopTaskScheduler: jest.fn(
 const config: ResolvedConfig = { ...DEFAULT_RESOLVED_CONFIG, cwd: "/work" }
 
 describe("renderTui", () => {
+  it("resolves the persisted mode's model before the first frame", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "mode-start-"))
+    try {
+      mkdirSync(join(cwd, ".cognia", "modes"), { recursive: true })
+      writeFileSync(
+        join(cwd, ".cognia", "modes", "reviewer.json"),
+        JSON.stringify({ name: "Reviewer", model: "reviewer-model" })
+      )
+      const render = jest.fn(
+        (_element: {
+          props: { children: { props: { children: { props: { config: ResolvedConfig } } } } }
+        }) => ({ waitUntilExit: async () => {} })
+      )
+      await renderTui({
+        config: { ...config, cwd, agentMode: "reviewer" },
+        render: render as never,
+        flushDb: async () => {},
+      })
+      expect(render.mock.calls[0][0].props.children.props.children.props.config.model).toBe(
+        "reviewer-model"
+      )
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+  it("captures actual Ink frames without depending on a profiling React build", async () => {
+    const render = jest.fn(
+      (_tree: unknown, opts: { onRender: (metrics: { renderTime: number }) => void }) => {
+        opts.onRender({ renderTime: 17 })
+        return { waitUntilExit: async () => {} }
+      }
+    ) as never
+    await renderTui({ config, render, flushDb: async () => {} })
+    expect(snapshotRenderDiagnostics().renderDurationMs?.latest).toBe(17)
+  })
   it("awaits session cleanup before the final database drain even after Ink exits", async () => {
     let finish!: () => void
     const cleanup = new Promise<void>((resolve) => {
@@ -116,7 +155,9 @@ describe("renderTui", () => {
     await Promise.resolve()
     expect([...listeners.keys()].sort()).toEqual(["SIGHUP", "SIGINT", "SIGTERM"])
     listeners.get("SIGTERM")!()
-    await done
+    // The signal's status, not a clean 0: the caller must not end the process
+    // as a success while the handler is still finishing.
+    await expect(done).resolves.toBe(143)
     await new Promise((r) => setImmediate(r))
     expect(flushDb).toHaveBeenCalled()
     expect(unmount).toHaveBeenCalled()
@@ -310,6 +351,50 @@ describe("renderTui", () => {
     }) as never
     await renderTui({ config, render })
     expect(typeof onCrash).toBe("function")
+  })
+
+  it("puts the terminal back and drops its crash guards when Ink's render throws", async () => {
+    const guards = process.listenerCount("uncaughtException")
+    const tty = { out: process.stdout.isTTY, in: process.stdin.isTTY, term: process.env.TERM }
+    const write = jest.spyOn(process.stdout, "write").mockImplementation(() => true)
+    Object.assign(process.stdout, { isTTY: true })
+    Object.assign(process.stdin, { isTTY: true })
+    process.env.TERM = "xterm-256color"
+    try {
+      const render = jest.fn(() => {
+        throw new Error("boom")
+      }) as never
+      await expect(
+        renderTui({ config: { ...config, layout: "fullscreen" }, render })
+      ).rejects.toThrow("boom")
+      const out = write.mock.calls.map(([chunk]) => String(chunk)).join("")
+      expect(out).toContain("\x1b[?2004h")
+      expect(out).toContain("\x1b[?2004l")
+      expect(out).toContain("\x1b[?1049h")
+      expect(out).toContain("\x1b[?1049l\x1b[?25h")
+      expect(process.listenerCount("uncaughtException")).toBe(guards)
+    } finally {
+      write.mockRestore()
+      Object.assign(process.stdout, { isTTY: tty.out })
+      Object.assign(process.stdin, { isTTY: tty.in })
+      if (tty.term === undefined) delete process.env.TERM
+      else process.env.TERM = tty.term
+    }
+  })
+
+  it("still drains the database when Ink reports the exit as an error", async () => {
+    const render = jest.fn(() => ({
+      unmount: jest.fn(),
+      waitUntilExit: async () => {
+        throw new Error("boom")
+      },
+      rerender: jest.fn(),
+      clear: jest.fn(),
+      cleanup: jest.fn(),
+    })) as never
+    const flushDb = jest.fn(async () => {})
+    await expect(renderTui({ config, render, flushDb })).rejects.toThrow("boom")
+    expect(flushDb).toHaveBeenCalledTimes(1)
   })
 
   it("enables + disables bracketed paste around the render lifecycle", async () => {

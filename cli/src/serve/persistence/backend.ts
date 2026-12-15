@@ -10,7 +10,7 @@ import path from "node:path"
 import os from "node:os"
 
 import { openSqliteBackend } from "./sqlite"
-import type { DurabilityState, HeadlessDurabilityBackend } from "./types"
+import type { DurabilityMutation, DurabilityState, HeadlessDurabilityBackend } from "./types"
 
 /** Per-account durability root: `<home>/durability/<accountId>`. */
 export function durabilityRoot(home: string, accountId: string): string {
@@ -37,14 +37,17 @@ function isEmptyState(state: DurabilityState): boolean {
 
 export interface ResolvedBackend {
   backend: HeadlessDurabilityBackend
-  /** The materialised state the caller should restore into Dexie. */
+  /** Schema and sequence, including materialized rows unless streaming. */
   state: DurabilityState
+  /** Single-pass SQLite cursor for boot. Consume before accepting writes. */
+  rows?: IterableIterator<DurabilityMutation>
 }
 
 export interface ResolveBackendOptions {
   root: string
   /** Seed state for a first boot with an empty store (schema + rows). */
   seed?: DurabilityState
+  streamRows?: boolean
 }
 
 /**
@@ -59,12 +62,16 @@ export async function resolveBackend(opts: ResolveBackendOptions): Promise<Resol
   const root = ensureDurabilityRoot(opts.root)
   const backend = openSqliteBackend({ root })
   try {
-    let state = await backend.load()
-    if (opts.seed && isEmptyState(state)) {
+    const read = async (): Promise<Omit<ResolvedBackend, "backend">> =>
+      opts.streamRows ? backend.scan() : { state: await backend.load() }
+    let snapshot = await read()
+    if (opts.seed && isEmptyState(snapshot.state)) {
+      // With no schemas, even one row is an orphan. Validate before replacing.
+      snapshot.rows?.next()
       await backend.compact({ ...opts.seed, sequence: 0 })
-      state = await backend.load()
+      snapshot = await read()
     }
-    return { backend, state }
+    return { backend, ...snapshot }
   } catch (error) {
     await backend.close()
     throw error

@@ -62,6 +62,34 @@ describe("mintSessionId", () => {
 })
 
 describe("runHeadlessTurn — parameter mapping", () => {
+  it("returns endpoint-bound run facts from the observed turn", async () => {
+    const observed = {
+      engine: "ai-sdk",
+      engineMode: "minimal",
+      provider: "openai",
+      model: "actual",
+      endpoint: "provider-default",
+      workspaceRestricted: true,
+      pruneCount: 1,
+      costUsd: null,
+      costSource: "unknown",
+    } as const
+    mockedRun.mockResolvedValue({ result: result(), envelopes: [], observed })
+    const actual = await runHeadlessTurn({
+      config,
+      prompt: "p",
+      gate,
+      expectedEndpoint: "provider-default",
+    })
+    expect(lastParams().expectedEndpoint).toBe("provider-default")
+    expect(actual.observed).toEqual({
+      ...observed,
+      runId: "run_1",
+      turnId: "run_1:t0",
+      attemptId: "run_1:t0:a0",
+    })
+  })
+
   it("forwards the explicit no-session choice to the canonical runtime", async () => {
     await runHeadlessTurn({ config, prompt: "p", gate, persist: false })
     expect(lastParams().persist).toBe(false)

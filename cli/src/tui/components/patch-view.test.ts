@@ -1,6 +1,7 @@
 import {
   diffSegments,
   mixColor,
+  pairDelAddLines,
   parsePatchBody,
   preparePatchLines,
   type PatchViewOptions,
@@ -212,6 +213,43 @@ describe("diffSegments", () => {
         .map((s) => s.text)
         .join("")
     ).toContain("newEnd")
+  })
+})
+
+describe("pairDelAddLines", () => {
+  it("pairs consecutive del/add runs and leaves unpaired rows untouched", () => {
+    const rows: Array<{
+      kind: string
+      text: string
+      segments?: { text: string; hot?: boolean }[]
+    }> = [
+      { kind: "del", text: "const x = 1" },
+      { kind: "del", text: "completelyOld" },
+      { kind: "add", text: "const x = 2" },
+    ]
+    pairDelAddLines(rows)
+    expect(rows[0].segments?.filter((s) => s.hot).map((s) => s.text)).toEqual(["1"])
+    expect(rows[1].segments).toBeUndefined()
+    expect(rows[2].segments?.filter((s) => s.hot).map((s) => s.text)).toEqual(["2"])
+  })
+
+  it("skips full-line replacements when requireMixed is true", () => {
+    const rows: Array<{
+      kind: string
+      text: string
+      segments?: { text: string; hot?: boolean }[]
+    }> = [
+      { kind: "del", text: "alpha" },
+      { kind: "add", text: "omega" },
+      { kind: "context", text: "keep" },
+      { kind: "del", text: "const a = 1" },
+      { kind: "add", text: "const a = 9" },
+    ]
+    pairDelAddLines(rows, { requireMixed: true })
+    expect(rows[0].segments).toBeUndefined()
+    expect(rows[1].segments).toBeUndefined()
+    expect(rows[3].segments?.some((s) => s.hot && s.text === "1")).toBe(true)
+    expect(rows[4].segments?.some((s) => s.hot && s.text === "9")).toBe(true)
   })
 })
 

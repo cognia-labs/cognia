@@ -1,7 +1,14 @@
 /**
  * @jest-environment node
  */
-import { memoryAdd, memoryDelete, memoryList, memoryShow } from "./memory-controller"
+import {
+  memoryAdd,
+  memoryDelete,
+  memoryList,
+  memorySearch,
+  memoryShow,
+  searchMemoriesOffline,
+} from "./memory-controller"
 import type { Memory } from "@/types/memory/memory"
 import type { TuiAction } from "../state/types"
 
@@ -177,4 +184,44 @@ it("does not write memory after cancellation during database initialization", as
   })
   expect(add).not.toHaveBeenCalled()
   expect(actions).toEqual([])
+})
+
+describe("searchMemoriesOffline / memorySearch", () => {
+  const rows = [
+    mem("m1", "User prefers dark mode and pnpm package manager", "preference"),
+    mem("m2", "喜欢暗黑模式和深色主题", "preference"),
+    mem("m3", "Project uses Rust workspace crates for native runtime", "semantic"),
+  ]
+
+  it("ranks matching English and CJK bigram queries via BM25Index", () => {
+    expect(searchMemoriesOffline("pnpm dark", rows).map((m) => m.id)).toEqual(["m1"])
+    expect(searchMemoriesOffline("暗黑模式", rows).map((m) => m.id)).toEqual(["m2"])
+    expect(searchMemoriesOffline("深色", rows).map((m) => m.id)).toEqual(["m2"])
+    expect(searchMemoriesOffline("preference", rows).map((m) => m.id)).toEqual(
+      expect.arrayContaining(["m1", "m2"])
+    )
+    expect(searchMemoriesOffline("", rows)).toEqual([])
+    expect(searchMemoriesOffline("nonexistent", rows)).toEqual([])
+  })
+
+  it("opens a select overlay for matching memories or notices when empty", async () => {
+    const found = recorder()
+    await memorySearch("暗黑", {
+      dispatch: found.dispatch,
+      ensureDb: async () => {},
+      list: async () => rows,
+    })
+    expect(found.actions[0]).toMatchObject({
+      type: "OVERLAY_OPEN",
+      overlay: { kind: "select", onSelectCommand: "memory show", items: [{ id: "m2" }] },
+    })
+
+    const none = recorder()
+    await memorySearch("unrelated", {
+      dispatch: none.dispatch,
+      ensureDb: async () => {},
+      list: async () => rows,
+    })
+    expect(msg(none.actions[0]!)).toContain('No memories matching "unrelated"')
+  })
 })

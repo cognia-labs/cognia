@@ -30,7 +30,7 @@ export const REVIEW_IMPACT_STEP =
 export function buildReviewPrompt(
   base: string,
   context: PromptResolutionContext = {},
-  tools: { codeGraph: boolean } = { codeGraph: true }
+  tools: { codeGraph: boolean } = { codeGraph: false }
 ): string {
   const scope = base
     ? `the changes on this branch versus \`${base}\` (use \`git diff ${base}...HEAD\`)`

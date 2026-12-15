@@ -18,6 +18,12 @@
 
 import { z } from "zod"
 import {
+  resolveEngineModeForLane,
+  type AiSdkRuntimePreferences,
+  type EngineMode,
+} from "@cognia/agent-contracts/engine-mode"
+import { defaultEngineForProvider, type BuiltinEngine } from "@/lib/ai/agent/runtime-catalog/types"
+import {
   DEFAULT_BUILTIN_TOOLS,
   type BuiltinToolsConfig,
   type ToolSearchRuntimeConfig,
@@ -27,6 +33,8 @@ import { MAX_OPERATION_ATTEMPTS, READ_TOTAL_BUDGET_MS } from "@cognia/web-search
 
 import { EFFORT_SLIDER_LEVELS, THINKING_LEVELS, type ThinkingLevel } from "@/lib/ai/thinking-level"
 import { BUILTIN_TOOL_CONFIG_KEYS } from "@/lib/settings/builtin-tools"
+import { ROUTER_FUSION_SURFACES } from "@cognia/router-fusion/settings/switches"
+import type { HooksConfig } from "@cognia/plugin-contract/lib/claude/hooks"
 
 /** AI SDK protocol families the sidecar's dispatch table understands. Mirrors
  *  BUILTIN_PROTOCOL_NAMES in packages/provider-types/src/provider-protocol.ts. */
@@ -334,7 +342,7 @@ export function resolveNotices(notices: NoticesConfig | undefined): ResolvedNoti
   return { ...NOTICE_DEFAULTS, ...(notices ? stripUndefinedShallow(notices) : {}) }
 }
 
-/** Default footer layout — preserves the pre-customization footer exactly. */
+/** Default footer layout — includes `cache` hit-rate visibility (P73). */
 export const DEFAULT_STATUS_SEGMENTS: StatusSegment[] = [
   "model",
   "provider",
@@ -342,6 +350,7 @@ export const DEFAULT_STATUS_SEGMENTS: StatusSegment[] = [
   "mode",
   "tokens",
   "ctx",
+  "cache",
   "cost",
   "cwd",
 ]
@@ -979,11 +988,87 @@ export const subagentModelOverrideSchema = z
 export type SubagentModelOverride = z.infer<typeof subagentModelOverrideSchema>
 
 /**
+ * Hook handler / group / config schemas accepted in `config.json` (P67).
+ * Matches `@cognia/plugin-contract/lib/claude/hooks` and stays forward-compatible
+ * via `.passthrough()` on handlers/groups so `@cognia/hooks-kernel`'s
+ * `mergeHookLayers` remains the single per-entry validator.
+ */
+const cliHookHandlerSchema = z
+  .object({
+    type: z.enum(["command", "http", "webhook", "mcp_tool", "prompt", "agent", "plugin"]),
+    command: z.string().optional(),
+    args: z.array(z.string()).optional(),
+    async: z.boolean().optional(),
+    asyncRewake: z.boolean().optional(),
+    shell: z.enum(["bash", "powershell"]).optional(),
+    url: z.string().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    allowedEnvVars: z.array(z.string()).optional(),
+    server: z.string().optional(),
+    tool: z.string().optional(),
+    input: z.record(z.string(), z.unknown()).optional(),
+    prompt: z.string().optional(),
+    model: z.string().optional(),
+    pluginId: z.string().optional(),
+    hookId: z.string().optional(),
+    if: z.string().optional(),
+    timeout: z.number().optional(),
+    statusMessage: z.string().optional(),
+    once: z.boolean().optional(),
+    failClosed: z.boolean().optional(),
+  })
+  .passthrough()
+
+const cliHookGroupSchema = z
+  .object({
+    matcher: z.string().optional(),
+    agents: z.string().optional(),
+    toolKinds: z.string().optional(),
+    hooks: z.array(cliHookHandlerSchema),
+  })
+  .passthrough()
+
+export const cliHooksConfigSchema = z.record(z.string(), z.array(cliHookGroupSchema))
+
+/**
+ * CLI Router + Fusion configuration (P52 — `/council` Panel + surface toggles).
+ * Each model override accepts `"provider/model"` or `"model"` (active provider).
+ */
+export const routerFusionConfigSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    surfaces: z.record(z.enum(ROUTER_FUSION_SURFACES), z.boolean()).optional(),
+    budgetMode: z.enum(["tracked", "strict"]).optional(),
+    models: z
+      .object({
+        fast: z.string().min(1).optional(),
+        balanced: z.string().min(1).optional(),
+        powerful: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+
+export type CliRouterFusionConfig = z.infer<typeof routerFusionConfigSchema>
+
+/**
  * The `config.json` shape. Every field is optional — an empty file is valid and
  * resolves entirely from defaults + env + flags.
  */
 export const cliConfigFileSchema = z
   .object({
+    engine: z.enum(["ai-sdk", "claude-agent-sdk"]).optional(),
+    engineMode: z.enum(["enhanced", "pure", "minimal"]).optional(),
+    aiSdkRuntime: z
+      .object({
+        engineMode: z.enum(["enhanced", "minimal"]).optional(),
+        minimalDisabled: z.boolean().optional(),
+        runtimeMeterEnabled: z.boolean().optional(),
+        bashMaxTimeoutMs: z.number().int().min(1000).max(86_400_000).optional(),
+      })
+      .strict()
+      .optional(),
     provider: z.string().min(1).optional(),
     model: z.string().min(1).optional(),
     /**
@@ -1121,6 +1206,15 @@ export const cliConfigFileSchema = z
      * (`lib/ai/agent/execution/hooks/builtin-hooks`). Maps a built-in hook id to whether it
      * runs; absent ids fall back to the hook's `defaultEnabled`. */
     builtinHookOverrides: z.record(z.string(), z.boolean()).optional(),
+    /** Lifecycle hook groups authored in `~/.cognia/config.json` or trusted
+     * `<cwd>/.cognia/config.json` (read by `cli/src/hooks/load-hooks.ts`). */
+    hooks: cliHooksConfigSchema.optional(),
+    /** Disable all non-managed hooks (honoured by `@cognia/hooks-kernel`). */
+    disableAllHooks: z.boolean().optional(),
+    /** Run only OS-managed hooks (honoured by `@cognia/hooks-kernel`). */
+    allowManagedHooksOnly: z.boolean().optional(),
+    /** Router + Fusion settings for `/council` Panel and surface routing. */
+    routerFusion: routerFusionConfigSchema.optional(),
     /** Reuse other agents' skill dirs (Claude Code `~/.claude/skills` + project
      * `.claude/skills`, Codex `~/.agents/skills`, OpenCode `~/.opencode/skills`)
      * and `skillDirs`. Defaults to `true` (absent ⇒ on); set `false` to scan
@@ -1168,6 +1262,8 @@ export const cliConfigFileSchema = z
      * the native-scrollback `<Static>` model. Forced to `"scrollback"` on a
      * non-TTY / dumb terminal by `resolveLayoutMode`. */
     layout: z.enum(LAYOUT_MODES).optional(),
+    /** Show the session sidebar when the fullscreen viewport has room. */
+    sidebar: z.boolean().optional(),
     locale: z.enum(["en", "zh-CN"]).optional(),
     screenReader: z.boolean().optional(),
     /** Fullscreen mouse model. `"scroll"` (default) captures the wheel to scroll
@@ -1402,6 +1498,9 @@ export interface ResolvedConfig {
   /** Resolved CLI data root; runtime metadata, never read from project config. */
   cliHome?: string
   provider: string
+  engine?: BuiltinEngine
+  engineMode?: EngineMode
+  aiSdkRuntime?: AiSdkRuntimePreferences
   /** Runtime hosted by interactive chat. `builtin` keeps the Cognia sidecar;
    * any other value resolves through the external-agent preset registry. */
   agentBackend?: string
@@ -1471,6 +1570,8 @@ export interface ResolvedConfig {
   /** Active agent mode id (built-in or `.cognia/modes/*.json` custom). Absent =
    * no mode (plain chat). Resolved to an `AgentModeConfig` by `config/agent-mode`. */
   agentMode?: string
+  /** Current directory's mode preference. Runtime-only, never a provider pin. */
+  agentModeModel?: string
   /** Reasoning effort ("thinking level"). Absent = the model's own default. */
   thinkingLevel?: ThinkingLevel
   /** Extra skill directories to discover SKILL.md skills from. Absent = none. */
@@ -1480,6 +1581,14 @@ export interface ResolvedConfig {
   /** Per-id enable/disable overrides for the product-bundled built-in hooks.
    * Absent ids fall back to each hook's `defaultEnabled`. */
   builtinHookOverrides?: Record<string, boolean>
+  /** Lifecycle hooks authored in the user/trusted config (also read by `load-hooks.ts`). */
+  hooks?: HooksConfig
+  /** Disable all non-managed hooks. */
+  disableAllHooks?: boolean
+  /** Run only OS-managed hooks. */
+  allowManagedHooksOnly?: boolean
+  /** Router + Fusion settings for `/council` Panel and surface routing. */
+  routerFusion?: CliRouterFusionConfig
   /** Reuse other agents' skill dirs (Claude Code / Codex / OpenCode) +
    * `skillDirs`. Absent ⇒ on (the consumer treats `!== false` as enabled). */
   externalSkills?: boolean
@@ -1508,6 +1617,7 @@ export interface ResolvedConfig {
   /** TUI layout model (`fullscreen` / `scrollback`). Absent ⇒ `fullscreen`,
    * resolved (and capability-gated) by `tui/layout-mode.resolveLayoutMode`. */
   layout?: LayoutMode
+  sidebar?: boolean
   /** Terminal interface language; English when absent. */
   locale?: "en" | "zh-CN"
   /** Ink plain-text accessibility renderer. Applied at launch. */
@@ -1594,6 +1704,17 @@ export interface ResolvedConfig {
 /** Provider id assumed when neither config, env, nor flag names one. */
 export const DEFAULT_PROVIDER = "anthropic"
 
+/** Use the same mode for the synthetic chat row, TUI and send resolver. */
+export function cliEngineSelection(config: ResolvedConfig) {
+  if (config.agentBackend && config.agentBackend !== "builtin") return undefined
+  const engine = config.engine ?? defaultEngineForProvider(config.provider)
+  const mode =
+    engine === "ai-sdk" && config.aiSdkRuntime?.minimalDisabled
+      ? "enhanced"
+      : resolveEngineModeForLane(engine, config.engineMode, config.aiSdkRuntime?.engineMode)
+  return { engine, mode }
+}
+
 /**
  * Baseline config before any file/env/flag is applied. `cwd` is intentionally
  * empty here and filled with `process.cwd()` by the loader so this constant
@@ -1611,7 +1732,6 @@ export const DEFAULT_RESOLVED_CONFIG: Omit<ResolvedConfig, "cwd"> = {
     shellAdvanced: true,
     terminalRepl: true,
     lsp: true,
-    codeGraph: true,
     astGrep: true,
   },
   toolSearchRuntime: { enabled: true },

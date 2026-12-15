@@ -72,6 +72,12 @@ describe("wordSpanAt", () => {
   it("treats a run of CJK as one word (they are letters)", () => {
     expect(wordSpanAt("中文字", 2)).toEqual({ start: 0, end: 6 })
   })
+
+  it("keeps combining-mark graphemes intact when snapping a word", () => {
+    // "cafe\u0301" occupies display columns 0..3, space column 4, "bar" columns 5..7.
+    expect(wordSpanAt("cafe\u0301 bar", 2)).toEqual({ start: 0, end: 4 })
+    expect(wordSpanAt("cafe\u0301 bar", 6)).toEqual({ start: 5, end: 8 })
+  })
 })
 
 describe("selectionSpans", () => {

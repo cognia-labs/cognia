@@ -1,3 +1,4 @@
+import { resetRenderDiagnostics, snapshotRenderDiagnostics } from "../runtime/render-diagnostics"
 import { EventEmitter } from "node:events"
 import { act, renderHook } from "@testing-library/react"
 
@@ -34,9 +35,39 @@ function fakeStdout(initial: { columns: number; rows: number }): ResizableStdout
 }
 
 describe("useTerminalSize", () => {
+  it("reserves the cursor return row on native TTYs through resize", () => {
+    const env = jest.replaceProperty(process, "env", {
+      ...process.env,
+      COGNIA_TUI_CURSOR: "native",
+    })
+    try {
+      const stdout = fakeStdout({ columns: 80, rows: 24 })
+      expect(readSize(stdout).rows).toBe(24)
+      stdout.isTTY = true
+      const { result } = renderHook(() => useTerminalSize(stdout))
+      expect(result.current).toEqual({ columns: 80, rows: 23 })
+      expect(readSize(stdout).rows).toBe(24)
+      act(() => {
+        stdout.columns = 20
+        stdout.rows = 8
+        stdout.emit("resize")
+      })
+      expect(result.current).toEqual({ columns: 20, rows: 7 })
+      act(() => {
+        stdout.rows = 1
+        stdout.emit("resize")
+      })
+      expect(result.current.rows).toBe(1)
+    } finally {
+      env.restore()
+    }
+  })
+
   it("returns the initial size and updates on resize", () => {
+    resetRenderDiagnostics()
     const stdout = fakeStdout({ columns: 100, rows: 30 })
     const { result } = renderHook(() => useTerminalSize(stdout))
+    expect(snapshotRenderDiagnostics().resizeDurationMs).toBeNull()
     expect(result.current).toEqual({ columns: 100, rows: 30 })
 
     act(() => {

@@ -128,7 +128,21 @@ export class StdioTransport implements Transport {
       const inbound = commandToInbound(name, args ?? {})
       if (inbound === null) return Promise.resolve(undefined as T)
       if (this.exited) return Promise.reject(new Error("sidecar not running"))
-      this.handle.stdin.write(JSON.stringify(inbound) + "\n")
+      // Only the per-turn Claude query can freeze its subscribers at send.
+      // A retained engine may have a different audience on the next turn.
+      let eventStream: "raw" | "canonical" | undefined
+      if (
+        inbound.type === "send" &&
+        (inbound.options as { execution?: { runtimeAdapter?: string } } | undefined)?.execution
+          ?.runtimeAdapter === "claude-agent-sdk"
+      ) {
+        const raw = !!this.subscribers.get(SIDECAR_EVENT)?.size
+        const canonical = !!this.subscribers.get(AGENT_EVENT)?.size
+        if (raw !== canonical) eventStream = raw ? "raw" : "canonical"
+      }
+      this.handle.stdin.write(
+        JSON.stringify(eventStream ? { ...inbound, eventStream } : inbound) + "\n"
+      )
       return Promise.resolve(undefined as T)
     } catch (err) {
       return Promise.reject(err instanceof Error ? err : new Error(String(err)))

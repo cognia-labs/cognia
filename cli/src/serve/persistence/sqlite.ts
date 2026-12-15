@@ -29,6 +29,7 @@ import {
   DurabilityFault,
   type CompactionResult,
   type DurabilityCommit,
+  type DurabilityMutation,
   type DurabilitySchema,
   type DurabilityState,
   type HeadlessDurabilityBackend,
@@ -63,6 +64,9 @@ CREATE TABLE IF NOT EXISTS durability_schema (
  */
 export const SQLITE_ROWS_TABLE = "durability_rows_codec1"
 
+/** Pre-codec-1 rows table; if present with legacy rows, opening or verifying must fail closed. */
+const LEGACY_SQLITE_ROWS_TABLE = "durability_rows"
+
 const ROWS_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS ${SQLITE_ROWS_TABLE} (
   database    TEXT NOT NULL REFERENCES durability_schema(database) ON DELETE CASCADE,
@@ -74,6 +78,15 @@ CREATE TABLE IF NOT EXISTS ${SQLITE_ROWS_TABLE} (
 ) STRICT, WITHOUT ROWID;
 `
 
+// The codec emits literal JSON field names via canonicalJson. Keep just the
+// candidate primary keys in a partial index, maintained atomically by SQLite
+// on every insert, replacement and delete. The decoder checks the envelope.
+const BINARY_CANDIDATE = `instr(value, '"fileRef"') > 0`
+const BINARY_INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS durability_binary_candidates
+ON ${SQLITE_ROWS_TABLE} (database) WHERE ${BINARY_CANDIDATE};
+`
+
 /** The `node:sqlite` surface used here, narrowed so tests can substitute it. */
 export interface SqliteDatabaseLike {
   exec(sql: string): void
@@ -81,6 +94,7 @@ export interface SqliteDatabaseLike {
     run(...params: unknown[]): unknown
     get(...params: unknown[]): unknown
     all(...params: unknown[]): unknown[]
+    iterate(...params: unknown[]): Iterable<Record<string, unknown>>
   }
   close(): void
 }
@@ -136,19 +150,81 @@ export interface SqliteMaintenanceResult {
   prunedBinaries: string[]
 }
 
-export function openSqliteBackend(
-  opts: SqliteBackendOptions
-): Omit<HeadlessDurabilityBackend, "maintain"> & { maintain(): SqliteMaintenanceResult } {
+function tableExists(db: SqliteDatabaseLike, name: string): boolean {
+  const row = db
+    .prepare("SELECT type FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(name) as { type?: string } | undefined
+  return row?.type === "table"
+}
+
+/**
+ * Fail closed if an incompatible pre-codec-1 `durability_rows` table is
+ * present with unmigrated rows or without the current codec-1 rows table.
+ * Prevents silently opening or verifying a legacy Host database as empty.
+ */
+function assertNoLegacyRowsTable(db: SqliteDatabaseLike): void {
+  if (!tableExists(db, LEGACY_SQLITE_ROWS_TABLE)) return
+  const countRow = db.prepare(`SELECT COUNT(*) AS count FROM ${LEGACY_SQLITE_ROWS_TABLE}`).get() as
+    { count?: number } | undefined
+  const legacyCount = Number(countRow?.count ?? 0)
+  const hasCurrentTable = tableExists(db, SQLITE_ROWS_TABLE)
+  if (legacyCount > 0 || !hasCurrentTable) {
+    throw new DurabilityFault(
+      "sqlite-integrity-failure",
+      `sqlite store has no readable rows table: incompatible pre-codec-1 table ${LEGACY_SQLITE_ROWS_TABLE} holds ${legacyCount} row(s); restore a compatible backup or reset the store before starting`
+    )
+  }
+}
+
+function assertStoreTables(db: SqliteDatabaseLike): void {
+  if (!tableExists(db, SQLITE_ROWS_TABLE)) {
+    throw new DurabilityFault("sqlite-integrity-failure", "sqlite store has no readable rows table")
+  }
+  for (const name of ["durability_meta", "durability_schema"]) {
+    if (!tableExists(db, name)) {
+      throw new DurabilityFault("sqlite-integrity-failure", `sqlite store is missing ${name}`)
+    }
+  }
+}
+
+function readSequence(db: SqliteDatabaseLike): number {
+  const row = db.prepare("SELECT value FROM durability_meta WHERE key = 'sequence'").get() as
+    { value: string } | undefined
+  // An initialized but not yet seeded store has no metadata or schemas.
+  if (!row && !db.prepare("SELECT 1 FROM durability_schema LIMIT 1").get()) return 0
+  const sequence = Number(row?.value)
+  if (!Number.isSafeInteger(sequence) || sequence < 0 || String(sequence) !== row?.value) {
+    throw new DurabilityFault(
+      "sqlite-integrity-failure",
+      "sqlite store has an invalid commit sequence"
+    )
+  }
+  return sequence
+}
+
+type SqliteBackend = Omit<HeadlessDurabilityBackend, "maintain"> & {
+  maintain(): SqliteMaintenanceResult
+  scan(): { state: DurabilityState; rows: IterableIterator<DurabilityMutation> }
+}
+
+export function openSqliteBackend(opts: SqliteBackendOptions): SqliteBackend {
   const file = sqliteFile(opts.root)
-  // Injected databases have no on-disk store to own.
-  const release = opts.open ? () => {} : acquireWriterLease(opts.root, "sqlite", { shared: true })
+  // Each backend owns its sequence and compaction snapshot. Even another
+  // writer in the same process could otherwise publish an older sequence.
+  const release = opts.open ? () => {} : acquireWriterLease(opts.root, "sqlite")
   let opened: SqliteDatabaseLike | undefined
   try {
     opened = (opts.open ?? defaultOpen)(file)
-    opened.exec(SCHEMA_SQL)
     assertIntegrity(opened)
-    opened.exec(ROWS_TABLE_SQL)
+    assertNoLegacyRowsTable(opened)
+    if (opened.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get()) {
+      assertStoreTables(opened)
+    } else {
+      opened.exec(`BEGIN IMMEDIATE; ${SCHEMA_SQL} ${ROWS_TABLE_SQL} COMMIT;`)
+    }
+    opened.exec(BINARY_INDEX_SQL)
     restrictPermissions(file)
+    return prepareBackend(opts, opened, release)
   } catch (error) {
     try {
       opened?.close()
@@ -157,9 +233,14 @@ export function openSqliteBackend(
     }
     throw error
   }
-  const db = opened
+}
 
-  const selectSequence = db.prepare("SELECT value FROM durability_meta WHERE key = 'sequence'")
+function prepareBackend(
+  opts: SqliteBackendOptions,
+  db: SqliteDatabaseLike,
+  release: () => void
+): SqliteBackend {
+  const file = sqliteFile(opts.root)
   const upsertSequence = db.prepare(
     "INSERT INTO durability_meta (key, value) VALUES ('sequence', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
@@ -183,12 +264,7 @@ export function openSqliteBackend(
     `DELETE FROM ${SQLITE_ROWS_TABLE} WHERE database = ? AND table_name = ? AND row_key = ?`
   )
 
-  function readSequence(): number {
-    const row = selectSequence.get() as { value?: string } | undefined
-    return row?.value ? Number(row.value) : 0
-  }
-
-  let sequence = readSequence()
+  let sequence = readSequence(db)
   let closed = false
 
   function writeSchemas(state: DurabilityState): void {
@@ -220,20 +296,20 @@ export function openSqliteBackend(
     for (const [database, tables] of touched) {
       const row = selectSchemaTables.get(database) as { tables?: string } | undefined
       if (!row) continue
-      let listed: string[] = []
-      try {
-        const parsed: unknown = JSON.parse(String(row.tables))
-        if (Array.isArray(parsed)) listed = parsed.filter((t): t is string => typeof t === "string")
-      } catch {
-        throw new DurabilityFault(
-          "sqlite-integrity-failure",
-          `sqlite schema row for ${database} has an unreadable table list`
-        )
-      }
+      const listed = parseSchemaTables(database, row.tables)
       const missing = [...tables].filter((table) => !listed.includes(table))
       if (missing.length === 0) continue
       updateSchemaTables.run(canonicalJson([...listed, ...missing].sort()), database)
     }
+  }
+
+  function rollback(error: unknown): never {
+    try {
+      db.exec("ROLLBACK")
+    } catch {
+      /* SQLite may already have rolled back. */
+    }
+    throw error
   }
 
   function commitSync(commit: DurabilityCommit): void {
@@ -263,8 +339,7 @@ export function openSqliteBackend(
       upsertSequence.run(String(commit.sequence))
       db.exec("COMMIT")
     } catch (error) {
-      db.exec("ROLLBACK")
-      throw error
+      rollback(error)
     }
     sequence = commit.sequence
   }
@@ -291,18 +366,20 @@ export function openSqliteBackend(
       upsertSequence.run(String(state.sequence))
       db.exec("COMMIT")
     } catch (error) {
-      db.exec("ROLLBACK")
-      throw error
+      rollback(error)
     }
     sequence = state.sequence
   }
 
-  const backend: Omit<HeadlessDurabilityBackend, "maintain"> & {
+  const backend: SqliteBackend & {
     replaceAll(state: DurabilityState): void
-    maintain(): SqliteMaintenanceResult
   } = {
     id: "sqlite-v5",
     load,
+    scan() {
+      const state = readSchemas(db, sequence)
+      return { state, rows: scanRows(db, state) }
+    },
     commitSync,
     async commit(commit) {
       commitSync(commit)
@@ -321,15 +398,6 @@ export function openSqliteBackend(
         console.warn("durability: SQLite WAL checkpoint busy; a reader retains WAL frames")
       const now = Date.now()
       const directory = binaryDir(opts.root)
-      if (
-        !fs.existsSync(directory) ||
-        !fs
-          .readdirSync(directory)
-          .some(
-            (name) => now - fs.statSync(path.join(directory, name)).mtimeMs >= BINARY_PRUNE_GRACE_MS
-          )
-      )
-        return { ...result, prunedBinaries: [] }
       let releaseBinaries: () => void
       try {
         releaseBinaries = acquireWriterLease(opts.root, "binary", { shared: true })
@@ -339,6 +407,14 @@ export function openSqliteBackend(
         throw error
       }
       try {
+        if (
+          !fs.existsSync(directory) ||
+          !fs.readdirSync(directory).some((name) => {
+            const stat = fs.statSync(path.join(directory, name), { throwIfNoEntry: false })
+            return stat && now - stat.mtimeMs >= BINARY_PRUNE_GRACE_MS
+          })
+        )
+          return { ...result, prunedBinaries: [] }
         const references = collectSqliteBinaryReferences(opts.root, new Set<string>())
         return { ...result, prunedBinaries: pruneBinaries(opts.root, references, now) }
       } finally {
@@ -367,14 +443,23 @@ export function openSqliteBackend(
 export function collectSqliteBinaryReferences(root: string, into: Set<string>): Set<string> {
   const file = sqliteFile(root)
   if (!fs.existsSync(file)) return into
-  const db = new DatabaseSync(file, { readOnly: true })
+  const db = new DatabaseSync(file, { readOnly: true }) as unknown as SqliteDatabaseLike
   try {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(SQLITE_ROWS_TABLE))
-      return into
-    for (const raw of db.prepare(`SELECT value FROM ${SQLITE_ROWS_TABLE}`).all() as Array<
-      Record<string, unknown>
-    >) {
-      collectBinaryReferences(JSON.parse(String(raw.value)), into)
+    assertNoLegacyRowsTable(db)
+    if (!tableExists(db, SQLITE_ROWS_TABLE)) return into
+    for (const raw of db
+      .prepare(`SELECT value FROM ${SQLITE_ROWS_TABLE} WHERE ${BINARY_CANDIDATE}`)
+      .iterate()) {
+      let value: unknown
+      try {
+        value = JSON.parse(String(raw.value))
+      } catch {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          "SQLite binary reference row holds unreadable JSON"
+        )
+      }
+      collectBinaryReferences(value, into)
     }
   } finally {
     db.close()
@@ -382,32 +467,73 @@ export function collectSqliteBinaryReferences(root: string, into: Set<string>): 
   return into
 }
 
-function materializeSqlite(db: SqliteDatabaseLike, sequence: number): DurabilityState {
+function parseSchemaTables(database: string, value: unknown): string[] {
+  const fault = () =>
+    new DurabilityFault(
+      "sqlite-integrity-failure",
+      `sqlite schema row for ${database} has an unreadable table list`
+    )
+  let tables: unknown
+  try {
+    tables = JSON.parse(String(value))
+  } catch {
+    throw fault()
+  }
+  if (
+    !Array.isArray(tables) ||
+    !tables.every((t) => typeof t === "string") ||
+    new Set(tables).size !== tables.length
+  )
+    throw fault()
+  return tables
+}
+
+function readSchemas(db: SqliteDatabaseLike, sequence: number): DurabilityState {
   const state: DurabilityState = { sequence, dbs: {} }
   for (const raw of db
     .prepare("SELECT database, version, tables FROM durability_schema")
     .all() as Array<Record<string, unknown>>) {
     const database = String(raw.database)
-    let tables: string[] = []
-    try {
-      const parsed: unknown = JSON.parse(String(raw.tables))
-      if (Array.isArray(parsed)) tables = parsed.filter((t): t is string => typeof t === "string")
-    } catch {
+    const tables = parseSchemaTables(database, raw.tables)
+    const version = raw.version
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version <= 0) {
       throw new DurabilityFault(
         "sqlite-integrity-failure",
-        `sqlite schema row for ${database} has an unreadable table list`
+        `sqlite schema row for ${database} has an invalid version`
       )
     }
-    const schema: DurabilitySchema = { version: Number(raw.version), tables }
+    const schema: DurabilitySchema = { version, tables }
     const rows: Record<string, Record<string, unknown>> = {}
     for (const table of tables) rows[table] = {}
     state.dbs[database] = { schema, rows }
   }
+  if (sequence > 0 && Object.keys(state.dbs).length === 0) {
+    throw new DurabilityFault(
+      "sqlite-integrity-failure",
+      "sqlite committed store has missing schemas"
+    )
+  }
+  return state
+}
+
+/** The WITHOUT ROWID primary key keeps each table's rows together without sorting. */
+function* scanRows(
+  db: SqliteDatabaseLike,
+  state: DurabilityState
+): IterableIterator<DurabilityMutation> {
   for (const raw of db
-    .prepare(`SELECT database, table_name, row_key, value, value_codec FROM ${SQLITE_ROWS_TABLE}`)
-    .all() as Array<Record<string, unknown>>) {
+    .prepare(
+      `SELECT database, table_name, row_key, value, value_codec FROM ${SQLITE_ROWS_TABLE}
+              ORDER BY database, table_name, row_key`
+    )
+    .iterate()) {
     const entry = state.dbs[String(raw.database)]
-    if (!entry) continue
+    if (!entry) {
+      throw new DurabilityFault(
+        "sqlite-integrity-failure",
+        `sqlite row references missing schema for ${String(raw.database)}`
+      )
+    }
     const tableName = String(raw.table_name)
     const key = String(raw.row_key)
     // Every commit lists the tables it touches (`listTouchedTables`), so a
@@ -418,7 +544,6 @@ function materializeSqlite(db: SqliteDatabaseLike, sequence: number): Durability
         `sqlite holds rows for ${String(raw.database)}.${tableName}, which its schema row does not list`
       )
     }
-    const table = (entry.rows[tableName] ??= {})
     let value: unknown
     try {
       value = JSON.parse(String(raw.value))
@@ -435,7 +560,14 @@ function materializeSqlite(db: SqliteDatabaseLike, sequence: number): Durability
         `sqlite row ${String(raw.database)}.${tableName} uses unsupported value codec ${codec}`
       )
     }
-    table[key] = value
+    yield { database: String(raw.database), table: tableName, key, value }
+  }
+}
+
+function materializeSqlite(db: SqliteDatabaseLike, sequence: number): DurabilityState {
+  const state = readSchemas(db, sequence)
+  for (const row of scanRows(db, state)) {
+    state.dbs[row.database].rows[row.table][row.key] = row.value
   }
   return state
 }
@@ -446,20 +578,9 @@ export function readSqliteState(root: string): DurabilityState {
   try {
     db.exec("BEGIN")
     assertIntegrity(db)
-    const exists = (name: string) =>
-      db.prepare("SELECT type FROM sqlite_master WHERE name = ?").get(name) as
-        { type: string } | undefined
-    const meta = exists("durability_meta")
-      ? (db.prepare("SELECT value FROM durability_meta WHERE key = 'sequence'").get() as
-          { value: string } | undefined)
-      : undefined
-    if (exists(SQLITE_ROWS_TABLE)?.type !== "table") {
-      throw new DurabilityFault(
-        "sqlite-integrity-failure",
-        "sqlite store has no readable rows table"
-      )
-    }
-    return materializeSqlite(db, Number(meta?.value ?? 0))
+    assertNoLegacyRowsTable(db)
+    assertStoreTables(db)
+    return materializeSqlite(db, readSequence(db))
   } finally {
     db.close()
   }
@@ -484,6 +605,7 @@ export function compactSqlite(root: string): { bytesBefore: number; bytesAfter: 
   try {
     db = new DatabaseSync(file) as unknown as SqliteDatabaseLike
     assertIntegrity(db)
+    assertNoLegacyRowsTable(db)
     if (checkpointWal(db).busy)
       throw new DurabilityFault(
         "writer-busy",

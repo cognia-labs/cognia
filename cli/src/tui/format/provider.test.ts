@@ -9,6 +9,7 @@ import type { ProviderCapabilitiesReport } from "../../provider/capabilities"
 import type { ProviderProbeReport } from "../../provider/probe"
 import type { ProviderUsageReport } from "../../provider/usage"
 import {
+  countProfileSupport,
   formatCapabilitiesDocument,
   formatInspectDocument,
   formatMeterSummary,
@@ -59,7 +60,8 @@ describe("profile formatting", () => {
     expect(table).toContain("| `images.generate` | plugin | ready | via acme:img |")
   })
 
-  it("summarizes the histogram", () => {
+  it("counts and summarizes the histogram", () => {
+    expect(countProfileSupport(PROFILE)).toEqual({ served: 2, unsupported: 1, unknown: 1 })
     expect(summarizeProfile(PROFILE)).toBe("2 served · 1 unsupported · 1 unknown")
   })
 })

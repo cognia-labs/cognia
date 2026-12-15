@@ -68,6 +68,12 @@ export interface UserCell {
   id: string
   kind: "user"
   text: string
+  /**
+   * How many user entries the session transcript held when this turn began:
+   * where `/rewind` and edit-and-resend cut the conversation to drop this turn.
+   * Absent on cells that are not this session's turns (a Host projection).
+   */
+  turn?: number
 }
 
 /** An assistant reply. `raw` is the model's exact markdown; components tokenize. */
@@ -142,6 +148,8 @@ export interface NoticeCell {
   id: string
   kind: "notice"
   message: string
+  /** Short display variant for narrow terminals. The full message remains searchable. */
+  compactMessage?: string
   /** Visual treatment for notices that close a turn without reporting an error. */
   tone?: "neutral" | "interrupted"
 }
@@ -340,6 +348,8 @@ export interface SessionTotals {
   outputTokens: number
   cacheReadTokens: number
   cacheCreationTokens: number
+  /** Cumulative reasoning tokens reported across turns (subset of output, P39). */
+  reasoningTokens?: number
   durationMs: number
   /** Turns folded into these totals. */
   turns: number
@@ -522,18 +532,11 @@ export interface DoctorReport {
   logsDir: string | null
   crashReportCount: number
   latestCrash?: CrashReportItem
+  /** Up to 20 most recent crash reports for scrollable inspection in DoctorPanel (P49). */
+  recentCrashes?: CrashReportItem[]
   logDirBytes: number
   /** Local-only renderer counters; contains no prompts, paths, or payloads. */
-  tuiRenderer?: {
-    engine: "virtualized" | "legacy"
-    renderDurationMs: { latest: number; p95: number }
-    resizeDurationMs: { latest: number; p95: number }
-    blockCacheHitRate: number
-    visibleBlocks: number
-    totalBlocks: number
-    unknownParts: number
-    capabilities: { graphics: string; hyperlinks: boolean; tty: boolean; color: boolean }
-  }
+  tuiRenderer?: import("../runtime/render-diagnostics").TuiRenderDiagnostics
   /** Cognia parity on an external backend; absent on the built-in agent. */
   cogniaParity?: CogniaParityReport
   /** Read-only disk footprint (free space plus the CLI's own directories). */
@@ -745,6 +748,8 @@ export type Overlay =
       format: DocumentFormat
       lang?: string
       sourceBashId?: string
+      /** Optional text to insert into the composer when the user presses `i` (e.g. `/council` report). */
+      insertText?: string
     }
   | {
       kind: "skillFiles"
@@ -796,11 +801,17 @@ export type Overlay =
   | {
       kind: "workspaceFolder"
       mode: "cwd" | "add"
-      returnToSettings?: { section: number; index: number }
     }
   | { kind: "toolBrowser"; entries: ToolBrowserEntry[] }
   | { kind: "hooks"; rows: HookPanelRow[]; diagnostics: string[] }
-  | { kind: "settings"; sections: SettingsSectionView[]; section: number; index: number }
+  | {
+      kind: "settings"
+      sections: SettingsSectionView[]
+      section: number
+      index: number
+      /** Optional initial cross-section search query (`/settings <query>`). */
+      query?: string
+    }
   // Interactive MCP-server panel (`/mcp`). A live status board: each row carries
   // a coloured-bullet badge (connected / needs-auth / failed / disabled) that
   // mutates as the async probe resolves (`MCP_STATUS_PATCH`). Query/highlight
@@ -959,6 +970,8 @@ export interface InputState {
 
 export interface TuiState {
   sessionId: string
+  /** An attached Host owns new turns, including background completions. */
+  attached?: boolean
   config: ResolvedConfig
   /**
    * Session phase.
@@ -1011,6 +1024,9 @@ export interface TuiState {
    */
   pendingCells: Cell[]
   overlay: Overlay
+  /** Return stack of underlying overlays preserved across drill-downs and
+   * high-priority agent approval/question prompts (P11). */
+  overlayStack?: Overlay[]
   input: InputState
   extensionUi?: ExternalAgentUiState
   /** The latest turn's usage — drives the context-window gauge. */
@@ -1082,7 +1098,7 @@ export interface TuiState {
   commitDraft?: { message: string }
   /** Pending PR draft staged by `/pr`, awaiting confirmation. `/pr apply` opens
    * the draft PR with `gh`; cancel clears it. Absent when nothing is staged. */
-  prDraft?: { title: string; body: string; base: string }
+  prDraft?: { title: string; body: string; base: string; ready?: boolean }
   /** Pending `btw` steer messages typed while a turn or a goal/loop run is in
    * flight. The active driver (or the next plain turn) drains and delivers them
    * at the next turn boundary, so steering never interrupts the running turn. */
@@ -1226,7 +1242,13 @@ export type TuiAction =
   // Active model's resolved context window + pricing (from the catalog)
   | { type: "SET_MODEL_META"; meta: ModelMeta }
   // Turn lifecycle (from the turn engine)
-  | { type: "TURN_START"; prompt: string; echo?: boolean }
+  | {
+      type: "TURN_START"
+      prompt: string
+      echo?: boolean
+      /** The turn's persisted position (see {@link UserCell.turn}). */
+      turn?: number
+    }
   | { type: "REMOTE_USER_INPUT"; text: string }
   | { type: "TURN_COMMIT"; result: RunAndCaptureResult }
   | { type: "TURN_ERROR"; message: string; hint?: string; category?: string; title?: string }
@@ -1287,6 +1309,7 @@ export type TuiAction =
   | {
       type: "NOTICE"
       message: string
+      compactMessage?: string
       tone?: NoticeCell["tone"]
       severity?: ToastSeverity
       toast?: boolean
@@ -1299,7 +1322,7 @@ export type TuiAction =
   // flag a dead backend even while idle (cleared at the next TURN_START / RESET).
   | { type: "SIDECAR_STATUS"; down: boolean }
   | { type: "LOAD_CELLS"; cells: Cell[] }
-  | { type: "RESET"; sessionId: string }
+  | { type: "RESET"; sessionId: string; attached?: boolean }
   // Backtrack-to-edit: select a prior user message (Esc/↑↓), then commit it as
   // the edit target — submitting forks the conversation there (destructive).
   | { type: "BACKTRACK_ENTER" }
@@ -1317,7 +1340,7 @@ export type TuiAction =
   | { type: "CLEAR_COMMIT_DRAFT" }
   // `/pr` staged-draft lifecycle: stage a generated PR title/body pending
   // confirmation, then clear it once the PR is opened or cancelled.
-  | { type: "SET_PR_DRAFT"; title: string; body: string; base: string }
+  | { type: "SET_PR_DRAFT"; title: string; body: string; base: string; ready?: boolean }
   | { type: "CLEAR_PR_DRAFT" }
   // Config switches
   | { type: "SET_MODEL"; model: string }
@@ -1343,7 +1366,7 @@ export type TuiAction =
   | { type: "SET_EDITOR"; editor: EditorConfig }
   | { type: "SET_THEME"; theme: string }
   | { type: "SET_OUTPUT_STYLE"; style: OutputStyle }
-  | { type: "SET_AGENT_MODE"; modeId: string }
+  | { type: "SET_AGENT_MODE"; modeId: string; modeModel?: string }
   | { type: "SET_LAYOUT"; layout: LayoutMode }
   | { type: "SET_MOUSE"; mode: MouseMode }
   | { type: "SET_SELECTION"; mode: SelectionMode }
@@ -1353,9 +1376,23 @@ export type TuiAction =
   // and on the next session, without one SET_* action per dormant field.
   | { type: "SET_CONFIG_PATCH"; patch: Partial<ResolvedConfig> }
   // Overlays
-  | { type: "OVERLAY_OPEN"; overlay: Overlay }
+  | {
+      type: "OVERLAY_OPEN"
+      overlay: Overlay
+      /** Explicitly push the current overlay onto the return stack (P11). Agent prompts (`permission`/`askUser`/`plan`) auto-push. */
+      push?: boolean
+      /** Replace active overlay instead of pushing onto return stack (P11). */
+      replace?: boolean
+      /** Clear the overlay return stack when replacing (e.g. returning to settings root). */
+      clearStack?: boolean
+    }
   | { type: "LIMITS_LOADED"; requestId: number; snapshots: ProviderLimits[] }
-  | { type: "OVERLAY_CLOSE"; ifKind?: Overlay["kind"] }
+  | {
+      type: "OVERLAY_CLOSE"
+      ifKind?: Overlay["kind"]
+      /** Clear the entire overlay stack instead of popping one level (P11). */
+      clearStack?: boolean
+    }
   | {
       type: "GIT_DIFF_RESULT"
       requestId: number
@@ -1487,7 +1524,7 @@ export type TuiAction =
   /** Trust the current cwd and enter the chat phase. */
   | { type: "STARTUP_TRUST" }
   /** Switch the working directory (from the startup folder picker). */
-  | { type: "SET_CWD"; cwd: string }
+  | { type: "SET_CWD"; cwd: string; modeModel?: string }
   | { type: "SET_ADDITIONAL_ROOTS"; roots: string[] }
   // Lifecycle
   | { type: "CTRL_C"; at: number }
@@ -1496,6 +1533,10 @@ export type TuiAction =
   | { type: "CLEAR_CTRL_C" }
   /** Queue a `btw` steer message (typed while a turn / goal / loop is running). */
   | { type: "STEER_ENQUEUE"; text: string }
+  /** Pop the newest queued steer message back into the composer for editing (P12). */
+  | { type: "STEER_POP" }
+  /** Remove a specific queued steer message by index (P12). */
+  | { type: "STEER_REMOVE"; index: number }
   /** Drop all queued steer messages (after the driver drains them). */
   | { type: "STEER_CLEAR" }
   | { type: "EXIT" }

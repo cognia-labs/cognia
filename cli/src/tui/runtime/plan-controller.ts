@@ -13,7 +13,7 @@ import { normalizeDispatchBudgetResult } from "@/lib/ai/agent/execution/delegati
 import { recordCliIncompleteForegroundRun } from "../../agent/subagent-background-tasks"
 import { readTranscript, type TranscriptEntry } from "../../agent/transcript"
 import { prepareCliPersonalMessages } from "../../agent/personal-history"
-import { deletePlan, listPlans, loadPlan, type PlanStoreDeps } from "./plan-store"
+import { deletePlan, isValidPlanId, listPlans, loadPlan, type PlanStoreDeps } from "./plan-store"
 import { openDocument } from "./shared"
 import { planDiffText, planTitle } from "./plan"
 import { exploreAgent, planAgent } from "../../agent/builtin-agents"
@@ -57,6 +57,10 @@ export function planShow(id: string, deps: PlanDeps): void {
     deps.dispatch({ type: "NOTICE", message: "Usage: /plan show <id>" })
     return
   }
+  if (!isValidPlanId(key)) {
+    deps.dispatch({ type: "NOTICE", message: `Invalid plan id "${key}".` })
+    return
+  }
   const raw = loadPlan(deps.home, key, deps.store)
   if (raw == null) {
     deps.dispatch({ type: "NOTICE", message: `Plan ${key} not found.` })
@@ -87,6 +91,11 @@ export function planDiff(arg: string, deps: PlanDeps): void {
   } else if (ids.length === 2) {
     fromId = ids[0]
     toId = ids[1]
+    if (!isValidPlanId(fromId) || !isValidPlanId(toId)) {
+      const bad = !isValidPlanId(fromId) ? fromId : toId
+      deps.dispatch({ type: "NOTICE", message: `Invalid plan id "${bad}".` })
+      return
+    }
   } else {
     deps.dispatch({ type: "NOTICE", message: "Usage: /plan diff [<from-id> <to-id>]" })
     return
@@ -185,7 +194,9 @@ export async function planExplore(task: string, deps: PlanExploreDeps): Promise<
         ? (
             await prepareCliPersonalMessages(
               deps.sessionId,
-              (deps.read ?? readTranscript)(deps.home, deps.sessionId)
+              deps.read
+                ? deps.read(deps.home, deps.sessionId)
+                : readTranscript(deps.home, deps.sessionId, undefined, "stored")
             )
           ).messages
             .filter((entry) => entry.role === "user")
@@ -246,6 +257,10 @@ export function planDelete(id: string, deps: PlanDeps): void {
   const key = id.trim()
   if (!key) {
     deps.dispatch({ type: "NOTICE", message: "Usage: /plan delete <id>" })
+    return
+  }
+  if (!isValidPlanId(key)) {
+    deps.dispatch({ type: "NOTICE", message: `Invalid plan id "${key}".` })
     return
   }
   const removed = deletePlan(deps.home, key, deps.store)

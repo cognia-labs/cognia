@@ -19,6 +19,10 @@ export interface PdfDeps {
   model: string
   /** Resolves the Anthropic API key for the OCR fallback. */
   anthropicKey?: () => string | null
+  /** Optional OpenAI API key for multi-provider OCR fallback (P72). */
+  openaiKey?: () => string | null
+  /** Optional Google/Gemini API key for multi-provider OCR fallback (P72). */
+  geminiKey?: () => string | null
   readFileBytes?: (absPath: string) => ArrayBuffer
   isFile?: (absPath: string) => boolean
   /** Injectable OCR runner; defaults to `ocrExtractText`. */
@@ -32,6 +36,46 @@ export type PdfResolution =
 
 function toArrayBuffer(buf: Buffer): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
+}
+
+/** Maximum PDF payload size (32 MiB — matches Anthropic/provider PDF limits, P72). */
+export const MAX_PDF_BYTES = 32 * 1024 * 1024
+
+/**
+ * Lightweight zero-dependency local PDF text extraction for standard text PDFs
+ * (BT...ET literal string operators). Returns extracted text when meaningful
+ * readable characters are found, or null for scanned/compressed PDFs so vision
+ * OCR runs next (P72).
+ */
+export function extractPdfTextLocal(data: ArrayBuffer): string | null {
+  const raw = Buffer.from(new Uint8Array(data)).toString("latin1")
+  if (!raw.startsWith("%PDF-")) return null
+  const chunks: string[] = []
+  const btRegex = /BT([\s\S]*?)ET/g
+  let block: RegExpExecArray | null
+  while ((block = btRegex.exec(raw)) !== null) {
+    const inner = block[1]
+    const litRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[([^\]]*)\]\s*TJ/g
+    let m: RegExpExecArray | null
+    while ((m = litRegex.exec(inner)) !== null) {
+      if (m[1] !== undefined) {
+        chunks.push(m[1].replace(/\\([()\\])/g, "$1").replace(/\\n/g, "\n"))
+      } else if (m[2] !== undefined) {
+        const parts: string[] = []
+        const sub = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g
+        let s: RegExpExecArray | null
+        while ((s = sub.exec(m[2])) !== null) {
+          parts.push(s[1].replace(/\\([()\\])/g, "$1"))
+        }
+        if (parts.length > 0) chunks.push(parts.join(""))
+      }
+    }
+  }
+  const text = chunks
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+  return text.length >= 4 ? text : null
 }
 
 export async function resolvePdfRef(
@@ -59,6 +103,10 @@ export async function resolvePdfRef(
     return { kind: "failed" }
   }
 
+  if (data.byteLength > MAX_PDF_BYTES) {
+    return { kind: "failed", reason: "pdf-too-large" }
+  }
+
   const native = deps.isAnthropic || modelSupportsPdfInput(deps.provider, deps.model)
   if (native) {
     const base64 = Buffer.from(new Uint8Array(data)).toString("base64")
@@ -71,10 +119,24 @@ export async function resolvePdfRef(
     }
   }
 
+  // Try local offline text extraction first so non-Anthropic users without an
+  // OCR vision key can still attach text-based PDFs (P72).
+  if (!deps.runOcr) {
+    const localText = extractPdfTextLocal(data)
+    if (localText) {
+      return { kind: "text", text: `<file path="${ref}">\n${localText}\n</file>` }
+    }
+  }
+
   const runOcr =
     deps.runOcr ??
     ((d: ArrayBuffer, mime: string) =>
-      ocrExtractText(d, mime, { anthropicKey: deps.anthropicKey ?? (() => null) }))
+      ocrExtractText(d, mime, {
+        anthropicKey: deps.anthropicKey ?? (() => null),
+        ...(deps.openaiKey ? { openaiKey: deps.openaiKey } : {}),
+        ...(deps.geminiKey ? { geminiKey: deps.geminiKey } : {}),
+        preferredProvider: deps.provider,
+      }))
   const ocr = await runOcr(data, "application/pdf")
   if (ocr.ok) return { kind: "text", text: `<file path="${ref}">\n${ocr.text}\n</file>` }
   return { kind: "failed", reason: ocr.reason }

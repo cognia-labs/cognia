@@ -9,6 +9,7 @@
  *
  * CLI is English-only.
  */
+import { parsePositiveIntFlag } from "./command-builders"
 import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
 
 export const FIX_DEFAULT_COMMAND = "pnpm test"
@@ -20,41 +21,31 @@ const clampRounds = (n: number): number => Math.max(1, Math.min(FIX_MAX_ROUNDS, 
 export interface ParsedFix {
   testCommand: string
   maxRounds: number
+  error?: string
 }
 
 /**
- * Parse `[test command] [--rounds N | --n N]`. `--rounds`/`--n` (and their `=`
- * forms) set the round cap; everything else is the test command, defaulting to
- * `pnpm test`.
+ * Parse `[test command] [--rounds N | --n N]`. Rejects non-integer flag values
+ * explicitly instead of leaking them into the shell command (P41).
  */
 export function parseFixArgs(args: string): ParsedFix {
   const tokens = args.trim().split(/\s+/).filter(Boolean)
-  let maxRounds = FIX_DEFAULT_ROUNDS
-  const rest: string[] = []
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i]
-    const eq = /^--(?:rounds|n)=(\d+)$/.exec(t)
-    if (eq) {
-      maxRounds = clampRounds(Number(eq[1]))
-      continue
+  const { value, rest, error } = parsePositiveIntFlag(tokens, ["--rounds", "--n"], clampRounds)
+  if (error) {
+    return {
+      testCommand: FIX_DEFAULT_COMMAND,
+      maxRounds: value ?? FIX_DEFAULT_ROUNDS,
+      error,
     }
-    if (t === "--rounds" || t === "--n") {
-      const next = tokens[i + 1]
-      if (next && /^\d+$/.test(next)) {
-        maxRounds = clampRounds(Number(next))
-        i++
-      }
-      continue
-    }
-    rest.push(t)
   }
   const testCommand = rest.join(" ").trim() || FIX_DEFAULT_COMMAND
-  return { testCommand, maxRounds }
+  return { testCommand, maxRounds: value ?? FIX_DEFAULT_ROUNDS }
 }
 
 function handle(ctx: CommandContext): CommandEffect {
-  const { testCommand, maxRounds } = parseFixArgs(ctx.args)
-  return { kind: "fixRun", testCommand, maxRounds }
+  const parsed = parseFixArgs(ctx.args)
+  if (parsed.error) return { kind: "notice", message: parsed.error }
+  return { kind: "fixRun", testCommand: parsed.testCommand, maxRounds: parsed.maxRounds }
 }
 
 export const fixCommand: CommandDescriptor = {

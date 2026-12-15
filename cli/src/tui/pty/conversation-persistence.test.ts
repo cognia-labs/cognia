@@ -29,6 +29,41 @@ async function command(session: ConversationSession, value: string): Promise<voi
 }
 
 describe("across a restart", () => {
+  it("persists only resolved agent modes and finds files under the CLI home", async () => {
+    const home = scratchHome()
+    try {
+      fs.mkdirSync(path.join(home, "modes"))
+      fs.writeFileSync(
+        path.join(home, "modes", "editor.json"),
+        JSON.stringify({ name: "Editor", model: "claude-sonnet-4-6" })
+      )
+      const savedMode = () =>
+        JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).agentMode
+      const scenario = { fallback: { steps: [{ kind: "text" as const, delta: "received" }] } }
+      const result = await runConversation({ scenario, home }, async (session) => {
+        await command(session, "/agent-mode plan")
+        await session.waitForText("Agent mode: plan")
+        expect(savedMode()).toBe("plan")
+        await command(session, "/agent-mode missing")
+        await session.waitForText('Agent mode "missing" is unavailable')
+        expect(savedMode()).toBe("plan")
+        await session.send("keep prior mode")
+        await session.waitForMarker("SESSION-MODE plan")
+        await session.waitForTurnEnd(1)
+        await command(session, "/agent-mode editor")
+        await session.waitForText("Agent mode: editor")
+        await session.waitForText("claude-sonnet-4-6")
+        expect(savedMode()).toBe("editor")
+        await session.send("use home mode")
+        await session.waitForMarker("SESSION-MODE editor")
+        await session.waitForTurnEnd(2)
+      })
+      expect(result.record.prompts).toEqual(["keep prior mode", "use home mode"])
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it("browses and resumes valid history beside corrupt files, exports it, then starts fresh", async () => {
     const home = scratchHome()
     try {

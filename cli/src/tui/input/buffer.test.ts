@@ -2,12 +2,15 @@
  * @jest-environment node
  */
 import {
+  applyInputEdit,
   backspace,
   bufferFromText,
   bufferText,
+  deleteForward,
   deleteToLineEnd,
   deleteToLineStart,
   deleteWordLeft,
+  displayColumnToBufferColumn,
   emptyBuffer,
   insertNewline,
   insertText,
@@ -200,6 +203,15 @@ describe("cursor movement", () => {
     expect(moveHome(buf(["abc"], 0, 2)).cursorCol).toBe(0)
     expect(moveEnd(buf(["abc"], 0, 0)).cursorCol).toBe(3)
   })
+
+  it("normalizes Windows CRLF and bare CR to LF on bufferFromText and insertText (P28)", () => {
+    const from = bufferFromText("a\r\nb\rc\r\n")
+    expect(from.lines).toEqual(["a", "b", "c", ""])
+    expect(from.lines.join("\n")).not.toContain("\r")
+    const inserted = insertText(buf([""], 0, 0), "x\r\ny\r\n")
+    expect(inserted.lines).toEqual(["x", "y", ""])
+    expect(inserted.lines.join("\n")).not.toContain("\r")
+  })
   it("moveTo places the cursor and clamps out-of-range row/col", () => {
     expect(moveTo(buf(["abc", "de"], 0, 0), 1, 1)).toEqual({
       lines: ["abc", "de"],
@@ -214,6 +226,14 @@ describe("cursor movement", () => {
   it("moveTo snaps an invalid UTF-16 column to a grapheme boundary", () => {
     expect(moveTo(buf(["😀x"], 0, 0), 0, 1).cursorCol).toBe(0)
     expect(moveTo(buf(["e\u0301x"], 0, 0), 0, 1).cursorCol).toBe(0)
+  })
+  it("displayColumnToBufferColumn maps display cells to grapheme boundaries", () => {
+    expect(displayColumnToBufferColumn("a中b", 0)).toBe(0)
+    expect(displayColumnToBufferColumn("a中b", 2)).toBe(2)
+    expect(displayColumnToBufferColumn("a中b", 99)).toBe(3)
+    expect(displayColumnToBufferColumn("a中b", -2)).toBe(0)
+    expect(displayColumnToBufferColumn("\u200bx", 0, { minCellWidth: 1 })).toBe(0)
+    expect(displayColumnToBufferColumn("\u200bx", 1, { minCellWidth: 1 })).toBe(1)
   })
   it("onFirstLine / onLastLine", () => {
     expect(onFirstLine(buf(["a", "b"], 0, 0))).toBe(true)
@@ -283,5 +303,16 @@ describe("line kills", () => {
   it("deleteToLineEnd no-ops at end-of-line", () => {
     const b = buf(["foo"], 0, 3)
     expect(deleteToLineEnd(b)).toBe(b)
+  })
+  it("deleteForward removes the grapheme at the cursor and applyInputEdit dispatches ops", () => {
+    expect(deleteForward(buf(["a👋b"], 0, 1))).toEqual({
+      lines: ["ab"],
+      cursorRow: 0,
+      cursorCol: 1,
+    })
+    let b = bufferFromText("hello world")
+    b = applyInputEdit(b, { op: "move", dir: "word-left" })
+    b = applyInputEdit(b, { op: "insert", text: "new " })
+    expect(bufferText(b)).toBe("hello new world")
   })
 })

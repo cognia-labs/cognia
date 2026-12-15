@@ -112,6 +112,36 @@ describe("resolveBackend", () => {
     }
   })
 
+  it("can stream validated rows during boot without materializing a second database", async () => {
+    const opened = await resolveBackend({
+      root,
+      seed: state(0, { "s:a": { id: "a" }, "s:b": { id: "b" } }),
+      streamRows: true,
+    })
+    try {
+      expect(opened.state.dbs.CogniaDB.rows.sessions).toEqual({})
+      expect(Array.from(opened.rows!)).toEqual([
+        { database: "CogniaDB", table: "sessions", key: "s:a", value: { id: "a" } },
+        { database: "CogniaDB", table: "sessions", key: "s:b", value: { id: "b" } },
+      ])
+      expect(opened.state.dbs.CogniaDB.rows.sessions).toEqual({})
+    } finally {
+      await opened.backend.close()
+    }
+  })
+
+  it("never seeds over orphan rows when opening a stream", async () => {
+    const opened = await resolveBackend({ root, seed: state(0, { "s:a": { id: "a" } }) })
+    await opened.backend.close()
+    const db = new DatabaseSync(sqliteFile(root))
+    db.exec("PRAGMA foreign_keys = OFF; DELETE FROM durability_schema")
+    db.close()
+    await expect(resolveBackend({ root, seed: state(0), streamRows: true })).rejects.toThrow(
+      /missing schema/
+    )
+    expect(hasLiveWriter(root, "sqlite")).toBe(false)
+  })
+
   it("never re-seeds a seeded store, even one still at sequence 0", async () => {
     const first = await resolveBackend({ root, seed: state(0, { "s:kept": 1 }) })
     await first.backend.close()

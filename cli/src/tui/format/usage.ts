@@ -25,6 +25,43 @@ export function emptySessionTotals(): SessionTotals {
 }
 
 /**
+ * Estimate USD saved by prompt-cache reads versus paying the full input rate
+ * (P39). Returns `null` when pricing lacks a base prompt rate or no cache reads
+ * occurred.
+ */
+export function cacheSavingsUsd(
+  cacheReadTokens: number | undefined,
+  pricing?: Partial<ModelPricing>
+): number | null {
+  if (!cacheReadTokens || cacheReadTokens <= 0) return null
+  const promptRate = pricing?.promptPer1M
+  if (typeof promptRate !== "number" || promptRate <= 0) return null
+  const cacheReadRate =
+    typeof pricing?.cachedInputPer1M === "number" ? pricing.cachedInputPer1M : promptRate * 0.1
+  const saved = (cacheReadTokens / 1_000_000) * Math.max(0, promptRate - cacheReadRate)
+  return saved > 0 ? saved : null
+}
+
+/** Unified token total (fresh input + cache read + cache creation + output),
+ * matching `modelUsageRows` so footer and usage panel never disagree (P39). */
+export function totalUsageTokens(usage: UsageInfo | undefined): number {
+  if (!usage) return 0
+  return (
+    (usage.inputTokens ?? 0) +
+    (usage.outputTokens ?? 0) +
+    (usage.cacheReadInputTokens ?? 0) +
+    (usage.cacheCreationInputTokens ?? 0)
+  )
+}
+
+/** Unified session token total (fresh input + cache read + cache write + output, P39). */
+export function totalSessionTokens(totals: SessionTotals): number {
+  return (
+    totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheCreationTokens
+  )
+}
+
+/**
  * Price one turn's tokens from per-1M-token rates. Used as the cost fallback
  * when the SDK didn't report a `totalCostUsd` — the ai-sdk dispatch path always
  * emits `total_cost_usd: 0` for non-Anthropic providers, so without this the
@@ -90,12 +127,14 @@ export function accumulateUsage(
             (totals.providerCosts?.[providerCost.currency] ?? 0) + providerCost.amount,
         }
       : totals.providerCosts
+  const nextReasoning = (totals.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0)
   return {
     costUsd: totals.costUsd + (turnCost ?? 0),
     inputTokens: totals.inputTokens + (usage.inputTokens ?? 0),
     outputTokens: totals.outputTokens + (usage.outputTokens ?? 0),
     cacheReadTokens: totals.cacheReadTokens + (usage.cacheReadInputTokens ?? 0),
     cacheCreationTokens: totals.cacheCreationTokens + (usage.cacheCreationInputTokens ?? 0),
+    ...(nextReasoning > 0 ? { reasoningTokens: nextReasoning } : {}),
     durationMs: totals.durationMs + (usage.durationMs ?? 0),
     turns: totals.turns + 1,
     unpricedTurns: totals.unpricedTurns + (turnCost === null ? 1 : 0),
@@ -330,22 +369,11 @@ export function formatSessionCost(totals: SessionTotals, known: boolean): string
 /**
  * The footer's cost read-out: the session bucket when totals are tracked, else
  * the latest turn's own figure — which, carrying no price, is known only when
- * the SDK reported a positive amount. Shared by {@link formatFooter} and the
- * status bar's `cost` segment so the two never disagree.
+ * the SDK reported a positive amount.
  */
 export function footerCost(totals?: SessionTotals, usage?: UsageInfo): string {
   if (totals) return formatCostBucket(totals.costUsd, totals.unpricedTurns, totals.turns)
   return usage ? formatCostKnown(usage.totalCostUsd, false) : formatCost(0)
-}
-
-export interface FooterModel {
-  model: string
-  provider: string
-  mode: string
-  tokens: string
-  contextPct: number
-  cost: string
-  cwd: string
 }
 
 /** Shorten a long absolute path for the footer: keep the last two segments. */
@@ -354,35 +382,6 @@ export function shortenCwd(cwd: string, max = 40): string {
   const parts = cwd.split(/[\\/]/).filter(Boolean)
   if (parts.length <= 2) return "…" + cwd.slice(-(max - 1))
   return "…/" + parts.slice(-2).join("/")
-}
-
-/**
- * Assemble the footer view-model. `tokens` + `cost` reflect the cumulative
- * session totals (or fall back to the latest turn when no totals are given),
- * while `contextPct` always reflects the latest turn's prompt occupancy.
- */
-export function formatFooter(opts: {
-  model?: string
-  provider: string
-  mode: string
-  cwd: string
-  usage?: UsageInfo
-  totals?: SessionTotals
-  /** Per-model context window (from the catalog); falls back to the pattern table. */
-  contextWindow?: number
-}): FooterModel {
-  const totalTokens = opts.totals
-    ? opts.totals.inputTokens + opts.totals.outputTokens
-    : (opts.usage?.inputTokens ?? 0) + (opts.usage?.outputTokens ?? 0)
-  return {
-    model: opts.model ?? "default",
-    provider: opts.provider,
-    mode: opts.mode,
-    tokens: formatTokens(totalTokens),
-    contextPct: contextPercent(opts.usage, opts.model, opts.contextWindow),
-    cost: footerCost(opts.totals, opts.usage),
-    cwd: shortenCwd(opts.cwd),
-  }
 }
 
 export interface UsageRow {
@@ -422,7 +421,7 @@ export function usagePanelRows(
       : []),
     {
       label: "Total",
-      value: formatTokens((u.inputTokens ?? 0) + (u.outputTokens ?? 0)),
+      value: formatTokens(totalUsageTokens(u)),
     },
     {
       label: "Cache read",
@@ -445,9 +444,13 @@ export function usagePanelRows(
     const sessionCache = sessionCacheSummary(totals)
     const sessionCacheReported =
       cacheReported || totals.cacheReadTokens > 0 || totals.cacheCreationTokens > 0
+    const saved = cacheSavingsUsd(totals.cacheReadTokens, pricing)
     rows.push(
       { label: "Session input", value: formatTokens(totals.inputTokens) },
       { label: "Session output", value: formatTokens(totals.outputTokens) },
+      ...(totals.reasoningTokens && totals.reasoningTokens > 0
+        ? [{ label: "Session reasoning", value: formatTokens(totals.reasoningTokens) }]
+        : []),
       {
         label: "Session cache r",
         value: sessionCacheReported ? formatTokens(totals.cacheReadTokens) : "not reported",
@@ -465,7 +468,8 @@ export function usagePanelRows(
             },
           ]
         : []),
-      { label: "Session tokens", value: formatTokens(totals.inputTokens + totals.outputTokens) },
+      ...(saved !== null ? [{ label: "Cache savings", value: formatCost(saved) }] : []),
+      { label: "Session tokens", value: formatTokens(totalSessionTokens(totals)) },
       { label: "Session cost", value: formatSessionCost(totals, costKnown) },
       {
         label: "Duration",
@@ -473,15 +477,16 @@ export function usagePanelRows(
       }
     )
   } else {
+    const turnCost = formatCostKnown(u.totalCostUsd, costKnown)
     rows.push(
       {
         label: "Cost",
         value:
-          formatCostKnown(u.totalCostUsd, costKnown) !== "—"
-            ? formatCostKnown(u.totalCostUsd, costKnown)
+          turnCost !== UNKNOWN_COST
+            ? turnCost
             : u.providerCost?.currency
               ? formatProviderCost(u.providerCost.amount, u.providerCost.currency)
-              : "—",
+              : UNKNOWN_COST,
       },
       { label: "Duration", value: u.durationMs ? `${(u.durationMs / 1000).toFixed(1)}s` : "—" }
     )
@@ -506,19 +511,6 @@ export interface ModelUsageRow {
 }
 
 /**
- * One model's cost cell: USD when any dollar figure accrued ("≥ $X" when some of
- * its turns were unpriced), else the provider's own units, else the bucket rule —
- * "—" when every turn was unpriced, "$0.00" only when they were priced at zero.
- */
-function modelCost(t: SessionTotals): string {
-  if (t.costUsd > 0) return formatCostBucket(t.costUsd, t.unpricedTurns, t.turns)
-  const provider = Object.entries(t.providerCosts ?? {})
-    .map(([currency, amount]) => formatProviderCost(amount, currency))
-    .join(" + ")
-  return provider || formatCostBucket(t.costUsd, t.unpricedTurns, t.turns)
-}
-
-/**
  * Build the per-model usage rows for the panel's "Usage by model" section,
  * mirroring Claude Code's `/usage` breakdown (input / output / cache read /
  * cache write + cost per model). Rows are sorted heaviest-first: by cost, then
@@ -539,9 +531,9 @@ export function modelUsageRows(modelTotals: Record<string, SessionTotals>): Mode
           t.cacheReadTokens > 0 || t.cacheCreationTokens > 0
             ? `${Math.round(cache.hitRate * 100)}%`
             : "—",
-        cost: modelCost(t),
+        cost: formatSessionCost(t, false),
         costUsd: t.costUsd,
-        totalTokens: t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheCreationTokens,
+        totalTokens: totalSessionTokens(t),
       }
     })
     .filter((r) => r.totalTokens > 0)

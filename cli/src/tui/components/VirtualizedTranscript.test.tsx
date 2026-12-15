@@ -6,7 +6,12 @@ import { openBrowser } from "../../mcp/open-browser"
 jest.mock("../input/element-position", () => ({ absoluteTopLeft: jest.fn(() => null) }))
 jest.mock("../../mcp/open-browser", () => ({ openBrowser: jest.fn(async () => true) }))
 
-import { terminalBlockCacheStats, VirtualizedTranscript } from "./VirtualizedTranscript"
+import {
+  blockMatchRow,
+  terminalBlockCacheStats,
+  VirtualizedTranscript,
+} from "./VirtualizedTranscript"
+import { buildTerminalBlock } from "../render/terminal-block"
 import { RenderPrefsProvider } from "../render/context"
 import { RENDER_DEFAULTS } from "../../config/schema"
 import { contextGroupLines } from "../format/context-group"
@@ -15,6 +20,30 @@ import type { Cell, ToolCell } from "../state/types"
 import { CliI18nProvider } from "../i18n"
 
 describe("VirtualizedTranscript", () => {
+  it("bounds mounted rows even before measurement and within one large reply", () => {
+    const cells: Cell[] = [
+      {
+        kind: "assistant",
+        id: "large",
+        raw: Array.from({ length: 500 }, (_, i) => "row-" + i + "!").join("\n"),
+      },
+    ]
+    const view = (top: number, viewportRows: number) => (
+      <VirtualizedTranscript
+        cells={cells}
+        width={80}
+        top={top}
+        viewportRows={viewportRows}
+        verbose={false}
+      />
+    )
+    const { container, rerender } = render(view(0, 0))
+    expect(container.textContent).not.toContain("row-499!")
+    rerender(view(245, 10))
+    expect(container.textContent).toContain("row-245!")
+    expect(container.textContent).not.toContain("row-0!")
+    expect(container.textContent).not.toContain("row-499!")
+  })
   it("reuses visible todo revisions and releases blocks from previous sessions", () => {
     const cell: Cell = {
       id: "cache-todo",
@@ -74,12 +103,12 @@ describe("VirtualizedTranscript", () => {
       { id: "click-image", kind: "user", text: '中 @"/tmp/a b.png" @/tmp/b.png' },
     ]
     const { rerender } = render(
-      <VirtualizedTranscript cells={cells} width={13} top={0} viewportRows={3} verbose={false} />
+      <VirtualizedTranscript cells={cells} width={13} top={0} viewportRows={4} verbose={false} />
     )
-    // safeWidth=12: row 0 "› 中 [Image ", row 1 "1] [Image 2]".
+    // safeWidth=12 (word-wrapped, P16): row 0 "› 中", row 1 "[Image 1]", row 2 "[Image 2]".
     act(() => __fireInput("\u001b[<0;4;6M", {}))
     expect(openBrowser).toHaveBeenLastCalledWith("file:///tmp/a%20b.png")
-    act(() => __fireInput("\u001b[<0;8;6M", {}))
+    act(() => __fireInput("\u001b[<0;4;7M", {}))
     expect(openBrowser).toHaveBeenLastCalledWith("file:///tmp/b.png")
     act(() => __fireInput("\u001b[<0;4;5M", {}))
     act(() => __fireInput("\u001b[<0;18;6M", {}))
@@ -88,6 +117,19 @@ describe("VirtualizedTranscript", () => {
       <VirtualizedTranscript cells={cells} width={13} top={1} viewportRows={1} verbose={false} />
     )
     act(() => __fireInput("\u001b[<0;10;5M", {}))
+    expect(openBrowser).toHaveBeenCalledTimes(2)
+    // Clicks are suppressed when a modal overlay sits above the transcript (P21).
+    rerender(
+      <VirtualizedTranscript
+        cells={cells}
+        width={13}
+        top={0}
+        viewportRows={4}
+        verbose={false}
+        clickActive={false}
+      />
+    )
+    act(() => __fireInput("\u001b[<0;4;6M", {}))
     expect(openBrowser).toHaveBeenCalledTimes(2)
     jest.mocked(absoluteTopLeft).mockReturnValue(null)
   })
@@ -403,5 +445,135 @@ describe("fullscreen context preview metrics", () => {
     expect(container.textContent).toContain("/expand")
     const rows = [...container.querySelector('[data-testid="terminal-block"]')!.children]
     expect(rows.every((row) => stringWidth(row.textContent ?? "") <= 31)).toBe(true)
+  })
+
+  describe("find and backtrack stay virtualized", () => {
+    const notices: Cell[] = Array.from({ length: 1000 }, (_, index) => ({
+      id: `c${index}`,
+      kind: "notice" as const,
+      message: `message-${index}`,
+    }))
+
+    it("mounts a window around a far focused cell, not the whole history", () => {
+      const { container } = render(
+        <VirtualizedTranscript
+          cells={notices}
+          width={80}
+          top={700}
+          viewportRows={20}
+          verbose={false}
+          addressable
+          focusedCellId="c710"
+          revealCellId="c710"
+        />
+      )
+      const text = container.textContent ?? ""
+      expect(text).toContain("message-710")
+      expect(text).not.toContain("message-99")
+      expect(
+        container.querySelectorAll('[data-testid="terminal-block"]').length
+      ).toBeLessThanOrEqual(5 * 20)
+      expect(container.querySelector('[data-testid="focused-block"]')?.textContent).toContain(
+        "message-710"
+      )
+    })
+
+    it("gives every context call its own block while addressable", () => {
+      const tool = (id: string): Cell => ({
+        id,
+        kind: "tool",
+        callKey: id,
+        toolName: "read",
+        input: { file_path: `/${id}.ts` },
+        status: "done",
+        result: "contents",
+        collapsed: true,
+      })
+      const metrics = jest.fn()
+      render(
+        <VirtualizedTranscript
+          cells={[tool("a"), tool("b")]}
+          width={80}
+          top={0}
+          viewportRows={20}
+          verbose={false}
+          addressable
+          onMetrics={metrics}
+        />
+      )
+      expect(metrics.mock.lastCall?.[0].map((m: { id: string }) => m.id)).toEqual(["a", "b"])
+    })
+
+    it("draws the match's collapsed tool output and reports the row it sits on", () => {
+      const tool: Cell = {
+        id: "t1",
+        kind: "tool",
+        callKey: "t1",
+        toolName: "read",
+        input: { file_path: "/f.ts" },
+        status: "done",
+        result: "one\ntwo\nhiddenWord here",
+        collapsed: true,
+      }
+      const onMatchRow = jest.fn()
+      const hit = { cellId: "t1", kind: "tool", excerpt: "hiddenWord here", lineIndex: 3 }
+      const { container } = render(
+        <VirtualizedTranscript
+          cells={[{ id: "u", kind: "user", text: "q" }, tool]}
+          width={80}
+          top={0}
+          viewportRows={20}
+          verbose={false}
+          addressable
+          focusedCellId="t1"
+          revealCellId="t1"
+          match={{ hit, query: "hiddenword" }}
+          onMatchRow={onMatchRow}
+        />
+      )
+      expect(container.textContent).toContain("hiddenWord here")
+      const row = onMatchRow.mock.lastCall?.[1] as number
+      const rows = [
+        ...container
+          .querySelector('[data-testid="focused-block"]')!
+          .querySelectorAll("[data-testid=terminal-block] > *"),
+      ]
+      expect(rows[row]?.textContent).toContain("hiddenWord")
+    })
+  })
+})
+
+describe("blockMatchRow", () => {
+  const block = buildTerminalBlock({
+    id: "b",
+    spans: [{ text: "alpha\nbeta Alpha\ngamma alpha", style: "plain" }],
+    width: 80,
+  })
+  const hit = (occurrence?: number) => ({
+    cellId: "b",
+    kind: "assistant",
+    excerpt: "",
+    lineIndex: 0,
+    ...(occurrence === undefined ? {} : { occurrence }),
+  })
+
+  it("finds the nth occurrence across rows, case-insensitively", () => {
+    expect(blockMatchRow(block, hit(), "alpha")).toBe(0)
+    expect(blockMatchRow(block, hit(1), "ALPHA")).toBe(1)
+    expect(blockMatchRow(block, hit(2), "alpha")).toBe(2)
+  })
+
+  it("finds a match the renderer wrapped mid-word behind the next row's gutter", () => {
+    const wrapped = buildTerminalBlock({
+      id: "w",
+      spans: [{ text: "│ intro\n│ some text MATC\n│ H after", style: "plain" }],
+      width: 80,
+    })
+    expect(blockMatchRow(wrapped, hit(), "match")).toBe(1)
+  })
+
+  it("returns null for an empty query or an occurrence the rows do not hold", () => {
+    expect(blockMatchRow(block, hit(), "  ")).toBeNull()
+    expect(blockMatchRow(block, hit(3), "alpha")).toBeNull()
   })
 })

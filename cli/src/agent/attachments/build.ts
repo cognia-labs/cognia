@@ -33,6 +33,8 @@ export interface BuildAttachmentDeps {
   model: string
   isAnthropic: boolean
   anthropicKey: () => string | null
+  openaiKey?: () => string | null
+  geminiKey?: () => string | null
   encodeImageBlock?: (ref: string, cwd: string) => ImageBlock | null
   readTextFileBlock?: (ref: string, cwd: string) => TextFileResult
   extractRichDocBlock?: (ref: string, cwd: string) => Promise<RichDocResult>
@@ -96,6 +98,8 @@ export async function buildAttachmentContent(
         provider: deps.provider,
         model: deps.model,
         anthropicKey: deps.anthropicKey,
+        ...(deps.openaiKey ? { openaiKey: deps.openaiKey } : {}),
+        ...(deps.geminiKey ? { geminiKey: deps.geminiKey } : {}),
         readFileBytes: readBytes,
         encodeImageBlock,
       }))
@@ -107,6 +111,8 @@ export async function buildAttachmentContent(
         provider: deps.provider,
         model: deps.model,
         anthropicKey: deps.anthropicKey,
+        ...(deps.openaiKey ? { openaiKey: deps.openaiKey } : {}),
+        ...(deps.geminiKey ? { geminiKey: deps.geminiKey } : {}),
         readFileBytes: readBytes,
       }))
 

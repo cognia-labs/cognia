@@ -64,7 +64,7 @@ it("passes the configured transcript home to filtered model completion", async (
     />
   )
   await waitFor(() => expect(complete).toHaveBeenCalled())
-  expect(read).toHaveBeenCalledWith("/configured", "s", undefined)
+  expect(read).toHaveBeenCalledWith("/configured", "s", undefined, "stored")
   expect(complete.mock.calls[0][0].prompt).toContain("canonical public answer")
   view.unmount()
   read.mockImplementation(jest.requireActual("../../agent/transcript").readTranscript)
@@ -182,6 +182,22 @@ describe("Input (rich composer)", () => {
   beforeEach(() => {
     __resetInk()
     if (!getCommand("skill")) registerCommand(SKILL_COMMANDS[0])
+  })
+
+  it("keeps an unsent wrapped draft on Down outside history navigation", () => {
+    const onSubmit = jest.fn()
+    render(<Harness width={20} onSubmit={onSubmit} />)
+    type("hello world original draft")
+    key("", { downArrow: true })
+    key("", { return: true })
+    expect(onSubmit).toHaveBeenCalledWith("hello world original draft")
+  })
+
+  it("fits an empty prompt and caret on one row in a narrow terminal", () => {
+    const { container } = render(
+      <Harness width={20} placeholder="hello world original draft" onSubmit={jest.fn()} />
+    )
+    expect(container.textContent).toContain("hello world …")
   })
 
   it("types and submits a line", () => {
@@ -324,12 +340,13 @@ describe("Input (rich composer)", () => {
     expect(onSubmit).toHaveBeenCalledWith("done")
   })
 
-  it("undoes and redoes text edits (Ctrl+Z / Ctrl+Y)", () => {
+  it("undoes and redoes text edits (Alt+Z / Ctrl+Y, P30/P32)", () => {
     const onSubmit = jest.fn()
     render(<Harness onSubmit={onSubmit} />)
-    type("ab")
-    key("z", { ctrl: true }) // undo "b"
-    key("z", { ctrl: true }) // undo "a"
+    type("a b")
+    key("z", { meta: true }) // undo "b"
+    key("z", { meta: true }) // undo " "
+    key("z", { meta: true }) // undo "a"
     key("", { return: true })
     expect(onSubmit).not.toHaveBeenCalled() // empty buffer never submits
     key("y", { ctrl: true }) // redo "a"
@@ -472,6 +489,46 @@ describe("Input (rich composer)", () => {
     expect(container.textContent).toContain("[Pasted 6 lines")
     key("", { return: true })
     expect(onSubmit).toHaveBeenCalledWith(big)
+  })
+
+  it("keeps an earlier paste when the composer remounts before the next one", () => {
+    // The draft (buffer + paste bodies) lives in reducer state and survives a
+    // remount; the placeholder id must come from that draft, or the second
+    // paste restarts at `#0` and overwrites the first body under the same key.
+    function Remounting({
+      generation,
+      onSubmit,
+    }: {
+      generation: number
+      onSubmit: (t: string) => void
+    }) {
+      const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
+        createInitialState(config, "s")
+      )
+      return (
+        <Input
+          key={generation}
+          input={state.input}
+          dispatch={dispatch}
+          onSubmit={onSubmit}
+          cwd="/work"
+          listDir={listDir}
+          mentionProviders={stubProviders(listDir)}
+        />
+      )
+    }
+    const onSubmit = jest.fn()
+    const first = "a1\na2\na3\na4\na5\na6"
+    const second = "b1\nb2\nb3\nb4\nb5\nb6"
+    const view = render(<Remounting generation={0} onSubmit={onSubmit} />)
+    key(first)
+    view.rerender(<Remounting generation={1} onSubmit={onSubmit} />)
+    key(" ")
+    key(second)
+    expect(view.container.textContent).toContain("[Pasted 6 lines #0]")
+    expect(view.container.textContent).toContain("[Pasted 6 lines #1]")
+    key("", { return: true })
+    expect(onSubmit).toHaveBeenCalledWith(`${first} ${second}`)
   })
 
   it("never attaches a stdin 'data' listener (would starve Ink's paused reads)", () => {
@@ -1021,6 +1078,8 @@ describe("Input mouse selection and manual completion", () => {
     render(<Harness onSubmit={onSubmit} />)
     type("/help")
     key("[<0;4;2M")
+    expect(onSubmit).not.toHaveBeenCalled() // Search header
+    key("[<0;4;3M")
     expect(onSubmit).toHaveBeenCalledWith("/help")
   })
 
@@ -1154,7 +1213,7 @@ describe("image attachments in the composer", () => {
     key(`"${image}"`)
     key("", { backspace: true })
     expect(container.textContent).not.toContain("[Image")
-    key("z", { ctrl: true })
+    key("z", { meta: true })
     expect(container.textContent).toContain("[Image 1]")
     key("", { return: true })
     key("", { upArrow: true })

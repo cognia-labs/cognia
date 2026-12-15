@@ -168,6 +168,10 @@ export interface ChatDeps {
     createExternalSession: typeof createExternalAgentSession
     pushHandoff: (sessionId: string) => boolean | Promise<boolean>
     initialCommand?: string
+    /** Initial prompt from positional args (`cognia-agent chat "fix bug"`, P01). */
+    initialPrompt?: string
+    /** Incognito mode (`--no-session`): no transcript/history/db persistence (P01). */
+    noSession?: boolean
     sessionOnlyPermissionMode?: ResolvedConfig["permissionMode"]
   }) => Promise<number>
 }
@@ -205,15 +209,11 @@ export async function chatCommand(args: ParsedArgs, deps: ChatDeps = {}): Promis
   // pull Ink into the bundle's eager graph.
   const isTty = deps.isTty ?? (() => Boolean(stdout.isTTY && stdin.isTTY))
   const initialCommand = launchCommandFromFlags(args)
+  const initialPrompt = args.positionals.join(" ").trim() || undefined
+  const noSession = boolFlag(args, "no-session")
   const configureLogging = deps.configureLogging ?? defaultConfigureLogging
   const verbose = boolFlag(args, "verbose") || boolFlag(args, "debug")
   if (isTty() && !deps.readLine) {
-    if (boolFlag(args, "no-session")) {
-      out.error(
-        "--no-session supports run and readline chat; persistent TUI chat requires session storage."
-      )
-      return 2
-    }
     // Library logs (plugin activation, backend sync retries) would otherwise be
     // painted above the app by Ink's console patch. Route them through the
     // console at warn+ so the screen stays coherent and quiet.
@@ -229,6 +229,8 @@ export async function chatCommand(args: ParsedArgs, deps: ChatDeps = {}): Promis
       createExternalSession: externalCreateSession,
       pushHandoff: (sessionId: string) => pushHandoff(sessionId, undefined, { out }),
       initialCommand,
+      ...(initialPrompt ? { initialPrompt } : {}),
+      ...(noSession ? { noSession: true } : {}),
       ...(bypassRequested(args) ? { sessionOnlyPermissionMode: "bypassPermissions" } : {}),
     })
   }

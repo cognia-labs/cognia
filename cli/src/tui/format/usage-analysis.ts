@@ -7,12 +7,16 @@
  * reducer already accumulates. The report labels it as such so the numbers are
  * never mistaken for a subscription-wide breakdown.
  */
-import { DISPATCH_AGENT_TOOL_NAME } from "@/lib/ai/agent/execution/delegation/dispatch-agent-tool"
+import { isSubagentTool } from "./subagent"
+import { topToolStats } from "./tool-stats"
+import { formatTokens } from "./usage"
 
 import type { ToolStat } from "../state/types"
 
 /** Default context size (tokens) above which a turn is "long-context". */
 export const HIGH_CONTEXT_THRESHOLD = 150_000
+/** Default context-window ratio when a model's context window is known (P39). */
+export const HIGH_CONTEXT_RATIO = 0.7
 
 /** One tool's share of the session's tool activity. */
 export interface ToolCallShare {
@@ -44,7 +48,10 @@ export interface AnalyzeSessionInput {
   usageHistory?: number[]
   /** Per-tool call/error tallies. */
   toolStats?: Record<string, ToolStat>
-  /** Long-context threshold in tokens (default {@link HIGH_CONTEXT_THRESHOLD}). */
+  /** Active model's context window; when supplied without an explicit
+   * `highContextThreshold`, uses 70% of the window so 128k models still trigger (P39). */
+  contextWindow?: number
+  /** Long-context threshold in tokens (overrides `contextWindow` ratio). */
   highContextThreshold?: number
   /** Max tools to surface in `topTools` (default 5). */
   topToolLimit?: number
@@ -53,7 +60,11 @@ export interface AnalyzeSessionInput {
 /** Analyze this session's local telemetry into a contributing-factors summary. */
 export function analyzeSession(input: AnalyzeSessionInput = {}): SessionAnalysis {
   const history = input.usageHistory ?? []
-  const threshold = input.highContextThreshold ?? HIGH_CONTEXT_THRESHOLD
+  const threshold =
+    input.highContextThreshold ??
+    (input.contextWindow && input.contextWindow > 0
+      ? Math.round(input.contextWindow * HIGH_CONTEXT_RATIO)
+      : HIGH_CONTEXT_THRESHOLD)
   const limit = input.topToolLimit ?? 5
   const stats = input.toolStats ?? {}
 
@@ -62,18 +73,19 @@ export function analyzeSession(input: AnalyzeSessionInput = {}): SessionAnalysis
   const highContextPct = turns > 0 ? Math.round((highContextTurns / turns) * 100) : 0
 
   let totalToolCalls = 0
-  for (const s of Object.values(stats)) totalToolCalls += s.calls
-  const dispatchCalls = stats[DISPATCH_AGENT_TOOL_NAME]?.calls ?? 0
+  let dispatchCalls = 0
+  for (const [name, s] of Object.entries(stats)) {
+    totalToolCalls += s.calls
+    if (isSubagentTool(name)) dispatchCalls += s.calls
+  }
 
-  const topTools: ToolCallShare[] = Object.entries(stats)
-    .map(([name, s]) => ({
-      name,
-      calls: s.calls,
-      pct: totalToolCalls > 0 ? Math.round((s.calls / totalToolCalls) * 100) : 0,
-    }))
+  const topTools: ToolCallShare[] = topToolStats(stats, limit)
     .filter((t) => t.calls > 0)
-    .sort((a, b) => b.calls - a.calls || a.name.localeCompare(b.name))
-    .slice(0, limit)
+    .map((t) => ({
+      name: t.name,
+      calls: t.calls,
+      pct: totalToolCalls > 0 ? Math.round((t.calls / totalToolCalls) * 100) : 0,
+    }))
 
   return {
     turns,
@@ -107,7 +119,7 @@ export function sessionInsights(analysis: SessionAnalysis): SessionInsight[] {
   if (analysis.highContextPct > 0) {
     insights.push({
       id: "high-context",
-      headline: `${analysis.highContextPct}% of turns ran at >${formatThreshold(
+      headline: `${analysis.highContextPct}% of turns ran at >${formatTokens(
         analysis.highContextThreshold
       )} context`,
       advice:
@@ -129,11 +141,4 @@ export function sessionInsights(analysis: SessionAnalysis): SessionInsight[] {
     })
   }
   return insights
-}
-
-/** Humanize the context threshold for an insight headline (150000 → "150k"). */
-function formatThreshold(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
-  if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`
-  return String(tokens)
 }

@@ -8,10 +8,26 @@
 import type { TuiAction } from "../state/types"
 
 const managerCalls: string[] = []
+const approved = new Set<string>()
+jest.mock("@/lib/plugin/core/plugins-policy-storage", () => ({
+  ...jest.requireActual("@/lib/plugin/core/plugins-policy-storage"),
+  readPolicy: () => ({ trustedFrontendPlugins: [...approved] }),
+}))
 const fakeManager = {
+  setFrontendTrust: async (id: string, next: boolean) => {
+    if (next) approved.add(id)
+    else approved.delete(id)
+    managerCalls.push(`trust:${id}:${next}`)
+  },
+  reservePluginRuntimeGraph: () => ({}),
+  releasePluginRuntimeGraph: () => true,
+  withPluginPackageMutation: (_id: string, operation: () => Promise<void>) => operation(),
   setPluginIntent: jest.fn(
     async (id: string, intent: "enabled" | "disabled") =>
       void managerCalls.push(`intent:${intent}:${id}`)
+  ),
+  reloadPlugin: jest.fn(
+    async (id: string, reason: string) => void managerCalls.push("reload:" + id + ":" + reason)
   ),
   enablePlugin: jest.fn(async (id: string) => void managerCalls.push(`enable:${id}`)),
   disablePlugin: jest.fn(async (id: string) => void managerCalls.push(`disable:${id}`)),
@@ -33,7 +49,8 @@ jest.mock("@/stores/plugin-runtime", () => ({
         demo: {
           manifest: { id: "demo", name: "Demo", version: "1.0.0", type: "frontend", tools: [] },
           path: path.join(base.home, "plugins", "demo"),
-          status: "enabled",
+          status: "installed",
+          source: "local",
         },
       },
     }),
@@ -41,8 +58,9 @@ jest.mock("@/stores/plugin-runtime", () => ({
 }))
 
 jest.mock("@/lib/plugin/package/github-source", () => ({
-  parseGithubPluginRef: (ref: string) => ({ owner: "o", repo: "r", raw: ref }),
+  ...jest.requireActual("@/lib/plugin/package/github-source"),
   fetchGithubPluginPreview: async () => ({
+    ref: { owner: "o", repo: "r", ref: "a".repeat(40) },
     manifest: { id: "demo", name: "Demo", version: "1.0.0", type: "frontend", permissions: [] },
   }),
 }))
@@ -61,7 +79,10 @@ jest.mock("@/lib/plugin/package/github-marketplace", () => ({
 }))
 
 jest.mock("../../plugin/install", () => ({
-  installFromGithubRef: async () => ({
+  stageFromGithubRef: async () => ({
+    commit: async () => void managerCalls.push("commit:demo"),
+    discard: async () => {},
+    fingerprint: "abc",
     id: "demo",
     dir: path.join(base.home, "plugins", "demo"),
     manifest: { id: "demo", name: "Demo", version: "1.0.0", type: "frontend" },
@@ -73,6 +94,8 @@ import nodeFs from "node:fs"
 import path from "node:path"
 import {
   pluginList,
+  pluginFrontendTrust,
+  pluginTrustAdd,
   pluginSetEnabled,
   pluginReload,
   pluginInstall,
@@ -100,6 +123,7 @@ const base = {
 
 beforeEach(() => {
   managerCalls.length = 0
+  approved.clear()
   base.home = nodeFs.mkdtempSync(path.join(os.tmpdir(), "cognia-plugin-defaults-"))
 })
 afterEach(() => {
@@ -114,6 +138,26 @@ describe("controller default seams", () => {
       type: "OVERLAY_OPEN",
       overlay: { kind: "select", items: [{ id: "demo" }] },
     })
+  })
+
+  it("keeps publisher warnings separate from per-id frontend approval and revocation", async () => {
+    const { dispatch, actions } = recorder()
+    pluginTrustAdd("o", { ...base, dispatch })
+    await pluginList({ ...base, dispatch })
+    expect(actions.at(-1)).toMatchObject({
+      overlay: { items: [{ hint: "frontend · awaiting approval" }] },
+    })
+    expect(approved.size).toBe(0)
+    await pluginFrontendTrust("unknown", true, { ...base, dispatch })
+    expect(approved.size).toBe(0)
+    await pluginFrontendTrust("demo", true, { ...base, dispatch })
+    expect(approved.has("demo")).toBe(true)
+    expect(actions.at(-1)).toMatchObject({
+      message: expect.stringContaining("/plugin enable demo"),
+    })
+    await pluginFrontendTrust("demo", false, { ...base, dispatch })
+    expect(approved.has("demo")).toBe(false)
+    expect(managerCalls).toEqual(["trust:demo:true", "trust:demo:false"])
   })
 
   it("pluginSetEnabled flips the real manager on", async () => {
@@ -131,19 +175,27 @@ describe("controller default seams", () => {
   it("pluginReload runs the manager lifecycle", async () => {
     const { dispatch } = recorder()
     await pluginReload("demo", { ...base, dispatch })
-    expect(managerCalls).toEqual(["disable:demo", "unload:demo", "load:demo", "enable:demo"])
+    expect(managerCalls).toEqual(["reload:demo:cli-reload"])
   })
 
   it("pluginInstall phase 1 previews via the github source", async () => {
     const { dispatch, actions } = recorder()
     await pluginInstall("o/r", { ...base, dispatch })
-    expect(actions[0]).toMatchObject({ overlay: { kind: "confirm" } })
+    expect(actions[0]).toMatchObject({
+      overlay: {
+        kind: "confirm",
+        onConfirmCommand: "plugin install o/r --confirmed --pinned o/r@" + "a".repeat(40),
+      },
+    })
   })
 
   it("pluginInstall phase 2 downloads + registers via the manager", async () => {
     const { dispatch, actions } = recorder()
-    await pluginInstall("o/r --confirmed", { ...base, dispatch })
-    expect(managerCalls).toContain("register:demo")
+    await pluginInstall("o/r --confirmed --pinned o/r@" + "a".repeat(40), { ...base, dispatch })
+    expect(managerCalls).toEqual(["commit:demo", "register:demo"])
+    expect(actions.at(-1)).toMatchObject({
+      message: expect.stringContaining("/plugin trust frontend demo"),
+    })
     expect((actions[actions.length - 1] as { message: string }).message).toContain("Installed")
   })
 

@@ -5,6 +5,7 @@
  * never `running`, so the hook is inert there).
  */
 import { useEffect, useState } from "react"
+import { animationClock } from "./animation-clock"
 import { useScreenReader } from "./context"
 
 export function useElapsedSeconds(active: boolean): number {
@@ -14,8 +15,7 @@ export function useElapsedSeconds(active: boolean): number {
 
   useEffect(() => {
     if (!enabled) return
-    const id = setInterval(() => setSecs((s) => s + 1), 1000)
-    return () => clearInterval(id)
+    return animationClock.subscribe(1000, () => setSecs((s) => s + 1))
   }, [enabled])
 
   return enabled ? secs : 0

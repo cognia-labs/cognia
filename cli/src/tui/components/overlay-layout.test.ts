@@ -1,5 +1,7 @@
+import { DEFAULT_COLUMNS } from "../hooks/useTerminalSize"
 import {
   wrappedRows,
+  windowByRowHeights,
   windowByWrappedRows,
   logPanelItemRows,
   LOG_PANEL_EXTRA_ROWS,
@@ -100,7 +102,35 @@ describe("windowByWrappedRows", () => {
   })
 })
 
+describe("windowByRowHeights", () => {
+  it("returns an empty window for an empty height array", () => {
+    expect(windowByRowHeights([], 0, 10)).toEqual({
+      start: 0,
+      count: 0,
+      above: 0,
+      below: 0,
+    })
+  })
+
+  it("fits variable-height items around the selected index without exceeding the budget", () => {
+    // Heights [2, 3, 2, 2, 1], selected = 1 (height 3), budget = 5 → includes 1 (3) + 2 (2) = 5.
+    const win = windowByRowHeights([2, 3, 2, 2, 1], 1, 5)
+    expect(win).toEqual({ start: 1, count: 2, above: 1, below: 2 })
+  })
+
+  it("floors non-positive heights to 1 row so zero-height items cannot pack infinitely", () => {
+    const win = windowByRowHeights([0, -2, 0, 0], 1, 2)
+    expect(win.count).toBe(2)
+    expect(win.start).toBeLessThanOrEqual(1)
+    expect(win.start + win.count).toBeGreaterThan(1)
+  })
+})
+
 describe("panelColumns", () => {
+  it("aliases DEFAULT_PANEL_COLUMNS to DEFAULT_COLUMNS", () => {
+    expect(DEFAULT_PANEL_COLUMNS).toBe(DEFAULT_COLUMNS)
+  })
+
   it("uses a real width when the panel is given one", () => {
     expect(panelColumns(120)).toBe(120)
   })

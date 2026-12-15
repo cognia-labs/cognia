@@ -26,7 +26,7 @@ function fakeProcess() {
 const settle = () => new Promise((r) => setImmediate(r))
 
 describe("installTuiExitSignals", () => {
-  it("flushes, restores the terminal, then exits with 128 + the signal number", async () => {
+  it("restores the terminal, flushes, then exits with 128 + the signal number", async () => {
     const { proc, exit, fire } = fakeProcess()
     const order: string[] = []
     installTuiExitSignals({
@@ -34,11 +34,11 @@ describe("installTuiExitSignals", () => {
       flush: async () => {
         order.push("flush")
       },
-      restore: () => order.push("restore"),
+      restore: (code) => order.push(`restore ${code}`),
     })
     fire("SIGHUP")
     await settle()
-    expect(order).toEqual(["flush", "restore"])
+    expect(order).toEqual(["restore 129", "flush"])
     expect(exit).toHaveBeenCalledWith(129)
   })
 
@@ -135,17 +135,19 @@ describe("installTuiExitSignals", () => {
     }
   })
 
-  it("exits at once on a second signal while the flush is still running", async () => {
+  it("exits at once on a second signal while the flush runs, with the terminal already back", async () => {
     const { proc, exit, fire } = fakeProcess()
+    const events: string[] = []
+    exit.mockImplementation((code: number) => events.push(`exit ${code}`))
     installTuiExitSignals({
       proc,
       flush: () => new Promise(() => {}),
-      restore: () => {},
+      restore: () => events.push("restore"),
       timeoutMs: 50,
     })
     fire("SIGTERM")
     fire("SIGINT")
-    expect(exit).toHaveBeenCalledWith(130)
+    expect(events).toEqual(["restore", "exit 130"])
   })
 
   it("removes every handler on uninstall", () => {

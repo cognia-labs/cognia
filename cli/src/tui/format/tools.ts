@@ -4,14 +4,26 @@
  * diff stats, and result-size hints for the tool card. No Ink, no I/O.
  */
 import { formatEditDiff, bareToolName } from "../markdown/diff"
+import { elideImageData } from "./result-images"
 import { truncateToWidth } from "../markdown/width"
 import type { Todo, ToolCell } from "../state/types"
 import { deriveSessionTasks } from "@/lib/chat/session-tasks"
 import { parseTodoInput } from "@/lib/chat/todos"
 import { extractVerificationConclusion } from "@/lib/chat/tool-result-summary"
+import { humanizeToolName, toolIconKeyForName, type ToolIconKey } from "@/lib/chat/tool-summary"
+
+export { humanizeToolName, type ToolIconKey }
 
 /** Tools whose input describes a file edit we render as a diff. */
-const DIFF_TOOLS = new Set(["edit", "write", "multi_edit", "multiedit", "str_replace", "create"])
+const DIFF_TOOLS = new Set([
+  "edit",
+  "write",
+  "multi_edit",
+  "multiedit",
+  "str_replace",
+  "create",
+  "apply_patch",
+])
 
 export function isDiffTool(toolName: string): boolean {
   // Namespace-aware: the cognia builtin edit/write tools arrive as
@@ -43,52 +55,14 @@ export function toolDisplayName(toolName: string): string {
   return m ? `${m[1]}:${m[2]}` : toolName
 }
 
-/**
- * Coarse icon bucket for a tool — the terminal counterpart of the GUI's
- * `ToolIconKey` (`lib/chat/tool-summary.ts`). The two surfaces classify the same
- * names into the same buckets (including the third-party aliases `cat`/`view`/
- * `search`/`list`), so a `grep` reads as a search in the app and in the CLI.
- */
-export type ToolIconKey =
-  | "read"
-  | "write"
-  | "edit"
-  | "search"
-  | "glob"
-  | "terminal"
-  | "web"
-  | "folder"
-  | "notebook"
-  | "task"
-  | "generic"
-
-/** Name → bucket. Mirrors `ICON_BY_NAME` in `lib/chat/tool-summary.ts`. */
-const ICON_BY_NAME: Record<string, ToolIconKey> = {
-  read: "read",
-  cat: "read",
-  view: "read",
-  write: "write",
+/** CLI-only tool aliases beyond the shared `toolIconKeyForName` map. */
+const CLI_EXTRA_ICON_BY_NAME: Record<string, ToolIconKey> = {
   create: "write",
-  edit: "edit",
-  multiedit: "edit",
   multi_edit: "edit",
   str_replace: "edit",
-  apply_patch: "edit",
-  notebookedit: "notebook",
-  bash: "terminal",
-  shell: "terminal",
   verification_batch: "terminal",
-  grep: "search",
-  search: "search",
-  glob: "glob",
-  ls: "folder",
-  list: "folder",
-  webfetch: "web",
   web_fetch: "web",
   fetch: "web",
-  websearch: "web",
-  web_search: "web",
-  todowrite: "task",
   task: "task",
   agent: "task",
   dispatch_agent: "task",
@@ -99,7 +73,8 @@ const ICON_BY_NAME: Record<string, ToolIconKey> = {
  * as a read, exactly as the GUI folds the namespace before classifying.
  */
 export function toolIconKey(toolName: string): ToolIconKey {
-  return ICON_BY_NAME[bareToolName(toolName).toLowerCase()] ?? "generic"
+  const bare = bareToolName(toolName).toLowerCase()
+  return CLI_EXTRA_ICON_BY_NAME[bare] ?? toolIconKeyForName(bare)
 }
 
 /**
@@ -125,22 +100,6 @@ const GLYPH_BY_ICON: Record<ToolIconKey, string> = {
 /** The glyph for a tool name's bucket — see {@link GLYPH_BY_ICON}. */
 export function toolGlyph(toolName: string): string {
   return GLYPH_BY_ICON[toolIconKey(toolName)]
-}
-
-/**
- * Humanize a machine tool name for display: `multi_edit` → "Multi edit",
- * `todoWrite` → "Todo Write". Same transformation the GUI applies
- * (`humanizeToolName` in `lib/chat/tool-summary.ts`) so the two surfaces title
- * a tool identically.
- */
-export function humanizeToolName(name: string): string {
-  const words = name
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[._-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-  if (!words) return "Tool"
-  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 /**
@@ -346,12 +305,20 @@ function readRange(input: Record<string, unknown>): string | undefined {
   return `:0-${limit}`
 }
 
-/** First string field present among the candidates, trimmed to `max` chars. */
-function firstString(input: Record<string, unknown>, keys: string[], max = 80): string | undefined {
+/** First string field present among the candidates, truncated to `max` chars.
+ * When `trim` is true, whitespace-only values are skipped and the result is trimmed. */
+export function firstString(
+  input: Record<string, unknown>,
+  keys: readonly string[],
+  max = 80,
+  trim = false
+): string | undefined {
   for (const key of keys) {
     const v = input[key]
-    if (typeof v === "string" && v.length > 0) {
-      return v.length > max ? v.slice(0, max - 1) + "…" : v
+    if (typeof v !== "string") continue
+    const s = trim ? v.trim() : v
+    if (s.length > 0) {
+      return s.length > max ? s.slice(0, max - 1) + "…" : s
     }
   }
   return undefined
@@ -359,7 +326,10 @@ function firstString(input: Record<string, unknown>, keys: string[], max = 80): 
 
 /** First non-empty string field among the candidates, UNtruncated (paths must
  * stay verbatim so they can be opened / hyperlinked). */
-function firstStringRaw(input: Record<string, unknown>, keys: string[]): string | undefined {
+export function firstStringRaw(
+  input: Record<string, unknown>,
+  keys: readonly string[]
+): string | undefined {
   for (const key of keys) {
     const v = input[key]
     if (typeof v === "string" && v.length > 0) return v
@@ -368,7 +338,7 @@ function firstStringRaw(input: Record<string, unknown>, keys: string[]): string 
 }
 
 /** Candidate input keys that name the file a tool acts on, in precedence order. */
-const FILE_PATH_KEYS = ["file_path", "filePath", "path", "notebook_path"]
+export const FILE_PATH_KEYS: readonly string[] = ["file_path", "filePath", "path", "notebook_path"]
 
 /**
  * The (verbatim, untruncated) file path a tool's input refers to — the single
@@ -567,21 +537,45 @@ export interface ResultSize {
 }
 
 /**
+ * Coerce a tool result to plain text: a string verbatim, an MCP content-block
+ * array (or `{ content }` wrapper) by joining its `text` blocks, anything else
+ * by compact JSON with base64 images elided.
+ */
+export function coerceResultText(result: unknown): string {
+  if (result == null) return ""
+  if (typeof result === "string") return result
+  if (Array.isArray(result)) {
+    const texts = result
+      .map((block) =>
+        block && typeof block === "object" && typeof (block as { text?: unknown }).text === "string"
+          ? (block as { text: string }).text
+          : ""
+      )
+      .filter(Boolean)
+    if (texts.length > 0) return texts.join("\n")
+  }
+  // Unwrap MCP `{ content: [...] }` wrapper objects (P39).
+  if (typeof result === "object" && "content" in (result as Record<string, unknown>)) {
+    const inner = (result as { content?: unknown }).content
+    if (Array.isArray(inner) || typeof inner === "string") {
+      const coerced = coerceResultText(inner)
+      if (coerced) return coerced
+    }
+  }
+  try {
+    return JSON.stringify(elideImageData(result))
+  } catch {
+    return String(result)
+  }
+}
+
+/**
  * Measure a tool result so a collapsed card can show its size (e.g. "· 320
  * lines") without expanding. Strings are measured directly; objects by their
  * JSON serialization. Nullish / empty results → zeros.
  */
 export function summarizeResult(result: unknown): ResultSize {
-  if (result == null) return { lines: 0, bytes: 0 }
-  let text: string
-  if (typeof result === "string") text = result
-  else {
-    try {
-      text = JSON.stringify(result)
-    } catch {
-      text = String(result)
-    }
-  }
+  const text = coerceResultText(result)
   if (text.length === 0) return { lines: 0, bytes: 0 }
   return { lines: text.split("\n").length, bytes: text.length }
 }

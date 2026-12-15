@@ -14,7 +14,8 @@
  */
 import { LAYOUT_MODES, type LayoutMode } from "../../config/schema"
 import { DEFAULT_LAYOUT } from "../layout-mode"
-import type { CommandContext, CommandDescriptor, CommandEffect } from "./types"
+import { createEnumPickerHandler } from "./command-builders"
+import type { CommandDescriptor } from "./types"
 
 /** One-line description of each mode, shown as the picker hint. */
 const MODE_HINTS: Record<LayoutMode, string> = {
@@ -22,33 +23,15 @@ const MODE_HINTS: Record<LayoutMode, string> = {
   scrollback: "native terminal scrollback (Static)",
 }
 
-function handle(ctx: CommandContext): CommandEffect {
-  const args = ctx.args.trim().toLowerCase()
-  const current = ctx.config.layout ?? DEFAULT_LAYOUT
-  if (!args) {
-    return {
-      kind: "openOverlay",
-      overlay: {
-        kind: "select",
-        title: "Layout",
-        items: LAYOUT_MODES.map((m) => ({
-          id: m,
-          label: m,
-          hint: m === current ? `current — ${MODE_HINTS[m]}` : MODE_HINTS[m],
-        })),
-        index: Math.max(0, LAYOUT_MODES.indexOf(current)),
-        onSelectCommand: "layout",
-      },
-    }
-  }
-  if (!(LAYOUT_MODES as readonly string[]).includes(args)) {
-    return {
-      kind: "notice",
-      message: `Unknown layout "${args}" — choose: ${LAYOUT_MODES.join(", ")}`,
-    }
-  }
-  return { kind: "layout", mode: args as LayoutMode }
-}
+const handle = createEnumPickerHandler<LayoutMode>({
+  modes: LAYOUT_MODES,
+  title: "Layout",
+  noun: "layout",
+  onSelectCommand: "layout",
+  getCurrent: (ctx) => ctx.config.layout ?? DEFAULT_LAYOUT,
+  hints: MODE_HINTS,
+  effect: (mode) => ({ kind: "layout", mode }),
+})
 
 export const layoutCommand: CommandDescriptor = {
   name: "layout",

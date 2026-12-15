@@ -37,6 +37,7 @@ export interface BottomRegionProps {
   dispatch: Dispatch<TuiAction>
   cursor: TranscriptCursor
   overlayOpen: boolean
+  composerFocused?: boolean
   /** True while the OS clipboard holds an image — the composer shows the
    * paste-chord hint. */
   clipboardImageReady?: boolean
@@ -48,7 +49,8 @@ export interface BottomRegionProps {
   warningColor: string
   // BottomStatus
   streamStartedAt: number | null
-  lastActivityAt: number | null
+  lastActivityAt?: number | null
+  lastActivityAtRef?: React.RefObject<number | null>
   footerSubagentRunning: ReturnType<typeof runningSubagents>
   footerBackgroundSubagents: number
   interruptedBackgroundSubagents: number
@@ -67,6 +69,7 @@ export interface BottomRegionProps {
   enabledSkillIds: Set<string>
   toggleSkillEnabled: (id: string, enabled: boolean) => void
   handlePopupOpenChange: (open: boolean) => void
+  handleVimModeChange?: (mode: import("../../input/vim").VimMode) => void
   /** Local (history + slash-command) inline completion. */
   localSuggestEnabled: boolean
   /** Model-backed inline completion; null when the tier is off. */
@@ -95,6 +98,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
     warningColor,
     streamStartedAt,
     lastActivityAt,
+    lastActivityAtRef,
     footerSubagentRunning,
     footerBackgroundSubagents,
     interruptedBackgroundSubagents,
@@ -111,6 +115,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
     enabledSkillIds,
     toggleSkillEnabled,
     handlePopupOpenChange,
+    handleVimModeChange,
     localSuggestEnabled,
     aiComplete,
     agentComplete,
@@ -120,6 +125,14 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
     footerSegmentsRef,
   } = props
   const recentMessages = useMemo(() => recentSuggestionMessages(state.cells), [state.cells])
+  const settledBashCount = useMemo(
+    () =>
+      state.cells.reduce((n, c) => n + (c.kind === "bash" && c.status !== "running" ? 1 : 0), 0),
+    [state.cells]
+  )
+  // Only invalidate the 10s git-branch cache on turn/bash completion or cwd change —
+  // NOT on every transcript cell append (preserves GIT_DIR_TTL_MS caching).
+  const gitRefreshKey = `${state.lastCompletion?.kind ?? ""}:${state.lastCompletion?.status ?? ""}:${settledBashCount}`
 
   // Auto-expire transient toasts (severity-dependent TTL). The reducer stays
   // pure; the timing lives here with the render that shows them.
@@ -142,6 +155,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
           steerQueue={state.steerQueue}
           since={streamStartedAt}
           lastActivityAt={lastActivityAt}
+          lastActivityAtRef={lastActivityAtRef}
           subagentRunning={footerSubagentRunning}
           backgroundSubagents={footerBackgroundSubagents}
           interruptedBackgroundSubagents={interruptedBackgroundSubagents}
@@ -229,6 +243,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
             // Enter then); otherwise stays active even during a turn so a `btw`
             // steer can be typed mid-stream (`handleSubmit` queues it).
             disabled={!!state.backtrack}
+            focused={props.composerFocused}
             cwd={state.config.cwd}
             listDir={listDir}
             mentionProviders={mentionProviders}
@@ -239,6 +254,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
             clipboardImageReady={clipboardImageReady}
             mode={state.config.permissionMode}
             vimEnabled={state.config.vim === true}
+            onVimModeChange={handleVimModeChange}
             enabledSkillIds={enabledSkillIds}
             onToggleSkill={toggleSkillEnabled}
             onPopupOpenChange={handlePopupOpenChange}
@@ -271,6 +287,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
           rateLimits={state.rateLimits}
           capabilities={state.backendCapabilities}
           turnStatus={state.turnStatus}
+          gitRefreshKey={gitRefreshKey}
           planTitle={footerPlanTitle}
           columns={columns}
           rowRef={footerRowRef}

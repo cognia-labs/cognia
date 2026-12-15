@@ -14,7 +14,17 @@ export const prCommand: CommandDescriptor = {
   category: "cognia",
   handler: rt("pr", "run"),
   subcommands: [
-    { name: "apply", description: "open the draft PR with gh", handler: rt("pr", "apply") },
-    { name: "cancel", description: "discard the pending PR draft", handler: rt("pr", "cancel") },
+    {
+      name: "apply",
+      description: "open the draft PR with gh",
+      hidden: true,
+      handler: rt("pr", "apply"),
+    },
+    {
+      name: "cancel",
+      description: "discard the pending PR draft",
+      hidden: true,
+      handler: rt("pr", "cancel"),
+    },
   ],
 }

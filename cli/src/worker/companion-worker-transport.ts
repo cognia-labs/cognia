@@ -139,6 +139,10 @@ class PinnedHttpsAgent extends https.Agent {
       }
     })
     socket.once("error", settle)
+    socket.once("close", () => {
+      if (!settled)
+        settle(new HostConnectError("Socket closed before TLS handshake", "COGNIA_CONNECT_FAILED"))
+    })
     return callback ? undefined : socket
   }
 }

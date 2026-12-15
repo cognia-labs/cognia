@@ -1,4 +1,3 @@
-import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
 /** Node adapter for the headless PluginManager lifecycle. */
 
 import { loggers } from "@cognia/logging"
@@ -13,8 +12,13 @@ import {
 import { packageOwnerOf, replacePluginPackage } from "@/lib/plugin/lifecycle/replace-package"
 import type { PluginManifest, PluginStatus } from "@/types/plugin"
 
-import { defaultDiscoverDiskPlugins, type DiskPluginEntry } from "../plugin/host"
 import {
+  defaultDiscoverDiskPlugins,
+  registerDiskPlugins,
+  type DiskPluginEntry,
+} from "../plugin/host"
+import {
+  disabledDiskPlugins,
   ensurePluginRuntime,
   pluginDiscoveryRoots,
   stopPluginRuntime,
@@ -36,7 +40,7 @@ interface PluginManagerLifecycle {
 }
 
 interface PluginStoreLifecycle {
-  plugins: Record<string, { status: string }>
+  plugins: Record<string, { status: string; manifest?: PluginManifest }>
   uninstallPlugin(
     id: string,
     options: { skipFileRemoval: boolean; viaManager: boolean }
@@ -56,6 +60,7 @@ function isRunnableInNodeBrain(entry: DiskPluginEntry): boolean {
 export interface NodePluginRuntimeDeps {
   ensure?: () => Promise<PluginRuntimeResult>
   discover?: () => Promise<DiskPluginEntry[]>
+  disabled?: () => Set<string>
   manager?: () => Promise<PluginManagerLifecycle>
   store?: () => Promise<PluginStoreLifecycle>
   dispose?: () => Promise<void> | void
@@ -155,40 +160,29 @@ export function createNodePluginRuntimeAdapter(
         throw new Error(result.error || "PluginManager bootstrap failed")
       }
       withdrawRegistration = provideHeadlessPackageRegistration(register)
-      // The shared CLI bootstrap already registers frontend entries. Native
-      // entries were intentionally skipped by its standalone-CLI filter. In
-      // the supervised brain the service transport provides their real
-      // WASM/Python hosts, so project and activate them now. Hybrid is included
-      // because both halves transition through one PluginManager lifecycle.
-      const nativeEntries = (await discover()).filter(
-        (entry) =>
-          entry.manifest.type === "wasm" ||
-          entry.manifest.type === "python" ||
-          entry.manifest.type === "hybrid" ||
-          entry.manifest.type === "vscode-extension"
-      )
-      const byId = new Map(nativeEntries.map((entry) => [entry.id, entry]))
-      const { order } = resolveLoadOrder(
-        nativeEntries.map((entry) => ({
-          id: entry.id,
-          version: entry.manifest.version,
-          dependencies: entry.manifest.dependencies,
-          optionalDependencies: entry.manifest.optionalDependencies,
-          status: "installed" as const,
-        }))
-      )
-      const orderedIds = [
-        ...order,
-        ...nativeEntries.map((e) => e.id).filter((id) => !order.includes(id)),
-      ]
-      for (const id of orderedIds) {
-        if (!byId.has(id)) continue
-        try {
-          await reconcile({ action: "installed", pluginId: id })
-        } catch (error) {
-          loggers.plugin.error(`Headless plugin activation failed: ${id}`, error)
-        }
-      }
+      // Discover once and resolve dependencies across native and frontend entries.
+      // A later runtime-changed event still reads the current bytes from disk.
+      const manager = await getManager()
+      const store = await getStore()
+      await registerDiskPlugins({
+        manager: {
+          registerDiskPlugin: (manifest, dir) => manager.registerDiskPlugin(manifest, dir),
+          loadPlugin: (id) => manager.loadPlugin(id),
+          enablePlugin: (id, reason) => manager.enablePlugin(id, reason),
+          getPluginLifecycleState: (id) => manager.getPluginLifecycleState(id),
+          list: () =>
+            Object.entries(store.plugins).flatMap(([id, { manifest, status }]) =>
+              manifest ? [{ id, version: manifest.version, status }] : []
+            ),
+        },
+        discover: async () =>
+          (await discover())
+            .filter(isRunnableInNodeBrain)
+            .map((entry) => ({ ...entry, supported: true })),
+        disabled: (deps.disabled ?? disabledDiskPlugins)(),
+        reason: "headless-reconcile",
+        notify: (message) => loggers.plugin.error(message),
+      })
     },
 
     reconcile,

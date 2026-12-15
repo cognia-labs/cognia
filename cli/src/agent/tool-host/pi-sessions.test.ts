@@ -122,4 +122,48 @@ describe("listPiSessions", () => {
     ])
     expect(listPiSessions({ cwd: linkWork, agentDir: root }).map((r) => r.id)).toEqual(["id-big"])
   })
+
+  it("lists flat .jsonl sessions written directly inside custom sessionDir / PI_CODING_AGENT_SESSION_DIR", () => {
+    const customDir = scratch()
+    const cwdA = path.join(customDir, "work-a")
+    const cwdB = path.join(customDir, "work-b")
+    fs.writeFileSync(
+      path.join(customDir, "2026-01-01_flat-a.jsonl"),
+      JSON.stringify({ type: "session", version: 3, id: "flat-a", cwd: cwdA }) + "\n"
+    )
+    fs.writeFileSync(
+      path.join(customDir, "2026-01-01_flat-b.jsonl"),
+      JSON.stringify({ type: "session", version: 3, id: "flat-b", cwd: cwdB }) + "\n"
+    )
+
+    expect(listPiSessions({ cwd: cwdA, sessionDir: customDir }).map((r) => r.id)).toEqual([
+      "flat-a",
+    ])
+    expect(
+      listPiSessions({ sessionDir: customDir })
+        .map((r) => r.id)
+        .sort()
+    ).toEqual(["flat-a", "flat-b"])
+    expect(
+      listPiSessions({ cwd: cwdB, env: { PI_CODING_AGENT_SESSION_DIR: customDir } }).map(
+        (r) => r.id
+      )
+    ).toEqual(["flat-b"])
+
+    const explicitAgent = scratch()
+    const explicitSessionDir = path.join(explicitAgent, "sessions", "--work-a--")
+    fs.mkdirSync(explicitSessionDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(explicitSessionDir, "2026-01-01_agent-scoped.jsonl"),
+      JSON.stringify({ type: "session", version: 3, id: "agent-scoped", cwd: cwdA }) + "\n"
+    )
+    const prev = process.env.PI_CODING_AGENT_SESSION_DIR
+    process.env.PI_CODING_AGENT_SESSION_DIR = customDir
+    try {
+      expect(listPiSessions({ agentDir: explicitAgent }).map((r) => r.id)).toEqual(["agent-scoped"])
+    } finally {
+      if (prev === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+      else process.env.PI_CODING_AGENT_SESSION_DIR = prev
+    }
+  })
 })

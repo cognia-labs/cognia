@@ -10,8 +10,20 @@
  */
 import { collapsePaste, PASTE_CHAR_THRESHOLD } from "@/lib/paste-collapse"
 
-import { formatLogTime, levelLabel } from "./mcp-log-model"
+import {
+  LOG_LEVEL_FILTERS,
+  countLogLevels,
+  cycleFilterValue,
+  describeLogFilterParts,
+  filterLogEntries,
+  formatEntriesForCopy,
+  formatLogLine,
+  nextLevelFilter,
+  type LogLevelFilter,
+} from "./mcp-log-model"
 import type { LogChannel, LogEntry, McpLogEntry, McpLogLevel, TuiAction } from "../state/types"
+
+export { LOG_LEVEL_FILTERS, nextLevelFilter, type LogLevelFilter }
 
 /**
  * Max characters kept per captured line. An ACP agent's JSON-RPC frame arrives
@@ -30,11 +42,7 @@ export const MAX_INJECT_ROWS = 200
 /** Line count above which an injected block collapses to a paste placeholder. */
 export const LOG_PASTE_LINE_THRESHOLD = 4
 
-export type LogLevelFilter = McpLogLevel | "all"
 export type LogChannelFilter = LogChannel | "all"
-
-/** Level filter options, in cycle order (`all` first). */
-export const LOG_LEVEL_FILTERS: LogLevelFilter[] = ["all", "error", "warn", "info", "debug"]
 
 /** Every channel, in a stable display order (used for the header chips). */
 export const LOG_CHANNELS: LogChannel[] = ["mcp", "agent", "sidecar", "system"]
@@ -129,13 +137,12 @@ export function mergeLogSources(logs: LogEntry[], mcpLogs: McpLogEntry[]): LogEn
  * memos keep their identity.
  */
 export function filterLogs(entries: LogEntry[], filter: LogFilter): LogEntry[] {
-  const q = filter.query.trim().toLowerCase()
-  if (!q && filter.level === "all" && filter.channel === "all") return entries
-  return entries.filter((e) => {
-    if (filter.level !== "all" && e.level !== filter.level) return false
-    if (filter.channel !== "all" && e.channel !== filter.channel) return false
-    if (q && !`${e.message} ${e.origin ?? ""}`.toLowerCase().includes(q)) return false
-    return true
+  return filterLogEntries(entries, {
+    query: filter.query,
+    level: filter.level,
+    scope: filter.channel,
+    scopeOf: (e) => e.channel,
+    searchTextOf: (e) => `${e.message} ${e.origin ?? ""}`,
   })
 }
 
@@ -146,17 +153,14 @@ export interface LogCounts {
 }
 
 /**
- * Per-level and per-channel tallies in ONE pass. Deliberately independent of
- * the active filter so the panel can memoize it on `entries` alone — tallying
- * on every keystroke of the query would re-walk the whole buffer for nothing.
+ * Per-level and per-channel tallies. Deliberately independent of the active
+ * filter so the panel can memoize it on `entries` alone — tallying on every
+ * keystroke of the query would re-walk the whole buffer for nothing.
  */
 export function logCounts(entries: LogEntry[]): LogCounts {
-  const levels: Record<McpLogLevel, number> = { error: 0, warn: 0, info: 0, debug: 0 }
+  const levels = countLogLevels(entries)
   const channels: Record<LogChannel, number> = { mcp: 0, agent: 0, sidecar: 0, system: 0 }
-  for (const e of entries) {
-    levels[e.level]++
-    channels[e.channel]++
-  }
+  for (const e of entries) channels[e.channel]++
   return { levels, channels, total: entries.length }
 }
 
@@ -167,12 +171,6 @@ export function presentChannels(entries: LogEntry[]): LogChannel[] {
   return LOG_CHANNELS.filter((c) => seen.has(c))
 }
 
-/** Advance the level filter to the next value in the cycle. */
-export function nextLevelFilter(current: LogLevelFilter): LogLevelFilter {
-  const i = LOG_LEVEL_FILTERS.indexOf(current)
-  return LOG_LEVEL_FILTERS[(i + 1) % LOG_LEVEL_FILTERS.length]
-}
-
 /**
  * Advance the channel filter over `["all", ...presentChannels]`. Falls back to
  * `all` when the current selection has aged out of the buffer.
@@ -181,19 +179,20 @@ export function nextChannelFilter(
   current: LogChannelFilter,
   entries: LogEntry[]
 ): LogChannelFilter {
-  const cycle: LogChannelFilter[] = ["all", ...presentChannels(entries)]
-  const i = cycle.indexOf(current)
-  if (i === -1) return "all"
-  return cycle[(i + 1) % cycle.length]
+  return cycleFilterValue(current, presentChannels(entries))
 }
 
 /** One-line summary of the active filter, shown in the header. */
 export function describeLogFilter(filter: LogFilter, total: number, shown: number): string {
-  const bits: string[] = [`${shown}/${total}`]
-  if (filter.channel !== "all") bits.push(`channel:${filter.channel}`)
-  if (filter.level !== "all") bits.push(`level:${filter.level}`)
-  if (filter.query.trim()) bits.push(`“${filter.query.trim()}”`)
-  return bits.join(" · ")
+  return describeLogFilterParts(
+    total,
+    shown,
+    [
+      filter.channel !== "all" ? `channel:${filter.channel}` : null,
+      filter.level !== "all" ? `level:${filter.level}` : null,
+    ],
+    filter.query
+  )
 }
 
 /** `[mcp/github]` — the channel plus its within-channel origin, when known. */
@@ -203,12 +202,12 @@ export function channelLabel(entry: LogEntry): string {
 
 /** One row's plain-text form (clipboard / injection / non-coloured contexts). */
 export function formatLogRowText(entry: LogEntry): string {
-  return `${formatLogTime(entry.ts)} ${levelLabel(entry.level).trim()} ${channelLabel(entry)} ${entry.message}`
+  return formatLogLine(entry, channelLabel(entry))
 }
 
 /** Join rows into a copy-to-clipboard blob. */
 export function formatLogsForCopy(entries: LogEntry[]): string {
-  return entries.map(formatLogRowText).join("\n")
+  return formatEntriesForCopy(entries, formatLogRowText)
 }
 
 export interface LogInjection {

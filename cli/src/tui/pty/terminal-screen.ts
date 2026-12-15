@@ -39,6 +39,8 @@ export class TerminalScreen {
   cursorVisible = true
   /** Mouse tracking modes the app has turned on and not turned off. */
   readonly mouseModes = new Set<string>()
+  /** Captured OSC payloads (OSC 0/8/9/52/99/777) for protocol assertions (P74). */
+  readonly oscLog: string[] = []
 
   constructor(private options: TerminalScreenOptions) {
     this.reset()
@@ -172,13 +174,17 @@ export class TerminalScreen {
       return match[0].length + 1
     }
     if (next === "]") {
-      // OSC. Terminated by BEL or ST. The payload is metadata (window title,
-      // OSC-8 hyperlink target), never visible text, so it is dropped whole.
+      // OSC. Terminated by BEL or ST. Capture payload for protocol assertions
+      // (OSC 0/8/9/52/99/777) while keeping it out of visible text cells (P74).
       const rest = data.slice(start)
       const bel = rest.indexOf(BEL)
       const st = rest.indexOf(`${ESC}\\`)
       if (bel === -1 && st === -1) return -1
-      if (bel !== -1 && (st === -1 || bel < st)) return bel + 1
+      if (bel !== -1 && (st === -1 || bel < st)) {
+        this.oscLog.push(rest.slice(2, bel))
+        return bel + 1
+      }
+      this.oscLog.push(rest.slice(2, st))
       return st + 2
     }
     // Two-character escapes such as the charset selectors Ink's reset emits.

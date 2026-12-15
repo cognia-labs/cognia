@@ -29,10 +29,11 @@
 import type { AppSettings, ChatSession, SendOptions } from "@cognia/agent-config-types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
-import { resolveSendOptions, type BuildOptionsContext } from "@/lib/claude/build-options"
+import type { BuildOptionsContext } from "@/lib/claude/build-options"
 import { getSession } from "@/lib/db/sessions"
 import type { InlineCompleteFn, InlineStreamFn } from "@/lib/chat/completion/inline/ai-provider"
 
+import { lockdownTextOptions } from "../../agent/generate-text"
 import { runHeadlessTurn } from "../../agent/run"
 import { createPermissionGate } from "../../agent/permission-gate"
 import { ensureCliDb } from "../../db/bootstrap"
@@ -75,6 +76,14 @@ export interface TuiInlineCompleteDeps {
  */
 export type TuiInlineCompleteFn = InlineCompleteFn & { stream?: InlineStreamFn }
 
+/** Monotonic counter bumped whenever stored provider credentials change so
+ * cached `null` LLM clients retry automatically without restarting CLI (P32). */
+let credentialVersion = 0
+
+export function bumpInlineCompleteCredentialVersion(): void {
+  credentialVersion += 1
+}
+
 export function createTuiInlineComplete(deps: TuiInlineCompleteDeps): TuiInlineCompleteFn {
   const ensureDb = deps.ensureDb ?? (() => ensureCliDb())
   const loadSession = deps.getSession ?? getSession
@@ -91,6 +100,7 @@ export function createTuiInlineComplete(deps: TuiInlineCompleteDeps): TuiInlineC
       }))
 
   let clientPromise: Promise<LlmClient | null> | null = null
+  let cachedVersion = -1
 
   async function resolveClient(): Promise<LlmClient | null> {
     await ensureDb()
@@ -100,11 +110,18 @@ export function createTuiInlineComplete(deps: TuiInlineCompleteDeps): TuiInlineC
   }
 
   function getClient(): Promise<LlmClient | null> {
-    // Cache ordinary unavailability, but allow a failed resolution to recover on retry.
-    clientPromise ??= resolveClient().catch((error) => {
+    // Cache ordinary unavailability per credential version so keystrokes don't
+    // re-hit Dexie, while saving a new API key mid-session invalidates it (P32).
+    if (clientPromise && cachedVersion !== credentialVersion) {
       clientPromise = null
-      throw error
-    })
+    }
+    if (!clientPromise) {
+      cachedVersion = credentialVersion
+      clientPromise = resolveClient().catch((error) => {
+        clientPromise = null
+        throw error
+      })
+    }
     return clientPromise
   }
 
@@ -154,15 +171,13 @@ export function isAgentSuggestEnabled(config: ResolvedConfig): boolean {
  */
 export async function lockdownCompletionOptions(
   ctx: BuildOptionsContext,
-  resolve: (ctx: BuildOptionsContext) => Promise<SendOptions> = resolveSendOptions
+  resolve?: (ctx: BuildOptionsContext) => Promise<SendOptions>
 ): Promise<SendOptions> {
-  const opts = await resolve(ctx)
+  const opts = await lockdownTextOptions(ctx, resolve)
   return {
     ...opts,
     toolSurface: "none",
-    allowedTools: [],
     mcpServers: {},
-    permissionMode: "bypassPermissions",
     maxTurns: 1,
   }
 }
@@ -193,10 +208,10 @@ export function createTuiAgentComplete(deps: TuiAgentCompleteDeps): InlineComple
   return async ({ system, prompt, signal }) => {
     if (signal.aborted) return null
     const result = await runTurn({
-      config: deps.config,
-      // `system` fully replaces the agent's prompt: this turn is a completion
-      // engine, not the assistant answering.
-      prompt: `${system}\n\n${prompt}`,
+      config: { ...deps.config, systemPrompt: system },
+      // Pass `system` through the system-prompt channel rather than gluing it
+      // onto the user prompt (P32).
+      prompt,
       gate: createPermissionGate({ yes: false }),
       resolveOptions: (ctx: BuildOptionsContext) => lockdownCompletionOptions(ctx),
       timeoutMs: AGENT_TURN_TIMEOUT_MS,

@@ -81,6 +81,8 @@ export interface PiExtensionIntegrity {
   /** Expected SHA-256 of `cognia-pi-extension.ts`. */
   sha256: string
   shellGuardSha256?: string
+  /** Expected SHA-256 of `packages/agent-pi/src/subagent-models.ts` for unbundled source layouts. */
+  subagentModelsSha256?: string
 }
 
 export type PiExtensionVerdict =
@@ -124,12 +126,17 @@ export function verifyPiExtension(opts: VerifyPiExtensionOptions = {}): PiExtens
   )
 
   let shellGuardExpected: string | undefined
+  let subagentModelsExpected: string | undefined
   let expected: string | undefined
   try {
     const parsed = JSON.parse(readIntegrity(manifestPath)) as Partial<PiExtensionIntegrity>
     shellGuardExpected =
       typeof parsed.shellGuardSha256 === "string"
         ? parsed.shellGuardSha256.toLowerCase()
+        : undefined
+    subagentModelsExpected =
+      typeof parsed.subagentModelsSha256 === "string"
+        ? parsed.subagentModelsSha256.toLowerCase()
         : undefined
     expected = typeof parsed.sha256 === "string" ? parsed.sha256.toLowerCase() : undefined
   } catch {
@@ -138,6 +145,31 @@ export function verifyPiExtension(opts: VerifyPiExtensionOptions = {}): PiExtens
 
   if (!expected) return { status: "unpinned", path: resolved, sha256: actual }
   if (expected !== actual) return { status: "tampered", path: resolved, expected, actual }
+  if (subagentModelsExpected !== undefined) {
+    const subagentModelsPath = path.resolve(
+      path.dirname(resolved),
+      "..",
+      "..",
+      "packages",
+      "agent-pi",
+      "src",
+      "subagent-models.ts"
+    )
+    let subagentActual: string
+    try {
+      subagentActual = digestFile(subagentModelsPath, readFile)
+    } catch (error) {
+      return { status: "unreadable", path: subagentModelsPath, detail: String(error) }
+    }
+    if (subagentActual !== subagentModelsExpected) {
+      return {
+        status: "tampered",
+        path: subagentModelsPath,
+        expected: subagentModelsExpected,
+        actual: subagentActual,
+      }
+    }
+  }
   if (shellGuardExpected !== undefined) {
     const shellGuardPath = path.join(path.dirname(resolved), "cognia-pi-shell-guard.ts")
     let guardActual: string

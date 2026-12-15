@@ -86,6 +86,7 @@ let turnsTaken = 0
 
 const createSession: CreateSession = (params) => {
   marker("SESSION-CREATE")
+  if (params.config.agentMode) marker(`SESSION-MODE ${params.config.agentMode}`)
   const session = scripted(params)
   return {
     ...session,

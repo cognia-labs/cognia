@@ -121,7 +121,7 @@ function messageOf(error: unknown): string {
 export function readLayer(
   source: HookLayerSource,
   file: string,
-  settingsFs: SettingsFs
+  settingsFs: Pick<SettingsFs, "readFile">
 ): HookLayer | null {
   let text: string | null
   try {

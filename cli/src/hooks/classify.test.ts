@@ -28,7 +28,7 @@ describe("classifyEvent", () => {
       isError: true,
     }
     const out = classifyEvent(ev)
-    expect(out?.event).toBe("PostToolUse")
+    expect(out?.event).toBe("PostToolUseFailure")
     expect(out?.fields).not.toHaveProperty("tool_input")
     expect(out?.fields.is_error).toBe(true)
   })

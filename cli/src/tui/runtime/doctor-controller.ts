@@ -22,6 +22,8 @@ import {
 
 import { listCredentialProviders } from "../../config/credentials"
 import { providerAuthMode } from "../commands/builtins"
+import { countProfileSupport } from "../format/provider"
+import { backendIdentity } from "./backend-identity"
 import { resolveActiveModel } from "../../config/active-model"
 import { commandExists } from "../../runtime/external/node-backend"
 import {
@@ -74,15 +76,7 @@ export function collectProviderOperationsFacts(
   config: ResolvedConfig,
   profileOf: (providerId: string) => ProviderOperationProfile = defaultOperationProfile(config)
 ): ProviderOperationsFacts {
-  const profile = profileOf(config.provider)
-  let served = 0
-  let unsupported = 0
-  let unknown = 0
-  for (const cell of profile.cells) {
-    if (cell.support === "unsupported") unsupported += 1
-    else if (cell.support === "unknown") unknown += 1
-    else served += 1
-  }
+  const { served, unsupported, unknown } = countProfileSupport(profileOf(config.provider))
   return {
     contractVersion: PROVIDER_OPERATION_MANIFEST.schemaVersion,
     operations: PROVIDER_OPERATION_MANIFEST.operations.length,
@@ -181,17 +175,19 @@ export function collectDoctorFacts(deps: DoctorDeps): DoctorFacts {
   const credentialed = (deps.listCredentialed ?? listCredentialProviders)(deps.home)
   const exists = deps.fileExists ?? ((p) => fs.existsSync(p))
   const catalog = (deps.modelCatalog ?? catalogModelIds)(cfg.provider)
-  // The model that will actually be dispatched (active provider's resolved
-  // model), not the legacy top-level pin that can hold another provider's id.
-  const activeModel = resolveActiveModel(cfg)
+  const backend = cfg.agentBackend ?? "builtin"
+  const identity = backend !== "builtin" ? backendIdentity(cfg) : null
+  const activeModel = identity ? identity.model : resolveActiveModel(cfg)
   const dbSnapshotPath = path.join(deps.home, "db.json")
   return {
     version: deps.version,
-    agentBackend: cfg.agentBackend ?? "builtin",
-    provider: cfg.provider,
+    agentBackend: backend,
+    provider: identity ? identity.provider : cfg.provider,
     model: activeModel ?? "default",
-    auth: providerAuthMode(cfg, cfg.provider),
-    modelValid: !activeModel || catalog.length === 0 || catalog.includes(activeModel),
+    auth: identity ? "external backend" : providerAuthMode(cfg, cfg.provider),
+    modelValid: identity
+      ? true
+      : !activeModel || catalog.length === 0 || catalog.includes(activeModel),
     credentialedProviders: credentialed,
     cwd: cfg.cwd,
     dbSnapshotExists: exists(dbSnapshotPath),
@@ -208,7 +204,12 @@ function collectCrashLogFacts(
   deps: DoctorReportDeps
 ): Pick<
   DoctorReport,
-  "crashReportsDir" | "logsDir" | "crashReportCount" | "latestCrash" | "logDirBytes"
+  | "crashReportsDir"
+  | "logsDir"
+  | "crashReportCount"
+  | "latestCrash"
+  | "recentCrashes"
+  | "logDirBytes"
 > {
   const dirs: CrashLogDirs = resolveCrashLogDirs(deps.os.platform(), deps.env, deps.os.homedir())
   const fs = deps.crashLogFs ?? nodeCrashLogFs
@@ -218,6 +219,7 @@ function collectCrashLogFacts(
       crashReportsDir: dirs.crashReportsDir,
       logsDir: dirs.logsDir,
       crashReportCount: 0,
+      recentCrashes: [],
       logDirBytes: 0,
     }
   }
@@ -228,6 +230,7 @@ function collectCrashLogFacts(
     logsDir: dirs.logsDir,
     crashReportCount: reports.length,
     latestCrash: reports[0],
+    recentCrashes: reports.slice(0, 20),
     logDirBytes: sumLogDirBytes(dirs.logsDir, fs),
   }
 }
@@ -280,11 +283,15 @@ export async function runDoctor(deps: DoctorReportDeps): Promise<void> {
       report.agentBackend === "codex"
         ? await resolvePreferredCodexExecutablePresetId()
         : report.agentBackend
-    const command = getPresetConfig(presetId)?.process?.command
+    const preset = getPresetConfig(presetId)
+    const command = preset?.process?.command
     report.externalAgentCommand = command
+    // Managed/service presets (e.g. deepseek-harness, opencode-v2-service) run
+    // without a standalone `process.command` binary — treat them as available
+    // when the preset itself exists rather than reporting a false negative (P56).
     report.externalAgentAvailable = command
       ? await (deps.checkExternalCommand ?? commandExists)(command)
-      : false
+      : preset != null && (preset.process == null || "service" in preset)
     // The agent binary being on PATH is only half the story: every external
     // process is launched through the strict-sandbox launcher, so a missing
     // launcher (or an unsupported platform) fails every turn while the command

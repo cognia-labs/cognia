@@ -1,6 +1,6 @@
 /**
- * Discover user-authored custom slash commands from disk and register them as
- * CLI commands. Replicates the Rust `slash_commands_scan` (`src-tauri/src/files.rs`)
+ * Discover user-authored custom slash commands from disk and make them the
+ * active project's CLI commands. Replicates the Rust `slash_commands_scan` (`src-tauri/src/files.rs`)
  * for the standalone Node CLI (which can't call the Tauri command): scan the
  * `.claude/commands` and `.cognia/commands` dirs under the project and OS home,
  * parse YAML frontmatter, and treat the body as a prompt template.
@@ -9,13 +9,17 @@
  * (`$ARGUMENTS` / `$1..$9` filled from what the user typed), reusing the shared
  * pure `applyTemplate`. Collisions with a built-in command are skipped (never
  * throw), so a custom `goal.md` can't crash the TUI. CLI is English-only.
+ *
+ * Each project has its own set: the active pane installs its project's
+ * (`activateCustomCommands`), so `/review` expands the template of the project
+ * on screen, never one an earlier pane loaded.
  */
 import nodeFs from "node:fs/promises"
 import path from "node:path"
 import matter from "gray-matter"
 
 import { applyTemplate } from "@/lib/slash-commands/apply-template"
-import { getCommand, registerCommand } from "./registry"
+import { setProjectCommands } from "./registry"
 import type { CommandDescriptor } from "./types"
 
 /** The minimal fs surface discovery needs — injectable for tests. */
@@ -61,18 +65,16 @@ export interface LoadCustomCommandsOptions {
   fs?: CommandFs
 }
 
-export interface RegisterCustomCommandsOptions extends LoadCustomCommandsOptions {
-  /** Name-taken predicate (defaults to the live registry). Injected in tests. */
-  isTaken?: (name: string) => boolean
-}
-
-/** Commands dirs, project first so it wins a name collision. */
-function commandRoots(cwd: string, osHome: string): string[] {
+/** Commands dirs with scope tags (`project` first so it wins name collisions, P43). */
+function commandRoots(
+  cwd: string,
+  osHome: string
+): Array<{ dir: string; scope: "project" | "user" }> {
   return [
-    path.join(cwd, ".claude", "commands"),
-    path.join(cwd, ".cognia", "commands"),
-    path.join(osHome, ".claude", "commands"),
-    path.join(osHome, ".cognia", "commands"),
+    { dir: path.join(cwd, ".claude", "commands"), scope: "project" },
+    { dir: path.join(cwd, ".cognia", "commands"), scope: "project" },
+    { dir: path.join(osHome, ".claude", "commands"), scope: "user" },
+    { dir: path.join(osHome, ".cognia", "commands"), scope: "user" },
   ]
 }
 
@@ -103,7 +105,11 @@ function firstString(value: unknown): string | undefined {
 }
 
 /** Parse one command file into a descriptor, or null when unparseable. */
-function toDescriptor(name: string, raw: string): CommandDescriptor | null {
+function toDescriptor(
+  name: string,
+  raw: string,
+  scope: "project" | "user" = "project"
+): CommandDescriptor | null {
   let data: Record<string, unknown>
   let body: string
   try {
@@ -115,13 +121,18 @@ function toDescriptor(name: string, raw: string): CommandDescriptor | null {
   }
   const description = firstString(data.description) ?? "(custom command)"
   const argumentHint = firstString(data["argument-hint"])
-  const hidden = data["user-invocable"] === false || data["disable-model-invocation"] === true
+  // Only `user-invocable: false` hides a command from the user; `disable-model-invocation: true`
+  // restricts only the model's SlashCommand tool and must remain user-visible (P43).
+  const hidden = data["user-invocable"] === false
   return {
     name,
     description,
     category: "custom",
     ...(argumentHint ? { argumentHint } : {}),
     ...(hidden ? { hidden: true } : {}),
+    // Non-enumerable scope tag so `setProjectCommands` can namespace builtin
+    // collisions as `project:<name>` / `user:<name>` without polluting descriptor shape.
+    ...(scope ? ({ ["__scope" as string]: scope } as Record<string, unknown>) : {}),
     handler: (ctx) => ({ kind: "send", prompt: applyTemplate(body, ctx.args) }),
   }
 }
@@ -132,7 +143,7 @@ export async function loadCustomCommandDescriptors(
 ): Promise<CommandDescriptor[]> {
   const fs = opts.fs ?? defaultFs
   const byName = new Map<string, CommandDescriptor>()
-  for (const root of commandRoots(opts.cwd, opts.osHome)) {
+  for (const { dir: root, scope } of commandRoots(opts.cwd, opts.osHome)) {
     if (!(await fs.exists(root))) continue
     const files = await walkMarkdown(fs, root, 0)
     files.sort()
@@ -145,42 +156,53 @@ export async function loadCustomCommandDescriptors(
       } catch {
         continue // unreadable — skip
       }
-      const descriptor = toDescriptor(name, raw)
+      const descriptor = toDescriptor(name, raw, scope)
       if (descriptor) byName.set(name, descriptor)
     }
   }
   return [...byName.values()]
 }
 
-let registered = false
+/** Each project's commands, read once per process (by project and home). */
+const ready = new Map<string, CommandDescriptor[]>()
+const scanning = new Map<string, Promise<CommandDescriptor[]>>()
+let wanted: string | undefined
 
 /**
- * Discover + register custom commands. Idempotent (guarded), and per-descriptor
- * it registers only when the name is free — a custom command that collides with a
- * built-in is skipped rather than throwing the registry's duplicate error.
- * Returns the descriptors actually registered.
+ * Make the commands of the project at `cwd` the ones slash commands resolve
+ * to, replacing the previous project's at once (a project not read yet has
+ * none until its scan lands). A scan that lands after another project was
+ * activated is kept for later but not installed. Returns the commands that
+ * took effect.
  */
-export async function registerCustomCommands(
-  opts: RegisterCustomCommandsOptions
+export async function activateCustomCommands(
+  opts: LoadCustomCommandsOptions
 ): Promise<CommandDescriptor[]> {
-  if (registered) return []
-  registered = true
-  const isTaken = opts.isTaken ?? ((name: string) => getCommand(name) !== undefined)
-  const descriptors = await loadCustomCommandDescriptors(opts)
-  const added: CommandDescriptor[] = []
-  for (const descriptor of descriptors) {
-    if (isTaken(descriptor.name)) continue
-    try {
-      registerCommand(descriptor)
-      added.push(descriptor)
-    } catch {
-      // lost a race to another registrant — skip
-    }
+  const key = JSON.stringify([opts.cwd, opts.osHome])
+  wanted = key
+  const known = ready.get(key)
+  if (known) return setProjectCommands(known)
+  setProjectCommands([])
+  let scan = scanning.get(key)
+  if (!scan) {
+    scan = loadCustomCommandDescriptors(opts).finally(() => scanning.delete(key))
+    scanning.set(key, scan)
   }
-  return added
+  const descriptors = await scan
+  ready.set(key, descriptors)
+  if (wanted !== key) return []
+  return setProjectCommands(descriptors)
 }
 
-/** Test-only: allow re-registration after a registry reset. */
+/** Clear cached custom-command scans so `/reload` picks up edits from disk (P43/P45). */
+export function invalidateCustomCommandsCache(): void {
+  ready.clear()
+  scanning.clear()
+}
+
+/** Test-only: forget every project's commands. */
 export function __resetCustomCommandsForTesting(): void {
-  registered = false
+  invalidateCustomCommandsCache()
+  wanted = undefined
+  setProjectCommands([])
 }

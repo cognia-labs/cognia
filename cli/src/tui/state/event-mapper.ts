@@ -12,6 +12,11 @@ import {
 } from "@cognia/agent-config-types/agent-execution"
 
 import type { PermissionRequestEvent } from "@cognia/agent-config-types"
+import type {
+  HostStateSnapshot,
+  HostStateMutation,
+  HostStateDecision,
+} from "@cognia/agent-config-types/host-state"
 import type { TuiAction } from "./types"
 import { validateContentPart } from "../render/content-part-policy"
 import {
@@ -95,59 +100,110 @@ export function toolCallKey(toolName: string, input: Record<string, unknown>): s
   return `${toolName}:${serialized}`
 }
 
+type UsageAction = Extract<TuiAction, { type: "SET_USAGE" }>
+type CompactAction = Extract<TuiAction, { type: "COMPACT_BOUNDARY" }>
+
+function mapTextDelta(delta: string): TuiAction[] {
+  return delta ? [{ type: "INFLIGHT_TEXT", delta }] : []
+}
+
+function mapThinkingDelta(delta: string): TuiAction[] {
+  return delta ? [{ type: "INFLIGHT_THINKING", delta }] : []
+}
+
+function mapToolCall(
+  callId: string | undefined,
+  toolName: string,
+  input: Record<string, unknown>
+): TuiAction[] {
+  return [
+    {
+      type: "TOOL_CALL",
+      // Prefer the SDK's stable `tool_use` id: it pairs a result exactly and,
+      // unlike name+input, keeps two concurrent calls with identical args
+      // distinct. Fall back to name+input when the provider gives no id.
+      callKey: callId ?? toolCallKey(toolName, input),
+      toolName,
+      input,
+    },
+  ]
+}
+
+function mapToolResult(
+  callId: string | undefined,
+  toolName: string,
+  input: Record<string, unknown> | undefined,
+  result: unknown,
+  isError?: boolean
+): TuiAction[] {
+  return [
+    {
+      type: "TOOL_RESULT",
+      toolName,
+      ...(input ? { input } : {}),
+      ...(callId ? { callKey: callId } : {}),
+      result,
+      ...(isError ? { isError: true } : {}),
+    },
+  ]
+}
+
+function mapUsageEvent(
+  partial: boolean | undefined,
+  used: unknown,
+  size: unknown,
+  fullUsage: UsageAction["usage"]
+): TuiAction[] {
+  if (partial) {
+    const usedNum = Number(used)
+    const sizeNum = Number(size)
+    return Number.isFinite(usedNum) && Number.isFinite(sizeNum) && sizeNum > 0
+      ? [{ type: "SET_CONTEXT_USAGE", used: usedNum, size: sizeNum }]
+      : []
+  }
+  return [{ type: "SET_USAGE", usage: fullUsage }]
+}
+
+function mapCompactEvent(
+  trigger: CompactAction["trigger"],
+  preTokens: CompactAction["preTokens"],
+  postTokens: CompactAction["postTokens"]
+): TuiAction[] {
+  return [
+    {
+      type: "COMPACT_BOUNDARY",
+      trigger,
+      preTokens,
+      postTokens,
+    },
+  ]
+}
+
 export function captureEventToActions(event: CaptureStreamEvent): TuiAction[] {
   switch (event.type) {
     case "text-delta":
-      return event.delta.length > 0 ? [{ type: "INFLIGHT_TEXT", delta: event.delta }] : []
+      return mapTextDelta(event.delta)
     case "thinking-delta":
-      return event.delta.length > 0 ? [{ type: "INFLIGHT_THINKING", delta: event.delta }] : []
+      return mapThinkingDelta(event.delta)
     case "tool-call":
-      return [
-        {
-          type: "TOOL_CALL",
-          // Prefer the SDK's stable `tool_use` id: it pairs a result exactly and,
-          // unlike name+input, keeps two concurrent calls with identical args
-          // distinct. Fall back to name+input when the provider gives no id.
-          callKey: event.id ?? toolCallKey(event.toolName, event.input),
-          toolName: event.toolName,
-          input: event.input,
-        },
-      ]
+      return mapToolCall(event.id, event.toolName, event.input)
     case "tool-result": {
       // Same correlation key the TOOL_CALL used, so the reducer pairs them
       // exactly: the `tool_use_id` when present, else name+input when the result
       // carries its originating input. Absent both ⇒ no callKey (nameless result).
       const callKey =
         event.id ?? (event.input ? toolCallKey(event.toolName, event.input) : undefined)
-      return [
-        {
-          type: "TOOL_RESULT",
-          toolName: event.toolName,
-          ...(event.input ? { input: event.input } : {}),
-          ...(callKey ? { callKey } : {}),
-          result: event.result,
-          ...(event.isError ? { isError: true } : {}),
-        },
-      ]
+      return mapToolResult(callKey, event.toolName, event.input, event.result, event.isError)
     }
     case "usage":
-      if (event.partial) {
-        const used = Number(event.usage.contextTokens)
-        const size = Number(event.usage.contextWindow)
-        return Number.isFinite(used) && Number.isFinite(size) && size > 0
-          ? [{ type: "SET_CONTEXT_USAGE", used, size }]
-          : []
-      }
-      return [{ type: "SET_USAGE", usage: event.usage }]
+      return mapUsageEvent(
+        event.partial,
+        event.usage.contextTokens,
+        event.usage.contextWindow,
+        event.usage
+      )
     case "compact":
-      return [
-        {
-          type: "COMPACT_BOUNDARY",
-          trigger: event.trigger,
-          preTokens: event.preTokens,
-          postTokens: event.postTokens,
-        },
-      ]
+      return mapCompactEvent(event.trigger, event.preTokens, event.postTokens)
     default:
       return []
   }
@@ -383,9 +439,9 @@ export function canonicalEnvelopeToActions(
         },
       ]
     case "text-delta":
-      return event.delta ? [{ type: "INFLIGHT_TEXT", delta: event.delta }] : []
+      return mapTextDelta(event.delta)
     case "thinking-delta":
-      return event.delta ? [{ type: "INFLIGHT_THINKING", delta: event.delta }] : []
+      return mapThinkingDelta(event.delta)
     case "commentary-delta":
       return event.delta || event.done
         ? [
@@ -426,57 +482,33 @@ export function canonicalEnvelopeToActions(
             },
           ]
     case "tool-call":
-      return [
-        {
-          // A canonical tool-call is still a real ordering boundary. Mapping it
-          // to TOOL_UPDATE left the preceding assistant text in `inflight`, so
-          // every tool card rendered first and all prose was committed at turn
-          // end. The reducer makes repeated snapshots idempotent by callKey and
-          // enriches their input in place.
-          type: "TOOL_CALL",
-          callKey: event.toolCallId ?? toolCallKey(event.toolName, event.input),
-          toolName: event.toolName,
-          input: event.input,
-        },
-      ]
+      // A canonical tool-call is still a real ordering boundary. Mapping it
+      // to TOOL_UPDATE left the preceding assistant text in `inflight`, so
+      // every tool card rendered first and all prose was committed at turn
+      // end. The reducer makes repeated snapshots idempotent by callKey and
+      // enriches their input in place.
+      return mapToolCall(event.toolCallId, event.toolName, event.input)
     case "tool-result":
-      return [
-        {
-          type: "TOOL_RESULT",
-          toolName: event.toolName,
-          ...(event.toolCallId ? { callKey: event.toolCallId } : {}),
-          ...(event.input ? { input: event.input } : {}),
-          result: event.result,
-          ...(event.isError ? { isError: true } : {}),
-        },
-      ]
-    case "usage": {
+      return mapToolResult(
+        event.toolCallId,
+        event.toolName,
+        event.input,
+        event.result,
+        event.isError
+      )
+    case "usage":
       // Live occupancy arrives as `used`/`size`, or as the capture stream's
-      // `contextTokens`/`contextWindow` (external agents).
-      const used = Number(event.usage.used ?? event.usage.contextTokens)
-      const size = Number(event.usage.size ?? event.usage.contextWindow)
-      return event.partial
-        ? Number.isFinite(used) && Number.isFinite(size) && size > 0
-          ? [{ type: "SET_CONTEXT_USAGE", used, size }]
-          : []
-        : [
-            {
-              type: "SET_USAGE",
-              // The built-in sidecar's block is snake_case; reading it as
-              // UsageInfo showed every completed turn as 0 tokens.
-              usage: usageInfoFromRecord(event.usage) ?? {},
-            },
-          ]
-    }
+      // `contextTokens`/`contextWindow` (external agents). The built-in
+      // sidecar's block is snake_case; reading it as UsageInfo showed every
+      // completed turn as 0 tokens.
+      return mapUsageEvent(
+        event.partial,
+        event.usage.used ?? event.usage.contextTokens,
+        event.usage.size ?? event.usage.contextWindow,
+        usageInfoFromRecord(event.usage) ?? {}
+      )
     case "compact":
-      return [
-        {
-          type: "COMPACT_BOUNDARY",
-          trigger: event.trigger,
-          preTokens: event.preTokens ?? 0,
-          postTokens: event.postTokens ?? 0,
-        },
-      ]
+      return mapCompactEvent(event.trigger, event.preTokens ?? 0, event.postTokens ?? 0)
     case "activity":
       // The runtime's live phase belongs on the status line, not in a toast —
       // "requesting"/"compacting" fire per request and would spam the stack.
@@ -535,5 +567,221 @@ export function canonicalEnvelopeToActions(
         },
       ]
     }
+  }
+}
+
+/**
+ * Reconcile TUI approval state from a HostState session snapshot (used on
+ * initial attach and after an agent-event gap resync so approvals opened or
+ * settled during a dropped window are reflected cleanly).
+ */
+export function hostStateSnapshotToActions(snapshot: HostStateSnapshot): TuiAction[] {
+  if (snapshot.state.kind !== "session") return []
+  const actions: TuiAction[] = []
+  const { sessionId, decisions } = snapshot.state
+  for (const decision of decisions) {
+    if (decision.kind !== "tool-approval") continue
+    if (
+      decision.status === "resolved" ||
+      decision.status === "expired" ||
+      decision.status === "interrupted"
+    ) {
+      actions.push({ type: "REMOTE_PERMISSION_RESOLVED", requestId: decision.requestId })
+    }
+  }
+  for (const decision of decisions) {
+    if (decision.kind === "tool-approval" && decision.status === "pending" && !decision.hostOnly)
+      actions.push(summaryPermission(sessionId, decision))
+  }
+  return actions
+}
+
+type PermissionOverlay = Extract<
+  Extract<TuiAction, { type: "OVERLAY_OPEN" }>["overlay"],
+  { kind: "permission" }
+>
+
+function summaryPermission(sessionId: string, decision: HostStateDecision) {
+  // The snapshot contains a label, never the full arguments. Only the
+  // matching canonical request can upgrade this to an actionable approval.
+  const req: PermissionRequestEvent = {
+    type: "permission_request",
+    sessionId,
+    requestId: decision.requestId,
+    toolUseID: decision.requestId,
+    toolName: decision.label ?? "tool",
+    input: {},
+    defaultToNo: true,
+    suppressAlwaysAllowRule: true,
+  }
+  const choices = permissionChoicesForRequest(req).filter((choice) => choice.value === "deny")
+  return { type: "OVERLAY_OPEN", overlay: { kind: "permission", req, choices, index: 0 } } as const
+}
+
+/** Keep the two independent subscriptions scoped to one attachment. */
+export function createAttachedProjection(dispatch: (action: TuiAction) => void) {
+  const pending = new Map<string, PermissionOverlay>()
+  const closed = new Set<string>()
+  let sessionId = ""
+  let turnId: string | undefined
+  let active = false
+  let finish: (() => void) | undefined
+  let currentAction: string | undefined
+  let optimisticPrompt: string | undefined
+  let lastSettled: string | undefined
+  const head = () => pending.values().next().value
+  const show = () => {
+    const overlay = head()
+    if (overlay) dispatch({ type: "OVERLAY_OPEN", overlay })
+  }
+  const resolve = (requestId: string) => {
+    closed.add(requestId)
+    const visible = head()?.req.requestId === requestId
+    pending.delete(requestId)
+    if (visible) {
+      dispatch({ type: "REMOTE_PERMISSION_RESOLVED", requestId })
+      show()
+    }
+  }
+  const request = (overlay: PermissionOverlay) => {
+    const id = overlay.req.requestId
+    if (closed.has(id)) return
+    pending.set(id, overlay)
+    if (head() === overlay) show()
+  }
+  const end = (action?: TuiAction) => {
+    if (action && active) dispatch(action)
+    if (turnId) lastSettled = turnId
+    turnId = undefined
+    active = false
+    currentAction = undefined
+    optimisticPrompt = undefined
+    finish?.()
+    finish = undefined
+  }
+  function start(id: string) {
+    if (id === lastSettled) return
+    turnId = id
+    if (!active) {
+      active = true
+      dispatch({ type: "TURN_START", prompt: "", echo: false })
+      show()
+    }
+  }
+  const settle = (turn: string, errorCode?: string) => {
+    if (turn === "completed")
+      end({
+        type: "TURN_COMMIT",
+        result: {
+          text: "",
+          messageId: turnId ?? currentAction ?? sessionId,
+          a2uiSurfaces: {},
+          a2uiSurfaceOrder: [],
+        },
+      })
+    else if (turn === "aborted") end({ type: "TURN_ABORTED" })
+    else end({ type: "TURN_ERROR", message: errorCode ?? turn })
+  }
+  return {
+    get turnId() {
+      return turnId
+    },
+    get busy() {
+      return active
+    },
+    get permission() {
+      return head()
+    },
+    resolve,
+    end,
+    begin(actionId: string, prompt: string) {
+      currentAction = actionId
+      optimisticPrompt = prompt
+      active = true
+      dispatch({ type: "TURN_START", prompt })
+      return new Promise<void>((done) => {
+        finish = done
+      })
+    },
+    snapshot(snapshot: HostStateSnapshot) {
+      const state = snapshot.state
+      if (state.kind !== "session") return
+      sessionId = state.sessionId
+      if (state.activeTurn) start(state.activeTurn.turnId)
+      else if (active && !state.queue.length) settle(state.turn, state.turnErrorCode)
+      const open = new Set(
+        state.decisions.filter((d) => d.status === "pending" && !d.hostOnly).map((d) => d.requestId)
+      )
+      for (const id of pending.keys()) if (!open.has(id)) resolve(id)
+      for (const d of state.decisions) if (!open.has(d.requestId)) resolve(d.requestId)
+      for (const action of hostStateSnapshotToActions(snapshot)) {
+        if (
+          action.type === "OVERLAY_OPEN" &&
+          action.overlay.kind === "permission" &&
+          !pending.has(action.overlay.req.requestId)
+        )
+          request(action.overlay)
+      }
+    },
+    mutation(mutation: HostStateMutation) {
+      switch (mutation.kind) {
+        case "turn.started":
+          start(mutation.turnId)
+          break
+        case "turn.settled":
+          settle(mutation.turn, mutation.errorCode)
+          break
+        case "message.dropped":
+          if (mutation.actionId === currentAction)
+            end({ type: "TURN_ERROR", message: mutation.errorCode })
+          break
+        case "decision.requested": {
+          const d = mutation.decision
+          if (d.kind !== "tool-approval") break
+          if (d.hostOnly || d.status !== "pending") resolve(d.requestId)
+          else if (!pending.has(d.requestId)) request(summaryPermission(sessionId, d).overlay)
+          break
+        }
+        case "decision.settled":
+        case "decision.responding":
+          resolve(mutation.requestId)
+          break
+      }
+    },
+    agent(envelope: AgentEventEnvelope) {
+      const event = envelope.event
+      if (event.kind === "permission-resolved") return resolve(event.requestId)
+      if (event.kind === "permission-request" && !event.input) {
+        if (!pending.has(event.requestId))
+          request(
+            summaryPermission(envelope.sessionId, {
+              kind: "tool-approval",
+              status: "pending",
+              requestedAt: 0,
+              requestId: event.requestId,
+              label: event.toolName,
+            }).overlay
+          )
+        return
+      }
+      if (event.kind === "lifecycle" && event.phase === "started") return start(envelope.turnId)
+      if (event.kind === "user-input" && event.text === optimisticPrompt) {
+        optimisticPrompt = undefined
+        return
+      }
+      for (const action of canonicalEnvelopeToActions(envelope, { autonomous: true })) {
+        if (action.type === "OVERLAY_OPEN" && action.overlay.kind === "permission")
+          request(action.overlay)
+        else if (
+          action.type === "TURN_COMMIT" ||
+          action.type === "TURN_ERROR" ||
+          action.type === "TURN_ABORTED"
+        ) {
+          if ((turnId && turnId !== envelope.turnId) || lastSettled === envelope.turnId) continue
+          turnId = envelope.turnId
+          end(action)
+        } else dispatch(action)
+      }
+    },
   }
 }

@@ -157,6 +157,27 @@ describe("StdioTransport — readiness", () => {
 })
 
 describe("StdioTransport — call → stdin", () => {
+  it("selects only subscribed SDK projections for each Claude send", async () => {
+    const h = makeHandle()
+    const t = new StdioTransport(h.handle)
+    const send = () =>
+      t.call("agent_send", {
+        sessionId: "s",
+        prompt: "hi",
+        options: { execution: { runtimeAdapter: "claude-agent-sdk" } },
+      })
+    const off = t.subscribe(SIDECAR_EVENT, () => {})
+    await send()
+    t.subscribe(AGENT_EVENT, () => {})
+    await send()
+    off()
+    await send()
+    expect(h.parsedWrites().map((line) => line.eventStream)).toEqual([
+      "raw",
+      undefined,
+      "canonical",
+    ])
+  })
   it("writes a send line for agent_send", async () => {
     const h = makeHandle()
     const t = new StdioTransport(h.handle)

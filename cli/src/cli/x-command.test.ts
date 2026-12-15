@@ -6,7 +6,7 @@ import { parseArgv } from "./args"
 import {
   codexProxyResponsesWarning,
   executionFingerprintFor,
-  findBaseUrl,
+  selectProxyProvider,
   ticketRequestFor,
   xCommand,
   type XCommandDeps,
@@ -734,14 +734,38 @@ describe("xCommand launch isolation, gateway and proxy", () => {
     expect(h.errors.join("")).toContain("--proxy: ")
   })
 
+  it("uses the same configured provider for the proxy URL, key and reservation", async () => {
+    const h = harness(["x", "claude", "--model", "m"], {
+      loadConfig: () => ({
+        ...MOCK_CONFIG,
+        providers: {
+          unused: { protocol: "anthropic", baseURL: "https://unused.example" },
+          relay: { protocol: "anthropic", apiKey: "fixture", baseURL: "https://relay.example" },
+          other: { protocol: "openai", apiKey: "other-fixture", baseURL: "https://other.example" },
+        },
+      }),
+    })
+    expect(await h.run()).toBe(0)
+    expect(h.proxyConfig).toMatchObject({
+      anthropicProviderId: "relay",
+      anthropicBaseUrl: "https://relay.example",
+      anthropicApiKey: "fixture",
+      openaiProviderId: "other",
+      openaiBaseUrl: "https://other.example",
+      openaiApiKey: "other-fixture",
+    })
+  })
+
   it("dials a configured provider baseURL from the fallback proxy", () => {
     expect(
-      findBaseUrl(
+      selectProxyProvider(
         { relay: { protocol: "anthropic", baseURL: "https://relay.example/anthropic" } },
         "anthropic"
-      )
+      ).baseURL
     ).toBe("https://relay.example/anthropic")
-    expect(findBaseUrl({ relay: { protocol: "anthropic" } }, "anthropic")).toBeUndefined()
+    expect(
+      selectProxyProvider({ relay: { protocol: "anthropic" } }, "anthropic").baseURL
+    ).toBeUndefined()
   })
 
   it("reports a codex profile whose retired chat wire was migrated", async () => {

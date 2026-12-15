@@ -1,19 +1,24 @@
-import { readFile, rename, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { appendFile, rm, readFile, rename, writeFile } from "node:fs/promises"
 import path from "node:path"
 import {
-  bootstrapMean,
+  buildEvalDecisionEvidence,
+  SCORING_VERSION,
   recommendVariants,
-  selectAdaptiveRepetitions,
-  type EvalCandidateEvidence,
+  planEvalRepetition,
+  type EvalEvidenceInput,
   type EvalRecommendationResult,
   type EvalVariant,
 } from "@cognia/eval-core"
 import type { EvalCase, EvalSample, RepetitionVerdict, Score } from "@/types/eval/eval"
-import { createPureModelEvalTarget } from "@/lib/ai/eval/targets/model"
+import { readPromptSlotParameter, renderPromptSlotCase } from "@/lib/ai/eval/prompt-slot-params"
+import { acquireWriterLease } from "../serve/persistence/writer-lock"
+import { createPureModelEvalTarget, EvalCostLimitError } from "@/lib/ai/eval/targets/model"
 import { deterministicScorers } from "@cognia/eval-core"
 import { safeScore } from "@cognia/eval-core"
 import { repetitionVerdict } from "@cognia/eval-core"
 import type { CliEvalExecutionResult, CliEvalProjectDocument } from "../cli/eval-command"
+import { plannedCliCases, unsupportedCliProtocol } from "./preflight"
 import { APP_VERSION } from "@/lib/app-version"
 
 interface CliEvalSampleRecord {
@@ -29,8 +34,11 @@ interface CliEvalSampleRecord {
   verdict?: RepetitionVerdict
   /** Every scorer observation, kept as run evidence for export. */
   scores?: Score[]
-  /** 1 for a passing verdict, 0 otherwise. Retained for the CSV export. */
-  quality: number
+  requiredScorerIds?: string[]
+  quality: number | null
+  executionStatus?: EvalSample["executionStatus"]
+  metricAvailability?: EvalSample["metricAvailability"]
+  costAvailability?: string
   cost: number
   latencyMs: number
   output?: string
@@ -42,6 +50,8 @@ interface CliEvalSampleRecord {
 export interface CliEvalCheckpoint {
   schema: "cognia-eval-checkpoint/v1"
   projectId: string
+  planDigest?: string
+  sequence?: number
   status: "running" | "paused" | "interrupted" | "completed" | "failed" | "cancelled"
   outcome?: "recommended" | "no_conclusion"
   recommendation?: EvalRecommendationResult
@@ -62,6 +72,59 @@ export interface CliEvalCheckpoint {
   }
 }
 
+interface TaskEntry {
+  planDigest: string
+  sequence: number
+  index: number
+  sample: CliEvalSampleRecord
+  spentCost: number
+  completedTasks: number
+  totalTasks: number
+  updatedAt: string
+}
+
+/** Replay only entries newer than the atomic snapshot. A partial line cannot authorize another dispatch. */
+export async function readCliJournal(pathname: string, checkpoint: CliEvalCheckpoint) {
+  if (!checkpoint.planDigest) return checkpoint
+  let content: string
+  try {
+    content = await readFile(path.resolve(pathname) + ".tasks", "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return checkpoint
+    throw error
+  }
+  const records = content.split("\n")
+  // Only the newline commits a journal entry. Never skip damage inside the prefix.
+  const tail = records.pop()
+  const snapshotSequence = checkpoint.sequence ?? 0
+  for (const line of records) {
+    const entry: TaskEntry = JSON.parse(line)
+    if (entry.planDigest !== checkpoint.planDigest)
+      throw new Error("Checkpoint journal belongs to a different plan")
+    if (entry.sequence <= snapshotSequence) continue
+    if (
+      entry.sequence !== (checkpoint.sequence ?? 0) + 1 ||
+      !Number.isSafeInteger(entry.index) ||
+      entry.index < 0 ||
+      entry.index > checkpoint.samples.length
+    )
+      throw new Error("Incomplete checkpoint journal")
+    checkpoint.samples[entry.index] = entry.sample
+    checkpoint.sequence = entry.sequence
+    checkpoint.spentCost = entry.spentCost
+    checkpoint.completedTasks = entry.completedTasks
+    checkpoint.totalTasks = entry.totalTasks
+    checkpoint.updatedAt = entry.updatedAt
+  }
+  if (tail) {
+    checkpoint.status = "interrupted"
+    checkpoint.error = "Incomplete final journal entry. The last request requires reconciliation."
+    delete checkpoint.recommendation
+    delete checkpoint.outcome
+  }
+  return checkpoint
+}
+
 async function loadCheckpoint(
   pathname: string,
   projectId: string
@@ -74,7 +137,7 @@ async function loadCheckpoint(
     if (parsed.projectId !== projectId) {
       throw new Error("Evaluation checkpoint belongs to a different project")
     }
-    return parsed
+    return readCliJournal(pathname, parsed)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
     throw error
@@ -115,17 +178,14 @@ async function scoreSample(
   evalCase: EvalCase
 ): Promise<{ verdict: RepetitionVerdict; scores: Score[] }> {
   const scores = await Promise.all(CLI_SCORERS.map((scorer) => safeScore(scorer, sample, evalCase)))
-  return { verdict: repetitionVerdict({ sample, scores }), scores }
-}
-
-function worstCaseCost(variant: EvalVariant, evalCase: EvalCase): number {
-  if (variant.isLocal || !variant.price) return 0
-  const inputTokens = Math.ceil(evalCase.input.length / 4)
-  const outputTokens = Number(variant.parameters?.maxOutputTokens ?? 4096)
-  return (
-    (inputTokens * variant.price.inputPerMillion + outputTokens * variant.price.outputPerMillion) /
-    1_000_000
-  )
+  return {
+    verdict: repetitionVerdict({
+      sample,
+      scores,
+      requiredScorerIds: evalCase.reference?.requiredScorerIds,
+    }),
+    scores,
+  }
 }
 
 async function persistCheckpoint(pathname: string, checkpoint: CliEvalCheckpoint): Promise<void> {
@@ -133,89 +193,85 @@ async function persistCheckpoint(pathname: string, checkpoint: CliEvalCheckpoint
   const temporary = `${target}.task-${process.pid}`
   await writeFile(temporary, `${JSON.stringify(checkpoint, null, 2)}\n`, "utf8")
   await rename(temporary, target)
+  await rm(target + ".tasks", { force: true })
 }
 
-/**
- * Turn the checkpoint's per-repetition verdicts into decision evidence.
- *
- * Two rules this encodes, both learned the hard way:
- *
- *  - Only GRADED repetitions enter the quality vector. An ungraded case is not
- *    a pass, so `effectiveCases` counts what was actually judged. That alone
- *    makes `recommendVariants` answer `no_conclusion` ("insufficient_cases")
- *    on a dataset carrying no references, instead of recommending a variant on
- *    the strength of a vector of 1.0s.
- *  - The interval is a single-sample mean CI, computed with {@link bootstrapMean}.
- *    It used to call `pairedBootstrap(quality, zeros)`, which dresses a mean CI
- *    as a paired comparison against a baseline that never ran. Real paired
- *    comparison needs a real baseline variant.
- *
- * Cost and latency are summed over EVERY row, graded or not — ungraded work
- * still spends money.
- */
-function evidenceFor(
-  variantId: string,
-  samples: CliEvalSampleRecord[],
-  calibrated: boolean,
-  seed: number
-): EvalCandidateEvidence {
-  const rows = samples.filter((sample) => sample.variantId === variantId)
-  const gradedByCase = new Map<string, number[]>()
-  for (const row of rows) {
-    if (row.verdict === undefined || row.verdict === "ungraded") continue
-    const group = gradedByCase.get(row.caseId) ?? []
-    group.push(row.verdict === "pass" ? 1 : 0)
-    gradedByCase.set(row.caseId, group)
-  }
-  const quality = [...gradedByCase.values()].map(
-    (group) => group.reduce((sum, value) => sum + value, 0) / group.length
+function evidenceRows(rows: CliEvalSampleRecord[]): EvalEvidenceInput {
+  const samples = rows.map((row, index) => ({
+    id: String(index),
+    variantId: row.variantId,
+    caseId: row.caseId,
+    requiredScorerIds: row.requiredScorerIds,
+    repetition: row.repetition,
+    actualCost: row.cost,
+    latencyMs: row.latencyMs,
+    metricAvailability: row.metricAvailability,
+    executionStatus: row.executionStatus,
+    error: row.error,
+  }))
+  const scores = rows.flatMap((row, i) =>
+    (row.scores ?? []).map((score) => ({ ...score, sampleId: String(i) }))
   )
-  const cost = rows.reduce((sum, row) => sum + row.cost, 0)
-  const latency = rows.length
-    ? rows.reduce((sum, row) => sum + row.latencyMs, 0) / rows.length / 10_000
-    : 1
-  const reliability = quality.filter((value) => value === 1).length / Math.max(1, quality.length)
-  const interval = quality.length ? bootstrapMean(quality, { seed, iterations: 2_000 }) : undefined
-  return {
-    variantId,
-    effectiveCases: quality.length,
-    metrics: {
-      quality: quality.reduce((sum, value) => sum + value, 0) / Math.max(1, quality.length),
-      reliability,
-      cost,
-      latency,
-    },
-    intervals: interval ? { quality: { low: interval.low, high: interval.high } } : {},
-    calibrationPassed: calibrated,
-  }
+  return { samples, scores }
 }
 
-function asCases(value: unknown[] | undefined): EvalCase[] {
-  if (!value?.length) throw new Error("CLI evaluation project must embed a non-empty cases array")
-  return value as EvalCase[]
-}
+export { plannedCliCases } from "./preflight"
 
 export async function executeCliEvalProject(
   document: CliEvalProjectDocument,
   checkpointPath: string
 ): Promise<CliEvalExecutionResult> {
+  const file = path.resolve(checkpointPath)
+  const release = acquireWriterLease(path.dirname(file), `eval-${path.basename(file)}`)
+  try {
+    return await runProject(document, file)
+  } finally {
+    release()
+  }
+}
+
+async function runProject(
+  document: CliEvalProjectDocument,
+  checkpointPath: string
+): Promise<CliEvalExecutionResult> {
   const { project } = document
-  const cases = asCases(document.cases)
   if (project.mode !== "model") {
     throw new Error("CLI execution supports pure-model projects; Agent projects run on desktop")
   }
-  const variants = project.variants.filter((variant) => variant.kind === "model")
+  const cases = plannedCliCases(document)
+  const unsupported = unsupportedCliProtocol(project)
+  if (unsupported) throw new Error(unsupported)
+  const variants = project.variants
+  const randomSeed = document.randomSeed ?? project.updatedAt >>> 0
+  const manifest = { ...project, randomSeed }
+  const endpoints = variants.map(
+    (v) => process.env[environmentName(v.providerId ?? "", "BASE_URL")]
+  )
+  const planDigest = createHash("sha256")
+    .update(
+      JSON.stringify({
+        dataset: project.dataset,
+        variants,
+        endpoints,
+        cases,
+        randomSeed,
+        decision: project.decisionPolicy,
+        judge: project.judgePolicy,
+        privacy: project.privacyPolicy,
+        version: SCORING_VERSION,
+        app: APP_VERSION,
+      })
+    )
+    .digest("hex")
   const restored = await loadCheckpoint(checkpointPath, project.id)
-  if (restored?.status === "completed" || restored?.status === "cancelled") {
-    return {
-      exitCode: restored.status === "cancelled" ? 130 : restored.outcome === "recommended" ? 0 : 2,
-      checkpoint: restored,
-    }
-  }
-  if (
-    restored?.status === "interrupted" ||
-    restored?.samples.some((sample) => sample.status === "running")
-  ) {
+  const ambiguous = restored?.samples.some((sample) => sample.status === "running")
+  // Legacy in-flight checkpoints have no digest and can only be quarantined.
+  if (restored && restored.planDigest !== planDigest && (restored.planDigest || !ambiguous))
+    throw new Error(
+      "Checkpoint plan differs from this evaluation. Use a new --checkpoint path to preserve the previous evidence."
+    )
+  if (restored?.status === "interrupted") return { exitCode: 1, checkpoint: restored }
+  if (restored && ambiguous) {
     restored.status = "interrupted"
     restored.samples = restored.samples.map((sample) =>
       sample.status === "running"
@@ -231,7 +287,17 @@ export async function executeCliEvalProject(
     await persistCheckpoint(checkpointPath, restored)
     return { exitCode: 1, checkpoint: restored }
   }
+  if (restored?.status === "cancelled") return { exitCode: 130, checkpoint: restored }
+  const finished = restored?.status === "completed"
+  if (
+    restored &&
+    (restored.completedTasks !== restored.samples.length ||
+      (finished && restored.totalTasks !== restored.completedTasks))
+  )
+    throw new Error("Checkpoint counts do not match planned tasks")
   const checkpoint: CliEvalCheckpoint = restored ?? {
+    planDigest,
+    sequence: 0,
     schema: "cognia-eval-checkpoint/v1",
     projectId: project.id,
     status: "running",
@@ -252,181 +318,195 @@ export async function executeCliEvalProject(
         ...(variant.modelId ? { modelId: variant.modelId } : {}),
       })),
       appVersion: APP_VERSION,
-      randomSeed: project.updatedAt >>> 0,
+      randomSeed,
     },
   }
-  checkpoint.status = "running"
-  checkpoint.hardCap = project.budget.hardCap
   const controller = new AbortController()
   const onInterrupt = () => controller.abort()
   process.once("SIGINT", onInterrupt)
 
-  const executeRepetition = async (variant: EvalVariant, repetition: number) => {
-    const target = createPureModelEvalTarget({
-      label: variant.name,
-      providerId: variant.providerId ?? "",
-      modelId: variant.modelId ?? "",
-      isLocal: variant.isLocal,
-      price: variant.price,
-      parameters: variant.parameters as never,
-      settings: providerSettings(variant),
+  // The CLI dispatches sequentially. Replay the exact ordered prefix, including
+  // adaptive stages, before allowing a new request or returning a saved winner.
+  let cursor = 0
+  let writing = false
+  const append = async (index: number) => {
+    checkpoint.updatedAt = new Date().toISOString()
+    const sequence = (checkpoint.sequence ?? 0) + 1
+    const entry: TaskEntry = {
+      index,
+      planDigest,
+      sequence,
+      sample: checkpoint.samples[index],
+      spentCost: checkpoint.spentCost,
+      completedTasks: checkpoint.completedTasks,
+      totalTasks: checkpoint.totalTasks,
+      updatedAt: checkpoint.updatedAt,
+    }
+    await appendFile(path.resolve(checkpointPath) + ".tasks", JSON.stringify(entry) + "\n", {
+      encoding: "utf8",
+      flush: true,
     })
+    checkpoint.sequence = sequence
+  }
+  const executeRepetition = async (variant: EvalVariant, repetition: number) => {
     for (const evalCase of cases) {
-      if (
-        checkpoint.samples.some(
-          (sample) =>
-            sample.variantId === variant.id &&
-            sample.caseId === evalCase.id &&
-            sample.repetition === repetition
+      if (controller.signal.aborted) return
+      const identity = { variantId: variant.id, caseId: evalCase.id, repetition }
+      const saved = checkpoint.samples[cursor++]
+      if (saved) {
+        if (
+          saved.variantId !== variant.id ||
+          saved.caseId !== evalCase.id ||
+          saved.repetition !== repetition ||
+          (saved.status !== "completed" && saved.status !== "failed")
         )
-      ) {
+          throw new Error("Checkpoint evidence does not match planned tasks")
         continue
       }
-      if (controller.signal.aborted) return
-      const reservation = worstCaseCost(variant, evalCase)
-      if (checkpoint.spentCost + reservation > checkpoint.hardCap) {
-        checkpoint.status = "paused"
-        checkpoint.updatedAt = new Date().toISOString()
+      if (finished || cursor <= checkpoint.samples.length)
+        throw new Error("Checkpoint is missing planned tasks")
+      if (!writing) {
+        checkpoint.status = "running"
+        checkpoint.hardCap = project.budget.hardCap
         await persistCheckpoint(checkpointPath, checkpoint)
-        return
+        writing = true
       }
+      const params = variant.parameters
+      const slot = readPromptSlotParameter(params)
+      const systemPrompt = slot
+        ? renderPromptSlotCase(slot, evalCase)
+        : typeof params?.systemPrompt === "string"
+          ? params.systemPrompt
+          : undefined
+      let reservation = 0
+      const target = createPureModelEvalTarget({
+        label: variant.name,
+        providerId: variant.providerId ?? "",
+        modelId: variant.modelId ?? "",
+        isLocal: variant.isLocal,
+        price: variant.price,
+        settings: providerSettings(variant),
+        maxCostUsd: checkpoint.hardCap - checkpoint.spentCost,
+        onDispatch: (cost) => {
+          reservation = cost
+        },
+        systemPrompt,
+        parameters: {
+          maxOutputTokens: Number(params?.maxOutputTokens ?? 4096),
+          ...(typeof params?.temperature === "number" ? { temperature: params.temperature } : {}),
+          ...(typeof params?.topP === "number" ? { topP: params.topP } : {}),
+        },
+      })
+      const index =
+        checkpoint.samples.push({
+          ...identity,
+          status: "running",
+          quality: null,
+          cost: 0,
+          latencyMs: 0,
+        }) - 1
+      await append(index)
+      const startedAt = performance.now()
       try {
-        const inFlightIndex =
-          checkpoint.samples.push({
-            variantId: variant.id,
-            caseId: evalCase.id,
-            repetition,
-            status: "running",
-            quality: 0,
-            cost: 0,
-            latencyMs: 0,
-          }) - 1
-        checkpoint.updatedAt = new Date().toISOString()
-        await persistCheckpoint(checkpointPath, checkpoint)
         const sample = await target.run(evalCase, controller.signal)
-        checkpoint.spentCost += sample.costUsd
         const { verdict, scores } = await scoreSample(sample, evalCase)
-        checkpoint.samples[inFlightIndex] = {
-          variantId: variant.id,
-          caseId: evalCase.id,
-          repetition,
-          status: "completed",
+        const costAvailability = sample.metricAvailability?.cost ?? "known"
+        const uncertain = costAvailability === "unavailable" || costAvailability === "partial"
+        checkpoint.spentCost += uncertain ? Math.max(reservation, sample.costUsd) : sample.costUsd
+        checkpoint.samples[index] = {
+          ...identity,
+          status: sample.error ? "failed" : "completed",
           verdict,
+          requiredScorerIds: evalCase.reference?.requiredScorerIds,
           scores,
-          quality: verdict === "pass" ? 1 : 0,
+          quality: verdict === "ungraded" ? null : verdict === "pass" ? 1 : 0,
           cost: sample.costUsd,
+          costAvailability,
           latencyMs: sample.latencyMs,
+          metricAvailability: sample.metricAvailability,
+          executionStatus: sample.executionStatus,
+          error: sample.error,
           output: sample.output,
           redactionPolicy: sample.redactionPolicy,
           redactionDigest: sample.redactionDigest,
         }
       } catch (error) {
-        const inFlightIndex = checkpoint.samples.findIndex(
-          (sample) =>
-            sample.variantId === variant.id &&
-            sample.caseId === evalCase.id &&
-            sample.repetition === repetition &&
-            sample.status === "running"
-        )
-        const failed: CliEvalSampleRecord = {
-          variantId: variant.id,
-          caseId: evalCase.id,
-          repetition,
+        if (error instanceof EvalCostLimitError) {
+          checkpoint.samples.pop()
+          checkpoint.status = "paused"
+          return
+        }
+        checkpoint.spentCost += reservation
+        checkpoint.samples[index] = {
+          ...identity,
           status: "failed",
-          // A target that threw IS an agent failure, so this is a graded
-          // `fail`, not `ungraded` — otherwise a variant that crashes on every
-          // case reports zero effective cases and gets excluded from the
-          // comparison instead of losing it.
           verdict: "fail",
           quality: 0,
+          executionStatus: controller.signal.aborted
+            ? "cancelled"
+            : error instanceof Error && error.name === "TimeoutError"
+              ? "timed_out"
+              : "failed",
           cost: 0,
-          latencyMs: 0,
+          costAvailability: "unavailable",
+          latencyMs: performance.now() - startedAt,
+          metricAvailability: {
+            cost: "unavailable",
+            usage: "unavailable",
+            steps: "unavailable",
+            latency: "known",
+          },
           error: error instanceof Error ? error.message : String(error),
         }
-        if (inFlightIndex >= 0) checkpoint.samples[inFlightIndex] = failed
-        else checkpoint.samples.push(failed)
       }
       checkpoint.completedTasks++
-      checkpoint.updatedAt = new Date().toISOString()
-      await persistCheckpoint(checkpointPath, checkpoint)
+      await append(index)
+      if (checkpoint.spentCost > checkpoint.hardCap) {
+        checkpoint.status = "paused"
+        return
+      }
     }
   }
 
   try {
-    const isPaused = () => checkpoint.status === "paused"
-    for (const variant of variants) {
-      await executeRepetition(variant, 1)
-      if (isPaused() || controller.signal.aborted) break
+    let active = variants
+    for (let stage = 1; stage <= 3; stage++) {
+      checkpoint.totalTasks = cursor + active.length * cases.length
+      for (const variant of active) {
+        await executeRepetition(variant, stage)
+        if (controller.signal.aborted) {
+          checkpoint.status = "cancelled"
+          return { exitCode: 130, checkpoint }
+        }
+        if (writing && checkpoint.status === "paused") return { exitCode: 2, checkpoint }
+      }
+      const rows = checkpoint.samples.slice(0, cursor)
+      if (rows.length !== checkpoint.totalTasks)
+        throw new Error("Evaluation stage did not complete its planned tasks")
+      const { evidence, pairedUtilities } = buildEvalDecisionEvidence(manifest, evidenceRows(rows))
+      const next = planEvalRepetition(evidence, project.decisionPolicy, stage)
+      if (!next.length) {
+        if (cursor !== checkpoint.samples.length)
+          throw new Error("Checkpoint contains unplanned tasks")
+        if (finished) return { exitCode: checkpoint.outcome === "recommended" ? 0 : 2, checkpoint }
+        checkpoint.recommendation = recommendVariants(
+          project.decisionPolicy,
+          evidence,
+          pairedUtilities
+        )
+        checkpoint.outcome = checkpoint.recommendation.status
+        checkpoint.status = "completed"
+        writing = true
+        return { exitCode: checkpoint.outcome === "recommended" ? 0 : 2, checkpoint }
+      }
+      active = variants.filter((v) => next.some((item) => item.variantId === v.id))
     }
-    if (controller.signal.aborted) {
-      checkpoint.status = "cancelled"
-      checkpoint.updatedAt = new Date().toISOString()
-      return { exitCode: 130, checkpoint }
-    }
-    if (isPaused()) return { exitCode: 2, checkpoint }
-
-    const initialEvidence = variants.map((variant, index) =>
-      evidenceFor(
-        variant.id,
-        checkpoint.samples,
-        !project.decisionPolicy.formal || project.judgePolicy.calibrated,
-        index + 1
-      )
-    )
-    const adaptive = selectAdaptiveRepetitions(
-      initialEvidence.map((candidate) => ({
-        variantId: candidate.variantId,
-        repetitions: 1,
-        constraintMargins: project.decisionPolicy.constraints.map(
-          (constraint) => (candidate.metrics[constraint.metric] ?? 0) - constraint.value
-        ),
-        rankingInterval: [
-          candidate.intervals.quality?.low ?? 0,
-          candidate.intervals.quality?.high ?? 1,
-        ] as [number, number],
-      })),
-      { boundaryMargin: 0.05 }
-    )
-    checkpoint.totalTasks = Math.max(
-      checkpoint.totalTasks,
-      variants.length * cases.length + adaptive.length * cases.length * 2
-    )
-    for (const item of adaptive) {
-      const variant = variants.find((candidate) => candidate.id === item.variantId)
-      if (!variant) continue
-      await executeRepetition(variant, 2)
-      if (isPaused() || controller.signal.aborted) break
-      await executeRepetition(variant, 3)
-      if (isPaused() || controller.signal.aborted) break
-    }
-    if (controller.signal.aborted) {
-      checkpoint.status = "cancelled"
-      return { exitCode: 130, checkpoint }
-    }
-    if (isPaused()) return { exitCode: 2, checkpoint }
-
-    const evidence = variants.map((variant, index) =>
-      evidenceFor(
-        variant.id,
-        checkpoint.samples,
-        !project.decisionPolicy.formal || project.judgePolicy.calibrated,
-        index + 101
-      )
-    )
-    checkpoint.recommendation = recommendVariants(project.decisionPolicy, evidence)
-    checkpoint.outcome = checkpoint.recommendation.status
-    checkpoint.status = "completed"
-    checkpoint.updatedAt = new Date().toISOString()
-    return {
-      exitCode: checkpoint.outcome === "recommended" ? 0 : 2,
-      checkpoint,
-    }
-  } catch (error) {
-    checkpoint.status = "failed"
-    checkpoint.error = error instanceof Error ? error.message : String(error)
-    checkpoint.updatedAt = new Date().toISOString()
-    return { exitCode: 1, checkpoint }
+    throw new Error("Adaptive stage limit exceeded")
   } finally {
     process.off("SIGINT", onInterrupt)
+    if (writing) {
+      checkpoint.updatedAt = new Date().toISOString()
+      await persistCheckpoint(checkpointPath, checkpoint)
+    }
   }
 }

@@ -28,7 +28,11 @@ import type {
 import type { ResolvedConfig } from "../config/schema"
 import type { PermissionResponder } from "./permission-gate"
 import type { TranscriptFs } from "./transcript"
-import { runUnifiedTurn, type UnifiedTurnParams } from "./runtime/unified-runtime"
+import {
+  runUnifiedTurn,
+  type UnifiedTurnParams,
+  type ObservedCliTurn,
+} from "./runtime/unified-runtime"
 
 /** Mint a session id matching the desktop's `s_<base36ts><rand>` convention. */
 export function mintSessionId(now: number = Date.now(), rand: number = Math.random()): string {
@@ -36,6 +40,8 @@ export function mintSessionId(now: number = Date.now(), rand: number = Math.rand
 }
 
 export interface RunHeadlessParams {
+  expectedEndpoint?: string
+  requireTrustedWorkspace?: boolean
   config: ResolvedConfig
   prompt: string
   /** Reuse an existing session id (resume/handoff); minted when omitted. */
@@ -58,6 +64,7 @@ export interface RunHeadlessParams {
 }
 
 export interface RunHeadlessResult {
+  observed?: ObservedCliTurn & { runId: string; turnId: string; attemptId: string }
   sessionId: string
   text: string
   usage?: RunAndCaptureResult["usage"]
@@ -84,7 +91,9 @@ export class RunHeadlessError extends Error {
  * new callers should use.
  */
 export async function runHeadlessTurn(params: RunHeadlessParams): Promise<RunHeadlessResult> {
-  const { result } = await runUnifiedTurn({
+  const { result, observed } = await runUnifiedTurn({
+    ...(params.expectedEndpoint ? { expectedEndpoint: params.expectedEndpoint } : {}),
+    ...(params.requireTrustedWorkspace ? { requireTrustedWorkspace: true } : {}),
     config: params.config,
     prompt: params.prompt,
     gate: params.gate,
@@ -116,6 +125,16 @@ export async function runHeadlessTurn(params: RunHeadlessParams): Promise<RunHea
   }
 
   return {
+    ...(observed
+      ? {
+          observed: {
+            ...observed,
+            runId: result.runId,
+            turnId: result.turnId,
+            attemptId: result.attemptId,
+          },
+        }
+      : {}),
     sessionId: result.sessionId,
     text: result.text,
     ...(result.usage ? { usage: result.usage as RunAndCaptureResult["usage"] } : {}),

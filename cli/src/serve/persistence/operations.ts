@@ -39,6 +39,45 @@ function recordFault(status: DurabilityStatus, error: unknown): void {
   })
 }
 
+const SQLITE_FILES = ["", "-wal", "-journal"]
+
+function fileVersion(file: string): string | undefined {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false })
+  return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+}
+
+/**
+ * Even a read-only SQLite backup can update the live WAL read marks in -shm.
+ * Copy only across a stable interval. A checkpoint that moves pages to the
+ * main file invalidates the entire copy, including any previously copied WAL.
+ */
+function readStableCopy(root: string): DurabilityState {
+  const source = sqliteFile(root)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-verify-"))
+    try {
+      const file = sqliteFile(temporary)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const before = SQLITE_FILES.map((suffix) => fileVersion(source + suffix))
+      try {
+        SQLITE_FILES.forEach((suffix, index) => {
+          if (before[index]) fs.copyFileSync(source + suffix, file + suffix)
+        })
+      } catch (error) {
+        // SQLite may remove a journal between stat and copy.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
+        throw error
+      }
+      if (SQLITE_FILES.every((suffix, index) => before[index] === fileVersion(source + suffix))) {
+        return readSqliteState(temporary)
+      }
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true })
+    }
+  }
+  throw new DurabilityFault("writer-busy", "sqlite files changed during verification")
+}
+
 /**
  * Inspect an account's store: SQLite `integrity_check`, a full materialisation
  * and a decode of every value (including its binary side files).
@@ -58,20 +97,7 @@ export async function verifyDurability(root: string): Promise<DurabilityStatus> 
     if (!status.sqlitePresent) {
       throw new DurabilityFault("store-corrupt", `no SQLite store at ${sqliteFile(root)}`)
     }
-    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-verify-"))
-    let state: DurabilityState
-    try {
-      const file = sqliteFile(temporary)
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.copyFileSync(sqliteFile(root), file)
-      for (const suffix of ["-wal", "-journal"]) {
-        if (fs.existsSync(`${sqliteFile(root)}${suffix}`))
-          fs.copyFileSync(`${sqliteFile(root)}${suffix}`, `${file}${suffix}`)
-      }
-      state = readSqliteState(temporary)
-    } finally {
-      fs.rmSync(temporary, { recursive: true, force: true })
-    }
+    const state = readStableCopy(root)
     assertDecodable(root, state)
     status.sqliteSequence = state.sequence
   } catch (error) {

@@ -1,7 +1,14 @@
 /**
  * @jest-environment node
  */
-import { createForm, formNextField, formPrevField, formSetValue, formSubmit } from "./form"
+import {
+  createForm,
+  formEditField,
+  formNextField,
+  formPrevField,
+  formSetValue,
+  formSubmit,
+} from "./form"
 import type { CommandArgSpec } from "../commands/types"
 
 const specs: CommandArgSpec[] = [
@@ -31,6 +38,20 @@ describe("form state machine", () => {
     form = formSetValue(form, "srv")
     expect(form.fields[0].value).toBe("srv")
     expect(form.error).toBeUndefined()
+  })
+
+  it("supports cursor-aware editing (move, mid-string insert, word/line kill, delete-forward)", () => {
+    let form = createForm(specs, "t", "mcp")
+    form = formSetValue(form, "hello world")
+    form = formEditField(form, { op: "move", dir: "word-left" })
+    form = formEditField(form, { op: "insert", text: "big " })
+    expect(form.fields[0].value).toBe("hello big world")
+    form = formEditField(form, { op: "move", dir: "home" })
+    form = formEditField(form, { op: "delete-forward" })
+    expect(form.fields[0].value).toBe("ello big world")
+    form = formEditField(form, { op: "move", dir: "end" })
+    form = formEditField(form, { op: "kill-to-start" })
+    expect(form.fields[0].value).toBe("")
   })
 
   it("moves between fields with wrap-around", () => {

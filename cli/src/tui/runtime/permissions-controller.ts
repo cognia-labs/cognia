@@ -110,19 +110,24 @@ export function permissionsClear(deps: PermissionsDeps): void {
   })
 }
 
-/** Forget a single always-allowed tool. Accepts the bare or namespaced name. */
+/** Forget a single always-allowed tool. Accepts bare, namespaced, or SDK-native keys (P62). */
 export function permissionsRemove(deps: PermissionsDeps, toolName: string): void {
   const trimmed = toolName.trim()
   if (!trimmed) {
     deps.dispatch({ type: "NOTICE", message: "Usage: /permissions remove <tool>" })
     return
   }
+  const removeFn = deps.removeApproval ?? removeToolApproval
+  // Try the namespaced form first (the canonical store key for Cognia built-ins
+  // such as `bash(pnpm build)`), then fall back to the raw key so SDK-native
+  // keys (`Bash(git status)`) and external tool keys can also be removed (P62).
   const namespaced = restoreApprovalKey(trimmed)
-  const removed = (deps.removeApproval ?? removeToolApproval)(deps.home, namespaced)
+  const removed =
+    removeFn(deps.home, namespaced) || (namespaced !== trimmed && removeFn(deps.home, trimmed))
   deps.dispatch({
     type: "NOTICE",
     message: removed
-      ? `Removed always-allow for ${bare(namespaced)} — it will prompt again next turn.`
-      : `No always-allow entry for ${bare(namespaced)}.`,
+      ? `Removed always-allow for ${bare(trimmed)} — it will prompt again next turn.`
+      : `No always-allow entry for ${bare(trimmed)}.`,
   })
 }

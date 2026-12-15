@@ -11,8 +11,11 @@ export interface LineSegment {
   kind?: MentionKind
 }
 
-// `@skill:`/`@agent:`/`@file:` followed by a run of non-space chars.
-const TOKEN = /@(skill|agent|file):\S+/g
+// Explicit `@skill:`, `@agent:`, `@file:` tokens OR bare `@path/to/file`,
+// `@file.ext`, or `@"path with spaces"` at start-of-line / after whitespace
+// (never matching email addresses like `user@example.com`, P31).
+const TOKEN =
+  /(^|\s)(@(?:(skill|agent|file):\S+|"[^"\n]+"|(?:[^\s@"]*[/\\][^\s@"]*|[^\s@"]+\.[A-Za-z0-9_-]+(?:#L\d+(?:-\d+)?)?)))/g
 
 /**
  * Tokenize a single line into plain + mention segments, in order. A line with
@@ -22,12 +25,13 @@ export function highlightMentions(line: string): LineSegment[] {
   const segments: LineSegment[] = []
   let last = 0
   for (const m of line.matchAll(TOKEN)) {
-    // `matchAll` always populates `index` for a global regex.
-    const start = m.index
+    const leading = m[1] ?? ""
+    const token = m[2]
+    const explicit = m[3] as "skill" | "agent" | "file" | undefined
+    const start = m.index + leading.length
     if (start > last) segments.push({ text: line.slice(last, start) })
-    const prefix = m[1] as "skill" | "agent" | "file"
-    segments.push({ text: m[0], kind: prefix as MentionKind })
-    last = start + m[0].length
+    segments.push({ text: token, kind: (explicit ?? "file") as MentionKind })
+    last = start + token.length
   }
   if (last < line.length) segments.push({ text: line.slice(last) })
   if (segments.length === 0) segments.push({ text: line })

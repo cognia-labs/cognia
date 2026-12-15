@@ -1,10 +1,11 @@
 import { detectGraphics } from "../format/terminal-graphics"
 import { supportsHyperlinks } from "../markdown/hyperlink"
+import { isNoColorEnv } from "../theme/resolve"
 
 export interface TuiRenderDiagnostics {
-  engine: "virtualized" | "legacy"
-  renderDurationMs: { latest: number; p95: number }
-  resizeDurationMs: { latest: number; p95: number }
+  engine: "virtualized" | "legacy" | "scrollback"
+  renderDurationMs: { latest: number; p95: number } | null
+  resizeDurationMs: { latest: number; p95: number } | null
   blockCacheHitRate: number
   visibleBlocks: number
   totalBlocks: number
@@ -18,6 +19,7 @@ export interface TuiRenderDiagnostics {
 }
 
 const MAX_SAMPLES = 128
+let engine: TuiRenderDiagnostics["engine"] | undefined
 let renderSamples: number[] = []
 let resizeSamples: number[] = []
 let unknownParts = 0
@@ -28,13 +30,17 @@ function push(samples: number[], value: number): number[] {
   return next.length > MAX_SAMPLES ? next.slice(-MAX_SAMPLES) : next
 }
 
-function metric(samples: number[]): { latest: number; p95: number } {
-  if (samples.length === 0) return { latest: 0, p95: 0 }
+function metric(samples: number[]): { latest: number; p95: number } | null {
+  if (samples.length === 0) return null
   const sorted = [...samples].sort((a, b) => a - b)
   return {
     latest: samples[samples.length - 1],
     p95: sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)],
   }
+}
+
+export function recordRenderer(value: TuiRenderDiagnostics["engine"]): void {
+  engine = value
 }
 
 export function recordRenderDuration(durationMs: number): void {
@@ -61,7 +67,7 @@ export function snapshotRenderDiagnostics(
   env: Record<string, string | undefined> = process.env
 ): TuiRenderDiagnostics {
   return {
-    engine: env.COGNIA_TUI_RENDERER === "legacy" ? "legacy" : "virtualized",
+    engine: engine ?? (env.COGNIA_TUI_RENDERER === "legacy" ? "legacy" : "virtualized"),
     renderDurationMs: metric(renderSamples),
     resizeDurationMs: metric(resizeSamples),
     blockCacheHitRate: cache.hitRate,
@@ -72,12 +78,13 @@ export function snapshotRenderDiagnostics(
       graphics: detectGraphics(env),
       hyperlinks: supportsHyperlinks(env),
       tty: Boolean(process.stdout.isTTY),
-      color: env.NO_COLOR === undefined && env.TERM !== "dumb",
+      color: !isNoColorEnv(env) && env.TERM !== "dumb",
     },
   }
 }
 
 export function resetRenderDiagnostics(): void {
+  engine = undefined
   renderSamples = []
   resizeSamples = []
   unknownParts = 0

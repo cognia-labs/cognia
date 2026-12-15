@@ -1,9 +1,9 @@
 /** Local image paste recognition and the composer's compact attachment labels. */
 import { statSync } from "node:fs"
-import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { classifyRef, extractFileRefs } from "../../agent/attachments/classify"
+import { expandTilde } from "../fs-helpers"
 import type { InputBuffer, InputEditOp } from "../state/types"
 import {
   deleteWordLeft,
@@ -13,15 +13,36 @@ import {
   insertNewline,
 } from "./buffer"
 
+/** Whether `text` starts with a Windows drive (`C:\...`) or UNC (`\\host\...`) path. */
+function isWindowsAbsolutePath(text: string): boolean {
+  return /^[a-zA-Z]:\\/.test(text) || /^\\\\/.test(text)
+}
+
+/** Whether `text` at `index` starts a Windows drive (`C:\...`) or UNC (`\\host\...`) path. */
+function isWindowsPathStart(text: string, index: number): boolean {
+  return isWindowsAbsolutePath(text.slice(index))
+}
+
 // A small shell-word reader, not a shell: nothing is expanded or executed.
+// Preserves literal backslashes in Windows drive (`C:\...`) and UNC (`\\...`) paths (P28).
 function pathWords(text: string): string[] | null {
   const words: string[] = []
   let word = ""
   let quote = ""
   let started = false
+  let windowsPath = false
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]
-    if (ch === "\\" && quote !== "'") {
+    if (!started && (ch === "'" || ch === '"')) {
+      quote = ch
+      started = true
+      windowsPath = isWindowsPathStart(text, i + 1)
+      continue
+    }
+    if (!started && !/\s/.test(ch)) {
+      windowsPath = isWindowsPathStart(text, i)
+    }
+    if (ch === "\\" && quote !== "'" && !windowsPath) {
       if (i + 1 === text.length) return null
       word += text[++i]
       started = true
@@ -35,6 +56,7 @@ function pathWords(text: string): string[] | null {
       if (started) words.push(word)
       word = ""
       started = false
+      windowsPath = false
     } else {
       word += ch
       started = true
@@ -49,29 +71,97 @@ function serializable(file: string): boolean {
   return !/["\r\n\0]/.test(file)
 }
 
+function defaultIsFile(p: string): boolean {
+  try {
+    return statSync(p).isFile()
+  } catch {
+    return false
+  }
+}
+
+function isPathLikeToken(word: string): boolean {
+  return (
+    word.startsWith("file:") ||
+    word.startsWith("~/") ||
+    word.includes("/") ||
+    word.includes("\\") ||
+    /^[a-zA-Z]:/.test(word)
+  )
+}
+
+function resolveDroppedWord(word: string, cwd: string): string | null {
+  try {
+    const local = word.startsWith("file:") ? fileURLToPath(word) : expandTilde(word)
+    const absolute = isWindowsAbsolutePath(local) ? local : path.resolve(cwd, local)
+    if (!serializable(absolute)) return null
+    return absolute
+  } catch {
+    return null
+  }
+}
+
+/** Resolve every shell word in `chunk` to an existing local file, or null if any fails. */
+function resolveExistingFiles(
+  chunk: string,
+  cwd: string,
+  opts: { requirePathLike?: boolean; isFile?: (p: string) => boolean } = {}
+): Array<{ word: string; absolute: string }> | null {
+  const trimmed = chunk.trim()
+  if (!trimmed) return null
+  const words = pathWords(trimmed)
+  if (!words?.length) return null
+  if (opts.requirePathLike && !words.every(isPathLikeToken)) return null
+  const isFile = opts.isFile ?? defaultIsFile
+  const resolved: Array<{ word: string; absolute: string }> = []
+  for (const word of words) {
+    const absolute = resolveDroppedWord(word, cwd)
+    if (!absolute || !isFile(absolute)) return null
+    resolved.push({ word, absolute })
+  }
+  return resolved
+}
+
+export interface DroppedPathsResult {
+  images: string[]
+  /** Formatted `@<path>` / `@"<path with spaces>"` refs for existing non-image files. */
+  fileRefs: string[]
+}
+
+/**
+ * Classify a pasted/dragged chunk of paths into existing local images vs
+ * existing non-image files (P28). Returns `null` unless EVERY token resolves
+ * to an existing local file (so ordinary pasted prose is never hijacked).
+ */
+export function classifyDroppedPaths(
+  chunk: string,
+  cwd: string,
+  isFile: (p: string) => boolean = defaultIsFile
+): DroppedPathsResult | null {
+  // Require each token to look like a path (contains a separator, `file:`, or `~/`),
+  // so pasting a single word like `README` that happens to match a file isn't hijacked.
+  const entries = resolveExistingFiles(chunk, cwd, { requirePathLike: true, isFile })
+  if (!entries) return null
+  const images: string[] = []
+  const fileRefs: string[] = []
+  for (const { word, absolute } of entries) {
+    if (classifyRef(absolute) === "image") {
+      images.push(absolute)
+    } else {
+      const display = path.isAbsolute(word) || isWindowsAbsolutePath(word) ? absolute : word
+      fileRefs.push(/\s/.test(display) ? `@"${display}"` : `@${display}`)
+    }
+  }
+  return { images, fileRefs }
+}
+
 /** Accept a paste only when every shell word names an existing local image. */
 export function pastedImagePaths(chunk: string, cwd: string): string[] | null {
-  const words = pathWords(chunk.trim())
-  if (!words?.length) return null
+  const entries = resolveExistingFiles(chunk, cwd)
+  if (!entries) return null
   const paths: string[] = []
-  for (const word of words) {
-    try {
-      const local = word.startsWith("file:")
-        ? fileURLToPath(word)
-        : word.startsWith("~/")
-          ? path.join(homedir(), word.slice(2))
-          : word
-      const absolute = path.resolve(cwd, local)
-      if (
-        !serializable(absolute) ||
-        classifyRef(absolute) !== "image" ||
-        !statSync(absolute).isFile()
-      )
-        return null
-      paths.push(absolute)
-    } catch {
-      return null
-    }
+  for (const { absolute } of entries) {
+    if (classifyRef(absolute) !== "image") return null
+    paths.push(absolute)
   }
   return paths
 }
@@ -154,7 +244,29 @@ export function expandComposerPastes(raw: string, pastes: Record<string, string>
   return raw.replace(new RegExp(pattern, "g"), (placeholder) => pastes[placeholder])
 }
 
-/** Keep an attachment label intact during editing, navigation and deletion. */
+/** Match any live composer placeholder (`[Image N]` OR `[Pasted text #N]`, P29)
+ * covering UTF-16 offset `col`. */
+export function pastePlaceholderAt(
+  text: string,
+  col: number,
+  pastes: Record<string, string>
+): { label: string; start: number; end: number } | undefined {
+  if (col < 0) return undefined
+  const keys = Object.keys(pastes).filter(Boolean)
+  if (keys.length === 0) return undefined
+  for (const label of keys) {
+    let at = text.indexOf(label)
+    while (at !== -1) {
+      const end = at + label.length
+      if (col >= at && col < end) return { label, start: at, end }
+      at = text.indexOf(label, at + 1)
+    }
+  }
+  return undefined
+}
+
+/** Keep any attachment or large-paste placeholder (`[Image N]` / `[Pasted text #N]`)
+ * intact during editing, navigation and deletion (P29). */
 export function atomicImageEdit(
   buffer: InputBuffer,
   edit: InputEditOp,
@@ -162,7 +274,7 @@ export function atomicImageEdit(
 ): InputBuffer | undefined {
   const line = buffer.lines[buffer.cursorRow]
   const col = buffer.cursorCol
-  const interior = imagePlaceholderAt(line, col, pastes)
+  const interior = pastePlaceholderAt(line, col, pastes)
   if (interior && col > interior.start) {
     if (edit.op === "insert" || edit.op === "newline") {
       const cursorCol = col - interior.start < interior.end - col ? interior.start : interior.end
@@ -177,19 +289,19 @@ export function atomicImageEdit(
     const backwards = edit.dir === "left" || edit.dir === "word-left"
     const forwards = edit.dir === "right" || edit.dir === "word-right"
     if (!backwards && !forwards) return undefined
-    const image = imagePlaceholderAt(line, backwards ? col - 1 : col, pastes)
-    return image ? { ...buffer, cursorCol: backwards ? image.start : image.end } : undefined
+    const target = pastePlaceholderAt(line, backwards ? col - 1 : col, pastes)
+    return target ? { ...buffer, cursorCol: backwards ? target.start : target.end } : undefined
   }
   if (edit.op !== "backspace" && edit.op !== "delete-word") return undefined
-  const image = imagePlaceholderAt(line, col - 1, pastes)
-  let start = image?.start
-  let end = image?.end
-  if (!image && edit.op === "delete-word") {
+  const target = pastePlaceholderAt(line, col - 1, pastes)
+  let start = target?.start
+  let end = target?.end
+  if (!target && edit.op === "delete-word") {
     const ordinary = deleteWordLeft(buffer)
     if (ordinary.cursorRow !== buffer.cursorRow) return undefined
-    const target = imagePlaceholderAt(line, ordinary.cursorCol, pastes)
-    if (!target) return undefined
-    start = target.start
+    const hit = pastePlaceholderAt(line, ordinary.cursorCol, pastes)
+    if (!hit) return undefined
+    start = hit.start
     end = col
   }
   if (start === undefined || end === undefined) return undefined

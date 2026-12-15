@@ -189,7 +189,7 @@ it("uses Chinese copy and a single reading column in screen-reader mode", () => 
 })
 
 it("bounds both file list and wide preview to the actual terminal", () => {
-  const dir = mkdtempSync(join(process.cwd(), "node_modules/.diff-layout-"))
+  const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.diff-layout-"))
   const outfile = join(dir, "review.mjs")
   try {
     const result = execFileSync(
@@ -198,9 +198,9 @@ it("bounds both file list and wide preview to the actual terminal", () => {
         "--input-type=module",
         "-e",
         `
-      import {build} from 'esbuild'; import {renderToString} from 'ink';
+      import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs'; import {renderToString} from 'ink';
       import React from 'react'; import assert from 'node:assert/strict';
-      await build({stdin:{contents:"export {GitDiffOverlay} from './cli/src/tui/components/overlays/GitDiffOverlay';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
+      await bundleInkProbe(${JSON.stringify(outfile)}, "export {GitDiffOverlay} from './cli/src/tui/components/overlays/GitDiffOverlay';");
       const {GitDiffOverlay}=await import(${JSON.stringify(outfile)});
       const review={files:Array.from({length:80},(_,i)=>({path:'src/very-long-directory/file-'+i+'.ts',staged:'+added\\n'.repeat(100),unstaged:'',untracked:''}))};
       for(const columns of [20,40,80,160]) {
@@ -272,6 +272,21 @@ it("filters file paths across pages without search keys triggering refresh or ex
   fire("", { escape: true })
   expect(container.textContent).toContain("a.ts")
   expect(onClose).not.toHaveBeenCalled()
+})
+
+it("ignores SGR mouse sequences and supports grapheme-safe backspace in file path search", () => {
+  const { container } = render(
+    <TuiInputProvider>
+      <GitDiffOverlay review={review} onClose={() => {}} />
+    </TuiInputProvider>
+  )
+  fire("/")
+  fire("new👨‍👩‍👧‍👦")
+  fire("\x1b[<0;5;4M")
+  fire("", { backspace: true })
+  fire("", { return: true })
+  expect(container.textContent).toContain("1/2 files")
+  expect(container.textContent).not.toContain("a.ts")
 })
 
 it("shows per-file additions/deletions and binary state", () => {

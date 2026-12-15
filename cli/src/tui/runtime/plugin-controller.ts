@@ -10,6 +10,7 @@
  * App fires `agent.invalidate()` after every `plugin` runtime request, so a
  * change reaches the next turn's tool manifest.
  */
+import { readPolicy } from "@/lib/plugin/core/plugins-policy-storage"
 import type { PluginInfo, PluginToolInfo } from "../../plugin/discover-plugins"
 import { readDisabledPlugins, setPluginDisabled } from "../../plugin/plugin-state"
 import {
@@ -25,12 +26,13 @@ import {
   type PluginOrigin,
 } from "../../plugin/plugin-origins"
 import {
+  frontendApprovalHint,
   readTrustedOwners,
   isOwnerTrusted,
   addTrustedOwner,
   removeTrustedOwner,
 } from "../../plugin/plugin-trust"
-import { openDocument } from "./shared"
+import { errorMessage, openDocument } from "./shared"
 import { buildToolsDocument } from "./tool-doc"
 import { annotateInstallState, type MarketplaceBrowseEntry } from "./marketplace-filter"
 import {
@@ -42,6 +44,8 @@ import { formatGithubPluginRef, parseGithubPluginRef } from "@/lib/plugin/packag
 import type { TuiAction } from "../state/types"
 import type { PluginManifest, PluginPermission } from "@/types/plugin"
 
+type RuntimePluginInfo = PluginInfo & { status?: string; awaitingTrust?: boolean }
+
 export interface PluginDeps {
   /** Suppress late results and new work after the runtime request is cancelled. */
   signal?: AbortSignal
@@ -49,7 +53,7 @@ export interface PluginDeps {
   roots: string[]
   home: string
   /** Unified plugin list (manager store). Default reads `usePluginStore`. */
-  list?: () => Promise<PluginInfo[]>
+  list?: () => Promise<RuntimePluginInfo[]>
   getDisabled?: () => Set<string>
   /** Persist the disabled-set overlay. Default writes `plugin-state.json`. */
   setEnabled?: (id: string, disabled: boolean) => void
@@ -67,7 +71,7 @@ export interface PluginDeps {
   preview?: (ref: string) => Promise<PluginPreview>
   /** Whether a plugin id is already installed (for the conflict note). */
   isInstalled?: (id: string) => boolean
-  /** Perform the real install (download + register + enable) of a pinned ref. */
+  /** Download and register a reviewed ref, preserving the prior runtime state. */
   install?: (
     pinnedRef: string,
     opts: { signal?: AbortSignal }
@@ -122,7 +126,7 @@ export class PluginUpdateActivationError extends Error {
     readonly installed: { id: string; version: string; fingerprint: string },
     readonly activationError: unknown
   ) {
-    super(activationError instanceof Error ? activationError.message : String(activationError))
+    super(errorMessage(activationError))
     this.name = "PluginUpdateActivationError"
   }
 }
@@ -186,13 +190,19 @@ export function toPluginInfo(p: { manifest: PluginManifest; path: string }): Plu
   }
 }
 
-async function defaultListPlugins(): Promise<PluginInfo[]> {
+async function defaultListPlugins(): Promise<RuntimePluginInfo[]> {
   const { usePluginStore } = await import("@/stores/plugin-runtime")
   const plugins = usePluginStore.getState().plugins as unknown as Record<
     string,
-    { manifest: PluginManifest; path: string }
+    { manifest: PluginManifest; path: string; source: string; status: string }
   >
-  return Object.values(plugins).map(toPluginInfo)
+  const trusted = new Set(readPolicy().trustedFrontendPlugins)
+  return Object.values(plugins).map((p) => ({
+    ...toPluginInfo(p),
+    status: p.status,
+    awaitingTrust:
+      p.source === "local" && p.manifest.type === "frontend" && !trusted.has(p.manifest.id),
+  }))
 }
 
 const loadPlugins = (deps: PluginDeps) => (deps.list ?? defaultListPlugins)()
@@ -218,6 +228,7 @@ function ownerOfRef(ref: string): string {
 
 type CliHost = import("../../plugin/host").HostManager & {
   pluginDir: (id: string) => string | undefined
+  setFrontendTrust?: (id: string, next: boolean) => Promise<void>
 }
 
 const hostOf = (deps: PluginDeps): Promise<CliHost> => (deps.host ?? realHost)()
@@ -232,7 +243,11 @@ async function realHost(): Promise<CliHost> {
       { manifest: PluginManifest; path: string; status: string }
     >
   const hm = makeHostManager({ manager: getPluginManager() as never, getPlugins })
-  return { ...hm, pluginDir: (id) => getPlugins()[id]?.path }
+  return {
+    ...hm,
+    pluginDir: (id) => getPlugins()[id]?.path,
+    setFrontendTrust: (id, next) => getPluginManager().setFrontendTrust(id, next),
+  }
 }
 
 // ── list / show / tools ─────────────────────────────────────────────────────────
@@ -259,7 +274,7 @@ export async function pluginList(deps: PluginDeps): Promise<void> {
         id: p.id,
         label: p.name,
         hint: `${p.type}${p.supported ? "" : " · unsupported"} · ${
-          disabled.has(p.id) ? "off" : "on"
+          disabled.has(p.id) ? "off" : p.awaitingTrust ? "awaiting approval" : (p.status ?? "on")
         }`,
       })),
       index: 0,
@@ -269,18 +284,19 @@ export async function pluginList(deps: PluginDeps): Promise<void> {
 }
 
 /** Render a plugin's detail as a markdown document. Pure (unit-tested raw). */
-export function buildPluginDocument(plugin: PluginInfo, enabled: boolean): string {
+export function buildPluginDocument(plugin: RuntimePluginInfo, enabled: boolean): string {
   const support = plugin.supported
     ? "runnable in CLI"
     : `not runnable in CLI (${plugin.type} needs the desktop host)`
   const lines: string[] = [
     `# ${plugin.name}`,
     "",
-    `\`${plugin.id}\` · v${plugin.version} · ${plugin.type} · ${enabled ? "enabled" : "disabled"}`,
+    `\`${plugin.id}\` · v${plugin.version} · ${plugin.type} · ${!enabled ? "disabled" : plugin.awaitingTrust ? "awaiting approval" : (plugin.status ?? "enabled")}`,
     "",
     `_${support}_`,
     "",
   ]
+  if (plugin.awaitingTrust) lines.push(frontendApprovalHint(plugin.id), "")
   if (plugin.description) lines.push(`> ${plugin.description}`, "")
   if (plugin.tools.length > 0) {
     lines.push(
@@ -367,9 +383,10 @@ export async function pluginSetEnabled(
   } catch (err) {
     deps.dispatch({
       type: "NOTICE",
-      message: `Plugin "${id}" ${enabled ? "enable" : "disable"} failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
+      message:
+        enabled && err instanceof Error && err.name === "PluginFrontendTrustError"
+          ? frontendApprovalHint(id)
+          : `Plugin "${id}" ${enabled ? "enable" : "disable"} failed: ${errorMessage(err)}`,
     })
     return
   }
@@ -378,7 +395,7 @@ export async function pluginSetEnabled(
   } catch (err) {
     deps.dispatch({
       type: "NOTICE",
-      message: `Plugin "${id}" is ${enabled ? "enabled" : "disabled"} now, but saving that setting failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Plugin "${id}" is ${enabled ? "enabled" : "disabled"} now, but saving that setting failed: ${errorMessage(err)}`,
     })
     return
   }
@@ -408,7 +425,7 @@ export async function pluginReload(id: string, deps: PluginDeps): Promise<void> 
   } catch (err) {
     deps.dispatch({
       type: "NOTICE",
-      message: `Reload failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Reload failed: ${errorMessage(err)}`,
     })
   }
 }
@@ -465,9 +482,47 @@ export function buildPublisherLines(owner?: string, trusted?: boolean): string[]
   if (trusted) return [`**Publisher:** \`${owner}\` · trusted ✓`, ""]
   return [
     `**Publisher:** \`${owner}\` · ⚠️ **untrusted**`,
-    `_Run \`/plugin trust add ${owner}\` to trust this publisher's plugins._`,
+    `_Run \`/plugin trust add ${owner}\` to suppress this publisher warning. JavaScript execution requires separate approval._`,
     "",
   ]
+}
+
+const INSTALL_CONFIRM_FOOTER = "Press **Enter** to install, **Esc** to cancel."
+
+/** Shared header, unsupported-type warning, optional description, publisher trust, and overwrite note. */
+function buildPluginIntroLines(
+  manifest: PluginManifest,
+  opts: {
+    heading: string
+    includeType?: boolean
+    includeDescription?: boolean
+    ref: string
+    alreadyInstalled?: boolean
+    owner?: string
+    trusted?: boolean
+  }
+): string[] {
+  const meta = [
+    `\`${manifest.id}\``,
+    `v${manifest.version ?? "?"}`,
+    ...(opts.includeType ? [manifest.type] : []),
+    `from \`${opts.ref}\``,
+  ]
+  const lines: string[] = [opts.heading, "", meta.join(" · "), ""]
+  if (manifest.type !== "frontend") {
+    lines.push(
+      `⚠️ Type \`${manifest.type}\` is **unsupported in CLI** (needs the desktop host).`,
+      ""
+    )
+  }
+  if (opts.includeDescription && typeof manifest.description === "string" && manifest.description) {
+    lines.push(`> ${manifest.description}`, "")
+  }
+  lines.push(...buildPublisherLines(opts.owner, opts.trusted))
+  if (opts.alreadyInstalled) {
+    lines.push(`⚠️ \`${manifest.id}\` is already installed — installing will overwrite it.`, "")
+  }
+  return lines
 }
 
 /** Build a markdown consent summary surfacing every grant before install. */
@@ -475,25 +530,17 @@ export function buildConsentSummary(
   manifest: PluginManifest,
   opts: { ref: string; alreadyInstalled: boolean; owner?: string; trusted?: boolean }
 ): string {
-  const lines: string[] = [
-    `# Install ${manifest.name ?? manifest.id}?`,
-    "",
-    `\`${manifest.id}\` · v${manifest.version ?? "?"} · from \`${opts.ref}\``,
-    "",
-  ]
-  if (manifest.type !== "frontend") {
-    lines.push(
-      `⚠️ Type \`${manifest.type}\` is **unsupported in CLI** (needs the desktop host).`,
-      ""
-    )
-  }
-  if (opts.alreadyInstalled) {
-    lines.push(`⚠️ \`${manifest.id}\` is already installed — installing will overwrite it.`, "")
-  }
-  lines.push(...buildPublisherLines(opts.owner, opts.trusted))
-  lines.push(...buildPermissionsBlock(manifest))
-  lines.push("Press **Enter** to install, **Esc** to cancel.")
-  return lines.join("\n")
+  return [
+    ...buildPluginIntroLines(manifest, {
+      heading: `# Install ${manifest.name ?? manifest.id}?`,
+      ref: opts.ref,
+      alreadyInstalled: opts.alreadyInstalled,
+      owner: opts.owner,
+      trusted: opts.trusted,
+    }),
+    ...buildPermissionsBlock(manifest),
+    INSTALL_CONFIRM_FOOTER,
+  ].join("\n")
 }
 
 /**
@@ -517,6 +564,51 @@ export function parseInstallArg(arg: string): {
   return { ref: rest.join(" "), confirmed, ...(pinned ? { pinned } : {}) }
 }
 
+async function alreadyInstalled(deps: PluginDeps, id: string) {
+  if (deps.isInstalled) return deps.isInstalled(id)
+  if (getOriginOf(deps, id)) return true
+  if (deps.host) return Boolean((await hostOf(deps)).pluginDir(id))
+  return (await loadPlugins(deps)).some((plugin) => plugin.id === id)
+}
+
+// Both install and update use the manager's package lock, runtime teardown,
+// manifest registration and restoration. A new plugin stays stopped pending approval.
+async function installDiskPackage(deps: PluginDeps, ref: string, expectedId?: string) {
+  const { stageFromGithubRef } = await import("../../plugin/install")
+  const { replaceDiskPlugin } = await import("../../plugin/host")
+  const staged = await stageFromGithubRef(ref, { home: deps.home, expectedId, signal: deps.signal })
+  const installed = {
+    id: staged.id,
+    version: staged.manifest.version ?? "0.0.0",
+    fingerprint: staged.fingerprint,
+  }
+  let committed = false
+  try {
+    const host = await hostOf(deps)
+    deps.signal?.throwIfAborted()
+    const current = host.pluginDir(staged.id)
+    if (current && current !== staged.dir)
+      throw new Error(`Plugin "${staged.id}" is registered from another location: ${current}`)
+    await replaceDiskPlugin(
+      {
+        ...staged,
+        commit: async () => {
+          await staged.commit()
+          committed = true
+        },
+      },
+      { manager: host }
+    )
+    const status = host.list().find((p) => p.id === staged.id)?.status
+    return { ...installed, status }
+  } catch (error) {
+    if (committed) throw new PluginUpdateActivationError(installed, error)
+    throw error
+  } finally {
+    await staged.discard()
+  }
+}
+
 export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void> {
   if (deps.signal?.aborted) return
   const { ref, confirmed, pinned } = parseInstallArg(arg)
@@ -531,11 +623,12 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
     // the summary was built from, so phase 2 installs what was reviewed.
     try {
       const preview = deps.preview ?? defaultPreview
-      const isInstalled = deps.isInstalled ?? (() => false)
       const { manifest, pinnedRef } = await preview(ref)
       if (deps.signal?.aborted) return
       const onConfirmCommand = confirmedInstallCommand(ref, pinnedRef)
       const owner = ownerOfRef(ref)
+      const installed = await alreadyInstalled(deps, manifest.id)
+      if (deps.signal?.aborted) return
       deps.dispatch({
         type: "OVERLAY_OPEN",
         overlay: {
@@ -543,7 +636,7 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
           title: `Install ${manifest.name ?? manifest.id}?`,
           body: buildConsentSummary(manifest, {
             ref,
-            alreadyInstalled: isInstalled(manifest.id),
+            alreadyInstalled: installed,
             owner,
             trusted: isTrustedOf(deps, owner),
           }),
@@ -554,13 +647,13 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
     } catch (err) {
       deps.dispatch({
         type: "NOTICE",
-        message: `Could not read plugin "${ref}": ${err instanceof Error ? err.message : String(err)}`,
+        message: `Could not read plugin "${ref}": ${errorMessage(err)}`,
       })
     }
     return
   }
 
-  // Phase 2 — user confirmed: download + register + enable the reviewed
+  // Phase 2 — user confirmed: download and register the reviewed
   // commit. A mutable ref here would resolve again and could install a
   // version nobody reviewed.
   if (!pinned || !isPinnedCommitRef(pinned)) {
@@ -571,28 +664,10 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
     return
   }
   try {
-    const install =
-      deps.install ??
-      (async (r: string, opts: { signal?: AbortSignal }) => {
-        const { installFromGithubRef } = await import("../../plugin/install")
-        const { registerDiskPlugins } = await import("../../plugin/host")
-        const result = await installFromGithubRef(r, { home: deps.home, signal: opts.signal })
-        const host = await hostOf(deps)
-        await registerDiskPlugins({
-          manager: host,
-          discover: async () => [
-            { id: result.id, dir: result.dir, manifest: result.manifest, supported: true },
-          ],
-          disabled: disabledOf(deps),
-          notify: (m) => deps.dispatch({ type: "NOTICE", message: m }),
-        })
-        return {
-          id: result.id,
-          version: result.manifest.version ?? "0.0.0",
-          fingerprint: result.fingerprint,
-        }
-      })
-    const { id, version, fingerprint } = await install(pinned, { signal: deps.signal })
+    const result = deps.install
+      ? await deps.install(pinned, { signal: deps.signal })
+      : await installDiskPackage(deps, pinned)
+    const { id, version, fingerprint } = result
     // The ref the user typed is what `/plugin update` follows later.
     recordOriginOf(deps)(id, {
       repoRef: ref,
@@ -600,12 +675,29 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
       fingerprint: fingerprint ?? "",
     })
     if (deps.signal?.aborted) return
-    deps.dispatch({ type: "NOTICE", message: `Installed "${id}".` })
+    const status = "status" in result ? result.status : undefined
+    const detail =
+      status === "enabled" || status === "loaded" || status === "suspended"
+        ? `Runtime ${status}.`
+        : !readPolicy().trustedFrontendPlugins.includes(id)
+          ? frontendApprovalHint(id)
+          : `Runtime ${status ?? "stopped"}. Run /plugin enable ${id} to start it.`
+    deps.dispatch({ type: "NOTICE", message: `Installed "${id}" on disk. ${detail}` })
   } catch (err) {
+    if (err instanceof PluginUpdateActivationError) {
+      const { id, version, fingerprint } = err.installed
+      recordOriginOf(deps)(id, { repoRef: ref, version, fingerprint })
+      if (!deps.signal?.aborted)
+        deps.dispatch({
+          type: "NOTICE",
+          message: `Installed "${id}" on disk, but runtime setup failed: ${err.message}`,
+        })
+      return
+    }
     if (deps.signal?.aborted) return
     deps.dispatch({
       type: "NOTICE",
-      message: `Install failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Install failed: ${errorMessage(err)}`,
     })
   }
 }
@@ -665,31 +757,31 @@ export function buildMetadataFooter(manifest: PluginManifest): string[] {
 /** Build the marketplace preview document (shown before the install consent). */
 export function buildPreviewDocument(
   manifest: PluginManifest,
-  opts: { ref: string; owner?: string; trusted?: boolean; readme?: string }
+  opts: {
+    ref: string
+    owner?: string
+    trusted?: boolean
+    readme?: string
+    alreadyInstalled?: boolean
+  }
 ): string {
   const lines: string[] = [
-    `# ${manifest.name ?? manifest.id}`,
-    "",
-    `\`${manifest.id}\` · v${manifest.version ?? "?"} · ${manifest.type} · from \`${opts.ref}\``,
-    "",
+    ...buildPluginIntroLines(manifest, {
+      heading: `# ${manifest.name ?? manifest.id}`,
+      includeType: true,
+      includeDescription: true,
+      ref: opts.ref,
+      alreadyInstalled: opts.alreadyInstalled,
+      owner: opts.owner,
+      trusted: opts.trusted,
+    }),
+    ...buildCapabilitiesBlock(manifest),
+    ...buildPermissionsBlock(manifest),
   ]
-  if (manifest.type !== "frontend") {
-    lines.push(
-      `⚠️ Type \`${manifest.type}\` is **unsupported in CLI** (needs the desktop host).`,
-      ""
-    )
-  }
-  if (typeof manifest.description === "string" && manifest.description) {
-    lines.push(`> ${manifest.description}`, "")
-  }
-  lines.push(...buildPublisherLines(opts.owner, opts.trusted))
-  lines.push(...buildCapabilitiesBlock(manifest))
-  lines.push(...buildPermissionsBlock(manifest))
   // Full README — the confirm overlay scrolls, so no truncation is needed.
   const readme = opts.readme ? opts.readme.replace(/\r\n/g, "\n").trimEnd() : ""
   if (readme) lines.push("---", "", readme, "", "---", "")
-  lines.push(...buildMetadataFooter(manifest))
-  lines.push("Press **Enter** to install, **Esc** to cancel.")
+  lines.push(...buildMetadataFooter(manifest), INSTALL_CONFIRM_FOOTER)
   return lines.join("\n")
 }
 
@@ -712,6 +804,8 @@ export async function pluginPreview(ref: string, deps: PluginDeps): Promise<void
     if (deps.signal?.aborted) return
     const onConfirmCommand = confirmedInstallCommand(trimmed, pinnedRef)
     const owner = ownerOfRef(trimmed)
+    const installed = await alreadyInstalled(deps, manifest.id)
+    if (deps.signal?.aborted) return
     deps.dispatch({
       type: "OVERLAY_OPEN",
       overlay: {
@@ -719,6 +813,7 @@ export async function pluginPreview(ref: string, deps: PluginDeps): Promise<void
         title: `${manifest.name ?? manifest.id}`,
         body: buildPreviewDocument(manifest, {
           ref: trimmed,
+          alreadyInstalled: installed,
           owner,
           trusted: isTrustedOf(deps, owner),
           readme: readme ?? undefined,
@@ -730,7 +825,7 @@ export async function pluginPreview(ref: string, deps: PluginDeps): Promise<void
   } catch (err) {
     deps.dispatch({
       type: "NOTICE",
-      message: `Could not read plugin "${trimmed}": ${err instanceof Error ? err.message : String(err)}`,
+      message: `Could not read plugin "${trimmed}": ${errorMessage(err)}`,
     })
   }
 }
@@ -753,40 +848,8 @@ export async function pluginUpdate(arg: string, deps: PluginDeps): Promise<void>
   try {
     const applyUpdate =
       deps.applyUpdate ??
-      (async (r: string, opts: { expectedId: string; signal?: AbortSignal }) => {
-        const { stageFromGithubRef } = await import("../../plugin/install")
-        const { replaceDiskPlugin } = await import("../../plugin/host")
-        const staged = await stageFromGithubRef(r, {
-          home: deps.home,
-          expectedId: opts.expectedId,
-          signal: opts.signal,
-        })
-        const installed = {
-          id: staged.id,
-          version: staged.manifest.version ?? "0.0.0",
-          fingerprint: staged.fingerprint,
-        }
-        let committed = false
-        try {
-          opts.signal?.throwIfAborted()
-          await replaceDiskPlugin(
-            {
-              ...staged,
-              commit: async () => {
-                await staged.commit()
-                committed = true
-              },
-            },
-            { manager: await hostOf(deps) }
-          )
-        } catch (error) {
-          if (committed) throw new PluginUpdateActivationError(installed, error)
-          throw error
-        } finally {
-          await staged.discard()
-        }
-        return installed
-      })
+      ((ref: string, opts: { expectedId: string }) =>
+        installDiskPackage(deps, ref, opts.expectedId))
     let next: { id: string; version: string; fingerprint: string }
     let activationError: unknown
     try {
@@ -810,9 +873,7 @@ export async function pluginUpdate(arg: string, deps: PluginDeps): Promise<void>
     if (activationError !== undefined) {
       deps.dispatch({
         type: "NOTICE",
-        message: `Updated "${id}" to v${next.version}, but restarting it failed: ${
-          activationError instanceof Error ? activationError.message : String(activationError)
-        }`,
+        message: `Updated "${id}" to v${next.version}, but restarting it failed: ${errorMessage(activationError)}`,
       })
       return
     }
@@ -827,7 +888,7 @@ export async function pluginUpdate(arg: string, deps: PluginDeps): Promise<void>
     if (deps.signal?.aborted) return
     deps.dispatch({
       type: "NOTICE",
-      message: `Update failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Update failed: ${errorMessage(err)}`,
     })
   }
 }
@@ -850,13 +911,15 @@ async function pluginUpdateCheckAll(deps: PluginDeps): Promise<void> {
     try {
       const { manifest } = await preview(origins[id].repoRef)
       if (deps.signal?.aborted) return
+      if (manifest.id !== id)
+        throw new Error(`${origins[id].repoRef} now provides plugin "${manifest.id}"`)
       const latest = manifest.version ?? "0.0.0"
       // Only a newer upstream is an update; an older one would be a downgrade.
       if (compareVersions(latest, origins[id].version) > 0)
         available.push(`${id} (v${origins[id].version} → v${latest})`)
     } catch (err) {
       if (deps.signal?.aborted) return
-      failures.push(`${id} (${err instanceof Error ? err.message : String(err)})`)
+      failures.push(`${id} (${errorMessage(err)})`)
     }
   }
   const result = available.length
@@ -892,6 +955,7 @@ export async function pluginUninstall(id: string, deps: PluginDeps): Promise<voi
         const dir = host.pluginDir(pid)
         if (!dir) throw new Error(`unknown plugin: ${pid}`)
         await uninstallHostPlugin(pid, dir, { manager: host })
+        await host.setFrontendTrust?.(pid, false)
       })
     await uninstall(id)
     setPluginDisabled(deps.home, id, false) // clear any stale disabled entry
@@ -900,7 +964,7 @@ export async function pluginUninstall(id: string, deps: PluginDeps): Promise<voi
   } catch (err) {
     deps.dispatch({
       type: "NOTICE",
-      message: `Uninstall failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Uninstall failed: ${errorMessage(err)}`,
     })
   }
 }
@@ -935,15 +999,48 @@ export function pluginSourcesRemove(ref: string, deps: PluginDeps): void {
   deps.dispatch({ type: "NOTICE", message: `Removed marketplace source "${ref}".` })
 }
 
+/** Session approval is per plugin. Publisher warnings never change this grant. */
+export async function pluginFrontendTrust(
+  id: string,
+  grant: boolean,
+  deps: PluginDeps
+): Promise<void> {
+  if (deps.signal?.aborted) return
+  try {
+    const host = await hostOf(deps)
+    if (deps.signal?.aborted) return
+    const plugin = host.list().find((row) => row.id === id)
+    if (!plugin || plugin.type !== "frontend" || plugin.path.startsWith("builtin://"))
+      throw new Error("Specify an installed disk frontend plugin id.")
+    if (!host.setFrontendTrust) throw new Error("Frontend trust is unavailable on this host.")
+    await host.setFrontendTrust(id, grant)
+    if (readPolicy().trustedFrontendPlugins.includes(id) !== grant)
+      throw new Error("The host could not save the session policy.")
+    deps.dispatch({
+      type: "NOTICE",
+      message: grant
+        ? `Approved frontend JavaScript for "${id}" in this session. Run /plugin enable ${id} to start it. Revoke with /plugin trust revoke-frontend ${id}.`
+        : `Revoked frontend JavaScript approval for "${id}".`,
+    })
+  } catch (error) {
+    deps.dispatch({
+      type: "NOTICE",
+      message: `Frontend approval failed: ${errorMessage(error)}`,
+    })
+  }
+}
+
 // ── trusted publishers (GitHub owners) ──────────────────────────────────────────
 
 export function pluginTrustList(deps: PluginDeps): void {
   const owners = (deps.getTrusted ?? (() => readTrustedOwners(deps.home)))()
+  const approved = readPolicy().trustedFrontendPlugins
+  const publishers = owners.length
+    ? `Trusted publishers: ${owners.join(", ")}`
+    : "No trusted publishers."
   deps.dispatch({
     type: "NOTICE",
-    message: owners.length
-      ? `Trusted publishers: ${owners.join(", ")}`
-      : "No trusted publishers. GitHub installs from any owner show an 'untrusted' warning until you /plugin trust add <owner>.",
+    message: `${publishers} Frontend JavaScript approved this session: ${approved.join(", ") || "none"}. Use /plugin trust frontend <id> or /plugin trust revoke-frontend <id>.`,
   })
 }
 
@@ -1015,7 +1112,7 @@ export async function pluginMarketplace(deps: PluginDeps): Promise<void> {
   } catch (err) {
     deps.dispatch({
       type: "NOTICE",
-      message: `Marketplace fetch failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Marketplace fetch failed: ${errorMessage(err)}`,
     })
     return
   }

@@ -111,7 +111,17 @@ describe("runShell", () => {
     expect(r.code).toBe(130)
   })
 
-  it("resolves aborted immediately when the signal is already aborted", async () => {
+  it("never launches a pre-cancelled shell", async () => {
+    const spawn = jest.fn(() => fakeChild({ code: 0 }))
+    await expect(runShell("x", { spawn, signal: AbortSignal.abort() })).resolves.toMatchObject({
+      aborted: true,
+      code: 130,
+    })
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it("resolves aborted immediately when the signal fires during spawn", async () => {
+    const controller = new AbortController()
     const handlers: Record<string, ((arg: unknown) => void)[]> = {}
     const kill = jest.fn(() => handlers.close?.forEach((cb) => cb(null)))
     const child: ShellChild = {
@@ -122,7 +132,13 @@ describe("runShell", () => {
       },
       kill,
     }
-    const r = await runShell("x", { spawn: () => child, signal: AbortSignal.abort() })
+    const r = await runShell("x", {
+      spawn: () => {
+        controller.abort()
+        return child
+      },
+      signal: controller.signal,
+    })
     expect(kill).toHaveBeenCalled()
     expect(r.aborted).toBe(true)
   })
@@ -419,4 +435,31 @@ describe("runInteractiveShell", () => {
       aborted: true,
     })
   })
+})
+
+it("falls back to direct kill if Windows taskkill emits a startup error", async () => {
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!
+  const childProcess = await import("node:child_process")
+  const { EventEmitter } = await import("node:events")
+  const child = Object.assign(new EventEmitter(), { pid: 1234, kill: jest.fn() })
+  const taskkill = new EventEmitter()
+  const spawn = jest
+    .spyOn(childProcess.default, "spawn")
+    .mockReturnValueOnce(child as unknown as ReturnType<typeof childProcess.spawn>)
+    .mockReturnValueOnce(taskkill as unknown as ReturnType<typeof childProcess.spawn>)
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" })
+    jest.isolateModules(() => {
+      const runner = jest.requireActual<typeof import("./run-shell")>("./run-shell")
+      const controller = new AbortController()
+      void runner.runShell("fixture", { signal: controller.signal })
+      controller.abort()
+      expect(() => taskkill.emit("error", new Error("missing"))).not.toThrow()
+      child.emit("close", null)
+      expect(child.kill).toHaveBeenCalledWith("SIGTERM")
+    })
+  } finally {
+    Object.defineProperty(process, "platform", original)
+    spawn.mockRestore()
+  }
 })

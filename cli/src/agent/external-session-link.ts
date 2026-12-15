@@ -14,6 +14,7 @@
  * Stored beside the transcript (`~/.cognia/sessions/<id>.external.json`) so the
  * two are moved, copied and deleted together.
  */
+import { rmSync } from "node:fs"
 import path from "node:path"
 
 import { SESSIONS_DIR, realTranscriptFs, type TranscriptFs } from "./transcript"
@@ -40,6 +41,11 @@ export interface ExternalSessionLink {
 
 export function externalLinkPath(home: string, sessionId: string): string {
   return path.join(home, SESSIONS_DIR, `${sessionId}.external.json`)
+}
+
+/** A rewind must not continue a native thread containing the discarded turns. */
+export function clearExternalLink(home: string, sessionId: string): void {
+  rmSync(externalLinkPath(home, sessionId), { force: true })
 }
 
 /** Record (or overwrite) the link. Best-effort: a read-only home must never

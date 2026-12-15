@@ -43,6 +43,7 @@ import { composeSubagentSystemPrompt } from "@/lib/agent/prompts/subagent-frame"
 import { buildCliOperatingRules } from "../config/default-system-prompt"
 import { type ResolvedConfig } from "../config/schema"
 import { type PermissionResponder } from "./permission-gate"
+import { subagentSessionId } from "./subagent-session-id"
 import { approvalKey } from "./command-approval"
 import { type PrimedCliPromptOverrides } from "./prompt-overrides"
 import { createCliContextAssembler, type CliContextAssemblerParams } from "./session-context"
@@ -390,7 +391,7 @@ export async function runCliSubagent(
   const closeSession = deps.closeSession ?? defaultCloseSession
   const mintId = deps.mintId ?? defaultMintId
 
-  const childSessionId = `${parentSessionId}::sub-${mintId()}`
+  const childSessionId = subagentSessionId(parentSessionId, mintId())
   const childConfig = {
     ...buildChildConfig(deps.config, def),
     cwd: deps.cwd,

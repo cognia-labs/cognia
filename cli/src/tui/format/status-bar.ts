@@ -89,8 +89,16 @@ function styleFor(
   }
 }
 
-/** Git directories found per working directory; a repository found once stays put. */
-const gitDirs = new Map<string, string>()
+/** Git directories found per working directory, bounded by a short TTL so
+ * newly initialized or relocated repositories refresh without restarting (P22/P40). */
+const GIT_DIR_TTL_MS = 10_000
+const gitDirs = new Map<string, { gitDir: string; at: number }>()
+
+/** Clear cached git-dir resolution for one `cwd` (or all cwds when omitted). */
+export function invalidateGitBranchCache(cwd?: string): void {
+  if (cwd === undefined) gitDirs.clear()
+  else gitDirs.delete(cwd)
+}
 
 /**
  * The current git branch for `cwd` without spawning a process: the HEAD of
@@ -98,17 +106,22 @@ const gitDirs = new Map<string, string>()
  * `.git` file of a linked worktree. A short sha for a detached HEAD; null
  * outside a repository or when HEAD is unreadable.
  */
-export function readGitBranch(cwd: string): string | null {
-  let gitDir = gitDirs.get(cwd)
+export function readGitBranch(cwd: string, now = Date.now()): string | null {
+  const cached = gitDirs.get(cwd)
+  let gitDir = cached && now - cached.at < GIT_DIR_TTL_MS ? cached.gitDir : undefined
   if (gitDir === undefined) {
     const found = locateGitDir(cwd)?.gitDir
-    if (!found) return null
-    gitDirs.set(cwd, found)
+    if (!found) {
+      gitDirs.delete(cwd)
+      return null
+    }
+    gitDirs.set(cwd, { gitDir: found, at: now })
     gitDir = found
   }
   try {
     return parseGitHead(fs.readFileSync(path.join(gitDir, "HEAD"), "utf8"))
   } catch {
+    gitDirs.delete(cwd)
     return null
   }
 }
@@ -334,8 +347,9 @@ const SEGMENT_KEEP_PRIORITY: Record<StatusSegment, number> = {
 }
 
 /** The ` · ` separator the Footer renders between segments. */
-const SEGMENT_SEP = " · "
-const SEP_WIDTH = stringWidth(SEGMENT_SEP)
+export const SEGMENT_SEP = " · "
+/** Display width of {@link SEGMENT_SEP}. */
+export const FOOTER_SEP_WIDTH = stringWidth(SEGMENT_SEP)
 /** Display width reserved for the trailing ` …` truncation marker. */
 const ELLIPSIS_WIDTH = 2
 
@@ -354,7 +368,7 @@ function joinedWidth(segments: StatusSegmentView[]): number {
   if (segments.length === 0) return 0
   let w = 0
   for (const s of segments) w += stringWidth(s.text)
-  return w + SEP_WIDTH * (segments.length - 1)
+  return w + FOOTER_SEP_WIDTH * (segments.length - 1)
 }
 
 /** Result of fitting the status line to a terminal width. */

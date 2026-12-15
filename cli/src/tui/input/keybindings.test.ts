@@ -6,7 +6,6 @@ import {
   KEYBINDABLE_ACTIONS,
   findKeybindingConflicts,
   formatKeySpec,
-  matchAction,
   matchKeySpec,
   parseKeySequence,
   parseKeySpec,
@@ -77,34 +76,16 @@ describe("resolveKeybindings", () => {
   })
 })
 
-describe("matchAction", () => {
-  it("maps default chords back to their actions", () => {
-    const b = resolveKeybindings(undefined)
-    expect(matchAction(b, ...ctrl("g"))).toBe("inspect")
-    expect(matchAction(b, ...ctrl("b"))).toBe("agentsPanel")
-    expect(matchAction(b, ...ctrl("o"))).toBe("verboseToggle")
-    expect(matchAction(b, ...ctrl("t"))).toBe("collapseAll")
-    expect(matchAction(b, ...ctrl("a"))).toBe("lineHome")
-    expect(matchAction(b, ...ctrl("u"))).toBe("lineKillToStart")
-    expect(matchAction(b, ...ctrl("k"))).toBe("lineKillToEnd")
-  })
-  it("returns undefined for an unbound key", () => {
-    expect(matchAction(resolveKeybindings(undefined), ...ctrl("x"))).toBeUndefined()
-  })
-  it("maps the undo/redo chords back to their actions", () => {
-    const b = resolveKeybindings(undefined)
-    expect(matchAction(b, ...ctrl("z"))).toBe("undo")
-    expect(matchAction(b, ...ctrl("y"))).toBe("redo")
-  })
-  it("maps the copy/clear chords back to their actions", () => {
-    const b = resolveKeybindings(undefined)
-    expect(matchAction(b, ...ctrl("p"))).toBe("copyLast")
-    expect(matchAction(b, ...ctrl("l"))).toBe("clearScreen")
-  })
-  it("honours a user override", () => {
-    const b = resolveKeybindings({ inspect: "ctrl+j" })
-    expect(matchAction(b, ...ctrl("j"))).toBe("inspect")
-    expect(matchAction(b, ...ctrl("g"))).toBeUndefined()
+describe("default keybindings avoid terminal control conflicts (P30)", () => {
+  it("never binds ctrl+i, ctrl+s, or ctrl+z by default", () => {
+    const defaults = Object.values(DEFAULT_KEYBINDINGS).map((s) => s.toLowerCase())
+    expect(defaults).not.toContain("ctrl+i")
+    expect(defaults).not.toContain("ctrl+s")
+    expect(defaults).not.toContain("ctrl+z")
+    expect(DEFAULT_KEYBINDINGS.workflowInspect).toBe("ctrl+x ctrl+g")
+    expect(DEFAULT_KEYBINDINGS.copySelection).toBe("ctrl+x ctrl+y")
+    expect(DEFAULT_KEYBINDINGS.undo).toBe("alt+z")
+    expect(DEFAULT_KEYBINDINGS.composeInEditor).toBe("ctrl+x ctrl+d")
   })
 })
 
@@ -113,6 +94,15 @@ describe("findKeybindingConflicts", () => {
     const b = resolveKeybindings({ inspect: "ctrl+o" }) // collides with verboseToggle
     const conflicts = findKeybindingConflicts(b)
     expect(conflicts["Ctrl+O"]).toEqual(expect.arrayContaining(["inspect", "verboseToggle"]))
+  })
+  it("reports a single key that is the leader of two-step bindings", () => {
+    const b = resolveKeybindings({ inspect: "ctrl+x" })
+    const conflicts = findKeybindingConflicts(b)
+    expect(conflicts["Ctrl+X"]).toEqual(
+      expect.arrayContaining(["inspect", "sidebar", "attachmentsPanel", "copyLastUser"])
+    )
+    // Under that table the single key wins and the chord never arms.
+    expect(resolveChordEvent(b, ...ctrl("x"), null)).toEqual({ kind: "action", action: "inspect" })
   })
   it("finds no conflicts in the defaults", () => {
     expect(findKeybindingConflicts(DEFAULT_KEYBINDINGS)).toEqual({})
@@ -148,7 +138,32 @@ describe("parseKeySequence", () => {
 })
 
 describe("resolveChordEvent (leader chords)", () => {
+  it("routes coalesced terminal control bytes through the configured chord table", () => {
+    expect(resolveChordEvent(DEFAULT_KEYBINDINGS, "\x18\x05", {}, null)).toEqual({
+      kind: "action",
+      action: "sidebar",
+    })
+    const custom = resolveKeybindings({ sidebar: "ctrl+x ctrl+n" })
+    expect(resolveChordEvent(custom, "\x18\x05", {}, null)).toEqual({ kind: "none" })
+    expect(resolveChordEvent(custom, "\x18\x0e", {}, null)).toEqual({
+      kind: "action",
+      action: "sidebar",
+    })
+    expect(resolveChordEvent(custom, "xn", {}, null)).toEqual({ kind: "none" })
+  })
+
   const b = resolveKeybindings({ agentsPanel: "ctrl+x a" })
+
+  it("focuses the sidebar on Ctrl+X Ctrl+E without stealing plain Ctrl+E", () => {
+    expect(resolveChordEvent(b, "e", { ctrl: true }, "Ctrl+X")).toEqual({
+      kind: "action",
+      action: "sidebar",
+    })
+    expect(resolveChordEvent(b, "e", { ctrl: true }, null)).toEqual({
+      kind: "action",
+      action: "lineEnd",
+    })
+  })
 
   it("matches single-step bindings directly", () => {
     expect(resolveChordEvent(b, "g", { ctrl: true }, null)).toEqual({

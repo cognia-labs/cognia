@@ -199,7 +199,11 @@ describe("subscribePluginToolDispatch", () => {
     callback(event)
     await new Promise((resolve) => setImmediate(resolve))
     expect(handle).toHaveBeenCalledTimes(1)
-    expect(handle).toHaveBeenCalledWith({ ...event, sandboxRuntimeRef: "sandbox-a" })
+    expect(handle).toHaveBeenCalledWith({
+      ...event,
+      sandboxRuntimeRef: "sandbox-a",
+      abortSignal: expect.any(AbortSignal),
+    })
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ result: "ok" }), context)
     callback({ ...event, toolUseId: "t2", sandboxRuntimeRef: "bound" })
     await new Promise((resolve) => setImmediate(resolve))

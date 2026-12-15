@@ -11,10 +11,12 @@ describe("toolResultLang", () => {
     expect(toolResultLang("read", { path: "x/y.py" })).toBe("python")
   })
 
-  it("returns bash for shell tools and powershell for pwsh", () => {
+  it("returns bash for shell tools and powershell for pwsh (including namespaced, P35)", () => {
     expect(toolResultLang("bash", { command: "ls" })).toBe("bash")
+    expect(toolResultLang("mcp__cognia-tools__bash", { command: "ls" })).toBe("bash")
     expect(toolResultLang("shell", {})).toBe("bash")
     expect(toolResultLang("powershell", {})).toBe("powershell")
+    expect(toolResultLang("mcp__cognia-tools__powershell", {})).toBe("powershell")
     expect(toolResultLang("pwsh", {})).toBe("powershell")
   })
 
@@ -69,6 +71,26 @@ describe("renderResultLines", () => {
     expect(r.lines).toEqual(["a", "b", "c"])
     expect(r.hiddenLines).toBe(2)
     expect(r.totalLines).toBe(5)
+  })
+
+  it("keeps highlighting when input ends with trailing newline, supports startLine, and slices before highlighting (P35)", () => {
+    const r = renderResultLines("const a = 1\nconst b = 2\n", {
+      lang: "typescript",
+      highlight: true,
+      lineNumbers: true,
+      startLine: 200,
+    })
+    expect(r.totalLines).toBe(2)
+    expect(stripAnsi(r.lines[0])).toBe("200 │ const a = 1")
+    expect(stripAnsi(r.lines[1])).toBe("201 │ const b = 2")
+
+    // 20,000 lines capped to 20 should run in milliseconds (slice before highlight).
+    const huge = Array.from({ length: 20_000 }, (_, i) => `const v${i} = ${i}`).join("\n") + "\n"
+    const t0 = Date.now()
+    const sliced = renderResultLines(huge, { lang: "typescript", highlight: true, maxLines: 20 })
+    expect(sliced.lines).toHaveLength(20)
+    expect(sliced.hiddenLines).toBe(19_980)
+    expect(Date.now() - t0).toBeLessThan(2000)
   })
 })
 

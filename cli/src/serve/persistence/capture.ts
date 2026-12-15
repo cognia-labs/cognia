@@ -13,12 +13,9 @@
  * So the durable write runs there, synchronously (a SQLite `COMMIT`),
  * and a transaction that resolved to the caller is always already on disk.
  *
- * Mutations are recorded **synchronously** whenever the key is knowable up
- * front (`req.keys`, or the primary key extracted from the value — the shape
- * every inbound-key Cognia table uses). Only auto-generated keys need the
- * response, and those are recorded from the `mutate` continuation, which
- * settles as a microtask off the request's `success` event and therefore still
- * lands before the transaction's `complete` macrotask.
+ * Each request reserves a position when issued. Its continuation fills that
+ * position with successful mutations (including generated keys) before the
+ * transaction's `complete` macrotask, regardless of promise resolution order.
  *
  * `deleteRange` (what `Table.clear()` compiles to) is expanded into explicit
  * key deletions by querying the range first: a range is not replayable against
@@ -149,7 +146,7 @@ export function installTransactionCapture(
   opts: CaptureOptions
 ): CaptureHandle {
   const excluded = new Set(opts.excludeTables ?? [])
-  const pending = new WeakMap<object, DurabilityMutation[]>()
+  const pending = new WeakMap<object, DurabilityMutation[][]>()
   /** Transactions whose outcome listeners are attached. */
   const armed = new WeakSet<object>()
   /** Transactions opened through DBCore as read-only: never recorded. */
@@ -178,22 +175,18 @@ export function installTransactionCapture(
     trans.addEventListener?.("error", abandon)
   }
 
-  /**
-   * Add `mutation` to its transaction's commit. `observed`: `onRecord` already
-   * saw this exact object when the request was issued.
-   */
-  function record(trans: object, mutation: DurabilityMutation, observed = false): void {
-    if (suppressed > 0) return
+  function reserve(trans: object): DurabilityMutation[] {
     arm(trans as CaptureTransactionLike)
+    const slot: DurabilityMutation[] = []
     const list = pending.get(trans)
-    if (list) list.push(mutation)
-    else pending.set(trans, [mutation])
-    if (!observed) opts.onRecord?.(mutation, trans)
+    if (list) list.push(slot)
+    else pending.set(trans, [slot])
+    return slot
   }
 
   function flush(trans: object): void {
     try {
-      const mutations = pending.get(trans)
+      const mutations = pending.get(trans)?.flat()
       pending.delete(trans)
       if (!mutations || mutations.length === 0) return
       if (suppressed > 0) return
@@ -229,18 +222,8 @@ export function installTransactionCapture(
       ...table,
       mutate(req: CaptureMutateRequest) {
         if (suppressed > 0) return table.mutate(req)
-        if (req.type === "deleteRange") return mutateRange(table, name, req)
-        if (req.type === "delete") {
-          for (const key of req.keys ?? []) {
-            record(req.trans, {
-              database: opts.database,
-              table: name,
-              key: encodeKey(key),
-              value: null,
-            })
-          }
-          return abortOnReject(req.trans, table.mutate(req))
-        }
+        if (req.type === "deleteRange" || req.type === "delete")
+          return mutateDelete(table, name, req)
         return mutateWrite(table, name, req)
       },
     }
@@ -295,7 +278,14 @@ export function installTransactionCapture(
     name: string,
     req: CaptureMutateRequest
   ): Promise<CaptureMutateResponse> {
-    const values = req.values ?? []
+    // Snapshot at issue time, before the caller can mutate an object or
+    // transfer a buffer. Prefetch and commit share this same snapshot.
+    let values: unknown[]
+    try {
+      values = structuredClone(req.values ?? [])
+    } catch (error) {
+      return abortOnReject(req.trans, Promise.reject(error))
+    }
     const extract = table.schema.primaryKey.extractKey
     const knownKeys: unknown[] = req.keys ?? (extract ? values.map((value) => extract(value)) : [])
     const complete = knownKeys.length === values.length && knownKeys.every((k) => k !== undefined)
@@ -317,7 +307,7 @@ export function installTransactionCapture(
       key: complete ? encodeKey(knownKeys[index]) : "",
       value: value ?? null,
     }))
-    arm(req.trans as CaptureTransactionLike)
+    const slot = reserve(req.trans)
     for (const write of writes) opts.onRecord?.(write, req.trans)
     return abortOnReject(
       req.trans,
@@ -333,35 +323,49 @@ export function installTransactionCapture(
           if (key === undefined) continue
           write.key = encodeKey(key)
         }
-        record(req.trans, write, true)
+        slot.push(write)
       }
       return afterDrain(req.trans, response)
     })
   }
 
-  function mutateRange(
+  function mutateDelete(
     table: CaptureTableLike,
     name: string,
     req: CaptureMutateRequest
   ): Promise<CaptureMutateResponse> {
-    return table
-      .query({
-        trans: req.trans,
-        values: false,
-        limit: Infinity,
-        query: { index: table.schema.primaryKey, range: req.range },
-      })
-      .then((found) => {
-        for (const key of found.result ?? []) {
-          record(req.trans, {
-            database: opts.database,
-            table: name,
-            key: encodeKey(key),
-            value: null,
+    const slot = reserve(req.trans)
+    // Queue the key scan and the delete back-to-back. Waiting for the scan
+    // first would let an intervening put be deleted without being journaled.
+    const range = req.type === "deleteRange"
+    const keys = range
+      ? table
+          .query({
+            trans: req.trans,
+            values: false,
+            limit: Infinity,
+            query: { index: table.schema.primaryKey, range: req.range },
           })
-        }
-        return abortOnReject(req.trans, table.mutate(req))
+          .then(
+            (found) => (found.result ?? []).map(encodeKey),
+            (error: unknown) => {
+              // The queued delete cannot be replayed without its keys.
+              ;(req.trans as { abort?: () => void }).abort?.()
+              throw error
+            }
+          )
+      : (req.keys ?? []).map(encodeKey)
+    const deletion = abortOnReject(req.trans, table.mutate(req))
+    return Promise.all([keys, deletion]).then(([encoded, response]) => {
+      const failures = normaliseFailures(response.failures)
+      encoded.forEach((key, index) => {
+        if (failures.has(range ? 0 : index)) return
+        const mutation = { database: opts.database, table: name, key, value: null }
+        opts.onRecord?.(mutation, req.trans)
+        slot.push(mutation)
       })
+      return response
+    })
   }
 
   return {

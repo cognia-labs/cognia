@@ -1,21 +1,24 @@
 import { createCheckpointCapture, preMutationSnapshotsOf } from "./checkpoint-capture"
-import type { CheckpointFs } from "./checkpoint-store"
+import { createCheckpointStore, type CheckpointFs } from "./checkpoint-store"
 
 function memFs(): CheckpointFs & { files: Map<string, string> } {
   const files = new Map<string, string>()
   return {
     files,
-    read: (p) => (files.has(p) ? files.get(p)! : null),
+    read: (p) => files.get(p) ?? null,
     write: (p, d) => void files.set(p, d),
-    rm: (p) => void files.delete(p),
-    exists: (p) => files.has(p),
+    kind: (p) => (files.has(p) ? "file" : "absent"),
+    remove: (p) => (files.delete(p), "removed"),
+    removeTree: (p) => {
+      for (const k of [...files.keys()]) if (k.startsWith(p)) files.delete(k)
+    },
     mkdirp: () => {},
     listDir: (d) => [...files.keys()].filter((k) => k.startsWith(d)),
   }
 }
 
 describe("createCheckpointCapture", () => {
-  it("captures pre-turn cell counts + file shadows and lists newest-first", () => {
+  it("commits each turn at its end with the persisted boundary read at its prompt", () => {
     const fs = memFs()
     fs.files.set("/proj/a.ts", "v0")
     let clock = 0
@@ -28,48 +31,47 @@ describe("createCheckpointCapture", () => {
 
     cap.beginTurn(0, "p1")
     cap.onToolCall("Edit", { file_path: "/proj/a.ts" }) // records v0
-    fs.files.set("/proj/a.ts", "v1") // turn 1 edits the file
+    fs.files.set("/proj/a.ts", "v1")
+    cap.commit()
 
-    cap.beginTurn(2, "p2") // commits p1 (cellCount 0, shadow a=v0)
+    cap.beginTurn(1, "p2")
     cap.onToolCall("Write", { file_path: "/proj/a.ts" }) // records v1
     fs.files.set("/proj/a.ts", "v2")
+    cap.commit()
 
-    const checkpoints = cap.list() // flush p2 (cellCount 2, shadow a=v1)
-    expect(checkpoints.map((c) => c.cellCount)).toEqual([2, 0]) // newest first
-    expect(checkpoints[0].label).toBe("p2")
-    expect(checkpoints[1].files[0].absPath).toBe("/proj/a.ts")
+    const checkpoints = cap.list()
+    expect(checkpoints.map((c) => [c.seq, c.userTurns, c.label])).toEqual([
+      [1, 1, "p2"],
+      [0, 0, "p1"],
+    ])
+    cap.store.rewindFiles("s1", 0)
+    expect(fs.read("/proj/a.ts")).toBe("v0")
   })
 
-  it("restores files from a chosen checkpoint", () => {
+  it("listing mid-turn leaves the running turn's capture whole (R04)", () => {
     const fs = memFs()
     fs.files.set("/proj/a.ts", "v0")
-    const cap = createCheckpointCapture({
-      home: "/home",
-      getSessionId: () => "s1",
-      fs,
-      now: () => 1,
-    })
+    const cap = createCheckpointCapture({ home: "/home", getSessionId: () => "s1", fs })
     cap.beginTurn(0, "p1")
-    cap.onToolCall("Edit", { file_path: "/proj/a.ts" })
+    expect(cap.list()).toEqual([]) // the open turn is not a checkpoint yet
+    cap.onToolCall("Edit", { file_path: "/proj/a.ts" }) // a late edit of the same turn
     fs.files.set("/proj/a.ts", "v1")
-    const [p1] = cap.list()
-    cap.store.restore(p1, { files: true, conversation: false })
+    cap.commit()
+
+    const [cp] = cap.list()
+    expect(cp!.files.map((f) => f.absPath)).toEqual(["/proj/a.ts"])
+    cap.store.rewindFiles("s1", 0)
     expect(fs.read("/proj/a.ts")).toBe("v0")
   })
 
   it("ignores non-mutating tools and inputs without a path", () => {
     const fs = memFs()
-    const cap = createCheckpointCapture({
-      home: "/home",
-      getSessionId: () => "s1",
-      fs,
-      now: () => 1,
-    })
+    const cap = createCheckpointCapture({ home: "/home", getSessionId: () => "s1", fs })
     cap.beginTurn(0, "p1")
     cap.onToolCall("Grep", { pattern: "x" }) // not mutating
     cap.onToolCall("Edit", { pattern: "no path" }) // mutating but no path
-    const [cp] = cap.list()
-    expect(cp.files).toEqual([])
+    cap.commit()
+    expect(cap.list()[0]!.files).toEqual([])
   })
 
   it("continues numbering after a restart so older checkpoints stay addressable", () => {
@@ -83,37 +85,33 @@ describe("createCheckpointCapture", () => {
     first.beginTurn(0, "edit")
     first.onToolCall("Edit", { file_path: "/proj/a.ts" })
     fs.files.set("/proj/a.ts", "changed")
-    const [before] = first.list()
-    expect(before.seq).toBe(0)
+    first.commit()
 
     // --continue: a new capture over the same session and the same disk.
     const second = make()
-    second.beginTurn(2, "after restart")
-    fs.files.set("/proj/a.ts", "after-restart")
-    const listed = second.list()
-    expect(listed.map((c) => c.seq)).toEqual([1, 0])
-
-    const target = listed.find((c) => c.seq === 0)!
-    expect(target.label).toBe("edit")
-    second.store.restore(target, { files: true, conversation: false })
+    second.beginTurn(1, "after restart")
+    second.commit()
+    expect(second.list().map((c) => c.seq)).toEqual([1, 0])
+    second.store.rewindFiles("s1", 0)
     expect(fs.read("/proj/a.ts")).toBe("original")
   })
 
-  it("numbers each session from its own committed checkpoints", () => {
+  it("commits a turn left open by a session switch to the session it ran in", () => {
     const fs = memFs()
     let sid = "s1"
-    const cap = createCheckpointCapture({
-      home: "/home",
-      getSessionId: () => sid,
-      fs,
-      now: () => 1,
-    })
+    const store = createCheckpointStore({ home: "/home", fs })
+    const cap = createCheckpointCapture({ home: "/home", getSessionId: () => sid, fs, store })
     cap.beginTurn(0, "a")
-    cap.beginTurn(1, "b")
-    expect(cap.list().map((c) => c.seq)).toEqual([1, 0])
+    cap.commit()
+    cap.beginTurn(1, "b") // never ends: /clear replaced the session mid-turn
     sid = "s2"
     cap.beginTurn(0, "fresh")
-    expect(cap.list().map((c) => c.seq)).toEqual([0])
+    cap.commit()
+    expect(cap.list().map((c) => [c.seq, c.label])).toEqual([[0, "fresh"]])
+    expect(store.listCheckpoints("s1").map((c) => [c.seq, c.label])).toEqual([
+      [1, "b"],
+      [0, "a"],
+    ])
   })
 })
 
@@ -148,7 +146,7 @@ describe("pre-mutation frames", () => {
     fs.files.set("/w/existing.txt", "CHANGED")
     fs.files.set("/w/created.txt", "new file")
     const cap = createCheckpointCapture({ home: "/home", getSessionId: () => "s1", fs })
-    cap.beginTurn(2, "edit things")
+    cap.beginTurn(1, "edit things")
     cap.onPreMutationFrame({
       type: "file_pre_mutation",
       sessionId: "s1",
@@ -161,10 +159,11 @@ describe("pre-mutation frames", () => {
         { path: "/w/created.txt", before: "absent" },
       ],
     })
+    cap.commit()
     const [cp] = cap.list()
     expect(cp!.files.map((f) => f.absPath).sort()).toEqual(["/w/created.txt", "/w/existing.txt"])
-    cap.store.restore(cp!, { files: true, conversation: false })
+    cap.store.rewindFiles("s1", cp!.seq)
     expect(fs.read("/w/existing.txt")).toBe("ORIGINAL")
-    expect(fs.exists("/w/created.txt")).toBe(false)
+    expect(fs.files.has("/w/created.txt")).toBe(false)
   })
 })

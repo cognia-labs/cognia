@@ -4,10 +4,14 @@
 import { freshInstallWebReader } from "@/lib/web/reader/reader-settings"
 import { toBuildContext } from "./to-build-context"
 import { resolveConfig } from "./load"
-import { resolveAgentMode } from "./agent-mode"
+import { customModeToConfig, resolveAgentMode } from "./agent-mode"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "./schema"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 import { resolveModelContextLength } from "@/lib/ai/model-options"
+import { AI_SDK_CODING_PROMPT } from "@/lib/agent/prompts/ai-sdk"
+import { resolveSendOptions } from "@/lib/claude/build-options"
+import { outputStyleInstruction } from "./output-style"
+import { markCliHostProcess } from "../runtime/cli-host-marker"
 
 function cfg(p: Partial<ResolvedConfig> = {}): ResolvedConfig {
   const base: ResolvedConfig = {
@@ -29,6 +33,67 @@ function cfg(p: Partial<ResolvedConfig> = {}): ResolvedConfig {
 }
 
 const NOW = 1_700_000_000_000
+
+describe("CLI engine options", () => {
+  it("keeps the enhanced AI SDK coding prompt when a CLI output style is selected", async () => {
+    const config = cfg({
+      engine: "ai-sdk",
+      engineMode: "enhanced",
+      provider: "openai",
+      outputStyle: "concise",
+    })
+    const host = globalThis as Record<string, unknown>
+    const previous = host.__COGNIA_CLI__
+    markCliHostProcess()
+    try {
+      const opts = await resolveSendOptions(toBuildContext({ sessionId: "styled", config }))
+      expect(opts.engineMode).toBe("enhanced")
+      expect(opts.systemPrompt).toContain(AI_SDK_CODING_PROMPT.defaultBody)
+      expect(opts.appendSystemPrompt).toContain(outputStyleInstruction("concise"))
+      const authored = await resolveSendOptions(
+        toBuildContext({ sessionId: "custom", config: { ...config, systemPrompt: "My role" } })
+      )
+      expect(authored.systemPrompt).toContain("My role")
+      expect(authored.systemPrompt).not.toContain(AI_SDK_CODING_PROMPT.defaultBody)
+      expect(authored.appendSystemPrompt).toContain(outputStyleInstruction("concise"))
+    } finally {
+      if (previous === undefined) delete host.__COGNIA_CLI__
+      else host.__COGNIA_CLI__ = previous
+    }
+  })
+
+  it("keeps an external backend outside the configured built-in engine and mode", () => {
+    const config = cfg({
+      agentBackend: "codex",
+      provider: "openai",
+      aiSdkRuntime: { engineMode: "minimal" },
+    })
+    const ctx = toBuildContext({ sessionId: "s", config })
+    expect(ctx.externalRuntimeId).toBe("codex")
+    expect(ctx.engine).toBeUndefined()
+    expect(ctx.session?.engineMode).toBeUndefined()
+  })
+
+  it("selects the actual AI SDK lane even on Anthropic and keeps the default CLI shell prompt out of minimal", () => {
+    const config = cfg({
+      engine: "ai-sdk",
+      engineMode: "minimal",
+      provider: "anthropic",
+      skillLoadMode: "full",
+      aiSdkRuntime: { bashMaxTimeoutMs: 3210 },
+    })
+    const ctx = toBuildContext({ sessionId: "s", config })
+    expect(ctx.engine).toBe("ai-sdk")
+    expect(ctx.session?.engineMode).toBe("minimal")
+    expect(ctx.session?.systemPrompt).toBeUndefined()
+    expect(ctx.appSettings?.aiSdkRuntime).toEqual({ bashMaxTimeoutMs: 3210 })
+    expect(ctx.skillRenderMode).toBe("name")
+    expect(
+      toBuildContext({ sessionId: "s", config: { ...config, systemPrompt: "authored" } }).session
+        ?.systemPrompt
+    ).toBe("authored")
+  })
+})
 
 describe("CLI tool discovery projection", () => {
   it("forwards enabled policy and explicit opt-out to the shared resolver", () => {
@@ -299,6 +364,21 @@ describe("toBuildContext — session + appSettings shaping", () => {
     expect(ctx.session?.model).toBeTruthy()
     expect(ctx.session?.model).toMatch(/deepseek/i)
     expect(ctx.appSettings?.defaultModel).toBe(ctx.session?.model)
+  })
+
+  it("keeps an explicit provider choice above a mode and a mode above a catalog default", () => {
+    const agentMode = customModeToConfig("reviewer", { name: "Reviewer", model: "mode-model" })
+    for (const provider of ["anthropic", "deepseek"]) {
+      const asMode = toBuildContext({ sessionId: "s", config: cfg({ provider }), agentMode })
+      expect(asMode.session?.model).toBe("mode-model")
+      expect(asMode.appSettings?.defaultModel).toBe("mode-model")
+      const explicit = toBuildContext({
+        sessionId: "s",
+        config: cfg({ provider, model: "picked" }),
+        agentMode,
+      })
+      expect(explicit.session?.model).toBe("picked")
+    }
   })
 
   it("forwards a subscription token as the bearer apiKey for OpenAI-protocol providers", () => {
@@ -906,4 +986,35 @@ it("projects independent Reader policy and operation preferences without enablin
   expect(toBuildContext({ sessionId: "fresh", config: cfg() }).appSettings?.webReader).toEqual(
     freshInstallWebReader()
   )
+})
+
+it("forwards routerFusion config and role model overrides into AppSettings (P52)", () => {
+  const ctx = toBuildContext({
+    sessionId: "rf",
+    now: NOW,
+    config: cfg({
+      provider: "anthropic",
+      providers: { anthropic: { apiKey: "sk-a" }, openai: { apiKey: "sk-o" } },
+      routerFusion: {
+        enabled: true,
+        budgetMode: "strict",
+        models: {
+          fast: "openai/gpt-4o-mini",
+          powerful: "claude-opus-4-6",
+        },
+      },
+    }),
+  })
+  const appSettings = ctx.appSettings as unknown as {
+    routerFusion?: { enabled: boolean; budgetMode?: string }
+    modelMappings?: Array<{
+      alias: string
+      providers: Array<{ providerId: string; modelId: string }>
+    }>
+  }
+  expect(appSettings.routerFusion).toMatchObject({ enabled: true, budgetMode: "strict" })
+  const fast = appSettings.modelMappings?.find((m) => m.alias === "fast")
+  const powerful = appSettings.modelMappings?.find((m) => m.alias === "powerful")
+  expect(fast?.providers[0]).toEqual({ providerId: "openai", modelId: "gpt-4o-mini" })
+  expect(powerful?.providers[0]).toEqual({ providerId: "anthropic", modelId: "claude-opus-4-6" })
 })

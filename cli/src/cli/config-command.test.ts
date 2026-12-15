@@ -189,6 +189,83 @@ describe("configCommand", () => {
     expect(s.stdout()).toMatch(/Set providers\.deepseek\.model in \/h\/config\.json/)
   })
 
+  it("set providers.<id>.account routes to setProviderAccount, not the flat writer", async () => {
+    const s = sink()
+    const setConfigValue = jest.fn()
+    const setProviderAccount = jest.fn().mockReturnValue("/h/config.json")
+    const code = await configCommand(
+      parseArgv(["config", "set", "providers.openai.account", "work"]),
+      { out: s.out, home: "/h", setConfigValue, setProviderAccount }
+    )
+    expect(code).toBe(0)
+    expect(setProviderAccount).toHaveBeenCalledWith("/h", "openai", "work")
+    expect(setConfigValue).not.toHaveBeenCalled()
+    expect(s.stdout()).toMatch(/Set providers\.openai\.account in \/h\/config\.json/)
+  })
+
+  it("config get redacts search.providers[*].apiKey and preserves customLimitsSources array", async () => {
+    const s = sink()
+    const code = await configCommand(parseArgv(["config", "get"]), {
+      out: s.out,
+      home: "/h",
+      loadConfig: () =>
+        cfg({
+          providers: { openai: { apiKey: "sk-secret" } },
+          search: {
+            providers: {
+              tavily: { apiKey: "tvly-secret-123", enabled: true },
+            },
+          },
+          customLimitsSources: [
+            {
+              id: "relay-1",
+              label: "Relay",
+              baseUrl: "https://relay.example.com",
+              token: "tok-secret-999",
+              request: {
+                path: "/usage",
+                headers: {
+                  Authorization: "Bearer bearer-secret",
+                  "X-Api-Key": "x-key-secret",
+                  Accept: "application/json",
+                },
+              },
+            } as unknown as NonNullable<ResolvedConfig["customLimitsSources"]>[number],
+          ],
+        }),
+    })
+    expect(code).toBe(0)
+    const serialized = JSON.stringify(s.jsonl[0])
+    expect(serialized).not.toContain("sk-secret")
+    expect(serialized).not.toContain("tvly-secret-123")
+    expect(serialized).not.toContain("tok-secret-999")
+    expect(serialized).not.toContain("bearer-secret")
+    expect(serialized).not.toContain("x-key-secret")
+    const printed = s.jsonl[0] as {
+      providers: Record<string, { apiKey?: string }>
+      search: { providers: Record<string, { apiKey?: string }> }
+      customLimitsSources: Array<{
+        id: string
+        token?: string
+        request?: { headers?: Record<string, string> }
+      }>
+    }
+    expect(printed.providers.openai.apiKey).toBe("***")
+    expect(printed.search.providers.tavily.apiKey).toBe("***")
+    expect(Array.isArray(printed.customLimitsSources)).toBe(true)
+    expect(printed.customLimitsSources[0]).toMatchObject({
+      id: "relay-1",
+      token: "***",
+      request: {
+        headers: {
+          Authorization: "***",
+          "X-Api-Key": "***",
+          Accept: "application/json",
+        },
+      },
+    })
+  })
+
   it("set agentBackends.<preset>.model routes to the backend model writer", async () => {
     const s = sink()
     const setConfigValue = jest.fn()

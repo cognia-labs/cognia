@@ -15,7 +15,7 @@ describe("writer leases", () => {
   })
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }))
 
-  it.each(["sqlite", "binary", "backup"] as const)(
+  it.each(["sqlite", "binary", "backup", "eval-case.json"] as const)(
     "excludes a second %s owner until release",
     (store) => {
       const release = acquireWriterLease(root, store)
@@ -96,6 +96,21 @@ describe("writer leases", () => {
     }
   )
 
+  it("grants one writer while another contender still holds the initial read lock", () => {
+    const reader = new DatabaseSync(path.join(root, ".eval-run.json-writer.sqlite"))
+    try {
+      reader.exec("BEGIN; SELECT count(*) FROM sqlite_schema;")
+      const release = acquireWriterLease(root, "eval-run.json")
+      try {
+        expect(() => acquireWriterLease(root, "eval-run.json")).toThrow(/live writer/)
+      } finally {
+        release()
+      }
+    } finally {
+      reader.close()
+    }
+  })
+
   it("releases a real child process's lock after SIGKILL", async () => {
     const child = startOwner(root, "sqlite")
     try {
@@ -110,17 +125,20 @@ describe("writer leases", () => {
     }
   })
 
-  it("allows only one of two concurrent child acquirers", async () => {
-    const children = [startOwner(root, "binary"), startOwner(root, "binary")]
-    try {
-      expect(await Promise.all(children.map(nextLine))).toEqual(["ready", "ready"])
-      const outcomes = children.map(nextLine)
-      for (const child of children) child.stdin!.write("go\n")
-      expect((await Promise.all(outcomes)).sort()).toEqual(["busy", "held"])
-    } finally {
-      await Promise.all(children.map(killOwner))
+  it.each(["binary", "eval-run.json"] as const)(
+    "allows only one of two concurrent %s child acquirers",
+    async (store) => {
+      const children = [startOwner(root, store), startOwner(root, store)]
+      try {
+        expect(await Promise.all(children.map(nextLine))).toEqual(["ready", "ready"])
+        const outcomes = children.map(nextLine)
+        for (const child of children) child.stdin!.write("go\n")
+        expect((await Promise.all(outcomes)).sort()).toEqual(["busy", "held"])
+      } finally {
+        await Promise.all(children.map(killOwner))
+      }
     }
-  })
+  )
 
   it("a live child sqlite lease blocks offline compaction", async () => {
     const { openSqliteBackend, compactSqlite } = await import("./sqlite")
@@ -138,7 +156,7 @@ describe("writer leases", () => {
   })
 })
 
-function startOwner(root: string, store: "sqlite" | "binary" | "backup"): ChildProcess {
+function startOwner(root: string, store: Parameters<typeof acquireWriterLease>[1]): ChildProcess {
   const moduleUrl = pathToFileURL(path.join(__dirname, "writer-lock.ts")).href
   return spawn(
     process.execPath,

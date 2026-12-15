@@ -103,6 +103,61 @@ describe("verifyDurability", () => {
     }
   })
 
+  it("does not verify a stale main file if a checkpoint truncates the WAL mid-copy", async () => {
+    const backend = openSqliteBackend({ root })
+    await backend.compact(state(1))
+    backend.commitSync(commit(2, "s:b", { id: "b" }))
+    const copy = fs.copyFileSync.bind(fs)
+    let checkpointed = false
+    const spy = jest.spyOn(fs, "copyFileSync").mockImplementation((source, target, flags) => {
+      copy(source, target, flags)
+      if (source === sqliteFile(root) && !checkpointed) {
+        backend.maintain()
+        checkpointed = true
+      }
+    })
+    try {
+      const status = await verifyDurability(root)
+      expect(checkpointed).toBe(true)
+      expect(status).toMatchObject({ faults: [], sqliteSequence: 2 })
+    } finally {
+      spy.mockRestore()
+      await backend.close()
+    }
+  })
+
+  it("refuses rows with no parent database schema", async () => {
+    await seedSqlite(root, state(7, { "s:a": { id: "a" } }))
+    const db = new DatabaseSync(sqliteFile(root))
+    db.exec("PRAGMA foreign_keys = OFF; DELETE FROM durability_schema")
+    db.close()
+    expect(await verifyDurability(root)).toMatchObject({
+      faults: [{ code: "sqlite-integrity-failure" }],
+      sqliteSequence: null,
+    })
+  })
+
+  it("reports a busy writer when commits prevent a stable copy", async () => {
+    const backend = openSqliteBackend({ root })
+    await backend.compact(state())
+    const copy = fs.copyFileSync.bind(fs)
+    const spy = jest.spyOn(fs, "copyFileSync").mockImplementation((source, target, flags) => {
+      copy(source, target, flags)
+      if (source === sqliteFile(root)) {
+        backend.commitSync(commit(backend.lastSequence() + 1, "s:x", { id: "x" }))
+      }
+    })
+    try {
+      expect(await verifyDurability(root)).toMatchObject({
+        faults: [{ code: "writer-busy" }],
+        sqliteSequence: null,
+      })
+    } finally {
+      spy.mockRestore()
+      await backend.close()
+    }
+  })
+
   it("verifies a disposable copy and removes it afterwards", async () => {
     await seedSqlite(root, state(0, { "s:a": 1 }))
     const mkdtemp = fs.mkdtempSync.bind(fs)

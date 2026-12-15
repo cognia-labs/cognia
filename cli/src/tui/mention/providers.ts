@@ -14,7 +14,12 @@ import os from "node:os"
 import { listSkills as dbListSkills, upsertSkillByCanonicalId } from "@/lib/db/skills"
 import type { Skill } from "@cognia/agent-config-types"
 
-import { completeAtPath, type ListDir } from "../commands/file-completer"
+import {
+  completeAtPath,
+  invalidateRepoFileCache,
+  searchRepoFiles,
+  type ListDir,
+} from "../commands/file-completer"
 import {
   seedDiskSkills,
   skillOriginLabel,
@@ -23,6 +28,7 @@ import {
 import { ensureCliDb } from "../../db/bootstrap"
 import { discoverDispatchableAgents, type AgentSummary } from "../../agent/discover-agents"
 import { withBuiltinAgents } from "../../agent/builtin-agents"
+import { displaySkillName } from "../runtime/active-skills"
 import { fuzzyFilter } from "../runtime/fuzzy-filter"
 import type { MentionCandidate } from "./types"
 
@@ -47,6 +53,8 @@ export interface MentionProviderDeps {
   ensureDb?: () => Promise<unknown>
   /** List subagents (defaults to disk discovery). */
   listAgents?: () => Promise<AgentSummary[]>
+  /** Optional recursive fuzzy file search override (tests); defaults to `searchRepoFiles(cwd, q)`. */
+  searchFiles?: (query: string) => string[]
 }
 
 export interface MentionProviders {
@@ -56,12 +64,22 @@ export interface MentionProviders {
   skills(query: string): Promise<MentionCandidate[]>
   /** Agent candidates matching `query` (case-insensitive on name/id). */
   agents(query: string): Promise<MentionCandidate[]>
+  /** Clear cached skill, agent, and repo-file discovery snapshots (P31). */
+  invalidate?: () => void
 }
 
-/** Build the disk-scan options from the deps — same shape the skill controller uses. */
-function scanOptionsOf(deps: MentionProviderDeps): SkillScanOptions {
+export interface SkillScanDeps {
+  cwd?: string
+  home: string
+  osHome?: string
+  externalSkills?: boolean
+  skillDirs?: string[]
+}
+
+/** Build the disk-scan options from deps — shared by mention providers and `/skill`. */
+export function skillScanOptionsOf(deps: SkillScanDeps): SkillScanOptions {
   return {
-    cwd: deps.cwd,
+    cwd: deps.cwd ?? ".",
     home: deps.home,
     osHome: deps.osHome ?? os.homedir(),
     customDirs: deps.skillDirs,
@@ -77,8 +95,9 @@ function scanOptionsOf(deps: MentionProviderDeps): SkillScanOptions {
  * is no canonical id (legacy custom skills).
  */
 export function skillMentionSlug(skill: Skill): string {
-  const fromCanonical = skill.canonicalId?.split(":").pop()?.trim()
-  return fromCanonical && fromCanonical.length > 0 ? fromCanonical : skill.id
+  if (!skill.canonicalId) return skill.id
+  const fromCanonical = displaySkillName(skill.canonicalId).trim()
+  return fromCanonical.length > 0 ? fromCanonical : skill.id
 }
 
 function skillToCandidate(skill: Skill): MentionCandidate {
@@ -117,7 +136,7 @@ export function createMentionProviders(deps: MentionProviderDeps): MentionProvid
   const listAllSkills = deps.listSkills ?? dbListSkills
   const ensureDb = deps.ensureDb ?? (() => ensureCliDb())
   const seedSkills =
-    deps.seedSkills ?? (() => seedDiskSkills(scanOptionsOf(deps), upsertSkillByCanonicalId))
+    deps.seedSkills ?? (() => seedDiskSkills(skillScanOptionsOf(deps), upsertSkillByCanonicalId))
   const listAllAgents =
     deps.listAgents ?? (async () => withBuiltinAgents(await discoverDispatchableAgents(deps.roots)))
 
@@ -153,8 +172,22 @@ export function createMentionProviders(deps: MentionProviderDeps): MentionProvid
 
   return {
     files(query, listDir) {
-      // `completeAtPath` expects the full `@token`; it already filters + sorts.
-      return completeAtPath(`@${query}`, listDir).map((path) => ({
+      // Single-directory prefix completion (`completeAtPath`) plus recursive
+      // `.gitignore`-aware fuzzy search across the repo when `query` is non-empty (P31).
+      const direct = completeAtPath(`@${query}`, listDir)
+      const recursive =
+        query.trim().length > 0 && !query.startsWith("/") && !query.startsWith("~")
+          ? (deps.searchFiles ?? ((q: string) => searchRepoFiles(deps.cwd, q)))(query)
+          : []
+      const seen = new Set<string>(direct)
+      const merged = [...direct]
+      for (const hit of recursive) {
+        if (!seen.has(hit)) {
+          seen.add(hit)
+          merged.push(hit)
+        }
+      }
+      return merged.map((path) => ({
         kind: "file",
         id: path,
         label: path,
@@ -170,6 +203,11 @@ export function createMentionProviders(deps: MentionProviderDeps): MentionProvid
     async agents(query) {
       const all = await loadAgents()
       return fuzzyFilter(all, query, (c) => [c.label, c.id, c.hint ?? ""])
+    },
+    invalidate() {
+      skillCache = null
+      agentCache = null
+      invalidateRepoFileCache(deps.cwd)
     },
   }
 }

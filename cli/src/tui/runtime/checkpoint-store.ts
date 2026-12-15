@@ -1,32 +1,38 @@
 /**
- * Checkpoint store — shadow-copy backups of files mutated since the last
- * checkpoint, so a turn's filesystem effects can be rewound.
+ * Checkpoint store — shadow-copy backups of the files one turn mutated, so the
+ * turn's filesystem effects can be rewound.
  *
- * A *segment* is the window between two checkpoints. The first time a path is
- * touched within an open segment, `recordPreMutation` snapshots its current
- * bytes into a shadow file (or records a tombstone when the path didn't exist).
- * `recordSnapshot` takes the same record from bytes the sidecar read before
- * the tool ran, which is the only ordering-safe source for a write the user
- * did not have to approve.
- * `commitCheckpoint` freezes the segment to a `meta.json` and opens the next
- * one, so the very next mutation is captured afresh rather than deduped against
- * the just-committed segment.
+ * A *segment* is the window of one turn. The first time a path is touched
+ * within an open segment, `recordPreMutation` snapshots its current bytes into a
+ * shadow file (or notes that nothing stood there). `recordSnapshot` takes the
+ * same record from bytes the sidecar read before the tool ran, which is the only
+ * ordering-safe source for a write the user did not have to approve.
+ * `commitCheckpoint` freezes the segment to a `meta.json`, recording what stood
+ * at every touched path when the turn ended, and opens the next segment.
+ *
+ * A checkpoint is the state *before* its turn, so going back to it undoes that
+ * turn and every later one: {@link CheckpointStore.rewindFiles} replays the
+ * segments newest-first. Each segment only touches a path whose current state
+ * is still the one its turn left, so a later edit by the user is never
+ * overwritten, and a directory a turn created is removed only once it is empty.
  *
  * Everything is injectable: the store touches disk only through the supplied
- * {@link CheckpointFs}, and the pure path takes `ts`/`seq` as parameters rather
- * than reading the clock. In-memory segment bookkeeping lives on the instance;
- * the durable record (shadows + meta) lives under
+ * {@link CheckpointFs}, and takes `ts`/`seq` as parameters rather than reading
+ * the clock. The durable record (shadows + meta) lives under
  * `<home>/checkpoints/<sessionId>/<segment>/`.
  */
 import { createHash } from "node:crypto"
 import nodeFs from "node:fs"
 import path from "node:path"
 
+/** What stands at a path. */
+export type PathKind = "file" | "directory" | "absent"
+
 /** Filesystem seam — supply a real implementation in production, a map in tests. */
 export interface CheckpointFs {
-  /** Read a file's bytes, or `null` when it does not exist. */
+  /** Read a file's text, or `null` when it does not exist. */
   read(p: string): string | null
-  /** Write (creating/overwriting) a file. */
+  /** Write (creating/overwriting) a file, creating its parent directories. */
   write(p: string, d: string): void
   /**
    * Byte-exact read/write for shadows, so a binary file restores intact. A
@@ -34,53 +40,45 @@ export interface CheckpointFs {
    */
   readBytes?(p: string): Uint8Array | null
   writeBytes?(p: string, d: Uint8Array): void
-  /** Remove a file or a directory tree (no-op when absent). */
-  rm(p: string): void
-  /** Whether a path currently exists. */
-  exists(p: string): boolean
+  /** Optional file permission bits (e.g. `0o755`) for preserving `+x` on restore (P55). */
+  mode?(p: string): number | null
+  chmod?(p: string, mode: number): void
+  /** Optional file size probe so huge files are marked `too-large` before reading into RAM (P55). */
+  size?(p: string): number | null
+  /** Optional symlink probe so symlinks are never dereferenced outside workspace (P55). */
+  isSymlink?(p: string): boolean
+  /** What stands at `p` (uses `lstat` on real fs to avoid symlink dereference escapes). */
+  kind(p: string): PathKind
+  /**
+   * Remove a file or a symlink, or a directory only when it is empty. Never
+   * removes a tree. Throws when the removal fails for any other reason.
+   */
+  remove(p: string): "removed" | "not-empty"
+  /** Remove one of the store's own segment directories, tree included. */
+  removeTree(p: string): void
   /** Ensure a directory (recursively) exists. */
   mkdirp(p: string): void
-  /** List entries whose path begins with the given prefix. */
+  /** List every file below `p` (recursively); `[]` when it does not exist. */
   listDir(p: string): string[]
 }
 
+/** What stood at a path when its checkpoint was committed. */
+export type AfterState =
+  { kind: "file"; sha256: string } | { kind: "directory" } | { kind: "absent" }
+
 /**
- * A reference to one file's pre-mutation state. `shadowPath` points at the
- * shadow copy of the original bytes; `null` marks a *tombstone* — the file did
- * not exist when the segment opened, so restoring deletes it.
+ * One path a turn touched: what stood there before the turn (`before`, with
+ * the shadow copy of a file's original bytes) and what stood there when the
+ * turn ended (`after`), which a rewind checks before touching the path.
  */
 export interface ShadowRef {
   absPath: string
-  /** Path to the shadow copy, or `null` for a tombstone. */
+  before: PathKind
+  /** The shadow copy of the original bytes; set exactly when `before` is `file`. */
   shadowPath: string | null
-  /**
-   * What stood at the path before. Absent on records written before
-   * directories were tracked: those read as `file` with a shadow, `absent`
-   * without one. A `directory` is recreated (empty) on restore; an `absent`
-   * path is removed, whole tree included.
-   */
-  before?: "file" | "absent" | "directory"
-  /**
-   * SHA-256 of the file's bytes at checkpoint commit time (`null` if absent),
-   * used by {@link CheckpointStore.restoreVerified} to detect subsequent user
-   * edits before overwriting or deleting on rewind.
-   */
-  afterSha256?: string | null
-}
-
-/** One path whose current disk content diverged from the committed checkpoint. */
-export interface CheckpointRestoreConflict {
-  absPath: string
-  expectedAfterSha256: string | null
-  actualSha256: string | null
-  reason: string
-}
-
-/** Per-path report from {@link CheckpointStore.restoreVerified}. */
-export interface CheckpointRestoreReport {
-  restored: string[]
-  conflicts: CheckpointRestoreConflict[]
-  skipped: string[]
+  /** Original POSIX permission bits (when known) so `+x` survives rewind (P55). */
+  mode?: number
+  after: AfterState
 }
 
 /** A path the checkpoint could not snapshot, so a restore cannot bring it back. */
@@ -92,38 +90,60 @@ export interface UnrestorableRef {
 /** One pre-mutation snapshot taken before the tool ran (see {@link CheckpointStore.recordSnapshot}). */
 export interface PreMutationSnapshot {
   absPath: string
-  before: "file" | "absent" | "directory"
+  before: PathKind
   /** The file's original bytes, for `before: "file"`. */
   content?: Uint8Array
   omitted?: UnrestorableRef["reason"]
 }
 
-/** A committed checkpoint: an immutable snapshot of one segment. */
+/** A committed checkpoint: the state before one turn, and the files that turn touched. */
 export interface Checkpoint {
   id: string
+  /** The segment directory that holds this checkpoint's record. */
+  segment: number
   seq: number
   sessionId: string
   ts: number
   label: string
-  cellCount: number
+  /**
+   * How many user entries the session transcript held when the turn began:
+   * rewinding the conversation to this checkpoint keeps exactly those.
+   */
+  userTurns: number
   files: ShadowRef[]
   /** Paths touched in this segment that a restore cannot put back. */
   unrestorable?: UnrestorableRef[]
+  /**
+   * The turn was removed from the conversation (an edit or a conversation
+   * rewind). Its file changes can still be undone; the conversation cannot go
+   * back to it.
+   */
+  detached?: true
 }
 
 /** Metadata accepted when committing a segment. `ts`/`seq` are injected. */
 export interface CheckpointMeta {
-  cellCount: number
+  userTurns: number
   label: string
   ts: number
   seq: number
 }
 
-/** Scope flags for {@link CheckpointStore.restore}. */
-export interface RestoreScope {
-  files: boolean
-  /** Conversation rewind is handled by the controller; `restore` ignores it. */
-  conversation: boolean
+/** Why one path did not come back. */
+export type NotRestoredReason =
+  "changed" | "not-empty" | "shadow-missing" | "failed" | UnrestorableRef["reason"]
+
+export interface NotRestored {
+  absPath: string
+  reason: NotRestoredReason
+  /** The error message, for `failed`. */
+  detail?: string
+}
+
+/** What a files rewind did, one entry per path. */
+export interface RewindFilesReport {
+  restored: string[]
+  notRestored: NotRestored[]
 }
 
 export interface CheckpointStore {
@@ -143,41 +163,37 @@ export interface CheckpointStore {
   recordSnapshot(sessionId: string, snapshot: PreMutationSnapshot): void
   /** Freeze the open segment into a {@link Checkpoint} and open the next one. */
   commitCheckpoint(sessionId: string, meta: CheckpointMeta): Checkpoint
-  /** Committed checkpoints for a session, newest-first. */
+  /** Committed checkpoints for a session, newest (highest `seq`) first. */
   listCheckpoints(sessionId: string): Checkpoint[]
-  /** Restore a checkpoint's file effects. `scope.conversation` is ignored here. */
-  restore(cp: Checkpoint, scope: RestoreScope): void
   /**
-   * Version-checked restore: verifies each file's current bytes against the
-   * SHA-256 recorded at checkpoint commit time before overwriting or deleting,
-   * reporting any subsequent user edits as conflicts unless `force: true`.
+   * Put every file back as it was before checkpoint `seq`: undo that turn and
+   * each later one, newest first. A path whose current state is not the one a
+   * turn left is kept and reported, never overwritten.
    */
-  restoreVerified(
-    cp: Checkpoint,
-    scope: RestoreScope,
-    opts?: { force?: boolean }
-  ): CheckpointRestoreReport
+  rewindFiles(sessionId: string, seq: number, opts?: { force?: boolean }): RewindFilesReport
+  /** Mark the checkpoints of every turn from `userTurns` on as detached. */
+  detachFrom(sessionId: string, userTurns: number): void
+  /** Delete checkpoint `seq` and every later one, with their shadows. */
+  dropFrom(sessionId: string, seq: number): void
 }
 
 /** In-memory state for one open segment. */
 interface OpenSegment {
   /** Monotonic segment index within the session. */
   index: number
-  /** Recorded shadow refs, keyed by absolute path (dedupes per segment). */
-  refs: Map<string, ShadowRef>
+  /** Recorded paths, keyed by absolute path (dedupes per segment). */
+  refs: Map<string, { before: PathKind; shadowPath: string | null; mode?: number }>
   /** Paths whose ref came from a pre-run snapshot rather than a disk read. */
   snapshotted: Set<string>
   unrestorable: Map<string, UnrestorableRef>
 }
 
-/** Root directory holding every session's checkpoints. */
-function checkpointsRoot(home: string): string {
-  return path.join(home, "checkpoints")
-}
+/** Max file size buffered into a shadow copy (16 MiB, P55). */
+export const MAX_SHADOW_FILE_BYTES = 16 * 1024 * 1024
 
 /** Directory for one session's checkpoints. */
 function sessionDir(home: string, sessionId: string): string {
-  return path.join(checkpointsRoot(home), sessionId)
+  return path.join(home, "checkpoints", sessionId)
 }
 
 /** Directory for one segment within a session. */
@@ -186,17 +202,46 @@ function segmentDir(home: string, sessionId: string, index: number): string {
 }
 
 /**
- * Deterministic, filesystem-safe key for an absolute path — used as the shadow
- * file name so each path maps to exactly one shadow within a segment. A plain
- * FNV-1a hash keeps the name short and avoids separator/casing pitfalls.
+ * Deterministic, collision-resistant key for an absolute path — 128-bit SHA-256
+ * hex prefix replaces the 32-bit FNV-1a hash (P55).
  */
 function hashOfPath(absPath: string): string {
-  let h = 0x811c9dc5
-  for (let i = 0; i < absPath.length; i++) {
-    h ^= absPath.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
-  }
-  return (h >>> 0).toString(16).padStart(8, "0")
+  return createHash("sha256").update(absPath).digest("hex").slice(0, 32)
+}
+
+const PATH_KINDS: readonly string[] = ["file", "directory", "absent"]
+
+function isAfterState(value: unknown): value is AfterState {
+  if (!value || typeof value !== "object") return false
+  const after = value as { kind?: unknown; sha256?: unknown }
+  if (after.kind === "file") return typeof after.sha256 === "string"
+  return after.kind === "directory" || after.kind === "absent"
+}
+
+/** A `meta.json` this store wrote. Anything else (a stray or partial file) is not a checkpoint. */
+function isCheckpoint(value: unknown): value is Checkpoint {
+  if (!value || typeof value !== "object") return false
+  const cp = value as Record<string, unknown>
+  return (
+    typeof cp.id === "string" &&
+    typeof cp.segment === "number" &&
+    typeof cp.seq === "number" &&
+    typeof cp.sessionId === "string" &&
+    typeof cp.ts === "number" &&
+    typeof cp.label === "string" &&
+    typeof cp.userTurns === "number" &&
+    Array.isArray(cp.files) &&
+    cp.files.every((ref: unknown) => {
+      if (!ref || typeof ref !== "object") return false
+      const r = ref as Record<string, unknown>
+      return (
+        typeof r.absPath === "string" &&
+        PATH_KINDS.includes(r.before as string) &&
+        (r.before === "file" ? typeof r.shadowPath === "string" : r.shadowPath === null) &&
+        isAfterState(r.after)
+      )
+    })
+  )
 }
 
 /** Create a checkpoint store backed by the supplied fs seam. */
@@ -212,7 +257,6 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     const dir = sessionDir(home, sessionId)
     let max = -1
     for (const entry of fs.listDir(dir)) {
-      // Match `<dir>/<index>/meta.json` shadow records.
       const rel = entry.slice(dir.length).replace(/^[\\/]+/, "")
       const seg = rel.split(/[\\/]/)[0]
       if (/^\d+$/.test(seg)) max = Math.max(max, Number(seg))
@@ -222,8 +266,7 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
 
   /** Allocate the next segment index for a session. */
   function allocIndex(sessionId: string): number {
-    const cached = nextIndex.get(sessionId)
-    const idx = cached ?? maxCommittedIndex(sessionId) + 1
+    const idx = nextIndex.get(sessionId) ?? maxCommittedIndex(sessionId) + 1
     nextIndex.set(sessionId, idx + 1)
     return idx
   }
@@ -249,35 +292,53 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
 
   /** Write `bytes` as the segment's shadow of `absPath`. */
   function writeShadow(sessionId: string, seg: OpenSegment, absPath: string, bytes: Uint8Array) {
-    const dir = path.join(segmentDir(home, sessionId, seg.index), "shadow")
-    fs.mkdirp(dir)
-    const shadowPath = path.join(dir, hashOfPath(absPath))
+    const shadowPath = path.join(
+      segmentDir(home, sessionId, seg.index),
+      "shadow",
+      hashOfPath(absPath)
+    )
     writeBytes(shadowPath, bytes)
     return shadowPath
   }
 
   /** Get the open segment, opening one implicitly when absent. */
   function ensureSegment(sessionId: string): OpenSegment {
-    let seg = open.get(sessionId)
-    if (!seg) {
-      openSegment(sessionId)
-      seg = open.get(sessionId)!
-    }
-    return seg
+    if (!open.has(sessionId)) openSegment(sessionId)
+    return open.get(sessionId)!
   }
 
   function recordPreMutation(sessionId: string, absPath: string): void {
     const seg = ensureSegment(sessionId)
     if (seg.refs.has(absPath) || seg.unrestorable.has(absPath)) return // first touch wins.
-
-    const current = readBytes(absPath)
-    if (current == null) {
-      // The file did not exist — restoring should delete whatever was created.
-      seg.refs.set(absPath, { absPath, shadowPath: null, before: "absent" })
+    if (fs.isSymlink?.(absPath)) {
+      seg.unrestorable.set(absPath, { absPath, reason: "outside-workspace" })
       return
     }
-    const shadowPath = writeShadow(sessionId, seg, absPath, current)
-    seg.refs.set(absPath, { absPath, shadowPath, before: "file" })
+    const kind = fs.kind(absPath)
+    if (kind === "file") {
+      const sz = fs.size?.(absPath)
+      if (typeof sz === "number" && sz > MAX_SHADOW_FILE_BYTES) {
+        seg.unrestorable.set(absPath, { absPath, reason: "too-large" })
+        return
+      }
+      const current = readBytes(absPath)
+      if (current == null) {
+        seg.refs.set(absPath, { before: "absent", shadowPath: null })
+        return
+      }
+      if (current.byteLength > MAX_SHADOW_FILE_BYTES) {
+        seg.unrestorable.set(absPath, { absPath, reason: "too-large" })
+        return
+      }
+      const mode = fs.mode?.(absPath) ?? undefined
+      seg.refs.set(absPath, {
+        before: "file",
+        shadowPath: writeShadow(sessionId, seg, absPath, current),
+        ...(mode !== undefined ? { mode } : {}),
+      })
+      return
+    }
+    seg.refs.set(absPath, { before: kind, shadowPath: null })
   }
 
   function recordSnapshot(sessionId: string, snapshot: PreMutationSnapshot): void {
@@ -296,46 +357,52 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
         seg.unrestorable.set(absPath, { absPath, reason: "unreadable" })
         return
       }
-      const shadowPath = writeShadow(sessionId, seg, absPath, snapshot.content)
-      seg.refs.set(absPath, { absPath, shadowPath, before: "file" })
+      seg.refs.set(absPath, {
+        before: "file",
+        shadowPath: writeShadow(sessionId, seg, absPath, snapshot.content),
+      })
       return
     }
-    seg.refs.set(absPath, { absPath, shadowPath: null, before: snapshot.before })
+    seg.refs.set(absPath, { before: snapshot.before, shadowPath: null })
   }
 
-  const sha256OfPath = (absPath: string): string | null | undefined => {
-    try {
-      const bytes = readBytes(absPath)
-      if (bytes == null) return null
-      return createHash("sha256").update(bytes).digest("hex")
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EISDIR") return undefined
-      throw err
-    }
+  /** What stands at `absPath` now, hashed when it is a file. */
+  function stateOf(absPath: string): AfterState {
+    const kind = fs.kind(absPath)
+    if (kind !== "file") return { kind }
+    const bytes = readBytes(absPath)
+    if (bytes == null) return { kind: "absent" }
+    return { kind: "file", sha256: createHash("sha256").update(bytes).digest("hex") }
+  }
+
+  const sameState = (a: AfterState, b: AfterState): boolean =>
+    a.kind === b.kind && (a.kind !== "file" || a.sha256 === (b as { sha256: string }).sha256)
+
+  function writeMeta(cp: Checkpoint): void {
+    fs.write(path.join(segmentDir(home, cp.sessionId, cp.segment), "meta.json"), JSON.stringify(cp))
   }
 
   function commitCheckpoint(sessionId: string, meta: CheckpointMeta): Checkpoint {
     const seg = ensureSegment(sessionId)
-    const files: ShadowRef[] = [...seg.refs.values()].map((ref) => {
-      if (ref.before === "directory") return ref
-      const afterSha256 = sha256OfPath(ref.absPath)
-      return afterSha256 === undefined ? ref : { ...ref, afterSha256 }
-    })
+    const files: ShadowRef[] = [...seg.refs].map(([absPath, ref]) => ({
+      absPath,
+      before: ref.before,
+      shadowPath: ref.shadowPath,
+      ...(ref.mode !== undefined ? { mode: ref.mode } : {}),
+      after: stateOf(absPath),
+    }))
     const cp: Checkpoint = {
       id: `${sessionId}-${seg.index}`,
+      segment: seg.index,
       seq: meta.seq,
       sessionId,
       ts: meta.ts,
       label: meta.label,
-      cellCount: meta.cellCount,
+      userTurns: meta.userTurns,
       files,
       ...(seg.unrestorable.size > 0 ? { unrestorable: [...seg.unrestorable.values()] } : {}),
     }
-
-    const dir = segmentDir(home, sessionId, seg.index)
-    fs.mkdirp(dir)
-    fs.write(path.join(dir, "meta.json"), JSON.stringify(cp))
-
+    writeMeta(cp)
     // Freeze this segment and open the next, so the next mutation is captured
     // fresh rather than deduped against this one.
     open.delete(sessionId)
@@ -344,78 +411,100 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
   }
 
   function listCheckpoints(sessionId: string): Checkpoint[] {
-    const dir = sessionDir(home, sessionId)
     const metas: Checkpoint[] = []
-    for (const entry of fs.listDir(dir)) {
-      if (!entry.endsWith("meta.json")) continue
+    for (const entry of fs.listDir(sessionDir(home, sessionId))) {
+      if (path.basename(entry) !== "meta.json") continue
       const raw = fs.read(entry)
       if (raw == null) continue
+      let parsed: unknown
       try {
-        metas.push(JSON.parse(raw) as Checkpoint)
+        parsed = JSON.parse(raw)
       } catch {
-        // Skip a corrupt meta rather than break the listing.
+        continue // a torn write is not a checkpoint.
       }
+      if (isCheckpoint(parsed)) metas.push(parsed)
     }
-    // Newest-first: higher ts leads, ties broken by higher seq.
-    return metas.sort((a, b) => b.ts - a.ts || b.seq - a.seq)
+    return metas.sort((a, b) => b.seq - a.seq)
   }
 
-  function restoreVerified(
+  /**
+   * Undo one turn's effect on one path, if the path still holds what the turn
+   * left. Returns `"restored"` or why it did not.
+   */
+  function undoRef(ref: ShadowRef, force = false): "restored" | NotRestored {
+    const { absPath } = ref
+    if (!force && !sameState(stateOf(absPath), ref.after)) return { absPath, reason: "changed" }
+    try {
+      if (ref.before === "absent") {
+        if (ref.after.kind === "absent") return "restored"
+        return fs.remove(absPath) === "removed" ? "restored" : { absPath, reason: "not-empty" }
+      }
+      if (ref.before === "directory") {
+        fs.mkdirp(absPath)
+        return "restored"
+      }
+      const bytes = readBytes(ref.shadowPath!)
+      if (bytes == null) return { absPath, reason: "shadow-missing" }
+      writeBytes(absPath, bytes)
+      if (typeof ref.mode === "number") fs.chmod?.(absPath, ref.mode)
+      return "restored"
+    } catch (error) {
+      return {
+        absPath,
+        reason: "failed",
+        detail: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  /** Undo one segment: removals deepest-first, then directories, then files. */
+  function undoSegment(
     cp: Checkpoint,
-    scope: RestoreScope,
-    opts: { force?: boolean } = {}
-  ): CheckpointRestoreReport {
-    const report: CheckpointRestoreReport = { restored: [], conflicts: [], skipped: [] }
-    // `scope.conversation` is intentionally ignored — conversation rewind is the
-    // controller's job; this store only owns file effects.
-    if (!scope.files) return report
-    const kindOf = (ref: ShadowRef) => ref.before ?? (ref.shadowPath == null ? "absent" : "file")
-    const byDepth = (a: ShadowRef, b: ShadowRef) => a.absPath.length - b.absPath.length
+    outcome: Map<string, "restored" | NotRestored>,
+    force = false
+  ): void {
+    const depth = (ref: ShadowRef) => ref.absPath.split(/[\\/]/).length
+    const removals = cp.files
+      .filter((r) => r.before === "absent")
+      .sort((a, b) => depth(b) - depth(a))
+    const dirs = cp.files
+      .filter((r) => r.before === "directory")
+      .sort((a, b) => depth(a) - depth(b))
+    const files = cp.files.filter((r) => r.before === "file")
+    for (const ref of [...removals, ...dirs, ...files])
+      outcome.set(ref.absPath, undoRef(ref, force))
+    for (const ref of cp.unrestorable ?? []) outcome.set(ref.absPath, ref)
+  }
 
-    const hasConflict = (ref: ShadowRef): boolean => {
-      if (opts.force || ref.afterSha256 === undefined) return false
-      const actualSha256 = sha256OfPath(ref.absPath)
-      if (actualSha256 === undefined || actualSha256 !== ref.afterSha256) {
-        report.conflicts.push({
-          absPath: ref.absPath,
-          expectedAfterSha256: ref.afterSha256,
-          actualSha256: actualSha256 ?? null,
-          reason:
-            "file changed on disk after this checkpoint; refusing to overwrite subsequent edits",
-        })
-        return true
-      }
-      return false
+  function rewindFiles(
+    sessionId: string,
+    seq: number,
+    opts?: { force?: boolean }
+  ): RewindFilesReport {
+    // Newest first; the oldest segment that touched a path decides its outcome.
+    const outcome = new Map<string, "restored" | NotRestored>()
+    for (const cp of listCheckpoints(sessionId)) {
+      if (cp.seq < seq) break
+      undoSegment(cp, outcome, opts?.force === true)
     }
-
-    // Removals first (whatever was created after the checkpoint, a tree
-    // included), then directories parent-first, then file contents — so a
-    // move or a recursive delete comes back whole.
-    for (const ref of cp.files.filter((r) => kindOf(r) === "absent")) {
-      if (hasConflict(ref)) continue
-      fs.rm(ref.absPath)
-      report.restored.push(ref.absPath)
-    }
-    for (const ref of cp.files.filter((r) => kindOf(r) === "directory").sort(byDepth)) {
-      fs.mkdirp(ref.absPath)
-      report.restored.push(ref.absPath)
-    }
-    for (const ref of cp.files) {
-      if (kindOf(ref) !== "file" || ref.shadowPath == null) continue
-      if (hasConflict(ref)) continue
-      const bytes = readBytes(ref.shadowPath)
-      if (bytes == null) {
-        report.skipped.push(ref.absPath)
-        continue // shadow missing — best-effort, skip.
-      }
-      writeBytes(ref.absPath, bytes)
-      report.restored.push(ref.absPath)
+    const report: RewindFilesReport = { restored: [], notRestored: [] }
+    for (const [absPath, result] of outcome) {
+      if (result === "restored") report.restored.push(absPath)
+      else report.notRestored.push(result)
     }
     return report
   }
 
-  function restore(cp: Checkpoint, scope: RestoreScope): void {
-    restoreVerified(cp, scope, { force: true })
+  function detachFrom(sessionId: string, userTurns: number): void {
+    for (const cp of listCheckpoints(sessionId)) {
+      if (cp.userTurns >= userTurns && !cp.detached) writeMeta({ ...cp, detached: true })
+    }
+  }
+
+  function dropFrom(sessionId: string, seq: number): void {
+    for (const cp of listCheckpoints(sessionId)) {
+      if (cp.seq >= seq) fs.removeTree(segmentDir(home, sessionId, cp.segment))
+    }
   }
 
   return {
@@ -424,19 +513,20 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     recordSnapshot,
     commitCheckpoint,
     listCheckpoints,
-    restore,
-    restoreVerified,
+    rewindFiles,
+    detachFrom,
+    dropFrom,
   }
 }
 
-/** Recursively collect every file path under `dir` (the {@link CheckpointFs}
- * `listDir` contract is "all descendant entries", which the store filters). */
+/** Recursively collect every file path under `dir`. */
 function walkFiles(dir: string): string[] {
   let entries: nodeFs.Dirent[]
   try {
     entries = nodeFs.readdirSync(dir, { withFileTypes: true }) as nodeFs.Dirent[]
-  } catch {
-    return []
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return []
+    throw err
   }
   const out: string[] = []
   for (const entry of entries) {
@@ -447,13 +537,15 @@ function walkFiles(dir: string): string[] {
   return out
 }
 
+const errno = (err: unknown) => (err as NodeJS.ErrnoException).code
+
 /** Production {@link CheckpointFs} backed by node's synchronous fs. */
 export const realCheckpointFs: CheckpointFs = {
   read: (p) => {
     try {
       return nodeFs.readFileSync(p, "utf8")
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
+      if (errno(err) === "ENOENT") return null
       throw err
     }
   },
@@ -465,7 +557,7 @@ export const realCheckpointFs: CheckpointFs = {
     try {
       return nodeFs.readFileSync(p)
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
+      if (errno(err) === "ENOENT") return null
       throw err
     }
   },
@@ -473,14 +565,57 @@ export const realCheckpointFs: CheckpointFs = {
     nodeFs.mkdirSync(path.dirname(p), { recursive: true })
     nodeFs.writeFileSync(p, d)
   },
-  rm: (p) => {
+  mode: (p) => {
     try {
-      nodeFs.rmSync(p, { force: true, recursive: true })
+      return nodeFs.lstatSync(p).mode & 0o777
     } catch {
-      // best-effort delete
+      return null
     }
   },
-  exists: (p) => nodeFs.existsSync(p),
+  chmod: (p, mode) => {
+    try {
+      nodeFs.chmodSync(p, mode)
+    } catch {
+      // Best-effort on platforms/filesystems without POSIX modes (Windows).
+    }
+  },
+  isSymlink: (p) => {
+    try {
+      return nodeFs.lstatSync(p).isSymbolicLink()
+    } catch {
+      return false
+    }
+  },
+  size: (p) => {
+    try {
+      const st = nodeFs.lstatSync(p)
+      return st.isFile() ? st.size : null
+    } catch {
+      return null
+    }
+  },
+  kind: (p) => {
+    try {
+      // Use lstatSync (matching `remove`) so symlinks are never silently
+      // dereferenced outside the workspace (P55).
+      const st = nodeFs.lstatSync(p)
+      return st.isDirectory() ? "directory" : "file"
+    } catch (err) {
+      if (errno(err) === "ENOENT" || errno(err) === "ENOTDIR") return "absent"
+      throw err
+    }
+  },
+  remove: (p) => {
+    try {
+      if (nodeFs.lstatSync(p).isDirectory()) nodeFs.rmdirSync(p)
+      else nodeFs.unlinkSync(p)
+      return "removed"
+    } catch (err) {
+      if (errno(err) === "ENOTEMPTY" || errno(err) === "EEXIST") return "not-empty"
+      throw err
+    }
+  },
+  removeTree: (p) => nodeFs.rmSync(p, { recursive: true, force: true }),
   mkdirp: (p) => nodeFs.mkdirSync(p, { recursive: true }),
   listDir: (p) => walkFiles(p),
 }

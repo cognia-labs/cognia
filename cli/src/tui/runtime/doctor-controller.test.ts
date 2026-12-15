@@ -189,6 +189,7 @@ describe("runDoctor", () => {
           "Sessions",
           "Logs",
           "Checkpoints",
+          "Plugins",
         ])
       }
     } finally {

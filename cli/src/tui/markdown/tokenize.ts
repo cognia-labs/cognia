@@ -143,6 +143,126 @@ interface SpanStyle {
   strike?: boolean
 }
 
+const LATEX_SYMBOLS: Record<string, string> = {
+  alpha: "α",
+  beta: "β",
+  gamma: "γ",
+  delta: "δ",
+  epsilon: "ε",
+  varepsilon: "ε",
+  theta: "θ",
+  lambda: "λ",
+  mu: "μ",
+  pi: "π",
+  sigma: "σ",
+  tau: "τ",
+  phi: "φ",
+  omega: "ω",
+  Delta: "Δ",
+  Sigma: "Σ",
+  Omega: "Ω",
+  Pi: "Π",
+  sum: "∑",
+  prod: "∏",
+  int: "∫",
+  infty: "∞",
+  pm: "±",
+  mp: "∓",
+  times: "×",
+  div: "÷",
+  cdot: "·",
+  le: "≤",
+  leq: "≤",
+  ge: "≥",
+  geq: "≥",
+  ne: "≠",
+  neq: "≠",
+  approx: "≈",
+  equiv: "≡",
+  to: "→",
+  rightarrow: "→",
+  leftarrow: "←",
+  Rightarrow: "⇒",
+  Leftarrow: "⇐",
+  Leftrightarrow: "⇔",
+  in: "∈",
+  notin: "∉",
+  subset: "⊂",
+  subseteq: "⊆",
+  cup: "∪",
+  cap: "∩",
+  forall: "∀",
+  exists: "∃",
+  sqrt: "√",
+  partial: "∂",
+  nabla: "∇",
+}
+
+const SUPERSCRIPTS: Record<string, string> = {
+  "0": "⁰",
+  "1": "¹",
+  "2": "²",
+  "3": "³",
+  "4": "⁴",
+  "5": "⁵",
+  "6": "⁶",
+  "7": "⁷",
+  "8": "⁸",
+  "9": "⁹",
+  n: "ⁿ",
+  i: "ⁱ",
+  "+": "⁺",
+  "-": "⁻",
+}
+
+const SUBSCRIPTS: Record<string, string> = {
+  "0": "₀",
+  "1": "₁",
+  "2": "₂",
+  "3": "₃",
+  "4": "₄",
+  "5": "₅",
+  "6": "₆",
+  "7": "₇",
+  "8": "₈",
+  "9": "₉",
+  i: "ᵢ",
+  j: "ⱼ",
+  n: "ₙ",
+}
+
+function convertLatexMath(expr: string): string {
+  return expr
+    .replace(/\\([a-zA-Z]+)/g, (full, cmd: string) => LATEX_SYMBOLS[cmd] ?? full)
+    .replace(/\^\{([0-9ni+-]+)\}|\^([0-9ni])/g, (full, braced?: string, single?: string) => {
+      const chars = braced ?? single ?? ""
+      const mapped = [...chars].map((c) => SUPERSCRIPTS[c] ?? "").join("")
+      return mapped.length === chars.length ? mapped : full
+    })
+    .replace(/_\{([0-9ijn]+)\}|_([0-9ijn])/g, (full, braced?: string, single?: string) => {
+      const chars = braced ?? single ?? ""
+      const mapped = [...chars].map((c) => SUBSCRIPTS[c] ?? "").join("")
+      return mapped.length === chars.length ? mapped : full
+    })
+    .trim()
+}
+
+/**
+ * Lightweight Unicode degradation for explicit LaTeX math (`$$...$$` and
+ * `$...$` containing LaTeX commands/scripts). Leaves plain currency (`$5`) and
+ * shell variables (`$HOME`) untouched (P23).
+ */
+export function renderMathUnicode(text: string): string {
+  if (!text.includes("$")) return text
+  // Display math: $$ ... $$
+  let out = text.replace(/\$\$([^$]+)\$\$/g, (_full, inner: string) => convertLatexMath(inner))
+  // Inline math: $...$ that contains a LaTeX macro (\cmd) or super/subscript (^/_).
+  out = out.replace(/(?<!\\)\$([^\s$][^$]*?[^\s$]|[^\s$])\$/g, (full, inner: string) =>
+    /\\[a-zA-Z]+|\^[0-9ni{]|_[0-9ijn{]/.test(inner) ? convertLatexMath(inner) : full
+  )
+  return out
+}
+
 /** Walk inline tokens into styled spans, carrying nested emphasis. Exported for
  * direct testing of the defensive fallbacks that partial mid-stream tokens hit. */
 export function inlineToSpans(tokens: InlineToken[] | undefined, style: SpanStyle = {}): MdSpan[] {
@@ -186,7 +306,10 @@ export function inlineToSpans(tokens: InlineToken[] | undefined, style: SpanStyl
         spans.push({ text: "\n" })
         break
       default:
-        spans.push({ text: decodeHtmlEntities(t.text ?? t.raw ?? ""), ...styleFlags(style) })
+        spans.push({
+          text: renderMathUnicode(decodeHtmlEntities(t.text ?? t.raw ?? "")),
+          ...styleFlags(style),
+        })
     }
   }
   return spans
@@ -224,7 +347,8 @@ function blockToLines(tokens: BlockToken[], depth: number, out: MdLine[]): void 
       case "code": {
         // Verbatim, for the same reason as `codespan` above — a fenced block
         // containing `&amp;` must render those six characters, not `&`.
-        const lines = (token.text ?? "").split("\n")
+        const blockText = token.text ?? ""
+        const lines = blockText.split("\n")
         const lang = token.lang?.trim().split(/\s+/)[0] || undefined
         // Widest body line (display columns) so the renderer can size the frame
         // to the code instead of a fixed width.
@@ -235,6 +359,7 @@ function blockToLines(tokens: BlockToken[], depth: number, out: MdLine[]): void 
             lang,
             text: line,
             width,
+            ...(lines.length > 1 ? { blockText, lineIndex: i } : {}),
             ...(i === 0 ? { first: true } : {}),
             ...(i === lines.length - 1 ? { last: true } : {}),
           })
@@ -344,6 +469,12 @@ function blockToLines(tokens: BlockToken[], depth: number, out: MdLine[]): void 
         if (token.text) out.push({ kind: "paragraph", spans: plainSpans(token.text) })
     }
   }
+}
+
+/** Shared display header label for a Markdown fenced code block. */
+export function codeFenceLabel(lang?: string): string {
+  if (lang?.toLowerCase() === "mermaid") return "mermaid (source)"
+  return lang || "code"
 }
 
 export function tokenizeMarkdown(src: string): MdLine[] {

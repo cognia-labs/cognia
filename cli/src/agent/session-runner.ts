@@ -19,7 +19,7 @@ import {
 import os from "node:os"
 
 import { type BuildOptionsContext } from "@/lib/claude/build-options"
-import { runAndCaptureAssistantReply as defaultCapture } from "@/lib/ai/agent/execution/run-and-capture"
+import type { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
 import {
   type CaptureStreamEvent,
   RunAndCaptureError,
@@ -44,15 +44,16 @@ import type { McpServer } from "@cognia/agent-config-types"
 import { type BuiltAttachmentContent } from "./attachments/build"
 import { resolveHome } from "../config/load"
 import { type ResolvedConfig, type ThinkingLevel } from "../config/schema"
+import { isTrusted } from "../config/trusted-folders"
 import type { EffortTier } from "@/lib/ai/thinking-level"
 import type { TuiAction } from "../tui/state/types"
 import { loadMcpServers } from "../mcp/load-mcp-config"
 import { applyDisabled, readDisabled, readDisabledTools } from "../mcp/mcp-state"
 import {
-  bootstrapSidecar,
-  type BootstrapOptions,
-  type SidecarBootstrap,
-} from "../runtime/bootstrap"
+  acquireCliSidecar,
+  type CliSidecarLease,
+  type SidecarLeaseOptions,
+} from "../runtime/shared-sidecar"
 import { CliDbSnapshotError } from "../db/bootstrap"
 import { subscribePluginToolDispatch } from "../plugin/plugin-tool-dispatch"
 import type { UnlistenFn } from "@tauri-apps/api/event"
@@ -63,12 +64,18 @@ import { approvalKey } from "./command-approval"
 import { readToolApprovals } from "./tool-approvals"
 import {
   appendTranscript,
+  readTranscript,
   readTranscriptTail,
   writeTranscript,
   type TranscriptFs,
   type TranscriptTail,
 } from "./transcript"
-import { prepareCliPersonalHistory, rebuildCliPersonalHistory } from "./personal-history"
+import {
+  captureCliReply,
+  createTurnHistory,
+  prepareCliPersonalHistory,
+  rebuildCliPersonalHistory,
+} from "./personal-history"
 import {
   CLI_AUTO_APPROVED_TOOLS,
   withCliAutoApprovedTools,
@@ -79,6 +86,7 @@ import type { AgentModeConfig } from "@/types/agent/agent-mode"
 import type { TraceContext } from "@/types/agent-trace/trace-context"
 import { toTraceparent } from "@/lib/agent-trace/trace-context"
 import { clearCliSubagentContext } from "./subagent-dispatch"
+import { cancelSessionCliBackgroundRuns } from "./subagent-background-tasks"
 import { makeConfiguredCliPluginToolHandle } from "./configured-plugin-tool-handle"
 import { bindCliSessionHostRuntime } from "./cli-host-runtime"
 import {
@@ -132,8 +140,9 @@ export interface AgentSessionParams {
    */
   sessionKind?: import("@cognia/agent-config-types").SessionKind
   home?: string
-  bootstrap?: (cwd: string, options?: BootstrapOptions) => Promise<SidecarBootstrap>
-  admitWorkerTool?: NonNullable<BootstrapOptions["workerToolAdmission"]>["admit"]
+  /** Lease the sidecar (default: the process's shared one, `acquireCliSidecar`). */
+  bootstrap?: (cwd: string, options?: SidecarLeaseOptions) => Promise<CliSidecarLease>
+  admitWorkerTool?: NonNullable<SidecarLeaseOptions["workerToolAdmission"]>["admit"]
   resolveOptions?: (ctx: BuildOptionsContext) => Promise<SendOptions>
   /** Definition-owned composition selection, forwarded to the shared resolver. */
   compositionSelection?: AgentCompositionSelectionV1
@@ -148,7 +157,7 @@ export interface AgentSessionParams {
   resolveSubagentOptions?: (actorRef: string, ctx: BuildOptionsContext) => Promise<SendOptions>
   /** Provide an actor-scoped permission script for one CLI-dispatched child. */
   resolveSubagentGate?: (actorRef: string) => PermissionResponder
-  capture?: typeof defaultCapture
+  capture?: typeof runAndCaptureAssistantReply
   transcriptFs?: TranscriptFs
   /** Assemble multimodal content from a typed prompt — encode `@image` refs,
    * inject text/rich-doc content, and resolve `@*.pdf` per the active model.
@@ -219,7 +228,10 @@ export interface AgentSessionParams {
   fetchTwin?: typeof defaultFetchTwinContext
   now?: () => number
   /** Receives the exact execution spec resolved for this live session. */
-  onResolvedExecutionSpec?: (spec: ResolvedAgentExecutionSpec) => void
+  onResolvedExecutionSpec?: (
+    spec: ResolvedAgentExecutionSpec,
+    nativeFileCheckpointing: boolean
+  ) => void
   onToolHostStatus?: (snapshot: ToolHostSnapshot) => void
 }
 
@@ -229,7 +241,62 @@ export interface AgentModelOption {
   name?: string
 }
 
+/** The non-secret identity of the options handed to the sidecar. */
+export interface CliRuntimeIdentity {
+  engine: string
+  engineMode?: string
+  model?: string
+  provider?: string
+  endpoint: string
+  workspaceRestricted: boolean
+  permissionMode?: string
+  effort?: string
+}
+
+function endpointIdentity(raw?: string): string {
+  if (!raw || raw === "provider-default") return "provider-default"
+  try {
+    const url = new URL(raw)
+    if (url.protocol === "https:" || url.protocol === "http:")
+      return url.origin + url.pathname.replace(/\/+$/, "")
+  } catch {
+    // A malformed URL can itself contain a credential. Never echo it.
+  }
+  throw new Error("invalid model endpoint")
+}
+
+function observeRuntime(options: SendOptions, expectedEndpoint?: string): CliRuntimeIdentity {
+  const engine = options.execution?.runtimeAdapter ?? "unknown"
+  const baseURL =
+    engine === "claude-agent-sdk"
+      ? (options.env?.ANTHROPIC_BASE_URL ??
+        options.providerCredentials?.baseURL ??
+        process.env.ANTHROPIC_BASE_URL)
+      : options.providerCredentials?.baseURL
+  const endpoint = endpointIdentity(baseURL)
+  if (
+    expectedEndpoint &&
+    (engine === "unknown" || endpoint !== endpointIdentity(expectedEndpoint))
+  ) {
+    throw new Error("resolved model endpoint does not match --expect-endpoint")
+  }
+  return {
+    engine,
+    engineMode: options.engineMode,
+    model: options.model,
+    provider: options.provider ?? (engine === "claude-agent-sdk" ? "anthropic" : undefined),
+    endpoint,
+    workspaceRestricted: !options.trustedWorkspaceRoots?.includes(options.cwd ?? ""),
+    permissionMode: options.permissionMode,
+    effort: options.effort,
+  }
+}
+
 export interface SendTurnOptions {
+  expectedEndpoint?: string
+  requireTrustedWorkspace?: boolean
+  onRuntime?: (identity: CliRuntimeIdentity) => void
+  onPrune?: () => void
   gate: PermissionResponder
   /**
    * The span this turn runs under (the RPC host's `invoke_agent` server span).
@@ -305,10 +372,12 @@ export interface AgentSession {
   /** Drop the cached SendOptions so the next `send` re-resolves them — used
    * after `/mcp`, `/skill`, or `/plugin` toggle a server/skill mid-session.
    * Optional so lightweight test doubles need not implement it. */
-  invalidateOptions?(): void
-  /** Mutate the live session's permission mode in place (no respawn), so the
-   * in-process conversation is preserved across a Shift+Tab / plan-approval
-   * mode switch. A no-op before the sidecar has spawned — the mode then folds
+  invalidateOptions?(patch?: Partial<ResolvedConfig>): void
+  /** External runtimes address their own native conversation for compaction. */
+  compact?(focus?: string): Promise<void>
+  /** Apply the live permission mode in place. Crossing the AI SDK plan
+   * boundary rebuilds its tool set from the saved conversation on the next
+   * turn. A no-op before the sidecar has spawned — the mode then folds
    * into the first `startSession`. Optional for lightweight test doubles.
    *
    * Resolves the mode in force NOW, which the runtime may have chosen in place
@@ -443,6 +512,24 @@ function checkConversationSnapshot(
   return messages
 }
 
+/** Continue the native SDK conversation where it stands. */
+function continueNativeSession(options: SendOptions, sdkSessionId: string): void {
+  options.resumeSessionId = sdkSessionId
+  delete options.forkFromSessionId
+  if (options.claudeAgentSdk?.resumeSessionAt !== undefined) {
+    const sdk = { ...options.claudeAgentSdk }
+    delete sdk.resumeSessionAt
+    options.claudeAgentSdk = sdk
+  }
+}
+
+/** Continue a fork of the native SDK conversation that ends at entry `at`. */
+function forkNativeSessionAt(options: SendOptions, sdkSessionId: string, at: string): void {
+  delete options.resumeSessionId
+  options.forkFromSessionId = sdkSessionId
+  options.claudeAgentSdk = { ...(options.claudeAgentSdk ?? { version: 1 }), resumeSessionAt: at }
+}
+
 /** Reject lossy restoration before dispatching a new provider turn. */
 function restoreRuntimeHistory(
   options: SendOptions,
@@ -464,6 +551,8 @@ function restoreRuntimeHistory(
         runtime?: string
         sdkSessionId?: string
         sdkSessionStorage?: EngineSessionStorage
+        /** Set by a rewind that cut the transcript right after this reply. */
+        resumeAt?: string
         messages?: unknown[]
         personalVisibilityDigest?: string
       }
@@ -475,6 +564,8 @@ function restoreRuntimeHistory(
   // no history to lose by starting the provider conversation empty.
   if (!latest && tail.lastNonSystemRole === "user")
     return { unfinishedTurns: tail.unfinishedUserTurns, startsFresh: true }
+  if (saved?.version === 2 && saved.runtime === "ai-sdk")
+    fail("the saved provider checkpoint is missing or inconsistent")
   if (!saved || saved.version !== 1)
     fail("the saved transcript has no compatible durable runtime history")
   if (saved.runtime !== runtime || saved.provider !== options.provider)
@@ -496,7 +587,6 @@ function restoreRuntimeHistory(
   if (runtime === "claude-agent-sdk") {
     if (typeof saved.sdkSessionId !== "string" || !saved.sdkSessionId)
       fail("the native SDK session id is missing")
-    options.resumeSessionId = saved.sdkSessionId
     if (saved.sdkSessionStorage) {
       if (
         !["filesystem", "host-sqlite"].includes(saved.sdkSessionStorage.backend) ||
@@ -506,6 +596,14 @@ function restoreRuntimeHistory(
         fail("the SDK storage binding is invalid")
       options.claudeAgentSdk = sdkOptionsForStorage(saved.sdkSessionStorage, options.claudeAgentSdk)
     }
+    // A rewind cut the transcript right after this reply: fork the native
+    // conversation there, so the turns it dropped are gone from it too. The
+    // requests kept after the reply that never finished are not in the fork.
+    if (typeof saved.resumeAt === "string" && saved.resumeAt) {
+      forkNativeSessionAt(options, saved.sdkSessionId, saved.resumeAt)
+      return { unfinishedTurns: tail.unfinishedUserTurns, startsFresh: false }
+    }
+    continueNativeSession(options, saved.sdkSessionId)
     // The native session keeps its own record of a failed turn, so nothing
     // here can say what it does or does not contain.
     return { unfinishedTurns: 0, startsFresh: false }
@@ -521,11 +619,11 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
   const now = params.now ?? Date.now
   const sessionId = params.sessionId ?? mintSessionId(now())
   const home = params.home ?? resolveHome(process.env, os.homedir())
-  const capture = params.capture ?? defaultCapture
-  const bootstrap =
-    params.bootstrap ??
-    ((cwd: string, options?: BootstrapOptions) =>
-      bootstrapSidecar({ ...options, cwd, env: process.env }))
+  const storage = params.transcriptFs
+  const turnHistory = storage
+    ? { fs: storage, prepare: () => prepareCliPersonalHistory(home, sessionId, storage) }
+    : createTurnHistory(home, sessionId)
+  const bootstrap = params.bootstrap ?? acquireCliSidecar
   const resolveApprovedTools =
     params.resolveApprovedTools ?? (() => readToolApprovals(home, undefined, params.config.cwd))
   const resolveDisabledMcpTools = params.resolveDisabledMcpTools ?? (() => readDisabledTools(home))
@@ -588,8 +686,12 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     })
   const setSessionMode = params.setSessionMode ?? defaultSetSessionMode
 
+  // Storage restored from the CLI transcript can turn off native checkpoints.
+  // Publish the resolved spec with the effective setting after that step.
+  let pendingSpec: ResolvedAgentExecutionSpec | undefined
   const assembler: CliContextAssembler = createCliContextAssembler({
     config: params.config,
+    allowUserInteraction: params.allowUserInteraction,
     sessionId,
     home,
     now,
@@ -610,12 +712,16 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     ...(params.resolveAgentMode ? { resolveAgentMode: params.resolveAgentMode } : {}),
     ...(params.fetchTwin ? { fetchTwin: params.fetchTwin } : {}),
     ...(params.onResolvedExecutionSpec
-      ? { onResolvedExecutionSpec: params.onResolvedExecutionSpec }
+      ? {
+          onResolvedExecutionSpec: (spec) => {
+            pendingSpec = spec
+          },
+        }
       : {}),
     ...(params.compositionSelection ? { compositionSelection: params.compositionSelection } : {}),
   })
 
-  let boot: SidecarBootstrap | null = null
+  let boot: CliSidecarLease | null = null
   let readyPromise: Promise<ResolvedCliSessionContext> | null = null
   /** Set by the first restore; shown once, on the turn that follows it. */
   let pendingRestoreNotice: string | undefined
@@ -634,10 +740,23 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
   // its SendOptions and cannot re-resolve the prompt per turn).
   let sendOptionsOverrideMode: PermissionModeValue | null = null
   let turnSequence = 0
+  // A completed Claude query retires. Its transport and native transcript
+  // still exist, but live controls are only accepted during an invocation.
+  const idleClaude = () =>
+    activeInvocation === null &&
+    assembler.peek()?.sendOptions.execution?.runtimeAdapter === "claude-agent-sdk"
   let workerToolAdmissionEnabled = false
   let personalVisibilityDigest: string | undefined
   let lastSdkSessionId: string | undefined
+  // Until a turn of this session saves its own runtime history, each options
+  // object it sends with needs what the restore set: where the native
+  // conversation continues or forks, or the snapshot it resumes from.
+  let restoredHistoryConsumed = false
+  const restoredOptions = new WeakSet<SendOptions>()
   let lastSurfaceDigest: string | undefined
+  // The live gate can change modes mid-turn. Tool registration and MCP
+  // connections still reflect the mode the AI SDK executor started with.
+  let liveAiSdkPlan: boolean | undefined
   let optionsInvalidated = false
   const baseAppendPrompts = new WeakMap<SendOptions, string | undefined>()
 
@@ -659,14 +778,16 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     writeTranscript(
       home,
       sessionId,
-      history.entries.map((entry, index) =>
+      // A digest upgrade rewrites the file. Use the lossless rows, including
+      // all provider checkpoints that the turn projection deliberately omits.
+      readTranscript(home, sessionId, params.transcriptFs, "stored").map((entry, index) =>
         index === latest
           ? {
               ...entry,
               meta: {
                 ...entry.meta,
                 runtimeHistory: {
-                  ...runtimeHistory,
+                  ...(entry.meta?.runtimeHistory as Record<string, unknown>),
                   personalVisibilityDigest: history.visibilityDigest,
                 },
               },
@@ -686,6 +807,16 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     params.onToolHostStatus?.(snapshot)
   }
 
+  function invalidateOptions(patch?: Partial<ResolvedConfig>) {
+    assembler.invalidate(patch)
+    if (patch) params = { ...params, config: assembler.config }
+    // Re-resolve skills next turn and re-announce them (the user may have just
+    // toggled a skill via `/skill`). The rebuilt options also lose the appended
+    // twin persona, which the assembler re-emits on the next grounded turn.
+    skillsAnnounced = false
+    optionsInvalidated = true
+  }
+
   function ensureReady() {
     if (!readyPromise) {
       readyPromise = initializeReady().finally(() => {
@@ -697,19 +828,42 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
 
   async function initializeReady() {
     if (closed) throw new Error("agent session is closed")
+    // Wait for the next turn so an approval never tears down the invocation
+    // that requested it. Resolve the acknowledged choice through policy, even
+    // when another control already invalidated the cached options.
+    if (
+      sendOptionsOverrideMode &&
+      liveAiSdkPlan !== undefined &&
+      (optionsInvalidated || liveAiSdkPlan !== (sendOptionsOverrideMode === "plan"))
+    ) {
+      invalidateOptions({ permissionMode: sendOptionsOverrideMode, permissionModeExplicit: true })
+      sendOptionsOverrideMode = null
+    }
     const session = await assembler.resolveSession()
     if (closed) throw new Error("agent session is closed")
     if (!baseAppendPrompts.has(session.sendOptions))
       baseAppendPrompts.set(session.sendOptions, session.sendOptions.appendSystemPrompt)
+    if (boot?.isCurrent?.() === false) {
+      // The proxy may already target another session's replacement process.
+      // Retire only our dead lease, then seed a new one from durable history.
+      const expired = boot
+      boot = null
+      restoredHistoryConsumed = false
+      lastSurfaceDigest = undefined
+      liveAiSdkPlan = undefined
+      await expired.shutdown()
+      if (closed) throw new Error("agent session is closed")
+    }
     if (!boot) {
       // Read canonical history before touching opaque runtime restore state.
-      const history = await prepareCliPersonalHistory(home, sessionId, params.transcriptFs)
+      const history = await turnHistory.prepare()
       const restored = restoreRuntimeHistory(
         session.sendOptions,
         readTranscriptTail(home, sessionId, params.transcriptFs),
         history,
         baseAppendPrompts.get(session.sendOptions)
       )
+      restoredOptions.add(session.sendOptions)
       recordPersonalVisibility(session.sendOptions, history)
       pendingRestoreNotice = restored ? runtimeHistoryRestoreNotice(restored) : undefined
       publishStatus(session, "initializing")
@@ -752,6 +906,13 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     // local read of the cached options.
     if (sendOptionsOverrideMode) session.sendOptions.permissionMode = sendOptionsOverrideMode
     if (params.fileCheckpoints) session.sendOptions.fileCheckpointFrames = true
+    if (pendingSpec) {
+      params.onResolvedExecutionSpec?.(
+        pendingSpec,
+        session.sendOptions.claudeAgentSdk?.enableFileCheckpointing === true
+      )
+      pendingSpec = undefined
+    }
     publishStatus(session, "ready")
     if (params.outputSchema) {
       session.sendOptions.claudeAgentSdk = {
@@ -775,22 +936,44 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         pendingRestoreNotice = undefined
       }
       const sendOptions = session.sendOptions
+      if (opts.onRuntime || opts.expectedEndpoint || opts.requireTrustedWorkspace) {
+        const runtime = observeRuntime(sendOptions, opts.expectedEndpoint)
+        const { engine, engineMode } = params.config
+        if (opts.expectedEndpoint && engine && engine !== runtime.engine)
+          throw new Error("resolved engine does not match --engine")
+        if (opts.expectedEndpoint && engineMode && engineMode !== runtime.engineMode)
+          throw new Error("resolved engine mode does not match --engine-mode")
+        if (
+          opts.requireTrustedWorkspace &&
+          (runtime.workspaceRestricted || !sendOptions.cwd || !isTrusted(home, sendOptions.cwd))
+        )
+          throw new Error("--require-trusted-workspace requires a trusted workspace")
+        opts.onRuntime?.(runtime)
+      }
       // F11: Preserve Anthropic resumeSessionId across `invalidateOptions()`
       // rebuilds so toggling `/skill` or `/mcp` mid-session never wipes
       // conversation history.
       if (!sendOptions.resumeSessionId && lastSdkSessionId) {
         sendOptions.resumeSessionId = lastSdkSessionId
       }
-      const personalHistory = await prepareCliPersonalHistory(home, sessionId, params.transcriptFs)
+      const personalHistory = await turnHistory.prepare()
       const admissionEnabled = opts.workerToolAdmission === true
-      const nextSurfaceDigest = runtimeSurfaceDigest(sendOptions)
+      const runtimeName =
+        sendOptions.execution?.runtimeAdapter ??
+        (sendOptions.provider === "anthropic" ? "claude-agent-sdk" : "ai-sdk")
+      const aiSdkPlan = runtimeName === "ai-sdk" ? sendOptions.permissionMode === "plan" : undefined
+      const nextSurfaceDigest = JSON.stringify([
+        runtimeSurfaceDigest(sendOptions),
+        session.additionalDirectories,
+      ])
       const surfaceChanged =
         optionsInvalidated &&
         turnSequence > 0 &&
         lastSurfaceDigest !== undefined &&
-        nextSurfaceDigest !== lastSurfaceDigest
-      optionsInvalidated = false
-      if ((turnSequence > 0 && admissionEnabled !== workerToolAdmissionEnabled) || surfaceChanged) {
+        (aiSdkPlan !== liveAiSdkPlan || nextSurfaceDigest !== lastSurfaceDigest)
+      const rebuild =
+        (turnSequence > 0 && admissionEnabled !== workerToolAdmissionEnabled) || surfaceChanged
+      if (rebuild) {
         // Retained sidecars keep their initial tool/skill/MCP surface: close
         // and rehydrate via transcript/resumeSessionId so the updated surface
         // takes effect immediately on both Anthropic and AI SDK without losing
@@ -802,11 +985,28 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
           personalHistory,
           baseAppendPrompts.get(sendOptions)
         )
+        restoredOptions.add(sendOptions)
         if (!sendOptions.resumeSessionId && lastSdkSessionId) {
           sendOptions.resumeSessionId = lastSdkSessionId
         }
+      } else if (!restoredHistoryConsumed && !restoredOptions.has(sendOptions)) {
+        // Options rebuilt (`/mcp`, `/skill`) before a turn saved its own
+        // history have lost what the restore set on the first ones.
+        restoreRuntimeHistory(
+          sendOptions,
+          readTranscriptTail(home, sessionId, params.transcriptFs),
+          personalHistory,
+          baseAppendPrompts.get(sendOptions)
+        )
+        restoredOptions.add(sendOptions)
       }
+      // A failed close or restore must retry before another turn can use the
+      // old tool set. Keep any newer invalidation received while awaiting close.
+      if (assembler.peek() === session) optionsInvalidated = false
       lastSurfaceDigest = nextSurfaceDigest
+      // An acknowledgment racing a send changes the gate, not the executor
+      // already running. Only a fresh registration can change this value.
+      if (liveAiSdkPlan === undefined || rebuild) liveAiSdkPlan = aiSdkPlan
       workerToolAdmissionEnabled = admissionEnabled
       if (admissionEnabled) sendOptions.workerToolAdmission = true
       else delete sendOptions.workerToolAdmission
@@ -924,7 +1124,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
               }
             : {}),
         },
-        params.transcriptFs,
+        turnHistory.fs,
         now()
       )
       // Publish this turn's dispatch context so a model-driven `dispatch_agent`
@@ -978,29 +1178,28 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         awaitApprovals: opts.awaitApprovals,
       }
       activeInvocation = invocation
-      const runtimeName =
-        sendOptions.execution?.runtimeAdapter ??
-        (sendOptions.provider === "anthropic" ? "claude-agent-sdk" : "ai-sdk")
       const runtimeHistoryFor = (
-        sdkSessionIdFromRun: string | undefined,
+        run: { sdkSessionId?: string; sdkEntryId?: string },
         snapshot?: unknown[]
       ) => ({
         version: 1,
         runtime: runtimeName,
         provider: sendOptions.provider,
         personalVisibilityDigest,
-        ...(sdkSessionIdFromRun || sendOptions.resumeSessionId
+        ...(run.sdkSessionId || sendOptions.resumeSessionId
           ? {
-              sdkSessionId: sdkSessionIdFromRun ?? sendOptions.resumeSessionId,
+              sdkSessionId: run.sdkSessionId ?? sendOptions.resumeSessionId,
               sdkSessionStorage: sdkSessionStorageFromOptions(sendOptions),
             }
           : {}),
+        // Where this reply ends in that conversation, for a rewind to fork at.
+        ...(run.sdkSessionId && run.sdkEntryId ? { sdkEntryId: run.sdkEntryId } : {}),
         ...(snapshot ? { messages: snapshot } : {}),
       })
       const saveInterruptedTurn = (partial: RunAndCapturePartial): void => {
         if (partial.sdkSessionId) {
           lastSdkSessionId = partial.sdkSessionId
-          sendOptions.resumeSessionId = partial.sdkSessionId
+          continueNativeSession(sendOptions, partial.sdkSessionId)
         }
         // Only a history a later restore accepts is worth recording: an entry
         // it would reject would turn a resumable session into a refused one.
@@ -1015,6 +1214,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         }
         // Same rule as a completed turn: the restored seed is now consumed.
         delete sendOptions.initialConversation
+        restoredHistoryConsumed = true
         appendTranscript(
           home,
           sessionId,
@@ -1025,14 +1225,15 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
               model: sendOptions.model,
               provider: sendOptions.provider,
               interrupted: true,
-              runtimeHistory: runtimeHistoryFor(partial.sdkSessionId, snapshot),
+              runtimeHistory: runtimeHistoryFor(partial, snapshot),
             },
           },
-          params.transcriptFs,
+          turnHistory.fs,
           now()
         )
       }
       try {
+        const capture = params.capture ?? captureCliReply.bind(null, home, personalHistory.entries)
         result = await capture(sessionId, turnContent, sendOptions, {
           // This session's history is the JSONL transcript plus the restored
           // provider snapshot above, not an app Dexie row.
@@ -1065,6 +1266,15 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
                   event: import("@cognia/agent-config-types/agent-execution").CanonicalAgentEvent
                 ) => {
                   if (event.kind !== "diagnostic") envelopeEmitter.emit(event)
+                  else if (
+                    event.runtime === "ai-sdk" &&
+                    event.payload &&
+                    typeof event.payload === "object" &&
+                    "subtype" in event.payload &&
+                    event.payload.subtype === "context_pruned"
+                  ) {
+                    opts.onPrune?.()
+                  }
                 },
               }
             : {}),
@@ -1113,7 +1323,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       }
       if (result.sdkSessionId) {
         lastSdkSessionId = result.sdkSessionId
-        sendOptions.resumeSessionId = result.sdkSessionId
+        continueNativeSession(sendOptions, result.sdkSessionId)
       }
       // A restored provider snapshot seeds the first completed turn only. The
       // sidecar restarts any session whose send carries one (`restartReason`),
@@ -1121,6 +1331,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       // dropped each live turn after a `--continue`. A failed turn keeps it,
       // because the durable history still ends where the snapshot does.
       delete sendOptions.initialConversation
+      restoredHistoryConsumed = true
       appendTranscript(
         home,
         sessionId,
@@ -1131,29 +1342,21 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
             model: sendOptions.model,
             provider: sendOptions.provider,
             ...(result.usage ? { usage: result.usage } : {}),
-            runtimeHistory: runtimeHistoryFor(result.sdkSessionId, result.conversationSnapshot),
+            runtimeHistory: runtimeHistoryFor(result, result.conversationSnapshot),
           },
         },
-        params.transcriptFs,
+        turnHistory.fs,
         now()
       )
       return result
     },
-    invalidateOptions() {
-      assembler.invalidate()
-      // Re-resolve skills next turn and re-announce them (the user may have just
-      // toggled a skill via `/skill`). The rebuilt options also lose the appended
-      // twin persona, which the assembler re-emits on the next grounded turn.
-      skillsAnnounced = false
-      sendOptionsOverrideMode = null
-      optionsInvalidated = true
-    },
+    invalidateOptions,
     async setPermissionMode(mode) {
       // Before the sidecar has spawned there is no live session to mutate — the
       // mode is already in `params.config` and folds into the first
       // `startSession` via the resolver. Do nothing (and never respawn).
-      if (closed || boot === null || turnSequence === 0) return mode
-      const inForce = await setSessionMode(sessionId, mode)
+      if (closed || boot === null || boot.isCurrent?.() === false || turnSequence === 0) return mode
+      const inForce = idleClaude() ? mode : await setSessionMode(sessionId, mode)
       // Keep the cached options coherent so a later local read reflects the
       // live mode.
       sendOptionsOverrideMode = inForce
@@ -1162,16 +1365,20 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         cached.sendOptions.permissionMode = inForce
         params.onToolHostStatus?.(publishBuiltinToolHostStatus(cached, "ready"))
       }
-      // The sidecar takes it live, every time: this path is the reason the
-      // contract can promise "in force now" at all.
       return inForce
     },
     isLive() {
-      return boot !== null && turnSequence > 0 && !closed
+      return (
+        boot !== null &&
+        boot.isCurrent?.() !== false &&
+        turnSequence > 0 &&
+        !closed &&
+        !idleClaude()
+      )
     },
     async assertPersonalControlVisibility() {
       if (closed || !personalVisibilityDigest) throw new Error("personal_visibility_changed")
-      const history = await prepareCliPersonalHistory(home, sessionId, params.transcriptFs)
+      const history = await turnHistory.prepare()
       const cached = assembler.peek()
       if (
         history.withheldMessageIds.length === 0 ||
@@ -1203,6 +1410,8 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       // Bridge unsubscribe only removes the owner; accepted child calls must
       // finish interruption and journal writes before transport/storage retire.
       await Promise.allSettled([...hostCalls])
+      // Cancel background subagents owned by this session on teardown (P71).
+      cancelSessionCliBackgroundRuns(sessionId)
       clearToolHostStatus(sessionId)
       // Drop any lingering dispatch context (defensive — `send` clears it per
       // turn, but a close mid-turn must not leave a stale entry behind).
@@ -1216,7 +1425,15 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         }
         pluginUnsub = null
       }
-      if (boot) await boot.shutdown()
+      if (boot) {
+        try {
+          // A shared process can outlive this session. Close its retained
+          // conversation before the TUI can rewind and reuse the same id.
+          if (boot.isCurrent?.()) await (params.closeSession ?? defaultCloseSession)(sessionId)
+        } finally {
+          await boot.shutdown()
+        }
+      }
     },
   }
 }

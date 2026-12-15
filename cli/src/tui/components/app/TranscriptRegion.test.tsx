@@ -444,20 +444,128 @@ describe("welcome banner lifecycle", () => {
   })
 })
 
-it("does not skip or duplicate user cells when the real Ink Static welcome ends", () => {
-  const dir = mkdtempSync(join(process.cwd(), "node_modules/.welcome-static-"))
-  const outfile = join(dir, "region.mjs")
+// Both real Ink checks use the same bundle, with isolated render processes.
+let probeDir: string | undefined
+afterAll(() => {
+  if (probeDir) rmSync(probeDir, { recursive: true, force: true })
+})
+
+function runRegionProbe(script: string, env: NodeJS.ProcessEnv = process.env) {
+  if (!probeDir) {
+    probeDir = mkdtempSync(join(process.cwd(), "cli/node_modules/.transcript-region-"))
+    const exports = `
+      export {TranscriptRegion} from './cli/src/tui/components/app/TranscriptRegion';
+      export {Transcript} from './cli/src/tui/components/Transcript';
+      export {useTranscriptCursor} from './cli/src/tui/hooks/useTranscriptCursor';
+      export {VirtualizedTranscript} from './cli/src/tui/components/VirtualizedTranscript';
+      export {buildVirtualBlockIndex} from './cli/src/tui/state/virtual-block-index';
+      export {createInitialState} from './cli/src/tui/state/initial';
+      export {DEFAULT_RESOLVED_CONFIG} from './cli/src/config/schema';
+    `
+    execFileSync(process.execPath, ["--input-type=module"], {
+      input: `import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs';
+        await bundleInkProbe(${JSON.stringify(join(probeDir, "region.mjs"))}, ${JSON.stringify(exports)});`,
+      timeout: 30000,
+    })
+  }
+  return execFileSync(process.execPath, ["--input-type=module"], {
+    input: `
+      import React from 'react';
+      import {render,renderToString} from 'ink';
+      import {PassThrough} from 'node:stream';
+      import assert from 'node:assert/strict';
+      const {TranscriptRegion,Transcript,VirtualizedTranscript,buildVirtualBlockIndex,useTranscriptCursor,createInitialState,DEFAULT_RESOLVED_CONFIG}
+        =await import(${JSON.stringify(join(probeDir, "region.mjs"))});
+      ${script}
+    `,
+    encoding: "utf8",
+    timeout: 20000,
+    env,
+  })
+}
+
+// The same transcript, the same three hits, both renderers: the measured
+// legacy column and the virtualized blocks find keeps since it stopped
+// mounting the whole history. Each walks its hits at two widths and checks
+// the scroll target against the rows that renderer actually prints.
+const REAL_ROWS_CELLS = `
+  const cells=[
+    {id:'first',kind:'user',text:'question'},
+    {id:'answer',kind:'assistant',raw:[
+      'match match', '# Heading', '~~~ts', 'const x = 1', '~~~',
+      '> '+ '宽文本 **bold** '.repeat(14)+'MATCH',
+      'x'.repeat(125)+'MATCH'
+    ].join('\\n')},
+  ];
+  const state={...createInitialState({...DEFAULT_RESOLVED_CONFIG,cwd:'/work'},'s1',true,[]),cells};
+  const stdout=Object.assign(new PassThrough(),{columns:48,rows:80,isTTY:false});
+  const stdin=Object.assign(new PassThrough(),{isTTY:true,setRawMode(){},ref(){},unref(){}});
+`
+const REAL_ROWS_WALK = (expectedRows: string) => `
+  const app=render(React.createElement(View,{columns:48}),{stdout,stdin,stderr:new PassThrough(),patchConsole:false,exitOnCtrlC:false});
+  const flush=async()=>{for(let i=0;i<3;i++){await app.waitUntilRenderFlush();await new Promise(resolve=>setImmediate(resolve))}};
   try {
-    const output = execFileSync(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        `
-      import {build} from 'esbuild'; import {render} from 'ink'; import React from 'react';
-      import {PassThrough} from 'node:stream'; import assert from 'node:assert/strict';
-      await build({stdin:{contents:"export {TranscriptRegion} from './cli/src/tui/components/app/TranscriptRegion'; export {createInitialState} from './cli/src/tui/state/initial'; export {DEFAULT_RESOLVED_CONFIG} from './cli/src/config/schema';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
-      const {TranscriptRegion,createInitialState,DEFAULT_RESOLVED_CONFIG}=await import(${JSON.stringify(outfile)});
+    await flush();cursor.open();cursor.setQuery('match');await flush();
+    assert.equal(cursor.matchCount,3);
+    for(const columns of [48,29]) {
+      stdout.columns=columns;stdout.emit('resize');app.rerender(React.createElement(View,{columns}));await flush();
+      for(let step=0;step<3;step++) {
+        const rows=${expectedRows}.split('\\n');
+        // Where each visible match starts: on its row, or at the end of a row
+        // whose next row (behind its gutter) carries the rest of the word.
+        const expected=rows.flatMap((line,index)=>{
+          if(/match/i.test(line)) return [index];
+          const next=(rows[index+1]??'').replace(/^[\\s│]+/,'').toLowerCase();
+          const lower=line.toLowerCase();
+          return [1,2,3,4].some(n=>lower.endsWith('match'.slice(0,n))&&next.startsWith('match'.slice(n)))?[index]:[];
+        });
+        assert.equal(expected.length,3,rows.join('\\n'));
+        const row=expected[cursor.matchIndex];
+        assert.equal(cursor.targetRow,row,'width '+columns+', hit '+cursor.matchIndex+' at '+cursor.targetRow+' expected '+row+'\\n'+rows.join('\\n'));
+        if(step<2){cursor.next();await flush()}
+      }
+    }
+  } finally { app.unmount();await app.waitUntilExit();app.cleanup() }
+  console.log('physical rows passed');
+`
+
+it("tracks real Ink rows through wrapped Markdown, repeated hits and resize (legacy renderer)", () => {
+  const output = runRegionProbe(
+    `${REAL_ROWS_CELLS}
+      const scroll={offset:0,hidden:{above:0,below:0},measure:()=>{}};
+      let cursor;
+      function View({columns}){
+        cursor=useTranscriptCursor(cells);
+        return React.createElement(TranscriptRegion,{fullscreen:true,state,columns,scroll,
+          scrollContentRef:{current:null},mutedColor:'gray',cursor});
+      }
+      ${REAL_ROWS_WALK(
+        "renderToString(React.createElement(Transcript,{cells,mode:'live',measuring:true,focusedCellId:'answer',columns}),{columns})"
+      )}`,
+    { ...process.env, COGNIA_TUI_RENDERER: "legacy" }
+  )
+  expect(output).toContain("physical rows passed")
+}, 35000)
+
+it("tracks the same rows from the virtualized block model without measuring cells", () => {
+  const output = runRegionProbe(`${REAL_ROWS_CELLS}
+      let cursor;
+      function View({columns}){
+        const [layout,setLayout]=React.useState(null);
+        const setBlockMetrics=React.useCallback(blocks=>setLayout(buildVirtualBlockIndex(blocks)),[]);
+        const scroll={offset:0,hidden:{above:0,below:0},viewportRows:200,measure:()=>{},setBlockMetrics};
+        cursor=useTranscriptCursor(cells,false,undefined,layout);
+        return React.createElement(TranscriptRegion,{fullscreen:true,state,columns,scroll,
+          scrollContentRef:{current:null},mutedColor:'gray',cursor});
+      }
+      ${REAL_ROWS_WALK(
+        "renderToString(React.createElement(VirtualizedTranscript,{cells,width:columns,top:0,viewportRows:200,verbose:false,addressable:true,focusedCellId:'answer',revealCellId:'answer'}),{columns})"
+      )}`)
+  expect(output).toContain("physical rows passed")
+}, 35000)
+
+it("does not skip or duplicate user cells when the real Ink Static welcome ends", () => {
+  const output = runRegionProbe(`
       const stdout=new PassThrough(); stdout.columns=80; stdout.rows=24; stdout.isTTY=false;
       const stdin=new PassThrough(); stdin.isTTY=false; const stderr=new PassThrough();
       let captured=''; stdout.on('data',chunk=>captured+=chunk.toString());
@@ -477,15 +585,9 @@ it("does not skip or duplicate user cells when the real Ink Static welcome ends"
       assert.ok(!captured.includes('WELCOME_FIRST'),captured);
       assert.ok(captured.includes('FIRST_USER') && captured.includes('SECOND_USER'),captured);
       app.unmount(); stdout.end(); stdin.end(); stderr.end(); console.log('Static lifecycle passed');
-    `,
-      ],
-      { encoding: "utf8", timeout: 30000 }
-    )
-    expect(output).toContain("Static lifecycle passed")
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+    `)
+  expect(output).toContain("Static lifecycle passed")
+}, 35000)
 
 it("updates welcome identity before the first user while retaining the last header slot afterwards", () => {
   const empty = { ...makeState(), cells: [] }

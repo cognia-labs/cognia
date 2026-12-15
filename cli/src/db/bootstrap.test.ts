@@ -1454,6 +1454,7 @@ describe("built-in plugin schema preparation", () => {
       expect(fs.existsSync(path.join(tableDir, "manifest.json"))).toBe(true)
       expect(goals.rows).toEqual([{ id: "kept" }])
     } finally {
+      await disposeOpenCliDb()
       __resetCliDbForTesting()
       fs.rmSync(home, { recursive: true, force: true })
     }
@@ -2044,6 +2045,7 @@ it("bounds parallel table snapshots and publishes the manifest only after all ar
   } finally {
     release()
     await flush.catch(() => {})
+    await disposeOpenCliDb()
     __resetCliDbForTesting()
     fs.rmSync(home, { recursive: true, force: true })
   }
@@ -2103,6 +2105,7 @@ it("drains sibling table writes before rejecting a failed batch and keeps the wh
   } finally {
     release()
     await flush
+    await disposeOpenCliDb()
     __resetCliDbForTesting()
     fs.rmSync(home, { recursive: true, force: true })
   }
@@ -2341,4 +2344,28 @@ describe("prepareBuiltinPluginSchema disk plugin discovery (Fix 3.4)", () => {
       fs.rmSync(customHome, { recursive: true, force: true })
     }
   })
+})
+
+it("persists and restores the account's FusionDB as a separate snapshot source", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-fusion-"))
+  try {
+    const handle = await ensureCliDb({ home })
+    const { getDb } = await import("@/lib/db/schema")
+    const { getFusionDb } = await import("@/lib/router-fusion/db/fusion-db")
+    const db = getFusionDb(getDb().name)
+    expect(await handle.ensureFusionSnapshot?.()).toBe(true)
+    const marker = "cli-persistence-" + Date.now()
+    await db.fusionRuns.put({ runId: marker } as never)
+    await handle.dispose()
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(home, "db.json.tables", "manifest.json"), "utf8")
+    )
+    expect(manifest.dbs[db.name].tables).toContain("fusionRuns")
+    await db.fusionRuns.clear()
+    await ensureCliDb({ home })
+    expect(await db.fusionRuns.get(marker)).toMatchObject({ runId: marker })
+  } finally {
+    await disposeOpenCliDb()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
 })

@@ -107,6 +107,11 @@ describe("sliceColumns", () => {
   it("does not pad past the end of the line", () => {
     expect(sliceColumns("ab", 0, 10)).toBe("ab")
   })
+
+  it("preserves combining accents, variation selectors, and ZWJ emoji losslessly (P27)", () => {
+    const line = "cafe\u0301 👨‍👩‍👧‍👦 中文"
+    expect(sliceColumns(line, 0, 20)).toBe(line)
+  })
 })
 
 describe("highlightColumns", () => {
@@ -143,5 +148,14 @@ describe("highlightColumns", () => {
     // 中 spans columns 0-1, so highlighting [2,3) must start at 文.
     const out = highlightColumns("中文", 2, 4)
     expect(out).toBe(`中${REVERSE_ON}文${REVERSE_OFF}`)
+  })
+
+  it("strips Kitty APC and tmux DCS graphics escapes without leaking base64 payloads", () => {
+    const kitty = "\x1b_Ga=T,f=100,q=2,m=0;iVBORw0KGgo=\x1b\\"
+    const tmux = "\x1bPtmux;\x1b\x1b_Ga=d,d=a,q=2\x1b\x1b\\\x1b\\"
+    expect(stripAnsi(`A${kitty}B${tmux}C`)).toBe("ABC")
+    expect(isControlOnly(kitty)).toBe(true)
+    expect(isControlOnly(tmux)).toBe(true)
+    expect(sliceColumns(`hi ${kitty}!`, 0, 4)).toBe("hi !")
   })
 })

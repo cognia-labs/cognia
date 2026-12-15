@@ -6,7 +6,7 @@ import type {
   EvalProject,
 } from "@cognia/eval-core"
 import { serializePortableManifest } from "@cognia/eval-core"
-import { checkCliEvalPreflight } from "../eval/preflight"
+import { checkCliDocument } from "../eval/preflight"
 import { boolFlag, stringFlag, type ParsedArgs } from "./args"
 import { realOutput, type OutputSink } from "./output"
 
@@ -14,6 +14,7 @@ export interface CliEvalProjectDocument {
   schema?: "cognia-eval-project/v1"
   project: EvalProject
   cases?: unknown[]
+  randomSeed?: number
 }
 
 export interface CliEvalExecutionResult {
@@ -30,7 +31,8 @@ export interface EvalCommandDeps {
   ): Promise<CliEvalExecutionResult>
   preflightProject(
     project: EvalProject,
-    pathname: string
+    pathname: string,
+    cases?: unknown[]
   ): Promise<{
     project: EvalProject
     environmentCompatibility: EvalEnvironmentCompatibility
@@ -53,7 +55,7 @@ const HELP = `Usage:
   cognia eval run <project> --checkpoint <path>
   cognia eval status <checkpoint>
   cognia eval report <checkpoint>
-  cognia eval export <checkpoint> --password <password> [--output <prefix>]
+  cognia eval export <checkpoint> --password <password> [--output <prefix>] [--plaintext]
   cognia eval import <bundle> --password <password> --output <path>
   cognia eval replay <fixture> [--runtime] [--allow-recorded] [--password <password>] [--platform <headless|tauri>]
   cognia eval record <fixture> --live --password <password> --output <path>
@@ -124,7 +126,7 @@ const defaultDeps: EvalCommandDeps = {
   readJson,
   writeJson,
   executeProject,
-  preflightProject: checkCliEvalPreflight,
+  preflightProject: checkCliDocument,
   waitForInterrupt,
   resolveConfig,
   recordSession,
@@ -238,7 +240,7 @@ function checkpointExitCode(value: unknown): 0 | 1 | 2 | 130 {
   if (checkpoint.status === "cancelled") return 130
   if (checkpoint.status === "failed" || checkpoint.status === "interrupted") return 1
   if (checkpoint.status === "completed") {
-    return checkpoint.outcome === "no_conclusion" ? 2 : 0
+    return checkpoint.outcome === "recommended" ? 0 : 2
   }
   return 2
 }
@@ -253,7 +255,7 @@ function htmlEscape(value: string): string {
 }
 
 async function exportCheckpoint(
-  checkpointPath: string,
+  plaintext: boolean,
   prefix: string,
   checkpoint: unknown,
   deps: EvalCommandDeps,
@@ -263,25 +265,6 @@ async function exportCheckpoint(
   const csvPath = `${prefix}.csv`
   const htmlPath = `${prefix}.html`
   const bundlePath = `${prefix}.cognia-eval`
-  await deps.writeJson(jsonPath, checkpoint)
-  const rows =
-    checkpoint &&
-    typeof checkpoint === "object" &&
-    Array.isArray((checkpoint as { samples?: unknown[] }).samples)
-      ? ((checkpoint as { samples: Array<Record<string, unknown>> }).samples ?? [])
-      : []
-  const columns = ["variantId", "caseId", "repetition", "status", "quality", "cost", "latencyMs"]
-  const csv = [
-    columns.join(","),
-    ...rows.map((row) => columns.map((key) => csvCell(row[key])).join(",")),
-  ].join("\n")
-  await writeFile(path.resolve(csvPath), `${csv}\n`, "utf8")
-  const report = htmlEscape(JSON.stringify(checkpoint, null, 2))
-  await writeFile(
-    path.resolve(htmlPath),
-    `<!doctype html><html lang="en"><meta charset="utf-8"><title>Cognia evaluation report</title><style>body{font:14px system-ui;max-width:1080px;margin:32px auto;padding:0 20px;color:#18181b}pre{white-space:pre-wrap;background:#f4f4f5;padding:20px;border-radius:12px}</style><h1>Cognia evaluation report</h1><pre>${report}</pre></html>`,
-    "utf8"
-  )
   const typed = checkpoint as {
     projectId?: string
     status?: string
@@ -327,6 +310,38 @@ async function exportCheckpoint(
     password
   )
   await deps.writeJson(bundlePath, bundle)
+  if (!plaintext) return [bundlePath]
+  await deps.writeJson(jsonPath, checkpoint)
+  const rows =
+    checkpoint &&
+    typeof checkpoint === "object" &&
+    Array.isArray((checkpoint as { samples?: unknown[] }).samples)
+      ? ((checkpoint as { samples: Array<Record<string, unknown>> }).samples ?? [])
+      : []
+  const columns = [
+    "variantId",
+    "caseId",
+    "repetition",
+    "status",
+    "verdict",
+    "quality",
+    "cost",
+    "costAvailability",
+    "latencyMs",
+    "executionStatus",
+    "error",
+  ]
+  const csv = [
+    columns.join(","),
+    ...rows.map((row) => columns.map((key) => csvCell(row[key])).join(",")),
+  ].join("\n")
+  await writeFile(path.resolve(csvPath), `${csv}\n`, "utf8")
+  const report = htmlEscape(JSON.stringify(checkpoint, null, 2))
+  await writeFile(
+    path.resolve(htmlPath),
+    `<!doctype html><html lang="en"><meta charset="utf-8"><title>Cognia evaluation report</title><style>body{font:14px system-ui;max-width:1080px;margin:32px auto;padding:0 20px;color:#18181b}pre{white-space:pre-wrap;background:#f4f4f5;padding:20px;border-radius:12px}</style><h1>Cognia evaluation report</h1><pre>${report}</pre></html>`,
+    "utf8"
+  )
   return [jsonPath, csvPath, htmlPath, bundlePath]
 }
 
@@ -350,7 +365,7 @@ export async function evalCommand(
     }
     if (args.subcommand === "preflight") {
       const document = parseDocument(await deps.readJson(target))
-      const verified = await deps.preflightProject(document.project, target)
+      const verified = await deps.preflightProject(document.project, target, document.cases)
       out.json({
         ...verified.result,
         environmentCompatibility: verified.environmentCompatibility,
@@ -361,7 +376,7 @@ export async function evalCommand(
       const checkpointPath = stringFlag(args, "checkpoint")
       if (!checkpointPath) throw new Error("eval run requires --checkpoint <path>")
       const document = parseDocument(await deps.readJson(target))
-      const verified = await deps.preflightProject(document.project, target)
+      const verified = await deps.preflightProject(document.project, target, document.cases)
       if (!verified.result.ok) {
         out.json({
           ...verified.result,
@@ -373,7 +388,6 @@ export async function evalCommand(
         { ...document, project: verified.project },
         checkpointPath
       )
-      await deps.writeJson(checkpointPath, result.checkpoint)
       return result.exitCode
     }
     if (args.subcommand === "replay") {
@@ -506,6 +520,13 @@ export async function evalCommand(
       return 0
     }
     const checkpoint = await deps.readJson(target)
+    if (checkpoint && typeof checkpoint === "object" && "planDigest" in checkpoint) {
+      const { readCliJournal } = await import("../eval/execute-project")
+      await readCliJournal(
+        target,
+        checkpoint as import("../eval/execute-project").CliEvalCheckpoint
+      )
+    }
     if (args.subcommand === "status") {
       out.json(checkpoint)
       return checkpointExitCode(checkpoint)
@@ -518,7 +539,15 @@ export async function evalCommand(
       const prefix = stringFlag(args, "output") ?? target.replace(/\.[^.]+$/, "")
       const password = stringFlag(args, "password")
       if (!password) throw new Error("eval export requires --password <password>")
-      const paths = await exportCheckpoint(target, prefix, checkpoint, deps, password)
+      if (boolFlag(args, "plaintext") && path.resolve(prefix + ".json") === path.resolve(target))
+        throw new Error("Use --output with a distinct prefix to export plaintext")
+      const paths = await exportCheckpoint(
+        boolFlag(args, "plaintext"),
+        prefix,
+        checkpoint,
+        deps,
+        password
+      )
       out.json({ exported: paths })
       return checkpointExitCode(checkpoint)
     }

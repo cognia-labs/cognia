@@ -11,10 +11,10 @@ import {
   contextTokens,
   costFromUsage,
   emptySessionTotals,
+  footerCost,
   formatCost,
   formatElapsed,
   formatCostBucket,
-  formatFooter,
   formatTokens,
   hasCacheTelemetry,
   knownTurnCostUsd,
@@ -141,45 +141,6 @@ describe("shortenCwd", () => {
   it("ellipsizes a long two-segment path", () => {
     const out = shortenCwd("/" + "a".repeat(50), 20)
     expect(out.startsWith("…")).toBe(true)
-  })
-})
-
-describe("formatFooter", () => {
-  it("assembles the footer view-model", () => {
-    const usage: UsageInfo = { inputTokens: 1000, outputTokens: 500, totalCostUsd: 0.02 }
-    const footer = formatFooter({
-      model: "claude-x",
-      provider: "anthropic",
-      mode: "default",
-      cwd: "/work",
-      usage,
-    })
-    expect(footer).toMatchObject({
-      model: "claude-x",
-      provider: "anthropic",
-      mode: "default",
-      tokens: "1.5k",
-      cost: "$0.020",
-      cwd: "/work",
-    })
-  })
-
-  it("falls back to 'default' model label when unset", () => {
-    expect(formatFooter({ provider: "anthropic", mode: "plan", cwd: "/work" }).model).toBe(
-      "default"
-    )
-  })
-
-  it("sizes the context % against the per-model window override", () => {
-    const f = formatFooter({
-      model: "claude-unknown",
-      provider: "anthropic",
-      mode: "default",
-      cwd: "/w",
-      usage: { inputTokens: 100_000 },
-      contextWindow: 1_000_000,
-    })
-    expect(f.contextPct).toBe(10)
   })
 })
 
@@ -559,53 +520,29 @@ describe("provider-denominated cost display", () => {
   })
 })
 
-describe("formatFooter with totals", () => {
-  it("uses cumulative totals for tokens + cost and latest usage for context", () => {
-    const f = formatFooter({
-      model: "claude-x",
-      provider: "anthropic",
-      mode: "default",
-      cwd: "/w",
-      usage: { inputTokens: 2000 },
-      totals: {
-        costUsd: 1.5,
-        inputTokens: 4000,
-        outputTokens: 1000,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
-        durationMs: 0,
-        turns: 3,
-        unpricedTurns: 0,
-      },
-    })
-    expect(f.tokens).toBe("5.0k")
-    expect(f.cost).toBe("$1.50")
+describe("footerCost", () => {
+  const withTotals = (totals: Partial<SessionTotals>) =>
+    footerCost({ ...emptySessionTotals(), ...totals })
+
+  it("formats cumulative session cost when totals are provided", () => {
+    expect(withTotals({ costUsd: 1.5, turns: 3, unpricedTurns: 0 })).toBe("$1.50")
   })
 
-  const footerWith = (totals: Partial<SessionTotals>) =>
-    formatFooter({
-      provider: "p",
-      mode: "default",
-      cwd: "/w",
-      totals: { ...emptySessionTotals(), ...totals },
-    }).cost
-
   it("renders '—' when every turn was unpriced, never '$0.00'", () => {
-    expect(footerWith({ costUsd: 0, turns: 2, unpricedTurns: 2 })).toBe("—")
+    expect(withTotals({ costUsd: 0, turns: 2, unpricedTurns: 2 })).toBe("—")
   })
 
   it("renders a lower bound when only some turns were priced", () => {
-    expect(footerWith({ costUsd: 1.5, turns: 3, unpricedTurns: 1 })).toBe("≥ $1.50")
+    expect(withTotals({ costUsd: 1.5, turns: 3, unpricedTurns: 1 })).toBe("≥ $1.50")
   })
 
   it("keeps '$0.00' for an empty session and for turns priced at zero", () => {
-    expect(footerWith({})).toBe("$0.00")
-    expect(footerWith({ costUsd: 0, turns: 2, unpricedTurns: 0 })).toBe("$0.00")
+    expect(withTotals({})).toBe("$0.00")
+    expect(withTotals({ costUsd: 0, turns: 2, unpricedTurns: 0 })).toBe("$0.00")
   })
 
   it("without totals, a latest turn with no reported cost is unknown", () => {
-    const cost = (usage?: UsageInfo) =>
-      formatFooter({ provider: "p", mode: "default", cwd: "/w", usage }).cost
+    const cost = (usage?: UsageInfo) => footerCost(undefined, usage)
     expect(cost({ inputTokens: 10, totalCostUsd: 0 })).toBe("—")
     expect(cost({ inputTokens: 10, totalCostUsd: 0.02 })).toBe("$0.020")
     expect(cost(undefined)).toBe("$0.00")

@@ -19,22 +19,17 @@
 import fs from "node:fs"
 import path from "node:path"
 
-import {
-  resolveSendOptions as defaultResolveSendOptions,
-  type BuildOptionsContext,
-} from "@/lib/claude/build-options"
-import type { SendOptions } from "@cognia/agent-config-types"
-
 import { CLI_INIT_REWRITE_PROMPT } from "@/lib/agent/prompts/cli-prompts"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import type { PromptResolutionContext } from "@/lib/prompts/types"
 
-import { runHeadlessTurn } from "../../agent/run"
+import { generateText } from "../../agent/generate-text"
 import { primeCliPromptContext } from "../../agent/prompt-overrides"
-import { createPermissionGate } from "../../agent/permission-gate"
 import type { ResolvedConfig } from "../../config/schema"
 import { errorMessage, openDocument } from "./shared"
 import type { TuiAction } from "../state/types"
+
+export { lockdownTextOptions as lockdownRewriteOptions } from "../../agent/generate-text"
 
 /** Instruction filenames the agent discovers, in precedence order. */
 export const INSTRUCTION_FILENAMES = ["AGENTS.md", "AGENT.md", "CLAUDE.md"] as const
@@ -169,7 +164,7 @@ export interface InitDeps {
   initDraft?: { target: string; content: string }
   /** Injectable filesystem. Defaults to {@link NODE_FS}. */
   fsApi?: Partial<InitFs>
-  /** Run the locked-down rewrite turn. Defaults to {@link defaultRewrite}. */
+  /** Run the locked-down rewrite turn. Defaults to {@link generateText}. */
   rewriteWithModel?: (input: {
     prompt: string
     config: ResolvedConfig
@@ -193,37 +188,6 @@ function presentInstructionFile(cwd: string, io: InitFs): string | undefined {
   return INSTRUCTION_FILENAMES.find((f) => io.exists(path.join(cwd, f)))
 }
 
-/**
- * Lock down the resolved send options for the rewrite turn: strip every tool and
- * bypass approvals, so the rewrite model can only return text — it can't edit
- * files or trigger a mid-turn prompt. Exported for unit testing.
- */
-export async function lockdownRewriteOptions(
-  ctx: BuildOptionsContext,
-  resolve: (ctx: BuildOptionsContext) => Promise<SendOptions> = defaultResolveSendOptions
-): Promise<SendOptions> {
-  const opts = await resolve(ctx)
-  return { ...opts, allowedTools: [], permissionMode: "bypassPermissions" }
-}
-
-/** Default rewrite turn: one locked-down headless turn (no tools, no prompts). */
-async function defaultRewrite(input: {
-  prompt: string
-  config: ResolvedConfig
-  home?: string
-  cwd: string
-}): Promise<string> {
-  const result = await runHeadlessTurn({
-    config: { ...input.config, cwd: input.cwd },
-    prompt: input.prompt,
-    gate: createPermissionGate({ yes: false }),
-    resolveOptions: (ctx: BuildOptionsContext) => lockdownRewriteOptions(ctx),
-    timeoutMs: 60_000,
-    ...(input.home ? { home: input.home } : {}),
-  })
-  return result.text
-}
-
 /** Read bounded project context for the rewrite prompt — best-effort. */
 export function gatherProjectContext(cwd: string, io: InitFs): Omit<RewriteContext, "current"> {
   const projectName = projectNameOf(cwd)
@@ -243,6 +207,24 @@ export function gatherProjectContext(cwd: string, io: InitFs): Omit<RewriteConte
     ].slice(0, 40)
   } catch {
     // no package.json / unparseable — leave empty
+  }
+
+  // Non-JS project manifests (Rust, Python, Go, Make) so `/init rewrite` has
+  // real signals on polyglot repositories (P58).
+  for (const manifest of ["Cargo.toml", "pyproject.toml", "go.mod", "Makefile"]) {
+    try {
+      const text = io.read(path.join(cwd, manifest)).slice(0, 600)
+      if (text.trim()) {
+        deps.push(`[${manifest}]`)
+        if (manifest === "Makefile") {
+          for (const m of text.matchAll(/^([a-zA-Z0-9_.-]+):/gm)) {
+            if (scripts.length < 30) scripts.push(`make ${m[1]}`)
+          }
+        }
+      }
+    } catch {
+      // manifest absent
+    }
   }
 
   let readme = ""
@@ -351,10 +333,12 @@ function runCreate(deps: InitDeps): void {
   writeNew(deps, io)
 }
 
-/** `rewrite`: ask the model, then stage for confirmation. */
+/** `rewrite`: ask the model, then stage for confirmation. Respects CLAUDE.md / AGENT.md when present (P58). */
 async function runRewrite(deps: InitDeps): Promise<void> {
   const io = fsOf(deps)
-  const target = path.join(deps.cwd, "AGENTS.md")
+  const detected = presentInstructionFile(deps.cwd, io)
+  const target = detected ? path.join(deps.cwd, detected) : path.join(deps.cwd, "AGENTS.md")
+  const targetName = path.basename(target)
   if (!io.exists(target)) {
     deps.dispatch({
       type: "NOTICE",
@@ -370,8 +354,8 @@ async function runRewrite(deps: InitDeps): Promise<void> {
   const ctx: RewriteContext = { current, ...gatherProjectContext(deps.cwd, io) }
   const promptContext = await primeCliPromptContext(deps.cwd, deps.home)
   const prompt = (deps.buildPrompt ?? buildRewritePrompt)(ctx, promptContext)
-  const rewrite = deps.rewriteWithModel ?? defaultRewrite
-  deps.dispatch({ type: "NOTICE", message: "Rewriting AGENTS.md with the current model…" })
+  const rewrite = deps.rewriteWithModel ?? generateText
+  deps.dispatch({ type: "NOTICE", message: `Rewriting ${targetName} with the current model…` })
   let text: string
   try {
     text = await rewrite({ prompt, config: deps.config, home: deps.home, cwd: deps.cwd })
@@ -388,13 +372,15 @@ async function runRewrite(deps: InitDeps): Promise<void> {
     })
     return
   }
-  stageDraft(deps, target, body, "Proposed AGENTS.md rewrite — overwrite?")
+  stageDraft(deps, target, body, `Proposed ${targetName} rewrite — overwrite?`)
 }
 
-/** `preview`: open the current AGENTS.md in the read-only pager. */
+/** `preview`: open the active instruction file (AGENTS.md / CLAUDE.md / AGENT.md) in the read-only pager (P58). */
 function runPreview(deps: InitDeps): void {
   const io = fsOf(deps)
-  const target = path.join(deps.cwd, "AGENTS.md")
+  const detected = presentInstructionFile(deps.cwd, io)
+  const target = detected ? path.join(deps.cwd, detected) : path.join(deps.cwd, "AGENTS.md")
+  const targetName = path.basename(target)
   if (!io.exists(target)) {
     deps.dispatch({ type: "NOTICE", message: "No AGENTS.md to preview. Run /init create first." })
     return
@@ -403,11 +389,11 @@ function runPreview(deps: InitDeps): void {
   try {
     body = io.read(target)
   } catch (err) {
-    deps.dispatch({ type: "NOTICE", message: `Could not read AGENTS.md: ${errorMessage(err)}` })
+    deps.dispatch({ type: "NOTICE", message: `Could not read ${targetName}: ${errorMessage(err)}` })
     return
   }
   openDocument(deps.dispatch, {
-    title: `AGENTS.md · ${projectNameOf(deps.cwd)}`,
+    title: `${targetName} · ${projectNameOf(deps.cwd)}`,
     body,
     format: "markdown",
   })

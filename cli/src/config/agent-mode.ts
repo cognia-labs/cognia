@@ -11,9 +11,9 @@
  * filesystem + config:
  *   - Built-in modes come from the shared {@link BUILT_IN_AGENT_MODES} catalog
  *     (general / plan / build / code-gen / …) — identical ids to the desktop.
- *   - Custom modes are discovered from `.cognia/modes/*.json` under the cwd +
- *     home roots (mirrors `.cognia/agents/*.md` subagent discovery). The file's
- *     stem is the mode id; first root wins on a collision (project > global).
+ *   - Custom modes are discovered from `.cognia/modes/*.json` in the project
+ *     and `modes/*.json` under the CLI home. The filename stem is the mode id.
+ *     Project modes take precedence over global modes.
  *
  * The resolved {@link AgentModeConfig} is threaded into `toBuildContext` so the
  * SAME `resolveSendOptions` applies it — no CLI-specific option assembly.
@@ -24,6 +24,12 @@ import path from "node:path"
 import { z } from "zod"
 
 import { BUILT_IN_AGENT_MODES } from "@/lib/agent/modes/built-ins"
+import { buildAgentModeSessionUpdate } from "@/lib/agent/mode-session-update"
+import {
+  importedParameters,
+  modeParameters,
+  modeOverrides,
+} from "@/lib/agent/modes/custom-mode-parameters"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
 
 export type { AgentModeConfig }
@@ -76,10 +82,8 @@ export const customModeFileSchema = z
     /** SDK permission ruleset this mode enforces (e.g. `"plan"` ⇒ read-only). */
     permissionMode: z.enum(PERMISSION_MODES).optional(),
     /** Model override — joins the model precedence above the app default. */
-    model: z.string().min(1).optional(),
+    ...modeParameters.shape,
     outputFormat: z.enum(["text", "code", "html", "react", "markdown"]).optional(),
-    temperature: z.number().optional(),
-    maxTokens: z.number().optional(),
   })
   .strict()
 
@@ -171,21 +175,16 @@ export function parseInteroperableModeJson(
   }
 
   const ignoredFields: string[] = []
-  const mapped: Record<string, unknown> = {}
+  const parameters = importedParameters.safeParse(candidate)
+  if (!parameters.success) {
+    const issue = parameters.error.issues[0]
+    return { ok: false, error: `${issue.path.join(".")}: ${issue.message}` }
+  }
+  const mapped: Record<string, unknown> = { ...parameters.data }
   for (const [key, value] of Object.entries(candidate)) {
     if (value === undefined) continue
-    if (key === "modelOverride") {
-      if (typeof value === "string" && value.trim()) mapped.model ??= value.trim()
+    if (Object.hasOwn(modeParameters.shape, key) || Object.hasOwn(modeOverrides.shape, key))
       continue
-    }
-    if (key === "temperatureOverride") {
-      if (typeof value === "number") mapped.temperature ??= value
-      continue
-    }
-    if (key === "maxTokensOverride") {
-      if (typeof value === "number") mapped.maxTokens ??= value
-      continue
-    }
     if ((GUI_ONLY_MODE_KEYS as readonly string[]).includes(key)) {
       if (
         (key === "a2uiEnabled" && value === true) ||
@@ -197,8 +196,6 @@ export function parseInteroperableModeJson(
       }
       continue
     }
-    // Empty strings on GUI exports (`systemPrompt: ""`, `description: ""`) normalize cleanly.
-    if (key === "model" && typeof value === "string" && !value.trim()) continue
     mapped[key] = value
   }
 
@@ -240,20 +237,39 @@ export function customModeToConfig(id: string, file: CustomModeFile): AgentModeC
  * files or ignored GUI-only fields (`a2uiTemplate`, `previewEnabled`, `mcpTools`).
  */
 export async function discoverCustomAgentModesWithDiagnostics(
-  roots: string[],
-  fs: ModeFs = defaultFs
+  roots: string[] | { cwd: string; home?: string },
+  fs: ModeFs = defaultFs,
+  requestedId?: string
 ): Promise<{ modes: AgentModeConfig[]; diagnostics: ModeImportDiagnostic[] }> {
   const byId = new Map<string, AgentModeConfig>()
   const diagnostics: ModeImportDiagnostic[] = []
-  for (const root of roots) {
-    const dir = path.join(root, ".cognia", "modes")
+  // The CLI home already resolves to ~/.cognia or COGNIA_HOME.
+  const dirs = Array.isArray(roots)
+    ? roots.map((root) => path.join(root, ".cognia", "modes"))
+    : [
+        path.join(roots.cwd, ".cognia", "modes"),
+        ...(roots.home ? [path.join(roots.home, "modes")] : []),
+      ]
+  for (const dir of new Set(dirs)) {
     if (!(await fs.exists(dir))) continue
     const names = await fs.readDir(dir)
     for (const name of names) {
       if (!name.endsWith(".json")) continue
       const id = name.slice(0, -5)
-      if (byId.has(id)) continue
+      if ((requestedId && id !== requestedId) || byId.has(id)) continue
       const filePath = path.join(dir, name)
+      if (
+        !id ||
+        canonicalAgentModeId(id) !== id ||
+        CLI_BUILTIN_AGENT_MODES.some((mode) => mode.id === id)
+      ) {
+        diagnostics.push({
+          file: filePath,
+          kind: "invalid",
+          message: `The mode name "${id}" is reserved or invalid. Rename the custom file.`,
+        })
+        continue
+      }
       try {
         const raw = await fs.readText(filePath)
         const parsed = parseInteroperableModeJson(raw)
@@ -305,24 +321,64 @@ export async function discoverCustomAgentModes(
  */
 export const CLI_BUILTIN_AGENT_MODES: AgentModeConfig[] = BUILT_IN_AGENT_MODES
 
+const CLEAR_WORDS = new Set(["none", "off", "clear", "default"])
+
+export function canonicalAgentModeId(input: string): string {
+  const id = input.trim()
+  return CLEAR_WORDS.has(id.toLowerCase()) ? "general" : id
+}
+
 /** Every selectable mode: CLI built-ins first, then discovered custom modes. */
 export function listAgentModes(customModes: AgentModeConfig[]): AgentModeConfig[] {
-  return [...CLI_BUILTIN_AGENT_MODES, ...customModes]
+  return [
+    ...CLI_BUILTIN_AGENT_MODES,
+    ...customModes.filter((mode) => !resolveAgentMode(mode.id, [])),
+  ]
 }
 
 /**
  * Resolve an active mode id to its config. CLI built-in ids win over custom ones
  * (a custom file can't shadow `plan`/`build`/…); returns `undefined` for an
- * unknown id or when no mode is selected — both degrade safely to plain chat.
+ * unknown id or when no mode is selected. Explicit selections use loadAgentMode
+ * to report an unavailable id before a turn is dispatched.
  */
 export function resolveAgentMode(
   modeId: string | undefined | null,
   customModes: AgentModeConfig[]
 ): AgentModeConfig | undefined {
   if (!modeId) return undefined
-  return (
-    CLI_BUILTIN_AGENT_MODES.find((m) => m.id === modeId) ?? customModes.find((m) => m.id === modeId)
+  const id = canonicalAgentModeId(modeId)
+  return CLI_BUILTIN_AGENT_MODES.find((m) => m.id === id) ?? customModes.find((m) => m.id === id)
+}
+
+/** Load only the selected custom mode for a shell opening a directory. A
+ * missing file must leave the picker usable. Sending still validates the id. */
+export async function selectedModeModel(
+  modeId: string | undefined,
+  roots: { cwd: string; home: string }
+): Promise<string | undefined> {
+  if (!modeId || resolveAgentMode(modeId, [])) return
+  const { modes } = await discoverCustomAgentModesWithDiagnostics(roots, defaultFs, modeId)
+  if (modes[0]) return buildAgentModeSessionUpdate(modes[0]).model
+}
+
+/** Validate an explicit switch against the same files used by session startup. */
+export async function loadAgentMode(modeId: string, roots: { cwd: string; home: string }) {
+  const builtin = resolveAgentMode(modeId, [])
+  if (builtin) return { mode: builtin, diagnostics: [] }
+  const { modes, diagnostics } = await discoverCustomAgentModesWithDiagnostics(
+    roots,
+    defaultFs,
+    modeId
   )
+  const mode = resolveAgentMode(modeId, modes)
+  if (!mode) {
+    const reason = diagnostics.find((row) => row.kind === "invalid")?.message
+    throw new Error(
+      `Agent mode "${modeId}" is unavailable. ${reason ?? "Use /agent-mode to list available modes."}`
+    )
+  }
+  return { mode, diagnostics }
 }
 
 /**

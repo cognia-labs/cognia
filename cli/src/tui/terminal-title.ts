@@ -21,6 +21,10 @@
  * same title twice is harmless).
  */
 
+import { inMultiplexer } from "./multiplexer"
+import type { ScreenStream } from "./screen"
+import { isEscapeCapable } from "./terminal-caps"
+
 /** Control bytes used to frame the title-setting escape sequences. */
 const ESC = "\x1b"
 const BEL = "\x07"
@@ -30,12 +34,9 @@ const ST = `${ESC}\\`
  * and an unbounded string (e.g. a deep cwd) just wastes bytes every keystroke. */
 export const MAX_TITLE_LEN = 256
 
-/** A stdout-like sink we can write escapes to and check for TTY-ness. Mirrors
+/** A stdout-like sink we can write escapes to and check for TTY-ness. Alias of
  * `screen.ScreenStream` so callers can pass the same Ink stdout. */
-export interface TitleStream {
-  isTTY?: boolean
-  write: (data: string) => unknown
-}
+export type TitleStream = ScreenStream
 
 /** The slice of `process.env` that steers terminal-type adaptation. The index
  * signature lets `process.env` (a `ProcessEnv`) be passed directly as the env. */
@@ -95,14 +96,6 @@ export function sanitize(text: string): string {
   return cleaned.length > MAX_TITLE_LEN ? cleaned.slice(0, MAX_TITLE_LEN) : cleaned
 }
 
-/** True when running inside tmux or GNU screen (which intercept OSC titles). */
-function inMultiplexer(env: TitleEnv): boolean {
-  const term = env.TERM ?? ""
-  return (
-    Boolean(env.TMUX) || Boolean(env.STY) || term.startsWith("tmux") || term.startsWith("screen")
-  )
-}
-
 /**
  * Build the raw escape sequence that sets the terminal title to `title`, adapted
  * to the terminal type implied by `env`. See the module header for the rationale.
@@ -119,11 +112,6 @@ export function buildTitleSequence(title: string, env: TitleEnv = process.env): 
   return osc
 }
 
-/** Whether `out`/`env` can honor a title escape at all. */
-function titleCapable(out: TitleStream, env: TitleEnv): boolean {
-  return Boolean(out.isTTY) && (env.TERM ?? "") !== "dumb"
-}
-
 /**
  * Write the title for `title` to the terminal. No-op on a non-TTY / dumb terminal.
  */
@@ -132,7 +120,7 @@ export function applyTerminalTitle(
   out: TitleStream = process.stdout,
   env: TitleEnv = process.env
 ): void {
-  if (!titleCapable(out, env)) return
+  if (!isEscapeCapable(out, env)) return
   out.write(buildTitleSequence(title, env))
 }
 
@@ -145,6 +133,6 @@ export function resetTerminalTitle(
   out: TitleStream = process.stdout,
   env: TitleEnv = process.env
 ): void {
-  if (!titleCapable(out, env)) return
+  if (!isEscapeCapable(out, env)) return
   out.write(buildTitleSequence("", env))
 }

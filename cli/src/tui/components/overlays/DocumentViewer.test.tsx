@@ -19,7 +19,7 @@ function fire(input: string, key: Record<string, boolean> = {}): void {
 
 describe("DocumentViewer", () => {
   it("bounds long inspect blocks to real terminal rows and columns", () => {
-    const dir = mkdtempSync(join(process.cwd(), "node_modules/.inspect-layout-"))
+    const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.inspect-layout-"))
     const outfile = join(dir, "viewer.mjs")
     try {
       const result = execFileSync(
@@ -28,9 +28,9 @@ describe("DocumentViewer", () => {
           "--input-type=module",
           "-e",
           `
-        import {build} from 'esbuild'; import {renderToString} from 'ink';
+        import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs'; import {renderToString} from 'ink';
         import React from 'react'; import assert from 'node:assert/strict';
-        await build({stdin:{contents:"export {DocumentViewer} from './cli/src/tui/components/overlays/DocumentViewer';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
+        await bundleInkProbe(${JSON.stringify(outfile)}, "export {DocumentViewer} from './cli/src/tui/components/overlays/DocumentViewer';");
         const {DocumentViewer}=await import(${JSON.stringify(outfile)});
         const body='## Invocation\\n\\n### Command\\n\\n~~~bash\\n'+'head -n 80; cat file; '.repeat(25)+'\\n~~~\\n\\n### Output\\n\\n~~~text\\n'+Array.from({length:100},(_,i)=>'row '+i).join('\\n')+'\\n~~~';
         for(const columns of [20,40,80,160]) {
@@ -199,6 +199,38 @@ describe("DocumentViewer", () => {
     const text = container.textContent ?? ""
     expect(text).toContain("Heading")
     expect(text).toContain("bold")
+  })
+
+  it("emits OSC-8 hyperlinks for Markdown links when supported and expands URLs otherwise", () => {
+    const prevForce = process.env.FORCE_HYPERLINK
+    try {
+      process.env.FORCE_HYPERLINK = "1"
+      const { container: withOsc8 } = render(
+        <DocumentViewer
+          title="Doc"
+          body="See [Docs](https://example.com/docs) for details."
+          format="markdown"
+          onClose={() => {}}
+        />
+      )
+      expect(withOsc8.textContent).toContain("\x1b]8;;https://example.com/docs\x07Docs\x1b]8;;\x07")
+      expect(withOsc8.textContent).not.toContain("(https://example.com/docs)")
+
+      process.env.FORCE_HYPERLINK = "0"
+      const { container: fallback } = render(
+        <DocumentViewer
+          title="Doc"
+          body="See [Docs](https://example.com/docs) for details."
+          format="markdown"
+          onClose={() => {}}
+        />
+      )
+      expect(fallback.textContent).toContain("Docs (https://example.com/docs)")
+      expect(fallback.textContent).not.toContain("\x1b]8;;")
+    } finally {
+      if (prevForce === undefined) delete process.env.FORCE_HYPERLINK
+      else process.env.FORCE_HYPERLINK = prevForce
+    }
   })
 
   it("shows a repeated document title once and copies the unmodified source", () => {

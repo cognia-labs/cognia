@@ -60,6 +60,11 @@ export interface ThemePalette extends Required<Omit<BaseColors, "text">> {
   // diff
   diffAdded: string
   diffRemoved: string
+  diffAddedBg?: string
+  diffRemovedBg?: string
+  diffAddedWord?: string
+  diffRemovedWord?: string
+  surface?: string
   // external tools
   toolMcp: string
   toolPlugin: string
@@ -156,3 +161,55 @@ export function expandPalette(base: BaseColors, overrides?: Partial<ThemePalette
   }
   return overrides ? { ...derived, ...overrides } : derived
 }
+
+/** Explicit allowlist of valid `ThemePalette` keys (including optional tokens
+ * like `text` and `inlineCodeBg`, while blocking prototype keys, P37). */
+export const PALETTE_KEYS: ReadonlySet<string> = new Set<string>([
+  "accent",
+  "secondary",
+  "info",
+  "success",
+  "warning",
+  "danger",
+  "muted",
+  "text",
+  "border",
+  "borderSubtle",
+  "borderWarning",
+  "heading1",
+  "heading2",
+  "heading3",
+  "link",
+  "inlineCode",
+  "inlineCodeBg",
+  "blockquote",
+  "userPrompt",
+  "thinking",
+  "diffAdded",
+  "diffRemoved",
+  "diffAddedBg",
+  "diffRemovedBg",
+  "diffAddedWord",
+  "diffRemovedWord",
+  "surface",
+  "toolMcp",
+  "toolPlugin",
+  "statusRunning",
+  "statusDone",
+  "statusError",
+  "riskLow",
+  "riskMedium",
+  "riskHigh",
+  "mascotIdle",
+  "mascotThinking",
+  "mascotWorking",
+  "mascotStopping",
+  "selected",
+  "caret",
+  "codeKeyword",
+  "codeString",
+  "codeNumber",
+  "codeComment",
+  "codeFunction",
+  "codeBuiltin",
+])

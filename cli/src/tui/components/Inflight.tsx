@@ -13,11 +13,13 @@ import { Box, Text } from "ink"
 
 import { Markdown } from "./Markdown"
 import { useTheme } from "../theme/context"
+import { useCliTranslations } from "../i18n"
 import { useRenderPrefs } from "../render/context"
 import { usePacedReveal } from "../render/use-paced-reveal"
 import type { Cell, Inflight as InflightState } from "../state/types"
 import { CellView } from "./CellView"
-import { groupContextRuns, contextGroupLines } from "../format/context-group"
+import { ContextGroupView } from "./ContextGroupView"
+import { groupContextRuns } from "../format/context-group"
 import { toolDetailLine } from "../format/tools"
 import { ThinkingPulse } from "./Spinner"
 
@@ -46,6 +48,7 @@ export function Inflight({
   columns?: number
 }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiCommon")
   // Paced "typing" reveal of the live answer — only on an interactive TTY, and
   // opt-out via render prefs. Hooks run before the early return to keep order
   // stable. When disabled the hook returns the full text unchanged.
@@ -63,19 +66,11 @@ export function Inflight({
   const renderCell = (cell: Cell): React.ReactNode =>
     awaitingApproval && cell.kind === "tool" && cell.status === "running" ? (
       <Box key={cell.id} flexDirection="column">
-        <Text color={theme.warning}>Waiting for approval</Text>
+        <Text color={theme.warning}>{t("inflight.waitingApproval")}</Text>
         <Text color={theme.muted}>{toolDetailLine(cell, columns)}</Text>
       </Box>
     ) : (
-      <CellView
-        key={cell.id}
-        cell={
-          verbose && (cell.kind === "tool" || cell.kind === "thinking")
-            ? { ...cell, collapsed: false }
-            : cell
-        }
-        columns={columns}
-      />
+      <CellView key={cell.id} cell={cell} columns={columns} forceExpanded={verbose} />
     )
   return (
     <Box flexDirection="column" marginBottom={1}>
@@ -95,13 +90,11 @@ export function Inflight({
               to follow what the agent is doing. */}
           {groupContextRuns(inflight.tools, verbose).map((run) =>
             run.kind === "group" ? (
-              <Box key={`context:${run.tools[0].id}`} flexDirection="column">
-                {contextGroupLines(run.tools, columns).map((line, index) => (
-                  <Text key={index} color={index === 0 ? theme.statusDone : theme.text}>
-                    {line}
-                  </Text>
-                ))}
-              </Box>
+              <ContextGroupView
+                key={`context:${run.tools[0].id}`}
+                tools={run.tools}
+                columns={columns}
+              />
             ) : (
               renderCell(run.cell)
             )
@@ -114,12 +107,12 @@ export function Inflight({
             {awaitingApproval ? null : <ThinkingPulse />}
             <Text color={theme.thinking} italic>
               {" "}
-              {awaitingApproval ? "Waiting for approval" : "Thinking…"}
+              {awaitingApproval ? t("inflight.waitingApproval") : t("inflight.thinking")}
             </Text>
             {!verbose && (
               <Text color={theme.muted} dimColor>
                 {" "}
-                ctrl+o to expand
+                {t("inflight.expandHint")}
               </Text>
             )}
           </Text>

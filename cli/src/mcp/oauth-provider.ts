@@ -12,6 +12,7 @@
  * `clientInformation`, so servers that require it (most remote MCP servers) work
  * without the user pre-registering an OAuth client.
  */
+import { checkedMcpGrant, matchesMcpGrant, mcpConsentUrl } from "@cognia/agent-contracts/mcp-oauth"
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js"
 import type {
   OAuthClientInformationMixed,
@@ -73,7 +74,8 @@ export function createMcpOAuthProvider(deps: OAuthProviderDeps): OAuthClientProv
       )
     },
     tokens() {
-      return entry().tokens as OAuthTokens | undefined
+      const tokens = entry().tokens as OAuthTokens | undefined
+      return matchesMcpGrant(tokens?.scope, deps.scope) ? tokens : undefined
     },
     saveTokens(tokens) {
       // Tokens supersede the in-flight verifier; drop it so a stale value can't
@@ -81,12 +83,12 @@ export function createMcpOAuthProvider(deps: OAuthProviderDeps): OAuthClientProv
       patchAuthEntry(
         deps.home,
         deps.serverName,
-        { tokens: tokens as Record<string, unknown>, codeVerifier: undefined },
+        { tokens: checkedMcpGrant(tokens, deps.scope), codeVerifier: undefined },
         deps.fs
       )
     },
     redirectToAuthorization(authorizationUrl) {
-      return deps.onRedirect(authorizationUrl)
+      return deps.onRedirect(mcpConsentUrl(authorizationUrl, deps.scope))
     },
     saveCodeVerifier(verifier) {
       patchAuthEntry(deps.home, deps.serverName, { codeVerifier: verifier }, deps.fs)

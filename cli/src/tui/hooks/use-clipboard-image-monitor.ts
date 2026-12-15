@@ -12,17 +12,20 @@
  */
 import { useEffect, useRef, useState } from "react"
 
-/** Default poll cadence — frequent enough to feel live, cheap enough to idle. */
-export const CLIPBOARD_IMAGE_POLL_MS = 2000
+/** Default poll cadence — relaxed to 5s + gated by terminal focus (P08). */
+export const CLIPBOARD_IMAGE_POLL_MS = 5000
 
 export function useClipboardImageMonitor(opts: {
   /** Async image check; `undefined` disables polling entirely. */
   probe?: () => Promise<boolean>
   /** Poll only while this holds (chat phase, no modal overlay open). */
   active?: boolean
+  /** Gate polling on terminal focus (from CSI ?1004h, P04/P08). Defaults to true. */
+  focused?: boolean
   intervalMs?: number
 }): boolean {
-  const { probe, active = true, intervalMs = CLIPBOARD_IMAGE_POLL_MS } = opts
+  const { probe, active = true, focused = true, intervalMs = CLIPBOARD_IMAGE_POLL_MS } = opts
+  const enabled = active && focused
   const [ready, setReady] = useState(false)
   const probeRef = useRef(probe)
   useEffect(() => {
@@ -30,7 +33,7 @@ export function useClipboardImageMonitor(opts: {
   }, [probe])
 
   useEffect(() => {
-    if (!active || !probeRef.current) return
+    if (!enabled || !probeRef.current) return
     let cancelled = false
     let inflight = false
     const tick = () => {
@@ -43,19 +46,15 @@ export function useClipboardImageMonitor(opts: {
           if (!cancelled) setReady(result === true)
         })
     }
-    // Run once immediately so a clipboard that already holds an image shows
-    // the hint without waiting a full interval.
+    // Run once immediately so focus recovery detects a newly copied screenshot.
     tick()
     const timer = setInterval(tick, intervalMs)
-    // Node timers keep the loop alive by default — never let a hint do that.
     ;(timer as unknown as { unref?: () => void }).unref?.()
     return () => {
       cancelled = true
       clearInterval(timer)
     }
-  }, [active, intervalMs])
+  }, [enabled, intervalMs])
 
-  // Mask stale `ready` while inactive: the effect stops polling but the last
-  // result is kept, so re-activation can flash one frame until the first tick.
-  return active && ready
+  return enabled && ready
 }

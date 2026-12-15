@@ -27,17 +27,52 @@ export interface ProcessLike {
   off(event: "unhandledRejection", cb: RejectionHandler): unknown
 }
 
+export type CrashFaultCallback = (
+  source: "uncaughtException" | "unhandledRejection",
+  error: unknown
+) => void
+
+export interface CrashGuardOptions {
+  /** Optional UI notification callback (e.g. dispatch error Toast, P05). */
+  onFault?: CrashFaultCallback
+  /** Throttle identical consecutive faults (ms). Defaults to 3000ms. */
+  throttleMs?: number
+  now?: () => number
+}
+
 /**
  * Register `uncaughtException` + `unhandledRejection` handlers that log via
- * `log`. Returns an uninstall function that removes exactly the handlers it
- * added (so the caller can clean up on exit and tests don't leak listeners).
+ * `log` AND optionally surface the fault into the TUI via `opts.onFault` (P05).
+ * Returns an uninstall function that removes exactly the handlers it added.
  */
 export function installProcessCrashGuards(
   log: CrashLogger,
-  proc: ProcessLike = process
+  proc: ProcessLike = process,
+  opts: CrashGuardOptions = {}
 ): () => void {
-  const onUncaught: UncaughtHandler = (err) => log("uncaughtException", err)
-  const onRejection: RejectionHandler = (reason) => log("unhandledRejection", reason)
+  const throttleMs = opts.throttleMs ?? 3_000
+  const now = opts.now ?? Date.now
+  let lastKey = ""
+  let lastAt = 0
+
+  const notify = (source: "uncaughtException" | "unhandledRejection", err: unknown) => {
+    log(source, err)
+    if (!opts.onFault) return
+    const msg = err instanceof Error ? err.message : String(err)
+    const key = `${source}:${msg}`
+    const t = now()
+    if (key === lastKey && t - lastAt < throttleMs) return
+    lastKey = key
+    lastAt = t
+    try {
+      opts.onFault(source, err)
+    } catch {
+      // Never let a UI notification throw recursively inside a crash guard.
+    }
+  }
+
+  const onUncaught: UncaughtHandler = (err) => notify("uncaughtException", err)
+  const onRejection: RejectionHandler = (reason) => notify("unhandledRejection", reason)
   proc.on("uncaughtException", onUncaught)
   proc.on("unhandledRejection", onRejection)
   return () => {

@@ -51,9 +51,10 @@ export function buildCommandHelpDocument(
     lines.push("", `## ${t("argsTitle")}`)
     for (const a of desc.args) lines.push(renderArg(a, t, desc.name))
   }
-  if (desc.subcommands && desc.subcommands.length > 0) {
+  const visibleSubs = (desc.subcommands ?? []).filter((s) => !s.hidden)
+  if (visibleSubs.length > 0) {
     lines.push("", `## ${t("subcommandsTitle")}`)
-    for (const s of desc.subcommands) lines.push(renderSub(desc.name, s, t))
+    for (const s of visibleSubs) lines.push(renderSub(desc.name, s, t))
   }
   return { title: t("helpTitle", { command: desc.name }), body: lines.join("\n") }
 }

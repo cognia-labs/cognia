@@ -31,6 +31,7 @@ export interface AutoCompactInput {
   contextWindow?: number
   /** Master switch (config.autoCompact). When false the decision is always false. */
   enabled: boolean
+  engineMode?: import("@cognia/agent-contracts/engine-mode").EngineMode
   /** Fill fraction trigger; clamped via {@link resolveAutoCompactThreshold}. */
   threshold?: number
 }
@@ -42,7 +43,7 @@ export interface AutoCompactInput {
  * fraction drops back below the threshold after a compaction).
  */
 export function shouldAutoCompact(input: AutoCompactInput): boolean {
-  if (!input.enabled) return false
+  if (!input.enabled || input.engineMode === "minimal") return false
   if (!input.usage) return false
   const ctx = computeContextWindowUsage(
     input.usage,

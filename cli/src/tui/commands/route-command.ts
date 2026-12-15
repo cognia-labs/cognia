@@ -15,6 +15,7 @@
  */
 import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
 
+import { parseBooleanToggle } from "./command-builders"
 import type { CommandDescriptor, CommandEffect, CommandContext } from "./types"
 
 function statusNotice(ctx: CommandContext): CommandEffect {
@@ -43,12 +44,9 @@ export const routeCommand: CommandDescriptor = {
       description: "Enable or disable automatic tier routing (on|off)",
       argumentHint: "on|off",
       handler: (ctx) => {
-        const arg = ctx.args.trim().toLowerCase()
-        if (arg === "on" || arg === "true" || arg === "enable") return toggle(true)
-        if (arg === "off" || arg === "false" || arg === "disable") return toggle(false)
-        // No/unknown arg → toggle relative to the current state.
-        if (arg === "") return toggle(ctx.config.autoRoute !== true)
-        return { kind: "notice", message: "Usage: /route auto on|off" }
+        const next = parseBooleanToggle(ctx.args, ctx.config.autoRoute === true)
+        if (next === null) return { kind: "notice", message: "Usage: /route auto on|off" }
+        return toggle(next)
       },
     },
   ],

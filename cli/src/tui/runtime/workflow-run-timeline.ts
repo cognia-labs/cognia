@@ -6,7 +6,7 @@
 import type { RunStatus, WorkflowRow } from "@/types/workflow/visual"
 import { formatRunDuration } from "./workflow-doc"
 import { stepStatusIcon, type RunStepView, type RunUsageTotals } from "./workflow-run-fold"
-import { formatTokens } from "../format/usage"
+import { formatCost, formatTokens } from "../format/usage"
 
 function stepLine(s: RunStepView): string {
   const iter = s.iterations && s.iterations > 1 ? ` ×${s.iterations}` : ""
@@ -17,7 +17,7 @@ function stepLine(s: RunStepView): string {
 
 /** `15.2k tokens · $0.0042` (cost omitted when no step reported a price). */
 export function usageLine(usage: RunUsageTotals): string {
-  const cost = usage.costUsd !== undefined ? ` · $${usage.costUsd.toFixed(4)}` : ""
+  const cost = usage.costUsd !== undefined ? ` · ${formatCost(usage.costUsd)}` : ""
   return `${formatTokens(usage.totalTokens)} tokens${cost}`
 }
 

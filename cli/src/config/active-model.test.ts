@@ -1,4 +1,9 @@
-import { piMetadataForPreset, resolveActiveModel, resolveBackendModel } from "./active-model"
+import {
+  piMetadataForPreset,
+  resolveActiveModel,
+  resolveBackendModel,
+  unlistedModeModel,
+} from "./active-model"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "./schema"
 
 jest.mock("@/lib/ai/model-options", () => ({
@@ -21,6 +26,39 @@ function makeConfig(over: Partial<ResolvedConfig> = {}): ResolvedConfig {
 }
 
 describe("resolveActiveModel", () => {
+  it("uses the selected mode snapshot for the display, still honoring explicit provider choices", () => {
+    const config = makeConfig({ agentMode: "reviewer", agentModeModel: "claude-sonnet-4-6" })
+    expect(resolveBackendModel(config)).toBe("claude-sonnet-4-6")
+    expect(resolveBackendModel({ ...config, providers: { anthropic: { model: "picked" } } })).toBe(
+      "picked"
+    )
+    expect(resolveBackendModel({ ...config, agentBackend: "codex" })).toBeUndefined()
+    expect(unlistedModeModel(config)).toBeUndefined()
+    expect(unlistedModeModel({ ...config, provider: "deepseek" })).toBe("claude-sonnet-4-6")
+    expect(
+      unlistedModeModel({
+        ...config,
+        provider: "deepseek",
+        providers: { deepseek: { model: "picked" } },
+      })
+    ).toBeUndefined()
+    expect(
+      unlistedModeModel({
+        ...config,
+        provider: "deepseek",
+        providers: { deepseek: { baseURL: "https://gateway.invalid" } },
+      })
+    ).toBeUndefined()
+  })
+  it("keeps a mode preference between a remembered model and the catalog", () => {
+    expect(resolveActiveModel(makeConfig(), "mode-model")).toBe("mode-model")
+    expect(
+      resolveActiveModel(
+        makeConfig({ providers: { anthropic: { model: "remembered" } } }),
+        "mode-model"
+      )
+    ).toBe("remembered")
+  })
   it("prefers the active provider's remembered model over a top-level pin", () => {
     const config = makeConfig({
       provider: "deepseek",

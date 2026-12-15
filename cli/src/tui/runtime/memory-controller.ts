@@ -15,6 +15,7 @@
  * now read from the runtime instead of asserted: on a non-Tauri host the native
  * vector provider is gated, so the honest answer is keyword-only.
  */
+import { BM25Index } from "@cognia/rag/hybrid-search"
 import { getMemory, listMemories } from "@/lib/db/memories"
 import { getSettings } from "@/lib/db/settings"
 import { manageMemory } from "@/lib/memory/control-plane/manage"
@@ -26,8 +27,7 @@ import { rememberFact, type RememberFactResult } from "@/lib/memory/write/rememb
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import type { Memory } from "@/types/memory/memory"
 
-import { ensureCliDb } from "../../db/bootstrap"
-import { truncate } from "./shared"
+import { ensureDbOf, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
 export interface MemoryDeps {
@@ -44,8 +44,6 @@ export interface MemoryDeps {
   /** What recall would actually do on this host. */
   describeMode?: () => Promise<MemoryRetrievalMode>
 }
-
-const dbOf = (d: MemoryDeps) => d.ensureDb ?? (() => ensureCliDb())
 
 async function defaultDescribeMode(): Promise<MemoryRetrievalMode> {
   const settings = await getSettings().catch(() => undefined)
@@ -72,7 +70,7 @@ function describeRecall(mode: MemoryRetrievalMode): string {
 }
 
 export async function memoryList(deps: MemoryDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   if (deps.signal?.aborted) return
   const rows = await (deps.list ?? (() => listMemories()))()
   if (deps.signal?.aborted) return
@@ -101,7 +99,7 @@ export async function memoryList(deps: MemoryDeps): Promise<void> {
 }
 
 export async function memoryShow(id: string, deps: MemoryDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   if (deps.signal?.aborted) return
   const memory = await (deps.get ?? getMemory)(id)
   if (deps.signal?.aborted) return
@@ -127,16 +125,77 @@ const ADD_REFUSAL: Record<string, string> = {
  * Provenance is `explicit`, the same trust class the desktop capture uses, so
  * the fact may become a procedural rule.
  */
-export async function memoryAdd(text: string, deps: MemoryDeps): Promise<void> {
-  if (deps.signal?.aborted) return
-  const body = text.trim()
-  if (!body) {
-    deps.dispatch({ type: "NOTICE", message: "Usage: /remember <text>" })
+/**
+ * Offline BM25 token search over stored memories — zero network calls, backed
+ * by `@cognia/rag`'s `BM25Index` and multilingual CJK bigram tokenizer (P60).
+ */
+export function searchMemoriesOffline(
+  query: string,
+  rows: readonly Memory[],
+  limit = 10
+): Memory[] {
+  if (rows.length === 0 || limit <= 0) return []
+  const index = new BM25Index()
+  rows.forEach((row, i) => {
+    index.addDocument(String(i), `${row.text} ${row.type ?? ""}`)
+  })
+  return index
+    .search(query, limit)
+    .map((hit) => rows[Number(hit.id)])
+    .filter((row): row is Memory => row !== undefined)
+}
+
+/** `/memory search <query>` — offline keyword/BM25 recall over stored memories (P60). */
+export async function memorySearch(query: string, deps: MemoryDeps): Promise<void> {
+  const q = query.trim()
+  if (!q) {
+    deps.dispatch({ type: "NOTICE", message: "Usage: /memory search <query>" })
     return
   }
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   if (deps.signal?.aborted) return
-  const add = deps.add ?? ((t: string) => rememberFact({ text: t, scope: "global" }))
+  const rows = await (deps.list ?? (() => listMemories()))()
+  if (deps.signal?.aborted) return
+  const hits = searchMemoriesOffline(q, rows)
+  if (hits.length === 0) {
+    deps.dispatch({ type: "NOTICE", message: `No memories matching "${q}".` })
+    return
+  }
+  deps.dispatch({
+    type: "OVERLAY_OPEN",
+    overlay: {
+      kind: "select",
+      title: `Memories matching "${truncate(q, 32)}" (${hits.length})`,
+      items: hits.map((m) => ({ id: m.id, label: truncate(m.text), hint: m.type })),
+      index: 0,
+      onSelectCommand: "memory show",
+    },
+  })
+}
+
+export async function memoryAdd(text: string, deps: MemoryDeps): Promise<void> {
+  if (deps.signal?.aborted) return
+  let body = text.trim()
+  // Support `--scope project|global` prefix (P60).
+  let scope: "global" | "project" = "global"
+  const scopeMatch = body.match(/^--scope(?:=|\s+)(project|global)\s+([\s\S]+)$/i)
+  if (scopeMatch) {
+    scope = scopeMatch[1].toLowerCase() === "project" ? "project" : "global"
+    body = scopeMatch[2].trim()
+  }
+  if (!body) {
+    deps.dispatch({ type: "NOTICE", message: "Usage: /remember [--scope project|global] <text>" })
+    return
+  }
+  await ensureDbOf(deps)()
+  if (deps.signal?.aborted) return
+  const add =
+    deps.add ??
+    ((t: string) =>
+      rememberFact({
+        text: t,
+        scope: scope === "project" ? "workspace" : "global",
+      }))
   const result = await add(body)
   if (!result.ok) {
     deps.dispatch({
@@ -145,7 +204,13 @@ export async function memoryAdd(text: string, deps: MemoryDeps): Promise<void> {
     })
     return
   }
-  deps.dispatch({ type: "NOTICE", message: `Remembered: ${truncate(body)}` })
+  deps.dispatch({
+    type: "NOTICE",
+    message:
+      scope === "project"
+        ? `Remembered (project): ${truncate(body)}`
+        : `Remembered: ${truncate(body)}`,
+  })
 }
 
 /** Delete a stored memory by id (`/memory delete <id>`). */
@@ -156,7 +221,7 @@ export async function memoryDelete(id: string, deps: MemoryDeps): Promise<void> 
     deps.dispatch({ type: "NOTICE", message: "Usage: /memory delete <id>" })
     return
   }
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   if (deps.signal?.aborted) return
   const get = deps.get ?? getMemory
   const existing = await get(key)

@@ -3,7 +3,6 @@
  * module shrinks the root component and lets each be unit-tested in isolation
  * (no Ink render needed).
  */
-import fs from "node:fs"
 
 export const DOUBLE_CTRL_C_MS = 1000
 
@@ -45,13 +44,7 @@ export function userMessageStats(
 }
 
 /** Read a theme config file, or null when it doesn't exist / can't be read. */
-export function readThemeFile(p: string): string | null {
-  try {
-    return fs.readFileSync(p, "utf8")
-  } catch {
-    return null
-  }
-}
+export { readTextFileOrNull as readThemeFile } from "../../fs-helpers"
 
 /** Last path segment of `p` (project folder name), tolerant of either slash
  * style and trailing separators. Feeds the dynamic terminal title. */

@@ -1,4 +1,4 @@
-import { normalizeColor, normalizeInkColor } from "./color"
+import { ANSI_16, normalizeColor, normalizeInkColor, rgbToHex, xterm256ToInkColor } from "./color"
 
 describe("normalizeInkColor", () => {
   it("accepts the Claude formats normalizeColor handles", () => {
@@ -60,5 +60,26 @@ describe("normalizeColor", () => {
     expect(normalizeColor("ansi256(999)")).toBeNull()
     expect(normalizeColor("#12")).toBeNull()
     expect(normalizeColor("")).toBeNull()
+  })
+})
+
+describe("xterm256ToInkColor / rgbToHex / ANSI_16", () => {
+  it("resolves 0..15 via ANSI_16, 16..231 cube, 232..255 grayscale, and rejects out-of-range", () => {
+    expect(ANSI_16).toHaveLength(16)
+    expect(xterm256ToInkColor(0)).toBe("black")
+    expect(xterm256ToInkColor(15)).toBe("whiteBright")
+    expect(xterm256ToInkColor(16)).toBe("#000000")
+    expect(xterm256ToInkColor(196)).toBe("#ff0000")
+    expect(xterm256ToInkColor(231)).toBe("#ffffff")
+    expect(xterm256ToInkColor(232)).toBe("#080808")
+    expect(xterm256ToInkColor(255)).toBe("#eeeeee")
+    expect(xterm256ToInkColor(-1)).toBeUndefined()
+    expect(xterm256ToInkColor(256)).toBeUndefined()
+    expect(xterm256ToInkColor(1.5)).toBeUndefined()
+  })
+
+  it("formats clamped RGB values as lowercase hex", () => {
+    expect(rgbToHex(18, 52, 86)).toBe("#123456")
+    expect(rgbToHex(-10, 300, 0)).toBe("#00ff00")
   })
 })

@@ -17,12 +17,13 @@ describe("footerSegmentCommand", () => {
     expect(footerSegmentCommand("backend")).toBe("/backend")
   })
 
-  it.each(["tokens", "cost", "cache", "ratelimit"] as const)(
-    "routes the %s segment to /usage",
-    (id) => {
-      expect(footerSegmentCommand(id)).toBe("/usage")
-    }
-  )
+  it.each(["tokens", "cost", "cache"] as const)("routes the %s segment to /usage", (id) => {
+    expect(footerSegmentCommand(id)).toBe("/usage")
+  })
+
+  it("routes the ratelimit segment to /limits (P36)", () => {
+    expect(footerSegmentCommand("ratelimit")).toBe("/limits")
+  })
 
   it.each(["model", "provider", "mode", "thinking"] as const)(
     "returns null for the inline-handled %s segment",

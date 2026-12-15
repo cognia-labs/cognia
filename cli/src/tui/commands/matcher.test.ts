@@ -30,8 +30,11 @@ describe("matchSlash", () => {
   it("returns all commands for an empty query", () => {
     expect(matchSlash("").length).toBeGreaterThan(4)
   })
-  it("filters by name prefix", () => {
-    expect(matchSlash("mo").map((c) => c.name)).toEqual(["model", "mode", "mouse"])
+  it("ranks prefix matches first and includes substring matches without scattered noise (P44)", () => {
+    const names = matchSlash("mo").map((c) => c.name)
+    expect(names.slice(0, 3)).toEqual(["model", "mode", "mouse"])
+    expect(names).toContain("agent-mode")
+    expect(names).not.toContain("mascot")
   })
   it("matches an alias prefix", () => {
     expect(matchSlash("ne").map((c) => c.name)).toContain("clear")
@@ -44,15 +47,19 @@ describe("matchSlash", () => {
   })
 
   it("boosts recently used commands within a prefix filter", () => {
-    expect(matchSlash("mo", { history: ["/model", "/mode"] }).map((c) => c.name)).toEqual([
-      "mode",
-      "model",
-      "mouse",
-    ])
+    expect(
+      matchSlash("mo", { history: ["/model", "/mode"] })
+        .map((c) => c.name)
+        .slice(0, 3)
+    ).toEqual(["mode", "model", "mouse"])
   })
 
   it("falls back to registration order when history is absent", () => {
-    expect(matchSlash("mo", { history: [] }).map((c) => c.name)).toEqual(["model", "mode", "mouse"])
+    expect(
+      matchSlash("mo", { history: [] })
+        .map((c) => c.name)
+        .slice(0, 3)
+    ).toEqual(["model", "mode", "mouse"])
   })
 
   it("resolves aliases to canonical command names for recency", () => {
@@ -61,19 +68,24 @@ describe("matchSlash", () => {
   })
 
   it("ignores non-slash history entries when scoring", () => {
-    expect(matchSlash("mo", { history: ["hello", "/mode", "world"] }).map((c) => c.name)).toEqual([
-      "mode",
-      "model",
-      "mouse",
-    ])
+    expect(
+      matchSlash("mo", { history: ["hello", "/mode", "world"] })
+        .map((c) => c.name)
+        .slice(0, 3)
+    ).toEqual(["mode", "model", "mouse"])
   })
 
   it("falls back to a fuzzy subsequence match when no prefix matches", () => {
     // `ext` is not a prefix of any command but is a subsequence of `exit`.
     const names = matchSlash("ext").map((c) => c.name)
     expect(names).toContain("exit")
-    // a prefix query is unaffected by the fuzzy tier (no mascot from "mo")
-    expect(matchSlash("mo").map((c) => c.name)).toEqual(["model", "mode", "mouse"])
+    // prefix query keeps prefix matches at the top and excludes scattered subsequence noise
+    expect(
+      matchSlash("mo")
+        .map((c) => c.name)
+        .slice(0, 3)
+    ).toEqual(["model", "mode", "mouse"])
+    expect(matchSlash("mo").map((c) => c.name)).not.toContain("mascot")
   })
 
   it("falls back to a description keyword match when name/alias find nothing", () => {

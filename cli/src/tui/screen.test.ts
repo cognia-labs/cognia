@@ -2,14 +2,22 @@ import {
   ALT_SCREEN_OFF,
   ALT_SCREEN_ON,
   ALT_SCROLL_OFF,
+  BRACKETED_PASTE_OFF,
+  BRACKETED_PASTE_ON,
   CLEAR_HOME,
+  ERASE_TO_EOL,
   HIDE_CURSOR,
+  RESTORE_CURSOR,
+  SAVE_CURSOR,
   SHOW_CURSOR,
   MOUSE_TRACK_OFF,
   MOUSE_TRACK_ON,
   MOUSE_DRAG_OFF,
   MOUSE_DRAG_ON,
   applyMouseMode,
+  disableBracketedPaste,
+  enableBracketedPaste,
+  moveToRow,
   resetMouse,
   enterAltScreen,
   exitAltScreen,
@@ -133,5 +141,27 @@ describe("screen (mouse mode)", () => {
     applyMouseMode("select", stream)
     resetMouse(stream)
     expect(writes).toEqual([])
+  })
+})
+
+describe("screen (cursor & bracketed paste)", () => {
+  it("exports cursor control constants and 0-based moveToRow", () => {
+    expect(SAVE_CURSOR).toBe("\x1b7")
+    expect(RESTORE_CURSOR).toBe("\x1b8")
+    expect(ERASE_TO_EOL).toBe("\x1b[K")
+    expect(moveToRow(0)).toBe("\x1b[1;1H")
+    expect(moveToRow(4)).toBe("\x1b[5;1H")
+  })
+
+  it("toggles bracketed paste on a TTY and no-ops on non-TTY", () => {
+    const tty = fakeStream(true)
+    enableBracketedPaste(tty.stream)
+    disableBracketedPaste(tty.stream)
+    expect(tty.writes).toEqual([BRACKETED_PASTE_ON, BRACKETED_PASTE_OFF])
+
+    const piped = fakeStream(false)
+    enableBracketedPaste(piped.stream)
+    disableBracketedPaste(piped.stream)
+    expect(piped.writes).toEqual([])
   })
 })

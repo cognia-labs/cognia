@@ -212,7 +212,7 @@ describe("ConfirmOverlay remembered acknowledgement", () => {
 })
 
 it("keeps bypass choices visible below wrapped warning text in real Ink", () => {
-  const dir = mkdtempSync(join(process.cwd(), "node_modules/.bypass-layout-"))
+  const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.bypass-layout-"))
   const outfile = join(dir, "overlay.mjs")
   try {
     const output = execFileSync(
@@ -221,9 +221,9 @@ it("keeps bypass choices visible below wrapped warning text in real Ink", () => 
         "--input-type=module",
         "-e",
         `
-      import {build} from 'esbuild'; import {renderToString, Text} from 'ink';
+      import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs'; import {renderToString, Text} from 'ink';
       import React from 'react'; import assert from 'node:assert/strict';
-      await build({stdin:{contents:"export {ConfirmOverlay} from './cli/src/tui/components/overlays/ConfirmOverlay'; export {TuiViewportFrame} from './cli/src/tui/components/app/TuiViewportFrame'; export {BYPASS_CONFIRM_BODY,BYPASS_CONFIRM_TITLE} from './cli/src/tui/runtime/permission-mode-switch';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
+      await bundleInkProbe(${JSON.stringify(outfile)}, "export {ConfirmOverlay} from './cli/src/tui/components/overlays/ConfirmOverlay'; export {TuiViewportFrame} from './cli/src/tui/components/app/TuiViewportFrame'; export {BYPASS_CONFIRM_BODY,BYPASS_CONFIRM_TITLE} from './cli/src/tui/runtime/permission-mode-switch';");
       const {ConfirmOverlay,TuiViewportFrame,BYPASS_CONFIRM_BODY,BYPASS_CONFIRM_TITLE}=await import(${JSON.stringify(outfile)});
       for(const [columns,rows] of [[40,10],[80,12],[80,24]]) {
         const panel=React.createElement(ConfirmOverlay,{columns,viewportRows:rows-1,title:BYPASS_CONFIRM_TITLE,body:BYPASS_CONFIRM_BODY,format:'markdown',onConfirm:()=>{},onRemember:()=>{},onCancel:()=>{}});

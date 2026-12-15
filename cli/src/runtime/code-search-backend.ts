@@ -8,14 +8,38 @@
  * both open it.
  */
 
+import { pathToFileURL } from "node:url"
 import { setCodeSearchBackend, type CodeSearchBackend } from "@/lib/retrieval/code-search"
+import { isPackaged } from "./packaged"
 
 type CodeSearchModule = typeof import("../../../sidecar/src/services/code-graph/code-search.ts")
+let loaded: CodeSearchModule | undefined
+
+async function loadCodeSearch(): Promise<CodeSearchModule> {
+  if (loaded) return loaded
+  if (isPackaged()) {
+    loaded = await import("../../../sidecar/src/services/code-graph/code-search.ts")
+  } else {
+    // Node runs the sidecar source. Keep its SQLite binding, schema, grammars
+    // and worker entrypoints relative to that installation after CLI splitting.
+    const { resolveSidecarScript } = await import("./bootstrap")
+    const host = pathToFileURL(resolveSidecarScript())
+    loaded = (await import(
+      new URL("./src/services/code-graph/code-search.ts", host).href
+    )) as CodeSearchModule
+  }
+  return loaded
+}
+
+/** Release process-wide file watchers after the last command or TUI session. */
+export function closeCliCodeSearch(): void {
+  loaded?.closeCodeSearchIndexes()
+  loaded = undefined
+}
 
 /** The in-process backend; `load` is injectable so the wiring tests without an index. */
 export function inProcessCodeSearch(
-  load: () => Promise<Pick<CodeSearchModule, "searchCode">> = () =>
-    import("../../../sidecar/src/services/code-graph/code-search.ts")
+  load: () => Promise<Pick<CodeSearchModule, "searchCode">> = loadCodeSearch
 ): CodeSearchBackend {
   return async (request, signal) => {
     signal?.throwIfAborted()

@@ -43,7 +43,7 @@ function harness(
   const copied: string[] = []
   const copiedChars: number[] = []
   const failures: string[] = []
-  const listeners = new Set<() => void>()
+  const listeners = new Set<(dirtyRows: ReadonlySet<number> | "all") => void>()
 
   const frames: FrameBuffer = {
     stdout: null as never,
@@ -82,7 +82,7 @@ function harness(
     },
     commitFrame: (next) => {
       frameLines = next
-      for (const cb of listeners) cb()
+      for (const cb of listeners) cb("all")
     },
   }
 }

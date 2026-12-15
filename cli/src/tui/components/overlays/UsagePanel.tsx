@@ -28,12 +28,12 @@ import {
 } from "../../format/usage"
 import { contentRows } from "../../layout/terminal-layout"
 import { sparkline, stackedBar } from "../../format/charts"
-import { progressBar } from "../../format/status-bar"
 import { formatToolStatRow, topToolStats } from "../../format/tool-stats"
 import { useTheme } from "../../theme/context"
 import type { ThemePalette } from "../../theme/palette"
 import type { ModelPricing } from "@cognia/provider-types/provider"
 import type { SessionTotals, ToolStat, UsageInfo } from "../../state/types"
+import { KeyValueRow, TopToolsBarList } from "./StatsSections"
 
 /** Composition segments, in render order, with their palette token + legend labels. */
 const COMPOSITION_LEGEND: {
@@ -208,22 +208,13 @@ function UsageByModel({ modelTotals }: { modelTotals: Record<string, SessionTota
 
 function TopTools({ toolStats }: { toolStats: Record<string, ToolStat> }) {
   const theme = useTheme()
-  const rows = topToolStats(toolStats, 5)
-  if (rows.length === 0) return null
-  // Rows are sorted by call count desc, so the first is the busiest — scale the
-  // relative bars against it.
-  const maxCalls = rows[0].calls
-  return (
-    <Box flexDirection="column" marginTop={1}>
-      <Text color={theme.muted}>Top tools</Text>
-      {rows.map((row) => (
-        <Text key={row.name}>
-          <Text color={theme.accent}>{progressBar(row.calls, maxCalls, 8)}</Text>
-          <Text color={row.errors > 0 ? theme.warning : undefined}> {formatToolStatRow(row)}</Text>
-        </Text>
-      ))}
-    </Box>
-  )
+  const items = topToolStats(toolStats, 5).map((row) => ({
+    name: row.name,
+    count: row.calls,
+    label: formatToolStatRow(row),
+    labelColor: row.errors > 0 ? theme.warning : undefined,
+  }))
+  return <TopToolsBarList items={items} />
 }
 
 export function UsagePanel({
@@ -273,15 +264,9 @@ export function UsagePanel({
         Usage
       </Text>
       <PanelViewport viewportRows={viewport} scroll={scroll}>
-        <Text>
-          <Text color={theme.muted}>{"Turns".padEnd(16)}</Text>
-          {usageHistory.length}
-        </Text>
+        <KeyValueRow label="Turns" labelWidth={16} value={usageHistory.length} />
         {rows.map((row) => (
-          <Text key={row.label}>
-            <Text color={theme.muted}>{row.label.padEnd(16)}</Text>
-            {row.value}
-          </Text>
+          <KeyValueRow key={row.label} label={row.label} labelWidth={16} value={row.value} />
         ))}
         <SessionCache
           totals={totals}

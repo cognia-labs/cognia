@@ -110,3 +110,42 @@ export function mouseEventPosition(input: string): { col: number; row: number } 
   const match = SGR_MOUSE.exec(input)
   return match ? { col: Number(match[2]), row: Number(match[3]) } : null
 }
+
+const SGR_MOUSE_GLOBAL = /\x1b\[<\d+;\d+;\d+[Mm]/g
+const INCOMPLETE_SGR_MOUSE_TAIL = /\x1b\[<[\d;]*$/
+
+/**
+ * Partition an incoming raw stdin chunk into non-mouse text and complete SGR
+ * mouse sequences (`ESC[<b;col;row(M|m)`), carrying over any trailing partial
+ * `ESC[<...` prefix for the next read.
+ *
+ * Needed on Ink ≥8, which drops unrecognized CSI control sequences (including
+ * SGR mouse reports) before `useInput` ever sees them.
+ */
+export function extractSgrMouseSequences(
+  chunk: string,
+  carry = ""
+): { text: string; mouse: string[]; carry: string } {
+  const combined = carry + chunk
+  if (!combined.includes("\x1b[<")) {
+    return { text: combined, mouse: [], carry: "" }
+  }
+  const mouse: string[] = []
+  let text = ""
+  let lastIndex = 0
+  SGR_MOUSE_GLOBAL.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = SGR_MOUSE_GLOBAL.exec(combined)) !== null) {
+    if (match.index > lastIndex) text += combined.slice(lastIndex, match.index)
+    mouse.push(match[0])
+    lastIndex = match.index + match[0].length
+  }
+  const rest = combined.slice(lastIndex)
+  const tailMatch = INCOMPLETE_SGR_MOUSE_TAIL.exec(rest)
+  if (tailMatch) {
+    text += rest.slice(0, tailMatch.index)
+    return { text, mouse, carry: tailMatch[0] }
+  }
+  text += rest
+  return { text, mouse, carry: "" }
+}

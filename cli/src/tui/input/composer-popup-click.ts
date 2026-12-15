@@ -9,7 +9,7 @@
  * The two popups have slightly different fixed layouts, so the caller passes the
  * layout offsets it already computed for rendering:
  *
- *   SlashPalette  → border(1) · optional "↑ N more" · items · optional "↓ N more"
+ *   SlashPalette  → border(1) · search header · optional "↑ N more" · items · optional "↓ N more"
  *   MentionPalette→ border(1) · ALWAYS one indicator slot · items · slots…
  *
  * Pure → unit-tested without a terminal.
@@ -21,8 +21,7 @@ export interface ComposerPopupClickArgs {
   clickRow: number
   /** 0-based absolute terminal row of the popup's top border. */
   popupTop: number
-  /** Fixed rows between the top border and the first item row. The SlashPalette
-   * has none (0); the MentionPalette always renders one top-indicator slot (1). */
+  /** Fixed rows between the top border and the first item row, e.g. search or an indicator. */
   headerRows: number
   /** SlashPalette only: a real "↑ N more" row precedes the items while scrolled.
    * The MentionPalette folds that indicator into its fixed header slot, so it

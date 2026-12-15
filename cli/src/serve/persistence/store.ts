@@ -31,6 +31,7 @@ import { decodeDurableValue, encodeDurableValue } from "./value-codec"
 import type {
   DurabilityCommit,
   DurabilityMutation,
+  DurabilitySchema,
   DurabilityState,
   HeadlessDurabilityBackend,
 } from "./types"
@@ -38,7 +39,7 @@ import type {
 /** Dexie `Table` surface the store needs. */
 export interface DurabilityTableLike {
   name: string
-  schema?: { primKey?: { keyPath?: string | string[] | null } }
+  schema?: { primKey?: { keyPath?: string | string[] | null; auto?: boolean } }
   toArray(): Promise<unknown[]>
   clear(): Promise<unknown>
   bulkPut(rows: unknown[], keys?: unknown[]): Promise<unknown>
@@ -108,11 +109,17 @@ function includedTables(source: DurabilitySourceLike): DurabilityTableLike[] {
   return source.db.tables.filter((table) => !excluded.has(table.name))
 }
 
+type PinnedSchemas = Record<string, { schema: DurabilitySchema }>
+
+/** The periodic drift check needs only metadata. Never pin a snapshot's rows. */
+function pinSchemas(state: DurabilityState): PinnedSchemas {
+  return Object.fromEntries(
+    Object.entries(state.dbs).map(([name, { schema }]) => [name, { schema }])
+  )
+}
+
 /** Whether any live source's version or table set differs from `dbs`' schemas. */
-function schemaDrifted(
-  sources: readonly DurabilitySourceLike[],
-  dbs: DurabilityState["dbs"]
-): boolean {
+function schemaDrifted(sources: readonly DurabilitySourceLike[], dbs: PinnedSchemas): boolean {
   return sources.some((source) => {
     const persisted = dbs[source.name]?.schema
     const tables = includedTables(source)
@@ -209,13 +216,48 @@ export async function readSourcesState(
   }
 }
 
+const RESTORE_BATCH_SIZE = 512
+
+function* materializedRows(state: DurabilityState): Iterable<DurabilityMutation> {
+  for (const [database, entry] of Object.entries(state.dbs)) {
+    for (const [table, rows] of Object.entries(entry.rows)) {
+      for (const key of Object.keys(rows)) yield { database, table, key, value: rows[key] }
+    }
+  }
+}
+
+async function restoreBatch(
+  table: DurabilityTableLike,
+  batch: DurabilityMutation[],
+  root?: string
+) {
+  const keyPath = keyPathOf(table)
+  // IndexedDB may have generated an inline key after capture cloned the
+  // value. Preserve the durable key even across gaps left by deletions.
+  const auto = typeof keyPath === "string" && table.schema?.primKey?.auto
+  const dexie = auto ? (await import("dexie")).default : undefined
+  const values = batch.map((row) => {
+    const value = decodeDurableValue(row.value, root)
+    if (dexie && keyPath) dexie.setByKeyPath(value as object, keyPath, decodeKey(row.key))
+    return value
+  })
+  if (keyPath) await table.bulkPut(values)
+  else
+    await table.bulkPut(
+      values,
+      batch.map((row) => decodeKey(row.key))
+    )
+}
+
 /** Overlay persisted rows onto the (already open, already seeded) databases. */
 export async function restoreState(
   sources: readonly DurabilitySourceLike[],
   state: DurabilityState,
   /** The durability root whose side-file store `fileRef` values come from. */
-  root?: string
+  root?: string,
+  rows: Iterable<DurabilityMutation> = materializedRows(state)
 ): Promise<void> {
+  const databases = new Map<string, Map<string, DurabilityTableLike>>()
   for (const source of sources) {
     const entry = state.dbs[source.name]
     if (!entry) continue
@@ -232,19 +274,29 @@ export async function restoreState(
         `persisted schema version ${entry.schema.version} is newer than database ${source.name} version ${source.db.verno}`
       )
     }
+    const tables = new Map<string, DurabilityTableLike>()
+    databases.set(source.name, tables)
     for (const table of includedTables(source)) {
-      const rows = entry.rows[table.name]
-      if (!rows) continue
+      if (!entry.rows[table.name]) continue
       await table.clear()
-      const encodedKeys = Object.keys(rows).filter(
-        (key) => table.name !== "storageLayout" || key !== encodeKey("session-list-v241")
-      )
-      if (encodedKeys.length === 0) continue
-      const values = encodedKeys.map((key) => decodeDurableValue(rows[key], root))
-      if (keyPathOf(table)) await table.bulkPut(values)
-      else await table.bulkPut(values, encodedKeys.map(decodeKey))
+      tables.set(table.name, table)
     }
   }
+
+  let active: DurabilityTableLike | undefined
+  let batch: DurabilityMutation[] = []
+  for (const row of rows) {
+    const table = databases.get(row.database)?.get(row.table)
+    if (!table || (row.table === "storageLayout" && row.key === encodeKey("session-list-v241")))
+      continue
+    if (active && (active !== table || batch.length === RESTORE_BATCH_SIZE)) {
+      await restoreBatch(active, batch, root)
+      batch = []
+    }
+    active = table
+    batch.push(row)
+  }
+  if (active) await restoreBatch(active, batch, root)
 }
 
 /** Restored from state an older build wrote (a forward move). */
@@ -277,7 +329,7 @@ export async function openDurabilityStore(opts: DurabilityStoreOptions): Promise
   let compacting: Promise<void> | null = null
   let compactionTail: DurabilityCommit[] | null = null
   /** The schemas the backend was last pinned to: by the open, or by a full compaction. */
-  let pinned: DurabilityState["dbs"] | null = null
+  let pinned: PinnedSchemas | null = null
   let closing: Promise<void> | null = null
 
   /**
@@ -403,48 +455,51 @@ export async function openDurabilityStore(opts: DurabilityStoreOptions): Promise
   const seed = await readSourcesState(sources, 0, root, prefetcher)
   let resolved: ResolvedBackend
   try {
-    resolved = await resolveBackend({ root, seed })
+    resolved = await resolveBackend({ root, seed, streamRows: true })
   } finally {
     prefetcher.release(seed)
   }
-  backendRef = resolved.backend
-  sequence = resolved.backend.lastSequence()
-  try {
+  const backend = resolved.backend
+  backendRef = backend
+  sequence = backend.lastSequence()
+  // Keep the restored snapshot scoped to boot, outside the handle's closures.
+  async function restore({ state: snapshot, rows }: ResolvedBackend): Promise<void> {
     await withAllSuppressed(captures, async () => {
       if (opts.prepareDynamicSchema) {
         await opts.prepareDynamicSchema(
           sources,
           Object.fromEntries(
-            Object.entries(resolved.state.dbs).map(([name, entry]) => [name, entry.schema.version])
+            Object.entries(snapshot.dbs).map(([name, entry]) => [name, entry.schema.version])
           ),
           Object.fromEntries(
-            Object.entries(resolved.state.dbs).map(([name, entry]) => [name, entry.schema.tables])
+            Object.entries(snapshot.dbs).map(([name, entry]) => [name, entry.schema.tables])
           )
         )
       }
-      await restoreState(sources, resolved.state, root)
+      await restoreState(sources, snapshot, root, rows)
       await prepareRestoredSessionLists(sources)
       // Pin a forward move once; future boots need not reinterpret an older
       // persisted version. Restore/rebuild remains capture-suppressed.
-      pinned = resolved.state.dbs
+      pinned = pinSchemas(snapshot)
       if (
-        sources.some((source) =>
-          isForwardMove(source, resolved.state.dbs[source.name]?.schema.version)
-        )
+        sources.some((source) => isForwardMove(source, snapshot.dbs[source.name]?.schema.version))
       ) {
         const state = await readSourcesState(sources, sequence, root, prefetcher)
         try {
-          await resolved.backend.compact(state)
+          await backend.compact(state)
         } finally {
           prefetcher.release(state)
         }
-        pinned = state.dbs
+        pinned = pinSchemas(state)
       }
     })
+  }
+  try {
+    await restore(resolved)
   } catch (error) {
     backendRef = null
     try {
-      await resolved.backend.close()
+      await backend.close()
     } finally {
       await prefetcher.close()
     }
@@ -478,7 +533,7 @@ export async function openDurabilityStore(opts: DurabilityStoreOptions): Promise
       } finally {
         prefetcher.release(checkpoint)
       }
-      pinned = checkpoint.dbs
+      pinned = pinSchemas(checkpoint)
       sinceCompaction = sequence - checkpoint.sequence
     })().finally(() => {
       compactionTail = null
@@ -510,7 +565,7 @@ export async function openDurabilityStore(opts: DurabilityStoreOptions): Promise
       // Compaction failures are reported to explicit callers; they must not
       // prevent shutdown from releasing the still-durable backend.
       if (compacting) await compacting.catch(() => {})
-      await resolved.backend.close()
+      await backend.close()
       backendRef = null
       await prefetcher.close()
     })()
@@ -518,7 +573,7 @@ export async function openDurabilityStore(opts: DurabilityStoreOptions): Promise
   }
 
   return {
-    backend: resolved.backend,
+    backend,
     sources,
     sequence: () => sequence,
     commitCount: () => commits,

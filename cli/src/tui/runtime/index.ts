@@ -41,7 +41,7 @@ import {
   mcpTools,
   mcpToggle,
 } from "./mcp-controller"
-import { memoryAdd, memoryDelete, memoryList, memoryShow } from "./memory-controller"
+import { memoryAdd, memoryDelete, memoryList, memorySearch, memoryShow } from "./memory-controller"
 import {
   pluginList,
   pluginSetEnabled,
@@ -56,6 +56,7 @@ import {
   pluginSourcesList,
   pluginSourcesAdd,
   pluginSourcesRemove,
+  pluginFrontendTrust,
   pluginTrustList,
   pluginTrustAdd,
   pluginTrustRemove,
@@ -144,7 +145,7 @@ export interface RuntimeDeps {
   /** Pending `/commit` staged message (read by `/commit apply`). */
   commitDraft?: { message: string }
   /** Pending `/pr` staged draft (read by `/pr apply`). */
-  prDraft?: { title: string; body: string; base: string }
+  prDraft?: { title: string; body: string; base: string; ready?: boolean }
   /** Live in-flight tool cells — feeds the `/agents` panel's in-turn rows. */
   inflightTools?: ToolCell[]
   /** Shared MCP probe cache (App-owned) so command-path `/mcp` mutators keep it
@@ -179,6 +180,7 @@ export interface RuntimeImpl {
   teamRun: typeof teamRun
   teamAuto: typeof teamAuto
   memoryList: typeof memoryList
+  memorySearch: typeof memorySearch
   memoryShow: typeof memoryShow
   memoryAdd: typeof memoryAdd
   memoryDelete: typeof memoryDelete
@@ -229,6 +231,7 @@ export interface RuntimeImpl {
   pluginSourcesList: typeof pluginSourcesList
   pluginSourcesAdd: typeof pluginSourcesAdd
   pluginSourcesRemove: typeof pluginSourcesRemove
+  pluginFrontendTrust: typeof pluginFrontendTrust
   pluginTrustList: typeof pluginTrustList
   pluginTrustAdd: typeof pluginTrustAdd
   pluginTrustRemove: typeof pluginTrustRemove
@@ -285,6 +288,7 @@ const REAL: RuntimeImpl = {
   teamRun,
   teamAuto,
   memoryList,
+  memorySearch,
   memoryShow,
   memoryAdd,
   memoryDelete,
@@ -335,6 +339,7 @@ const REAL: RuntimeImpl = {
   pluginSourcesList,
   pluginSourcesAdd,
   pluginSourcesRemove,
+  pluginFrontendTrust,
   pluginTrustList,
   pluginTrustAdd,
   pluginTrustRemove,
@@ -440,7 +445,7 @@ export async function runRuntimeRequest(
       return impl.agentModeList({
         dispatch,
         cwd,
-        roots: deps.roots,
+        home: deps.home,
         ...(config.agentMode ? { activeModeId: config.agentMode } : {}),
       })
     case "team": {
@@ -459,6 +464,7 @@ export async function runRuntimeRequest(
     }
     case "memory": {
       const md = { dispatch, signal }
+      if (req.action === "search") return impl.memorySearch(arg, md)
       if (req.action === "show") return impl.memoryShow(arg, md)
       if (req.action === "add") return impl.memoryAdd(arg, md)
       if (req.action === "delete") return impl.memoryDelete(arg, md)
@@ -552,6 +558,8 @@ export async function runRuntimeRequest(
       if (req.action === "trust") {
         const [sub, ...rest] = arg.split(/\s+/)
         const owner = rest.join(" ").trim()
+        if (sub === "frontend" || sub === "revoke-frontend")
+          return impl.pluginFrontendTrust(owner, sub === "frontend", pl)
         if (sub === "add") return impl.pluginTrustAdd(owner, pl)
         if (sub === "remove") return impl.pluginTrustRemove(owner, pl)
         return impl.pluginTrustList(pl)
@@ -650,6 +658,7 @@ export async function runRuntimeRequest(
     case "context":
       return impl.runContextReport({
         dispatch,
+        home: deps.home,
         signal,
         config,
         sessionId: deps.sessionId,
@@ -684,6 +693,7 @@ export async function runRuntimeRequest(
         dispatch,
         cwd,
         action: req.action,
+        ...(arg ? { arg } : {}),
         config,
         home: deps.home,
         ...(deps.prDraft ? { prDraft: deps.prDraft } : {}),

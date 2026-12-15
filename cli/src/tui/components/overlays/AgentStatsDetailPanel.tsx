@@ -15,7 +15,6 @@ import {
   panelFooterHint,
   usePanelScroll,
 } from "../../hooks/usePanelScroll"
-import { progressBar } from "../../format/status-bar"
 import { formatCostBucket, formatElapsed, formatTokens } from "../../format/usage"
 import { useTheme } from "../../theme/context"
 import type { ThemePalette } from "../../theme/palette"
@@ -24,6 +23,7 @@ import { UNKNOWN_COST } from "@/lib/usage/session-analytics"
 import { contentRows } from "../../layout/terminal-layout"
 import { panelColumns } from "../overlay-layout"
 import { truncateToWidth } from "../../markdown/width"
+import { TopToolsBarList } from "./StatsSections"
 
 const ASSESSMENT_LABEL: Record<Assessment["id"], string> = {
   cacheEfficiency: "Cache efficiency",
@@ -113,7 +113,7 @@ export function AgentStatsDetailPanel({
   const topTools = Object.entries(report.toolCounts)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6)
-  const maxToolCalls = topTools[0]?.[1] ?? 0
+    .map(([name, count]) => ({ name, count }))
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
@@ -165,18 +165,7 @@ export function AgentStatsDetailPanel({
         ) : null}
 
         {/* Top tools */}
-        {topTools.length > 0 ? (
-          <Box flexDirection="column" marginTop={1}>
-            <Text color={theme.muted}>Top tools</Text>
-            {topTools.map(([name, count]) => (
-              <Text key={name}>
-                {"  "}
-                <Text color={theme.accent}>{progressBar(count, maxToolCalls, 8)}</Text> {name}{" "}
-                <Text color={theme.muted}>{count}</Text>
-              </Text>
-            ))}
-          </Box>
-        ) : null}
+        <TopToolsBarList indent="  " items={topTools} />
 
         {/* Signals */}
         <Box flexDirection="column" marginTop={1}>

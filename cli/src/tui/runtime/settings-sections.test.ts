@@ -2,6 +2,10 @@ import {
   settingsSections,
   cycleEnum,
   applyTargetDefault,
+  filterSettingsRows,
+  formatOptionDisplay,
+  isRowModified,
+  resolveSettingsEntryTarget,
   type SettingsRow,
 } from "./settings-sections"
 import type { ResolvedConfig } from "../../config/schema"
@@ -247,15 +251,18 @@ describe("settingsSections", () => {
     })
   })
 
-  it("lists every keybinding read-only plus a rebind delegate", () => {
+  it("makes every keybinding directly editable via keybind control and marks overrides modified", () => {
     const rows = settingsSections(cfg()).find((s) => s.id === "keybindings")!.rows
     const inspect = rows.find((r) => r.id === "key:inspect")!
     expect(inspect.value).toBe("Ctrl+G")
-    expect(inspect.control.type).toBe("readonly")
-    expect(rows.at(-1)).toMatchObject({
-      id: "rebind",
-      control: { type: "delegate", command: "/keybind" },
-    })
+    expect(inspect.control).toEqual({ type: "keybind", action: "inspect" })
+    expect(inspect.modified).toBeUndefined()
+
+    const custom = settingsSections(cfg({ keybindings: { inspect: "ctrl+j" } }))
+      .find((s) => s.id === "keybindings")!
+      .rows.find((r) => r.id === "key:inspect")!
+    expect(custom.value).toBe("Ctrl+J")
+    expect(custom.modified).toBe(true)
   })
 
   it("reflects a custom keybinding override in the Display panel", () => {
@@ -265,7 +272,7 @@ describe("settingsSections", () => {
     expect(rows.find((r) => r.id === "key:inspect")!.value).toBe("Ctrl+J")
   })
 
-  it("delegates provider/model/mode/thinking/subagent-models to existing commands", () => {
+  it("delegates provider/model/mode/thinking/subagent-models/backend/agent-mode to existing commands", () => {
     const rows = settingsSections(cfg())[0].rows.filter((row) => row.control.type === "delegate")
     expect(rows.map((r) => (r.control as { command: string }).command)).toEqual([
       "/provider",
@@ -273,6 +280,8 @@ describe("settingsSections", () => {
       "/mode",
       "/think",
       "/agents models",
+      "/backend",
+      "/agent-mode",
     ])
   })
 
@@ -404,6 +413,10 @@ describe("settingsSections", () => {
     const layout = terminal.rows.find((r) => r.id === "layout")!
     expect(layout.value).toBe("scrollback")
     expect((layout.control as { command: string }).command).toBe("/layout")
+    expect(terminal.rows.find((row) => row.id === "sidebar")).toMatchObject({
+      value: "off",
+      control: { type: "delegate", command: "/sidebar" },
+    })
     const mouse = terminal.rows.find((r) => r.id === "mouse")!
     expect(mouse.value).toBe("scroll") // default
     expect((mouse.control as { command: string }).command).toBe("/mouse")
@@ -431,14 +444,16 @@ describe("settingsSections", () => {
     expect(mode.value).toBe("always")
     expect(mode.control).toMatchObject({ type: "enum", apply: { kind: "clipboard", key: "osc52" } })
     const cap = terminal.rows.find((r) => r.id === "clipboardMaxBytes")!
-    expect(cap.value).toBe("131072")
+    expect(cap.value).toBe("128 KiB")
     expect(cap.control).toMatchObject({
       type: "enum",
+      current: "131072",
       apply: { kind: "clipboard", key: "osc52MaxBytes" },
     })
+    expect(formatOptionDisplay(cap, "0")).toBe("unlimited")
   })
 
-  it("exposes the reliability numbers in the Advanced section (apply → numberValue)", () => {
+  it("exposes the reliability numbers in the Advanced section with human-readable formatting", () => {
     const advanced = settingsSections(cfg({ aiSdkMaxSteps: 512 })).find((s) => s.id === "advanced")!
     const steps = advanced.rows.find((r) => r.id === "aiSdkMaxSteps")!
     expect(steps.value).toBe("512")
@@ -446,9 +461,12 @@ describe("settingsSections", () => {
       type: "enum",
       apply: { kind: "numberValue", key: "aiSdkMaxSteps" },
     })
-    // Falls back to the schema default when the key is unset.
+    // Falls back to the schema default when the key is unset, formatted cleanly.
     const idle = advanced.rows.find((r) => r.id === "streamIdleTimeoutMs")!
-    expect(idle.value).toBe("60000")
+    expect(idle.value).toBe("1m")
+    expect(formatOptionDisplay(idle, "0")).toBe("off")
+    const threshold = advanced.rows.find((r) => r.id === "autoCompactThreshold")!
+    expect(threshold.value).toBe("85%")
     const autoCompact = advanced.rows.find((r) => r.id === "autoCompact")!
     expect((autoCompact.control as { current: boolean }).current).toBe(true)
     // Subagent nesting depth knob (default 2, editable as a numeric enum).
@@ -465,6 +483,61 @@ describe("settingsSections", () => {
       type: "enum",
       apply: { kind: "numberValue", key: "subagentMaxConcurrent" },
     })
+  })
+
+  it("marks dependent rows with disabledReason when their parent setting is off", () => {
+    const def = cfg()
+    expect(findRow(def, "display", "desktopNotifications")?.disabledReason).toMatch(/bell/i)
+    expect(
+      findRow(cfg({ notify: true }), "display", "desktopNotifications")?.disabledReason
+    ).toBeUndefined()
+    expect(
+      findRow(cfg({ mascot: { enabled: false } }), "appearance", "mascot-style")?.disabledReason
+    ).toMatch(/Mascot/i)
+    expect(
+      findRow(cfg({ autoCompact: false }), "advanced", "autoCompactThreshold")?.disabledReason
+    ).toMatch(/Auto-compact/i)
+    expect(findRow(cfg({ layout: "scrollback" }), "terminal", "mouse")?.disabledReason).toMatch(
+      /fullscreen/i
+    )
+    expect(
+      findRow(cfg({ layout: "scrollback" }), "display", "clickToExpand")?.disabledReason
+    ).toMatch(/fullscreen/i)
+  })
+
+  it("uses active cliHome for log directory and config.json quick-open", () => {
+    const custom = cfg({ cliHome: "/custom/cognia-home" })
+    expect(findRow(custom, "logging", "loggingLogDir")?.value).toBe("/custom/cognia-home/logs")
+    expect(findRow(custom, "workspace", "openConfig")?.control).toEqual({
+      type: "delegate",
+      command: "/open /custom/cognia-home/config.json",
+    })
+  })
+
+  it("exposes autosuggest, sandbox, and panel links and detects modified rows", () => {
+    expect(findRow(cfg(), "tools", "mcpPanel")?.control).toEqual({
+      type: "delegate",
+      command: "/mcp",
+    })
+    expect(findRow(cfg(), "tools", "sandbox")?.control).toMatchObject({
+      type: "boolean",
+      current: false,
+      apply: { kind: "sandbox", key: "enabled" },
+    })
+    expect(findRow(cfg(), "terminal", "autosuggestLocal")?.control).toMatchObject({
+      type: "boolean",
+      current: true,
+      apply: { kind: "autosuggest", key: "local" },
+    })
+    expect(isRowModified(findRow(cfg(), "terminal", "vim")!)).toBe(false)
+    expect(isRowModified(findRow(cfg({ vim: true }), "terminal", "vim")!)).toBe(true)
+    const customGit = findRow(
+      cfg({ git: { coauthorTrailer: "Co-Authored-By: Custom <c@x>" } }),
+      "git",
+      "gitCoauthorTrailer"
+    )!
+    expect(customGit.customBooleanNote).toBe("custom")
+    expect(isRowModified(customGit)).toBe(true)
   })
 })
 
@@ -515,8 +588,24 @@ describe("cycleEnum", () => {
   it("starts from the first option when the current value is unknown", () => {
     expect(cycleEnum(["a", "b"], "zzz", 1)).toBe("b")
   })
+  it("steps to the nearest numeric neighbor when current is a hand-edited non-preset number", () => {
+    const opts = ["0", "30000", "60000", "120000"]
+    expect(cycleEnum(opts, "45000", 1)).toBe("60000")
+    expect(cycleEnum(opts, "45000", -1)).toBe("30000")
+  })
   it("returns the current value for an empty option list", () => {
     expect(cycleEnum([], "x", 1)).toBe("x")
+  })
+})
+
+describe("filterSettingsRows & resolveSettingsEntryTarget", () => {
+  it("filters rows across all sections and resolves section jumps vs search queries", () => {
+    const all = settingsSections(cfg())
+    const vimHits = filterSettingsRows(all, "vim")
+    expect(vimHits.some((h) => h.row.id === "vim" && h.sectionId === "terminal")).toBe(true)
+    expect(resolveSettingsEntryTarget(all, "display")).toEqual({ section: 2, query: "" })
+    expect(resolveSettingsEntryTarget(all, "keybind")).toEqual({ section: 9, query: "" })
+    expect(resolveSettingsEntryTarget(all, "timeout")).toEqual({ section: 0, query: "timeout" })
   })
 })
 
@@ -574,8 +663,8 @@ describe("git section", () => {
 describe("logging section", () => {
   it("shows resolved defaults for a config without a logging block", () => {
     expect(findRow(cfg(), "logging", "loggingFileLevel")?.value).toBe("info")
-    expect(findRow(cfg(), "logging", "loggingMcpLogMaxKb")?.value).toBe("2048")
-    expect(findRow(cfg(), "logging", "loggingCrashLogMaxKb")?.value).toBe("1024")
+    expect(findRow(cfg(), "logging", "loggingMcpLogMaxKb")?.value).toBe("2 MiB")
+    expect(findRow(cfg(), "logging", "loggingCrashLogMaxKb")?.value).toBe("1 MiB")
   })
 
   it("reflects configured values and renders crashLogMaxKb 0 as never", () => {

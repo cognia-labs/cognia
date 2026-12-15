@@ -45,7 +45,10 @@ function withArgs(ctx: CommandContext, args: string): CommandContext {
 }
 
 function subcommandList(desc: CommandDescriptor): string {
-  return (desc.subcommands ?? []).map((s) => s.name).join(" | ")
+  return (desc.subcommands ?? [])
+    .filter((s) => !s.hidden)
+    .map((s) => s.name)
+    .join(" | ")
 }
 
 function needsForm(specs: CommandArgSpecLike | undefined, args: string): boolean {
@@ -88,18 +91,23 @@ export function dispatchCommand(line: string, ctx: CommandContext): CommandEffec
   const sub = resolveSubcommand(desc, firstToken)
   if (sub) {
     const remaining = args.slice(firstToken.length).trim()
-    if (needsForm(sub.args, remaining)) {
-      return {
-        kind: "openForm",
-        form: {
-          title: `/${desc.name} ${sub.name}`,
-          commandName: desc.name,
-          subcommand: sub.name,
-          specs: sub.args ?? [],
-        },
+    // `exactOnly` subcommands (e.g. `/loop stop`, `/goal list`) only match
+    // when no trailing words follow, so natural-language prompts like
+    // `/loop stop on failure` fall through to the root handler (P41).
+    if (!(sub.exactOnly && remaining.length > 0)) {
+      if (needsForm(sub.args, remaining)) {
+        return {
+          kind: "openForm",
+          form: {
+            title: `/${desc.name} ${sub.name}`,
+            commandName: desc.name,
+            subcommand: sub.name,
+            specs: sub.args ?? [],
+          },
+        }
       }
+      return sub.handler(withArgs(ctx, remaining))
     }
-    return sub.handler(withArgs(ctx, remaining))
   }
 
   // First token is not a subcommand.

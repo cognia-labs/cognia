@@ -6,12 +6,14 @@ import { execFileSync } from "node:child_process"
 import { BINARY_PRUNE_GRACE_MS, binaryDir } from "./binary-store"
 import { encodeDurableValue, decodeDurableValue } from "./value-codec"
 import { BinaryPrefetcher } from "./binary-prefetch"
+import { hasLiveWriter } from "./writer-lock"
 
 import {
   assertIntegrity,
   collectSqliteBinaryReferences,
   compactSqlite,
   openSqliteBackend,
+  readSqliteState,
   SQLITE_ROWS_TABLE,
   sqliteFile,
 } from "./sqlite"
@@ -50,6 +52,112 @@ describe("openSqliteBackend", () => {
     root = tempRoot()
   })
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  it.each([
+    "UPDATE durability_meta SET value = 'oops' WHERE key = 'sequence'",
+    "UPDATE durability_meta SET value = '-1' WHERE key = 'sequence'",
+    "DELETE FROM durability_meta WHERE key = 'sequence'",
+    `DROP TABLE ${SQLITE_ROWS_TABLE}`,
+  ])("rejects a damaged existing store on both open and verification: %s", async (sql) => {
+    const backend = openSqliteBackend({ root })
+    await backend.compact(state(7))
+    await backend.close()
+    const db = new DatabaseSync(sqliteFile(root))
+    db.exec(sql)
+    db.close()
+    const fault = expect.objectContaining({ code: "sqlite-integrity-failure" })
+    expect(() => openSqliteBackend({ root })).toThrow(fault)
+    expect(hasLiveWriter(root, "sqlite")).toBe(false)
+    expect(() => readSqliteState(root)).toThrow(fault)
+  })
+
+  it("excludes a second in-process backend from the same commit sequence", async () => {
+    const first = openSqliteBackend({ root })
+    let second: ReturnType<typeof openSqliteBackend> | undefined
+    try {
+      await first.compact(state())
+      expect(() => {
+        second = openSqliteBackend({ root })
+      }).toThrow(expect.objectContaining({ code: "writer-busy" }))
+      first.commitSync(commit(1, "s:x", { id: "x" }))
+    } finally {
+      await second?.close()
+      await first.close()
+    }
+    const next = openSqliteBackend({ root })
+    try {
+      expect(next.lastSequence()).toBe(1)
+      next.commitSync(commit(2, "s:y", { id: "y" }))
+    } finally {
+      await next.close()
+    }
+  })
+
+  it.each([
+    "UPDATE durability_schema SET version = -1",
+    'UPDATE durability_schema SET tables = \'["sessions","messages",7]\'',
+    'UPDATE durability_schema SET tables = \'["sessions","messages","sessions"]\'',
+    `DELETE FROM ${SQLITE_ROWS_TABLE}; UPDATE durability_schema SET tables = '{}'`,
+    `DELETE FROM ${SQLITE_ROWS_TABLE}; DELETE FROM durability_schema`,
+  ])("rejects malformed metadata in snapshots, streamed boot and verify: %s", async (sql) => {
+    const backend = openSqliteBackend({ root })
+    await backend.compact(state(7))
+    await backend.close()
+    const db = new DatabaseSync(sqliteFile(root))
+    db.exec(sql)
+    db.close()
+    const fault = expect.objectContaining({ code: "sqlite-integrity-failure" })
+    expect(() => readSqliteState(root)).toThrow(fault)
+    const reopened = openSqliteBackend({ root })
+    try {
+      await expect(reopened.load()).rejects.toThrow(fault)
+      expect(() => reopened.scan()).toThrow(fault)
+    } finally {
+      await reopened.close()
+    }
+  })
+
+  it("releases the writer lease when preparing the statements fails", async () => {
+    const backend = openSqliteBackend({ root })
+    await backend.compact(state(7))
+    await backend.close()
+    const db = new DatabaseSync(sqliteFile(root))
+    db.exec("ALTER TABLE durability_schema RENAME COLUMN version TO broken")
+    expect(() => openSqliteBackend({ root })).toThrow(/version/)
+    expect(hasLiveWriter(root, "sqlite")).toBe(false)
+    db.exec("ALTER TABLE durability_schema RENAME COLUMN broken TO version")
+    db.close()
+    const repaired = openSqliteBackend({ root })
+    expect((await repaired.load()).sequence).toBe(7)
+    await repaired.close()
+  })
+
+  it("limits GC parsing to binary candidates and updates references on replacement", async () => {
+    const backend = openSqliteBackend({ root })
+    try {
+      const snapshot = state()
+      const rows = snapshot.dbs.CogniaDB.rows.sessions
+      for (let i = 0; i < 500; i++) rows[`s:${i}`] = { text: "plain" }
+      rows["s:media"] = encodeDurableValue({ nested: [new Uint8Array(65536)] }, root)
+      await backend.compact(snapshot)
+      const file = path.join(binaryDir(root), fs.readdirSync(binaryDir(root))[0])
+      const old = new Date(Date.now() - 2 * BINARY_PRUNE_GRACE_MS)
+      fs.utimesSync(file, old, old)
+      const parse = jest.spyOn(JSON, "parse")
+      try {
+        backend.maintain()
+        expect(parse.mock.calls.some(([text]) => text.includes('"plain"'))).toBe(false)
+      } finally {
+        parse.mockRestore()
+      }
+      expect(fs.existsSync(file)).toBe(true)
+      backend.commitSync(commit(1, "s:media", { text: "plain" }))
+      backend.maintain()
+      expect(fs.existsSync(file)).toBe(false)
+    } finally {
+      await backend.close()
+    }
+  })
 
   it("excludes cross-process binary publication while discovering GC references", async () => {
     const backend = openSqliteBackend({ root })
@@ -359,6 +467,36 @@ describe("collectSqliteBinaryReferences", () => {
   })
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }))
 
+  it("reports malformed candidate rows as integrity failures", async () => {
+    const backend = openSqliteBackend({ root })
+    await backend.compact(state())
+    await backend.close()
+    const db = new DatabaseSync(sqliteFile(root))
+    db.prepare(`UPDATE ${SQLITE_ROWS_TABLE} SET value = ?`).run('{"fileRef":')
+    db.close()
+    expect(() => collectSqliteBinaryReferences(root, new Set())).toThrow(
+      expect.objectContaining({ code: "sqlite-integrity-failure" })
+    )
+  })
+  it("ignores vanished staging files during maintenance", async () => {
+    const backend = openSqliteBackend({ root })
+    const dir = binaryDir(root)
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, ".tmp-missing")
+    fs.writeFileSync(file, "x")
+    const original = fs.statSync
+    const stat = jest.spyOn(fs, "statSync").mockImplementation((name, opts) => {
+      if (name === file) fs.rmSync(file, { force: true })
+      return original(name, opts)
+    })
+    try {
+      expect(backend.maintain().prunedBinaries).toEqual([])
+    } finally {
+      stat.mockRestore()
+      await backend.close()
+    }
+  })
+
   it("references nothing when no store exists", () => {
     expect([...collectSqliteBinaryReferences(root, new Set())]).toEqual([])
   })
@@ -430,10 +568,11 @@ function fakeDb(opts: {
         all: () => {
           if (sql.includes("integrity_check")) return [{ integrity_check: "ok" }]
           if (sql.includes("FROM durability_schema")) return opts.schemas ?? []
-          // Rows default to codec 1 so the codec branch is the one exercised.
-          if (sql.includes("FROM durability_rows"))
-            return (opts.rows ?? []).map((row) => ({ value_codec: 1, ...row }))
+          if (sql.includes("FROM durability_rows")) throw new Error("eager row scan")
           return []
+        },
+        *iterate() {
+          for (const row of opts.rows ?? []) yield { value_codec: 1, ...row }
         },
       }
     },
@@ -442,6 +581,39 @@ function fakeDb(opts: {
 
 describe("sqlite corruption", () => {
   const root = "/unused-because-open-is-injected"
+
+  it("preserves the original commit failure after SQLite rolls itself back", async () => {
+    const db = fakeDb({})
+    const backend = openSqliteBackend({ root, open: () => db })
+    db.exec = (sql) => {
+      if (sql === "COMMIT") throw Error("commit failed")
+      if (sql === "ROLLBACK") throw Error("no transaction")
+    }
+    expect(() => backend.commitSync(commit(1, "s:one", null))).toThrow("commit failed")
+    await expect(backend.compact(state())).rejects.toThrow("commit failed")
+    await backend.close()
+  })
+
+  it("streams durable rows without holding a second copy of every encoded value", async () => {
+    const backend = openSqliteBackend({
+      root,
+      open: () =>
+        fakeDb({
+          schemas: [{ database: "CogniaDB", version: 141, tables: '["sessions"]' }],
+          rows: ["a", "b"].map((id) => ({
+            database: "CogniaDB",
+            table_name: "sessions",
+            row_key: id,
+            value: JSON.stringify({ id }),
+          })),
+        }),
+    })
+    expect((await backend.load()).dbs.CogniaDB.rows.sessions).toEqual({
+      a: { id: "a" },
+      b: { id: "b" },
+    })
+    await backend.close()
+  })
 
   it("faults when a stored row value is not readable JSON", async () => {
     const backend = openSqliteBackend({
@@ -480,7 +652,7 @@ describe("sqlite corruption", () => {
     await expect(backend.load()).rejects.toThrow(/does not list/)
   })
 
-  it("ignores rows addressed at a database with no schema row", async () => {
+  it("rejects rows addressed at a database with no schema row", async () => {
     const backend = openSqliteBackend({
       root,
       open: () =>
@@ -489,7 +661,7 @@ describe("sqlite corruption", () => {
           rows: [{ database: "Gone", table_name: "sessions", row_key: "s:a", value: "1" }],
         }),
     })
-    await expect(backend.load()).resolves.toEqual({ sequence: 0, dbs: {} })
+    await expect(backend.load()).rejects.toThrow(/missing schema/)
   })
 })
 
@@ -500,6 +672,7 @@ describe("assertIntegrity", () => {
       prepare: () => ({
         run: () => {},
         get: () => undefined,
+        iterate: () => [],
         all: () => [{ integrity_check: "ok" }],
       }),
       close: () => {},
@@ -513,6 +686,7 @@ describe("assertIntegrity", () => {
       prepare: () => ({
         run: () => {},
         get: () => undefined,
+        iterate: () => [],
         all: () => [{ integrity_check: "row 3 missing from index" }],
       }),
       close: () => {},
@@ -525,7 +699,7 @@ describe("assertIntegrity", () => {
   it("faults when the pragma returns nothing", () => {
     const db = {
       exec: () => {},
-      prepare: () => ({ run: () => {}, get: () => undefined, all: () => [] }),
+      prepare: () => ({ run: () => {}, get: () => undefined, all: () => [], iterate: () => [] }),
       close: () => {},
     }
     expect(() => assertIntegrity(db)).toThrow(/no result/)
@@ -558,7 +732,7 @@ describe("value codec", () => {
     await reopened.close()
   })
 
-  it("ignores the rows table of a store written before value codec 1", async () => {
+  it("fails closed on open and read-only verify for a store written before value codec 1", () => {
     fs.mkdirSync(path.dirname(sqliteFile(root)), { recursive: true })
     const db = new DatabaseSync(sqliteFile(root))
     db.exec(`
@@ -575,9 +749,31 @@ describe("value codec", () => {
     db.prepare("INSERT INTO durability_rows VALUES ('CogniaDB', 'media', 's:a', '{}')").run()
     db.close()
 
-    const backend = openSqliteBackend({ root })
-    expect((await backend.load()).dbs.CogniaDB.rows.media).toEqual({})
-    await backend.close()
+    expect(() => openSqliteBackend({ root })).toThrow(
+      expect.objectContaining({ code: "sqlite-integrity-failure" })
+    )
+    // Open must not have stamped an empty codec-1 table onto the legacy store.
+    expect(() => readSqliteState(root)).toThrow(
+      expect.objectContaining({ code: "sqlite-integrity-failure" })
+    )
+
+    // Even if an empty codec-1 table was previously created beside populated legacy rows,
+    // both open and read-only verification still fail closed instead of reading empty.
+    const mixed = new DatabaseSync(sqliteFile(root))
+    mixed.exec(`
+      CREATE TABLE ${SQLITE_ROWS_TABLE} (
+        database TEXT NOT NULL REFERENCES durability_schema(database) ON DELETE CASCADE,
+        table_name TEXT NOT NULL, row_key TEXT NOT NULL, value TEXT NOT NULL, value_codec INTEGER NOT NULL,
+        PRIMARY KEY (database, table_name, row_key)
+      ) STRICT, WITHOUT ROWID;
+    `)
+    mixed.close()
+    expect(() => openSqliteBackend({ root })).toThrow(
+      expect.objectContaining({ code: "sqlite-integrity-failure" })
+    )
+    expect(() => readSqliteState(root)).toThrow(
+      expect.objectContaining({ code: "sqlite-integrity-failure" })
+    )
   })
 
   it.each([0, 2])("refuses a row with value codec %s", async (codec) => {

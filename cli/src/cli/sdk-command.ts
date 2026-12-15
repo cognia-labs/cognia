@@ -17,7 +17,7 @@ export const SDK_HELP = `cognia-agent sdk — Claude Agent SDK management
   sdk delete --session <id> --confirm                irreversible
   sdk settings [--cwd <dir>] [--json]                effective SDK settings
 
-  All session operations accept --cwd <dir> and --storage filesystem|host-sqlite.
+  Session operations use --storage filesystem and accept --cwd <dir>.
 `
 
 interface SdkApi {
@@ -45,19 +45,13 @@ async function defaultDeps(out: OutputSink, args: ParsedArgs): Promise<Required<
     import("@/lib/ai/agent/execution/capability-snapshot"),
     import("@/lib/ai/agent/execution/resolve-agent-execution-spec"),
     import("@/lib/ai/agent/execution/feature-flags"),
-    import("../runtime/bootstrap"),
+    import("../runtime/shared-sidecar"),
     import("@/lib/ai/agent/execution/claude-session-api"),
   ])
   const { sdkSessionApiOptions } = await import("@/lib/ai/agent/execution/claude-sdk-options")
-  const activeFlags = flags.getAgentExecutionFlags()
-  const requestedStorage = stringFlag(args, "storage")
   const sessionOptions = await sdkSessionApiOptions({
     cwd: stringFlag(args, "cwd") ?? process.cwd(),
-    storage:
-      requestedStorage === "host-sqlite" ||
-      (!requestedStorage && activeFlags.claudeSdkParityV1 && activeFlags.claudeSdkSessionStore)
-        ? "host-sqlite"
-        : "filesystem",
+    storage: "filesystem",
     surface: "cli",
     environment: { isTauri: false, isHeadlessHost: true },
   })
@@ -73,7 +67,7 @@ async function defaultDeps(out: OutputSink, args: ParsedArgs): Promise<Required<
           legacy: { providerId: "anthropic", toolsEnabled: true },
         }).spec
       ),
-    bootstrap: () => bootstrap.bootstrapSidecar(),
+    bootstrap: () => bootstrap.acquireCliSidecar(process.cwd()),
     api: {
       list: () => sessionApi.listSdkSessions(undefined, sessionOptions),
       info: (sessionId) => sessionApi.getSdkSessionInfo(sessionId, sessionOptions),
@@ -86,7 +80,7 @@ async function defaultDeps(out: OutputSink, args: ParsedArgs): Promise<Required<
       delete: (sessionId) => sessionApi.deleteSdkSession(sessionId, sessionOptions),
       fork: (sessionId) => sessionApi.forkSdkSession(sessionId, sessionOptions),
       settings: (cwd) =>
-        sessionApi.resolveSdkSettings(cwd ? { dir: cwd } : undefined, sessionOptions),
+        sessionApi.resolveSdkSettings({ cwd: cwd ?? sessionOptions.cwd }, sessionOptions),
     },
   }
 }
@@ -100,8 +94,8 @@ export async function sdkCommand(args: ParsedArgs, provided?: SdkCommandDeps): P
   const out = provided?.out
   if (!out) throw new Error("sdkCommand requires an output sink")
   const storage = stringFlag(args, "storage")
-  if (storage && storage !== "filesystem" && storage !== "host-sqlite") {
-    out.error("sdk: --storage must be filesystem or host-sqlite\n")
+  if (storage && storage !== "filesystem") {
+    out.error(`sdk: --storage ${storage} is unavailable on this CLI host. Use filesystem.\n`)
     return 2
   }
   const deps =

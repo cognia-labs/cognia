@@ -8,7 +8,9 @@
  * (per the command framework): the actual spawn / env read / disk write is named
  * as an effect the App performs. See `runtime/editor.ts`.
  */
+import { openContentPartEffect } from "./command-builders"
 import type { CommandDescriptor, CommandEffect, CommandContext } from "./types"
+import type { ContentPartCell } from "../state/types"
 import { lastToolFilePath } from "../state/selectors"
 
 /**
@@ -37,6 +39,17 @@ function openHandler(ctx: CommandContext): CommandEffect {
     }
     return { kind: "openFile", file: last.path, line: last.line }
   }
+
+  // Content-part cards advertise `/open <partId>` (P20). Resolve matching
+  // partIds before falling back to literal filesystem paths.
+  const partCell = ctx.state.cells.find(
+    (candidate): candidate is ContentPartCell =>
+      candidate.kind === "content-part" && candidate.partId === arg
+  )
+  if (partCell) {
+    return openContentPartEffect(arg, partCell, ctx.config.locale, { handleFileAndCanvas: true })
+  }
+
   const { file, line, col } = parseOpenTarget(arg)
   if (!file) return { kind: "notice", message: "Usage: /open <file>[:line[:col]]" }
   return { kind: "openFile", file, line, col }

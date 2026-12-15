@@ -17,27 +17,27 @@
  * `terminal-title.ts`), so it unit-tests without a real terminal and no-ops on a
  * non-TTY / `dumb` terminal.
  */
+import { wrapForMultiplexer } from "./multiplexer"
+import {
+  isEscapeCapable,
+  isGhosttyTerminal,
+  isItermTerminal,
+  isKittyTerminal,
+  isWeztermTerminal,
+  isWindowsTerminal,
+} from "./terminal-caps"
 import { sanitize, type TitleStream, type TitleEnv } from "./terminal-title"
 
 const ESC = "\x1b"
 const BEL = "\x07"
 const ST = `${ESC}\\`
 
-/** True when running inside tmux (which needs the DCS passthrough envelope). */
-function inTmux(env: TitleEnv): boolean {
-  return Boolean(env.TMUX) || (env.TERM ?? "").startsWith("tmux")
-}
-
-/** Wrap a raw escape sequence in tmux's DCS passthrough envelope. Every ESC in
- * the payload is doubled, per the passthrough contract. */
-function wrapTmux(seq: string): string {
-  return `${ESC}Ptmux;${seq.replace(/\x1b/g, ESC + ESC)}${ESC}\\`
-}
-
 /**
- * Build the raw escape sequence(s) that pop a desktop notification with `title`
- * and optional `body`, adapted to the terminal implied by `env`. Emits both the
- * OSC 9 and OSC 777 forms (tmux-wrapped when applicable).
+ * Pick ONE notification protocol per terminal to prevent duplicate alerts on
+ * terminals like WezTerm / Ghostty that implement both OSC 9 and OSC 777 (P09):
+ *   - Kitty (`KITTY_WINDOW_ID` or `TERM` contains `kitty`) → native OSC 99
+ *   - iTerm2 / WezTerm / Ghostty / Windows Terminal → OSC 9
+ *   - VTE / urxvt / foot / others → OSC 777
  */
 export function buildNotificationSequence(
   title: string,
@@ -46,17 +46,29 @@ export function buildNotificationSequence(
 ): string {
   const t = sanitize(title) || "cognia"
   const b = sanitize(body)
-  // OSC 9 is a single string; fold the body in with a separator when present.
-  const osc9 = `${ESC}]9;${b ? `${t}: ${b}` : t}${BEL}`
-  // OSC 777 carries title + body as distinct fields.
-  const osc777 = `${ESC}]777;notify;${t};${b}${ST}`
-  if (inTmux(env)) return wrapTmux(osc9) + wrapTmux(osc777)
-  return osc9 + osc777
-}
 
-/** Whether `out`/`env` can honor an escape at all (a real TTY, not `dumb`). */
-function escapeCapable(out: TitleStream, env: TitleEnv): boolean {
-  return Boolean(out.isTTY) && (env.TERM ?? "") !== "dumb"
+  const wrap = (seq: string) => wrapForMultiplexer(seq, env)
+
+  if (isKittyTerminal(env)) {
+    // Kitty native OSC 99 notification protocol.
+    if (b) {
+      return (
+        wrap(`${ESC}]99;i=1:d=0:p=title;${t}${ST}`) + wrap(`${ESC}]99;i=1:d=1:p=body;${b}${ST}`)
+      )
+    }
+    return wrap(`${ESC}]99;i=1:d=1:p=title;${t}${ST}`)
+  }
+
+  if (
+    isWindowsTerminal(env) ||
+    isGhosttyTerminal(env) ||
+    isItermTerminal(env) ||
+    isWeztermTerminal(env)
+  ) {
+    return wrap(`${ESC}]9;${b ? `${t}: ${b}` : t}${BEL}`)
+  }
+
+  return wrap(`${ESC}]777;notify;${t};${b}${ST}`)
 }
 
 /**
@@ -69,6 +81,6 @@ export function emitDesktopNotification(
   out: TitleStream = process.stdout,
   env: TitleEnv = process.env
 ): void {
-  if (!escapeCapable(out, env)) return
+  if (!isEscapeCapable(out, env)) return
   out.write(buildNotificationSequence(title, body, env))
 }

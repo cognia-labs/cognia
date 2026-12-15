@@ -7,20 +7,12 @@
  * poll (Esc) never stops the desktop run.
  */
 import { getTeam, listTeams } from "@/lib/db/teams"
-import type { AppSettings, ChatSession, Team } from "@cognia/agent-config-types"
-import type { LlmClient } from "@/lib/twin/distill/llm"
-import { getSession } from "@/lib/db/sessions"
-import {
-  planAutoOrchestration,
-  AutoOrchestrationPiiError,
-} from "@/lib/squads/auto/auto-orchestrate"
+import type { Team } from "@cognia/agent-config-types"
 import { renderProposalDoc } from "@/lib/squads/auto/preview-doc"
-import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 
-import { ensureCliDb } from "../../db/bootstrap"
-import type { ResolvedConfig } from "../../config/schema"
 import type { TuiAction } from "../state/types"
-import { resolveAppSettings } from "./goal-controller"
+import { runAutoOrchestrationPlan, type AutoOrchestrateBaseDeps } from "./auto-orchestrate-shared"
+import { ensureDbOf } from "./shared"
 import { sleepWithAbort } from "../../agent/runtime/retry"
 import {
   fetchDesktopTeamRunStatus,
@@ -35,10 +27,8 @@ export interface TeamDeps {
   get?: (id: string) => Promise<Team | undefined>
 }
 
-const dbOf = (d: TeamDeps) => d.ensureDb ?? (() => ensureCliDb())
-
 export async function teamList(deps: TeamDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const teams = await (deps.list ?? listTeams)()
   if (teams.length === 0) {
     deps.dispatch({ type: "NOTICE", message: "No agent teams found." })
@@ -95,7 +85,7 @@ export function formatTeamDoc(team: Team): string {
 }
 
 export async function teamShow(id: string, deps: TeamDeps): Promise<void> {
-  await dbOf(deps)()
+  await ensureDbOf(deps)()
   const team = await (deps.get ?? getTeam)(id)
   if (!team) {
     deps.dispatch({ type: "NOTICE", message: `Team ${id} not found.` })
@@ -256,21 +246,7 @@ export async function teamRun(teamId: string, deps: TeamRunDeps): Promise<void> 
  * stays desktop-only (the renderer-bound Squad launch seam, `startSquadRun`), so the
  * doc is a preview — consistent with the `/team run` boundary.
  */
-export interface TeamAutoDeps {
-  dispatch: (action: TuiAction) => void
-  config: ResolvedConfig
-  sessionId: string
-  signal?: AbortSignal
-  // ── injectable seams (default to the real impls; faked in tests) ──
-  ensureDb?: () => Promise<unknown>
-  resolveSettings?: (sessionId: string, config: ResolvedConfig) => AppSettings | null
-  getSession?: (id: string) => Promise<ChatSession | null | undefined>
-  buildClient?: (
-    session: ChatSession | null | undefined,
-    appSettings: AppSettings | null
-  ) => LlmClient | null
-  plan?: typeof planAutoOrchestration
-}
+export type TeamAutoDeps = AutoOrchestrateBaseDeps
 
 export async function teamAuto(objective: string, deps: TeamAutoDeps): Promise<void> {
   const trimmed = objective.trim()
@@ -279,49 +255,13 @@ export async function teamAuto(objective: string, deps: TeamAutoDeps): Promise<v
     return
   }
 
-  await (deps.ensureDb ?? (() => ensureCliDb()))()
-  const appSettings = (deps.resolveSettings ?? resolveAppSettings)(deps.sessionId, deps.config)
-  const session = await (deps.getSession ?? getSession)(deps.sessionId)
-  const client = (
-    deps.buildClient ??
-    ((s, a) =>
-      buildRendererLlmClient({
-        session: s,
-        appSettings: a,
-        featureId: "agent-team-auto",
-        // Composing a team is Agent work: agentsWorkflows (ADR-0188 D27), in
-        // the conversation's workspace, as in the desktop dialog.
-        ledgerSurface: "agentsWorkflows",
-        ledgerOrigin: "agent",
-      }))
-  )(session, appSettings)
+  const planned = await runAutoOrchestrationPlan(deps, {
+    objective: trimmed,
+    label: "Auto-compose",
+  })
+  if (!planned) return
 
-  if (!client) {
-    deps.dispatch({
-      type: "NOTICE",
-      message:
-        "Auto-compose needs a provider with a renderer-side API key — configure one in settings.",
-    })
-    return
-  }
-
-  let proposal
-  try {
-    proposal = await (deps.plan ?? planAutoOrchestration)({
-      objective: trimmed,
-      client,
-      signal: deps.signal,
-    })
-  } catch (err) {
-    const message =
-      err instanceof AutoOrchestrationPiiError
-        ? "Auto-compose refused: the objective still contains sensitive data after redaction."
-        : `Auto-compose failed: ${err instanceof Error ? err.message : String(err)}`
-    deps.dispatch({ type: "NOTICE", message })
-    return
-  }
-
-  const body = `${renderProposalDoc(proposal)}\n\n---\n_Preview only — materialize and run this team from the desktop app._`
+  const body = `${renderProposalDoc(planned.proposal)}\n\n---\n_Preview only — materialize and run this team from the desktop app._`
   deps.dispatch({
     type: "OVERLAY_OPEN",
     overlay: {

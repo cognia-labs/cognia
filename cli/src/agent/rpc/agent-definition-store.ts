@@ -193,7 +193,16 @@ export function createAgentDefinitionStore(options: {
         { agentId, version }
       )
     }
-    const parsed: unknown = JSON.parse(raw)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      throw new AgentDefinitionStoreError(
+        "invalid_definition",
+        `stored definition ${agentId}@${version} is not valid JSON`,
+        { agentId, version }
+      )
+    }
     if (!isAgentDefinitionV1(parsed)) {
       throw new AgentDefinitionStoreError(
         "invalid_definition",

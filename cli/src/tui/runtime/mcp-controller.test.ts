@@ -706,6 +706,41 @@ describe("mcpPresets", () => {
 })
 
 describe("mcpAdd --preset", () => {
+  it("directs an OAuth preset install to explicit authentication", async () => {
+    const { dispatch, actions } = recorder()
+    const addServer = jest.fn()
+    const setServerDisabled = jest.fn()
+    await mcpAdd("--preset treg --name catalog", {
+      setServerDisabled,
+      ...base,
+      dispatch,
+      addServer,
+      collectPresets: async () => [
+        {
+          source: "built-in",
+          preset: {
+            id: "treg",
+            name: "Treg",
+            auth: "oauth",
+            icon: "T",
+            description: "test",
+            transport: "http",
+            config: { scope: "treg:catalog", url: "https://treg.to/mcp/" },
+            fields: [],
+          },
+        },
+      ],
+    })
+    expect(addServer).toHaveBeenCalledWith(
+      "catalog",
+      "http",
+      expect.objectContaining({ scope: "treg:catalog" })
+    )
+    expect(setServerDisabled).toHaveBeenCalledWith("catalog", true)
+    expect((actions[0] as { message: string }).message).toContain("/mcp auth catalog")
+    expect((actions[0] as { message: string }).message).toContain("/mcp toggle catalog")
+  })
+
   it("instantiates a preset with field values", async () => {
     let added: unknown = null
     const { dispatch, actions } = recorder()
@@ -845,6 +880,20 @@ describe("real defaults (no injection)", () => {
     expect(doc.overlay.body).toContain("GitHub")
   })
 
+  it("saves the catalog scope and keeps the installed Treg preset disabled until enabled", async () => {
+    const { dispatch, actions } = recorder()
+    const deps = { dispatch, roots: [home], home }
+    await mcpAdd("--preset treg", deps)
+    expect(loadMcpServers([home])[0]).toMatchObject({
+      name: "treg",
+      config: { scope: "treg:catalog", url: "https://treg.to/mcp/" },
+    })
+    await mcpList(deps)
+    expect(actions.at(-1)).toMatchObject({
+      overlay: { items: [{ id: "treg", hint: "http · ○ disabled" }] },
+    })
+  })
+
   it("mcpAdd --preset instantiates from the real built-in catalog", async () => {
     const { dispatch } = recorder()
     await mcpAdd("--preset deepwiki --name dw", { dispatch, roots: [home], home })
@@ -860,6 +909,15 @@ describe("real defaults (no injection)", () => {
       config: { url: "https://x" },
       enabled: true,
     } as unknown as McpServer
+
+    it("respects configured scope on non-interactive probes", () => {
+      patchAuthEntry(home, "r", { tokens: { access_token: "fixture", scope: "catalog extra" } })
+      const provider = probeAuthProvider(home, {
+        ...remote,
+        config: { ...remote.config, scopes: ["catalog"] },
+      }) as { tokens(): unknown }
+      expect(provider.tokens()).toBeUndefined()
+    })
 
     it("returns undefined for stdio servers", () => {
       expect(probeAuthProvider(home, server("s"))).toBeUndefined()

@@ -39,6 +39,7 @@ export function buildCliWebToolDeps(config: ResolvedConfig): WebToolRunDeps {
     activeScope: () => scope,
     hostReachable: Object.fromEntries(WEB_READER_IDS.map((id) => [id, true])),
     transportCancels: true,
+    transportManualRedirects: true,
     ...(client ? { summarize: buildFetchExtractor(client) } : {}),
     // Defaults remain in the snapshot, below explicit caller options (R05).
     ...(configuredSearchProviders(settings?.searchProviders, settings?.defaultSearchProvider)

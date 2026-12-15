@@ -88,3 +88,7 @@ describe("sha256Hex", () => {
     expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
   })
 })
+
+it("reports corrupt fallback keys as durability faults", () => {
+  expect(() => decodeKey("j:{")).toThrow(expect.objectContaining({ code: "store-corrupt" }))
+})

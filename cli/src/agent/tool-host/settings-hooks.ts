@@ -2,9 +2,14 @@ import { spawn as nodeSpawn } from "node:child_process"
 import os from "node:os"
 
 import { postToolHookFeedback, type HookDecision } from "@cognia/hooks-kernel"
+import {
+  resolveToolProvenance,
+  type ToolProvenanceManifestEntry,
+} from "@/lib/ai/agent/execution/hooks/tool-provenance"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 
 import { resolveHome } from "../../config/load"
+import { createPluginHookLayerResolver } from "../../hooks/plugin-hooks"
 import { resolveCliHooksConfig } from "../../hooks/resolve-hooks-config"
 import { runHooks, type Spawn } from "../../hooks/run-hooks"
 import type { HookEvent, HooksConfig } from "../../hooks/types"
@@ -68,6 +73,7 @@ export interface ToolHostSettingsHooksDeps {
   cwd: string
   /** The external agent the calls are made for (`agent_ref`; `agent_kind` is `external`). */
   agentRef?: string
+  pluginTools?: readonly ToolProvenanceManifestEntry[]
   /** The session's current permission mode, read per call. */
   permissionMode: () => string | undefined
   /** The hooks for the folder; defaults to the CLI resolver over the CLI home. */
@@ -93,9 +99,15 @@ function textOf(value: unknown): string | undefined {
 export function createToolHostSettingsHooks(
   deps: ToolHostSettingsHooksDeps
 ): ToolHostSettingsHooks {
+  const resolvePluginLayers = createPluginHookLayerResolver()
   const resolve =
     deps.resolve ??
-    ((cwd: string) => resolveCliHooksConfig({ home: resolveHome(process.env, os.homedir()), cwd }))
+    ((cwd: string) =>
+      resolveCliHooksConfig({
+        home: resolveHome(process.env, os.homedir()),
+        cwd,
+        resolvePluginLayers,
+      }))
   const spawn = deps.spawn ?? (nodeSpawn as unknown as Spawn)
 
   async function fire(
@@ -107,6 +119,7 @@ export function createToolHostSettingsHooks(
     const groups = resolve(deps.cwd)[event] ?? []
     if (groups.length === 0) return null
     const mode = deps.permissionMode()
+    const provenance = resolveToolProvenance(toolName, deps)
     const res = await runHooks({
       event,
       toolName,
@@ -115,6 +128,7 @@ export function createToolHostSettingsHooks(
         cwd: deps.cwd,
         ...(mode ? { permission_mode: mode } : {}),
         ...fields,
+        ...(provenance ? { tool_provenance: provenance } : {}),
       },
       groups,
       spawn,

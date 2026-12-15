@@ -1,12 +1,21 @@
 /**
- * List past sessions for the `/sessions` browser. Pure over an injected
- * directory reader + the existing `readTranscript`, so it unit-tests without
- * real disk. Each summary derives a human-readable title from the first user
- * turn and the most recent activity timestamp.
+ * List past sessions for the `/sessions` browser and the session sidebar.
+ * Each summary derives a human-readable title from the first user turn and the
+ * most recent activity timestamp.
+ *
+ * Reading every transcript on each open grows with the history, so summaries
+ * are kept per transcript file, valid while the file's revision (inode, size,
+ * change time) holds: one cache per sessions directory, shared by every caller
+ * in the process and persisted beside the transcripts. A cold start, a new
+ * pane and a reopened list then stat the directory and read only the
+ * transcripts that changed. An injected `transcriptFs` (tests, `--no-session`)
+ * has no files to stat, so it is always read through.
  */
+import fs from "node:fs"
 import path from "node:path"
+import { z } from "zod"
 
-import { iterTranscriptEntries, SESSIONS_DIR, type TranscriptFs } from "../../agent/transcript"
+import { iterStoredTranscript, SESSIONS_DIR, type TranscriptFs } from "../../agent/transcript"
 import type { SessionSummary } from "../state/types"
 
 export type ReadDir = (dir: string) => string[]
@@ -16,7 +25,62 @@ export interface SessionsListDeps {
   transcriptFs?: TranscriptFs
 }
 
-function titleFrom(content: string): string {
+/** The persisted summaries, beside the transcripts (never a `*.jsonl`, never a
+ * directory, so neither transcript nor session-store scans pick it up). */
+export const SUMMARY_INDEX_FILE = ".summaries.json"
+
+const indexSchema = z.record(
+  z.string(),
+  z.object({
+    revision: z.string(),
+    summary: z.object({
+      sessionId: z.string(),
+      title: z.string(),
+      turns: z.number(),
+      updatedAt: z.number(),
+    }),
+  })
+)
+type SummaryCache = Map<string, z.infer<typeof indexSchema>[string]>
+
+const caches = new Map<string, SummaryCache>()
+
+function cacheFor(dir: string): SummaryCache {
+  let cache = caches.get(dir)
+  if (!cache) {
+    let stored: z.infer<typeof indexSchema> = {}
+    try {
+      stored =
+        indexSchema.safeParse(
+          JSON.parse(fs.readFileSync(path.join(dir, SUMMARY_INDEX_FILE), "utf8"))
+        ).data ?? {}
+    } catch {
+      // No index yet, or an unreadable one: every transcript is read once.
+    }
+    cache = new Map(Object.entries(stored))
+    caches.set(dir, cache)
+  }
+  return cache
+}
+
+function saveIndex(dir: string, cache: SummaryCache): void {
+  const file = path.join(dir, SUMMARY_INDEX_FILE)
+  const tmp = `${file}.${process.pid}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(cache)))
+    fs.renameSync(tmp, file)
+  } catch {
+    // A cache that cannot be written is only slower next time.
+    fs.rmSync(tmp, { force: true })
+  }
+}
+
+/** Forget the in-process caches (tests simulate a fresh process). */
+export function __resetSessionSummariesForTesting(): void {
+  caches.clear()
+}
+
+export function titleFrom(content: string): string {
   const oneLine = content.replace(/\s+/g, " ").trim()
   return oneLine.length > 60 ? oneLine.slice(0, 59) + "…" : oneLine || "(empty)"
 }
@@ -30,9 +94,16 @@ export function listSessions(home: string, deps: SessionsListDeps): SessionSumma
     return []
   }
   const summaries: SessionSummary[] = []
+  const cache = deps.transcriptFs ? null : cacheFor(dir)
+  let changed = false
+  const active = new Set(files)
+  for (const file of cache?.keys() ?? []) {
+    if (!active.has(file)) changed = cache!.delete(file) || changed
+  }
   for (const file of files) {
     if (!file.endsWith(".jsonl")) continue
-    const sessionId = file.slice(0, -".jsonl".length)
+    let sessionId: string
+    let revision: string | undefined
     // Stream the entries — the summary needs only first-user/count/last-ts, so
     // materializing the whole array would multiply the scan's footprint by the
     // number of sessions listed.
@@ -42,7 +113,17 @@ export function listSessions(home: string, deps: SessionsListDeps): SessionSumma
     let updatedAt = 0
     let sawAny = false
     try {
-      for (const entry of iterTranscriptEntries(home, sessionId, deps.transcriptFs)) {
+      if (cache) {
+        const stat = fs.statSync(path.join(dir, file), { bigint: true })
+        revision = [stat.ino, stat.size, stat.ctimeNs].join(":")
+        const cached = cache.get(file)
+        if (cached?.revision === revision) {
+          summaries.push(cached.summary)
+          continue
+        }
+      }
+      sessionId = decodeURIComponent(file.slice(0, -".jsonl".length))
+      for (const entry of iterStoredTranscript(home, sessionId, deps.transcriptFs)) {
         if (!sawAny) {
           sawAny = true
           firstContent = entry.content
@@ -58,12 +139,18 @@ export function listSessions(home: string, deps: SessionsListDeps): SessionSumma
       continue
     }
     if (!sawAny) continue
-    summaries.push({
+    const summary = {
       sessionId,
       title: titleFrom(firstUser ?? firstContent ?? ""),
       turns,
       updatedAt,
-    })
+    }
+    summaries.push(summary)
+    if (cache && revision) {
+      cache.set(file, { revision, summary })
+      changed = true
+    }
   }
+  if (cache && changed) saveIndex(dir, cache)
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt)
 }

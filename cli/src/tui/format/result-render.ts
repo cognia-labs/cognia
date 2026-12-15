@@ -8,44 +8,30 @@
  * Reuses the existing highlight stack: {@link highlightCode} + {@link langFromPath}
  * + {@link paletteCodeTheme} (see `markdown/highlight.ts`).
  */
-import { highlightCode, langFromPath, paletteCodeTheme } from "../markdown/highlight"
+import { elideImageData } from "./result-images"
+import { FILE_PATH_KEYS, firstStringRaw } from "./tools"
+import { bareToolName } from "../markdown/diff"
+import { highlightBlockLines, langFromPath, paletteCodeTheme } from "../markdown/highlight"
 import type { ThemePalette } from "../theme/palette"
 
 /** Shell-ish tools whose output we colour as a shell session. */
 const SHELL_TOOLS = new Set(["bash", "shell", "sh"])
 /** PowerShell-flavoured tool names (Windows shell-outs). */
 const POWERSHELL_TOOLS = new Set(["powershell", "pwsh", "ps"])
-/** File-content tools whose result is the file body (language from its path). */
-const FILE_TOOLS = new Set(["read", "cat", "view", "open"])
-
-/** First string field present among the candidate keys. */
-function firstPath(input: Record<string, unknown>, keys: string[]): string | undefined {
-  for (const key of keys) {
-    const v = input[key]
-    if (typeof v === "string" && v.length > 0) return v
-  }
-  return undefined
-}
 
 /**
- * Infer a highlight.js language id for a tool's RESULT body. File-read tools key
- * off the file path's extension; shell tools colour as `bash`/`powershell`;
- * everything else returns undefined (the result is rendered as plain text).
+ * Infer a highlight.js language id for a tool's RESULT body. Shell tools colour
+ * as `bash`/`powershell`; otherwise any path-like input field drives language
+ * inference from its extension; everything else returns undefined (plain text).
  */
 export function toolResultLang(
   toolName: string,
   input: Record<string, unknown>
 ): string | undefined {
-  const name = toolName.toLowerCase()
+  const name = bareToolName(toolName).toLowerCase()
   if (SHELL_TOOLS.has(name)) return "bash"
   if (POWERSHELL_TOOLS.has(name)) return "powershell"
-  if (FILE_TOOLS.has(name)) {
-    const path = firstPath(input, ["file_path", "filePath", "path", "notebook_path"])
-    return path ? langFromPath(path) : undefined
-  }
-  // Generic fallback: if some path-like field is present, infer from it (covers
-  // MCP/plugin file tools that don't match the builtin names above).
-  const path = firstPath(input, ["file_path", "filePath", "path"])
+  const path = firstStringRaw(input, FILE_PATH_KEYS)
   return path ? langFromPath(path) : undefined
 }
 
@@ -56,6 +42,8 @@ export interface RenderResultOptions {
   highlight?: boolean
   /** Prefix each line with a right-aligned 1-based line number. */
   lineNumbers?: boolean
+  /** 1-based starting line number (e.g. from `read` offset, P35). Defaults to 1. */
+  startLine?: number
   /** Palette for theme-aware code colours; falls back to cli-highlight default. */
   palette?: ThemePalette
   /** Max lines to emit; the remainder is reported as `hiddenLines`. */
@@ -83,40 +71,41 @@ function gutter(n: number, width: number): string {
  * to the visible rows. Empty input yields an empty result.
  */
 export function renderResultLines(text: string, opts: RenderResultOptions = {}): RenderedResult {
-  const { lang, highlight = true, lineNumbers = false, palette, maxLines } = opts
+  const { lang, highlight = true, lineNumbers = false, startLine = 1, palette, maxLines } = opts
   if (text.length === 0) return { lines: [], hiddenLines: 0, totalLines: 0 }
 
-  const rawLines = text.split("\n")
+  // Strip a single trailing newline before line counting/highlighting so
+  // standard file/shell outputs ending in `\n` keep syntax highlighting instead
+  // of triggering a split-length mismatch (P35).
+  const normalized = text.endsWith("\n") ? text.slice(0, -1) : text
+  const rawLines = normalized.split("\n")
   const totalLines = rawLines.length
-
-  // Highlight the whole body once (preserves multi-line tokens), then re-split.
-  // `highlightCode` keeps the text content byte-for-byte (only ANSI added), so
-  // the split count matches `rawLines` exactly.
-  let displayLines = rawLines
-  if (highlight && lang) {
-    const theme = palette ? paletteCodeTheme(palette) : undefined
-    const highlighted = highlightCode(text, lang, theme)
-    const split = highlighted.replace(/\n$/, "").split("\n")
-    if (split.length === totalLines) displayLines = split
-  }
-
   const cap = maxLines && maxLines > 0 ? Math.min(maxLines, totalLines) : totalLines
   const hiddenLines = totalLines - cap
 
-  const width = String(totalLines).length
+  // Slice BEFORE highlighting so 20k-line files with maxLines=20 don't stall (P35).
+  const visibleRaw = rawLines.slice(0, cap)
+  let displayLines = visibleRaw
+  if (highlight && lang && visibleRaw.length > 0) {
+    const theme = palette ? paletteCodeTheme(palette) : undefined
+    displayLines = highlightBlockLines(visibleRaw.join("\n"), lang, theme)
+  }
+
+  const baseLine = Number.isInteger(startLine) && startLine >= 1 ? startLine : 1
+  const width = String(baseLine + totalLines - 1).length
   const out: string[] = []
   for (let i = 0; i < cap; i++) {
-    out.push(lineNumbers ? gutter(i + 1, width) + displayLines[i] : displayLines[i])
+    out.push(lineNumbers ? gutter(baseLine + i, width) + displayLines[i] : displayLines[i])
   }
   return { lines: out, hiddenLines, totalLines }
 }
 
-/** Coerce an arbitrary tool result into its display text (string verbatim, else JSON). */
+/** Coerce an arbitrary tool result into its display text (string verbatim, else JSON, eliding base64 images). */
 export function resultToText(result: unknown): string {
   if (result == null) return ""
   if (typeof result === "string") return result
   try {
-    return JSON.stringify(result, null, 2)
+    return JSON.stringify(elideImageData(result), null, 2)
   } catch {
     return String(result)
   }

@@ -18,6 +18,7 @@
  * same way and the host no longer knows any plugin by name.
  */
 
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   DEFAULT_EMBEDDING_MODELS,
   generateEmbeddings,
@@ -147,8 +148,10 @@ export function createCliHostRuntime(
       messages: AIChatMessage[],
       options?: AIChatOptions
     ): AsyncIterable<AIChatChunk> {
-      const client = chatClient()
       const { prompt, system } = modelPrompt(messages)
+      if (!hasNoLeakingPiiDeep({ prompt, system, stop: options?.stop }))
+        throw new Error("Plugin chat blocked by the PII gate")
+      const client = chatClient()
       // The client accumulates usage per instance; diff the snapshot around the
       // call so a plugin sees the tokens ITS call spent, not the session total.
       const before = client.getUsageSnapshot?.()
@@ -176,6 +179,7 @@ export function createCliHostRuntime(
     },
 
     embed: async (texts: string[]): Promise<number[][]> => {
+      if (!hasNoLeakingPiiDeep(texts)) throw new Error("Plugin embedding blocked by the PII gate")
       const embedding = embeddingBinding(config)
       if (!embedding) {
         throw new CliHostRuntimeError(

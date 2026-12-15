@@ -12,10 +12,6 @@
  * Reuses the same client/settings/alias seams as `/team auto` and `/council`.
  * CLI is English-only; system messages are plain strings by repo convention.
  */
-import {
-  planAutoOrchestration,
-  AutoOrchestrationPiiError,
-} from "@/lib/squads/auto/auto-orchestrate"
 import type { PanelSignal } from "@/lib/squads/auto/dispatch-executor"
 import {
   routedAgentPrompt,
@@ -24,30 +20,11 @@ import {
   type RoutedPromptRunner,
 } from "@/lib/squads/auto/run-executor"
 import { renderProposalDoc } from "@/lib/squads/auto/preview-doc"
-import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
-import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
-import type { LlmClient } from "@/lib/twin/distill/llm"
-import { getSession } from "@/lib/db/sessions"
 
-import { ensureCliDb } from "../../db/bootstrap"
-import type { ResolvedConfig } from "../../config/schema"
-import type { TuiAction } from "../state/types"
-import { resolveAppSettings } from "./goal-controller"
+import { runAutoOrchestrationPlan, type AutoOrchestrateBaseDeps } from "./auto-orchestrate-shared"
 import { errorMessage, truncate } from "./shared"
 
-export interface OrchestrateDeps {
-  dispatch: (action: TuiAction) => void
-  config: ResolvedConfig
-  sessionId: string
-  signal?: AbortSignal
-  ensureDb?: () => Promise<unknown>
-  resolveSettings?: (sessionId: string, config: ResolvedConfig) => AppSettings | null
-  getSession?: (id: string) => Promise<ChatSession | null | undefined>
-  buildClient?: (
-    session: ChatSession | null | undefined,
-    appSettings: AppSettings | null
-  ) => LlmClient | null
-  plan?: typeof planAutoOrchestration
+export interface OrchestrateDeps extends AutoOrchestrateBaseDeps {
   /** Enabled routing aliases (defaults to the shared Dexie settings). */
   loadAliases?: () => Promise<string[]>
   /** Routed prompt runner for single-send (defaults to the ADR-0043 routing engine). */
@@ -94,47 +71,13 @@ export async function orchestrateRun(rawArgs: string, deps: OrchestrateDeps): Pr
     return
   }
 
-  await (deps.ensureDb ?? (() => ensureCliDb()))()
-  const appSettings = (deps.resolveSettings ?? resolveAppSettings)(deps.sessionId, deps.config)
-  const session = await (deps.getSession ?? getSession)(deps.sessionId)
-  const client = (
-    deps.buildClient ??
-    ((s, a) =>
-      buildRendererLlmClient({
-        session: s,
-        appSettings: a,
-        featureId: "agent-team-auto",
-        // Composing a team is Agent work: agentsWorkflows (ADR-0188 D27), in
-        // the conversation's workspace, as in the desktop dialog.
-        ledgerSurface: "agentsWorkflows",
-        ledgerOrigin: "agent",
-      }))
-  )(session, appSettings)
-  if (!client) {
-    deps.dispatch({
-      type: "NOTICE",
-      message:
-        "Orchestrate needs a provider with a renderer-side API key — configure one in settings.",
-    })
-    return
-  }
-
-  let proposal
-  try {
-    proposal = await (deps.plan ?? planAutoOrchestration)({
-      objective: parsed.objective,
-      client,
-      panelSignal: parsed.signal,
-      ...(deps.signal ? { signal: deps.signal } : {}),
-    })
-  } catch (err) {
-    const message =
-      err instanceof AutoOrchestrationPiiError
-        ? "Orchestrate refused: the objective still contains sensitive data after redaction."
-        : `Orchestrate failed: ${errorMessage(err)}`
-    deps.dispatch({ type: "NOTICE", message })
-    return
-  }
+  const planned = await runAutoOrchestrationPlan(deps, {
+    objective: parsed.objective,
+    label: "Orchestrate",
+    panelSignal: parsed.signal,
+  })
+  if (!planned) return
+  const { proposal, client, appSettings } = planned
 
   const kind = proposal.executor?.kind ?? "team-flat"
 

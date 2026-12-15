@@ -9,16 +9,18 @@ import { useModalInput } from "../../input/input-router"
 
 import { contextGauge } from "../../format/status-bar"
 import { useTheme } from "../../theme/context"
+import { useScreenReader } from "../../render/context"
 import { formatTokens } from "../../format/usage"
 import type { StatusReport } from "../../state/types"
-import { builtinReadinessLines } from "../../runtime/cognia-parity-report"
+import { CogniaParitySection, KeyValueRow } from "./StatsSections"
 
 const ok = (b: boolean): string => (b ? "✓" : "✗")
 
 export function StatusPanel({ report, onClose }: { report: StatusReport; onClose: () => void }) {
   const theme = useTheme()
-  useModalInput((_input, key) => {
-    if (key.escape || key.return) onClose()
+  const screenReader = useScreenReader()
+  useModalInput((input, key) => {
+    if (key.escape || key.return || input === "q") onClose()
   })
 
   const rows: { label: string; value: string; color?: string }[] = [
@@ -58,40 +60,22 @@ export function StatusPanel({ report, onClose }: { report: StatusReport; onClose
     },
   ]
 
-  // What the external backend can actually call. Stated as counts rather than a
-  // ✓/✗ because "supported" is not the useful fact — "how many tools does the
-  // CURRENT policy expose to this agent" is.
-  if (report.cogniaParity) {
-    const parity = report.cogniaParity
-    rows.push({
-      label: "Cognia tools",
-      value: parity.running
-        ? `${parity.builtinToolCount} built-in · ${parity.hostToolCount} host · ${parity.userMcpCount} user MCP`
-        : parity.attachable
-          ? "bridge not started"
-          : "unavailable on this agent",
-      ...(parity.running ? {} : { color: theme.warning }),
-    })
-    rows.push({ label: "Context ver", value: parity.contextVersion })
-  }
-
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
+    <Box
+      flexDirection="column"
+      borderStyle={screenReader ? undefined : "round"}
+      borderColor={theme.border}
+      paddingX={1}
+    >
       <Text bold color={theme.accent}>
         {`Status · cognia-agent v${report.version}`}
       </Text>
       {rows.map((row) => (
-        <Text key={row.label}>
-          <Text color={theme.muted}>{row.label.padEnd(13)}</Text>
-          <Text color={row.color}>{row.value}</Text>
-        </Text>
+        <KeyValueRow key={row.label} label={row.label} valueColor={row.color} value={row.value} />
       ))}
-      {report.cogniaParity &&
-        builtinReadinessLines(report.cogniaParity).map((line) => (
-          <Text key={line} color={theme.muted}>
-            {line}
-          </Text>
-        ))}
+      {report.cogniaParity && (
+        <CogniaParitySection parity={report.cogniaParity} variant="compact" />
+      )}
       <Text color={theme.muted} dimColor>
         esc to close
       </Text>

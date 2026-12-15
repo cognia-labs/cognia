@@ -62,12 +62,67 @@ describe("councilRun", () => {
       })
     )
     const overlay = h.actions.find((a) => a.type === "OVERLAY_OPEN") as {
-      overlay: { kind: string; title: string; body: string }
+      overlay: { kind: string; title: string; body: string; insertText?: string }
     }
-    expect(overlay.overlay).toMatchObject({ kind: "document", title: "Panel" })
+    expect(overlay.overlay).toMatchObject({
+      kind: "document",
+      title: "Panel",
+      insertText: "Rayleigh scattering.",
+    })
     expect(overlay.overlay.body).toContain("Rayleigh scattering.")
     expect(overlay.overlay.body).toContain("Panel · verified")
     expect(h.actions.at(-1)).toEqual({ type: "ACTIVITY_END", status: "done" })
+  })
+
+  it("prints CLI Router + Fusion config summary on /council config", async () => {
+    const h = harness({
+      config: {
+        routerFusion: {
+          enabled: true,
+          budgetMode: "strict",
+          models: { fast: "openai/gpt-4o-mini" },
+        },
+      } as ResolvedConfig,
+    })
+    await councilRun("config", h.deps)
+    expect(h.ask).not.toHaveBeenCalled()
+    expect(h.actions).toEqual([
+      {
+        type: "NOTICE",
+        message: expect.stringContaining("openai/gpt-4o-mini"),
+      },
+    ])
+  })
+
+  it("stops cleanly when aborted while opening the database (P52)", async () => {
+    const ac = new AbortController()
+    const h = harness({
+      signal: ac.signal,
+      ensureDb: async () => {
+        ac.abort()
+      },
+    })
+    await councilRun("why", h.deps)
+    expect(h.ask).not.toHaveBeenCalled()
+    expect(h.actions).toEqual([])
+  })
+
+  it("suppresses the result overlay when aborted during askPanel (P52)", async () => {
+    const ac = new AbortController()
+    const h = harness({
+      signal: ac.signal,
+      ask: (async () => {
+        ac.abort()
+        return ANSWER
+      }) as unknown as CouncilDeps["ask"],
+    })
+    await councilRun("why", h.deps)
+    expect(h.actions.some((a) => a.type === "OVERLAY_OPEN")).toBe(false)
+    expect(h.actions.at(-1)).toEqual({
+      type: "ACTIVITY_END",
+      status: "error",
+      summary: "Panel cancelled.",
+    })
   })
 
   it("shows why nothing was answered and ends the activity in error", async () => {
