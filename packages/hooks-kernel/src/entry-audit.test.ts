@@ -7,6 +7,7 @@ import {
   entryEffect,
   entryResult,
   fnv1a64Hex,
+  hookTimingsOf,
   hookEntryIdentity,
   hookEntryIds,
   refineEntryEffect,
@@ -30,6 +31,17 @@ interface Case {
 }
 
 const table = JSON.parse(readFileSync(TABLE, "utf8")) as { cases: Case[] }
+
+it("only forwards measured durations, including zero", () => {
+  const raw = {
+    spawnMs: 0,
+    budgetWaitMs: -2,
+    trustCheckMs: NaN,
+    pluginRoundTripMs: 1.2,
+    command: "private",
+  }
+  expect(hookTimingsOf(raw)).toEqual({ spawnMs: 0, pluginRoundTripMs: 1.2 })
+})
 
 describe("entry id conformance", () => {
   it.each(table.cases.map((c) => [c.name, c] as const))("%s", (_name, c) => {
@@ -56,6 +68,18 @@ describe("entry id conformance", () => {
 })
 
 describe("fnv1a64Hex", () => {
+  it.each(["中文与🪝", "\u0000\u0001\u007f\u0080", "\ud800", "0123456789abcdef".repeat(512)])(
+    "matches the 64-bit reference including UTF-8 and carry propagation (case %#)",
+    (text) => {
+      let hash = BigInt("0xcbf29ce484222325")
+      const prime = BigInt("0x100000001b3")
+      for (const byte of new TextEncoder().encode(text)) {
+        hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * prime)
+      }
+      expect(fnv1a64Hex(text)).toBe(hash.toString(16).padStart(16, "0"))
+    }
+  )
+
   it("matches the published FNV-1a 64 vectors", () => {
     expect(fnv1a64Hex("")).toBe("cbf29ce484222325")
     expect(fnv1a64Hex("a")).toBe("af63dc4c8601ec8c")

@@ -1,7 +1,13 @@
 /** @jest-environment node */
-import { asRecord, errorMessage } from "./types"
+import { extractDecision } from "./decision"
+import { asRecord, errorMessage, type HookOutcome } from "./types"
 
 describe("wire helpers", () => {
+  it("carries the reason alongside a top-level vote", () => {
+    const vote: HookOutcome = { permissionDecision: "ask", permissionDecisionReason: "review" }
+    expect(extractDecision(asRecord(vote))).toEqual(vote)
+  })
+
   it("only inspect object properties", () => {
     expect(asRecord(null)).toBeUndefined()
     expect(asRecord("unavailable")).toBeUndefined()

@@ -1,4 +1,25 @@
-import type { AgentIdentity } from "./types"
+import { compileSafePattern, REGEX_INPUT_CAP, REGEX_PATTERN_CAP } from "@cognia/redact"
+import type { AgentIdentity, HookInput } from "./types"
+
+/** Only the SDK can match canonical model aliases and unknown-model fallbacks. */
+export function usesSdkModelMatcher(eventName: string): boolean {
+  return eventName === "PreModelSwitch" || eventName === "PostModelSwitch"
+}
+
+/** A Task subagent takes precedence over the identity of the turn that spawned it. */
+export function resolveAgentIdentity(
+  input: HookInput | undefined,
+  session: { agentKind?: string; agentRef?: string } = {}
+): AgentIdentity {
+  const sdkAgentId = typeof input?.agent_id === "string" ? input.agent_id : undefined
+  const sdkAgentType = typeof input?.agent_type === "string" ? input.agent_type : undefined
+  const kind = sdkAgentId ? "subagent" : session.agentKind
+  const agentRef = sdkAgentType ?? sdkAgentId ?? session.agentRef
+  return {
+    ...(kind ? { agent_kind: kind } : {}),
+    ...(agentRef ? { agent_ref: agentRef } : {}),
+  }
+}
 
 /**
  * Test whether a hook group's matcher applies to `target`. Pinned by
@@ -9,8 +30,6 @@ import type { AgentIdentity } from "./types"
  *     (`narrowExactSet`: `[A-Za-z0-9_|]`, split on `|` only)
  *   - anything else → unanchored regex; an invalid regex matches nothing
  */
-const matcherRegexCache = new Map<string, RegExp | null>()
-
 export function matcherMatches(matcher: unknown, target: string, narrowExactSet = false): boolean {
   if (matcher == null) return true
   const m = String(matcher).trim()
@@ -20,17 +39,20 @@ export function matcherMatches(matcher: unknown, target: string, narrowExactSet 
     const separator = narrowExactSet ? /\|/ : /[|,]/
     return m.split(separator).some((alt) => alt.trim() === target)
   }
-  // Compiled once per pattern — this runs for every tool call of a session.
-  let re = matcherRegexCache.get(m)
-  if (re === undefined) {
-    try {
-      re = new RegExp(m)
-    } catch {
-      re = null
-    }
-    matcherRegexCache.set(m, re)
+  if (m.length > REGEX_PATTERN_CAP || target.length > REGEX_INPUT_CAP) return false
+  // The cross-runner contract includes anchored literal exclusions.
+  const exclusion = /^\^\(\?!([A-Za-z0-9_|-]+)\$\)\.\*$/.exec(m)
+  if (exclusion?.[1]) return !exclusion[1].split("|").includes(target)
+  // A single word capture repeated verbatim has a bounded linear check.
+  const repeat = /^\^([\w-]*)\(\\w\+\)([\w-]*)\\1\$$/.exec(m)
+  if (repeat) {
+    const [, prefix = "", separator = ""] = repeat
+    const width = (target.length - prefix.length - separator.length) / 2
+    if (!Number.isInteger(width) || width < 1) return false
+    const word = target.slice(prefix.length, prefix.length + width)
+    return /^\w+$/.test(word) && target === prefix + word + separator + word
   }
-  return re ? re.test(target) : false
+  return compileSafePattern(m, false)?.test(target) ?? false
 }
 
 /**

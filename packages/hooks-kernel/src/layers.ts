@@ -1,3 +1,4 @@
+import { canonicalJson } from "./entry-audit"
 import { KNOWN_HOOK_EVENTS } from "./events"
 import {
   asRecord,
@@ -66,6 +67,7 @@ export type HookDiagnosticCode =
   | "disable-all-ignored"
   | "managed-only-ignored"
   | "managed-only-skipped"
+  | "builtin-unavailable"
   | "builtin-disable-ignored"
   | "unknown-builtin"
   | "duplicate"
@@ -73,7 +75,7 @@ export type HookDiagnosticCode =
 export interface HookDiagnostic {
   code: HookDiagnosticCode
   severity: "error" | "warning" | "info"
-  source: HookLayerSource
+  source: HookSource
   origin: string
   event?: string
   detail?: string
@@ -199,11 +201,6 @@ function cleanHandler(
   return handler
 }
 
-function dedupeKey(event: string, matcher: string | undefined, handler: HookHandler): string {
-  const target = handler.command ?? handler.url ?? ""
-  return [event, matcher ?? "", handler.type ?? "", String(target)].join("\u0000")
-}
-
 function mergeGroups(
   layer: Effective,
   out: HooksConfig,
@@ -257,7 +254,14 @@ function mergeGroups(
         const handler = cleanHandler(rawHandler, layer, event, diagnostics)
         if (!handler) continue
         if (DEDUPED_SOURCES.has(layer.source)) {
-          const key = dedupeKey(event, matcher, handler)
+          // Compare the full rule in memory. Audit ids deliberately omit header values.
+          const key = canonicalJson([
+            event,
+            matcher ?? "",
+            group.agents ?? null,
+            group.toolKinds ?? null,
+            handler,
+          ])
           if (seen.has(key)) {
             diagnostics.push({
               code: "duplicate",

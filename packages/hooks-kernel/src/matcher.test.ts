@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs"
 import path from "node:path"
 
-import { agentsMatch, matcherMatches } from "./matcher"
+import { agentsMatch, matcherMatches, resolveAgentIdentity, usesSdkModelMatcher } from "./matcher"
 
 const MATCHER_TABLE = path.join(__dirname, "..", "..", "..", "hooks", "matcher-conformance.json")
 
@@ -45,6 +45,36 @@ describe("matcherMatches", () => {
   })
 })
 
+it("delegates model filters only to the SDK", () => {
+  expect(usesSdkModelMatcher("PreModelSwitch")).toBe(true)
+  expect(usesSdkModelMatcher("PostModelSwitch")).toBe(true)
+  expect(usesSdkModelMatcher("Stop")).toBe(false)
+  expect(usesSdkModelMatcher("PreToolUse")).toBe(false)
+})
+
+describe("resolveAgentIdentity", () => {
+  const session = { agentKind: "teammate", agentRef: "reviewer" }
+
+  it("uses the host identity for turns without a Task subagent", () => {
+    expect(resolveAgentIdentity({ tool_name: "Bash" }, session)).toEqual({
+      agent_kind: "teammate",
+      agent_ref: "reviewer",
+    })
+    expect(resolveAgentIdentity({ tool_name: "Bash" })).toEqual({})
+  })
+
+  it("prefers the SDK subagent and uses its id when the type is missing", () => {
+    expect(resolveAgentIdentity({ agent_id: "ag_1", agent_type: "explore" }, session)).toEqual({
+      agent_kind: "subagent",
+      agent_ref: "explore",
+    })
+    expect(resolveAgentIdentity({ agent_id: "ag_1" }, session)).toEqual({
+      agent_kind: "subagent",
+      agent_ref: "ag_1",
+    })
+  })
+})
+
 describe("agentsMatch", () => {
   const id = { agent_kind: "teammate", agent_ref: "reviewer" }
 
@@ -68,4 +98,9 @@ describe("agentsMatch", () => {
     expect(agentsMatch("teammate", { agent_kind: "" })).toBe(false)
     expect(agentsMatch("teammate", undefined)).toBe(false)
   })
+})
+
+it("bounds matcher complexity", () => {
+  expect(matcherMatches("(a+)+", "aa")).toBe(false)
+  expect(matcherMatches("a?".repeat(300), "aa")).toBe(false)
 })

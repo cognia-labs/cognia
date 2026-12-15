@@ -1,6 +1,8 @@
+// static-export-exempt: CLI and sidecar hook runner. Renderer adapters import the leaf modules directly.
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process"
 
 import { firstNonEmptyLine, parseZeroExitOutput } from "./decision"
+import type { HookTimings } from "./entry-audit"
 import { hookFailure } from "./failure"
 import { errorMessage, type HookOutcome } from "./types"
 
@@ -89,6 +91,7 @@ export function outcomeFromExit(exit: CommandExit): HookOutcome {
 }
 
 export interface RunCommandOptions {
+  timings?: HookTimings
   /** The handler's configured `timeout`, in seconds. */
   timeout?: unknown
   payloadJson: string
@@ -129,7 +132,7 @@ function killTree(
         ? injected("taskkill", args, options)
         : nodeSpawn("taskkill", args, options)
       killer.on("error", () => {})
-    } else if (!injected && child.pid) {
+    } else if ((!injected || injected === nodeSpawn) && child.pid) {
       try {
         process.kill(-child.pid, "SIGSTOP")
         process.kill(-child.pid, "SIGKILL")
@@ -170,14 +173,19 @@ export function runCommandHandler(command: string, opts: RunCommandOptions): Pro
         detached: platform !== "win32",
         ...(typeof opts.cwd === "string" && opts.cwd ? { cwd: opts.cwd } : {}),
       }
+      const start = opts.timings && performance.now()
       child = opts.spawn
         ? opts.spawn(launch.command, launch.args, options)
         : nodeSpawn(launch.command, launch.args, options)
+      if (opts.timings && start !== undefined) opts.timings.spawnMs = performance.now() - start
     } catch (e) {
       resolve(hookFailure.notStarted(errorMessage(e)))
       return
     }
 
+    // Pipe chunks can split a multibyte character. Each stream has its own byte boundary.
+    const out = new TextDecoder()
+    const err = new TextDecoder()
     let stdout = ""
     let stderr = ""
     let settled = false
@@ -208,10 +216,10 @@ export function runCommandHandler(command: string, opts: RunCommandOptions): Pro
     }
 
     child.stdout?.on("data", (d) => {
-      stdout += d.toString()
+      stdout += typeof d === "string" ? d : out.decode(d, { stream: true })
     })
     child.stderr?.on("data", (d) => {
-      stderr += d.toString()
+      stderr += typeof d === "string" ? d : err.decode(d, { stream: true })
     })
     child.on("error", (e) => {
       // `error` before any output means the process never started.
@@ -222,6 +230,8 @@ export function runCommandHandler(command: string, opts: RunCommandOptions): Pro
       )
     })
     child.on("close", (code, closeSignal) => {
+      stdout += out.decode()
+      stderr += err.decode()
       finish(outcomeFromExit({ code, signal: closeSignal, stdout, stderr }))
     })
 
@@ -239,7 +249,9 @@ export function runCommandHandler(command: string, opts: RunCommandOptions): Pro
 }
 
 export interface RunDetachedOptions {
+  timings?: HookTimings
   payloadJson: string
+  signal?: AbortSignal
   /** The handler's configured `timeout`, in seconds ({@link asyncHookTimeoutMs}). */
   timeout?: unknown
   cwd?: string
@@ -247,7 +259,7 @@ export interface RunDetachedOptions {
   platform?: NodeJS.Platform
   /** A post-spawn failure, for diagnostics only — never a decision. */
   onFailure?: (message: string) => void
-  /** The child ended (or never started), whichever way. */
+  /** The command group ended or the command never started. */
   onSettled?: () => void
 }
 
@@ -263,6 +275,10 @@ export interface RunDetachedOptions {
  * Returns at once: `{}` on a successful spawn, a spawn failure otherwise.
  */
 export function runCommandDetached(command: string, opts: RunDetachedOptions): HookOutcome {
+  if (opts.signal?.aborted) {
+    opts.onSettled?.()
+    return hookFailure.aborted()
+  }
   const platform = opts.platform ?? process.platform
   const deadlineMs = asyncHookTimeoutMs(opts.timeout)
   let child: ChildProcess
@@ -274,35 +290,58 @@ export function runCommandDetached(command: string, opts: RunDetachedOptions): H
       stdio: ["pipe", "ignore", "ignore"],
       ...(typeof opts.cwd === "string" && opts.cwd ? { cwd: opts.cwd } : {}),
     }
+    const start = opts.timings && performance.now()
     child = opts.spawn ? opts.spawn(command, [], options) : nodeSpawn(command, [], options)
+    if (opts.timings && start !== undefined) opts.timings.spawnMs = performance.now() - start
   } catch (e) {
     opts.onSettled?.()
     return hookFailure.notStarted(errorMessage(e))
   }
-  // `error` and `close` can both fire for one child; settle once.
+  // On POSIX the shell may exit before its background jobs. The CLI passes
+  // nodeSpawn explicitly; only test doubles lack a real process group.
+  const group =
+    platform !== "win32" && (!opts.spawn || opts.spawn === nodeSpawn) ? child.pid : undefined
   let settled = false
-  let timedOut = false
-  const timer = setTimeout(() => {
-    if (settled) return
-    timedOut = true
-    killTree(child, opts.spawn, platform)
-    opts.onFailure?.(`async ${hookFailure.timeout(deadlineMs).warning}`)
-  }, deadlineMs)
-  timer.unref?.()
-  const settle = () => {
+  let exitFailure: HookOutcome | undefined
+  let probe: ReturnType<typeof setTimeout> | undefined
+  const settle = (failure?: HookOutcome) => {
     if (settled) return
     settled = true
     clearTimeout(timer)
+    clearTimeout(probe)
+    opts.signal?.removeEventListener("abort", onAbort)
     opts.onSettled?.()
+    if (failure) opts.onFailure?.(`async ${failure.warning}`)
   }
-  child.on("error", (e) => {
-    settle()
-    if (!timedOut) opts.onFailure?.(`async ${hookFailure.crash(errorMessage(e)).warning}`)
-  })
+  // Check again at the deadline: a background job may have finished since
+  // the previous probe, in which case the shell's actual exit still wins.
+  const checkGroup = (stop?: HookOutcome) => {
+    if (settled) return
+    if (group) {
+      try {
+        process.kill(-group, 0)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return settle(exitFailure)
+      }
+    }
+    if (stop) {
+      killTree(child, opts.spawn, platform)
+      settle(stop)
+    } else if (group) {
+      probe = setTimeout(checkGroup, 50)
+      probe.unref?.()
+    } else {
+      settle(exitFailure)
+    }
+  }
+  const onAbort = () => checkGroup(hookFailure.aborted())
+  const timer = setTimeout(() => checkGroup(hookFailure.timeout(deadlineMs)), deadlineMs)
+  timer.unref?.()
+  opts.signal?.addEventListener("abort", onAbort, { once: true })
+  child.on("error", (e) => settle(hookFailure.crash(errorMessage(e))))
   child.on("close", (code) => {
-    settle()
-    if (!timedOut && code !== 0 && code !== null)
-      opts.onFailure?.(`async ${hookFailure.exit(code).warning}`)
+    if (code !== null && code !== 0) exitFailure = hookFailure.exit(code)
+    checkGroup()
   })
   child.stdin?.on("error", () => {})
   try {

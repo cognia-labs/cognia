@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { asyncHookTimeoutMs, hookTimeoutMs, runCommandDetached, runCommandHandler } from "./command"
+import { parseZeroExitOutput } from "./decision"
 import { hookMatchTarget } from "./events"
 
 // `hooks/runner-conformance.json` is read by this suite and by the Rust
@@ -12,6 +13,7 @@ import { hookMatchTarget } from "./events"
 const TABLE = path.join(__dirname, "..", "..", "..", "hooks", "runner-conformance.json")
 
 interface Table {
+  permissionOutputs: { output: Record<string, unknown>; block: string | null }[]
   matchTargets: { event: string; input: Record<string, unknown>; target: string | null }[]
   timeouts: { name: string; async: boolean; configured: number | null; ms: number }[]
   cwd: { dirWithSpaces: string; command: { posix: string; windows: string }; missingFails: string }
@@ -26,6 +28,10 @@ interface Table {
 const table = JSON.parse(readFileSync(TABLE, "utf8")) as Table
 const windows = process.platform === "win32"
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+it.each(table.permissionOutputs)("reads permission output $output", ({ output, block }) => {
+  expect(parseZeroExitOutput(JSON.stringify(output)).block ?? null).toBe(block)
+})
 
 describe("runner conformance: match targets", () => {
   it.each(table.matchTargets.map((c) => [c.event, c.input, c.target] as const))(

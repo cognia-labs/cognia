@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { EventEmitter } from "node:events"
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { ChildProcess } from "node:child_process"
@@ -148,6 +148,24 @@ function fakeChild(): ChildProcess {
   return child
 }
 
+describe("runCommandHandler (stream decoding)", () => {
+  it.each([
+    [0, { additionalContext: "检查通过 🚀" }],
+    [2, { block: "权限不足 🔒" }],
+  ] as const)("keeps split UTF-8 characters intact on exit %i", async (code, expected) => {
+    const child = fakeChild()
+    const outcome = runCommandHandler("check", { payloadJson: "{}", spawn: () => child })
+    const out = Buffer.from(JSON.stringify({ additionalContext: "检查通过 🚀" }))
+    const err = Buffer.from("权限不足 🔒\nmore")
+    for (let i = 0; i < out.length; i++) {
+      child.stdout!.emit("data", out.subarray(i, i + 1))
+      if (i < err.length) child.stderr!.emit("data", err.subarray(i, i + 1))
+    }
+    child.emit("close", code, null)
+    await expect(outcome).resolves.toEqual(expected)
+  })
+})
+
 describe("runCommandHandler (cancellation)", () => {
   it("starts nothing for a run cancelled before it began", async () => {
     const spawn = jest.fn<ChildProcess, Parameters<HookSpawn>>(() => fakeChild())
@@ -185,6 +203,66 @@ describe("runCommandHandler (spawn failures)", () => {
 })
 
 describe("runCommandDetached", () => {
+  const posix = process.platform === "win32" ? it.skip : it
+  posix.each(["complete", "timeout", "cancel"])(
+    "keeps ownership after the shell exits until its background task ends (%s)",
+    async (mode) => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), "hooks-kernel-background-"))
+      const controller = new AbortController()
+      const failures: string[] = []
+      const settlements: boolean[] = []
+      let finish!: () => void
+      const done = new Promise<void>((resolve) => (finish = resolve))
+      try {
+        runCommandDetached("(sleep 0.4; echo done > finished) & exit 0", {
+          cwd: dir,
+          payloadJson: "{}",
+          timeout: mode === "timeout" ? 0.15 : 3,
+          signal: controller.signal,
+          onFailure: (message) => failures.push(message),
+          onSettled: () => {
+            settlements.push(existsSync(path.join(dir, "finished")))
+            finish()
+          },
+        })
+        await new Promise((resolve) => setTimeout(resolve, 75))
+        expect(settlements).toEqual([])
+        if (mode === "cancel") controller.abort()
+        await done
+        if (mode !== "complete") await new Promise((resolve) => setTimeout(resolve, 550))
+        expect(settlements).toEqual([mode === "complete"])
+        expect(existsSync(path.join(dir, "finished"))).toBe(mode === "complete")
+        expect(failures).toEqual(
+          mode === "complete"
+            ? []
+            : [
+                mode === "cancel"
+                  ? "async hook was cancelled"
+                  : "async hook did not finish within 150 ms",
+              ]
+        )
+      } finally {
+        controller.abort()
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it("settles without spawning after cancellation", () => {
+    const spawn = jest.fn(() => fakeChild())
+    const onSettled = jest.fn()
+    const controller = new AbortController()
+    controller.abort()
+    expect(
+      runCommandDetached("x", { payloadJson: "{}", signal: controller.signal, spawn, onSettled })
+    ).toEqual({
+      failure: "aborted",
+      warning: "hook was cancelled",
+    })
+    expect(spawn).not.toHaveBeenCalled()
+    expect(onSettled).toHaveBeenCalledTimes(1)
+  })
+
   it("returns at once and still pipes the payload", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "hooks-kernel-async-"))
     const out = path.join(dir, "payload.json")

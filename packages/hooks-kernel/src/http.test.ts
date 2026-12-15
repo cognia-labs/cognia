@@ -66,6 +66,26 @@ describe("runHttpHandler", () => {
     ).toEqual({ warning: "hook endpoint answered HTTP 503", failure: "http-status" })
   })
 
+  it("preserves the error status when the endpoint does not finish its error body", async () => {
+    const cancel = jest.fn()
+    const { impl } = fakeFetch(async (_url, init) => {
+      const body = new ReadableStream({
+        start(controller) {
+          init.signal?.addEventListener("abort", () => controller.error(new Error("timeout")))
+        },
+        cancel,
+      })
+      return new Response(body, { status: 503 })
+    })
+    const result = await runHttpHandler("https://hooks.example/x", {
+      payloadJson: "{}",
+      timeout: 0.05,
+      fetch: impl,
+    })
+    expect(result).toEqual({ warning: "hook endpoint answered HTTP 503", failure: "http-status" })
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
   it("names an unreachable endpoint", async () => {
     const { impl } = fakeFetch(async () => {
       throw new TypeError("fetch failed")

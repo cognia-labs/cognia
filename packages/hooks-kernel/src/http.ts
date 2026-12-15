@@ -38,9 +38,12 @@ export async function runHttpHandler(url: string, opts: RunHttpOptions): Promise
       signal: controller.signal,
     }
     const res = await (opts.fetch ? opts.fetch(url, init) : fetch(url, init))
-    const body = await res.text()
-    if (!res.ok) return hookFailure.httpStatus(res.status)
-    return parseZeroExitOutput(body)
+    if (!res.ok) {
+      // The status is final even when the server stalls or drops its error body.
+      void res.body?.cancel().catch(() => {})
+      return hookFailure.httpStatus(res.status)
+    }
+    return parseZeroExitOutput(await res.text())
   } catch (e) {
     if (outer?.aborted) return hookFailure.aborted()
     if (controller.signal.aborted) return hookFailure.timeout(timeoutMs)

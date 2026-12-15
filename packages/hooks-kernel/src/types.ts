@@ -74,6 +74,7 @@ export interface HookOutcome extends HookOutput {
    * decision.
    */
   permissionDecision?: "ask" | "allow" | "defer"
+  permissionDecisionReason?: string
   sdkOutput?: HookOutput
   pluginResult?: Record<string, unknown>
   output?: string

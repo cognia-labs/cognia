@@ -5,6 +5,7 @@ import {
   hookEntryIds,
   skippedBecause,
   type HookEntryAudit,
+  type HookTimings,
   type HookUnmatchedBy,
 } from "./entry-audit"
 import { handlerForEvent, timeoutBlocksEvent, usesNarrowExactSet } from "./events"
@@ -89,21 +90,27 @@ export interface RunHookGroupsOptions {
    */
   execute: (
     handler: HookHandler | null | undefined,
-    entry: { group: HookGroup; policy: HandlerPolicy; entryId?: string }
+    entry: { group: HookGroup; policy: HandlerPolicy; entryId?: string; timings?: HookTimings }
   ) => Promise<HookOutcome> | HookOutcome
   /** The entry's policy, decided by where it came from (D04). */
   policyOf: (handler: HookHandler | null | undefined, group: HookGroup) => HandlerPolicy
   /**
    * One record per entry of `groups` for this fire (F09): unmatched, skipped
    * or ran, under the entry's stable id; with the entry's outcome once it
-   * applied, for a caller that reports its text.
+   * applied, for a caller that reports its text. The zero-based position in
+   * config order lets a caller assemble the records after the fold.
    */
-  onEntry?: (record: HookEntryAudit, outcome?: HookOutcome) => void
+  onEntry?: (record: HookEntryAudit, outcome: HookOutcome | undefined, position: number) => void
   /**
    * What the entry point lets a hook change on this event (its capability
    * cell's effects, {@link entryEffect}); omitted, every decision is applied.
    */
   effects?: readonly string[]
+  /** IDs computed before an SDK splits a single event into per-group callbacks. */
+  entryIds?: string[][]
+  supportsDefer?: boolean
+  /** Apply the runner's output policy before attributing effects. */
+  finalizeDecision?: (decision: HookDecision) => HookDecision
   now?: () => number
 }
 
@@ -118,8 +125,9 @@ export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDec
   const now = opts.now ?? Date.now
   const pending: Promise<HookOutcome>[] = []
   const onEntry = opts.onEntry
+  const audits: { record: HookEntryAudit; position: number }[] = []
   // Only worth hashing for a caller that records entries.
-  const ids = onEntry ? hookEntryIds(opts.eventName, opts.groups) : []
+  const ids = onEntry ? (opts.entryIds ?? hookEntryIds(opts.eventName, opts.groups)) : []
   const entryOf = (group: HookGroup, handler: HookHandler | null | undefined) => ({
     event: opts.eventName,
     ...(group.source ? { source: group.source } : {}),
@@ -128,6 +136,7 @@ export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDec
       ? { handlerType: handler.type }
       : {}),
   })
+  let position = 0
   for (const [groupIndex, group] of opts.groups.entries()) {
     if (!group || typeof group !== "object") continue
     const handlers = Array.isArray(group.hooks) ? group.hooks : []
@@ -139,21 +148,29 @@ export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDec
       opts.toolKind
     )
     if (excludedBy) {
-      handlers.forEach((handler, handlerIndex) =>
-        onEntry?.({
-          entryId: ids[groupIndex]?.[handlerIndex] ?? "",
-          ...entryOf(group, handler),
-          stage: "unmatched",
-          unmatchedBy: excludedBy,
-        })
-      )
+      if (onEntry)
+        handlers.forEach((handler, handlerIndex) =>
+          onEntry(
+            {
+              entryId: ids[groupIndex]?.[handlerIndex] ?? "",
+              ...entryOf(group, handler),
+              stage: "unmatched",
+              unmatchedBy: excludedBy,
+            },
+            undefined,
+            position++
+          )
+        )
       continue
     }
     for (const [handlerIndex, handler] of handlers.entries()) {
+      const entryPosition = position++
       const entryId = ids[groupIndex]?.[handlerIndex] ?? ""
       const policy = opts.policyOf(handler, group)
       const effective =
         handler && typeof handler === "object" ? handlerForEvent(opts.eventName, handler) : handler
+      const slot = pending.length
+      const timings: HookTimings | undefined = onEntry ? {} : undefined
       const startedAt = now()
       // A managed scope that could not be read blocks every action it could
       // have guarded; only the merge can place this handler (`source` is
@@ -161,11 +178,19 @@ export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDec
       const managedFailure = group.source === "managed" && handler?.type === MANAGED_FAILURE_HANDLER
       pending.push(
         Promise.resolve()
-          .then(() =>
-            managedFailure
-              ? { block: String(handler?.reason ?? "Managed settings could not be used") }
-              : opts.execute(effective, { group, policy, ...(entryId ? { entryId } : {}) })
-          )
+          .then((): HookOutcome | Promise<HookOutcome> => {
+            if (managedFailure)
+              return { block: String(handler.reason ?? "Managed settings could not be used") }
+            if (group.source === "builtin" && handler?.type === "builtin-unavailable") {
+              return { failure: "unavailable", warning: String(handler.reason) }
+            }
+            return opts.execute(effective, {
+              group,
+              policy,
+              ...(timings ? { timings } : {}),
+              ...(entryId ? { entryId } : {}),
+            })
+          })
           .then(
             (raw) => raw ?? {},
             (error: unknown) => hookFailure.crash(errorMessage(error))
@@ -184,9 +209,13 @@ export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDec
             if (onEntry) {
               const skipped = skippedBecause(outcome)
               const result = entryResult(outcome, isDetachedHandler(handler))
-              onEntry(
-                {
+              const handlerResult = entryResult(merged, isDetachedHandler(handler))
+              audits[slot] = {
+                position: entryPosition,
+                record: {
                   entryId,
+                  ...timings,
+                  ...(handlerResult !== result ? { handlerResult } : {}),
                   ...entryOf(group, handler),
                   ...(skipped
                     ? { stage: "skipped", skippedBecause: skipped }
@@ -196,13 +225,78 @@ export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDec
                   // A fenced guard still blocks: what it decided is its effect.
                   effect: entryEffect(result, opts.effects),
                 },
-                outcome
-              )
+              }
             }
             return outcome
           })
       )
     }
   }
-  return foldOutcomes(await Promise.all(pending))
+  const outcomes = await Promise.all(pending)
+  const folded = foldOutcomes(outcomes, opts.supportsDefer)
+  const decision = opts.finalizeDecision?.(folded) ?? folded
+  if (onEntry) {
+    // Only the prefix through the first block contributes. Within that
+    // prefix, the final writer of each mutation and strongest permission win.
+    let lastInput = -1
+    let lastOutput = -1
+    let permission = -1
+    let block = -1
+    for (const [index, outcome] of outcomes.entries()) {
+      if (outcome.updatedInput !== undefined) lastInput = index
+      if (outcome.updatedToolOutput !== undefined) lastOutput = index
+      if (
+        permission < 0 &&
+        outcome.permissionDecision === decision.permissionDecision &&
+        decision.permissionDecision !== undefined
+      )
+        permission = index
+      if (outcome.block !== undefined) {
+        block = index
+        break
+      }
+    }
+    // Post-tool blocks can carry feedback alongside the output. A denied
+    // pre-tool call, however, consumes neither its rewrite nor its context.
+    const projectedBlock = decision.block !== undefined && folded.block === undefined
+    const rejectsInput =
+      decision.block !== undefined &&
+      (opts.eventName === "PreToolUse" ||
+        opts.eventName === "PreModelSwitch" ||
+        opts.eventName === "UserPromptSubmit") &&
+      entryEffect("blocked", opts.effects) === "applied"
+    for (const [index, { record, position }] of audits.entries()) {
+      if (projectedBlock) record.finalResult = "blocked"
+      const outcome = outcomes[index]!
+      const discarded =
+        projectedBlock || (rejectsInput && index !== block) || (block >= 0 && index > block)
+      const rewrites = index === lastInput || index === lastOutput
+      const lostVote =
+        (record.result === "asked" ||
+          record.result === "allowed" ||
+          record.result === "deferred") &&
+        (index !== permission || block >= 0)
+      const lostRewrite = record.result === "rewrote" && !rewrites
+      if (discarded) {
+        if (record.effect === "applied") record.effect = "observed"
+      } else if (lostVote || lostRewrite) {
+        // One handler may contribute both a vote and a mutation. Attribute the
+        // surviving change, retaining the handler's original result for traces.
+        const surviving = rewrites
+          ? "rewrote"
+          : outcome.additionalContext !== undefined
+            ? "context"
+            : undefined
+        if (surviving) {
+          record.handlerResult ??= record.result
+          record.result = surviving
+          record.effect = entryEffect(surviving, opts.effects)
+        } else {
+          record.effect = "observed"
+        }
+      }
+      onEntry(record, outcome, position)
+    }
+  }
+  return decision
 }

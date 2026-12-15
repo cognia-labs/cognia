@@ -20,17 +20,19 @@
  */
 import type { HookFailureKind, HookGroup, HookHandler, HookOutcome, HookSource } from "./types"
 
-const FNV_OFFSET = BigInt("0xcbf29ce484222325")
-const FNV_PRIME = BigInt("0x100000001b3")
-const MASK_64 = BigInt("0xffffffffffffffff")
-
 /** FNV-1a 64 over the UTF-8 bytes of `text`, as 16 lowercase hex digits. */
 export function fnv1a64Hex(text: string): string {
-  let hash = FNV_OFFSET
+  // The prime is 2^40 + 435. Two 32-bit words keep each product exact
+  // (below 2^42) without allocating BigInts for every byte of every audit.
+  let high = 0xcbf29ce4
+  let low = 0x84222325
   for (const byte of new TextEncoder().encode(text)) {
-    hash = ((hash ^ BigInt(byte)) * FNV_PRIME) & MASK_64
+    low = (low ^ byte) >>> 0
+    const product = low * 435
+    high = (high * 435 + (low << 8) + Math.floor(product / 2 ** 32)) >>> 0
+    low = product >>> 0
   }
-  return hash.toString(16).padStart(16, "0")
+  return high.toString(16).padStart(8, "0") + low.toString(16).padStart(8, "0")
 }
 
 /**
@@ -117,8 +119,31 @@ export type HookEntryResult =
 /** Whether an entry's decision took effect where the event ran. */
 export type HookEntryEffect = "applied" | "observed" | "none"
 
+/** Monotonic durations measured by the runner, never supplied by a handler. */
+export interface HookTimings {
+  /** Synchronous spawn call only, excluding child execution. */
+  spawnMs?: number
+  budgetWaitMs?: number
+  pluginRoundTripMs?: number
+  /** Shared by the fire. The sidecar checks before dispatch, the CLI on first use. */
+  trustCheckMs?: number
+}
+
+export function hookTimingsOf(record: HookTimings): HookTimings {
+  const timings: HookTimings = {}
+  for (const key of ["spawnMs", "budgetWaitMs", "pluginRoundTripMs", "trustCheckMs"] as const) {
+    const value = record[key]
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) timings[key] = value
+  }
+  return timings
+}
+
 /** One entry, one fire. */
-export interface HookEntryAudit {
+export interface HookEntryAudit extends HookTimings {
+  /** The fully projected fire blocked, superseding this entry's own decision. */
+  finalResult?: "blocked"
+  /** Before policy, when it differs from the effective result. */
+  handlerResult?: HookEntryResult
   entryId: string
   event: string
   stage: "unmatched" | "skipped" | "ran"
@@ -155,7 +180,7 @@ export function entryResult(outcome: HookOutcome, detached: boolean): HookEntryR
   if (outcome.updatedInput !== undefined || outcome.updatedToolOutput !== undefined)
     return "rewrote"
   if (outcome.additionalContext !== undefined) return "context"
-  return "none"
+  return outcome.warning ? "failed" : "none"
 }
 
 /**

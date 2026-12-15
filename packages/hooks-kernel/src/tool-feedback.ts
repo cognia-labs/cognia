@@ -28,6 +28,7 @@ export function piiSafeHookDecision(decision: HookDecision | null): HookDecision
   const safe: HookDecision = { ...decision, warnings: decision.warnings.map(redactHookText) }
   const visible = {
     block: decision.block,
+    permissionDecisionReason: decision.permissionDecisionReason,
     additionalContext: decision.additionalContext,
     updatedInput: decision.updatedInput,
     updatedToolOutput: decision.updatedToolOutput,
@@ -37,6 +38,8 @@ export function piiSafeHookDecision(decision: HookDecision | null): HookDecision
     : {
         ...safe,
         block: HOOK_PII_BLOCK_REASON,
+        permissionDecisionReason: undefined,
+        sdkOutput: undefined,
         additionalContext: undefined,
         updatedInput: undefined,
         updatedToolOutput: undefined,

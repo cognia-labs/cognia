@@ -71,7 +71,11 @@ export function extractDecision(value: unknown): HookOutcome {
         "hook returned permissionDecision=deny"
       return out
     }
-    if (low === "ask" || low === "allow" || low === "defer") out.permissionDecision = low
+    if (low === "ask" || low === "allow" || low === "defer") {
+      out.permissionDecision = low
+      const reason = strField("permissionDecisionReason")
+      if (reason !== undefined) out.permissionDecisionReason = reason
+    }
   }
 
   const decision = strField("decision")
@@ -131,9 +135,18 @@ const PERMISSION_RANK: Record<NonNullable<HookOutcome["permissionDecision"]>, nu
 
 export function mergeOutcome(
   dec: HookDecision,
-  outcome: HookOutcome | null | undefined
+  outcome: HookOutcome | null | undefined,
+  supportsDefer = true
 ): HookDecision {
   if (!outcome) return dec
+  const vote =
+    !supportsDefer && outcome.permissionDecision === "defer"
+      ? undefined
+      : outcome.permissionDecision
+  const wins =
+    vote !== undefined &&
+    (dec.permissionDecision === undefined ||
+      PERMISSION_RANK[vote] > PERMISSION_RANK[dec.permissionDecision])
   if (outcome.warning) dec.warnings.push(outcome.warning)
   if (outcome.sdkOutput) {
     const previous = dec.sdkOutput ?? {}
@@ -173,12 +186,26 @@ export function mergeOutcome(
   if (outcome.updatedToolOutput !== undefined) dec.updatedToolOutput = outcome.updatedToolOutput
   // Claude Code's precedence across hooks: deny (a block, above) > defer >
   // ask > allow. A hook that names no decision never adds one.
+  if (wins) {
+    dec.permissionDecision = vote
+    const reason =
+      outcome.permissionDecisionReason ??
+      outcome.sdkOutput?.hookSpecificOutput?.permissionDecisionReason
+    if (reason !== undefined) dec.permissionDecisionReason = reason
+    else delete dec.permissionDecisionReason
+  }
+  // The reason belongs to the winning vote. A later handler can add SDK
+  // fields without changing the permission or borrowing another vote's text.
+  const specific = dec.sdkOutput?.hookSpecificOutput
   if (
-    outcome.permissionDecision !== undefined &&
-    (dec.permissionDecision === undefined ||
-      PERMISSION_RANK[outcome.permissionDecision] > PERMISSION_RANK[dec.permissionDecision])
+    specific &&
+    (dec.permissionDecision !== undefined || outcome.permissionDecision === "defer")
   ) {
-    dec.permissionDecision = outcome.permissionDecision
+    const reason = dec.permissionDecisionReason
+    if (dec.permissionDecision !== undefined) specific.permissionDecision = dec.permissionDecision
+    else delete specific.permissionDecision
+    if (reason !== undefined) specific.permissionDecisionReason = reason
+    else delete specific.permissionDecisionReason
   }
   return dec
 }
@@ -188,11 +215,14 @@ export function mergeOutcome(
  * the first block: nothing a later handler produced may still mutate or add
  * context to an action that is not going to happen.
  */
-export function foldOutcomes(outcomes: readonly (HookOutcome | null | undefined)[]): HookDecision {
+export function foldOutcomes(
+  outcomes: readonly (HookOutcome | null | undefined)[],
+  supportsDefer = true
+): HookDecision {
   const dec = emptyDecision()
   for (const outcome of outcomes) {
     if (dec.block !== undefined) break
-    mergeOutcome(dec, outcome)
+    mergeOutcome(dec, outcome, supportsDefer)
   }
   return dec
 }

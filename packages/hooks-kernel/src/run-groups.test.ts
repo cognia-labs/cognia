@@ -44,6 +44,42 @@ const cmd = (command: string, extra: Partial<HookHandler> = {}): HookHandler => 
   ...extra,
 })
 
+it("reports each entry's config position even when it misses or settles out of order", async () => {
+  const entries: string[] = []
+  const { decision } = run(
+    [{ hooks: [cmd("first"), cmd("second")] }, { matcher: "Read", hooks: [cmd("third")] }],
+    {},
+    {
+      onEntry: (record, _outcome, index) => {
+        entries[index] = record.stage
+      },
+    }
+  )
+  await decision
+  expect(entries).toEqual(["ran", "ran", "unmatched"])
+})
+
+it("keeps an unavailable bundled guard in the managed failure policy", async () => {
+  const { decision, started, records } = run(
+    [
+      {
+        source: "builtin",
+        origin: "builtin:command-auth-gate",
+        hooks: [{ type: "builtin-unavailable", reason: "Node.js unavailable" }],
+      },
+    ],
+    {},
+    { policyOf: () => ({ policyClass: "managed", failClosed: false }) }
+  )
+  expect((await decision).block).toContain("Node.js unavailable")
+  expect(started).toEqual([])
+  expect(records[0]).toMatchObject({
+    stage: "skipped",
+    skippedBecause: "unavailable",
+    result: "blocked",
+  })
+})
+
 describe("groupsForEvent", () => {
   it("keeps only groups that hold a handler", () => {
     const groups = groupsForEvent(
@@ -275,6 +311,45 @@ describe("runHookGroups entry records (F09)", () => {
     ])
   })
 
+  it("distinguishes a policy block from a handler decision and superseded approvals", async () => {
+    const { records } = await entries(
+      [{ hooks: [cmd("approve"), cmd("broken"), cmd("late")] }],
+      {
+        approve: { permissionDecision: "allow" },
+        broken: hookFailure.timeout(50),
+        late: { block: "later" },
+      },
+      { policyOf: () => ({ policyClass: "managed", failClosed: false }) }
+    )
+    expect(records).toMatchObject([
+      { result: "allowed", effect: "observed" },
+      { handlerResult: "failed", result: "blocked", effect: "applied" },
+      { result: "blocked", effect: "observed" },
+    ])
+  })
+
+  it("reports a warning-only model failure when the policy blocks", async () => {
+    const { records } = await entries(
+      [{ hooks: [cmd("model")] }],
+      { model: { warning: "model produced no result" } },
+      { policyOf: () => ({ policyClass: "managed", failClosed: false }) }
+    )
+    expect(records[0]).toMatchObject({ handlerResult: "failed", result: "blocked" })
+  })
+
+  it("credits the last rewrite and the strongest permission in configuration order", async () => {
+    const { records } = await entries(
+      [{ hooks: [cmd("first"), cmd("next"), cmd("ask"), cmd("allow")] }],
+      {
+        first: { updatedInput: {} },
+        next: { updatedInput: {} },
+        ask: { permissionDecision: "ask" },
+        allow: { permissionDecision: "allow" },
+      }
+    )
+    expect(records.map((r) => r.effect)).toEqual(["observed", "applied", "applied", "observed"])
+  })
+
   it("records what a guard that could not run decided", async () => {
     const { records } = await entries([{ hooks: [cmd("fenced")] }], {
       fenced: fencedHookOutcome("PreToolUse", "command"),
@@ -312,4 +387,53 @@ describe("runHookGroups entry records (F09)", () => {
     const { decision } = run([{ hooks: [cmd("a")] }], { a: { block: "no" } })
     expect((await decision).block).toBe("no")
   })
+})
+
+it("only credits the deny on a blocked tool, but preserves post-tool feedback", async () => {
+  const groups = [{ hooks: [cmd("rewrite"), cmd("context"), cmd("deny")] }]
+  const answers = {
+    rewrite: { updatedInput: { x: 2 } },
+    context: { additionalContext: "a" },
+    deny: { block: "no" },
+  }
+  const pre = run(groups, answers)
+  await pre.decision
+  expect(pre.records.map((r) => r.effect)).toEqual(["observed", "observed", "applied"])
+  const post = run(groups, answers, { eventName: "PostToolUse" })
+  await post.decision
+  expect(post.records[1]?.effect).toBe("applied")
+})
+
+it("ignores defer only on a runner without a resume path", async () => {
+  const groups = [{ hooks: [cmd("first"), cmd("next")] }]
+  const answers = {
+    first: { permissionDecision: "ask" },
+    next: { permissionDecision: "defer" },
+  } as const
+  const host = run(groups, answers, { supportsDefer: false })
+  expect((await host.decision).permissionDecision).toBe("ask")
+  expect(host.records.map((r) => r.effect)).toEqual(["applied", "observed"])
+  expect((await run(groups, answers).decision).permissionDecision).toBe("defer")
+})
+
+it("credits a surviving mutation or context even when the accompanying vote loses", async () => {
+  const { decision, records } = run(
+    [{ hooks: [cmd("first"), cmd("second"), cmd("third")] }],
+    {
+      first: { permissionDecision: "defer", updatedInput: { msg: "fresh" } },
+      second: { permissionDecision: "allow", additionalContext: "context" },
+      third: { permissionDecision: "ask" },
+    },
+    { supportsDefer: false }
+  )
+  expect(await decision).toMatchObject({
+    permissionDecision: "ask",
+    updatedInput: { msg: "fresh" },
+    additionalContext: "context",
+  })
+  expect(records).toMatchObject([
+    { handlerResult: "deferred", result: "rewrote", effect: "applied" },
+    { handlerResult: "allowed", result: "context", effect: "applied" },
+    { result: "asked", effect: "applied" },
+  ])
 })

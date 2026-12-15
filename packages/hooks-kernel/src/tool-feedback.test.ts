@@ -61,3 +61,21 @@ describe("appendHookFeedback", () => {
     expect(appendHookFeedback(undefined, "note")).toBe("null\n\nnote")
   })
 })
+
+it("drops both copies of a sensitive permission reason from a gated decision", () => {
+  const reason = "alice@example.com"
+  const safe = piiSafeHookDecision({
+    warnings: [],
+    permissionDecision: "ask",
+    permissionDecisionReason: reason,
+    sdkOutput: {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "ask",
+        permissionDecisionReason: reason,
+      },
+    },
+  })
+  expect(safe?.block).toBe(HOOK_PII_BLOCK_REASON)
+  expect(JSON.stringify(safe)).not.toContain(reason)
+})

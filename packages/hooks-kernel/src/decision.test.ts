@@ -152,3 +152,29 @@ describe("foldOutcomes", () => {
     expect(foldOutcomes([null, undefined, { additionalContext: "x" }]).additionalContext).toBe("x")
   })
 })
+
+it("keeps the winning permission and its reason together in either order", () => {
+  const vote = (permissionDecision: string, permissionDecisionReason?: string) =>
+    extractDecision({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision,
+        permissionDecisionReason,
+      },
+    })
+  const ask = vote("ask", "first")
+  const allow = vote("allow", "second")
+  for (const order of [
+    [ask, allow],
+    [allow, ask],
+  ]) {
+    expect(foldOutcomes(order).sdkOutput?.hookSpecificOutput).toMatchObject({
+      permissionDecision: "ask",
+      permissionDecisionReason: "first",
+    })
+  }
+  expect(
+    foldOutcomes([allow, { permissionDecision: "ask" }]).sdkOutput?.hookSpecificOutput
+      ?.permissionDecisionReason
+  ).toBeUndefined()
+})
