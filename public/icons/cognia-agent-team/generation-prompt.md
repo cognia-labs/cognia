@@ -1,5 +1,31 @@
 # Generation prompt
 
+## 2026-12-12 production direction
+
+Follow `style-spec.json` and the manifest order. Use the current Cognia
+portrait, pearl hair, cyan halo, cool reflections and warm rim light. Distinguish
+roles by outfit, gesture and one oversized piece of equipment. Render on
+transparent ground and review the cutout against magenta.
+
+- Coordinator: confident captain in navy cape with gold epaulets directing a circle of linked blue stars
+- Researcher: studious scientist in white lab coat, round glasses, golden magnifying glass
+- Coder: indigo hoodie, mechanical keyboard, mint glowing angle brackets
+- Designer: purple artist beret, rainbow swatch fan, smile
+- Planner: cream blazer, coral calendar notebook and pen
+- Data analyst: teal visor glasses, blue rising bar graph with arrow
+- Writer: burgundy capelet, ivory paper and gold feather quill
+- Browser scout: blue explorer hat, brass compass and binoculars
+- Workflow engineer: amber engineering goggles above bangs, three linked lilac cubes
+- Memory archivist: olive cardigan, cream ribbon and pile of antique books
+- Security guardian: knightly blue armoured shoulder guard, large teal shield
+- Reviewer: red reading glasses, cream clipboard with bold mint check
+- Operator: orange high visibility work jacket with navy trim, metallic wrench
+- Translator: lilac scarf and two large colorful interlocking conversation bubbles
+- Creative agent: star hair ornament, celestial purple cloak, radiant golden shooting star
+- General assistant: blue bow, sailor uniform, smiling and waving, holding cyan diamond crystal
+
+## Earlier prompts and copy references
+
 Built-in image generation was used with `public/icons/icon-512.png` as the strict
 identity reference and `assets/icons/cognia-mobile-spots/raw/cognia-chibi-companion.png`
 as the chibi simplification reference.

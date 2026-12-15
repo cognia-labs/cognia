@@ -1,32 +1,20 @@
-# PWA icons
+# Cognia app artwork
 
-Wave 4 / ADR-0026 — referenced by `app/manifest.ts` and the Web App Manifest.
+The full-bleed portrait in `src-tauri/icons/icon.png` is the 1024×1024
+master. Keep the headset and blue halo within the frame. At 48 px and
+below, crop more closely around the eyes and headset before downsizing.
 
-## Current state
+- `public/manifest.webmanifest` references `icon-192.png` and `icon-512.png` with rounded
+  transparent corners. `icon-512-maskable.png` centers a circular 400 px
+  portrait on an opaque 512 px midnight canvas.
+- `app/` and `docs/app/` use matching 180 px Apple icons and multi-size
+  favicons. The desktop ICO and ICNS include their own smaller renditions.
+  The monochrome macOS tray follows the orbital C in `lib/tray/icon-builder.ts`.
+- iOS uses the opaque master and centers `mobile/resources/splash.png` on
+  the launch canvas. See `mobile/scripts/configure-ios-project.mjs`.
+- Android uses separate legacy, round and adaptive foreground icons. Match
+  the launch background to `#01061E`. Keep the named paths in
+  `drawable/cognia_launch_art.xml` in sync with the Android 12 animation.
 
-Production PNG icons rasterised from `mobile/resources/splash.png` — the
-single source shared with the desktop (`src-tauri/icons/`) and Android
-(`mobile/android/.../mipmap-*`) icon sets:
-
-- `icon-192.png` — 192×192, standard purpose
-- `icon-512.png` — 512×512, standard purpose
-- `icon-512-maskable.png` — 512×512, maskable (the splash has an opaque
-  near-black border, so it satisfies the maskable safe-zone requirement)
-
-The Apple Touch Icon (`app/apple-icon.png`, 180×180) and favicon
-(`app/favicon.ico`) are served via the Next.js file conventions, so no
-`<link>` wiring is needed in `app/layout.tsx`.
-
-## Regenerating
-
-All icon sets are produced from the one source by the Tauri CLI (it bundles
-its own image processing — no `sharp`/`resvg` needed):
-
-```bash
-# Desktop set + Android mipmaps (under src-tauri/icons/android, then copied
-# into the Capacitor project) + iOS appiconset:
-pnpm tauri icon mobile/resources/splash.png
-
-# Web PNG sizes for this directory + the Apple Touch Icon:
-pnpm tauri icon mobile/resources/splash.png -p 192 -p 512 -p 180
-```
+For character illustrations, use the transparent masters in
+`assets/icons/` and the matching WebP files under this directory.

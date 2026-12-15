@@ -6,12 +6,12 @@ expressions, and compact props to distinguish Agent Team roles.
 
 ## Deliverables
 
-- `../../../assets/icons/cognia-agent-team/raw/concept-sheet.png` — approved 4×4
+- `../../../assets/icons/cognia-agent-team/raw/concept-sheet.png` — historical 4×4
   source concept on grey
 - `../../../assets/icons/cognia-agent-team/contact-sheet-transparent.png` —
   production 4×4 transparent sheet, 2048×2048
 - `../../../assets/icons/cognia-agent-team/png/*.png` — 16 transparent 512×512 PNG master avatars (outside `public/`)
-- `webp/*.webp` — 16 transparent 512×512 WebP runtime avatars (`cwebp -q 88 -alpha_q 90 -m 6`)
+- `webp/*.webp` — 16 transparent 320×320 WebP runtime avatars (quality 88, alpha quality 90)
 - `../../../assets/icons/cognia-agent-team/qa/contact-sheet-magenta.png` —
   contrast-background cutout QA
 - `icon-manifest.json` — stable IDs, bilingual labels, and grid order
@@ -23,7 +23,7 @@ Only runtime WebP paths remain in this directory.
 
 ## Recommended use
 
-Use WebP in the application when supported and PNG as the compatibility source.
+Use WebP in the application and PNG for authoring and QA.
 Render avatars at 48px or larger; the costume and prop details become difficult to
 read below 40px. Keep the files transparent and let the consuming UI provide the
 avatar background, border, presence indicator, or team colour.

@@ -1,5 +1,15 @@
 # Cognia campaign poster prompts
 
+## 2026-12-12 production direction
+
+For each brief below, illustrate a matched pair of square scenes in
+midnight and morning light. Preserve the silver-haired companion, cyan halo,
+winged headset and navy tailoring. Use a starry sky and gold accents at night,
+white arches, wisteria and warm rim light by day. Compose each 1024×1536
+poster with the original copy typeset separately above and below the artwork.
+
+## Earlier prompts and copy references
+
 Generated with the built-in image generation tool using
 `public/icons/icon-512.png` as the strict identity reference.
 

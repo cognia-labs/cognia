@@ -2,22 +2,34 @@
      role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif">
   <title id="title">Cognia — conversations, tools, and workflows</title>
   <desc id="desc">An AI workspace built around Claude Code, available on desktop, mobile, and web. Conceptual chat-to-workflow illustration.</desc>
-  <rect x="0" y="0" width="1200" height="404" rx="24" fill="#101B30" stroke="none"/>
-  <text x="64" y="68" font-size="22" font-weight="600" fill="#74E2D5" text-anchor="start">CLAUDE CODE · DESKTOP AI WORKSPACE</text>
+  <defs>
+    <linearGradient id="hero-sky" x2="100%" y2="45%">
+      <stop stop-color="#07112E"/>
+      <stop offset=".58" stop-color="#102455"/>
+      <stop offset="1" stop-color="#202C67"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1200" height="404" rx="24" fill="url(#hero-sky)" stroke="none"/>
+  <g transform="translate(700 176)" fill="#8CEAFF">
+    <ellipse rx="71" ry="18" transform="rotate(-18)" fill="none" stroke="#81CBFF" stroke-opacity=".54" stroke-width="1.5" stroke-dasharray="95 7 24 6"/>
+    <path d="M0 -29 Q3 -3 23 0 Q3 3 0 29 Q-3 3 -23 0 Q-3 -3 0 -29Z"/>
+    <path fill="#FFD8AB" d="M37 -16 Q38 -8 44 -7 Q38 -6 37 2 Q36 -6 30 -7 Q36 -8 37 -16Z"/>
+  </g>
+  <text x="64" y="68" font-size="22" font-weight="600" fill="#74E2FF" text-anchor="start">CLAUDE CODE · DESKTOP AI WORKSPACE</text>
   <text x="58" y="182" font-size="112" font-weight="750" fill="#F3F6FF" text-anchor="start">Cognia</text>
   <text x="64" y="244" font-size="30" font-weight="500" fill="#F3F6FF" text-anchor="start">Conversations. Tools. Workflows.</text>
-  <text x="64" y="287" font-size="25" font-weight="400" fill="#A8B8D1" text-anchor="start">One workspace, across your devices.</text>
-  <text x="64" y="350" font-size="21" font-weight="600" fill="#A5B7FF" text-anchor="start">DESKTOP  /  MOBILE  /  WEB</text>
+  <text x="64" y="287" font-size="25" font-weight="400" fill="#BCCFEB" text-anchor="start">One workspace, across your devices.</text>
+  <text x="64" y="350" font-size="21" font-weight="600" fill="#B6C3FF" text-anchor="start">DESKTOP  /  MOBILE  /  WEB</text>
   <g id="workspace-map">
-  <rect x="810" y="64" width="314" height="240" rx="18" fill="#192840" stroke="none"/>
-  <path d="M810 123h314" fill="none" stroke="#32445F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="838" y="104" font-size="20" font-weight="600" fill="#A8B8D1" text-anchor="start">COGNIA WORKSPACE</text>
-  <g transform="translate(841 155)" fill="none" stroke="#74E2D5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect width="60" height="42" rx="10"/><path d="M14 42v12l16-12M14 14h30M14 26h19"/></g>
-  <g transform="translate(1005 155)" fill="none" stroke="#A5B7FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="20" rx="5"/><rect x="42" y="36" width="20" height="20" rx="5"/><path d="M20 10h30v26M10 20v26h32"/></g>
-  <path d="M917 177h65m-8-8 8 8-8 8" fill="none" stroke="#A8B8D1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="810" y="64" width="314" height="240" rx="18" fill="#172D59" stroke="#395587"/>
+  <path d="M810 123h314" fill="none" stroke="#405A88" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="838" y="104" font-size="20" font-weight="600" fill="#BCCFEB" text-anchor="start">COGNIA WORKSPACE</text>
+  <g transform="translate(841 155)" fill="none" stroke="#74E2FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect width="60" height="42" rx="10"/><path d="M14 42v12l16-12M14 14h30M14 26h19"/></g>
+  <g transform="translate(1005 155)" fill="none" stroke="#B6C3FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="20" rx="5"/><rect x="42" y="36" width="20" height="20" rx="5"/><path d="M20 10h30v26M10 20v26h32"/></g>
+  <path d="M917 177h65m-8-8 8 8-8 8" fill="none" stroke="#BCCFEB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="841" y="251" font-size="24" font-weight="600" fill="#F3F6FF" text-anchor="start">Ask</text>
   <text x="1005" y="251" font-size="24" font-weight="600" fill="#F3F6FF" text-anchor="start">Build</text>
-  <path d="M885 304v34h184v-34" fill="none" stroke="#50658A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="979" y="370" font-size="20" font-weight="400" fill="#A8B8D1" text-anchor="middle">Connected by context</text>
+  <path d="M885 304v34h184v-34" fill="none" stroke="#7198CA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="979" y="370" font-size="20" font-weight="400" fill="#BCCFEB" text-anchor="middle">Connected by context</text>
   </g>
 </svg>

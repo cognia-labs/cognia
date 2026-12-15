@@ -4,10 +4,9 @@
 // The whole app static export is uploaded to the Pages project so /share/view
 // can reuse the app runtime (A2UI renderer, Tailwind, Next client). Only the
 // viewer and /pair (browser pairing onboarding for relay remote access) are
-// meant to be public: every other route redirects to the viewer, while real
-// asset files (anything with an extension, plus /_next/*) serve straight
-// through. The /v1/* JSON API is intercepted upstream by the cognia-share
-// Worker's zone route, so it never reaches this function.
+// public pages. Assets and the iOS association are served directly. Other
+// routes redirect to the viewer. The cognia-share Worker's zone routes handle
+// the /v1/* JSON API and Android's assetlinks.json before they reach Pages.
 //
 // Inert outside Pages: Tauri/Capacitor serve the bundle over custom protocols
 // and `next dev` treats this as a plain public/ asset.
@@ -20,6 +19,24 @@ const sharePagesWorker = {
   fetch(request, env) {
     const url = new URL(request.url)
     const path = url.pathname
+    // The Android association has a dedicated zone route. Apple requests this
+    // extensionless URL from Pages and needs the JSON without a redirect.
+    if (path === "/.well-known/apple-app-site-association") {
+      if (request.method !== "GET" && request.method !== "HEAD")
+        return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } })
+      const appID = env.SHARE_IOS_APPLICATION_ID
+      if (!/^[A-Z0-9]{10}\.com\.cognia\.mobile$/.test(appID))
+        return new Response(null, { status: 404 })
+      const components = ["/pair", "/pair/", "/share/view", "/share/view/"].map((path) => ({
+        "/": path,
+      }))
+      return new Response(
+        request.method === "HEAD"
+          ? null
+          : JSON.stringify({ applinks: { details: [{ appIDs: [appID], components }] } }),
+        { headers: { "Content-Type": "application/json" } }
+      )
+    }
     // `/pair/` is the pairing page under its non-canonical spelling. Send it
     // to `/pair` with its query; the browser carries the `#payload=` fragment
     // (lib/qr/pair-link.ts) across the redirect.

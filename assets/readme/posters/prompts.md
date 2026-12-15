@@ -1,5 +1,15 @@
 # Cognia poster series
 
+## 2026-12-12 production direction
+
+Compose the four 1024×1536 posters with the Chinese copy below.
+Set the two headline lines in navy and sapphire above the artwork.
+Use the chibi companion at a floating laptop, meeting her reflection,
+connecting workflow tiles and linking devices. Keep the entire laptop,
+both faces and both screens visible. Export PNG and WebP from each layout.
+
+## Earlier prompts and copy references
+
 Created with the built-in `image_gen` tool. Four portrait concept posters, with PNG originals and WebP distribution copies. Original source artwork remains unchanged.
 
 ## 01-workspace

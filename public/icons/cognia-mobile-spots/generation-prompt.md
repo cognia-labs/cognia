@@ -1,5 +1,14 @@
 # Generation prompt
 
+## 2026-12-12 production direction
+
+Use `public/icons/icon-512.png` for identity and `style-spec.json` for
+palette and proportions. Render each subject from the manifest on transparent
+ground. Give each feature one large, saturated prop, an expressive pose and
+a clear silhouette. Check both the face and prop at 28 px on light and dark.
+
+## Earlier prompts and copy references
+
 Use case: stylized-concept  
 Asset type: one 4×4 source sheet for a cohesive set of chibi anime mobile feature spot icons after local slicing  
 Input images: Image 1 is the Cognia app icon and defines the companion's identity, hair, eyes, futuristic outfit, ear-device, cyan diamond pendant, and technology halo. Image 2 is a style and proportion reference only; use its cute super-deformed chibi proportions, soft emotional face, simplified anime linework, and compact pose language, but do not copy that character or scene.

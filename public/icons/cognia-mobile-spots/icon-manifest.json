@@ -93,417 +93,436 @@
     {
       "position": 1,
       "name": "chat",
-      "metaphor": "the companion happily holding one small speech bubble"
+      "metaphor": "Bright turquoise chat balloon with three white dots, joyful smile",
+      "source": "png/chat.png"
     },
     {
       "position": 2,
       "name": "workflows",
-      "metaphor": "the companion linking three glowing nodes with one finger"
+      "metaphor": "Violet three linked rounded cube workflow nodes, focused",
+      "source": "png/workflows.png"
     },
     {
       "position": 3,
       "name": "discover",
-      "metaphor": "the companion peeking through a small compass ring"
+      "metaphor": "gold and teal compass rose, inquisitive",
+      "source": "png/discover.png"
     },
     {
       "position": 4,
       "name": "profile",
-      "metaphor": "the companion smiling and waving with one hand"
+      "metaphor": "Coral scarf, waving tiny open hand beside face and winking",
+      "source": "png/profile.png"
     },
     {
       "position": 5,
       "name": "agent-teams",
-      "metaphor": "the companion standing with two tiny holographic teammate silhouettes"
+      "metaphor": "three multicolored tiny team robots grouped in arms",
+      "source": "png/agent-teams.png"
     },
     {
       "position": 6,
       "name": "digital-twin",
-      "metaphor": "the companion facing a small mirrored hologram of herself"
+      "metaphor": "mini holographic translucent sky blue identical twin companion",
+      "source": "png/digital-twin.png"
     },
     {
       "position": 7,
       "name": "skills",
-      "metaphor": "the companion proudly holding a glowing faceted skill gem"
+      "metaphor": "bright gold four-pointed magic star wand, excited",
+      "source": "png/skills.png"
     },
     {
       "position": 8,
       "name": "browser",
-      "metaphor": "the companion leaning over a tiny browser window with a cursor"
+      "metaphor": "aqua browser window with navy cursor arrow",
+      "source": "png/browser.png"
     },
     {
       "position": 9,
       "name": "canvas",
-      "metaphor": "the companion drawing one cyan curve on a small floating artboard"
+      "metaphor": "rainbow artist palette and brush, paint beret",
+      "source": "png/canvas.png"
     },
     {
       "position": 10,
       "name": "scheduler",
-      "metaphor": "the companion checking a tiny calendar and clock"
+      "metaphor": "yellow twin bell alarm clock",
+      "source": "png/scheduler.png"
     },
     {
       "position": 11,
       "name": "goals",
-      "metaphor": "the companion aiming one small arrow at a target"
+      "metaphor": "coral bullseye with golden arrow center",
+      "source": "png/goals.png"
     },
     {
       "position": 12,
       "name": "memory",
-      "metaphor": "the companion gently holding a glowing brain-shaped memory cloud"
+      "metaphor": "glowing lilac brain, eyes gently closed",
+      "source": "png/memory.png"
     },
     {
       "position": 13,
       "name": "terminal",
-      "metaphor": "the companion typing at a tiny floating terminal window"
+      "metaphor": "navy terminal screen with mint prompt chevron",
+      "source": "png/terminal.png"
     },
     {
       "position": 14,
       "name": "connectors",
-      "metaphor": "the companion joining two small cable plugs together"
+      "metaphor": "two interlocking green and blue connection plugs",
+      "source": "png/connectors.png"
     },
     {
       "position": 15,
       "name": "device-sync",
-      "metaphor": "the companion standing between a phone and monitor with sync arrows"
+      "metaphor": "a violet phone and cyan tablet with curved sync arrows",
+      "source": "png/device-sync.png"
     },
     {
       "position": 16,
       "name": "secure-backup",
-      "metaphor": "the companion hugging a small shield with a cloud emblem"
+      "metaphor": "teal cloud with golden padlock",
+      "source": "png/secure-backup.png"
     },
     {
       "name": "templates",
-      "metaphor": "TEMPLATE LIBRARY: holds an open archive folder containing three layered cyan-edged blueprint cards with abstract geometric layouts.",
-      "source": "raw/expansion/templates.png"
+      "metaphor": "stacked cream and purple page templates",
+      "source": "png/templates.png"
     },
     {
       "name": "plugins",
-      "metaphor": "PLUGIN EXTENSIONS: holds two interlocking cyan and navy puzzle pieces, delighted focused face.",
-      "source": "raw/expansion/plugins.png"
+      "metaphor": "large lime-green jigsaw puzzle piece",
+      "source": "png/plugins.png"
     },
     {
       "name": "inbox",
-      "metaphor": "INBOX: collects a glowing envelope into a small navy inbox tray.",
-      "source": "raw/expansion/inbox.png"
+      "metaphor": "gold inbox tray with a white envelope",
+      "source": "png/inbox.png"
     },
     {
       "name": "devices",
-      "metaphor": "PAIRED DEVICES: holds a smartphone beside a miniature tablet with matching cyan diamond status lights.",
-      "source": "raw/expansion/devices.png"
+      "metaphor": "pair of overlapping cobalt tablet and phone",
+      "source": "png/devices.png"
     },
     {
       "name": "subscription",
-      "metaphor": "SUBSCRIPTION: proudly holds a small navy membership pass with a cyan diamond seal and one tiny star.",
-      "source": "raw/expansion/subscription.png"
+      "metaphor": "a premium golden crown with a blue diamond",
+      "source": "png/subscription.png"
     },
     {
       "name": "cloud-account",
-      "metaphor": "CLOUD ACCOUNT: gently hugs one small white cloud containing a cyan user silhouette badge.",
-      "source": "raw/expansion/cloud-account.png"
+      "metaphor": "turquoise cloud with round person silhouette badge",
+      "source": "png/cloud-account.png"
     },
     {
       "name": "remote-sessions",
-      "metaphor": "REMOTE SESSIONS: uses a tiny floating monitor connected by a cyan beam to a small remote cursor orb.",
-      "source": "raw/expansion/remote-sessions.png"
+      "metaphor": "purple laptop with bold white diagonal arrow",
+      "source": "png/remote-sessions.png"
     },
     {
       "name": "appearance",
-      "metaphor": "APPEARANCE: holds a compact artist palette of cyan, lavender and navy swatches with one small brush.",
-      "source": "raw/expansion/appearance.png"
+      "metaphor": "rainbow paint roller, winking",
+      "source": "png/appearance.png"
     },
     {
       "name": "notifications",
-      "metaphor": "NOTIFICATIONS: rings a small cyan-edged notification bell with two tiny motion sparkles.",
-      "source": "raw/expansion/notifications.png"
+      "metaphor": "golden notification bell, surprised",
+      "source": "png/notifications.png"
     },
     {
       "name": "preferences",
-      "metaphor": "PREFERENCES: adjusts a compact translucent panel showing three simple slider knobs.",
-      "source": "raw/expansion/preferences.png"
+      "metaphor": "aqua round gear",
+      "source": "png/preferences.png"
     },
     {
       "name": "presets",
-      "metaphor": "PRESETS: holds one bookmarked stack of configuration cards with a luminous star seal.",
-      "source": "raw/expansion/presets.png"
+      "metaphor": "three coral horizontal slider controls",
+      "source": "png/presets.png"
     },
     {
       "name": "speech",
-      "metaphor": "SPEECH: speaks toward a small cyan microphone with a short abstract audio waveform.",
-      "source": "raw/expansion/speech.png"
+      "metaphor": "lavender vintage microphone with notes, singing",
+      "source": "png/speech.png"
     },
     {
       "name": "artifacts",
-      "metaphor": "ARTIFACTS: presents a luminous glass cube containing a miniature geometric document and prism.",
-      "source": "raw/expansion/artifacts.png"
+      "metaphor": "floating blue prism crystal cube",
+      "source": "png/artifacts.png"
     },
     {
       "name": "providers",
-      "metaphor": "AI PROVIDERS: holds a cyan key beside a single small neural-chip hub, key and hub forming one compact prop.",
-      "source": "raw/expansion/providers.png"
+      "metaphor": "three colorful blue-violet stacked server layers",
+      "source": "png/providers.png"
     },
     {
       "name": "model-catalog",
-      "metaphor": "MODEL CATALOG: examines an open catalog box of three tiny differently shaped neural chips.",
-      "source": "raw/expansion/model-catalog.png"
+      "metaphor": "open indigo model case with colorful geometric shapes",
+      "source": "png/model-catalog.png"
     },
     {
       "name": "ocr",
-      "metaphor": "OCR: scans a paper with abstract dark bars using a luminous cyan rectangular scanner frame.",
-      "source": "raw/expansion/ocr.png"
+      "metaphor": "paper sheet with green scanning brackets and horizontal blue beam",
+      "source": "png/ocr.png"
     },
     {
       "name": "computer-use",
-      "metaphor": "COMPUTER USE: operates a miniature desktop monitor with one prominent cyan mouse pointer.",
-      "source": "raw/expansion/computer-use.png"
+      "metaphor": "large mint computer mouse with cable and bold cursor",
+      "source": "png/computer-use.png"
     },
     {
       "name": "workspace",
-      "metaphor": "WORKSPACE: opens a navy project folder containing tiny branching folder tabs.",
-      "source": "raw/expansion/workspace.png"
+      "metaphor": "small open ivory laptop with a blue workspace screen, glasses",
+      "source": "png/workspace.png"
     },
     {
       "name": "issues",
-      "metaphor": "ISSUE TRACKER: checks a small kanban board of three columns with one prominent diamond task card.",
-      "source": "raw/expansion/issues.png"
+      "metaphor": "red cartoon bug with exclamation badge",
+      "source": "png/issues.png"
     },
     {
       "name": "issue-projects",
-      "metaphor": "PROJECTS: proudly holds a small cyan rocket beside a compact milestone flag.",
-      "source": "raw/expansion/issue-projects.png"
+      "metaphor": "purple kanban board with orange and mint cards",
+      "source": "png/issue-projects.png"
     },
     {
       "name": "source-control",
-      "metaphor": "SOURCE CONTROL: presents a glowing forked branch diagram with three round commit nodes.",
-      "source": "raw/expansion/source-control.png"
+      "metaphor": "large coral branching git nodes",
+      "source": "png/source-control.png"
     },
     {
       "name": "command-history",
-      "metaphor": "COMMAND HISTORY: rolls open a compact terminal scroll with abstract dash marks and a clock badge.",
-      "source": "raw/expansion/command-history.png"
+      "metaphor": "indigo terminal screen with gold rewind arrow",
+      "source": "png/command-history.png"
     },
     {
       "name": "instructions",
-      "metaphor": "INSTRUCTIONS: reads a luminous rolled instruction scroll with abstract geometric checklist marks.",
-      "source": "raw/expansion/instructions.png"
+      "metaphor": "cream clipboard with mint checkmarks and pencil",
+      "source": "png/instructions.png"
     },
     {
       "name": "subagents",
-      "metaphor": "SUBAGENTS: directs two tiny cyan holographic helper orbs connected by a branching command line.",
-      "source": "raw/expansion/subagents.png"
+      "metaphor": "two tiny flying purple helper drones, laughing",
+      "source": "png/subagents.png"
     },
     {
       "name": "mcp",
-      "metaphor": "MCP TOOLS: connects a small tool socket to a compact three-layer server block using a cyan cable.",
-      "source": "raw/expansion/mcp.png"
+      "metaphor": "white interlocking loop cable and orange plug",
+      "source": "png/mcp.png"
     },
     {
       "name": "external-agents",
-      "metaphor": "EXTERNAL AGENTS: shakes a tiny robotic helper hand emerging from a cyan-edged portal.",
-      "source": "raw/expansion/external-agents.png"
+      "metaphor": "mini visiting silver astronaut robot with green visor",
+      "source": "png/external-agents.png"
     },
     {
       "name": "slash-commands",
-      "metaphor": "SLASH COMMANDS: points at one large luminous slash-shaped command wand above a tiny command tile.",
-      "source": "raw/expansion/slash-commands.png"
+      "metaphor": "azure beveled key with large white slash glyph",
+      "source": "png/slash-commands.png"
     },
     {
       "name": "network",
-      "metaphor": "NETWORK: holds a small router with a cyan antenna and three connected orbiting nodes.",
-      "source": "raw/expansion/network.png"
+      "metaphor": "turquoise globe with orbital network links",
+      "source": "png/network.png"
     },
     {
       "name": "hooks",
-      "metaphor": "EVENT HOOKS: catches a glowing event orb with a small hook-shaped cable ending in a trigger spark.",
-      "source": "raw/expansion/hooks.png"
+      "metaphor": "yellow curved hook carrying a code block",
+      "source": "png/hooks.png"
     },
     {
       "name": "chat-templates",
-      "metaphor": "CHAT TEMPLATES: holds a stack of three blank speech-bubble cards secured with a cyan bookmark.",
-      "source": "raw/expansion/chat-templates.png"
+      "metaphor": "two stacked lavender speech bubbles with small gold star",
+      "source": "png/chat-templates.png"
     },
     {
       "name": "characters",
-      "metaphor": "CHARACTERS: holds a small friendly theatrical persona mask beside her own unobscured face.",
-      "source": "raw/expansion/characters.png"
+      "metaphor": "a tiny plush version of herself hugging a pink heart",
+      "source": "png/characters.png"
     },
     {
       "name": "teams",
-      "metaphor": "CHARACTER TEAMS: arranges three small distinct persona portrait badges into a compact semicircle.",
-      "source": "raw/expansion/teams.png"
+      "metaphor": "three linked round teal people silhouettes, cheerful",
+      "source": "png/teams.png"
     },
     {
       "name": "agent-modes",
-      "metaphor": "AGENT MODES: turns a small selector dial with three geometric mode symbols.",
-      "source": "raw/expansion/agent-modes.png"
+      "metaphor": "two contrasting theatrical masks coral and blue",
+      "source": "png/agent-modes.png"
     },
     {
       "name": "a2ui",
-      "metaphor": "MINI APPS: presents a floating mini application window containing three large colorful geometric widgets.",
-      "source": "raw/expansion/a2ui.png"
+      "metaphor": "floating cyan modular UI board with vivid colored tiles",
+      "source": "png/a2ui.png"
     },
     {
       "name": "eval",
-      "metaphor": "EVALUATION: holds a grading clipboard with a large cyan checkmark and three small score diamonds.",
-      "source": "raw/expansion/eval.png"
+      "metaphor": "gold certificate seal with a green tick",
+      "source": "png/eval.png"
     },
     {
       "name": "maintenance",
-      "metaphor": "DATABASE MAINTENANCE: repairs a small three-layer database cylinder using a compact wrench.",
-      "source": "raw/expansion/maintenance.png"
+      "metaphor": "large silver wrench with coral grip, goggles",
+      "source": "png/maintenance.png"
     },
     {
       "name": "storage",
-      "metaphor": "STORAGE: hugs a small navy storage drive with a cyan status light and a simple segmented capacity gauge.",
-      "source": "raw/expansion/storage.png"
+      "metaphor": "violet stacked cylindrical database",
+      "source": "png/storage.png"
     },
     {
       "name": "memory-settings",
-      "metaphor": "MEMORY SETTINGS: carefully adjusts a tiny gear attached to a glowing memory crystal.",
-      "source": "raw/expansion/memory-settings.png"
+      "metaphor": "pink glowing brain with blue gear",
+      "source": "png/memory-settings.png"
     },
     {
       "name": "about",
-      "metaphor": "ABOUT: presents a small luminous diamond emblem on an open palm with a curious friendly expression.",
-      "source": "raw/expansion/about.png"
+      "metaphor": "a blue information badge with white lowercase i",
+      "source": "png/about.png"
     },
     {
       "name": "help",
-      "metaphor": "HELP: reads an open guidebook with a luminous cyan question-mark-shaped bookmark, no other text.",
-      "source": "raw/expansion/help.png"
+      "metaphor": "open mint help book with yellow question mark",
+      "source": "png/help.png"
     },
     {
       "name": "feedback",
-      "metaphor": "FEEDBACK: drops a small speech-bubble card into a compact feedback box.",
-      "source": "raw/expansion/feedback.png"
+      "metaphor": "red handheld megaphone, excited",
+      "source": "png/feedback.png"
     },
     {
       "name": "device-info",
-      "metaphor": "DEVICE INFORMATION: inspects a small microchip with a magnifying monocle held in one hand.",
-      "source": "raw/expansion/device-info.png"
+      "metaphor": "blue smartphone with white info circle",
+      "source": "png/device-info.png"
     },
     {
       "name": "logs",
-      "metaphor": "LOGS: examines a scrolling cyan-edged paper strip of abstract event bars and dots.",
-      "source": "raw/expansion/logs.png"
+      "metaphor": "unfurling cream receipt scroll with dark horizontal lines",
+      "source": "png/logs.png"
     },
     {
       "name": "diagnostics",
-      "metaphor": "DIAGNOSTICS: holds a small diagnostic monitor with a clear pulse waveform and one repair probe.",
-      "source": "raw/expansion/diagnostics.png"
+      "metaphor": "teal heart monitor with large pulse waveform",
+      "source": "png/diagnostics.png"
     },
     {
       "name": "fleet",
-      "metaphor": "AGENT FLEET: directs a compact group of three small floating monitor drones from a controller.",
-      "source": "raw/expansion/fleet.png"
+      "metaphor": "three small hovering cobalt spaceships in formation",
+      "source": "png/fleet.png"
     },
     {
       "name": "servers",
-      "metaphor": "SERVERS: hugs a small navy server rack with three cyan status lights.",
-      "source": "raw/expansion/servers.png"
+      "metaphor": "dark navy server rack with mint status lights",
+      "source": "png/servers.png"
     },
     {
       "name": "pet",
-      "metaphor": "DESKTOP PET: cuddles a tiny round original navy-and-white robotic pet with cyan diamond eyes, no animal features on the girl.",
-      "source": "raw/expansion/pet.png"
+      "metaphor": "cuddling little fluffy white kitten",
+      "source": "png/pet.png"
     },
     {
       "name": "agent-runs",
-      "metaphor": "AGENT RUNS: holds a compact progress board with three stacked tracks and a cyan play triangle.",
-      "source": "raw/expansion/agent-runs.png"
+      "metaphor": "big glowing green play button, dynamic running pose",
+      "source": "png/agent-runs.png"
     },
     {
       "name": "sites",
-      "metaphor": "WEBSITES: presents a small floating webpage panel over a tiny cyan globe.",
-      "source": "raw/expansion/sites.png"
+      "metaphor": "colorful peach browser window with globe",
+      "source": "png/sites.png"
     },
     {
       "name": "integrations",
-      "metaphor": "INTEGRATIONS: connects three distinct geometric service tiles into one small glowing hub.",
-      "source": "raw/expansion/integrations.png"
+      "metaphor": "turquoise and yellow linked chain pieces",
+      "source": "png/integrations.png"
     },
     {
       "name": "bots",
-      "metaphor": "BOTS: gently pats a tiny friendly round robot with a speech-bubble antenna.",
-      "source": "raw/expansion/bots.png"
+      "metaphor": "one friendly round mint bot with antenna",
+      "source": "png/bots.png"
     },
     {
       "name": "performance",
-      "metaphor": "PERFORMANCE: monitors a compact speedometer with a cyan needle and a small upward graph.",
-      "source": "raw/expansion/performance.png"
+      "metaphor": "blue speedometer with vivid orange needle",
+      "source": "png/performance.png"
     },
     {
       "name": "usage-cost",
-      "metaphor": "USAGE AND COST: counts three small cyan tokens beside a compact bar chart.",
-      "source": "raw/expansion/usage-cost.png"
+      "metaphor": "gold coins beside purple rising bars",
+      "source": "png/usage-cost.png"
     },
     {
       "name": "tools",
-      "metaphor": "TOOLS: opens a tiny toolkit containing a wrench, a stylus and a glowing gear.",
-      "source": "raw/expansion/tools.png"
+      "metaphor": "open orange tool chest with screwdriver and wrench",
+      "source": "png/tools.png"
     },
     {
       "name": "sidebar",
-      "metaphor": "SIDEBAR LAYOUT: arranges a miniature application panel with a clearly highlighted vertical navigation rail.",
-      "source": "raw/expansion/sidebar.png"
+      "metaphor": "mini laptop window with light blue highlighted sidebar",
+      "source": "png/sidebar.png"
     },
     {
       "name": "shortcuts",
-      "metaphor": "KEYBOARD SHORTCUTS: taps a tiny keyboard with two oversized glowing cyan keycaps.",
-      "source": "raw/expansion/shortcuts.png"
+      "metaphor": "oversize purple keyboard key with bent return arrow",
+      "source": "png/shortcuts.png"
     },
     {
       "name": "gateway",
-      "metaphor": "GATEWAY: opens a small geometric archway with a cyan data beam passing through.",
-      "source": "raw/expansion/gateway.png"
+      "metaphor": "glowing turquoise dimensional portal archway",
+      "source": "png/gateway.png"
     },
     {
       "name": "webhooks",
-      "metaphor": "WEBHOOKS: dispatches a small glowing envelope along a curved arrow into a tiny receiver.",
-      "source": "raw/expansion/webhooks.png"
+      "metaphor": "coral webhook symbol of three connected circular terminals",
+      "source": "png/webhooks.png"
     },
     {
       "name": "pro-ide",
-      "metaphor": "CODE EDITOR: holds a miniature split-pane code editor with abstract colored code bars and a cyan cursor.",
-      "source": "raw/expansion/pro-ide.png"
+      "metaphor": "dark code editor panel with mint angle brackets, glasses",
+      "source": "png/pro-ide.png"
     },
     {
       "name": "lsp",
-      "metaphor": "LANGUAGE SERVICES: inspects a small code tile with a magnifier highlighting a single glowing symbol.",
-      "source": "raw/expansion/lsp.png"
+      "metaphor": "gold lightbulb with code chevrons",
+      "source": "png/lsp.png"
     },
     {
       "name": "security",
-      "metaphor": "SECURITY: guards a small luminous cyan padlock on a navy shield.",
-      "source": "raw/expansion/security.png"
+      "metaphor": "teal shield with golden padlock, serious",
+      "source": "png/security.png"
     },
     {
       "name": "workspace-trust",
-      "metaphor": "WORKSPACE TRUST: stamps a prominent cyan checkmark seal onto a small project folder.",
-      "source": "raw/expansion/workspace-trust.png"
+      "metaphor": "navy briefcase with green check seal",
+      "source": "png/workspace-trust.png"
     },
     {
       "name": "sandbox",
-      "metaphor": "SANDBOX: holds a transparent protective cube containing a tiny terminal tile.",
-      "source": "raw/expansion/sandbox.png"
+      "metaphor": "aqua translucent protective cube surrounding a bright orange block",
+      "source": "png/sandbox.png"
     },
     {
       "name": "image-catalog",
-      "metaphor": "IMAGE LIBRARY: fans out three small cyan-bordered picture cards showing simple mountains, moon and stars.",
-      "source": "raw/expansion/image-catalog.png"
+      "metaphor": "stacked landscape print cards with mountain and sun",
+      "source": "png/image-catalog.png"
     },
     {
       "name": "updates",
-      "metaphor": "UPDATES: lifts a small software package cube wrapped in a circular upward cyan arrow.",
-      "source": "raw/expansion/updates.png"
+      "metaphor": "blue circular update arrows, wink",
+      "source": "png/updates.png"
     },
     {
       "name": "harness-evolution",
-      "metaphor": "HARNESS EVOLUTION: holds a glowing cyan DNA double helix between her hands with two tiny sparkles.",
-      "source": "raw/expansion/harness-evolution.png"
+      "metaphor": "a luminous mint seedling sprouting from a cobalt microchip, awed",
+      "source": "png/harness-evolution.png"
     }
   ],
   "version": 3,
   "coverage": {
     "mobileEntries": {
+      "join-invitation": "inbox",
+      "organization-people": "security",
+      "organization-workspaces": "servers",
       "profile": "profile",
       "subscription": "subscription",
       "cloud-account": "cloud-account",
@@ -595,6 +614,11 @@
       "me": "profile"
     },
     "desktopSettings": {
+      "team-files": "storage",
+      "artifact-apps": "artifacts",
+      "retrieval": "discover",
+      "organization-people": "security",
+      "organization-workspaces": "servers",
       "account": "profile",
       "subscription": "subscription",
       "usage-cost": "usage-cost",

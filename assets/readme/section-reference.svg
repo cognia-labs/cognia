@@ -2,9 +2,21 @@
      role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif">
   <title id="title">Find your way around</title>
   <desc id="desc">Configuration · project layout · conventions</desc>
-  <rect x="0" y="0" width="1200" height="128" rx="24" fill="#101B30" stroke="none"/>
-  <text x="48" y="81" font-size="48" font-weight="650" fill="#A5B7FF" text-anchor="start">03</text>
+  <defs>
+    <linearGradient id="section-reference-sky" x2="100%" y2="45%">
+      <stop stop-color="#07112E"/>
+      <stop offset=".58" stop-color="#102455"/>
+      <stop offset="1" stop-color="#202C67"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1200" height="128" rx="24" fill="url(#section-reference-sky)" stroke="none"/>
+  <g transform="translate(960 54)" fill="#8CEAFF">
+    <ellipse rx="71" ry="18" transform="rotate(-18)" fill="none" stroke="#81CBFF" stroke-opacity=".54" stroke-width="1.5" stroke-dasharray="95 7 24 6"/>
+    <path d="M0 -29 Q3 -3 23 0 Q3 3 0 29 Q-3 3 -23 0 Q-3 -3 0 -29Z"/>
+    <path fill="#FFD8AB" d="M37 -16 Q38 -8 44 -7 Q38 -6 37 2 Q36 -6 30 -7 Q36 -8 37 -16Z"/>
+  </g>
+  <text x="48" y="81" font-size="48" font-weight="650" fill="#B6C3FF" text-anchor="start">03</text>
   <text x="148" y="57" font-size="31" font-weight="650" fill="#F3F6FF" text-anchor="start">Find your way around</text>
-  <text x="148" y="95" font-size="23" font-weight="400" fill="#A8B8D1" text-anchor="start">Configuration · project layout · conventions</text>
-  <g transform="translate(1080 36)" fill="none" stroke="#74E2D5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 0h32l16 16v42H6zM38 0v16h16M17 29h25M17 40h25M17 51h16"/></g>
+  <text x="148" y="95" font-size="23" font-weight="400" fill="#BCCFEB" text-anchor="start">Configuration · project layout · conventions</text>
+  <g transform="translate(1080 36)" fill="none" stroke="#74E2FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 0h32l16 16v42H6zM38 0v16h16M17 29h25M17 40h25M17 51h16"/></g>
 </svg>

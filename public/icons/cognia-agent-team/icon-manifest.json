@@ -14,7 +14,7 @@
     },
     "webp": {
       "directory": "webp",
-      "size": 512,
+      "size": 320,
       "transparent": true,
       "lossless": false,
       "quality": 88

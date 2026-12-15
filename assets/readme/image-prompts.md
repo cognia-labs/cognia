@@ -1,5 +1,16 @@
 # README illustration prompts
 
+## 2026-12-12 production direction
+
+Use the Cognia companion from `public/icons/icon-512.png` in chibi proportions.
+Keep her sapphire eyes, silver hair, cyan headset, halo and diamond pendant.
+The 3:1 cover pairs the workspace cutout with a navy orbital backdrop.
+For the three 2:1 feature scenes, use a sunlit glass workshop with wisteria,
+warm rim light and lavender shadows. Keep the memory pane, workflow tiles
+and connected devices legible at half-column width. Export as WebP.
+
+## Earlier prompts and copy references
+
 Generated with the built-in `image_gen` tool. These are conceptual illustrations, not product screenshots. Original application artwork remains unchanged; README outputs use WebP encoding.
 
 ## workspace-cover.webp

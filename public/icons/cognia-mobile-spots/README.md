@@ -1,15 +1,12 @@
 # Cognia mobile spot icons
 
-This folder contains 82 project-matched chibi anime feature illustrations: the
-original 16 icons, 65 additions generated on 2026-09-27, and the Harness Evolution
-icon added on 2026-10-22. The original assets are preserved. Use these for feature
-cards, onboarding, and empty states at 48 px or larger; keep Lucide for compact
-16–24 px controls. Main navigation and
-the settings sidebar also offer these illustrations at 28 px, with an ordinary
-Lucide alternative.
+The 82 feature illustrations share a silver-haired companion, cool reflections
+and a warm rim light. Each pose foregrounds a feature prop. Check the 28 px
+navigation view as well as 48 px or larger cards and empty states.
+Keep Lucide for 16–24 px controls and the optional navigation style.
 
-`icon-manifest.json` maps all 60 mobile Me entries, 30 desktop navigation
-entries, and 66 desktop settings sections to an appropriate illustration.
+`icon-manifest.json` maps mobile entries, desktop navigation and settings
+sections to the illustrations.
 Related settings can share the same feature artwork. The 12 mobile home
 shortcuts are also mapped in `lib/shell/mobile-home-nav.ts`, with dedicated
 Inbox, Templates, Fleet, Servers, and Devices artwork.
@@ -36,20 +33,14 @@ their action glyphs.
 - `icon-manifest.json` records assets and coverage mappings. `grid` and
   `position` describe only the original 4×4 sheet. Each icon's `source` is
   relative to `sourceRoot`, which is resolved from this manifest's directory.
-- `generation-prompt.md` stores the original sheet prompt.
-- `expansion-prompts.json` stores the shared prompt, individual subjects,
-  reference, and built-in generation settings for the additions.
-- `../../../assets/icons/cognia-mobile-spots/raw/cognia-chibi-companion.png` is the
-  generated 4×4 source sheet.
-- `../../../assets/icons/cognia-mobile-spots/raw/expansion/*.png` preserves the
-  individual built-in image generation outputs.
-- `harness-evolution` adds a dedicated DNA-helix illustration using `png/chat.png`
-  as its identity/style reference, with PNG and lossless WebP runtime assets.
+- `generation-prompt.md` records the art direction. The original expansion prompts
+  and the `raw/` sheets under the source root are historical references.
+- `harness-evolution` uses a green seedling growing from a blue microchip.
 - `../../../assets/icons/cognia-mobile-spots/png/*.png` preserves the 512×512 transparent PNG masters outside `public/` (consumed by the sign-in icon generator and QA preview).
-- `webp/*.webp` contains the 512×512 transparent WebP runtime assets (`cwebp -q 88 -alpha_q 90 -m 6`) for all 82 icons.
+- `webp/*.webp` contains the 320×320 transparent WebP runtime assets (quality 88, alpha quality 90) for all 82 icons.
 - `../../../assets/icons/cognia-mobile-spots/qa/contact-sheet-magenta.png` is the
   contrasting-background QA sheet. The same directory's `expanded-light.png`,
-  `expanded-magenta.png`, and `expanded-dark-48.png` show the original 81 icons.
+  `expanded-magenta.png`, and `expanded-dark-48.png` show the expanded collection.
 - [Authoring preview](../../../assets/icons/cognia-mobile-spots/qa/index.html)
   previews the complete inventory on light, dark, and magenta
   backgrounds, with search and adjustable sizes.
