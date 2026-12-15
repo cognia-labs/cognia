@@ -40,18 +40,41 @@ function session(id: string, extra: Record<string, unknown> = {}) {
 afterEach(() => __resetAccountContentCipherForTesting())
 
 describe("capture before enrollment", () => {
-  it("records nothing while the database is not armed, and avoids re-probing on subsequent writes", async () => {
+  it("observes a peer's enrollment when an earlier disarmed write finishes probing late", async () => {
+    const a = await freshDb()
+    const b = await freshDb(a.name)
+    try {
+      await Promise.all([a.sessions.put(session("before")), arm(b)])
+      expect(await a.accountSyncState.get("capture")).toBeDefined()
+      await a.sessions.put(session("after"))
+      expect(await a.accountSyncOutbox.get(["sessions", "before"])).toBeUndefined()
+      expect(await a.accountSyncOutbox.get(["sessions", "after"])).toMatchObject({ deleted: false })
+    } finally {
+      b.close()
+      await a.delete()
+    }
+  })
+
+  it("shares a single enrollment read across writes in a disarmed transaction", async () => {
     const db = await freshDb()
-    // First write probes accountSyncState once and caches disarmed state.
+    // The first transaction does not determine enrollment for the next one.
     await db.sessions.put(session("s1"))
     expect(await db.accountSyncOutbox.count()).toBe(0)
     expect(await db.syncFieldClocks.count()).toBe(0)
-    // Subsequent writes stay completely out of side tables (no widening).
-    const txSpy = jest.spyOn(db, "transaction")
-    await db.sessions.put(session("s2"))
-    await db.sessions.update("s2", { title: "Updated" })
+    // A single state read covers the whole transaction.
+    const get = jest.spyOn(IDBObjectStore.prototype, "get")
+    try {
+      await db.transaction("rw", db.sessions, async () => {
+        await db.sessions.put(session("s2"))
+        await db.sessions.update("s2", { title: "Updated" })
+      })
+      expect(get.mock.contexts.filter((store) => store?.name === "accountSyncState")).toHaveLength(
+        1
+      )
+    } finally {
+      get.mockRestore()
+    }
     expect(await db.accountSyncOutbox.count()).toBe(0)
-    txSpy.mockRestore()
     // Arming the DB immediately wakes capture for subsequent writes.
     await arm(db)
     await db.sessions.put(session("s3"))
@@ -61,6 +84,24 @@ describe("capture before enrollment", () => {
 })
 
 describe("capture once armed", () => {
+  it("respects an explicit disarm following a pending source write", async () => {
+    const db = await freshDb()
+    try {
+      await arm(db)
+      await db.transaction("rw", db.sessions, db.accountSyncState, db.sessionList, async () => {
+        const [, projection] = await Promise.all([
+          db.sessions.put(session("one")),
+          db.sessionList.get("one"),
+          db.accountSyncState.delete("capture"),
+        ])
+        expect(projection).toMatchObject({ id: "one" })
+      })
+      expect(await db.accountSyncState.get("capture")).toBeUndefined()
+    } finally {
+      await db.delete()
+    }
+  })
+
   it("queues a new row's synced fields with one clock, and never its local ones", async () => {
     const db = await freshDb()
     await arm(db)
@@ -327,6 +368,68 @@ describe("capture once armed", () => {
 })
 
 describe("capture over an encrypted account database", () => {
+  it("commits concurrent writes to two encrypted stores and records both operations", async () => {
+    const name = "cognia-account-acct_order-stores"
+    activateAccountContentCipher(await AccountContentCipher.createForTesting("acct_order", name))
+    const db = await freshDb(name)
+    try {
+      await arm(db)
+      await db.transaction("rw", db.sessions, db.messages, async () => {
+        await Promise.all([
+          db.sessions.put(session("one")),
+          db.messages.put({ id: "two", sessionId: "one", role: "user", createdAt: 1, parts: [] }),
+        ])
+      })
+      expect(await db.accountSyncOutbox.count()).toBe(2)
+      expect(await db.sessions.get("one")).toBeDefined()
+      expect(await db.messages.get("two")).toBeDefined()
+    } finally {
+      await db.delete()
+    }
+  }, 5000)
+
+  it("orders requests across the database and transaction handles for one store", async () => {
+    const name = "cognia-account-acct_order-handles"
+    activateAccountContentCipher(await AccountContentCipher.createForTesting("acct_order", name))
+    const db = await freshDb(name)
+    try {
+      await arm(db)
+      await db.transaction("rw", db.sessions, async (tx) => {
+        const [, read] = await Promise.all([
+          db.sessions.put(session("one")),
+          tx.table("sessions").get("one"),
+        ])
+        expect(read).toMatchObject({ id: "one" })
+      })
+    } finally {
+      await db.delete()
+    }
+  })
+
+  it.each(["delete", "clear"] as const)(
+    "commits the final %s to the source, projection and outbox",
+    async (action) => {
+      const name = "cognia-account-acct_order-" + action
+      activateAccountContentCipher(await AccountContentCipher.createForTesting("acct_order", name))
+      const db = await freshDb(name)
+      try {
+        await arm(db)
+        await db.transaction("rw", db.sessions, async () => {
+          await Promise.all([
+            db.sessions.put(session("one")),
+            action === "delete" ? db.sessions.delete("one") : db.sessions.clear(),
+          ])
+        })
+        expect(await db.sessions.count()).toBe(0)
+        expect(await db.sessionList.count()).toBe(0)
+        expect(await db.accountSyncOutbox.get(["sessions", "one"])).toMatchObject({ deleted: true })
+        expect((await db.syncFieldClocks.get(["sessions", "one"]))?.tombstone).toBeDefined()
+      } finally {
+        await db.delete()
+      }
+    }
+  )
+
   it("sees plaintext rows and stores the clocks encrypted", async () => {
     const name = "cognia-account-acct_capture"
     activateAccountContentCipher(await AccountContentCipher.createForTesting("acct_capture", name))

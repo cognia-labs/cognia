@@ -17,6 +17,7 @@ import type { RegistryPin } from "@cognia/sync-protocol"
 import { laterPin } from "@cognia/sync-protocol"
 
 import {
+  AccountSyncCryptoError,
   importDeviceKeys,
   parseDeviceKeyMaterial,
   parseKeyChain,
@@ -85,16 +86,27 @@ export function __clearAccountSyncKeyCache(): void {
   for (const listener of cacheClearListeners) listener()
 }
 
+function parseStoredRecord(raw: string, label: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (value && typeof value === "object" && !Array.isArray(value))
+      return value as Record<string, unknown>
+  } catch {
+    // Report a domain error below without retaining secret material.
+  }
+  throw new AccountSyncCryptoError("bad_key_material", "the stored " + label + " is not readable")
+}
+
 function parsePin(raw: string | null): RegistryPin | null {
   if (!raw) return null
-  const value = JSON.parse(raw) as Partial<RegistryPin>
+  const value = parseStoredRecord(raw, "registry pin") as Partial<RegistryPin>
   if (
     typeof value.genesisHash !== "string" ||
     typeof value.hash !== "string" ||
     !Number.isSafeInteger(value.seq) ||
     !Number.isSafeInteger(value.epoch)
   ) {
-    throw new Error("the stored registry pin is not readable")
+    throw new AccountSyncCryptoError("bad_key_material", "the stored registry pin is not readable")
   }
   return value as RegistryPin
 }
@@ -126,7 +138,9 @@ export function createAccountSyncVault(
       }
       const cached = memory.get(cacheKey)
       if (cached?.raw === raw) return cached.keys
-      const keys = await importDeviceKeys(parseDeviceKeyMaterial(JSON.parse(raw)))
+      const keys = await importDeviceKeys(
+        parseDeviceKeyMaterial(parseStoredRecord(raw, "device key record"))
+      )
       memory.set(cacheKey, { raw, keys })
       return keys
     },
@@ -167,7 +181,20 @@ export function createAccountSyncVault(
     async loadRemoval() {
       assertAvailable()
       const raw = await store.load(key("removed"))
-      return raw ? (JSON.parse(raw) as RemovalRecord) : null
+      if (!raw) return null
+      const value = parseStoredRecord(raw, "removal record") as Partial<RemovalRecord>
+      if (
+        !Number.isSafeInteger(value.at) ||
+        !Number.isSafeInteger(value.seq) ||
+        typeof value.by !== "string" ||
+        !value.by
+      ) {
+        throw new AccountSyncCryptoError(
+          "bad_key_material",
+          "the stored removal record is not readable"
+        )
+      }
+      return value as RemovalRecord
     },
 
     async forgetDevice(removal) {

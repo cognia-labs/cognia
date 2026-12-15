@@ -1,6 +1,12 @@
 import "fake-indexeddb/auto"
 
-import { encodeHlc, signOp, type Op, type OpPayload } from "@cognia/sync-protocol"
+import {
+  encodeHlc,
+  signOp,
+  type ClockedValue,
+  type Op,
+  type OpPayload,
+} from "@cognia/sync-protocol"
 
 import { rotateKeys } from "../enrollment/manage"
 import { TEST_SPACE } from "../enrollment/test-support"
@@ -58,7 +64,7 @@ describe("applyBatches", () => {
         id: "s1",
         k: "upsert",
         f: { title: ["Plan", at(4_000)], workingDir: ["/elsewhere", at(4_000)] },
-        u: { future: [42, at(4_000)] },
+        u: { future: [42, at(4_000)], ["constructor"]: [12, at(4_000)] satisfies ClockedValue },
       },
       { hlc: { ms: 4_000, c: 0 } }
     )
@@ -69,7 +75,7 @@ describe("applyBatches", () => {
     const clocks = await a.db.syncFieldClocks.get(["sessions", "s1"])
     expect(clocks).toMatchObject({
       fields: { title: at(4_000) },
-      unknown: { future: [42, at(4_000)] },
+      unknown: { future: [42, at(4_000)], ["constructor"]: [12, at(4_000)] },
     })
     expect(clocks!.fields.workingDir).toBeUndefined()
     expect(await a.db.accountSyncOutbox.count()).toBe(0)
@@ -301,6 +307,51 @@ describe("applyBatches", () => {
       bio: "mine",
     })
     closeAll(devices)
+  })
+
+  it("avoids decoding future schema ops and drains eligible ops in bounded pages", async () => {
+    const { a, devices, depsFor, at, fromB } = await setup()
+    try {
+      const deps = await depsFor()
+      const future = await fromB(
+        { t: "sessions", id: "future", k: "upsert", f: { title: ["Future", at(1_000)] } },
+        { schemaVer: SYNC_SCHEMA_VERSION + 1 }
+      )
+      const inbox = a.db.accountSyncInbox
+      await inbox.bulkPut(
+        Array.from({ length: 1600 }, (_, i) => ({
+          serverSeq: i + 1,
+          receivedAt: NOW,
+          reason: "schema" as const,
+          op: future,
+        }))
+      )
+      const reads = jest.fn()
+      inbox.hook("reading", (row) => {
+        reads(row?.serverSeq)
+        return row
+      })
+      for (let i = 0; i < 3; i++) expect((await replayInbox(deps)).applied).toBe(0)
+      expect(reads).not.toHaveBeenCalled()
+      const pages = jest.spyOn(inbox, "bulkGet")
+      // Ops from a previous device identity now match this one and must be acknowledged.
+      await inbox.bulkPut(
+        Array.from({ length: 505 }, (_, i) => ({
+          serverSeq: 1601 + i,
+          receivedAt: NOW,
+          reason: "schema" as const,
+          op: { ...future, deviceId: deps.deviceId, schemaVer: (i % 2) + 1 },
+        }))
+      )
+      await replayInbox(deps)
+      expect(await inbox.count()).toBe(1600)
+      expect(pages.mock.calls.flatMap(([ids]) => ids)).toEqual(
+        Array.from({ length: 505 }, (_, i) => 1601 + i)
+      )
+      expect(pages.mock.calls.every(([ids]) => ids.length <= 250)).toBe(true)
+    } finally {
+      closeAll(devices)
+    }
   })
 
   it("parks ops from a newer schema or a newer epoch, and replays them once it can", async () => {

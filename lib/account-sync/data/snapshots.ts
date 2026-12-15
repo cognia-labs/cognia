@@ -126,13 +126,18 @@ export async function verifySnapshotManifest(
   if (!creator) {
     throw new SnapshotIntegrityError("snapshot creator is not in the verified device list")
   }
-  const pubKey = await importEcdsaPublicKey(fromBase64Url(creator.signPub))
-  const { sig, ...unsigned } = manifest
-  const ok = await ecdsaVerifyWithKey(
-    pubKey,
-    fromBase64Url(sig),
-    snapshotManifestSigningBytes(unsigned)
-  )
+  let ok = false
+  try {
+    const pubKey = await importEcdsaPublicKey(fromBase64Url(creator.signPub))
+    const { sig, ...unsigned } = manifest
+    ok = await ecdsaVerifyWithKey(
+      pubKey,
+      fromBase64Url(sig),
+      snapshotManifestSigningBytes(unsigned)
+    )
+  } catch {
+    throw new SnapshotIntegrityError("snapshot signature or creator key is malformed")
+  }
   if (!ok) {
     throw new SnapshotIntegrityError("snapshot manifest signature verification failed")
   }
@@ -202,7 +207,12 @@ async function openSnapshotChunk(
   } catch {
     throw new SnapshotIntegrityError(`snapshot chunk ${index} failed decryption`)
   }
-  const parsed = JSON.parse(fromUtf8(plaintext)) as Partial<SnapshotChunkPayload>
+  let parsed: Partial<SnapshotChunkPayload>
+  try {
+    parsed = JSON.parse(fromUtf8(plaintext))
+  } catch {
+    throw new SnapshotIntegrityError("snapshot chunk " + index + " is malformed")
+  }
   if (parsed?.v !== 1 || !Array.isArray(parsed.sections)) {
     throw new SnapshotIntegrityError(`snapshot chunk ${index} is malformed`)
   }

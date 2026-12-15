@@ -31,6 +31,23 @@ async function errorOf(promise: Promise<unknown>): Promise<SyncApiError> {
 }
 
 describe("SyncApi", () => {
+  it("targets the pinned sync worker even when the base URL has a path", async () => {
+    const paths: string[] = []
+    const api = new SyncApi({
+      baseUrl: "https://sync.test/custom/",
+      spaceId: SPACE,
+      accessToken: async () => "t",
+      fetchImpl: async (input) => {
+        paths.push(new URL(String(input)).pathname)
+        return Response.json({ entries: [], more: false })
+      },
+    })
+    await api.space()
+    await api.registry()
+    expect(paths).toEqual(["/v1/space", "/v1/registry"])
+    expect(new URL(api.socketUrl("tk")).pathname).toBe("/v1/socket")
+  })
+
   it("creates a space and reads it back", async () => {
     const { api, chain } = await setup()
     expect(await api.space()).toEqual({ state: "empty", protocolVersion: 1 })
@@ -240,10 +257,10 @@ describe("SyncApi", () => {
     const at = (baseUrl: string) =>
       new SyncApi({ baseUrl, spaceId: SPACE, accessToken: async () => "t", fetchImpl: fetch })
     expect(at("https://sync.test").socketUrl("tk")).toBe(
-      `wss://sync.test/socket?space=${SPACE}&ticket=tk`
+      `wss://sync.test/v1/socket?space=${SPACE}&ticket=tk`
     )
     expect(at("http://localhost:8788").socketUrl("tk")).toBe(
-      `ws://localhost:8788/socket?space=${SPACE}&ticket=tk`
+      `ws://localhost:8788/v1/socket?space=${SPACE}&ticket=tk`
     )
   })
 })

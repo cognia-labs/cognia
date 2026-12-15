@@ -214,7 +214,13 @@ function rowWith(base: Record<string, unknown>, fields: Record<string, unknown>)
   const next = { ...base }
   for (const [name, value] of Object.entries(fields)) {
     if (value === null || value === undefined) delete next[name]
-    else next[name] = value
+    else
+      Object.defineProperty(next, name, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
   }
   return next
 }
@@ -224,7 +230,7 @@ function mergeUnknown(
   held: SyncFieldClocksRow["unknown"],
   incoming: Record<string, ClockedValue>
 ): { unknown: SyncFieldClocksRow["unknown"]; changed: boolean } {
-  const unknown = { ...held }
+  const unknown: Record<string, ClockedValue> = Object.assign(Object.create(null), held)
   let changed = false
   for (const [name, entry] of Object.entries(incoming)) {
     const current = unknown[name]
@@ -506,13 +512,13 @@ async function mergeInTransaction(
           outboxDeletes.add(ck)
         }
       } else {
-        const known: Record<string, ClockedValue> = {}
-        const unknownIn: Record<string, ClockedValue> = {}
+        const known: Record<string, ClockedValue> = Object.create(null)
+        const unknownIn: Record<string, ClockedValue> = Object.create(null)
         for (const [name, entry] of [
           ...Object.entries(payload.u ?? {}),
           ...Object.entries(payload.f),
         ]) {
-          const kind = policy.fields[name]
+          const kind = Object.hasOwn(policy.fields, name) ? policy.fields[name] : undefined
           if (kind === "sync") known[name] = entry
           else if (kind === undefined) unknownIn[name] = entry
         }
@@ -708,17 +714,40 @@ export async function applyBatches(
 /** Applies every parked op this device can apply now (a newer key chain, a newer build). */
 export async function replayInbox(deps: ApplyDeps): Promise<ApplyResult> {
   const result: ApplyResult = { applied: 0, parked: 0, tables: new Set() }
-  const parked = await deps.db.accountSyncInbox.orderBy("serverSeq").toArray()
+  const inbox = deps.db.accountSyncInbox
   const keyCache = new Map<number, Promise<CryptoKey>>()
-  const ready: Prepared[] = []
-  const done: number[] = []
-  for (const row of parked) {
-    const prepared = await prepare(deps, row.op, row.serverSeq, keyCache)
-    if (prepared.kind === "park") continue
-    ready.push(prepared)
-    done.push(row.serverSeq)
+  const pageSize = 250
+  let after = 0
+  for (;;) {
+    // Each schema's sequence is ordered. Merge at most one page of keys per
+    // supported schema before decoding, preserving the global server order.
+    const keys = await Promise.all(
+      Array.from({ length: SYNC_SCHEMA_VERSION }, (_, i) =>
+        inbox
+          .where("[op.schemaVer+serverSeq]")
+          .between([i + 1, after], [i + 1, Infinity], false, true)
+          .limit(pageSize)
+          .primaryKeys()
+      )
+    )
+    const page = keys
+      .flat()
+      .sort((a, b) => a - b)
+      .slice(0, pageSize)
+    if (!page.length) break
+    const ready: Prepared[] = []
+    const done: number[] = []
+    for (const row of await inbox.bulkGet(page)) {
+      if (!row) continue
+      const prepared = await prepare(deps, row.op, row.serverSeq, keyCache)
+      if (prepared.kind === "park") continue
+      ready.push(prepared)
+      done.push(row.serverSeq)
+    }
+    if (done.length > 0) await write(deps, ready, { fromInbox: done }, result)
+    if (page.length < pageSize) break
+    after = page[page.length - 1]
   }
-  if (done.length > 0) await write(deps, ready, { fromInbox: done }, result)
   return result
 }
 

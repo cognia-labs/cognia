@@ -219,6 +219,7 @@ const MESSAGE_FIELDS = {
   projectId: "sync",
   collaboration: "local",
   platformMessageId: "local",
+  platformConversationKey: "local",
 } as const satisfies Record<keyof StoredMessage, FieldPolicy>
 
 const CHARACTER_FIELDS = {

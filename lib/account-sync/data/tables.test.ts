@@ -54,6 +54,8 @@ describe("account sync table policies", () => {
     expect(TABLE_POLICIES.sessions.fields.hostBinding).toBe("local")
     expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("hostBinding")
     expect(TABLE_POLICIES.sessions.fields.platformBinding).toBe("local")
+    expect(TABLE_POLICIES.messages.fields.platformMessageId).toBe("local")
+    expect(TABLE_POLICIES.messages.fields.platformConversationKey).toBe("local")
     expect(TABLE_POLICIES.memories.fields.vectorDocId).toBe("local")
     expect(TABLE_POLICIES.memories.fields.vectorTextHash).toBe("local")
     expect(TABLE_POLICIES.skills.fields.nativeDirectory).toBe("local")

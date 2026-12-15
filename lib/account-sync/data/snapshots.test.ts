@@ -420,6 +420,9 @@ describe("createAndUploadSnapshot & restoreFromLatestSnapshot", () => {
           spaceId: bVerified.registry.state.spaceId,
         })
 
+      store.manifest = { ...manifest, sig: "?" }
+      await expect(restoreB()).rejects.toBeInstanceOf(SnapshotIntegrityError)
+
       // 1. Tampered manifest signature
       store.manifest = { ...manifest, upToSeq: 999 }
       await expect(restoreB()).rejects.toBeInstanceOf(SnapshotIntegrityError)

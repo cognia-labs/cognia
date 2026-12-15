@@ -23,6 +23,11 @@ const SPACE = "s".repeat(43)
 const auth = { authorization: "Bearer t" }
 
 describe("createFakeSyncServer", () => {
+  it("does not accept unversioned worker paths", async () => {
+    const server = createFakeSyncServer({ spaceId: SPACE })
+    expect((await server.fetch("https://sync.test/space", { headers: auth })).status).toBe(404)
+  })
+
   it("answers an empty space, then accepts a genesis once", async () => {
     const server = createFakeSyncServer({ spaceId: SPACE })
     const empty = await server.fetch("https://sync.test/v1/space", { headers: auth })

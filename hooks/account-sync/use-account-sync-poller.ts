@@ -87,7 +87,9 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
     const look = poll ?? pollAccountSync
     const lockManager = locks === undefined ? defaultPollerLocks() : locks
     const announced = new Set<string>()
-    const abort = new AbortController()
+    let election: AbortController | null = null
+    let electionKey: string | null = null
+    let pendingRefresh = false
     let cancelled = false
     let running = false
     let leading = lockManager === null
@@ -105,6 +107,10 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
 
     const schedule = (delay: number, force = false) => {
       if (cancelled || (!leading && !force)) return
+      if (running) {
+        pendingRefresh = true
+        return
+      }
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => void run(force), delay)
     }
@@ -119,10 +125,15 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
       let incomingCount = 0
       try {
         const context = await resolve()
+        if (cancelled || document.visibilityState === "hidden") return
+        elect(context)
         const result = await look(context)
         if (cancelled) return
         incomingCount = result.incoming.length
         useAccountSyncStore.getState().applyPoll(result, context, Date.now())
+        failures = 0
+        // Each tab needs its own view. Only the elected leader notifies and repeats.
+        if (!leading) return
         const { added, ended } = requestChanges(announced, result.incoming)
         for (const request of added) {
           announced.add(request.requestId)
@@ -132,8 +143,8 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
           announced.delete(requestId)
           void clearRequestNotification(requestId).catch(() => {})
         }
-        failures = 0
       } catch (error) {
+        if (!cancelled && !election && document.visibilityState !== "hidden") elect(null)
         failures += 1
         if (!cancelled)
           useAccountSyncStore
@@ -141,17 +152,57 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
             .failPoll(error instanceof Error ? error.message : String(error))
       } finally {
         running = false
-        if (!cancelled && leading && !isPollerOffline()) schedule(nextDelayMs(incomingCount))
+        if (pendingRefresh) {
+          pendingRefresh = false
+          schedule(0, true)
+        } else if (leading && !isPollerOffline()) {
+          schedule(nextDelayMs(incomingCount))
+        }
       }
     }
 
+    const releaseLock = () => {
+      election?.abort()
+      election = null
+      leading = lockManager === null
+    }
+    const elect = (context: AccountSyncContext | null) => {
+      if (!lockManager) return
+      const session = context?.session
+      const key = JSON.stringify([session?.localAccountId, session?.spaceId, session?.syncUrl])
+      if (electionKey !== key) {
+        releaseLock()
+        electionKey = key
+        announced.clear()
+      }
+      if (election) return
+      election = new AbortController()
+      const { signal } = election
+      void lockManager
+        .request(ACCOUNT_SYNC_POLLER_LOCK + ":" + key, { signal }, async () => {
+          if (signal.aborted) return
+          leading = true
+          if (!running) schedule(0)
+          await new Promise<void>((release) =>
+            signal.addEventListener("abort", () => release(), { once: true })
+          )
+        })
+        .catch(() => undefined)
+    }
     const onVisibility = () => {
-      if (document.visibilityState === "visible" && leading && !isPollerOffline()) schedule(0)
+      if (document.visibilityState === "hidden") {
+        if (timer) clearTimeout(timer)
+        releaseLock()
+        return
+      }
+
+      // First paint and return-to-foreground reads must not wait for another tab.
+      schedule(0, true)
     }
     const onOnline = () => {
-      if (leading && (typeof document === "undefined" || document.visibilityState === "visible")) {
+      if (document.visibilityState !== "hidden") {
         failures = 0
-        schedule(0)
+        schedule(0, true)
       }
     }
     document.addEventListener("visibilitychange", onVisibility)
@@ -159,27 +210,11 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
       window.addEventListener("online", onOnline)
     }
     lookNow.current = () => schedule(0, true)
-
-    if (lockManager) {
-      void lockManager
-        .request(ACCOUNT_SYNC_POLLER_LOCK, { signal: abort.signal }, async () => {
-          if (cancelled) return
-          leading = true
-          schedule(0)
-          await new Promise<void>((resolveHold) => {
-            if (cancelled) resolveHold()
-            else abort.signal.addEventListener("abort", () => resolveHold(), { once: true })
-          })
-        })
-        .catch(() => undefined)
-    } else {
-      schedule(0)
-    }
+    onVisibility()
 
     return () => {
       cancelled = true
-      leading = false
-      abort.abort()
+      releaseLock()
       if (timer) clearTimeout(timer)
       document.removeEventListener("visibilitychange", onVisibility)
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {

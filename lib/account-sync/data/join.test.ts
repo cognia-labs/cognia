@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto"
+import Dexie from "dexie"
 
 import { encodeHlc } from "@cognia/sync-protocol"
 
@@ -12,6 +13,7 @@ import {
   planJoin,
   remoteLogLength,
   replaceWithAccount,
+  seedClass,
   summarizeLocalData,
   type JoinTarget,
 } from "./join"
@@ -37,6 +39,33 @@ async function unarmedPair() {
   })
   return { server, devices, a: devices[0] as SyncDevice, b: devices[1] as SyncDevice, target }
 }
+
+it("keeps a delete captured while seeding the same page", async () => {
+  const { devices, a, target } = await unarmedPair()
+  try {
+    const join = await target(a)
+    await armAndSeed(join)
+    await a.db.sessions.put(session("s"))
+    let deletion: Promise<void> | undefined
+    await seedClass(
+      {
+        ...join,
+        now: () => {
+          deletion ??= Dexie.ignoreTransaction(() => a.db.sessions.delete("s"))
+          return NOW
+        },
+      },
+      "content"
+    )
+    await deletion
+    expect(await a.db.sessions.get("s")).toBeUndefined()
+    expect(await a.db.accountSyncOutbox.get(["sessions", "s"])).toMatchObject({ deleted: true })
+    expect((await a.round({ pushOnly: true })).pushed).toBe(1)
+    expect(await a.db.accountSyncOutbox.get(["sessions", "s"])).toBeUndefined()
+  } finally {
+    closeAll(devices)
+  }
+})
 
 describe("planJoin", () => {
   it("seeds without asking when either side is empty, and asks when both hold data", async () => {
@@ -275,11 +304,67 @@ describe("joinWithChoice", () => {
   it("replace on an armed database clears what was queued", async () => {
     const { devices, a, target } = await accountWithData()
     await a.db.sessions.put(session("queued"))
+    await a.db.chatSearchText.put({
+      messageId: "local",
+      sessionId: "queued",
+      role: "user",
+      projectId: "",
+      text: "old",
+      createdAt: 1,
+    })
+    const checkpoint = {
+      id: "singleton" as const,
+      complete: true,
+      oldestProjectedAt: 1,
+      oldestProjectedId: "local",
+      updatedAt: 1,
+    }
+    await a.db.chatSearchState.put(checkpoint)
+    await a.db.mentionLinkState.put(checkpoint)
+    await a.db.chatResultIndexState.put(checkpoint)
     expect(await a.db.accountSyncOutbox.count()).toBe(1)
     await replaceWithAccount(await target(a))
     expect(await a.db.accountSyncOutbox.count()).toBe(0)
     expect(await a.db.sessions.count()).toBe(0)
+    expect(await a.db.chatSearchText.count()).toBe(0)
+    expect(await a.db.chatSearchState.count()).toBe(0)
+    expect(await a.db.chatResultIndexState.count()).toBe(0)
+    expect(await a.db.mentionLinkState.count()).toBe(0)
     closeAll(devices)
+  })
+
+  it("keeps the original rows, clocks and pending edits when replacement cannot re-arm", async () => {
+    const { a, devices, target } = await unarmedPair()
+    const join = await target(a)
+    try {
+      await armAndSeed(join)
+      await a.db.sessions.put(session("local"))
+      await a.db.chatSearchText.put({
+        messageId: "local",
+        sessionId: "local",
+        role: "user",
+        projectId: "",
+        text: "old",
+        createdAt: 1,
+      })
+      const before = await a.db.accountSyncState.get("capture")
+      const fail = jest
+        .spyOn(a.db.accountSyncState, "bulkPut")
+        .mockRejectedValueOnce(new Error("re-arm failed"))
+      try {
+        await expect(replaceWithAccount(join)).rejects.toThrow("re-arm failed")
+      } finally {
+        fail.mockRestore()
+      }
+      expect(await a.db.sessions.get("local")).toBeDefined()
+      expect(await a.db.sessionList.get("local")).toBeDefined()
+      expect(await a.db.chatSearchText.count()).toBe(1)
+      expect(await a.db.accountSyncState.get("capture")).toEqual(before)
+      expect(await a.db.syncFieldClocks.get(["sessions", "local"])).toBeDefined()
+      expect(await a.db.accountSyncOutbox.get(["sessions", "local"])).toBeDefined()
+    } finally {
+      closeAll(devices)
+    }
   })
 })
 

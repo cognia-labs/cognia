@@ -95,3 +95,15 @@ describe("createAccountSyncVault", () => {
     await expect(createAccountSyncVault(SCOPE, store).loadPin()).rejects.toThrow(/pin/)
   })
 })
+
+it.each(["{", "null", "[]", "{}"])(
+  "rejects unreadable records with typed errors (%s)",
+  async (raw) => {
+    const store = createMemoryKeyring()
+    const vault = createAccountSyncVault(SCOPE, store)
+    for (const key of ["pin", "removed", "device"])
+      store.values.set(SCOPE.localAccountId + ":" + SCOPE.spaceId + ":" + key, raw)
+    for (const load of [vault.loadDeviceKeys, vault.loadPin, vault.loadRemoval])
+      await expect(load()).rejects.toMatchObject({ code: "bad_key_material" })
+  }
+)

@@ -39,7 +39,8 @@ import { encodeHlc, type Hlc } from "@cognia/sync-protocol"
 
 import type { DeviceKeys } from "@/lib/account-sync/crypto"
 import type { SyncApi } from "@/lib/account-sync/sync-api"
-import type { CogniaDB } from "@/lib/db/schema"
+import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
+import { activeDatabaseName, type CogniaDB } from "@/lib/db/schema"
 import { DEFAULTS } from "@/lib/db/settings"
 
 import { settingsPropertyField } from "@cognia/sync-protocol"
@@ -281,42 +282,48 @@ async function seedRecords(
   let done = 0
   let after: string | null = null
   for (;;) {
-    const page = (await (
-      after === null
-        ? store.orderBy(":id").limit(SEED_PAGE)
-        : store.where(":id").above(after).limit(SEED_PAGE)
-    ).toArray()) as Record<string, unknown>[]
-    if (page.length === 0) break
-    after = String(page.at(-1)!.id)
-    const rows = page.filter((row) => policy.syncsRow(row))
-    if (rows.length > 0) {
-      const now = target.now()
-      // Clocks and queue only: a write captured meanwhile already holds real
-      // clocks, and the fresh reads below keep them.
-      await db.transaction("rw", [db.syncFieldClocks, db.accountSyncOutbox], async () => {
-        const keys = rows.map((row) => [table, String(row.id)] as [string, string])
-        const [clocks, queued] = await Promise.all([
-          db.syncFieldClocks.bulkGet(keys),
-          db.accountSyncOutbox.bulkGet(keys),
-        ])
-        const clockRows: SyncFieldClocksRow[] = []
-        const outboxRows: AccountSyncOutboxRow[] = []
-        rows.forEach((row, index) => {
-          const rowId = String(row.id)
-          const held = clocks[index]
-          const at = seedClock(row, deviceId, now)
-          const next = { ...held?.fields }
-          for (const name of fields)
-            if (next[name] === undefined && row[name] !== undefined && row[name] !== null)
-              next[name] = at
-          clockRows.push({ ...held, table, rowId, fields: next })
-          outboxRows.push(resendEntry(table, rowId, queued[index], now))
-        })
-        await db.syncFieldClocks.bulkPut(clockRows)
-        await db.accountSyncOutbox.bulkPut(outboxRows)
-      })
-    }
-    done += page.length
+    // Serialize on the source rows too, or a resend can overwrite a delete
+    // captured between the page read and the outbox write.
+    const count = await db.transaction(
+      "rw",
+      [store, db.syncFieldClocks, db.accountSyncOutbox],
+      async () => {
+        const page = (await (
+          after === null
+            ? store.orderBy(":id").limit(SEED_PAGE)
+            : store.where(":id").above(after).limit(SEED_PAGE)
+        ).toArray()) as Record<string, unknown>[]
+        if (page.length === 0) return 0
+        after = String(page.at(-1)!.id)
+        const rows = page.filter((row) => policy.syncsRow(row))
+        if (rows.length > 0) {
+          const now = target.now()
+          const keys = rows.map((row) => [table, String(row.id)] as [string, string])
+          const [clocks, queued] = await Promise.all([
+            db.syncFieldClocks.bulkGet(keys),
+            db.accountSyncOutbox.bulkGet(keys),
+          ])
+          const clockRows: SyncFieldClocksRow[] = []
+          const outboxRows: AccountSyncOutboxRow[] = []
+          rows.forEach((row, index) => {
+            const rowId = String(row.id)
+            const held = clocks[index]
+            const at = seedClock(row, deviceId, now)
+            const next = { ...held?.fields }
+            for (const name of fields)
+              if (next[name] === undefined && row[name] !== undefined && row[name] !== null)
+                next[name] = at
+            clockRows.push({ ...held, table, rowId, fields: next })
+            outboxRows.push(resendEntry(table, rowId, queued[index], now))
+          })
+          await db.syncFieldClocks.bulkPut(clockRows)
+          await db.accountSyncOutbox.bulkPut(outboxRows)
+        }
+        return page.length
+      }
+    )
+    if (count === 0) break
+    done += count
     onProgress?.({ table, done, total })
   }
 }
@@ -419,9 +426,16 @@ export async function replaceWithAccount(target: JoinTarget): Promise<void> {
   const { db } = target
   const stores = [
     ...RECORD_TABLES.map((table) => db.table(table)),
+    db.chatSearchText,
+    db.chatSearchState,
+    db.chatResultIndex,
+    db.chatResultIndexState,
+    db.mentionLinks,
+    db.mentionLinkState,
     db.syncFieldClocks,
     db.accountSyncOutbox,
     db.accountSyncInbox,
+    db.accountSyncState,
   ]
   await db.transaction("rw", stores, async (tx) => {
     markRemoteTransaction(tx.idbtrans)
@@ -437,13 +451,22 @@ export async function replaceWithAccount(target: JoinTarget): Promise<void> {
         .primaryKeys()) as string[]
       await db.table(table).bulkDelete(ids)
     }
+    // All messages were removed. Retire all three projections and their
+    // backfill checkpoints before a remote session can reuse a local ID.
+    await db.chatSearchText.clear()
+    await db.chatSearchState.clear()
+    await db.chatResultIndex.clear()
+    await db.chatResultIndexState.clear()
+    await db.mentionLinks.clear()
+    await db.mentionLinkState.clear()
     await db.syncFieldClocks.clear()
     await db.accountSyncOutbox.clear()
-    await db.accountSyncInbox.clear()
+    // The replacement cursor and capture identity are part of the same
+    // commit. A failed enrollment must leave the local account intact.
+    await db.accountSyncState.bulkDelete(["capture", "origin"])
+    await arm(target, { seed: false })
   })
-  await db.accountSyncState.delete("capture")
-  await db.accountSyncState.delete("origin")
-  await arm(target, { seed: false })
+  if (activeDatabaseName() === db.name) invalidateResidentCorpus()
 }
 
 export interface JoinOptions {

@@ -60,9 +60,6 @@ export { SETTINGS_VALUE_FIELD }
 const remoteTransactions = new WeakSet<object>()
 const ARMED_BROADCAST_CHANNEL = "cognia-account-sync-armed"
 
-type ArmedState = "unknown" | "disarmed" | "armed"
-
-const armedListenersByDb = new Map<string, Set<(armed: ArmedState) => void>>()
 let armedBroadcast: BroadcastChannel | null | undefined
 
 function getArmedBroadcast(): BroadcastChannel | null {
@@ -73,13 +70,6 @@ function getArmedBroadcast(): BroadcastChannel | null {
   }
   try {
     const channel = new BroadcastChannel(ARMED_BROADCAST_CHANNEL)
-    channel.onmessage = (event: MessageEvent) => {
-      const data = event.data as { dbName?: unknown; armed?: unknown } | null
-      if (typeof data?.dbName !== "string") return
-      const next: ArmedState =
-        data.armed === true ? "armed" : data.armed === false ? "disarmed" : "unknown"
-      notifyLocalArmedListeners(data.dbName, next)
-    }
     // Node's BroadcastChannel holds the event loop open by itself: without
     // `unref` every Node process that opens the database (CLI, brain, a Jest
     // suite) finishes its work and never exits. Delivery still works while the
@@ -93,16 +83,8 @@ function getArmedBroadcast(): BroadcastChannel | null {
   return armedBroadcast
 }
 
-function notifyLocalArmedListeners(dbName: string, state: ArmedState): void {
-  const listeners = armedListenersByDb.get(dbName)
-  if (!listeners) return
-  for (const listener of listeners) listener(state)
-}
-
-/** Notify every open DBCore stack on `dbName` (and peer tabs) that capture armed state changed. */
+/** Older open tabs cache enrollment. Wake them only after it commits. */
 export function notifyAccountSyncArmedState(dbName: string, armed: boolean): void {
-  const next: ArmedState = armed ? "armed" : "disarmed"
-  notifyLocalArmedListeners(dbName, next)
   try {
     getArmedBroadcast()?.postMessage({ dbName, armed })
   } catch {
@@ -129,12 +111,11 @@ type InZone = <T>(fn: () => T) => T
  * What this transaction's captures have already written, in memory. Several
  * writes can be in flight in one transaction; each awaits its reads, then
  * merges against this synchronously and issues its puts in that order, so the
- * last put of a row always carries every capture before it. (Chaining the
- * writes one after another instead deadlocks against Dexie's own write locks,
- * and IndexedDB then commits the idle transaction under them.)
+ * last put of a row always carries every capture before it. Keep side-table
+ * writes on the lower core so they never wait on their own source write.
  */
 interface TransactionCapture {
-  state?: AccountSyncCaptureState
+  state: AccountSyncCaptureState
   outbox: Map<string, AccountSyncOutboxRow>
   clocks: Map<string, SyncFieldClocksRow>
 }
@@ -317,7 +298,7 @@ async function record(
   ])) as [(AccountSyncOutboxRow | undefined)[], (SyncFieldClocksRow | undefined)[]]
   // From here to the puts nothing awaits: this capture's merge is atomic
   // against every other capture in the transaction.
-  const state = captured.state!
+  const state = captured.state
   const hlc = sendHlc(state.hlc, Date.now(), state.deviceId)
   captured.state = { ...state, hlc: { ms: hlc.ms, c: hlc.c } }
   const at = encodeHlc(hlc)
@@ -387,36 +368,39 @@ export function createAccountSyncCaptureMiddleware(): Middleware<DBCore> {
       const names = new Set(down.schema.tables.map((table) => table.name))
       if (!SIDE_TABLES.every((name) => names.has(name))) return down
       const dbName = down.schema.name
-      const captures = new WeakMap<DBCoreTransaction, TransactionCapture>()
-      // Fast-path armed gate: once probed as disarmed, subsequent writes avoid
-      // transaction widening and `accountSyncState.get("capture")` reads until
-      // an arming write to `accountSyncState["capture"]` occurs locally or in a peer tab.
-      let armedState: ArmedState = "unknown"
-      let listeners = armedListenersByDb.get(dbName)
-      if (!listeners) {
-        listeners = new Set()
-        armedListenersByDb.set(dbName, listeners)
+      // An absent capture record belongs to this snapshot only. A peer may
+      // commit enrollment after the read, even before a broadcast arrives.
+      const captures = new WeakMap<
+        DBCoreTransaction,
+        Promise<TransactionCapture | undefined> | null
+      >()
+      function load(trans: DBCoreTransaction) {
+        const request = (trans as IDBTransaction).objectStore("accountSyncState").get("capture")
+        const loading = new Dexie.Promise<TransactionCapture | undefined>((resolve, reject) => {
+          request.onsuccess = () => {
+            const state = request.result as AccountSyncCaptureState | undefined
+            if (!state && captures.get(trans) === loading) captures.set(trans, null)
+            resolve(state && { state, outbox: new Map(), clocks: new Map() })
+          }
+          request.onerror = () => reject(request.error)
+        })
+        captures.set(trans, loading)
+        return loading
       }
-      const onArmedChange = (next: ArmedState) => {
-        armedState = next
-      }
-      listeners.add(onArmedChange)
-      // Ensure cross-tab listener is initialized in browser contexts.
-      getArmedBroadcast()
-
       return {
         ...down,
         transaction(stores, mode, options) {
-          if (
-            mode !== "readwrite" ||
-            (armedState === "disarmed" && !stores.includes("accountSyncState")) ||
-            !stores.some(isSyncedTable)
-          ) {
+          if (mode !== "readwrite" || !stores.some(isSyncedTable)) {
             return down.transaction(stores, mode, options)
           }
           const widened = [...stores]
           for (const side of SIDE_TABLES) if (!widened.includes(side)) widened.push(side)
-          return down.transaction(widened, mode, options)
+          // Read metadata at transaction admission, before a source write
+          // takes a Dexie write lock. Waiting until the first delete can
+          // strand a cascade between its two tombstone batches.
+          const trans = down.transaction(widened, mode, options)
+          load(trans)
+          return trans
         },
         table(name) {
           const table = down.table(name)
@@ -424,22 +408,17 @@ export function createAccountSyncCaptureMiddleware(): Middleware<DBCore> {
             return {
               ...table,
               mutate(request): Promise<DBCoreMutateResponse> {
-                if (request.type === "put" || request.type === "add") {
-                  const values = request.values as Array<{ id?: unknown }>
-                  if (values.some((v) => v?.id === "capture")) {
-                    armedState = "armed"
-                    notifyAccountSyncArmedState(dbName, true)
-                  }
-                } else if (request.type === "delete") {
-                  if (request.keys.includes("capture")) {
-                    // Use "unknown" so a rolled-back delete never drops capture.
-                    armedState = "unknown"
-                    notifyLocalArmedListeners(dbName, "unknown")
-                  }
-                } else if (request.type === "deleteRange") {
-                  // Clear or range delete on accountSyncState may remove `capture`.
-                  armedState = "unknown"
-                  notifyLocalArmedListeners(dbName, "unknown")
+                captures.delete(request.trans)
+                if (
+                  (request.type === "put" || request.type === "add") &&
+                  request.values.some((row) => row.id === "capture")
+                ) {
+                  const transaction = request.trans as IDBTransaction
+                  transaction.addEventListener(
+                    "complete",
+                    () => notifyAccountSyncArmedState(dbName, true),
+                    { once: true }
+                  )
                 }
                 return table.mutate(request)
               },
@@ -450,31 +429,15 @@ export function createAccountSyncCaptureMiddleware(): Middleware<DBCore> {
           return {
             ...table,
             mutate(request): Promise<DBCoreMutateResponse> {
-              if (armedState === "disarmed" || remoteTransactions.has(request.trans)) {
+              if (remoteTransactions.has(request.trans)) {
                 return table.mutate(request)
               }
               const psd = zones.PSD
               const zone: InZone = (fn) => zones.usePSD(psd, fn)
-              let captured = captures.get(request.trans)
-              if (!captured) {
-                captured = { outbox: new Map(), clocks: new Map() }
-                captures.set(request.trans, captured)
-              }
-              const own = captured
-              return (async () => {
-                if (!own.state) {
-                  const stored = (await zone(() =>
-                    down.table("accountSyncState").get({ trans: request.trans, key: "capture" })
-                  )) as AccountSyncCaptureState | undefined
-                  // Another capture in this transaction may have read (and advanced) it meanwhile.
-                  if (stored && !own.state) own.state = stored
-                  if (stored) {
-                    armedState = "armed"
-                  } else if (!own.state) {
-                    armedState = "disarmed"
-                  }
-                }
-                if (!own.state) return zone(() => table.mutate(request))
+              let loading = captures.get(request.trans)
+              if (loading === null) return table.mutate(request)
+              if (!loading) loading = load(request.trans)
+              const capture = async (own: TransactionCapture) => {
                 // Read whole-row and range-delete preimages before mutating,
                 // but only stamp operations the source actually accepted.
                 const changes = await changesOf(table, policy, request, zone)
@@ -493,7 +456,8 @@ export function createAccountSyncCaptureMiddleware(): Middleware<DBCore> {
                   }
                 }
                 return result
-              })()
+              }
+              return loading.then((own) => (own ? capture(own) : zone(() => table.mutate(request))))
             },
           }
         },
