@@ -126,7 +126,8 @@ export interface OfficialConfigOptions {
   /** Web popups use `cognia-web`; desktop, phone and CLI use `cognia-app`. */
   clientKind: "web" | "native"
   /** Skip the official sign-in page and go straight to this provider. */
-  socialProvider?: OfficialSocialProvider
+  socialProvider?: OfficialSocialProvider | "passkey"
+  enrollPasskeyFor?: string
   /** Force a new authentication (`prompt=login&max_age=0`), e.g. before deletion. */
   freshLogin?: boolean
 }
@@ -144,6 +145,7 @@ export function officialLogtoConfig(
     scopes: [...OFFICIAL_SCOPES],
     issuerKind: deployment.issuerKind,
     ...(options.socialProvider ? { socialProvider: options.socialProvider } : {}),
+    ...(options.enrollPasskeyFor ? { enrollPasskeyFor: options.enrollPasskeyFor } : {}),
     ...(options.freshLogin ? { freshLogin: true } : {}),
   }
 }

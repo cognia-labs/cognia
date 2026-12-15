@@ -1,3 +1,4 @@
+import { subscribeAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import type { LogtoSession } from "@/lib/logto/client"
 import { CollabError, type CollabAccountMembership } from "@/lib/collab/client"
 
@@ -240,6 +241,42 @@ describe("adoptOrganization", () => {
     userId: "usr_server0000000000000000",
   }
 
+  it("publishes one committed scope and returns while other rosters are still loading", async () => {
+    const { deps, registry } = harness()
+    const listener = jest.fn()
+    const unsubscribe = subscribeAccountScopeChanged(listener)
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let started!: () => void
+    const refreshing = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const refreshPlane = jest.fn(() => {
+      started()
+      return pending
+    })
+    try {
+      const adoption = adoptOrganization(deployment, session, target, {
+        ...deps,
+        saveConnection: undefined,
+        refreshPlane,
+      })
+      await refreshing
+      const result = await Promise.race([adoption, Promise.resolve("waiting on rosters")])
+      expect(result).toMatchObject({ orgId: target.orgId })
+      expect(listener).toHaveBeenCalledTimes(1)
+      expect(listener.mock.invocationCallOrder[0]).toBeGreaterThan(
+        registry.setOrgId.mock.invocationCallOrder[0]
+      )
+      expect(refreshPlane).toHaveBeenCalledWith("acct_a")
+    } finally {
+      release()
+      unsubscribe()
+    }
+  })
+
   it.each(["complete", "binding-read"])(
     "stops settlement when the profile changes during %s",
     async (boundary) => {
@@ -292,7 +329,11 @@ describe("adoptOrganization", () => {
     )
     expect(deps.complete).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: "lorg_1" }),
-      { localAccountId: "acct_a", assertCurrent: expect.any(Function) }
+      {
+        localAccountId: "acct_a",
+        assertCurrent: expect.any(Function),
+        deferScopeNotification: true,
+      }
     )
     expect(deps.reconcile).toHaveBeenCalledWith(
       {

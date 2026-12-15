@@ -13,6 +13,18 @@ import {
 } from "./official-deployment"
 
 describe("officialDeployment", () => {
+  it("preserves a recovery request independently of linked social providers", () => {
+    const deployment = officialDeployment({})!
+    expect(
+      officialLogtoConfig(deployment, {
+        clientKind: "web",
+        redirectUri: "https://app.test/callback",
+        enrollPasskeyFor: "usr_ada",
+      }).enrollPasskeyFor
+    ).toBe("usr_ada")
+    expect(isOfficialSocialProvider("passkey")).toBe(false)
+  })
+
   it("defaults to production with both first-party clients", () => {
     expect(officialDeployment({})).toEqual({
       kind: "official",

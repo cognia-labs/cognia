@@ -52,7 +52,20 @@ export function recordOfficialPromptDecision(
 export function forgetOfficialPromptDecision(localAccountId: string): void {
   try {
     localStorage.removeItem(key(localAccountId))
+    localStorage.removeItem(key(localAccountId) + ".notice")
   } catch {
     // Nothing to forget.
   }
+}
+
+/** One opaque event marker per profile. No session, account name or key material. */
+export function shouldShowRecoveryNotice(localAccountId: string, marker: string) {
+  const noticeKey = key(localAccountId) + ".notice"
+  try {
+    if (localStorage.getItem(noticeKey) === marker) return false
+    localStorage.setItem(noticeKey, marker)
+  } catch {
+    // Temporary storage may show a reminder again next time.
+  }
+  return true
 }

@@ -5,7 +5,7 @@ import {
   lockAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { linkExternalIdentity, type LinkExternalIdentityInput } from "@/lib/db/identity"
 import type { ExternalIdentity } from "@/types/identity"
 
@@ -113,7 +113,7 @@ describe("linkSignedInIdentities", () => {
 })
 
 describe("linkSignedInIdentities profile isolation", () => {
-  const fixture = createDbTestFixture({ emptyTables: ["externalIdentities"] })
+  const fixture = createRecreatedDbTestFixture({ emptyTables: ["externalIdentities"] })
   beforeAll(fixture.initialize)
   beforeEach(fixture.restore)
   afterAll(fixture.dispose)

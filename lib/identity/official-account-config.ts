@@ -18,7 +18,8 @@ import {
 
 export interface OfficialAccountRuntimeConfig {
   providers: OfficialSocialProvider[]
-  coolingOffDays: number
+  coolingOffDays?: number
+  passkeyRecovery?: boolean
 }
 
 export interface FetchOfficialAccountConfigDeps {
@@ -29,7 +30,8 @@ export interface FetchOfficialAccountConfigDeps {
 }
 
 const KNOWN_OFFICIAL_PROVIDERS = new Set<string>(OFFICIAL_SOCIAL_PROVIDERS)
-const configCache = new Map<string, OfficialAccountRuntimeConfig>()
+const CONFIG_TTL_MS = 5 * 60_000
+const configCache = new Map<string, { config: OfficialAccountRuntimeConfig; expiresAt: number }>()
 
 export function accountConfigUrl(issuer: string): string {
   return new URL("/api/account/config", issuer).href
@@ -54,8 +56,12 @@ function parseRuntimeConfig(body: unknown): OfficialAccountRuntimeConfig | null 
   const coolingOffDays =
     typeof rawDays === "number" && Number.isFinite(rawDays) && rawDays >= 1
       ? Math.trunc(rawDays)
-      : 7
-  return { providers, coolingOffDays }
+      : undefined
+  return {
+    providers,
+    ...(coolingOffDays !== undefined ? { coolingOffDays } : {}),
+    ...(record.passkeyRecovery === true ? { passkeyRecovery: true } : {}),
+  }
 }
 
 /**
@@ -69,7 +75,7 @@ export async function fetchOfficialAccountConfig(
 ): Promise<OfficialAccountRuntimeConfig | null> {
   if (!deps.forceRefresh) {
     const cached = configCache.get(deployment.issuer)
-    if (cached) return cached
+    if (cached && cached.expiresAt > Date.now()) return cached.config
   }
   const fetchImpl = deps.fetchImpl ?? (createPlatformFetch() as unknown as typeof fetch)
   try {
@@ -80,7 +86,8 @@ export async function fetchOfficialAccountConfig(
     })
     if (!response.ok) return null
     const parsed = parseRuntimeConfig(await response.json().catch(() => null))
-    if (parsed) configCache.set(deployment.issuer, parsed)
+    if (parsed)
+      configCache.set(deployment.issuer, { config: parsed, expiresAt: Date.now() + CONFIG_TTL_MS })
     return parsed
   } catch {
     return null

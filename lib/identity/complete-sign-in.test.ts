@@ -3,6 +3,7 @@ import "fake-indexeddb/auto"
 
 import { ACCOUNT_REGISTRY_DB_NAME, CogniaAccountRegistryDB } from "@/lib/accounts/account-db"
 
+import { subscribeAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import { completeSignIn, completeSignOut, readSignedInPerson } from "./complete-sign-in"
 import { ACCOUNT_BIND_PERSON_COMMAND, ACCOUNT_UNBIND_PERSON_COMMAND } from "./host-person"
 import { UserBindingError, UserBindingRegistry } from "./user-binding"
@@ -43,6 +44,25 @@ function collector() {
 }
 
 describe("completeSignIn", () => {
+  it("lets a compound organization change defer the scope event until its final commit", async () => {
+    const deps = {
+      localAccountId: "acct_a",
+      registry: await freshRegistry("deferred"),
+      projection: collector().projection,
+      host: { isDesktop: () => false },
+    }
+    const listener = jest.fn()
+    const unsubscribe = subscribeAccountScopeChanged(listener)
+    try {
+      await completeSignIn(session(), { ...deps, deferScopeNotification: true })
+      expect(listener).not.toHaveBeenCalled()
+      await completeSignIn(session(), deps)
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it("binds, projects, and mirrors to the host in that order", async () => {
     const registry = await freshRegistry("happy")
     const { seen, projection } = collector()

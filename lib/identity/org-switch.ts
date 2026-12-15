@@ -13,7 +13,6 @@
 
 import { getOpenAccountDatabaseId } from "@/lib/accounts/active-account-id"
 import { CollabClient, type CollabAccountMembership } from "@/lib/collab/client"
-import { notifyCollabScopeChanged } from "@/lib/collab/scope-events"
 import { adoptOrganization, type AdoptedOrganization } from "@/lib/identity/cloud-sign-in-flow"
 import {
   readCloudSessionState,
@@ -31,7 +30,7 @@ export interface OrgSwitchDeps {
     accessToken: string
   ) => Promise<{ memberships: CollabAccountMembership[] }>
   adopt?: typeof adoptOrganization
-  /** Defaults to the in-process scope bus. */
+  /** Observer for callers injecting their own adoption. Adoption publishes the scope. */
   notifyScopeChanged?: () => void
   /** Override which profile is currently mounted by the runtime. */
   servedAccountId?: () => string | null
@@ -131,6 +130,6 @@ export async function switchOrganization(
     },
     { localAccountId }
   )
-  ;(deps.notifyScopeChanged ?? notifyCollabScopeChanged)()
+  deps.notifyScopeChanged?.()
   return adopted
 }

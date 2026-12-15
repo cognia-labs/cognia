@@ -32,6 +32,8 @@ import type { LogtoSession } from "@/lib/logto/client"
 import type { UserBindingRow } from "@/lib/accounts/account-db"
 
 export interface CompleteSignInDeps {
+  /** A compound organization switch publishes after saving the connection. */
+  deferScopeNotification?: boolean
   assertCurrent?: () => void
   authRevision?: string
   /** Defaults to the profile this runtime is serving. */
@@ -90,7 +92,7 @@ export async function completeSignIn(
     reportHostFailure(deps, error)
   }
   deps.assertCurrent?.()
-  notifyAccountScopeChanged()
+  if (!deps.deferScopeNotification) notifyAccountScopeChanged()
 
   return identity
 }

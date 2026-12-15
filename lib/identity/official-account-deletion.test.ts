@@ -93,6 +93,21 @@ describe("the deletion endpoint", () => {
     ).rejects.toMatchObject({ code: "failed" })
   })
 
+  it("sends the reviewed period and tells the caller when it changed", async () => {
+    const fetchImpl = respond(409, { error: "period_changed" })
+    await expect(
+      requestAccountDeletion(
+        { ...current, idToken: "proof" },
+        { fetchImpl, expectedCoolingOffDays: 12 }
+      )
+    ).rejects.toMatchObject({ code: "period-changed" })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      URL_,
+      expect.objectContaining({
+        body: JSON.stringify({ id_token: "proof", expectedCoolingOffDays: 12 }),
+      })
+    )
+  })
   it("requests with the fresh ID token in the body, and refuses without one", async () => {
     const fetchImpl = respond(200, { status: "pending", purgeAfter: "p" })
     await requestAccountDeletion({ ...current, idToken: "id.token.sig" }, { fetchImpl })

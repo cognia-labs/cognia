@@ -142,6 +142,8 @@ export interface WorkspaceMembership {
   orgId: string
   userId: string
   role: WorkspaceRole
+  /** The latest roster's answer. Null means an org member with undisclosed role. */
+  rosterOrgRole?: OrgRole | null
   /**
    * When the seat ends (F06), as the server last said; absent for a seat
    * without an end. The server removes it once the end has passed.
@@ -149,6 +151,11 @@ export interface WorkspaceMembership {
   expiresAt?: number
   createdAt: number
   updatedAt: number
+}
+
+/** Absolute end dates keep running while a directory is open or a member is paused. */
+export function isWorkspaceSeatActive(seat: { expiresAt?: number | null }, now: number): boolean {
+  return seat.expiresAt == null || seat.expiresAt > now
 }
 
 /** How someone came to have access — the difference matters in an audit log. */
@@ -282,7 +289,7 @@ export function capabilityRank(capability: WorkspaceCapability): number {
  */
 export function resolveWorkspaceAccess(input: {
   orgMembership?: Pick<OrgMembership, "role"> | null
-  workspaceMembership?: Pick<WorkspaceMembership, "role"> | null
+  workspaceMembership?: Pick<WorkspaceMembership, "role" | "rosterOrgRole"> | null
 }): EffectiveWorkspaceAccess | null {
   const { orgMembership, workspaceMembership } = input
 
@@ -300,7 +307,7 @@ export function resolveWorkspaceAccess(input: {
       role: workspaceMembership.role,
       capability: capabilityForRole(workspaceMembership.role),
       via: "membership",
-      guest: !orgMembership,
+      guest: !orgMembership && workspaceMembership.rosterOrgRole !== null,
     }
   }
 

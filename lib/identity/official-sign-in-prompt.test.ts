@@ -5,6 +5,7 @@ import {
   readOfficialPromptDecision,
   recordOfficialPromptDecision,
   shouldOfferOfficialSignIn,
+  shouldShowRecoveryNotice,
 } from "./official-sign-in-prompt"
 
 beforeEach(() => localStorage.clear())
@@ -45,4 +46,12 @@ describe("the official sign-in prompt decision", () => {
     get.mockRestore()
     set.mockRestore()
   })
+})
+
+it("deduplicates account notices per profile and clears them with that profile", () => {
+  expect(shouldShowRecoveryNotice("a", "event-2")).toBe(true)
+  expect(shouldShowRecoveryNotice("a", "event-2")).toBe(false)
+  expect(shouldShowRecoveryNotice("b", "event-2")).toBe(true)
+  forgetOfficialPromptDecision("a")
+  expect(shouldShowRecoveryNotice("a", "event-2")).toBe(true)
 })

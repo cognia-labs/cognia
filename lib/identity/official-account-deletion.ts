@@ -35,8 +35,6 @@ import {
   type OfficialDeployment,
 } from "./official-deployment"
 
-export const DEFAULT_DELETION_COOLING_OFF_DAYS = 7
-
 export interface OfficialDeletionState {
   status: "none" | "pending" | "purging" | "cancelled"
   /** ISO timestamps, present while `pending` or `purging`. */
@@ -54,6 +52,8 @@ export type AccountDeletionErrorCode =
   /** The fresh sign-in named a different person than this profile's. */
   | "different-person"
   /** Cooling-off ended and purge is already running; cannot be cancelled. */
+  | "period-changed"
+  | "unknown-period"
   | "in-progress"
   | "failed"
 
@@ -135,6 +135,8 @@ async function call(
       : `HTTP ${response.status}`
   if (response.status === 401) throw new AccountDeletionError("unauthorized", description)
   if (response.status === 403) throw new AccountDeletionError("stale-sign-in", description)
+  if (response.status === 409 && payload?.error === "period_changed")
+    throw new AccountDeletionError("period-changed", description)
   if (response.status === 409) throw new AccountDeletionError("in-progress", description)
   throw new AccountDeletionError("failed", description)
 }
@@ -156,17 +158,21 @@ export function cancelAccountDeletion(
 /** Start the cooling-off period with a session from a sign-in that just happened. */
 export function requestAccountDeletion(
   fresh: Pick<LogtoSession, "issuer" | "accessToken" | "idToken">,
-  deps: AccountDeletionDeps = {}
+  deps: AccountDeletionDeps & { expectedCoolingOffDays?: number } = {}
 ): Promise<OfficialDeletionState> {
   if (!fresh.idToken) {
     return Promise.reject(
       new AccountDeletionError("stale-sign-in", "the confirming sign-in returned no ID token")
     )
   }
-  return call("POST", fresh, deps, { id_token: fresh.idToken })
+  return call("POST", fresh, deps, {
+    id_token: fresh.idToken,
+    expectedCoolingOffDays: deps.expectedCoolingOffDays,
+  })
 }
 
 export interface ConfirmAccountDeletionDeps extends AccountDeletionDeps {
+  expectedCoolingOffDays?: number
   login?: typeof loginToLogto
   revoke?: typeof revokeLogtoToken
   /**
@@ -225,7 +231,10 @@ export async function confirmAccountDeletion(
     // Once POST begins, do not pass the interactive-wait signal: cancelling the
     // HTTP read after the Worker accepted the request would falsely report the
     // scheduled deletion as cancelled.
-    return await requestAccountDeletion(fresh, { fetchImpl: deps.fetchImpl })
+    return await requestAccountDeletion(fresh, {
+      fetchImpl: deps.fetchImpl,
+      expectedCoolingOffDays: deps.expectedCoolingOffDays,
+    })
   } finally {
     disposeFreshRefreshToken()
   }

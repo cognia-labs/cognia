@@ -1,4 +1,8 @@
 import {
+  notifyAccountScopeChanged,
+  subscribeAccountScopeChanged,
+} from "@/lib/accounts/active-account-id"
+import {
   OrgSwitchUnavailableError,
   currentOrgIdOf,
   loadOrgSwitchSnapshot,
@@ -110,6 +114,25 @@ describe("loadOrgSwitchSnapshot", () => {
 })
 
 describe("switchOrganization", () => {
+  it("does not rebroadcast the scope event published by adoption", async () => {
+    const d = deps({
+      adopt: async () => {
+        notifyAccountScopeChanged()
+        return {} as never
+      },
+      notifyScopeChanged: undefined,
+    })
+    const snapshot = await loadOrgSwitchSnapshot("acct_1", d)
+    const listener = jest.fn()
+    const unsubscribe = subscribeAccountScopeChanged(listener)
+    try {
+      await switchOrganization(snapshot, beta, "acct_1", d)
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it("adopts the target org and then tells open views to re-resolve", async () => {
     const order: string[] = []
     const d = deps({

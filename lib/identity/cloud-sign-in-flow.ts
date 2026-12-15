@@ -52,12 +52,8 @@ import {
   type CollabExternalIdentity,
 } from "@/lib/collab/client"
 import { saveCollabConnection } from "@/lib/collab/connection"
-import { refreshCollabPlaneQuietly } from "@/lib/collab/refresh"
-import {
-  getActiveAccountId,
-  getOpenAccountDatabaseId,
-  notifyAccountScopeChanged,
-} from "@/lib/accounts/active-account-id"
+import { requestFreshCollabRefresh } from "@/lib/collab/refresh-scheduler"
+import { getActiveAccountId, getOpenAccountDatabaseId } from "@/lib/accounts/active-account-id"
 import {
   ORGANIZATIONS_SCOPE,
   refreshLogtoToken,
@@ -371,7 +367,11 @@ export async function adoptOrganization(
           ...(context.authRevision ? { authRevision: context.authRevision } : {}),
         }
         assertCurrent()
-        await (deps.complete ?? completeSignIn)(candidate, { localAccountId, ...authScope })
+        await (deps.complete ?? completeSignIn)(candidate, {
+          localAccountId,
+          ...authScope,
+          deferScopeNotification: true,
+        })
         assertCurrent()
         const binding = await registry.get(localAccountId)
         assertCurrent()
@@ -393,10 +393,6 @@ export async function adoptOrganization(
         }
         await registry.setOrgId(localAccountId, target.orgId, now(), assertCurrent)
         assertCurrent()
-        ;(deps.saveConnection ?? saveCollabConnection)(localAccountId, {
-          baseUrl: deployment.collaborationServiceUrl!,
-          ...(deployment.webOrigin ? { webOrigin: deployment.webOrigin } : {}),
-        })
         // The join of this login to the people the IM adapters already know.
         // Best-effort: a failure here leaves the person adopted and unjoined.
         if (target.identities && target.identities.length > 0) {
@@ -437,14 +433,20 @@ export async function adoptOrganization(
           }
         }
         assertCurrent()
+        // Publish the settled binding and its endpoint together.
+        ;(deps.saveConnection ?? saveCollabConnection)(localAccountId, {
+          baseUrl: deployment.collaborationServiceUrl!,
+          ...(deployment.webOrigin ? { webOrigin: deployment.webOrigin } : {}),
+        })
       },
     }
   )
 
-  notifyAccountScopeChanged()
-  await (deps.refreshPlane ?? ((id: string) => refreshCollabPlaneQuietly({ localAccountId: id })))(
-    localAccountId
-  )
+  // Other workspaces and activity can converge in the background. A read
+  // started under the previous organization cannot satisfy this refresh.
+  void (deps.refreshPlane ?? requestFreshCollabRefresh)(localAccountId).catch((error) => {
+    console.warn("[identity] could not refresh the organization mirror", error)
+  })
   return {
     session: merged,
     orgId: target.orgId,

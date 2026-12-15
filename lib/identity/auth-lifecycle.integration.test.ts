@@ -3,7 +3,10 @@ import "fake-indexeddb/auto"
 import Dexie from "dexie"
 
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true, isCapacitor: () => false }))
-jest.mock("@/lib/accounts/active-account-id", () => ({ getActiveAccountId: () => mockProfileId }))
+jest.mock("@/lib/accounts/active-account-id", () => ({
+  ...jest.requireActual("@/lib/accounts/active-account-id"),
+  getActiveAccountId: () => mockProfileId,
+}))
 jest.mock("@tauri-apps/api/core", () => ({
   invoke: async (
     command: string,

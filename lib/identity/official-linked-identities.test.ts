@@ -5,6 +5,7 @@ import {
   OfficialIdentityLinkError,
   linkOfficialIdentity,
   readOfficialLinkedIdentities,
+  withFreshOfficialAuth,
   unlinkOfficialIdentity,
 } from "./official-linked-identities"
 
@@ -29,6 +30,30 @@ const dummyDrivers: LogtoDrivers = {
 }
 
 describe("official-linked-identities", () => {
+  it("keeps enrollment confirmation bound to the initiating account", async () => {
+    const work = jest.fn()
+    const login = jest.fn(async () => ({
+      ...currentSession,
+      idToken: "proof",
+      accessToken: jwt("usr_other"),
+    }))
+    await expect(
+      withFreshOfficialAuth(
+        deployment,
+        dummyDrivers,
+        {
+          clientKind: "web",
+          redirectUri: "https://app.test/logto/callback",
+          enrollPasskeyFor: "usr_ada",
+        },
+        currentSession,
+        { login },
+        work
+      )
+    ).rejects.toMatchObject({ code: "different-person" })
+    expect(work).not.toHaveBeenCalled()
+  })
+
   it("reads linked sign-in methods and available providers", async () => {
     const fetchImpl = jest.fn(async () =>
       Response.json({

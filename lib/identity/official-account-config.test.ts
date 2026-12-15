@@ -12,6 +12,22 @@ beforeEach(() => {
 })
 
 describe("official-account-config", () => {
+  it("enables recovery only when the issuer advertises it", async () => {
+    expect(
+      await fetchOfficialAccountConfig(deployment, {
+        fetchImpl: async () => Response.json({ providers: [], passkeyRecovery: true }),
+      })
+    ).toMatchObject({ passkeyRecovery: true })
+  })
+
+  it("leaves a missing deletion window unknown", async () => {
+    expect(
+      await fetchOfficialAccountConfig(deployment, {
+        fetchImpl: async () => Response.json({ providers: ["github"] }),
+      })
+    ).toEqual({ providers: ["github"] })
+  })
+
   it("resolves /api/account/config on the issuer origin", () => {
     expect(accountConfigUrl("https://id.cognia.cn/api/auth")).toBe(
       "https://id.cognia.cn/api/account/config"
@@ -38,6 +54,24 @@ describe("official-account-config", () => {
 
     await fetchOfficialAccountConfig(deployment, { fetchImpl, forceRefresh: true })
     expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
+  it("refreshes an expired deployment policy within the same app run", async () => {
+    const now = jest.spyOn(Date, "now").mockReturnValue(1)
+    try {
+      const fetchImpl = jest
+        .fn()
+        .mockResolvedValueOnce(Response.json({ providers: ["feishu"], coolingOffDays: 7 }))
+        .mockResolvedValueOnce(Response.json({ providers: ["github"], coolingOffDays: 14 }))
+      await fetchOfficialAccountConfig(deployment, { fetchImpl })
+      now.mockReturnValue(1 + 5 * 60_000)
+      await expect(fetchOfficialAccountConfig(deployment, { fetchImpl })).resolves.toEqual({
+        providers: ["github"],
+        coolingOffDays: 14,
+      })
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it("returns null on HTTP error, malformed JSON, or network failure", async () => {

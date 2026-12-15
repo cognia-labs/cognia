@@ -226,7 +226,7 @@ export async function readOfficialLinkedIdentities(
   throw mapErrorResponse(response.status, payload)
 }
 
-async function withFreshOfficialAuth<T>(
+export async function withFreshOfficialAuth<T>(
   deployment: OfficialDeployment,
   drivers: LogtoDrivers,
   options: Omit<OfficialConfigOptions, "freshLogin">,

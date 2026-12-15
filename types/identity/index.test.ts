@@ -11,6 +11,7 @@ import {
   externalIdentityId,
   isOrgId,
   isUserId,
+  isWorkspaceSeatActive,
   orgMembershipId,
   PERSON_STANDINGS,
   personStandingFrom,
@@ -192,4 +193,10 @@ describe("allowsOrgRole (ADR-0253 D11)", () => {
     expect(allowsOrgRole(null, "member")).toBe(false)
     expect(allowsOrgRole(undefined, "member")).toBe(false)
   })
+})
+
+it("expires a workspace seat exactly at its absolute deadline", () => {
+  expect(isWorkspaceSeatActive({}, 100)).toBe(true)
+  expect(isWorkspaceSeatActive({ expiresAt: 101 }, 100)).toBe(true)
+  expect(isWorkspaceSeatActive({ expiresAt: 100 }, 100)).toBe(false)
 })

@@ -7,7 +7,7 @@ import {
 } from "@/lib/db/identity"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 import { identityProjection, writeIdentityProjection } from "./identity-projection"
 import type { SignedInIdentity } from "./sign-in"
@@ -15,7 +15,7 @@ import { completeSignIn, completeSignOut } from "./complete-sign-in"
 import { CogniaAccountRegistryDB } from "@/lib/accounts/account-db"
 import { UserBindingRegistry } from "./user-binding"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
