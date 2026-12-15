@@ -647,7 +647,9 @@ impl RendererLifecycle {
             // Normal builds retain the original watchdog's tracked windows;
             // only debug sessions need a document history for every webview.
             #[cfg(not(any(test, all(feature = "agent-debug", desktop))))]
-            let Some(record) = records.get_mut(label) else { return; };
+            let Some(record) = records.get_mut(label) else {
+                return;
+            };
             record.state.document_epoch += 1;
             record.state.document_loading = true;
             record.state.awaiting_load = false;
@@ -658,7 +660,9 @@ impl RendererLifecycle {
     pub fn record_page_load_finished(&self, label: &str) {
         {
             let mut records = self.inner.records.lock().unwrap();
-            let Some(record) = records.get_mut(label) else { return; };
+            let Some(record) = records.get_mut(label) else {
+                return;
+            };
             record.state.document_loading = false;
         }
         self.bump();
@@ -668,8 +672,12 @@ impl RendererLifecycle {
     pub async fn wait_for_document_change(&self, label: &str, document_epoch: u64) {
         let mut epoch = self.inner.epoch.subscribe();
         loop {
-            if self.state(label).document_epoch != document_epoch { return; }
-            if epoch.changed().await.is_err() { std::future::pending::<()>().await; }
+            if self.state(label).document_epoch != document_epoch {
+                return;
+            }
+            if epoch.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
         }
     }
 
@@ -970,9 +978,15 @@ mod tests {
 
         // Past the hidden-host silence threshold: emit Probe first.
         let t2 = t0 + HIDDEN_HOST_HEARTBEAT_TIMEOUT + Duration::from_secs(1);
-        assert_eq!(wd.poll_for_host_mode(t2, false, true), WatchdogAction::Probe);
+        assert_eq!(
+            wd.poll_for_host_mode(t2, false, true),
+            WatchdogAction::Probe
+        );
         // Non-host hidden window still stays idle.
-        assert_eq!(wd.poll_for_host_mode(t2, false, false), WatchdogAction::Idle);
+        assert_eq!(
+            wd.poll_for_host_mode(t2, false, false),
+            WatchdogAction::Idle
+        );
 
         // Once probe is sent, wait up to HIDDEN_PROBE_TIMEOUT before recovering.
         wd.note_probe_sent(t2);
@@ -995,7 +1009,10 @@ mod tests {
             WatchdogAction::Probe
         );
         wd_throttled.note_probe_sent(t2);
-        wd_throttled.record_heartbeat(Some("tauri://localhost/".into()), t2 + Duration::from_secs(1));
+        wd_throttled.record_heartbeat(
+            Some("tauri://localhost/".into()),
+            t2 + Duration::from_secs(1),
+        );
         assert_eq!(
             wd_throttled.poll_for_host_mode(t4, false, true),
             WatchdogAction::Idle
@@ -1182,7 +1199,10 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(!waiting.is_finished());
         lifecycle.record_page_load("main");
-        tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(lifecycle.state("main").generation, 0);
     }
 

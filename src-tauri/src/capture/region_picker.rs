@@ -43,7 +43,8 @@ use crate::automation::region_pick::metrics::{HostMemorySampler, HoverOutcome, S
 use crate::automation::region_pick::rollout::RegionPickerPreferences;
 use crate::automation::region_pick::session::{CancelOutcome, ResultMeta, Ticket};
 use crate::automation::region_pick::{
-    ConfirmRequest, HoverReply, PickCapabilities, PickError, PickSource, RegionPicker, SessionView,
+    ConfirmRequest, HoverReply, PickCapabilities, PickError, PickSource, PortalOutcome,
+    RegionPicker, SessionView,
 };
 use crate::pet_window::OverlayPanelRole;
 use crate::selection_toolbar::{SelectionToolbarState, SELECTION_TOOLBAR_LABEL};
@@ -359,10 +360,11 @@ fn ensure_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, St
 }
 
 /// Build the overlay ahead of the first use. Called once at startup on a
-/// desktop that supports the picker.
+/// desktop that supports the overlay picker (skipped on Wayland, which uses
+/// the system screenshot portal instead of an overlay window).
 pub fn prewarm<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<RegionPickerState>();
-    if !state.picker.capabilities().supported {
+    if !state.picker.capabilities().supported || state.picker.uses_system_portal() {
         return;
     }
     if let Err(error) = ensure_overlay(app) {
@@ -924,6 +926,60 @@ pub async fn region_picker_start(
     }
     let settle_from = Instant::now();
     tokio::time::sleep(HIDE_SETTLE.saturating_sub(settle_from.elapsed())).await;
+
+    if state.picker.uses_system_portal() {
+        spawn_watchdog(&app, ticket.session_id.clone());
+        let app_handle = app.clone();
+        let picker = Arc::clone(&state.picker);
+        let portal_ticket = ticket.clone();
+        tauri::async_runtime::spawn(async move {
+            let session_id = portal_ticket.session_id.clone();
+            let started = Instant::now();
+            match picker.capture_portal(&portal_ticket).await {
+                Ok(PortalOutcome::Completed(meta)) => {
+                    let meta = *meta;
+                    let state = app_handle.state::<RegionPickerState>();
+                    if let Some(session) = state
+                        .live
+                        .lock()
+                        .as_mut()
+                        .filter(|session| session.ticket.session_id == session_id)
+                    {
+                        session.metrics.confirmed(started.elapsed());
+                    }
+                    end_session(&app_handle, &session_id, EndReason::Completed, None);
+                    let _ = app_handle.emit_to(
+                        EventTarget::webview_window(MAIN_LABEL),
+                        RESULT_EVENT,
+                        ResultNotice {
+                            result_id: meta.result_id,
+                            source: meta.source,
+                        },
+                    );
+                }
+                Ok(PortalOutcome::Cancelled) => {
+                    cancel_and_end_session(
+                        &app_handle,
+                        &session_id,
+                        EndReason::Cancelled,
+                        None,
+                        false,
+                    );
+                }
+                Err(PickError::Stale) => {}
+                Err(error) => {
+                    cancel_and_end_session(
+                        &app_handle,
+                        &session_id,
+                        EndReason::Failed,
+                        Some(error),
+                        false,
+                    );
+                }
+            }
+        });
+        return Ok(ticket.session_id);
+    }
 
     let picker = Arc::clone(&state.picker);
     let freeze_ticket = ticket.clone();

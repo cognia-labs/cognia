@@ -7,7 +7,7 @@
 //! { "ok": false, "error": "human readable" }
 //! ```
 //!
-//! Install/uninstall apply filesystem mutations and emit discovery events.
+//! Uninstall waits for runtime and data cleanup before publishing its event.
 //! Development reload additionally round-trips through the renderer and only
 //! succeeds after a new active lifecycle generation is proven.
 
@@ -531,12 +531,8 @@ pub async fn uninstall(
                 "cli-bridge:plugin-uninstalled",
                 json!({ "plugin_id": req.plugin_id, "purge_data": req.purge_data }),
             );
-            Json(OkResponse {
-                ok: true,
-                plugin_id: Some(req.plugin_id.clone()),
-                warnings: vec![],
-            })
-            .into_response()
+            Json(json!({"ok":true,"pluginId":req.plugin_id,"dataPurged":req.purge_data}))
+                .into_response()
         }
         Err(e) => {
             log::warn!("cli_bridge uninstall failed: {e:#}");
@@ -1785,7 +1781,20 @@ fn register_installed_plugin(
     );
 }
 
-pub async fn uninstall_inner(
+fn verify_uninstall_receipt(
+    result: &serde_json::Value,
+    plugin_id: &str,
+    purge_data: bool,
+) -> anyhow::Result<()> {
+    if result["pluginId"].as_str() != Some(plugin_id)
+        || result["dataPurged"].as_bool() != Some(purge_data)
+    {
+        anyhow::bail!("The renderer did not confirm uninstall and the requested data cleanup");
+    }
+    Ok(())
+}
+
+async fn uninstall_inner(
     state: &SharedState,
     plugin_id: &str,
     purge_data: bool,
@@ -1794,16 +1803,39 @@ pub async fn uninstall_inner(
         anyhow::bail!("plugin_id is empty");
     }
     let plugin_state = state.app_handle.state::<PluginRuntimeState>();
-    let target_dir = plugin_state.plugin_dir(plugin_id);
-    if target_dir.exists() {
-        std::fs::remove_dir_all(&target_dir)?;
+    let installed = plugin_state.plugins.read().contains_key(plugin_id);
+    let package_present =
+        installed || tokio::fs::try_exists(plugin_state.plugin_dir(plugin_id)).await?;
+    // The renderer owns live JS, the dependency graph and Dexie. Removing
+    // files first would strand them if the renderer were offline or refused.
+    let result = state
+        .renderer
+        .clone()
+        .dispatch(
+            &state.app_handle,
+            "plugin_cli_uninstall",
+            json!({"pluginId":plugin_id,"purgeData":purge_data,"packagePresent":package_present}),
+            std::time::Duration::from_secs(25),
+        )
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("Desktop uninstall unconfirmed: {error}. Keep Cognia open and retry.")
+        })?;
+    verify_uninstall_receipt(&result, plugin_id, purge_data)?;
+    let registered = plugin_state.plugins.read().contains_key(plugin_id);
+    if registered || tokio::fs::try_exists(plugin_state.plugin_dir(plugin_id)).await? {
+        anyhow::bail!("Desktop uninstall did not remove the plugin package; retry after discovery");
     }
-    plugin_state.plugins.write().remove(plugin_id);
-    plugin_state.permissions.write().remove(plugin_id);
-    // `purge_data` currently maps onto the same filesystem removal; the
-    // Dexie-side wipe happens in the TS layer once the
-    // `cli-bridge:plugin-uninstalled` event lands. Surfaced via the
-    // event payload so the renderer can branch.
+    if purge_data {
+        let id = plugin_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            cognia_plugin_runtime::api_bridge::purge_plugin_keyring(&id)
+        })
+        .await?
+        .map_err(|_| {
+            anyhow::anyhow!("Plugin keyring cleanup failed. Unlock the credential store and retry.")
+        })?;
+    }
     log::info!("cli_bridge uninstalled {plugin_id} (purge_data={purge_data})");
     Ok(())
 }
@@ -2044,6 +2076,24 @@ pub async fn gateway_route_ticket_revoke(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn uninstall_requires_matching_renderer_confirmation() {
+        for result in [
+            json!(null),
+            json!({"ok":true}),
+            json!({"pluginId":"other","dataPurged":true}),
+            json!({"pluginId":"demo","dataPurged":false}),
+        ] {
+            assert!(verify_uninstall_receipt(&result, "demo", true).is_err());
+        }
+        assert!(verify_uninstall_receipt(
+            &json!({"pluginId":"demo","dataPurged":true}),
+            "demo",
+            true
+        )
+        .is_ok());
+    }
 
     #[test]
     fn route_ticket_revoke_request_reads_camel_case_and_nothing_else() {

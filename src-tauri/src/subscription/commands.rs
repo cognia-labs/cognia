@@ -214,6 +214,8 @@ pub async fn subscription_replace_account_credential(
     credential: ProviderCredential,
     expected_credential: Option<ProviderCredential>,
     background_refresh: Option<bool>,
+    preserve_usage_credentials: Option<bool>,
+    preserve_usage_secret_keys: Option<Vec<String>>,
     active_state: State<'_, ActiveAccountState>,
     api_key_state: State<'_, ApiKeyState>,
     sidecar_state: State<'_, SidecarState>,
@@ -246,12 +248,16 @@ pub async fn subscription_replace_account_credential(
     let mut provider_vault = vault::load_for_account(&local_account_id, id.clone())?
         .ok_or_else(|| format!("no vault exists for provider {provider:?}"))?;
     let background_refresh = background_refresh.unwrap_or(false);
-    let detail = replace_account_credential_in_vault(
+    let preserve_usage_credentials = preserve_usage_credentials.unwrap_or(false);
+    let preserve_keys = preserve_usage_secret_keys.unwrap_or_default();
+    let detail = replace_account_credential_in_vault_with_options(
         &mut provider_vault,
         &provider_account_id,
         credential,
         expected_credential.as_ref(),
         background_refresh,
+        preserve_usage_credentials,
+        &preserve_keys,
         current_unix_ms(),
     )?;
     let refreshes_active = !background_refresh
@@ -275,12 +281,35 @@ pub async fn subscription_replace_account_credential(
 /// Called only while holding VAULT_MUTATION_LOCK. Refreshes must compare the
 /// complete original credential so deletion, reauthentication, or a competing
 /// rotation cannot be overwritten by an older asynchronous refresh.
+#[cfg_attr(not(test), allow(dead_code))]
 fn replace_account_credential_in_vault(
     provider_vault: &mut ProviderVault,
     provider_account_id: &str,
     credential: ProviderCredential,
     expected_credential: Option<&ProviderCredential>,
     background_refresh: bool,
+    now_ms: i64,
+) -> Result<AccountDetail, String> {
+    replace_account_credential_in_vault_with_options(
+        provider_vault,
+        provider_account_id,
+        credential,
+        expected_credential,
+        background_refresh,
+        false,
+        &[],
+        now_ms,
+    )
+}
+
+fn replace_account_credential_in_vault_with_options(
+    provider_vault: &mut ProviderVault,
+    provider_account_id: &str,
+    mut credential: ProviderCredential,
+    expected_credential: Option<&ProviderCredential>,
+    background_refresh: bool,
+    preserve_usage_credentials: bool,
+    preserve_usage_secret_keys: &[String],
     now_ms: i64,
 ) -> Result<AccountDetail, String> {
     let account = provider_vault
@@ -307,6 +336,65 @@ fn replace_account_credential_in_vault(
         // another Claude login, so adopting it requires explicit reimport.
         if current.original_source.is_some() && current.refresh_token != next.refresh_token {
             return Err("linked Claude credential changed; explicitly reimport the login".into());
+        }
+    }
+    if preserve_usage_credentials || !preserve_usage_secret_keys.is_empty() {
+        if let (ProviderCredential::ApiKey(current), ProviderCredential::ApiKey(next)) =
+            (&account.credential, &mut credential)
+        {
+            if preserve_usage_credentials {
+                // If the caller supplied generic usage_secrets or usage_fields,
+                // migrate any legacy AK/SK into usage_secrets and drop legacy
+                // usage_credentials so a cleared seat_id cannot resurrect.
+                let caller_uses_generic =
+                    !next.usage_secrets.is_empty() || !next.usage_fields.is_empty();
+                if caller_uses_generic {
+                    if let Some(legacy) = current.usage_credentials.as_ref() {
+                        next.usage_secrets
+                            .entry("accessKeyId".to_string())
+                            .or_insert_with(|| legacy.access_key_id.clone());
+                        next.usage_secrets
+                            .entry("secretAccessKey".to_string())
+                            .or_insert_with(|| legacy.secret_access_key.clone());
+                    }
+                    next.usage_credentials = None;
+                } else {
+                    if next.usage_credentials.is_none() {
+                        next.usage_credentials = current.usage_credentials.clone();
+                    }
+                    for (k, v) in &current.usage_fields {
+                        next.usage_fields
+                            .entry(k.clone())
+                            .or_insert_with(|| v.clone());
+                    }
+                }
+                for (k, v) in &current.usage_secrets {
+                    next.usage_secrets
+                        .entry(k.clone())
+                        .or_insert_with(|| v.clone());
+                }
+            } else {
+                // Per-key preservation moves into generic usage_secrets and
+                // keeps next.usage_fields authoritative (no legacy seat_id resurrection).
+                next.usage_credentials = None;
+                for key in preserve_usage_secret_keys {
+                    if next.usage_secrets.contains_key(key) {
+                        continue;
+                    }
+                    if let Some(existing) = current.usage_secrets.get(key) {
+                        next.usage_secrets.insert(key.clone(), existing.clone());
+                    } else if let Some(legacy) = current.usage_credentials.as_ref() {
+                        if key == "accessKeyId" {
+                            next.usage_secrets
+                                .insert(key.clone(), legacy.access_key_id.clone());
+                        } else if key == "secretAccessKey" {
+                            next.usage_secrets
+                                .insert(key.clone(), legacy.secret_access_key.clone());
+                        }
+                    }
+                }
+            }
+            cognia_subscription::api_key::validate(next)?;
         }
     }
     let id = credential.provider();
@@ -894,9 +982,7 @@ impl From<(String, String)> for EnvEntry {
 /// `proxy_config::proxy_http_request`: honour the configured proxy unless the
 /// target is on the bypass list.
 fn is_blocked_metadata_ipv4(v4: std::net::Ipv4Addr) -> bool {
-    v4.is_link_local()
-        || v4.is_unspecified()
-        || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200)
+    v4.is_link_local() || v4.is_unspecified() || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200)
 }
 
 fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
@@ -1252,6 +1338,9 @@ mod tests {
                 access_token: "generic-test-key".into(),
                 stored_at_ms: 0,
                 base_url: Some("https://example.com/v1".into()),
+                usage_credentials: None,
+                usage_secrets: Default::default(),
+                usage_fields: Default::default(),
             });
         let provider = validate_account_for_provider("custom:example", &account).unwrap();
         assert!(validate_account_for_provider("custom:other", &account).is_err());
@@ -1260,6 +1349,163 @@ mod tests {
         let (snapshot, bearer) = build_active_projection(provider, &vault, &account.id).unwrap();
         assert!(snapshot.env.is_empty());
         assert!(bearer.is_none());
+    }
+
+    #[test]
+    fn replace_api_key_credential_preserves_or_clears_usage_credentials_as_requested() {
+        let mut account = sample_anthropic_account();
+        account.credential =
+            ProviderCredential::ApiKey(crate::subscription::vault::ApiKeyCredentialData {
+                provider_id: ProviderId::parse("cognia-volcengine-subscription:ark-agent-plan")
+                    .unwrap(),
+                access_token: "old-key".into(),
+                stored_at_ms: 1,
+                base_url: Some("https://ark.cn-beijing.volces.com/api/plan/v3".into()),
+                usage_credentials: Some(crate::subscription::vault::UsageCredentials {
+                    access_key_id: "AK-KEEP".into(),
+                    secret_access_key: "SK-KEEP".into(),
+                    seat_id: None,
+                }),
+                usage_secrets: Default::default(),
+                usage_fields: Default::default(),
+            });
+        let mut vault = ProviderVault::empty();
+        vault.accounts.push(account.clone());
+
+        let rotated =
+            ProviderCredential::ApiKey(crate::subscription::vault::ApiKeyCredentialData {
+                provider_id: ProviderId::parse("cognia-volcengine-subscription:ark-agent-plan")
+                    .unwrap(),
+                access_token: "new-key".into(),
+                stored_at_ms: 2,
+                base_url: Some("https://ark.cn-beijing.volces.com/api/plan/v3".into()),
+                usage_credentials: None,
+                usage_secrets: Default::default(),
+                usage_fields: Default::default(),
+            });
+
+        let kept_detail = replace_account_credential_in_vault_with_options(
+            &mut vault,
+            &account.id,
+            rotated.clone(),
+            None,
+            false,
+            true,
+            &[],
+            2,
+        )
+        .unwrap();
+        assert!(kept_detail.summary.has_usage_credentials);
+        match &vault.accounts[0].credential {
+            ProviderCredential::ApiKey(data) => {
+                assert_eq!(data.access_token, "new-key");
+                assert_eq!(
+                    data.usage_credentials
+                        .as_ref()
+                        .map(|u| u.access_key_id.as_str()),
+                    Some("AK-KEEP")
+                );
+            }
+            _ => panic!("expected ApiKey credential"),
+        }
+
+        let cleared_detail = replace_account_credential_in_vault_with_options(
+            &mut vault,
+            &account.id,
+            rotated,
+            None,
+            false,
+            false,
+            &[],
+            3,
+        )
+        .unwrap();
+        assert!(!cleared_detail.summary.has_usage_credentials);
+        match &vault.accounts[0].credential {
+            ProviderCredential::ApiKey(data) => assert!(data.usage_credentials.is_none()),
+            _ => panic!("expected ApiKey credential"),
+        }
+    }
+
+    #[test]
+    fn replace_api_key_credential_preserves_selected_usage_secret_keys() {
+        let mut account = sample_anthropic_account();
+        let mut secrets = std::collections::BTreeMap::new();
+        secrets.insert("accessKeyId".to_string(), "AK-1".to_string());
+        secrets.insert("secretAccessKey".to_string(), "SK-1".to_string());
+        account.credential =
+            ProviderCredential::ApiKey(crate::subscription::vault::ApiKeyCredentialData {
+                provider_id: ProviderId::parse("cognia-volcengine-subscription:ark-agent-plan")
+                    .unwrap(),
+                access_token: "old-key".into(),
+                stored_at_ms: 1,
+                base_url: None,
+                usage_credentials: None,
+                usage_secrets: secrets,
+                usage_fields: std::collections::BTreeMap::from([(
+                    "seatId".to_string(),
+                    "seat-1".to_string(),
+                )]),
+            });
+        let mut vault = ProviderVault::empty();
+        vault.accounts.push(account.clone());
+
+        let rotated =
+            ProviderCredential::ApiKey(crate::subscription::vault::ApiKeyCredentialData {
+                provider_id: ProviderId::parse("cognia-volcengine-subscription:ark-agent-plan")
+                    .unwrap(),
+                access_token: "new-key".into(),
+                stored_at_ms: 2,
+                base_url: None,
+                usage_credentials: None,
+                usage_secrets: std::collections::BTreeMap::from([(
+                    "secretAccessKey".to_string(),
+                    "SK-2".to_string(),
+                )]),
+                usage_fields: std::collections::BTreeMap::from([(
+                    "seatId".to_string(),
+                    "seat-2".to_string(),
+                )]),
+            });
+
+        let detail = replace_account_credential_in_vault_with_options(
+            &mut vault,
+            &account.id,
+            rotated,
+            None,
+            false,
+            false,
+            &["accessKeyId".to_string()],
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            detail.summary.stored_usage_secret_keys,
+            vec!["accessKeyId".to_string(), "secretAccessKey".to_string()]
+        );
+        assert_eq!(
+            detail
+                .summary
+                .usage_fields
+                .get("seatId")
+                .map(String::as_str),
+            Some("seat-2")
+        );
+        match &vault.accounts[0].credential {
+            ProviderCredential::ApiKey(data) => {
+                assert_eq!(
+                    data.usage_secrets.get("accessKeyId").map(String::as_str),
+                    Some("AK-1")
+                );
+                assert_eq!(
+                    data.usage_secrets
+                        .get("secretAccessKey")
+                        .map(String::as_str),
+                    Some("SK-2")
+                );
+            }
+            _ => panic!("expected ApiKey credential"),
+        }
     }
 
     #[test]

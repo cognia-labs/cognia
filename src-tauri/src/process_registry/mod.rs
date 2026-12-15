@@ -378,7 +378,11 @@ fn file_share_rows(status: &cognia_file_share::listener::ListenerStatus) -> Vec<
     };
     let mut rows = Vec::new();
     if let Some(port) = status.webdav_port {
-        let scheme = if status.config.webdav_tls() { "https" } else { "http" };
+        let scheme = if status.config.webdav_tls() {
+            "https"
+        } else {
+            "http"
+        };
         rows.push(row(
             "webdav",
             format!("webdav {scheme}://{bind}:{port}"),
@@ -856,10 +860,12 @@ mod tests {
         };
         let rows = file_share_rows(&status);
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|row| row.subsystem == ManagedSubsystem::FileShare
-            && row.can_kill
-            && row.can_restart
-            && row.pid.is_none()));
+        assert!(rows
+            .iter()
+            .all(|row| row.subsystem == ManagedSubsystem::FileShare
+                && row.can_kill
+                && row.can_restart
+                && row.pid.is_none()));
         assert_eq!(rows[0].name, "webdav http://127.0.0.1:27893");
         assert_eq!(rows[1].name, "sftp 127.0.0.1:27894");
 
@@ -868,7 +874,10 @@ mod tests {
         let rows = file_share_rows(&status);
         let tunnel = rows.iter().find(|row| row.id == "tunnel").unwrap();
         assert_eq!(tunnel.pid, Some(77));
-        assert_eq!(tunnel.detail.as_deref(), Some("https://x.trycloudflare.com"));
+        assert_eq!(
+            tunnel.detail.as_deref(),
+            Some("https://x.trycloudflare.com")
+        );
 
         status.webdav_port = None;
         status.sftp_port = None;

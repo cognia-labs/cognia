@@ -820,6 +820,16 @@ impl Drop for RecoveryGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn poisoned_state_is_recovered_for_cleanup() {
+        let manager = Sessions::default();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _state = manager.state.lock().unwrap();
+            panic!("interrupted");
+        }));
+        let _ = client(&manager, false);
+    }
+
     fn client(manager: &Sessions, write: bool) -> Context {
         let record = manager.open(vec!["main".into()], write).unwrap();
         Context {

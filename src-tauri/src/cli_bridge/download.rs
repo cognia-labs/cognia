@@ -437,11 +437,13 @@ def456  cognia-aarch64-apple-darwin.tar.gz
     }
 
     #[test]
-    fn verify_release_signature_returns_false_for_placeholder_key() {
-        // With the placeholder key, verification is "not provisioned" → false,
-        // not an error.
-        let result = verify_release_signature(b"payload", &[0u8; 64]).unwrap();
-        assert!(!result);
+    fn an_invalid_signature_is_never_accepted() {
+        let result = verify_release_signature(b"payload", &[0u8; 64]);
+        if release_key::is_placeholder_key() {
+            assert!(!result.unwrap());
+        } else {
+            assert!(result.is_err());
+        }
     }
 
     #[test]

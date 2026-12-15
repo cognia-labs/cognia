@@ -133,7 +133,11 @@ pub async fn remote_console_open(
             builder = builder.data_directory(directory);
         }
         let webview = window
-            .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(width, height))
+            .add_child(
+                builder,
+                LogicalPosition::new(x, y),
+                LogicalSize::new(width, height),
+            )
             .map_err(|e| format!("remote console webview: {e}"))?;
         let _ = webview.set_auto_resize(false);
         Ok(())
@@ -251,8 +255,15 @@ mod tests {
 
     #[test]
     fn the_console_stays_on_web_pages() {
-        for allowed in ["https://gw.example.com/#/client/x", "http://mesh.lan/?gotonode=n", "https://idp.example.com/sso"] {
-            assert!(navigation_allowed(&url::Url::parse(allowed).unwrap()), "{allowed}");
+        for allowed in [
+            "https://gw.example.com/#/client/x",
+            "http://mesh.lan/?gotonode=n",
+            "https://idp.example.com/sso",
+        ] {
+            assert!(
+                navigation_allowed(&url::Url::parse(allowed).unwrap()),
+                "{allowed}"
+            );
         }
         for refused in [
             "file:///etc/passwd",
@@ -261,7 +272,10 @@ mod tests {
             "tauri://localhost/",
             "data:text/html,hi",
         ] {
-            assert!(!navigation_allowed(&url::Url::parse(refused).unwrap()), "{refused}");
+            assert!(
+                !navigation_allowed(&url::Url::parse(refused).unwrap()),
+                "{refused}"
+            );
         }
     }
 
@@ -272,7 +286,10 @@ mod tests {
             checked("https://mesh.example.com/?gotonode=n&logintoken=x").unwrap_err(),
             "remote_desktop_console_url_has_credentials"
         );
-        assert_eq!(checked("file:///etc/passwd").unwrap_err(), "remote_desktop_console_url_invalid");
+        assert_eq!(
+            checked("file:///etc/passwd").unwrap_err(),
+            "remote_desktop_console_url_invalid"
+        );
     }
 
     #[test]

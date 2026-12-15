@@ -1030,8 +1030,7 @@ pub async fn companion_create_owner_invitation(
     state: State<'_, CompanionServerState>,
     app_handle: tauri::AppHandle,
 ) -> Result<OwnerInvitationIssue, String> {
-    let (base_url, fingerprint, app_version, host_id) =
-        invitation_origin(&state, &app_handle)?;
+    let (base_url, fingerprint, app_version, host_id) = invitation_origin(&state, &app_handle)?;
     issue_owner_invitation(
         base_url,
         fingerprint,
@@ -1052,8 +1051,7 @@ pub async fn companion_create_restricted_invitation(
     state: State<'_, CompanionServerState>,
     app_handle: tauri::AppHandle,
 ) -> Result<OwnerInvitationIssue, String> {
-    let (base_url, fingerprint, app_version, host_id) =
-        invitation_origin(&state, &app_handle)?;
+    let (base_url, fingerprint, app_version, host_id) = invitation_origin(&state, &app_handle)?;
     issue_restricted_invitation(
         base_url,
         fingerprint,
@@ -1676,13 +1674,15 @@ pub async fn companion_test_local_reachability(
     if let Some(lan) = detect_lan_ip() {
         candidates.push(format!("https://{lan}:{port}"));
     }
+    let local_count = candidates.len();
     if let Some(info) = state.tunnel.current() {
         candidates.push(info.public_url);
     }
 
-    let fp = ensure_tls_fingerprint(&app_handle).unwrap_or_default();
+    let fp = ensure_tls_fingerprint(&app_handle)?;
     let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(5))
         // These are audited self-reachability probes (loopback, LAN address,
         // and this process's own tunnel), not desktop public egress.
@@ -1691,14 +1691,36 @@ pub async fn companion_test_local_reachability(
         .map_err(|e| format!("reqwest builder: {e}"))?;
 
     let mut out = Vec::with_capacity(candidates.len());
-    for url in candidates {
+    for (index, url) in candidates.into_iter().enumerate() {
         let started = std::time::Instant::now();
         // Hit the canonical public health endpoint; reachability diagnostics
         // must not mint or depend on any credential.
         let probe_url = format!("{}/healthz", url.trim_end_matches('/'));
-        match client.get(&probe_url).send().await {
-            Ok(resp) => {
-                let ok = resp.status().is_success();
+        let status = if index < local_count {
+            cognia_codeserver::relay::pinned_https_fetch(
+                cognia_codeserver::relay::PinnedFetchRequest {
+                    url: probe_url,
+                    method: "GET".into(),
+                    headers: vec![],
+                    body_base64: None,
+                    server_fingerprint: fp.clone(),
+                    timeout_ms: Some(5000),
+                    max_response_bytes: Some(64 * 1024),
+                },
+            )
+            .await
+            .map(|response| response.status)
+        } else {
+            client
+                .get(&probe_url)
+                .send()
+                .await
+                .map(|response| response.status().as_u16())
+                .map_err(|error| error.to_string())
+        };
+        match status {
+            Ok(status) => {
+                let ok = (200..300).contains(&status);
                 out.push(CompanionReachability {
                     url,
                     reachable: ok,
@@ -1706,7 +1728,7 @@ pub async fn companion_test_local_reachability(
                     error: if ok {
                         None
                     } else {
-                        Some(format!("HTTP {}", resp.status()))
+                        Some(format!("HTTP {status}"))
                     },
                 });
             }
@@ -1720,8 +1742,6 @@ pub async fn companion_test_local_reachability(
             }
         }
     }
-    // Silence unused warning on the fingerprint when it's not consumed.
-    let _ = fp;
     Ok(out)
 }
 

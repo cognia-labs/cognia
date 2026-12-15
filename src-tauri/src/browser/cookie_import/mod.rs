@@ -133,7 +133,11 @@ fn summarize(
     skipped_partitioned: usize,
     skipped_sink: usize,
 ) -> CookieImportV2Result {
-    if injected.is_empty() && skipped_app_bound == 0 && skipped_partitioned == 0 && skipped_sink == 0 {
+    if injected.is_empty()
+        && skipped_app_bound == 0
+        && skipped_partitioned == 0
+        && skipped_sink == 0
+    {
         return CookieImportV2Result::NoMatchingCookies;
     }
     let domains = injected
@@ -204,9 +208,10 @@ async fn inject_embedded(
         let webview = app
             .get_webview(EMBED_LABEL)
             .ok_or_else(|| "embedded_not_open".to_string())?;
-        let accepted = tokio::task::spawn_blocking(move || sinks::inject_with_tauri(&webview, &cookies))
-            .await
-            .map_err(|_| "cookie injection worker failed".to_string())?;
+        let accepted =
+            tokio::task::spawn_blocking(move || sinks::inject_with_tauri(&webview, &cookies))
+                .await
+                .map_err(|_| "cookie injection worker failed".to_string())?;
         let skipped = total.saturating_sub(accepted.len());
         Ok((accepted, skipped))
     }
@@ -633,7 +638,10 @@ mod tests {
 
     #[test]
     fn summaries_carry_counts_and_sites_never_values() {
-        assert_eq!(summarize(&[], 0, 0, 0), CookieImportV2Result::NoMatchingCookies);
+        assert_eq!(
+            summarize(&[], 0, 0, 0),
+            CookieImportV2Result::NoMatchingCookies
+        );
         let result = summarize(
             &[
                 imported(".github.com"),

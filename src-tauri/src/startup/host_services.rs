@@ -32,7 +32,9 @@ pub(crate) const STEP_NAMES: [&str; 8] = [
 /// The task worktrees conversations run in, under the data dir `lib.rs` hands
 /// the task-workspace service. A live file share may serve them (ADR-0222).
 pub(crate) fn managed_execution_dir(task_workspace_data_dir: &Path) -> PathBuf {
-    task_workspace_data_dir.join("task-workspaces").join("executions")
+    task_workspace_data_dir
+        .join("task-workspaces")
+        .join("executions")
 }
 
 /// The directory the atomic backup stream writes into, mirrored into the
@@ -152,12 +154,16 @@ fn install_file_share(app: &tauri::App) {
     });
     let service = cognia_file_share::service::install(app_data_dir, validator);
     let companion = app.state::<crate::companion_api::CompanionServerState>();
-    let bridge = std::sync::Arc::new(cognia_companion::filespace_bridge::BridgeFileSpaceSource::webview(
-        std::sync::Arc::clone(&companion.desktop_messages_bridge),
-        std::sync::Arc::new(cognia_companion_bus::bridge_transport::WebViewBridgeTransport(
-            app.handle().clone(),
-        )),
-    ));
+    let bridge = std::sync::Arc::new(
+        cognia_companion::filespace_bridge::BridgeFileSpaceSource::webview(
+            std::sync::Arc::clone(&companion.desktop_messages_bridge),
+            std::sync::Arc::new(
+                cognia_companion_bus::bridge_transport::WebViewBridgeTransport(
+                    app.handle().clone(),
+                ),
+            ),
+        ),
+    );
     service.set_asset_reader(bridge.clone());
     service.set_mount_source(bridge);
     // The account session, not the renderer, says which account is unlocked.

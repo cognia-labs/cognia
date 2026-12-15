@@ -2904,20 +2904,14 @@ fn ensure_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, Str
 
 #[cfg(target_os = "windows")]
 fn set_windows_interactive(window: &WebviewWindow, interactive: bool) -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    };
-    let hwnd = window.hwnd().map_err(|error| error.to_string())?;
-    let current = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
-    let next = if interactive {
-        current & !(WS_EX_NOACTIVATE.0 as i32) | WS_EX_TOOLWINDOW.0 as i32
-    } else {
-        current | WS_EX_NOACTIVATE.0 as i32 | WS_EX_TOOLWINDOW.0 as i32
-    };
-    unsafe {
-        SetWindowLongW(hwnd, GWL_EXSTYLE, next);
-    }
-    Ok(())
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+    crate::window_utils::apply_windows_ex_style(window, "selection toolbar", |current| {
+        if interactive {
+            current & !(WS_EX_NOACTIVATE.0 as i32) | WS_EX_TOOLWINDOW.0 as i32
+        } else {
+            current | WS_EX_NOACTIVATE.0 as i32 | WS_EX_TOOLWINDOW.0 as i32
+        }
+    })
 }
 
 /// Every display, in desktop units, primary first (the last-resort anchor in

@@ -2,6 +2,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // `pnpm tauri:debug:agent --sandbox` only: move every per-user location
+    // under the run's throwaway home before anything below resolves a path
+    // (the crash monitor and the trace directory included). A bad request is
+    // fatal: carrying on would write to the real user directories.
+    #[cfg(feature = "agent-debug")]
+    match cognia_core::sandbox_home::enter_from_env() {
+        Ok(Some(home)) => eprintln!("agent-debug sandbox home: {}", home.display()),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("agent-debug sandbox: {error}");
+            std::process::exit(2);
+        }
+    }
+
     // If we were relaunched as the out-of-process crash monitor, run that
     // server loop and exit — never boot the app.
     if app_lib::crash::monitor::maybe_run_monitor() {

@@ -73,7 +73,17 @@ fn validate_controller_url(url: &str) -> Result<(), String> {
         url::Url::parse(url).map_err(|error| format!("invalid controller URL: {error}"))?;
     let host = parsed.host_str().unwrap_or_default();
     // Never a valid controller, always a cloud-credential exfiltration target.
-    if host == "169.254.169.254" {
+    if host.is_empty() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("invalid controller authority".into());
+    }
+    let address = host
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .ok();
+    if address.is_some_and(|ip| {
+        !ip.is_loopback()
+            && cognia_net::egress::classify_dest(&ip) == cognia_net::egress::DestClass::Forbidden
+    }) {
         return Err("the link-local metadata endpoint is not a valid controller".to_string());
     }
     let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
@@ -106,6 +116,7 @@ fn build_headers(access_token: &str, last_event_id: Option<&str>) -> Result<Head
 
 fn events_client(url: &str) -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(EVENT_READ_TIMEOUT)
         .tcp_keepalive(Duration::from_secs(30));
@@ -219,6 +230,8 @@ mod tests {
     fn rejects_the_cloud_metadata_endpoint() {
         // Mirrors the connector HTTP bridge's single SSRF carve-out: this host
         // is never a controller and always a credential-theft target.
+        assert!(validate_controller_url("https://[::ffff:169.254.169.254]").is_err());
+        assert!(validate_controller_url("https://100.100.100.200").is_err());
         assert!(validate_controller_url("http://169.254.169.254/latest").is_err());
         assert!(validate_controller_url("https://169.254.169.254/latest").is_err());
     }

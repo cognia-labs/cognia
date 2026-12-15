@@ -59,7 +59,11 @@ fn plausible(pushed: Option<&str>, max_chars: usize, fallback: &str) -> String {
 /// The label to show: the renderer's translation when it is a plausible one,
 /// otherwise the fallback.
 pub fn recovery_label(pushed: Option<&str>) -> String {
-    plausible(pushed, MAX_RECOVERY_LABEL_CHARS, RECOVERY_ITEM_FALLBACK_LABEL)
+    plausible(
+        pushed,
+        MAX_RECOVERY_LABEL_CHARS,
+        RECOVERY_ITEM_FALLBACK_LABEL,
+    )
 }
 
 /// The recovery text to keep: each pushed string when plausible, otherwise
@@ -86,7 +90,9 @@ pub fn recovery_text(pushed: Option<&TrayRecoveryText>) -> TrayRecoveryText {
 pub fn recovery_item_position(items: &[TrayMenuItem]) -> usize {
     items
         .iter()
-        .rposition(|item| matches!(item, TrayMenuItem::Action { payload, .. } if is_quit_native(payload)))
+        .rposition(
+            |item| matches!(item, TrayMenuItem::Action { payload, .. } if is_quit_native(payload)),
+        )
         .unwrap_or(items.len())
 }
 
@@ -111,7 +117,9 @@ where
 /// click goes to the (possibly hung) renderer.
 fn is_reserved_label(label: &str, reserved: &[String]) -> bool {
     let label = label.trim().to_lowercase();
-    reserved.iter().any(|reserved| reserved.trim().to_lowercase() == label)
+    reserved
+        .iter()
+        .any(|reserved| reserved.trim().to_lowercase() == label)
 }
 
 /// Whether a renderer-pushed item would collide with the recovery item.
@@ -538,12 +546,18 @@ mod tests {
         let sanitized = sanitize_items_reserving(
             &[
                 labelled("fake-en", "  restart in safe MODE "),
-                submenu("more", vec![labelled("fake-zh", "以安全模式重启"), slash("ok")]),
+                submenu(
+                    "more",
+                    vec![labelled("fake-zh", "以安全模式重启"), slash("ok")],
+                ),
                 labelled("fine", "Restart"),
             ],
             &["以安全模式重启".to_string()],
         );
-        assert_eq!(shape(&sanitized.items), vec!["more[ok]".to_string(), "fine".to_string()]);
+        assert_eq!(
+            shape(&sanitized.items),
+            vec!["more[ok]".to_string(), "fine".to_string()]
+        );
         let mut skipped: Vec<&str> = sanitized.skipped.iter().map(|s| s.id.as_str()).collect();
         skipped.sort_unstable();
         assert_eq!(skipped, ["fake-en", "fake-zh"]);

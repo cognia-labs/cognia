@@ -42,6 +42,7 @@ function failureProbe({
   companionPath = "cognia-server",
   companionSign = 0,
   companionVerify = 0,
+  signOnly = false,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cognia-signing-failure-"))
   tempDirs.push(dir)
@@ -73,7 +74,7 @@ exit ${sign}
   const app = join(dir, name)
   executable(app, '#!/bin/sh\ntouch "$COGNIA_TEST_LAUNCH_LOG"\n')
   if (companion) executable(join(dir, companionPath), "#!/bin/sh\nexit 0\n")
-  const result = spawnSync(fixtureSigner(dir), [app], {
+  const result = spawnSync(fixtureSigner(dir), signOnly ? ["--sign-only", app] : [app], {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -85,6 +86,19 @@ exit ${sign}
   })
   return { ...result, launched: existsSync(launch) }
 }
+
+test("LLDB signs and verifies the app and host without starting a process", () => {
+  const options = { signOnly: true, companion: true }
+  const result = failureProbe(options)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.launched, false)
+  for (const failure of [{ sign: 1 }, { verify: 1 }, { companionVerify: 1 }]) {
+    const failed = failureProbe({ ...options, ...failure })
+    assert.notEqual(failed.status, 0)
+    assert.equal(failed.launched, false)
+  }
+  assert.equal(failureProbe({ signOnly: true, platform: "Linux" }).launched, false)
+})
 
 for (const [name, options, message] of [
   ["locked keychain cannot be unlocked", { unlock: 1, identity: false }, /unlock/i],

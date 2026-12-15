@@ -3,19 +3,33 @@ use cognia_external_agent::native_bridge::NativeBridgeLaunch;
 use tauri::AppHandle;
 
 #[tauri::command]
-pub fn resolve_bundled_agent_bridge(
+pub async fn resolve_bundled_agent_bridge(
     app: AppHandle,
     id: String,
 ) -> Result<NativeBridgeLaunch, String> {
-    let sidecar = crate::claude::sidecar::sidecar_dir(&app)?;
-    let node = cognia_core::node_runtime::configured_node_executable()
-        .ok_or("Native bridge host Node runtime has not been initialized")?
-        .map_err(|error| error.to_string())?;
-    cognia_external_agent::native_bridge::resolve_in_sidecar_dir(&sidecar, &node, &id)
+    tokio::task::spawn_blocking(move || {
+        let sidecar = crate::claude::sidecar::sidecar_dir(&app)?;
+        let node = cognia_core::node_runtime::configured_node_executable()
+            .ok_or("Native bridge host Node runtime has not been initialized")?
+            .map_err(|error| error.to_string())?;
+        cognia_external_agent::native_bridge::resolve_in_sidecar_dir(&sidecar, &node, &id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipc_returns_a_sendable_future() {
+        fn check<F>(_: fn(super::AppHandle, String) -> F)
+        where
+            F: std::future::Future<Output = Result<super::NativeBridgeLaunch, String>> + Send,
+        {
+        }
+        check(super::resolve_bundled_agent_bridge);
+    }
+
     #[test]
     fn missing_packaged_assets_fail_closed() {
         let sidecar = tempfile::tempdir().unwrap();

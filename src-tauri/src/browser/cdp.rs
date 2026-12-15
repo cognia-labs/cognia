@@ -3,9 +3,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use tauri::{AppHandle, Manager, State, Webview};
 
-use super::embedded::{
-    eval_embed_with_result, parse_eval_json, EmbeddedBrowserLease, EMBED_LABEL,
-};
+use super::embedded::{eval_embed_with_result, parse_eval_json, EmbeddedBrowserLease, EMBED_LABEL};
 
 const MAX_CDP_EVAL_BYTES: usize = 512 * 1024;
 

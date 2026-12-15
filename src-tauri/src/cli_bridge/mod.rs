@@ -341,10 +341,14 @@ pub fn write_endpoint_file(path: &Path, base_url: &str, dev_token: &str) -> Resu
     // so concurrent readers cannot observe half-written JSON or credentials.
     use std::io::Write;
     let parent = path.parent().context("endpoint path has no parent")?;
-    let mut staged = tempfile::Builder::new().prefix(".cognia-endpoint-").tempfile_in(parent)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".cognia-endpoint-")
+        .tempfile_in(parent)?;
     staged.write_all(&pretty)?;
     staged.as_file().sync_all()?;
-    staged.persist(path).with_context(|| format!("replace {}", path.display()))?;
+    staged
+        .persist(path)
+        .with_context(|| format!("replace {}", path.display()))?;
     Ok(())
 }
 
@@ -732,16 +736,23 @@ mod tests {
         let path = tmp.path().join("cli-endpoint.json");
         write_endpoint_file(&path, "http://127.0.0.1:1", "old").unwrap();
         write_endpoint_file(&path, "http://127.0.0.1:2", "new").unwrap();
-        let payload: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(payload["devToken"], "new");
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         #[cfg(all(feature = "agent-debug", desktop))]
-        assert_eq!(payload["debugSession"], *crate::agent_debug::session_identity());
+        assert_eq!(
+            payload["debugSession"],
+            *crate::agent_debug::session_identity()
+        );
     }
 
     #[test]

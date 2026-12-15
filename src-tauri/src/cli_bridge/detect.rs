@@ -83,7 +83,17 @@ pub fn current_exe_dir() -> Option<PathBuf> {
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
 }
 
-/// Dev-only convenience: in debug builds, treat the running executable's
+// The CLI stays on the dev profile even when LLDB needs full app symbols.
+#[cfg(any(debug_assertions, test))]
+fn dev_cli_dir(app_dir: PathBuf) -> PathBuf {
+    if app_dir.ends_with("dev-full") {
+        app_dir.with_file_name("debug")
+    } else {
+        app_dir
+    }
+}
+
+/// Dev-only convenience: in debug builds, treat the CLI build
 /// directory as a managed dir so a co-built `cognia` (see [`current_exe_dir`])
 /// is auto-detected. A no-op in release builds — production must never search
 /// the install directory for an unsigned sibling binary. Also drops any stale
@@ -92,7 +102,8 @@ pub fn current_exe_dir() -> Option<PathBuf> {
 pub fn register_dev_build_dir() {
     #[cfg(debug_assertions)]
     {
-        if let Some(dir) = current_exe_dir() {
+        if let Some(dir) = current_exe_dir().map(dev_cli_dir) {
+            log::debug!("Registering development CLI directory: {}", dir.display());
             register_managed_dir(dir);
             invalidate("cognia");
         }
@@ -304,6 +315,17 @@ pub async fn detect_binary(name: String, version_arg: Option<String>) -> BinaryD
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_full_uses_the_cli_prepared_in_the_matching_debug_directory() {
+        for (app_dir, cli_dir) in [
+            ("custom/dev-full", "custom/debug"),
+            ("target/debug", "target/debug"),
+            ("custom/triple/dev-full", "custom/triple/debug"),
+        ] {
+            assert_eq!(dev_cli_dir(PathBuf::from(app_dir)), Path::new(cli_dir));
+        }
+    }
 
     #[test]
     fn detects_a_present_binary() {

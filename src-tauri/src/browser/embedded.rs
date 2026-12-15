@@ -549,13 +549,7 @@ pub async fn browser_embed_set_bounds(
 }
 
 #[cfg(desktop)]
-fn embed_visibility_rect(
-    visible: bool,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-) -> tauri::Rect {
+fn embed_visibility_rect(visible: bool, x: f64, y: f64, width: f64, height: f64) -> tauri::Rect {
     if visible {
         logical_rect(x, y, width, height)
     } else {
@@ -789,21 +783,11 @@ fn normalize_selection_drain(raw: String, pane_label: &str) -> Result<String, St
 #[cfg(desktop)]
 const MAX_EVAL_RESULT: usize = 200_000;
 
-/// Truncate to at most {@link MAX_EVAL_RESULT} bytes **on a char boundary**.
-///
-/// `String::truncate` panics when the index splits a multi-byte codepoint, and
-/// the payloads this caps are page HTML — a CJK page's `outerHTML` lands
-/// mid-codepoint roughly two times in three. `floor_char_boundary` is still
-/// unstable, so walk back by hand.
+/// A partial serialized envelope is never a valid result.
 #[cfg(desktop)]
-fn truncate_eval(mut raw: String) -> String {
+fn bound_eval(raw: String) -> String {
     if raw.len() > MAX_EVAL_RESULT {
-        let mut end = MAX_EVAL_RESULT;
-        while end > 0 && !raw.is_char_boundary(end) {
-            end -= 1;
-        }
-        raw.truncate(end);
-        raw.push_str("…(truncated)");
+        return r#"{"ok":false,"error":"Evaluation result exceeds 200000 bytes"}"#.to_owned();
     }
     raw
 }
@@ -829,10 +813,7 @@ pub async fn browser_embed_evaluate(
             expr
         );
         let raw = eval_embed_with_result(&app, &wrapped).await?;
-        // Unwrap *before* truncating: truncating the JSON-quoted form would
-        // leave an unterminated string literal that no longer parses, silently
-        // falling back to the quoted payload.
-        Ok(truncate_eval(unwrap_js_string(raw)))
+        Ok(bound_eval(unwrap_js_string(raw)))
     }
     #[cfg(not(desktop))]
     {
@@ -1705,26 +1686,18 @@ mod tests {
     }
 
     #[test]
-    fn truncate_eval_never_splits_a_multibyte_char() {
-        // Every char is 3 bytes, so no multiple of 3 divides MAX_EVAL_RESULT
-        // (200_000 % 3 == 2) — the naive `String::truncate` panics here.
-        let raw = "中".repeat(MAX_EVAL_RESULT);
-        let out = truncate_eval(raw);
-        assert!(out.ends_with("…(truncated)"));
-        let body = out.trim_end_matches("…(truncated)");
-        assert!(body.len() <= MAX_EVAL_RESULT);
-        assert!(body.is_char_boundary(body.len()));
-        assert!(body.chars().all(|c| c == '中'));
-    }
-
-    #[test]
-    fn truncate_eval_leaves_short_and_ascii_payloads_alone() {
-        assert_eq!(truncate_eval("hello".to_string()), "hello");
+    fn bound_eval_preserves_the_envelope_or_returns_a_json_error() {
+        for raw in ["中".repeat(MAX_EVAL_RESULT), "a".repeat(MAX_EVAL_RESULT + 1)] {
+            let out = bound_eval(raw);
+            assert!(out.len() <= MAX_EVAL_RESULT);
+            let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(result["ok"], false);
+            assert!(result["error"].is_string());
+        }
         let exact = "a".repeat(MAX_EVAL_RESULT);
-        assert_eq!(truncate_eval(exact.clone()), exact);
-        let over = "a".repeat(MAX_EVAL_RESULT + 1);
-        let out = truncate_eval(over);
-        assert_eq!(out.len(), MAX_EVAL_RESULT + "…(truncated)".len());
+        assert_eq!(bound_eval(exact.clone()), exact);
+        let small = r#"{"ok":true,"value":"中"}"#;
+        assert_eq!(bound_eval(small.to_owned()), small);
     }
 
     #[test]

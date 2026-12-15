@@ -46,17 +46,41 @@ pub fn session_identity() -> &'static Value {
             std::env::var("COGNIA_AGENT_DEBUG_WORKSPACE").ok(),
             uuid::Uuid::new_v4().to_string(),
             std::process::id(),
+            cognia_core::sandbox_home::active_home().map(|home| home.display().to_string()),
         )
     })
 }
 
+/// The launcher checks `sandboxHome` against the home it asked for and stops a
+/// run whose app did not enter it (`reconcileDebugSession` in
+/// `scripts/tauri/agent-debug.mjs`).
 fn debug_session_identity(
     session_id: Option<String>,
     workspace: Option<String>,
     instance: String,
     pid: u32,
+    sandbox_home: Option<String>,
 ) -> Value {
-    json!({ "sessionId": session_id, "workspace": workspace, "appInstanceId": instance, "pid": pid })
+    json!({
+        "sessionId": session_id,
+        "workspace": workspace,
+        "appInstanceId": instance,
+        "pid": pid,
+        "sandboxHome": sandbox_home,
+    })
+}
+
+/// A `--sandbox` run gets its own bundle identifier (see
+/// `cognia_core::sandbox_home`), so its single-instance lock never reaches a
+/// running Cognia or another sandbox. `main` has already moved the per-user
+/// directories; this covers what is keyed by the identifier instead.
+pub fn sandboxed_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Context<tauri::Wry> {
+    if let Some(home) = cognia_core::sandbox_home::active_home() {
+        let identifier =
+            cognia_core::sandbox_home::sandboxed_identifier(&context.config().identifier, &home);
+        context.config_mut().identifier = identifier;
+    }
+    context
 }
 
 pub fn managed_endpoint_file() -> Option<PathBuf> {
@@ -2779,17 +2803,35 @@ mod tests {
             Some("/repo".into()),
             "app-1".into(),
             101,
+            None,
         );
         let second = debug_session_identity(
             Some("run-a".into()),
             Some("/repo".into()),
             "app-2".into(),
             202,
+            None,
         );
         assert_eq!(first["sessionId"], second["sessionId"]);
         assert_eq!(first["workspace"], second["workspace"]);
         assert_ne!(first["appInstanceId"], second["appInstanceId"]);
         assert_ne!(first["pid"], second["pid"]);
+        assert!(first["sandboxHome"].is_null());
+    }
+
+    #[test]
+    fn app_identity_reports_the_sandbox_home_it_entered() {
+        let identity = debug_session_identity(
+            Some("run-a".into()),
+            Some("/repo".into()),
+            "app-1".into(),
+            101,
+            Some("/repo/.cache/tauri-agent-debug/run/home".into()),
+        );
+        assert_eq!(
+            identity["sandboxHome"],
+            "/repo/.cache/tauri-agent-debug/run/home"
+        );
     }
 
     #[tokio::test]

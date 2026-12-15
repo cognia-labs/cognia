@@ -268,10 +268,16 @@ pub(crate) fn remote_sandboxes(app: &App) {
                     }
                     crate::companion_api::environment_pool::install(services);
                 }
-                cognia_companion_rpc::managed_desktop_results::install_task_cleanup_backend(state.exec());
+                cognia_companion_rpc::managed_desktop_results::install_task_cleanup_backend(
+                    state.exec(),
+                );
                 log::info!("remote sandboxes: on");
             }
-            Ok(None) => { cognia_companion_rpc::managed_desktop_results::install_task_cleanup_backend(state.exec()); }
+            Ok(None) => {
+                cognia_companion_rpc::managed_desktop_results::install_task_cleanup_backend(
+                    state.exec(),
+                );
+            }
             Err(error) => log::warn!("remote sandboxes: not installed: {error}"),
         }
     });
@@ -371,7 +377,9 @@ const MANAGED_DESKTOP_RELEASE_RESOURCE: &str = "resources/managed-desktop";
 
 /// Assemble the crate-owned managed desktop lifecycle, including cleanup when dormant.
 pub(crate) fn managed_desktops(app: &App) {
-    let Ok(app_data_dir) = app.path().app_data_dir() else { return; };
+    let Ok(app_data_dir) = app.path().app_data_dir() else {
+        return;
+    };
     let dir = cognia_data_dir(&app_data_dir);
     // ADR-0233 A2: the signed bundle carries the trusted release manifest.
     let bundled_release = app
@@ -396,38 +404,37 @@ pub(crate) fn managed_desktops(app: &App) {
                 &id,
                 Some(events.clone()),
             )
-                .await
-                .map(|()| {
-                    // Broker control from a paired phone runs the same live
-                    // gate, policy and consent as the control RPC.
-                    let automation = automation_app
-                        .state::<cognia_automation::automation::commands::AutomationState>();
-                    let runtime = cognia_companion_rpc::managed_desktops::ManagedControlRuntime {
-                        enforcement:
-                            cognia_automation::automation::dispatcher::Enforcement::from_state(
-                                &automation,
-                            ),
-                        events: events.clone(),
-                        refresh_persisted: false,
-                    };
-                    if let Err(error) =
-                        cognia_companion_rpc::managed_desktops::install_native_control_runtime(
-                            runtime,
-                        )
-                    {
-                        log::warn!("managed desktop phone control unavailable: {}", error.code);
-                    }
-                    // ADR-0234 N2: the remote desktop Host was installed
-                    // earlier; a failure here leaves the RPC frames working.
-                    if let Err(error) =
-                        cognia_companion_rpc::managed_desktops::register_native_frames()
-                    {
-                        log::warn!("managed desktop frames unavailable: {}", error.code);
-                    }
-                })
-                .map_err(|e| e.to_string()),
+            .await
+            .map(|()| {
+                // Broker control from a paired phone runs the same live
+                // gate, policy and consent as the control RPC.
+                let automation = automation_app
+                    .state::<cognia_automation::automation::commands::AutomationState>(
+                );
+                let runtime = cognia_companion_rpc::managed_desktops::ManagedControlRuntime {
+                    enforcement: cognia_automation::automation::dispatcher::Enforcement::from_state(
+                        &automation,
+                    ),
+                    events: events.clone(),
+                    refresh_persisted: false,
+                };
+                if let Err(error) =
+                    cognia_companion_rpc::managed_desktops::install_native_control_runtime(runtime)
+                {
+                    log::warn!("managed desktop phone control unavailable: {}", error.code);
+                }
+                // ADR-0234 N2: the remote desktop Host was installed
+                // earlier; a failure here leaves the RPC frames working.
+                if let Err(error) = cognia_companion_rpc::managed_desktops::register_native_frames()
+                {
+                    log::warn!("managed desktop frames unavailable: {}", error.code);
+                }
+            })
+            .map_err(|e| e.to_string()),
             Err(error) => Err(error.to_string()),
         };
-        if let Err(error) = result { log::warn!("managed desktops unavailable: {error}"); }
+        if let Err(error) = result {
+            log::warn!("managed desktops unavailable: {error}");
+        }
     });
 }

@@ -176,10 +176,7 @@ fn stage_crx_to_temp(bytes: &[u8]) -> Result<PathBuf, ExtensionError> {
 
 /// Whether `updated` requests any permission or host permission not already
 /// granted to `current`.
-pub(crate) fn permissions_expanded(
-    current: &BrowserExtension,
-    updated: &ParsedManifest,
-) -> bool {
+pub(crate) fn permissions_expanded(current: &BrowserExtension, updated: &ParsedManifest) -> bool {
     let has_new = |next: &[String], prev: &[String]| {
         let prev_set: std::collections::HashSet<&str> = prev.iter().map(String::as_str).collect();
         next.iter().any(|perm| !prev_set.contains(perm.as_str()))
@@ -795,10 +792,7 @@ mod tests {
             &installed,
             &manifest("N", &["storage"], &["https://example.com/*"])
         ));
-        assert!(!permissions_expanded(
-            &installed,
-            &manifest("N", &[], &[])
-        ));
+        assert!(!permissions_expanded(&installed, &manifest("N", &[], &[])));
         assert!(permissions_expanded(
             &installed,
             &manifest("N", &["storage", "tabs"], &["https://example.com/*"])

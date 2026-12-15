@@ -1,8 +1,38 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop-extras",
-  "description": "Desktop-only permissions. Uncomment entries below as you adopt plugins (e.g., clipboard-manager, fs, dialog). Keep default.json minimal; put feature-scoped permissions here.",
+  "description": "Renderer staging directories and generated media.",
   "platforms": ["linux", "macOS", "windows"],
   "windows": ["main"],
-  "permissions": ["fs:allow-appdata-read-recursive", "fs:allow-appdata-write-recursive"]
+  "permissions": [
+    {
+      "identifier": "fs:scope",
+      "allow": [
+        {
+          "path": "$APPDATA/generated-videos"
+        },
+        {
+          "path": "$APPDATA/generated-videos/**"
+        },
+        {
+          "path": "$APPDATA/pet-media-staging"
+        },
+        {
+          "path": "$APPDATA/pet-media-staging/**"
+        },
+        {
+          "path": "$APPDATA/composer-video-staging"
+        },
+        {
+          "path": "$APPDATA/composer-video-staging/**"
+        },
+        {
+          "path": "$APPDATA/harness-evolution"
+        },
+        {
+          "path": "$APPDATA/harness-evolution/**"
+        }
+      ]
+    }
+  ]
 }

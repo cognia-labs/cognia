@@ -1,5 +1,5 @@
 //! Desktop mirror of the release public-key literal from
-//! `crates/cognia-cli/src/release_key.rs`, kept in sync by
+//! `crates/cognia-cli/src/engine/release_key.rs`, kept in sync by
 //! `scripts/sync/release-sync-keys.mjs`. The verifier helpers below are
 //! desktop-local and enforce the key shape before Ed25519 verification.
 //!
@@ -42,8 +42,11 @@ mod tests {
     use base64::Engine as _;
 
     #[test]
-    fn placeholder_key_decodes_to_exactly_zeroed_ed25519_key() {
-        assert_eq!(release_public_key_bytes().unwrap(), [0u8; 32]);
+    fn placeholder_is_exactly_the_zero_key() {
+        assert_eq!(
+            is_placeholder_key(),
+            release_public_key_bytes().unwrap() == [0; 32]
+        );
     }
 
     #[test]

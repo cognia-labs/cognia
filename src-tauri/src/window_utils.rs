@@ -70,10 +70,10 @@ pub fn tool_window_ex_style(current: i32) -> i32 {
 /// which is also a legitimate result, so the documented idiom is to clear the
 /// thread's last error first and consult it when the return value is 0.
 #[cfg(target_os = "windows")]
-fn apply_windows_ex_style<R: Runtime>(
+pub(crate) fn apply_windows_ex_style<R: Runtime>(
     window: &WebviewWindow<R>,
     what: &str,
-    next_style: fn(i32) -> i32,
+    next_style: impl FnOnce(i32) -> i32,
 ) -> Result<(), String> {
     use windows::Win32::Foundation::{GetLastError, SetLastError, WIN32_ERROR};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongW, GWL_EXSTYLE};

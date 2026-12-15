@@ -534,7 +534,10 @@ pub async fn browser_password_preview_browser(
             }
             Err(error) => return Err(code(error)),
         };
-        let entries = inner.vault.preview_import(&batch.credentials).map_err(code)?;
+        let entries = inner
+            .vault
+            .preview_import(&batch.credentials)
+            .map_err(code)?;
         let preview_id = new_pending_id();
         let mut previews = lock_previews(&inner);
         evict_previews_for_insert(&mut previews, Instant::now());
@@ -586,7 +589,10 @@ pub async fn browser_password_preview_csv(
             code(ImportError::InvalidFormat)
         })?;
         let batch = import_csv(text, format).map_err(code)?;
-        let entries = inner.vault.preview_import(&batch.credentials).map_err(code)?;
+        let entries = inner
+            .vault
+            .preview_import(&batch.credentials)
+            .map_err(code)?;
         let preview_id = new_pending_id();
         let mut previews = lock_previews(&inner);
         evict_previews_for_insert(&mut previews, Instant::now());
@@ -1614,9 +1620,15 @@ mod tests {
             batch_id: Some("batch-1".into()),
             ..Default::default()
         };
-        assert_eq!(serde_json::to_value(&with_batch).unwrap()["batchId"], "batch-1");
+        assert_eq!(
+            serde_json::to_value(&with_batch).unwrap()["batchId"],
+            "batch-1"
+        );
         let without_batch = PasswordImportResult::default();
-        assert!(serde_json::to_value(&without_batch).unwrap().get("batchId").is_none());
+        assert!(serde_json::to_value(&without_batch)
+            .unwrap()
+            .get("batchId")
+            .is_none());
 
         let cleared = PasswordBatchClearResult { removed: 3 };
         assert_eq!(serde_json::to_value(&cleared).unwrap()["removed"], 3);

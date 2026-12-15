@@ -1081,10 +1081,7 @@ pub async fn team_files_download_write_chunk(
 }
 
 #[tauri::command]
-pub async fn team_files_download_reset(
-    webview: Webview,
-    handle_id: String,
-) -> Result<(), String> {
+pub async fn team_files_download_reset(webview: Webview, handle_id: String) -> Result<(), String> {
     require_main_window(webview.label())?;
     tauri::async_runtime::spawn_blocking(move || {
         cognia_files::streaming_download::global_registry().reset(&handle_id)

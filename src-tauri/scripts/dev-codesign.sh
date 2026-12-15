@@ -8,20 +8,24 @@
 # `dev-codesign-setup.sh`, keeping its designated requirement constant across
 # rebuilds so the login keychain stops re-prompting.
 #
-# Non-macOS hosts and unrelated binaries pass through.
+# LLDB passes `--sign-only <binary>` so the debugger owns the only launch.
+# Non-macOS hosts and unrelated binaries pass through in Cargo runner mode.
 # macOS app launches require the dedicated stable identity: a broken signing
 # setup must never silently launch the linker's ad-hoc signature.
 set -euo pipefail
 
 IDENTITY="${COGNIA_DEV_SIGNING_IDENTITY:-Cognia Dev Signing}"
 DEV_KEYCHAIN="${COGNIA_DEV_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/cognia-dev-signing.keychain-db}"
+sign_only=false
+if [ "${1:-}" = "--sign-only" ]; then
+  sign_only=true
+  shift
+fi
 bin="${1:?dev-codesign: missing binary path}"
 
 binary_name="$(basename "$bin")"
-if [ "$binary_name" != "cognia-next" ] && [ "$binary_name" != "cognia-terminal-host" ] && [ "$binary_name" != "cognia-server" ]; then
-  exec "$@"
-fi
-if [ "$(uname -s)" != "Darwin" ]; then
+if [ "$(uname -s)" != "Darwin" ] || { [ "$binary_name" != "cognia-next" ] && [ "$binary_name" != "cognia-terminal-host" ] && [ "$binary_name" != "cognia-server" ]; }; then
+  if $sign_only; then exit 0; fi
   exec "$@"
 fi
 
@@ -76,4 +80,4 @@ if [ "$binary_name" = "cognia-next" ]; then
   done
 fi
 
-exec "$@"
+if ! $sign_only; then exec "$@"; fi

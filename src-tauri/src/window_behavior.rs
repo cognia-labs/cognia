@@ -392,8 +392,8 @@ pub fn host_mode_get(state: tauri::State<'_, WindowBehavior>) -> HostModeStatus 
 /// confidence/reason, and the most recent observed `--autostart` launch) (#11).
 #[tauri::command]
 pub fn autostart_effective_status(app: tauri::AppHandle) -> AutostartDiagnostics {
-    let last_login_launch = last_autostart_launch_path(&app)
-        .and_then(|path| read_last_autostart_launch(&path));
+    let last_login_launch =
+        last_autostart_launch_path(&app).and_then(|path| read_last_autostart_launch(&path));
     #[cfg(desktop)]
     let read_result = {
         use tauri_plugin_autostart::ManagerExt as _;
@@ -607,7 +607,10 @@ mod tests {
             host_mode: true,
         };
         write_last_autostart_launch(&receipt_path, &receipt).unwrap();
-        assert_eq!(read_last_autostart_launch(&receipt_path), Some(receipt.clone()));
+        assert_eq!(
+            read_last_autostart_launch(&receipt_path),
+            Some(receipt.clone())
+        );
 
         let mac = classify_autostart_diagnostics("macos", Ok(true), Some(receipt.clone()));
         assert!(mac.registered);

@@ -671,11 +671,7 @@ fn account_password_rotate_inner(
             // Persist the throttle reset BEFORE mutating the host verifier pin so a
             // disk write failure cannot strand `host_bindings` on a rotated digest.
             security_session.record_password_success(&local_account_id)?;
-            rebind_host_verifier(
-                &local_account_id,
-                &verifier,
-                recovery_digest.as_deref(),
-            )?;
+            rebind_host_verifier(&local_account_id, &verifier, recovery_digest.as_deref())?;
             security_session.activate(&local_account_id, verifier_digest_of(&verifier));
             Ok(verifier)
         }
@@ -931,9 +927,9 @@ fn bind_host_to_account(
         // A host with no security database (no companion server has ever run
         // here) is a normal desktop state, not an unlock failure.
         Err(HostIdentityError::StoreUnavailable) => Ok(()),
-        Err(error @ (HostIdentityError::BindingMismatch | HostIdentityError::InvalidRecoveryKey)) => {
-            Err(error.to_string())
-        }
+        Err(
+            error @ (HostIdentityError::BindingMismatch | HostIdentityError::InvalidRecoveryKey),
+        ) => Err(error.to_string()),
         Err(error) => {
             log::warn!("host account binding failed: {error}");
             Ok(())
@@ -991,7 +987,9 @@ fn decode_recovery_key_digest(raw: &str) -> Result<String, String> {
     if decoded.len() != 32 {
         return Err("recovery key is malformed".into());
     }
-    Ok(crate::companion_api::host_identity::recovery_digest(&decoded))
+    Ok(crate::companion_api::host_identity::recovery_digest(
+        &decoded,
+    ))
 }
 
 fn verify_password_material(
@@ -1573,14 +1571,12 @@ mod tests {
         )
         .unwrap();
         assert!(session.require_active().is_err());
-        assert!(
-            account_password_verify(
-                "brand new phrase".into(),
-                rolled_back,
-                Some("acct_recover".into())
-            )
-            .unwrap()
-        );
+        assert!(account_password_verify(
+            "brand new phrase".into(),
+            rolled_back,
+            Some("acct_recover".into())
+        )
+        .unwrap());
 
         unbind_local_account();
     }
