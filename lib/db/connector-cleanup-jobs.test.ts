@@ -8,7 +8,7 @@
  * instead of disappearing, and a job must not be picked up before it is due.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 import {
   MAX_CLEANUP_ATTEMPTS,
   clearCleanupJobsForAdapter,
@@ -19,15 +19,12 @@ import {
   recordCleanupFailure,
   resolveCleanupJob,
 } from "./connector-cleanup-jobs"
-import { __resetDbForTesting, getDb } from "./schema"
+import { getDb } from "./schema"
 
 const KEY = "a".repeat(64)
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("enqueueCleanupJob", () => {
   it("creates a job that is due immediately", async () => {

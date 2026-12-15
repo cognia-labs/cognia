@@ -6,7 +6,7 @@
  * round-trip exercises the real Dexie path against the v38 schema.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   buildActionId,
   resolveButtonWireAction,
@@ -20,7 +20,7 @@ import {
   bindingHintFields,
 } from "./a2ui-mapper"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   assistantReplyToSegments,
   buildA2UISegment,
@@ -31,11 +31,8 @@ import { buildHelpSurface } from "@/lib/connectors/help/build-help-surface"
 import { buildCreateIssueConfirmSurface } from "@/lib/issues/im/card"
 import { buildNotificationCardSurface } from "@/lib/notifications/im-card"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 const SAMPLE_SURFACE: A2UISegmentContent = {
   components: {

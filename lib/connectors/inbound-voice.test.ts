@@ -31,6 +31,33 @@ describe("inbound voice fallback transcription (PG6)", () => {
     expect(extractInlineVoicePayload(withDataUrl)?.mimeType).toBe("audio/ogg")
   })
 
+  it("aborts the dispatched transcription on timeout and discards a late reply", async () => {
+    let finish!: (value: unknown) => void
+    const execute = jest.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    const seg: MessageSegment = { type: "voice", url: `data:audio/ogg;base64,${sampleB64}` }
+    const recordUsage = jest.fn()
+    const result = await maybeTranscribeInboundVoiceSegments([seg], {
+      target: { providerId: "openai", modelId: "whisper-1", isLocal: false },
+      mediaModelPolicy: "allow_cloud_binary",
+      executor: { execute: execute as never },
+      timeoutMs: 5,
+      recordUsage: recordUsage as never,
+    })
+    expect(result).toBe(false)
+    expect(execute).toHaveBeenCalledWith(expect.anything(), {
+      signal: expect.objectContaining({ aborted: true }),
+    })
+    finish({ ok: true, output: { text: "too late" } })
+    await Promise.resolve()
+    expect(seg.transcript).toBeUndefined()
+    expect(recordUsage).not.toHaveBeenCalled()
+  })
+
   it("blocks cloud transcription under local_extract_only policy", async () => {
     const target = resolveInboundVoiceTranscriptionTarget({
       mediaModelPolicy: "local_extract_only",
@@ -111,7 +138,8 @@ describe("inbound voice fallback transcription (PG6)", () => {
           model: "gpt-transcribe",
           audio: { bytes: wavBytes, mimeType: "audio/wav" },
         },
-      })
+      }),
+      { signal: expect.objectContaining({ aborted: false }) }
     )
     expect(seg.type === "voice" ? seg.transcript : undefined).toBe(
       "Please check the release checklist"

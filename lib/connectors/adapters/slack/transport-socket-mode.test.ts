@@ -128,19 +128,30 @@ beforeEach(() => {
 
 describe("startSocketMode", () => {
   it("subscribes before opening and does not ACK a rejected delivery", async () => {
-    const session=createFakeWsSession()
+    const session = createFakeWsSession()
     mockListen.mockImplementation(session.listenImpl)
     mockWsOpen.mockImplementationOnce(async (_url, _headers, id) => {
       session.push(eventFrame("rejected"))
       return id
     })
-    const stream=startSocketMode({appToken:async ()=>"xapp",signal:new AbortController().signal})
-    const item=stream.next()
+    const stream = startSocketMode({
+      appToken: async () => "xapp",
+      signal: new AbortController().signal,
+    })
+    const item = stream.next()
     await session.waitForListeners()
-    expect(mockListen.mock.invocationCallOrder[1]).toBeLessThan(mockWsOpen.mock.invocationCallOrder[0])
-    expect((await item).value).toMatchObject({kind:"event"})
-    await stream.return(undefined)
+    await item
+    expect(mockListen.mock.invocationCallOrder[1]).toBeLessThan(
+      mockWsOpen.mock.invocationCallOrder[0]
+    )
+    expect((await item).value).toMatchObject({ kind: "event" })
+    session.push(eventFrame("redelivery"))
+    expect((await stream.next(false)).value).toMatchObject({
+      kind: "event",
+      envelope: { event_id: "redelivery" },
+    })
     expect(mockWsSend).not.toHaveBeenCalled()
+    await stream.return(undefined)
   })
 
   it("yields events from events_api frames and ACKs with envelope_id", async () => {
@@ -158,7 +169,6 @@ describe("startSocketMode", () => {
         _backoffBaseMs: 1,
       })) {
         yielded.push(delivery)
-        if (yielded.length >= 2) break
       }
     })()
 
@@ -305,7 +315,6 @@ describe("startSocketMode", () => {
         _backoffBaseMs: 1,
       })) {
         yielded.push(delivery)
-        if (yielded.length >= 2) break
       }
     })()
 
@@ -395,6 +404,7 @@ describe("startSocketMode", () => {
       const onHello = jest.fn()
       const stream = startSocketMode({
         appToken: async () => `xapp-${++token}`,
+        _generateHandleId: () => (token === 1 ? "first" : "second"),
         signal: ctrl.signal,
         _backoffBaseMs: 1,
         onHello,
@@ -419,11 +429,18 @@ describe("startSocketMode", () => {
         sessions.push("second", eventFrame("after"))
         expect((await next).value).toMatchObject({ kind: "event", envelope: { event_id: "after" } })
         expect(onHello).toHaveBeenCalledTimes(2)
-        expect(mockWsOpen.mock.calls).toEqual([["wss://socket-1"], ["wss://socket-2"]])
+        expect(mockWsOpen.mock.calls).toEqual([
+          ["wss://socket-1", undefined, "first"],
+          ["wss://socket-2", undefined, "second"],
+        ])
         expect(mockHttp.mock.calls.map(([request]) => request.headers.Authorization)).toEqual([
           "Bearer xapp-1",
           "Bearer xapp-2",
         ])
+        const drain = stream.next()
+        await Promise.resolve()
+        ctrl.abort()
+        await drain
         expect(mockWsSend.mock.calls).toEqual([
           ["first", JSON.stringify({ envelope_id: "before" })],
           ["second", JSON.stringify({ envelope_id: "after" })],
@@ -444,6 +461,7 @@ describe("startSocketMode", () => {
     const stream = startSocketMode({
       appToken: async () => "xapp-token",
       signal: ctrl.signal,
+      _generateHandleId: () => "sm-handle-id",
       _backoffBaseMs: 1,
     })
     const result = stream.next()
@@ -466,6 +484,7 @@ describe("startSocketMode", () => {
   })
 
   it("abort while WebSocket opening closes the handle that arrives late", async () => {
+    mockListen.mockResolvedValue(jest.fn())
     let resolveOpen!: (handle: string) => void
     let opening!: () => void
     const started = new Promise<void>((resolve) => {
@@ -485,8 +504,8 @@ describe("startSocketMode", () => {
     ctrl.abort()
     resolveOpen("late-handle")
     expect((await result).done).toBe(true)
-    expect(mockWsClose).toHaveBeenCalledWith("late-handle")
-    expect(mockListen).not.toHaveBeenCalled()
+    expect(mockWsClose).toHaveBeenCalledWith(mockWsOpen.mock.calls[0][2])
+    expect(mockListen).toHaveBeenCalledTimes(2)
     expect(mockHttp).toHaveBeenCalledTimes(1)
   })
 
@@ -529,7 +548,7 @@ describe("startSocketMode", () => {
     expect(mockListen).not.toHaveBeenCalled()
   })
 
-  it("abort during listener registration closes the socket and removes both listeners", async () => {
+  it("abort during listener registration skips the handshake and removes both listeners", async () => {
     const ctrl = new AbortController()
     const unlisten = jest.fn()
     mockListen.mockImplementation(async (topic: string) => {
@@ -538,7 +557,7 @@ describe("startSocketMode", () => {
     })
     const stream = startSocketMode({ appToken: async () => "xapp-token", signal: ctrl.signal })
     expect((await stream.next()).done).toBe(true)
-    expect(mockWsClose).toHaveBeenCalledWith("sm-handle-id")
+    expect(mockWsOpen).not.toHaveBeenCalled()
     expect(unlisten).toHaveBeenCalledTimes(2)
     expect(mockHttp).toHaveBeenCalledTimes(1)
   })
@@ -565,10 +584,10 @@ describe("startSocketMode", () => {
     const closedAtAbort = mockWsClose.mock.calls.length
     release(unlisten)
     expect((await result).done).toBe(true)
-    expect(closedAtAbort).toBe(1)
+    expect(closedAtAbort).toBe(0)
     expect(unlisten).toHaveBeenCalledTimes(1)
     expect(mockListen).toHaveBeenCalledTimes(1)
-    expect(mockWsClose).toHaveBeenCalledTimes(1)
+    expect(mockWsClose).not.toHaveBeenCalled()
   })
 
   it.each([false, true])(
@@ -597,13 +616,13 @@ describe("startSocketMode", () => {
       fail(new Error("listener registration failed"))
       await expect(result).rejects.toThrow("listener registration failed")
       if (abort) {
-        expect(closedAtAbort).toBe(1)
+        expect(closedAtAbort).toBe(0)
         expect(disposedAtAbort).toBe(1)
       }
-      expect(mockWsClose).toHaveBeenCalledTimes(1)
+      expect(mockWsClose).not.toHaveBeenCalled()
       expect(unlisten).toHaveBeenCalledTimes(1)
       ctrl.abort()
-      expect(mockWsClose).toHaveBeenCalledTimes(1)
+      expect(mockWsClose).not.toHaveBeenCalled()
     }
   )
 })

@@ -2,10 +2,10 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
 
@@ -118,10 +118,8 @@ describe("conversationStanding (B07)", () => {
 })
 
 describe("useConversationStandings", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("resolves every row from the stored bot and character", async () => {
     await getDb().adapterInstances.put(adapter({ defaultCharacterId: "char_db" }))

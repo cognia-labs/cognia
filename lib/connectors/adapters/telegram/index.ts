@@ -14,7 +14,11 @@ import type {
 import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
 import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
 import { compositeEditRoute } from "@/lib/connectors/adapters/_shared/message-route"
-import { connectorsHttpRequest, connectorsMediaUpload } from "@/lib/connectors/tauri/commands"
+import {
+  connectorsHttpRequest,
+  connectorsMediaUpload,
+  connectorsLarkCallbackRespond,
+} from "@/lib/connectors/tauri/commands"
 import { TELEGRAM_A2UI_CAPABILITY, TELEGRAM_CAPS } from "./capability"
 import { createTelegramAlbumBuffer, type TelegramAlbumBuffer } from "./album"
 import { enrichTelegramInboundMedia } from "./inbound-media"
@@ -51,7 +55,7 @@ import {
   setTelegramWebhook,
   type TelegramWebhookEnvironment,
 } from "./webhook-registration"
-import { getBus } from "@/lib/connectors/bus"
+import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
 import { appendAudit } from "@/lib/connectors/audit"
@@ -97,6 +101,14 @@ const TELEGRAM_CONFIG_SCHEMA = {
 }
 
 const TELEGRAM_API_BASE = "https://api.telegram.org"
+
+/** Matches `PRE_SEND_ERROR_PREFIX` in `crates/cognia-connectors/src/media_upload.rs`. */
+const PRE_SEND_ERROR_PREFIX = "pre_send_error:"
+
+function isPreSendUploadError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : ""
+  return message.trimStart().startsWith(PRE_SEND_ERROR_PREFIX)
+}
 
 /** How often a webhook adapter re-checks that its registered URL still resolves. */
 const WEBHOOK_RECHECK_MS = 60_000
@@ -528,31 +540,54 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
   async function start(ctx: AdapterContext): Promise<void> {
     if (abortController) return // already started
     stopCalled = false
-    abortController = new AbortController()
-    const signal = abortController.signal
+    const controller = new AbortController()
+    abortController = controller
+    const signal = controller.signal
 
-    // Rebuilt per start so a restart never inherits parts of an album whose
-    // conversation may no longer be routed the same way.
-    /**
-     * Download media the parser could only reference, then emit. Runs on both
-     * paths (album and single) so a photo reaches the model as an image rather
-     * than as the text `tg://file/<id>`, and after the gate so a message that
-     * is going to be dropped costs no downloads.
-     */
-    const emitEnriched = async (event: NormalizedInboundEvent): Promise<void> => {
-      await enrichTelegramInboundMedia(event, { botToken: opts.botToken })
-      await ctx.emit(event)
+    const enrich = (event: NormalizedInboundEvent) =>
+      enrichTelegramInboundMedia(event, { botToken: opts.botToken })
+    getBus().registerInboundMediaEnricher(opts.id, enrich)
+
+    const acceptInbound = async (event: NormalizedInboundEvent) => {
+      if (!(await gateInboundEvent(opts.id, event))) return
+      // Edits commit directly. Creates can release the feed on durable acceptance
+      // and resolve tg:// attachments in the bus, including after a restart.
+      if (event.kind === "edit") {
+        await enrich(event)
+        return ctx.emit(event)
+      }
+      await new Promise<void>((accept, reject) => {
+        registerInboundAcceptanceHook(event, {
+          onAccepted: accept,
+          afterAccepted: () => enrich(event),
+        })
+        void ctx.emit(event).then(accept, reject)
+      })
     }
 
+    let flushing = 0
+    let admissionFailures = 0
     albums = createTelegramAlbumBuffer({
-      onFlush: async (event) => {
-        if (!(await gateInboundEvent(opts.id, event))) return
-        await emitEnriched(event)
+      onFlush: async (event, ackIds) => {
+        flushing++
+        try {
+          try {
+            await acceptInbound(event)
+          } catch (error) {
+            // Signal rejection before releasing the offset barrier.
+            admissionFailures++
+            await Promise.all(ackIds.map((id) => connectorsLarkCallbackRespond(id, { ack: false })))
+            throw error
+          }
+          await Promise.all(ackIds.map((id) => connectorsLarkCallbackRespond(id, { ack: true })))
+        } finally {
+          flushing--
+        }
       },
       onError: (error) => {
-        ctx.logger.warn("telegram:album flush failed", {
-          reason: error instanceof Error ? error.message : String(error),
-        })
+        healthState = "degraded"
+        healthReason = error instanceof Error ? error.message : String(error)
+        ctx.logger.warn("telegram:album flush failed", { reason: healthReason })
       },
     })
 
@@ -564,11 +599,13 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
     // webhook consumer) degrade immediately; anything else degrades after
     // three consecutive failures. A successful poll recovers to running.
     let consecutivePollErrors = 0
-    const feed: AsyncGenerator<TelegramUpdate> =
+    const feed: AsyncGenerator<TelegramUpdate & { _cognia_ingest_ack_id?: string }> =
       opts.transport === "longpoll"
         ? startLongPoll({
             botToken: opts.botToken,
             signal,
+            canConfirm: () => albums.openGroups() === 0 && flushing === 0,
+            admissionFailures: () => admissionFailures,
             onPollError: (info) => {
               consecutivePollErrors += 1
               const reason =
@@ -620,95 +657,106 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       })
     }
 
-    // Drive the transport in the background
-    ;(async () => {
-      try {
-        for await (const update of feed) {
-          if (signal.aborted) break
-
-          // Inline-keyboard / callback_query → route through the
-          // ConnectorBus callback channel (G4). The bus dedups via
-          // namespace="callback", recovers surfaceId/componentId via
-          // `connectorCallbackBindings`, and forwards through the
-          // a2ui-bridge MCP server to drive the next assistant turn.
-          if (update.callback_query !== undefined) {
-            const callback = parseTelegramCallbackQuery(opts.id, opts.selfId, update)
-            if (callback) {
-              // Chat allow/blocklist gate (audited fix #12) — callback
-              // events used to bypass gateInboundEvent entirely.
-              const cbChatId = String(update.callback_query.message?.chat.id ?? "")
-              if (!(await callbackChatAllowed(opts.id, cbChatId, callback.conversationKey ?? ""))) {
-                continue
-              }
-              lastActivityAt = Date.now()
-              await getBus().dispatchConnectorCallback(callback)
-              // Best-effort ack so the Telegram client stops the
-              // "loading" spinner on the button. Failure is logged but
-              // does not block — the callback was already processed.
-              try {
-                await doSend("answerCallbackQuery", {
-                  callback_query_id: update.callback_query.id,
-                })
-              } catch (err) {
-                ctx.logger.warn("telegram:answerCallbackQuery failed", {
-                  reason: err instanceof Error ? err.message : String(err),
-                })
-              }
-            }
-            continue
+    const handleUpdate = async (update: TelegramUpdate, ackId?: string) => {
+      // Inline-keyboard / callback_query → route through the
+      // ConnectorBus callback channel (G4). The bus dedups via
+      // namespace="callback", recovers surfaceId/componentId via
+      // `connectorCallbackBindings`, and forwards through the
+      // a2ui-bridge MCP server to drive the next assistant turn.
+      if (update.callback_query !== undefined) {
+        const callback = parseTelegramCallbackQuery(opts.id, opts.selfId, update)
+        if (callback) {
+          // Chat allow/blocklist gate (audited fix #12) — callback
+          // events used to bypass gateInboundEvent entirely.
+          const cbChatId = String(update.callback_query.message?.chat.id ?? "")
+          if (!(await callbackChatAllowed(opts.id, cbChatId, callback.conversationKey ?? ""))) {
+            return
           }
-
-          // B2 — ForceReply correlation (ADR-0009 v41). If the inbound
-          // message is a reply to one of our outstanding ForceReply
-          // prompts, route it as a callback (actionType="input")
-          // instead of an ordinary message — that way the assistant's
-          // next turn sees the user's free-text input wired straight
-          // onto the A2UI surface's TextField/TextArea component.
+          lastActivityAt = Date.now()
+          if ((await getBus().dispatchConnectorCallback(callback)) === "retry") {
+            throw new Error("Telegram callback awaiting durable admission")
+          }
+          // Best-effort ack so the Telegram client stops the
+          // "loading" spinner on the button. Failure is logged but
+          // does not block — the callback was already processed.
           try {
-            const forceReplyCallback = await parseTelegramForceReplyCorrelation(
-              opts.id,
-              opts.selfId,
-              update
-            )
-            if (forceReplyCallback) {
-              // Same allow/blocklist gate as the callback_query path
-              // (audited fix #12).
-              const frMsg = update.message ?? update.channel_post
-              const frChatId = String(frMsg?.chat.id ?? "")
-              if (
-                !(await callbackChatAllowed(
-                  opts.id,
-                  frChatId,
-                  forceReplyCallback.conversationKey ?? ""
-                ))
-              ) {
-                continue
-              }
-              lastActivityAt = Date.now()
-              await getBus().dispatchConnectorCallback(forceReplyCallback)
-              continue
-            }
+            await doSend("answerCallbackQuery", {
+              callback_query_id: update.callback_query.id,
+            })
           } catch (err) {
-            ctx.logger.warn("telegram:force_reply correlation failed", {
+            ctx.logger.warn("telegram:answerCallbackQuery failed", {
               reason: err instanceof Error ? err.message : String(err),
             })
           }
-
-          // Regular message / edit / reaction → message event.
-          const event = parseTelegramUpdate(opts.id, opts.selfId, update)
-          if (event) {
-            lastActivityAt = Date.now()
-            // An album arrives as N updates sharing a media_group_id. Buffer
-            // them so the bot answers the message the user sent instead of
-            // once per photo; the gate runs on the assembled event, because
-            // the caption (what the gate reads) is on only one part.
-            if (albums.offer(event, albumGroupIdOf(update))) continue
-            // im-refactored-crayon — at-strategy + chat allow/blocklist gate.
-            if (!(await gateInboundEvent(opts.id, event))) continue
-            await emitEnriched(event)
-          }
         }
-        if (!stopCalled) {
+        return
+      }
+
+      // B2 — ForceReply correlation (ADR-0009 v41). If the inbound
+      // message is a reply to one of our outstanding ForceReply
+      // prompts, route it as a callback (actionType="input")
+      // instead of an ordinary message — that way the assistant's
+      // next turn sees the user's free-text input wired straight
+      // onto the A2UI surface's TextField/TextArea component.
+      const forceReplyCallback = await parseTelegramForceReplyCorrelation(
+        opts.id,
+        opts.selfId,
+        update
+      )
+      if (forceReplyCallback) {
+        // Same allow/blocklist gate as the callback_query path
+        // (audited fix #12).
+        const frMsg = update.message ?? update.channel_post
+        const frChatId = String(frMsg?.chat.id ?? "")
+        if (
+          !(await callbackChatAllowed(opts.id, frChatId, forceReplyCallback.conversationKey ?? ""))
+        ) {
+          return
+        }
+        lastActivityAt = Date.now()
+        if ((await getBus().dispatchConnectorCallback(forceReplyCallback)) === "retry") {
+          throw new Error("Telegram force reply awaiting durable admission")
+        }
+        return
+      }
+
+      // Regular message / edit / reaction → message event.
+      const event = parseTelegramUpdate(opts.id, opts.selfId, update)
+      if (event) {
+        lastActivityAt = Date.now()
+        // An album arrives as N updates sharing a media_group_id. Buffer
+        // them so the bot answers the message the user sent instead of
+        // once per photo; the gate runs on the assembled event, because
+        // the caption (what the gate reads) is on only one part.
+        if (albums.offer(event, albumGroupIdOf(update), ackId)) return "buffered"
+        await acceptInbound(event)
+      }
+    }
+
+    // Drive the transport in the background
+    ;(async () => {
+      try {
+        for await (const raw of feed) {
+          if (signal.aborted) break
+          const { _cognia_ingest_ack_id: ackId, ...update } = raw
+          let outcome
+          try {
+            outcome = await handleUpdate(update, ackId)
+          } catch (error) {
+            ctx.logger.warn("telegram: admission rejected", { reason: String(error) })
+            if (ackId) await connectorsLarkCallbackRespond(ackId, { ack: false })
+            else {
+              admissionFailures++
+              healthState = "degraded"
+              healthReason = error instanceof Error ? error.message : String(error)
+            }
+            continue
+          }
+          // Every member of an album is acknowledged together, after flush.
+          if (ackId && outcome !== "buffered")
+            await connectorsLarkCallbackRespond(ackId, { ack: true })
+        }
+        if (!signal.aborted) {
           healthState = "down"
           healthReason = "transport feed ended unexpectedly"
         }
@@ -739,6 +787,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
     // A half-assembled album is a message the user sent. Emit what arrived
     // rather than dropping it on the floor at shutdown.
     await albums.flushAll()
+    getBus().unregisterInboundMediaEnricher(opts.id)
     healthState = "down"
     healthReason = undefined
   }
@@ -762,6 +811,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       }
     }
 
+    let sentAnyCall = false
     try {
       const calls = await serializeOutboundAsync(req, opts.id)
       for (const call of calls) {
@@ -770,6 +820,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
           call.payload as Record<string, unknown>,
           call.upload
         )
+        sentAnyCall = true
         if (result.message_id !== undefined) {
           // Composite "chatId:messageId" (audited fix #1) — message-scoped
           // ops (delete / edit / reactions) receive only this one string
@@ -821,10 +872,35 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
           : {}),
       }
     } catch (err) {
+      // If an earlier Bot API call in this same multi-call request already
+      // succeeded, retrying from call 0 would duplicate the already-delivered
+      // message/document (Telegram has no remote idempotency token). Escalate
+      // directly to `delivery_unknown` for operator reconciliation, including
+      // on HTTP 429 rate-limit responses.
+      if (sentAnyCall) {
+        return {
+          ok: false,
+          error: {
+            code: "delivery_unknown",
+            message: `Telegram partial send failed after prior call succeeded: ${err instanceof Error ? err.message : String(err)}`,
+            retryable: false,
+          },
+        }
+      }
       // Surface rate-limit retryAfter so the outbound runner's circuit
       // breaker + backoff honour Telegram's explicit cool-down.
       if (err instanceof TelegramSerializationError) {
         return { ok: false, error: { code: "validation", message: err.message, retryable: false } }
+      }
+      if (isPreSendUploadError(err)) {
+        return {
+          ok: false,
+          error: {
+            code: "validation",
+            message: err instanceof Error ? err.message : String(err),
+            retryable: false,
+          },
+        }
       }
       if (err instanceof TelegramApiError) {
         const code =

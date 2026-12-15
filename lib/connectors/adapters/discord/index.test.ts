@@ -660,6 +660,15 @@ describe("createDiscordAdapter", () => {
 
   // ── delete (composite id contract) ─────────────────────────────────────────
 
+  it("maps malformed success JSON to DiscordApiError", async () => {
+    const adapter = makeAdapter()
+    mockInvoke.mockResolvedValue({ status: 200, body: "invalid" })
+    await expect(adapter.delete!("123:456")).rejects.toMatchObject({
+      name: "DiscordApiError",
+      status: 200,
+    })
+  })
+
   it("delete() throws on a bare message id instead of silently no-oping", async () => {
     const adapter = makeAdapter()
     await expect(adapter.delete!("msg-42")).rejects.toThrow(/channelId:messageId/)
@@ -768,6 +777,12 @@ describe("createDiscordAdapter", () => {
           (a as { req: { url: string; method: string; body?: string } }).req
       )
       .find((r) => r.url.includes("/interactions/int-1/int-token/callback"))
+    const ackIndex = mockInvoke.mock.calls.findIndex(([, args]) =>
+      args?.req?.url?.includes("/interactions/int-1/int-token/callback")
+    )
+    expect(busDispatch.mock.invocationCallOrder[0]).toBeLessThan(
+      mockInvoke.mock.invocationCallOrder[ackIndex]
+    )
     expect(ackReq).toBeDefined()
     expect(ackReq!.method).toBe("POST")
     expect(JSON.parse(ackReq!.body!)).toMatchObject({ type: 6 })

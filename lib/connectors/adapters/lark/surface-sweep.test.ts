@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   ensureChatSurface,
   getChatSurface,
@@ -34,14 +34,8 @@ async function seedPending() {
 }
 
 describe("sweepLarkChatSurfaces", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("skips seeding and returns zero counts when both surface flags are off and nothing is due", async () => {
     const seed = jest.fn(async () => ({ chats: 0, seeded: 0 }))

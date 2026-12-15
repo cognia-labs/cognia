@@ -7,8 +7,8 @@
  * `help-dispatch.test.ts` cannot exercise) are covered end-to-end.
  */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { getBus, __resetBusForTesting } from "@/lib/connectors/bus"
 import { __resetPruneCounterForTesting } from "@/lib/connectors/dedup"
@@ -112,9 +112,9 @@ async function outboundCount(): Promise<number> {
 
 // 30s hook budget: the first cold open of the full schema (100+ Dexie
 // versions) can exceed jest's default 5s under parallel suite load.
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetBusForTesting()
   __resetPruneCounterForTesting()
 }, 30_000)

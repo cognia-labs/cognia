@@ -1,5 +1,10 @@
 import { invoke } from "@tauri-apps/api/core"
-import { MatrixSyncAuthError, startMatrixSync, type MatrixRoomEvent } from "./transport-sync"
+import {
+  MatrixSyncAuthError,
+  retrySyncStep,
+  startMatrixSync,
+  type MatrixRoomEvent,
+} from "./transport-sync"
 import type { MatrixTimelineEvent } from "./parse"
 
 const mockInvoke = invoke as jest.Mock
@@ -47,6 +52,16 @@ async function drain(
 
 describe("startMatrixSync", () => {
   beforeEach(() => mockInvoke.mockReset())
+
+  it("cancels a storage retry on stop without reporting recovery", async () => {
+    const controller = new AbortController()
+    const operation = jest.fn().mockRejectedValue(new Error("database unavailable"))
+    const recovered = jest.fn()
+    const retry = retrySyncStep(operation, controller.signal, () => controller.abort(), recovered)
+    await expect(retry).rejects.toMatchObject({ name: "AbortError" })
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(recovered).not.toHaveBeenCalled()
+  })
 
   it("continues through empty backfill pages carrying another cursor", async () => {
     const controller = new AbortController()

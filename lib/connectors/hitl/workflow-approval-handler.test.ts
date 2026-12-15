@@ -555,13 +555,16 @@ describe("L05, L12, A03: permanent errors, card state settlement, and audit/off 
 
     // L12: card settles as `"failed"`, NOT `"processed"`.
     expect(outcome).toEqual({ state: "failed" })
-    // L05: durable receipt is immediately `"settled"`, so the 5s recovery loop will not retry it.
+    // A crash before the edit leaves only presentation work pending.
     expect(await getDb().connectorCallbackBindings.get(approveBinding.id)).toMatchObject({
-      workflowDispatch: { status: "settled" },
+      workflowDispatch: { status: "card_pending", cardState: "failed" },
     })
     const beforeRecovery = jest.mocked(startWorkflowFromIM).mock.calls.length
     await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
     expect(jest.mocked(startWorkflowFromIM).mock.calls.length).toBe(beforeRecovery)
+    expect(
+      (await getDb().connectorCallbackBindings.get(approveBinding.id))?.workflowDispatch?.status
+    ).toBe("settled")
   })
 
   it("A03: in audit/off mode, cancelling a card prevents a later approve click on its sibling binding", async () => {

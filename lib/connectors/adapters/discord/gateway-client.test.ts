@@ -178,6 +178,22 @@ describe("startGatewayClient", () => {
     expect(dispatches[1].t).toBe("MESSAGE_CREATE")
   }, 10000)
 
+  it("closes a handle acquired after cancellation", async () => {
+    const session = createFakeWsSession()
+    mockListen.mockImplementation(session.listenImpl)
+    const controller = new AbortController()
+    mockWsOpen.mockImplementationOnce(async (_url, _headers, id) => {
+      controller.abort()
+      return id
+    })
+    const client = startGatewayClient({
+      botToken: async () => "BOT_TOKEN",
+      signal: controller.signal,
+    })
+    expect((await client.dispatches.next()).done).toBe(true)
+    expect(mockWsClose).toHaveBeenCalledWith(mockWsOpen.mock.calls[0][2])
+  })
+
   it("updatePresence returns false before connect and sends op 3 once connected", async () => {
     const session = createFakeWsSession()
     mockListen.mockImplementation(session.listenImpl)
@@ -202,6 +218,10 @@ describe("startGatewayClient", () => {
     })()
     await session.waitForListeners()
 
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockListen.mock.invocationCallOrder[1]).toBeLessThan(
+      mockWsOpen.mock.invocationCallOrder[0]
+    )
     expect(await client.updatePresence("AI 1.2M $3.4")).toBe(true)
     const presenceFrame = mockWsSend.mock.calls
       .map(([, data]: [string, string]) => JSON.parse(data) as { op: number; d?: unknown })
@@ -489,11 +509,45 @@ describe("startGatewayClient", () => {
     expect(fatal).toMatchObject({ code: 4014, reason: "disallowed intents" })
   }, 10000)
 
+  it("resumes from the last accepted sequence after a failed admission", async () => {
+    const first = createFakeWsSession()
+    const second = createFakeWsSession()
+    mockListen.mockImplementation((...args) =>
+      (mockWsOpen.mock.calls.length === 0 ? first : second).listenImpl(...args)
+    )
+    const ctrl = new AbortController()
+    const client = startGatewayClient({
+      botToken: async () => "T",
+      signal: ctrl.signal,
+      _backoffBaseMs: 1,
+    })
+    const firstItem = client.dispatches.next()
+    await first.waitForListeners()
+    first.push({ op: 10, d: { heartbeat_interval: 100000 } })
+    first.push({
+      op: 0,
+      t: "READY",
+      s: 12,
+      d: { session_id: "current", resume_gateway_url: "wss://resume" },
+    })
+    first.push({ op: 0, t: "MESSAGE_CREATE", s: 13, d: { id: "msg" } })
+    expect((await firstItem).value.s).toBe(13)
+    client.retryDispatch()
+    const result = client.dispatches.next()
+    await second.waitForListeners()
+    second.push({ op: 10, d: { heartbeat_interval: 100000 } })
+    second.push({ op: 0, t: "MESSAGE_CREATE", s: 13, d: { id: "msg" } })
+    expect((await result).value.s).toBe(13)
+    expect(sentFrames(6)).toEqual([{ op: 6, d: { token: "T", session_id: "current", seq: 12 } }])
+    ctrl.abort()
+    await client.dispatches.return(undefined)
+  })
+
   it.each([4007, 4009])("identifies a new session after close %i", async (code) => {
     const first = createFakeWsSession()
     const second = createFakeWsSession()
     mockListen.mockImplementation((...args) =>
-      (mockWsOpen.mock.calls.length === 1 ? first : second).listenImpl(...args)
+      (mockWsOpen.mock.calls.length === 0 ? first : second).listenImpl(...args)
     )
     const ctrl = new AbortController()
     const client = startGatewayClient({
@@ -521,7 +575,7 @@ describe("startGatewayClient", () => {
       await second.waitForListeners()
       second.push({ op: 10, d: { heartbeat_interval: 100000 } })
       await new Promise((resolve) => setTimeout(resolve, 10))
-      expect(mockWsOpen).toHaveBeenNthCalledWith(2, "wss://fake")
+      expect(mockWsOpen).toHaveBeenNthCalledWith(2, "wss://fake", undefined, expect.any(String))
       expect(sentFrames(2)).toHaveLength(2)
       expect(sentFrames(6)).toHaveLength(0)
     } finally {

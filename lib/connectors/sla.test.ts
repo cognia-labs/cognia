@@ -57,11 +57,15 @@ describe("stampSlaDeadline (slice 1B)", () => {
   it("uses the adapter default when the conversation has no SLA of its own", async () => {
     const h = harness({ sessionId: "s" })
     const wrote = await stampSlaDeadline(
-      { conversationKey: "k", sessionId: "s", adapter, now: 1_000 },
+      { conversationKey: "k", sessionId: "s", adapter, now: 1_000, inboundMessageId: "trigger" },
       h
     )
     expect(wrote).toBe(true)
-    expect(h.setSlaDue).toHaveBeenCalledWith("k", { nextResponseDueAt: 1_000 + 30 * 60_000 }, "s")
+    expect(h.setSlaDue).toHaveBeenCalledWith(
+      "k",
+      { nextResponseDueAt: 1_000 + 30 * 60_000, slaInboundMessageId: "trigger" },
+      "s"
+    )
   })
 
   it("prefers the conversation SLA over the adapter default", async () => {

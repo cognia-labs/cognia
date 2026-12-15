@@ -3,8 +3,8 @@
  * Coverage for `probeTelegramIdentity`.
  */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { connectorsHttpRequest, connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import { probeTelegramIdentity, TelegramWhoamiError } from "./telegram-whoami"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
@@ -58,9 +58,9 @@ function getMeOk(overrides: Record<string, unknown> = {}) {
   }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   mockHttp.mockReset()
   mockKeyring.mockReset()
 })

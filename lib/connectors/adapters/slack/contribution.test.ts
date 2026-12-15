@@ -46,6 +46,7 @@ describe("slackContribution", () => {
 
   it("serves the slack platform and imports nothing eagerly", () => {
     expect(slackContribution.platform).toBe("slack")
+    expect(slackContribution.resumesMultipart).toBe(true)
     const source = readFileSync(join(__dirname, "contribution.ts"), "utf8")
     expect(source.match(/^import\s+(?!type\b)/gm)).toBeNull()
   })

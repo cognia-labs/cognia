@@ -140,22 +140,9 @@ export function buildAdapterContext(input: BuildAdapterContextInput): AdapterCon
   return {
     adapterId,
     signal,
-    emit: async (event: NormalizedInboundEvent, options?: { requireAcceptance?: boolean }) => {
-      // Route every inbound event through the bus's full pipeline:
-      // dedup → adapter lookup → override → policy → route → handler.
-      // The runtime's installed route handler is what eventually turns
-      // the event into a ChatSession + StoredMessage + ai-run.
-      if (
-        options?.requireAcceptance ||
-        event.platform === "wechat-personal" ||
-        event.platform === "wechat-oa" ||
-        event.platform === "lark"
-      ) {
-        if (signal.aborted) throw new DOMException("Adapter stopped", "AbortError")
-        await bus.dispatchInboundFull(event, { requireAcceptance: true })
-      } else {
-        await bus.dispatchInboundFull(event)
-      }
+    emit: async (event: NormalizedInboundEvent) => {
+      if (signal.aborted) throw new DOMException("Adapter stopped", "AbortError")
+      await bus.dispatchInboundFull(event, { requireAcceptance: true })
     },
     tauri: {
       httpRequest: (req: TauriHttpRequest): Promise<TauriHttpResponse> =>

@@ -64,6 +64,26 @@ function refState(ref: RunPresentationRef): { channel: string; ts: string } {
 }
 
 export function createSlackRunPresentationDriver(request: SlackRunRequest): RunPresentationDriver {
+  const finish: RunPresentationDriver["finish"] = async (ref, snapshot, options) => {
+    const { channel, ts } = refState(ref)
+    if (!ref.opaqueState?.pendingMutation) {
+      await options?.checkpoint?.({
+        platformMessageId: ref.platformMessageId,
+        opaqueState: { ...ref.opaqueState, pendingMutation: { operation: "stopStream" } },
+      })
+    }
+    await request("POST", "chat.stopStream", {
+      channel,
+      ts,
+      ...(!ref.opaqueState?.terminalChunksSent ? { chunks: chunks(snapshot) } : {}),
+      markdown_text: clamp(
+        formatRunActivityTimeline(snapshot, resolveActivityI18n(snapshot.locale)),
+        12_000
+      ),
+    })
+    return { platformMessageId: ref.platformMessageId, opaqueState: { channel, ts } }
+  }
+
   return {
     capabilities: {
       topicIsolation: true,
@@ -84,6 +104,10 @@ export function createSlackRunPresentationDriver(request: SlackRunRequest): RunP
       if (!remoteChatId || target.deliveryTarget?.address.platform !== "slack") {
         throw new Error("Slack native stream requires a persisted Slack delivery target")
       }
+      const terminal =
+        snapshot.status === "completed" ||
+        snapshot.status === "failed" ||
+        snapshot.status === "cancelled"
       const response = (await request("POST", "chat.startStream", {
         channel: remoteChatId,
         thread_ts: target.sourceMessageId,
@@ -100,8 +124,13 @@ export function createSlackRunPresentationDriver(request: SlackRunRequest): RunP
       if (!response.ts) throw new Error("Slack chat.startStream response omitted ts")
       const result = {
         platformMessageId: `${remoteChatId}:${response.ts}`,
-        opaqueState: { channel: remoteChatId, ts: response.ts },
+        opaqueState: {
+          channel: remoteChatId,
+          ts: response.ts,
+          ...(terminal ? { terminalChunksSent: true } : {}),
+        },
       }
+      if (terminal) return finish(result, snapshot, options)
       await options?.checkpoint?.(result)
       return result
     },
@@ -110,18 +139,6 @@ export function createSlackRunPresentationDriver(request: SlackRunRequest): RunP
       await request("POST", "chat.appendStream", { channel, ts, chunks: chunks(snapshot) })
       return ref
     },
-    async finish(ref, snapshot) {
-      const { channel, ts } = refState(ref)
-      await request("POST", "chat.stopStream", {
-        channel,
-        ts,
-        chunks: chunks(snapshot),
-        markdown_text: clamp(
-          formatRunActivityTimeline(snapshot, resolveActivityI18n(snapshot.locale)),
-          12_000
-        ),
-      })
-      return ref
-    },
+    finish,
   }
 }

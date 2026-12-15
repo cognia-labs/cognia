@@ -354,3 +354,15 @@ describe("matchDispatchRule — respond-via-only rules", () => {
     expect(matchDispatchRule([r], makeEvent())).toBeNull()
   })
 })
+
+it("bounds regex input and skips patterns outside the safe subset", () => {
+  expect(
+    matchDispatchRule([rule({ match: { pattern: "(a+)+" } })], makeEvent({ plainText: "a" }))
+  ).toBeNull()
+  expect(
+    matchDispatchRule(
+      [rule({ match: { pattern: "end" } })],
+      makeEvent({ plainText: "x".repeat(4000) + "end" })
+    )
+  ).toBeNull()
+})

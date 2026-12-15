@@ -10,6 +10,7 @@ import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contri
 
 export const slackContribution: ConnectorVendorContribution = {
   platform: "slack",
+  resumesMultipart: true,
   // ADR-0243: Slack names the peer of a direct conversation, but anyone can
   // open one with the bot, so a single peer counts as a person only when the
   // Host has verified them as a connected owner. A narrowed answer goes to

@@ -1,5 +1,7 @@
 jest.mock("@/lib/connectors/events", () => ({ connectorListen: jest.fn() }))
 import { connectorListen as listen } from "@/lib/connectors/events"
+import { connectorsLarkCallbackRespond } from "@/lib/connectors/tauri/commands"
+jest.mock("@/lib/connectors/tauri/commands", () => ({ connectorsLarkCallbackRespond: jest.fn() }))
 import { startSlackWebhookTransport } from "./transport-webhook"
 import type { SlackEventEnvelope } from "./parse"
 
@@ -62,6 +64,26 @@ describe("startSlackWebhookTransport", () => {
     ctrl.abort()
     await iterPromise
   })
+
+  it.each([true, false])(
+    "reports webhook acceptance only after the consumer returns (%s)",
+    async (accepted) => {
+      const ctrl = new AbortController()
+      mockListen.mockResolvedValue(jest.fn())
+      const gen = startSlackWebhookTransport({ adapterId: "sl-ack", signal: ctrl.signal })
+      const next = gen.next()
+      mockListen.mock.calls[0][1]({
+        payload: { ...makeEnvelope("123"), _cognia_ingest_ack_id: "ack-id" },
+      })
+      expect((await next).value).not.toHaveProperty("_cognia_ingest_ack_id")
+      expect(connectorsLarkCallbackRespond).not.toHaveBeenCalled()
+      const finish = accepted ? gen.next() : gen.return(undefined)
+      ctrl.abort()
+      await finish
+      expect(connectorsLarkCallbackRespond).toHaveBeenCalledWith("ack-id", { ack: accepted })
+      jest.clearAllMocks()
+    }
+  )
 
   it("yields envelopes pushed via the event listener", async () => {
     const ctrl = new AbortController()

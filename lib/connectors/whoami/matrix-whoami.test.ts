@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { invoke } from "@tauri-apps/api/core"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { defaultGroupChatPolicy } from "@/types/connectors/policy"
 import { MatrixWhoamiError, probeMatrixIdentity } from "./matrix-whoami"
@@ -30,9 +30,9 @@ async function seedRow(overrides: Partial<AdapterInstanceRow> = {}) {
   })
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   mockInvoke.mockReset()
 })
 

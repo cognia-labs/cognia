@@ -1,4 +1,9 @@
-import { createTelegramAlbumBuffer, mergeTelegramAlbum, mergeTelegramAlbumEdit, TELEGRAM_ALBUM_MAX_PARTS } from "./album"
+import {
+  createTelegramAlbumBuffer,
+  mergeTelegramAlbum,
+  mergeTelegramAlbumEdit,
+  TELEGRAM_ALBUM_MAX_PARTS,
+} from "./album"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { MessageSegment } from "@/types/connectors/segment"
 
@@ -33,9 +38,14 @@ describe("mergeTelegramAlbum", () => {
     expect(() => mergeTelegramAlbum([])).toThrow(/no parts/)
   })
 
-  it("returns a single part untouched", () => {
+  it("retains a single part's content and identifies it as an album delivery", () => {
     const only = part("7", [photo("a.jpg")])
-    expect(mergeTelegramAlbum([only])).toBe(only)
+    const merged = mergeTelegramAlbum([only])
+    expect(merged).toEqual({
+      ...only,
+      channelData: { telegramAlbum: { messageIds: ["7"], segmentCounts: [1] } },
+    })
+    expect(merged.segments).toBe(only.segments)
   })
 
   it("concatenates media in message-id order regardless of arrival order", () => {
@@ -68,17 +78,20 @@ describe("mergeTelegramAlbum", () => {
 
   it("records the member message ids so downstream can see the album", () => {
     const merged = mergeTelegramAlbum([part("10", [photo("a.jpg")]), part("11", [photo("b.jpg")])])
-    expect(merged.channelData?.telegramAlbum).toEqual({ messageIds: ["10", "11"] })
+    expect(merged.channelData?.telegramAlbum).toEqual({
+      messageIds: ["10", "11"],
+      segmentCounts: [1, 1],
+    })
   })
 
   it("edits either member without removing its siblings", () => {
     const original = mergeTelegramAlbum([part("10", [photo("a")]), part("11", [photo("b")])])
-    const first = mergeTelegramAlbumEdit(original, part("10", [photo("a"),text("new")]))
+    const first = mergeTelegramAlbumEdit(original, part("10", [photo("a"), text("new")]))
     const second = mergeTelegramAlbumEdit(first, part("11", [photo("c")]))
     expect(second.messageId).toBe("10")
-    expect(second.segments).toEqual([photo("a"),text("new"),photo("c")])
+    expect(second.segments).toEqual([photo("a"), text("new"), photo("c")])
     expect(second.plainText).toContain("new")
-    expect(original.segments).toEqual([photo("a"),photo("b")])
+    expect(original.segments).toEqual([photo("a"), photo("b")])
   })
 
   it("keeps existing channelData", () => {
@@ -248,6 +261,20 @@ describe("createTelegramAlbumBuffer", () => {
     advance(1000)
     expect((errors[0] as Error).message).toBe("emit failed")
     expect(buffer.openGroups()).toBe(0)
+  })
+
+  it("acknowledges every webhook of a retried album once its parts are merged", async () => {
+    const onFlush = jest.fn()
+    const buffer = createTelegramAlbumBuffer({ onFlush })
+    buffer.offer(part("10", [photo("a")]), "g", "first")
+    buffer.offer(part("10", [photo("a")]), "g", "retry")
+    buffer.offer(part("11", [photo("b")]), "g", "second")
+    expect(onFlush).not.toHaveBeenCalled()
+    await buffer.flushAll()
+    expect(onFlush).toHaveBeenCalledWith(
+      expect.objectContaining({ segments: [photo("a"), photo("b")] }),
+      ["first", "retry", "second"]
+    )
   })
 
   it("reports a rejected async consumer", async () => {

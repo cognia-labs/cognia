@@ -2,10 +2,10 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 
 const mutateConversationOverride = jest.fn(async (..._args: unknown[]) => ({
@@ -27,10 +27,10 @@ const group = (scopeKind: "group" | "thread" | "private" = "group") =>
     platformBinding: { platform: "lark", adapterId: "a1", conversationKey: KEY, scopeKind },
   }) as unknown as ChatSession
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   mutateConversationOverride.mockClear()
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   await getDb().adapterInstances.put({
     id: "a1",
     type: "lark",

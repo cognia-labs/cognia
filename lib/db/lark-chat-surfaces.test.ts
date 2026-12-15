@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "./schema"
+import { setupDbTestFixture } from "./test-fixture"
+import { getDb } from "./schema"
 import {
   ensureChatSurface,
   getChatSurface,
@@ -15,15 +15,8 @@ import {
 const T0 = 1_753_000_000_000
 
 describe("lark-chat-surfaces", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("is idempotent per (adapter, chat, surfaceType)", async () => {
     await ensureChatSurface({

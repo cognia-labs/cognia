@@ -11,8 +11,8 @@ import { settleApprovalCard } from "./hitl/approval-card-state"
 jest.mock("./hitl/approval-card-state", () => ({
   settleApprovalCard: jest.fn(async () => undefined),
 }))
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { __resetBusForTesting, getBus, type CallbackHandler } from "./bus"
 import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
 import type { PlatformIdentity } from "@/types/connectors/event"
@@ -138,10 +138,9 @@ async function pinApprovalWorkflow(workflowId: string) {
   return createPublishedWorkflowDependencyBinding(workflowId)
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
+  await restoreDb()
   __resetBusForTesting()
 }, 30_000)
 

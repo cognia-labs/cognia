@@ -46,7 +46,7 @@ jest.mock("@/lib/db/outbound-jobs", () => {
   const real = jest.requireActual("@/lib/db/outbound-jobs")
   return {
     ...real,
-    markSending: jest.fn((id: string) => real.markSending(id)),
+    markSending: jest.fn(real.markSending),
     listDueNow: jest.fn((...args: Parameters<typeof real.listDueNow>) => real.listDueNow(...args)),
     listDueConversationHeads: jest.fn((...args: Parameters<typeof real.listDueConversationHeads>) =>
       real.listDueConversationHeads(...args)
@@ -205,6 +205,79 @@ function makeAdapter(id: string, send: PlatformAdapter["send"]): PlatformAdapter
     send: jest.fn(send),
   } as unknown as PlatformAdapter
 }
+
+it("checkpoints delivered parts on a second opted-in platform", async () => {
+  const job = await enqueue("lk", "lark:lk:c1", "multipart-lark")
+  const adapter = makeAdapter("lk", async (_request, options) => {
+    await options!.onPartDelivered!({ id: "part-lark", chatId: "c1" })
+    return { ok: true, platformMessageId: "part-lark" }
+  })
+  adapter.meta.type = "lark"
+  const runner = createRunner(new Map([[adapter.id, adapter]]))
+  try {
+    const rows = await waitForJobs((rows) =>
+      rows.some((j) => j.id === job.id && j.status === "sent")
+    )
+    expect(rows.find((j) => j.id === job.id)?.deliveredParts).toEqual([
+      { id: "part-lark", chatId: "c1" },
+    ])
+  } finally {
+    runner.stop()
+    await runner.promise
+  }
+})
+
+it("resumes multipart delivery after restart and defers only the throttled adapter", async () => {
+  const job = await enqueue("sl", "slack:sl:c1", "multipart")
+  const adapter = makeAdapter("sl", async (_request, opts) => {
+    if (!opts?.deliveredParts?.length) {
+      await opts!.onPartDelivered!({ id: "part-a" })
+      return {
+        ok: false,
+        error: { code: "rate_limited", message: "429", retryable: true, retryAfterMs: 60_000 },
+      }
+    }
+    expect(opts.deliveredParts).toEqual([{ id: "part-a" }])
+    await opts.onPartDelivered!({ id: "part-b" })
+    return { ok: true, platformMessageId: "part-a" }
+  })
+  adapter.meta.type = "slack"
+  const other = makeAdapter("other", async () => ({ ok: true, platformMessageId: "other" }))
+  const adapters = new Map([
+    [adapter.id, adapter],
+    [other.id, other],
+  ])
+  const runner = createRunner(adapters)
+  try {
+    await waitForJobs((rows) => rows.some((j) => j.id === job.id && j.status === "failed"))
+    const deferred = await enqueue("sl", "slack:sl:c2")
+    const independent = await enqueue("other", "telegram:other:c3")
+    const rows = await waitForJobs(
+      (rows) =>
+        rows.some((j) => j.id === independent.id && j.status === "sent") &&
+        rows.some((j) => j.id === deferred.id && j.lastErrorCode === "rate_limited")
+    )
+    expect(rows.find((j) => j.id === deferred.id)?.attempts).toBe(0)
+    expect(adapter.send).toHaveBeenCalledTimes(1)
+  } finally {
+    runner.stop()
+    await runner.promise
+  }
+  await getDb().outboundQueue.update(job.id, { nextAttemptAt: Date.now() })
+  const restarted = createRunner(adapters)
+  try {
+    const rows = await waitForJobs((rows) =>
+      rows.some((j) => j.id === job.id && j.status === "sent")
+    )
+    expect(rows.find((j) => j.id === job.id)?.deliveredParts).toEqual([
+      { id: "part-a" },
+      { id: "part-b" },
+    ])
+  } finally {
+    restarted.stop()
+    await restarted.promise
+  }
+})
 
 it("persists a capable adapter's async receipt before send returns and never resends accepted work", async () => {
   const row = await enqueue("async", "telegram:async:chat", "async-key")
@@ -640,8 +713,8 @@ describe("outbound-runner — authorization mode transitions", () => {
       const realMarkSending = jest.requireActual("@/lib/db/outbound-jobs").markSending
       // The first job's claim succeeds; the reroute's claim on the second is
       // lost to a runner that is already sending it.
-      ;(markSending as jest.Mock).mockImplementation((id: string) =>
-        id === job.id ? Promise.resolve(false) : realMarkSending(id)
+      ;(markSending as jest.Mock).mockImplementation((id: string, now?: number) =>
+        id === job.id ? Promise.resolve(false) : realMarkSending(id, now)
       )
       const primary = makeAdapter("auth", async () =>
         mechanism === "balanced"
@@ -658,7 +731,7 @@ describe("outbound-runner — authorization mode transitions", () => {
           { settings: enforceSettings, planDelivery: realPlanner() }
         )
       } finally {
-        ;(markSending as jest.Mock).mockImplementation((id: string) => realMarkSending(id))
+        ;(markSending as jest.Mock).mockImplementation(realMarkSending)
       }
       expect(sibling.send).not.toHaveBeenCalled()
       expect(
@@ -1030,7 +1103,7 @@ describe("outbound-runner — successful delivery", () => {
       expect(send).not.toHaveBeenCalled()
     } finally {
       // Restore the delegating default so later tests keep real DB behavior.
-      ;(markSending as jest.Mock).mockImplementation((id: string) => realMarkSending(id))
+      ;(markSending as jest.Mock).mockImplementation(realMarkSending)
     }
   })
 
@@ -1043,9 +1116,13 @@ describe("outbound-runner — successful delivery", () => {
     await upsertByConversationKey({
       conversationKey,
       sessionId: "s_sla_out",
+      slaInboundMessageId: "trigger",
       nextResponseDueAt: Date.now() + 30 * 60_000,
     })
-    await enqueue(adapterId, conversationKey)
+    const job = await enqueue(adapterId, conversationKey)
+    await getDb().outboundQueue.update(job.id, {
+      slaReply: { conversationKey, messageId: "trigger" },
+    })
 
     await runOnce(adapters)
 
@@ -2018,6 +2095,43 @@ async function waitForJobs(
 }
 
 describe("outbound-runner — structural scheduler budgets", () => {
+  it("resumes the same conversation after 128 sends with the default idle deadline", async () => {
+    const adapterId = "tg-burst"
+    await seedInstance(adapterId, { outboundTuning: { rateCapacity: 300, rateRefillPerSec: 300 } })
+    await enqueueOutboundMany(
+      Array.from({ length: 130 }, (_, index) => ({
+        adapterId,
+        conversationKey: "telegram:tg-burst:chat",
+        request: {
+          conversationRef: { platform: "telegram" as const, adapterId },
+          segments: [{ type: "text" as const, text: String(index) }],
+          metadata: { idempotencyKey: "burst-" + index },
+        },
+        source: "ai-run" as const,
+      }))
+    )
+    const sent: number[] = []
+    const adapter = makeAdapter(adapterId, async () => {
+      sent.push(Date.now())
+      return { ok: true, platformMessageId: String(sent.length) }
+    })
+    const controller = new AbortController()
+    const running = startOutboundRunner({
+      adapters: new Map([[adapterId, adapter]]),
+      signal: controller.signal,
+      settings: () => ({ agentPermissions: { outboundAuthorization: "shadow" } }),
+    })
+    try {
+      for (let i = 0; i < 250 && sent.length < 130; i++)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(sent).toHaveLength(130)
+      expect(sent[128] - sent[127]).toBeLessThan(1000)
+    } finally {
+      controller.abort()
+      await running
+    }
+  }, 15000)
+
   it("bounds platform sends, due batches, and evicts idle lanes", async () => {
     const adapterId = "tg-bounded"
     await seedInstance(adapterId, {
@@ -2874,7 +2988,7 @@ describe("outbound-runner — claim-then-token ordering", () => {
       expect(available!).toBeGreaterThanOrEqual(1)
       expect(send).not.toHaveBeenCalled()
     } finally {
-      ;(markSending as jest.Mock).mockImplementation((id: string) => realMarkSending(id))
+      ;(markSending as jest.Mock).mockImplementation(realMarkSending)
       stop()
       await promise
     }
@@ -3924,7 +4038,10 @@ describe("outbound-runner — L09, L10, L11, L13, W03 regression guards", () => 
         rows.some((r) => r.idempotencyKey === "k-l11-trip" && r.status === "failed")
       )
 
+      // The production notification planner publishes a complete intent and job
+      // atomically. Keep this fixture ineligible until both links exist.
       const notifJob = await enqueueOutbound({
+        nextAttemptAt: Date.now() + 60_000,
         adapterId: primaryId,
         conversationKey: primaryConv,
         request: {
@@ -3977,6 +4094,7 @@ describe("outbound-runner — L09, L10, L11, L13, W03 regression guards", () => 
         updatedAt: Date.now(),
       } as never)
 
+      await db.outboundQueue.update(notifJob.id, { nextAttemptAt: Date.now() })
       const rows = await waitForJobs((all) =>
         all.some((r) => r.adapterId === backupId && r.status === "sent")
       )

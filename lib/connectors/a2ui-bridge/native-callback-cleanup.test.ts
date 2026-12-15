@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import type { MessageSegment } from "@/types/connectors/segment"
 import type { OutboundRequest } from "@/types/connectors/outbound"
 import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
@@ -75,9 +75,9 @@ const wecomCallback = (key?: string) =>
     event: { eventtype: "template_card_event", template_card: { event_key: key } },
   })
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetNumericActionRegistryForTesting()
 })
 

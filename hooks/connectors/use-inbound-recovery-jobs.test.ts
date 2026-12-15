@@ -22,10 +22,21 @@ jest.mock("@/lib/db/schema", () => ({
   onActiveDatabaseChange: () => () => {},
 }))
 
-import { useInboundRecoveryJobs } from "./use-inbound-recovery-jobs"
+const mockToast = jest.fn()
+jest.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => mockToast(...args) } }))
+let mockRoute = "local"
+const mockCall = jest.fn()
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  useInboxWriteReadiness: () => ({ route: mockRoute, availability: { state: "available" } }),
+}))
+jest.mock("@/lib/tauri/transport-instance", () => ({
+  transport: { call: (...args: unknown[]) => mockCall(...args) },
+}))
+import { useInboundRecoveryJobs, resolveRemoteRecovery } from "./use-inbound-recovery-jobs"
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockRoute = "local"
   mockDbEpoch = 0
   mockToArray.mockResolvedValue([])
 })
@@ -81,8 +92,47 @@ describe("useInboundRecoveryJobs", () => {
     const { rerender } = renderHook(({ ck }) => useInboundRecoveryJobs(ck), {
       initialProps: { ck: "a" },
     })
-    expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["a", 0])
+    expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["a", 0, false, 0, true])
     rerender({ ck: "b" })
-    expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["b", 0])
+    expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["b", 0, false, 0, true])
   })
+})
+
+it("reads recovery from the active Host and sends a revision-bound decision", async () => {
+  mockRoute = "remote"
+  const job = { id: "job", sourceMessageId: "m", conversationKey: "room", updatedAt: 123 }
+  mockUseLiveQuery.mockReturnValue({ epoch: 0, conversationKey: "room", rows: [{ id: "local" }] })
+  mockCall.mockResolvedValueOnce({ jobs: [job] }).mockResolvedValueOnce({ changed: true })
+  const { result, unmount } = renderHook(() => useInboundRecoveryJobs("room"))
+  expect(result.current).toEqual([])
+  expect(await runFactory()).toMatchObject({ remote: true, rows: [job] })
+  expect(mockCall).toHaveBeenCalledWith("connector_inbound_recovery_get", {
+    conversationKey: "room",
+  })
+  expect(mockWhere).not.toHaveBeenCalled()
+  unmount()
+  await expect(resolveRemoteRecovery(job, "retry")).resolves.toBe(true)
+  expect(mockCall).toHaveBeenCalledWith(
+    "connector_inbound_recovery_resolve",
+    {
+      id: "job",
+      conversationKey: "room",
+      action: "retry",
+      confirmed: true,
+      updatedAt: 123,
+    },
+    { idempotencyKey: expect.any(String) }
+  )
+})
+
+it("reports a failed Host read without exposing unrelated local jobs", async () => {
+  mockRoute = "remote"
+  mockCall.mockRejectedValueOnce(new Error("offline"))
+  renderHook(() => useInboundRecoveryJobs("room"))
+  expect(await runFactory()).toMatchObject({ remote: true, rows: [] })
+  expect(mockWhere).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(
+    "Couldn't load conversations. Try again.",
+    expect.anything()
+  )
 })

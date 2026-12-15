@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   createBindRequest,
   createFeishuPrincipal,
@@ -52,15 +52,8 @@ async function seedPendingRequest(
 }
 
 describe("principal admin", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("registers a tenant idempotently and audits it", async () => {
     const { rows, deps } = auditSpy()

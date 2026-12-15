@@ -24,25 +24,7 @@ import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { DispatchRuleHit } from "@cognia/plugin-contract/lib/connectors/dispatch-rules"
 export type { DispatchRuleHit } from "@cognia/plugin-contract/lib/connectors/dispatch-rules"
 
-/**
- * Compiled-regex cache keyed by pattern source. Invalid patterns are cached
- * as `null` so a bad rule costs exactly one failed compile per session
- * instead of one throw per inbound message.
- */
-const regexCache = new Map<string, RegExp | null>()
-
-function compilePattern(source: string): RegExp | null {
-  const cached = regexCache.get(source)
-  if (cached !== undefined) return cached
-  let compiled: RegExp | null
-  try {
-    compiled = new RegExp(source)
-  } catch {
-    compiled = null
-  }
-  regexCache.set(source, compiled)
-  return compiled
-}
+import { safePatternTest } from "@/lib/utils/safe-pattern"
 
 /** True when the action routes somewhere — rules with an empty action are inert. */
 function actionHasTarget(action: DispatchRuleAction | undefined): boolean {
@@ -88,8 +70,7 @@ export function matchDispatchRule(
     }
 
     if (match.pattern && match.pattern.length > 0) {
-      const re = compilePattern(match.pattern)
-      if (!re || !re.test(text)) continue
+      if (!safePatternTest(match.pattern, false, text)) continue
     }
 
     const senderIds = match.senderIds?.filter((s) => s.length > 0) ?? []

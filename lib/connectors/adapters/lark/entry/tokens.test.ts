@@ -1,13 +1,13 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/tauri", () => ({
   transport: { call: jest.fn(async () => ({ token: "tok.default", jti: "j_d", expiresAt: 1 })) },
 }))
 
 import { transport } from "@/lib/tauri"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { issueEntryToken, issueSurfaceToken } from "./tokens"
 
 const INPUT = {
@@ -23,15 +23,8 @@ const INPUT = {
 }
 
 describe("entry token issuance", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("mints via the companion RPC and writes the ledger row", async () => {
     const call = jest.fn(async (_name: string, _args?: Record<string, unknown>) => ({

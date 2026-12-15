@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { LEGACY_GRACE_MS, cleanupExpiredCallbackBindings } from "./callback-binding-cleanup"
 import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
 
@@ -31,15 +31,8 @@ function makeRow(
   }
 }
 
-beforeEach(async () => {
-  try {
-    await getDb().delete()
-  } catch {
-    // Initial run before a DB exists — `delete()` may throw; safe to ignore.
-  }
-  __resetDbForTesting()
-  getDb()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("cleanupExpiredCallbackBindings", () => {
   it("retains accepted pending/started work after card expiry, and reaps settled receipts", async () => {

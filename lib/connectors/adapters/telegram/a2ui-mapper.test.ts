@@ -6,21 +6,18 @@
  * end-to-end against the v38 schema.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { parseTelegramCallbackQuery } from "./parse"
 import { buildTelegramA2UICalls } from "./a2ui-mapper"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   recordCallbackBinding,
   resolveCallbackBinding,
 } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 const baseInput = (surface: A2UISegmentContent) => ({
   adapterId: "adp_tg",

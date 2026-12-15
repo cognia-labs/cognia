@@ -11,6 +11,12 @@ describe("connector vendor lookup", () => {
     expect(connectorVendor("lark")).toBe(larkContribution)
   })
 
+  it("does not infer resumable delivery from the presence of a vendor", () => {
+    expect(connectorVendor("slack")?.resumesMultipart).toBe(true)
+    expect(connectorVendor("discord")?.resumesMultipart).toBeUndefined()
+    expect(connectorVendor("telegram")?.resumesMultipart).toBeUndefined()
+  })
+
   it("finds the personal-delivery vendors, which alone can prove an audience", () => {
     const personal = ["lark", "slack", "discord", "matrix", "qq-official", "telegram"].filter(
       (platform) => connectorVendor(platform)?.personalDelivery

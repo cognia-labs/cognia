@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { createFeishuPrincipal, upsertFeishuTenant } from "@/lib/db/feishu-principals"
 import {
   getActiveRuntimeAccountId,
@@ -29,15 +28,8 @@ async function seedResolved(accountId = "acct_a") {
 }
 
 describe("resolveConnectorPrincipal", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("returns legacy for a platform without a principal registry", async () => {
     const result = await resolveConnectorPrincipal({

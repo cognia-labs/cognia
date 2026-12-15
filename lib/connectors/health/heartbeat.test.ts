@@ -9,8 +9,8 @@
  *     the snapshot to {state: "degraded", reason: <message>}
  */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import type { PlatformAdapter } from "@/types/connectors/adapter"
 import {
   HEARTBEAT_INTERVAL_MS,
@@ -51,9 +51,9 @@ function makeAdapter(
   } as unknown as PlatformAdapter
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   mockGetAdapterRuntimeStateSnapshot.mockReset()
   mockGetAdapterRuntimeStateSnapshot.mockReturnValue(null)
 })

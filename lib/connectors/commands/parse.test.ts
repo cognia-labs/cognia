@@ -2,7 +2,7 @@
  * Tests for lib/connectors/commands/parse.ts — control-command grammar.
  */
 
-import { parseControlCommand, isReadonlyCommand } from "./parse"
+import { parseControlCommand, isReadonlyCommand, isSafetyControlCommand } from "./parse"
 
 describe("parseControlCommand", () => {
   it("parses a bare known command", () => {
@@ -97,4 +97,18 @@ describe("parseControlCommand", () => {
     expect(isReadonlyCommand("mode")).toBe(false)
     expect(isReadonlyCommand("new")).toBe(false)
   })
+})
+
+it("prioritizes explicit stops but never normal text or activation", () => {
+  for (const text of [
+    "/automation pause",
+    "/workflow off",
+    "/team stop",
+    "/mode silent",
+    "取消",
+    "/stop",
+  ])
+    expect(isSafetyControlCommand(text)).toBe(true)
+  for (const text of ["stop here", "/automation resume", "/mode auto", "/new"])
+    expect(isSafetyControlCommand(text)).toBe(false)
 })

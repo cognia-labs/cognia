@@ -2,17 +2,13 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { createLabel } from "@/lib/db/conversation-labels"
 import { useConversationLabels, useConversationLabelMap } from "./use-conversation-labels"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 // Dexie seed + useLiveQuery settle async; allow generous time so the live
 // subscription resolves even when many suites run in parallel (CPU contention

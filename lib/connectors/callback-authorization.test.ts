@@ -4,12 +4,12 @@
  * (plan 2026-07-24 Phase 2).
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import ts from "typescript"
 import { createSlackRunPresentationDriver } from "./run-presentation/slack-driver"
 import { parseSlackInteractivePayload } from "./adapters/slack/parse"
 import type { RunProjectionSnapshot } from "@/types/execution/run"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type {
   ConnectorCallbackBindingRow,
@@ -259,15 +259,8 @@ async function authorize(
   })
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("authorizeConnectorCallback", () => {
   it.each([

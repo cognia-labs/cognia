@@ -73,7 +73,7 @@ describe("buildAdapterContext", () => {
     await ctx.emit(event)
     expect(
       (bus as unknown as { dispatchInboundFull: jest.Mock }).dispatchInboundFull
-    ).toHaveBeenCalledWith(event)
+    ).toHaveBeenCalledWith(event, { requireAcceptance: true })
   })
 
   it("adapterId + signal pass through verbatim", () => {
@@ -88,7 +88,15 @@ describe("buildAdapterContext", () => {
     expect(ctx.signal).toBe(ac.signal)
   })
 
-  it.each(["wechat-personal", "wechat-oa", "lark"] as const)(
+  it.each([
+    "wechat-personal",
+    "wechat-oa",
+    "lark",
+    "telegram",
+    "matrix",
+    "discord",
+    "slack",
+  ] as const)(
     "requires durable acceptance for %s and rejects an aborted receiver",
     async (platform) => {
       const bus = makeBus()

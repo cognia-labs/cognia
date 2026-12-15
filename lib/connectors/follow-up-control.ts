@@ -11,9 +11,11 @@ import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
+import { connectorVendor } from "./vendor-contribution"
 import { executeRunControlCommand, type RunControlResult } from "@/lib/execution/run-control"
 import {
   matchFollowUpItem,
+  buildFollowUpItems,
   type FollowUpMatch,
 } from "@/lib/connectors/run-presentation/follow-up-items"
 
@@ -201,38 +203,55 @@ export async function maybeHandleRunControlFollowUp(
     .filter(
       (binding) =>
         binding.adapterId === event.adapterId &&
-        (binding.status === "active" || binding.status === "degraded") &&
-        binding.platformMessageId
+        (binding.status === "active" || binding.status === "degraded")
     )
     .sort((left, right) => right.updatedAt - left.updatedAt)
 
   const candidates: Array<{
     binding: ExecutionRunBinding
-    followUp: FollowUpControlRegistration
     matched: FollowUpMatch
   }> = []
   for (const binding of bindings) {
+    if (selectedRunId && binding.runId !== selectedRunId) continue
+    if (binding.presentationState?.replyStreamKey) {
+      if (
+        !connectorVendor(event.platform)?.reply?.acceptsStreamControl?.(event.conversationRef) ||
+        binding.recipientUserId !== event.sender.remoteUserId ||
+        event.replyTo
+      )
+        continue
+      const stop = /^\/?(stop|cancel|停止|取消)$/i.test(text)
+      if (!stop && text !== "View status" && text !== "查看状态") continue
+      const snapshot = (await deps.getRun(binding.runId))?.latestSnapshot
+      if (!snapshot || ["completed", "cancelled", "failed"].includes(snapshot.status)) continue
+      // A typed stop does not share the two-button presentation limit.
+      const items = buildFollowUpItems({
+        ...snapshot,
+        allowedActions: snapshot.allowedActions.filter((action) => action === "stop"),
+      })
+      const matched = matchFollowUpItem(items, stop ? "Stop" : text)
+      if (matched) candidates.push({ binding, matched })
+      continue
+    }
+    if (!binding.platformMessageId) continue
     const followUp = registration(binding)
     if (!followUp || followUp.expiresAt < now) continue
     if (followUp.runId !== binding.runId) continue
     if (binding.platformMessageId !== followUp.platformMessageId) continue
-    if (selectedRunId && followUp.runId !== selectedRunId) continue
     if (event.replyTo && event.replyTo.messageId !== followUp.platformMessageId) continue
     const matched = matchFollowUpItem(followUp.items, text)
     if (!matched) continue
     if (matched.item.action === "steer" && deps.allowSteer === false) continue
-    if (!candidates.some((candidate) => candidate.followUp.runId === followUp.runId)) {
-      candidates.push({ binding, followUp, matched })
+    if (!candidates.some((candidate) => candidate.binding.runId === followUp.runId)) {
+      candidates.push({ binding, matched })
     }
   }
   if (candidates.length > 1) {
     const zh =
       /[\u4e00-\u9fff]/.test(text) ||
       candidates.some(({ binding }) => binding.locale?.startsWith("zh"))
-    const choices = await Promise.all(
-      candidates.map(async ({ followUp }) => {
-        return `${followUp.runId}: [run:${encodeURIComponent(followUp.runId)}] ${text}`
-      })
+    const choices = candidates.map(
+      ({ binding }) => `${binding.runId}: [run:${encodeURIComponent(binding.runId)}] ${text}`
     )
     await reply(
       deps,
@@ -258,15 +277,16 @@ export async function maybeHandleRunControlFollowUp(
     )
     return true
   }
-  for (const { binding, followUp, matched } of candidates) {
+  for (const { binding, matched } of candidates) {
     const { item, steerMessage } = matched
 
     try {
       // A prefix verb keeps its registration: buttons are one-shot, but a
       // person redirecting work in flight says several things over one run.
-      const run = await deps.getRun(followUp.runId)
+      const run = await deps.getRun(binding.runId)
       if (!run) return true
       const zh =
+        /^\/?(停止|取消)$/.test(text) ||
         text === item.localizedContent ||
         text.startsWith(item.localizedContent) ||
         binding.locale?.toLowerCase().startsWith("zh")
@@ -330,6 +350,14 @@ export async function maybeHandleRunControlFollowUp(
           `rejected:${result.reason ?? "unknown"}`,
           personalSinkHost.explicitHostPersonalSinkContext("fixed-notice")
         )
+      } else if (binding.presentationState?.replyStreamKey) {
+        await reply(
+          deps,
+          event,
+          zh ? "已接受停止请求。" : "Stop request accepted.",
+          "stopped",
+          personalSinkHost.explicitHostPersonalSinkContext("fixed-notice")
+        )
       } else if (matched.consumes) {
         // A failed dispatch or refused actor must not consume another
         // person's control. Retries reuse the inbound idempotency key.
@@ -342,12 +370,3 @@ export async function maybeHandleRunControlFollowUp(
   }
   return false
 }
-
-/**
- * Back-compat alias.
- *
- * Kept so a caller that names the platform still resolves while the rename
- * settles; the behaviour is the generalized one, because a Feishu-only run
- * control was the defect, not the contract.
- */
-export const maybeHandleLarkFollowUpControl = maybeHandleRunControlFollowUp

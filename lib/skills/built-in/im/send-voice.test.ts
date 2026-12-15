@@ -3,7 +3,7 @@ jest.mock("@/lib/connectors/voice", () => ({
   synthesizeConnectorVoice: jest.fn(),
 }))
 jest.mock("@/lib/connectors/session-bindings", () => ({ findSessionByConversationKey: jest.fn() }))
-jest.mock("@/lib/db/characters", () => ({ getCharacter: jest.fn() }))
+jest.mock("@/lib/db/characters", () => ({ resolveCharacterById: jest.fn() }))
 jest.mock("@/lib/db/connector-conversation-state", () => ({
   getConnectorConversationState: jest.fn(),
 }))
@@ -18,7 +18,7 @@ import { getConnectorConversationState } from "@/lib/db/connector-conversation-s
 import { synthesizeConnectorVoice } from "@/lib/connectors/voice"
 import { enqueueAuthorized } from "@/lib/connectors/delivery-gateway"
 import { findSessionByConversationKey } from "@/lib/connectors/session-bindings"
-import { getCharacter } from "@/lib/db/characters"
+import { resolveCharacterById } from "@/lib/db/characters"
 beforeEach(() => jest.clearAllMocks())
 it("synthesizes through the shared TTS service and queues the captured destination with authorization", async () => {
   const target = {
@@ -38,7 +38,7 @@ it("synthesizes through the shared TTS service and queues the captured destinati
   expect(skill).toMatchObject({ mutation: "write", imAccess: "opt-in" })
   jest.mocked(findSessionByConversationKey).mockResolvedValue({ characterId: "speaker" } as never)
   jest
-    .mocked(getCharacter)
+    .mocked(resolveCharacterById)
     .mockResolvedValue({ voiceProfile: { provider: "openai", voiceId: "nova" } } as never)
   await skill.execute(
     { conversationKey: "qq-official:a:g", text: "Hello" },

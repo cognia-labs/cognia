@@ -1,4 +1,5 @@
 import { getDb } from "./schema"
+import { mergeTelegramAlbum } from "@/lib/connectors/adapters/telegram/album"
 import { createDbTestFixture } from "./test-fixture"
 import {
   bindConnectorInboundJobExecutionRun,
@@ -56,6 +57,24 @@ const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(dbFixture.restore)
 afterAll(dbFixture.dispose)
+
+it("deduplicates individual and partial Telegram album redeliveries in the original chat", async () => {
+  const parts = ["1", "2", "3"].map((id) => ({
+    ...event(id, 1),
+    platform: "telegram" as const,
+    conversationKey: "telegram:bot:chat",
+    segments: [{ type: "image" as const, url: "tg://file/" + id }],
+  }))
+  const job = await enqueueConnectorInboundJob(mergeTelegramAlbum(parts), "queue")
+  await completeConnectorInboundJob(job.id)
+  for (const delivery of [[parts[1]], [parts[2]], parts.slice(1), parts]) {
+    const result = await ensureConnectorInboundJob(mergeTelegramAlbum(delivery), "queue")
+    expect(result).toMatchObject({ inserted: false, job: { id: job.id } })
+  }
+  expect(await getDb().connectorInboundJobs.count()).toBe(1)
+  const other = { ...mergeTelegramAlbum([parts[1]]), conversationKey: "telegram:bot:other" }
+  expect((await ensureConnectorInboundJob(other, "queue")).inserted).toBe(true)
+})
 
 it("does not acknowledge a newer mutation using an older window's token", async () => {
   const create = event("ack-source", 1)
@@ -546,6 +565,9 @@ describe("connector inbound jobs", () => {
     const retrying = await enqueueConnectorInboundJob(event("om-retry", 20), "steer")
     await markConnectorInboundJobRecoveryRequired(retrying.id, "ambiguous")
     await expect(
+      retryConnectorInboundJobFromStart(retrying.id, { confirmed: true, expectedUpdatedAt: 0 })
+    ).resolves.toBe(false)
+    await expect(
       retryConnectorInboundJobFromStart(retrying.id, { confirmed: true, now: 500 })
     ).resolves.toBe(true)
     expect(await getDb().connectorInboundJobs.get(retrying.id)).toEqual(
@@ -558,6 +580,9 @@ describe("connector inbound jobs", () => {
 
     const dismissed = await enqueueConnectorInboundJob(event("om-dismiss", 30), "queue")
     await markConnectorInboundJobRecoveryRequired(dismissed.id, "ambiguous")
+    await expect(
+      dismissConnectorInboundJobRecovery(dismissed.id, { expectedUpdatedAt: 0 })
+    ).resolves.toBe(false)
     await expect(dismissConnectorInboundJobRecovery(dismissed.id, { now: 600 })).resolves.toBe(true)
     expect(await getDb().connectorInboundJobs.get(dismissed.id)).toEqual(
       expect.objectContaining({ status: "dismissed", recoveryReason: "operator_dismissed" })
@@ -589,6 +614,20 @@ describe("connector inbound jobs", () => {
       now: 200,
     })
 
+    expect(
+      await recoverStaleConnectorInboundJobs({
+        now: 300,
+        reclaimAllRunning: true,
+        exceptOwner: "dead-process",
+      })
+    ).toBe(0)
+    expect(
+      await recoverStaleConnectorInboundJobs({
+        now: 300,
+        reclaimAllRunning: true,
+        onlyOwner: "other",
+      })
+    ).toBe(0)
     await expect(
       recoverStaleConnectorInboundJobs({ now: 300, reclaimAllRunning: true })
     ).resolves.toBe(1)
@@ -634,6 +673,18 @@ describe("connector inbound jobs", () => {
         recoveryReason: "recovery_execution_drift",
       })
     )
+  })
+
+  it("retains Telegram album segment boundaries when compacting the terminal job", async () => {
+    const telegramAlbum = { messageIds: ["1", "2"], segmentCounts: [1, 1] }
+    const job = await enqueueConnectorInboundJob(
+      { ...event("1", 1), platform: "telegram", channelData: { telegramAlbum, temporary: true } },
+      "queue"
+    )
+    await completeConnectorInboundJob(job.id)
+    expect((await getDb().connectorInboundJobs.get(job.id))?.event.channelData).toEqual({
+      telegramAlbum,
+    })
   })
 
   it("compacts terminal payloads while retaining recovery identity", async () => {
@@ -874,4 +925,46 @@ describe("L04 & W08: inbound lease fences and recovery sweep reconciliation", ()
     const interrupt = await db.executionRunInterrupts.get("int-w08")
     expect(interrupt?.status).toBe("expired")
   })
+})
+
+it.each(["retry", "continue", "dismiss"] as const)(
+  "rolls back %s when its Host audit cannot be saved",
+  async (action) => {
+    const db = getDb()
+    const job = await enqueueConnectorInboundJob(event("recover", 1), "queue")
+    await markConnectorInboundJobRecoveryRequired(job.id, "interrupted", { now: 2 })
+    const options = { expectedUpdatedAt: 2, audit: { callerDeviceId: "phone" } }
+    const resolve = () =>
+      action === "retry"
+        ? retryConnectorInboundJobFromStart(job.id, { ...options, confirmed: true })
+        : action === "continue"
+          ? continueConnectorInboundJobSafely(job.id, options)
+          : dismissConnectorInboundJobRecovery(job.id, options)
+    const failure = jest
+      .spyOn(db.connectorAudit, "add")
+      .mockRejectedValueOnce(new Error("audit write failed"))
+    try {
+      await expect(resolve()).rejects.toThrow("audit write failed")
+      expect(await db.connectorInboundJobs.get(job.id)).toMatchObject({
+        status: "recovery_required",
+        updatedAt: 2,
+      })
+    } finally {
+      failure.mockRestore()
+    }
+    await expect(resolve()).resolves.toBe(true)
+    await expect(resolve()).resolves.toBe(false)
+    expect(await db.connectorAudit.toArray()).toMatchObject([
+      { reason: "inbound_recovery", fields: { action, callerDeviceId: "phone", jobId: job.id } },
+    ])
+  }
+)
+
+it("does not revoke a concurrent claim after a failed claim attempt", async () => {
+  const job = await enqueueConnectorInboundJob(event("contended", 1), "queue")
+  const winner = await claimConnectorInboundJob(job.id, { leaseOwner: "winner", leaseMs: 1000 })
+  await expect(
+    markConnectorInboundJobRecoveryRequired(job.id, "control_command_failed", { pendingOnly: true })
+  ).resolves.toBe(false)
+  expect(await getDb().connectorInboundJobs.get(job.id)).toEqual(winner)
 })

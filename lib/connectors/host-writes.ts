@@ -185,9 +185,97 @@ async function adapterInstanceMutate(payload: Record<string, unknown>): Promise<
   return mutateAdapterInstanceOnHost(payload)
 }
 
+async function connectorInboundRecoveryGet(payload: Record<string, unknown>) {
+  requireConnectorRuntimeOwnership("connector_inbound_recovery_get")
+  const { conversationKey, all } = payload
+  const { getDb } = await import("@/lib/db/schema")
+  const table = getDb().connectorInboundJobs
+  let jobs
+  if (all === true && conversationKey === undefined) {
+    jobs = await table.where("status").equals("recovery_required").toArray()
+  } else if (typeof conversationKey === "string" && conversationKey && all === undefined) {
+    jobs = await table
+      .where("conversationKey")
+      .equals(conversationKey)
+      .filter((job) => job.status === "recovery_required")
+      .toArray()
+  } else {
+    throw new Error("Specify conversationKey or all")
+  }
+  // Only send the fields the operator needs. The envelope and recovery anchor stay here.
+  return {
+    jobs: jobs.map(
+      ({ id, sourceMessageId, conversationKey, recoveryReason, executionRunId, updatedAt }) => ({
+        id,
+        sourceMessageId,
+        conversationKey,
+        recoveryReason,
+        executionRunId,
+        updatedAt,
+      })
+    ),
+  }
+}
+
+async function connectorInboundRecoveryResolve(payload: Record<string, unknown>) {
+  requireConnectorRuntimeOwnership("connector_inbound_recovery_resolve")
+  const { id, conversationKey, updatedAt, action, confirmed, callerDeviceId } = payload
+  if (
+    typeof id !== "string" ||
+    typeof updatedAt !== "number" ||
+    (action !== "continue" && action !== "retry" && action !== "dismiss")
+  ) {
+    throw new Error("Invalid recovery decision")
+  }
+  if (action === "retry" && confirmed !== true) throw new Error("Retry must be confirmed")
+  const { getDb } = await import("@/lib/db/schema")
+  const job = await getDb().connectorInboundJobs.get(id)
+  if (
+    !job ||
+    job.conversationKey !== conversationKey ||
+    job.status !== "recovery_required" ||
+    job.updatedAt !== updatedAt
+  )
+    return { changed: false }
+  const {
+    continueConnectorInboundJobSafely,
+    retryConnectorInboundJobFromStart,
+    dismissConnectorInboundJobRecovery,
+  } = await import("@/lib/db/connector-inbound-jobs")
+  const options = {
+    expectedUpdatedAt: updatedAt,
+    audit: { callerDeviceId: typeof callerDeviceId === "string" ? callerDeviceId : undefined },
+  }
+  let changed: boolean
+  if (action === "continue") {
+    if (!job.executionRunId) return { changed: false }
+    const { resumeCrashedAgentRun } = await import("@/lib/ai/agent/recovery/reconcile-crashed-runs")
+    changed = (
+      await resumeCrashedAgentRun(job.executionRunId, {
+        continueInboundJob: (target, anchor) =>
+          target === id
+            ? continueConnectorInboundJobSafely(id, { ...options, ...anchor })
+            : Promise.resolve(false),
+      })
+    ).resumed
+  } else {
+    changed =
+      action === "retry"
+        ? await retryConnectorInboundJobFromStart(id, { ...options, confirmed: true })
+        : await dismissConnectorInboundJobRecovery(id, options)
+  }
+  if (changed && action !== "dismiss") {
+    const { getBus } = await import("./bus")
+    await getBus().resumeInboundJob(id)
+  }
+  return { changed }
+}
+
 export const hostWriteCommands: ModuleHostWriteCommandsModule["hostWriteCommands"] = {
   adapter_update_policy: adapterUpdatePolicy,
   adapter_instance_mutate: adapterInstanceMutate,
+  connector_inbound_recovery_get: connectorInboundRecoveryGet,
+  connector_inbound_recovery_resolve: connectorInboundRecoveryResolve,
   connector_enqueue_outbound: connectorEnqueueOutbound,
   connector_approve_draft: connectorApproveDraft,
   connector_reject_draft: connectorRejectDraft,

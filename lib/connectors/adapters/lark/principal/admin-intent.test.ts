@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   createBindRequest,
   createFeishuPrincipal,
@@ -19,14 +18,8 @@ function deps(
 }
 
 describe("runPrincipalAdminIntent", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   describe("oauth-begin", () => {
     const AUTHORIZED = {

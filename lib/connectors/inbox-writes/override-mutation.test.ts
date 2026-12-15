@@ -1,11 +1,9 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
-
-// Dexie `delete()` + `open()` per test is well past the 5 s default hook
-// budget when the suite runs alongside the repo's heavier DB suites.
-jest.setTimeout(30_000)
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { registerConversationRunController } from "@/lib/connectors/live-steer"
+import { imModePresetPatch } from "@/lib/connectors/composition/im-mode-presets"
 
 import { getDb } from "@/lib/db/schema"
 import {
@@ -37,10 +35,8 @@ async function assignmentEvents() {
   return getDb().conversationAssignmentEvents.where("conversationKey").equals(KEY).sortBy("at")
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  await getDb().open()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("conversationKeyOfMutation", () => {
   it("reads the key off every kind", () => {
@@ -135,6 +131,23 @@ describe("isConversationOverrideMutation — wire validation", () => {
 })
 
 describe("applyConversationOverrideMutation — host semantics", () => {
+  it.each(["assistant", "delegate", "draft", "silent"] as const)(
+    "only interrupts a live conversation when %s tightens the policy, including relayed writes",
+    async (preset) => {
+      const controller = new AbortController()
+      const release = registerConversationRunController(KEY, controller)
+      try {
+        const mutation = overTheWire({
+          kind: "upsert",
+          input: { conversationKey: KEY, sessionId: SESSION, ...imModePresetPatch(preset) },
+        })
+        await applyConversationOverrideMutation(mutation)
+        expect(controller.signal.aborted).toBe(preset === "draft" || preset === "silent")
+      } finally {
+        release()
+      }
+    }
+  )
   it("upserts and patches", async () => {
     await applyConversationOverrideMutation({
       kind: "upsert",

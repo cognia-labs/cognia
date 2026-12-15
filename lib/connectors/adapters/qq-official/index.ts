@@ -430,7 +430,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
             return
           }
           if (timedOut || responded || !active()) return
-          await ctx.emit(system, { requireAcceptance: true })
+          await ctx.emit(system)
           if (!active()) return
           if (!timedOut)
             rememberSettledInteraction(interactionId, { status: "accepted", kind: "generic" })
@@ -698,7 +698,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           durable.onAdmitted()
         }
         if (!active()) return "dropped"
-        await ctx.emit(event, { requireAcceptance: true })
+        await ctx.emit(event)
         return "accepted"
       }
       await ctx.emit(event)
@@ -753,7 +753,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       }
       if (!active()) return "dropped"
       lastActivityAt = Date.now()
-      await ctx.emit(event, { requireAcceptance: true })
+      await ctx.emit(event)
       return "accepted"
     }
     lastActivityAt = Date.now()

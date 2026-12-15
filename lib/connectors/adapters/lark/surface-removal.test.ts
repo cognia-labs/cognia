@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { LarkApiError } from "@cognia/feishu-protocol"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { ensureChatSurface, getChatSurface } from "@/lib/db/lark-chat-surfaces"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { removeChatSurface, removeDisabledLarkSurfaces } from "./surface-removal"
@@ -67,14 +67,8 @@ describe("removeChatSurface", () => {
     }
   )
 
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("deletes a chat tab by tab_ids and retires the row", async () => {
     await seed("oc_1", "chat_tab", "tab_9")
@@ -234,14 +228,8 @@ describe("removeChatSurface", () => {
 })
 
 describe("removeDisabledLarkSurfaces", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("withdraws only the surfaces whose flag is now off", async () => {
     await seed("oc_1", "chat_tab", "tab_1")

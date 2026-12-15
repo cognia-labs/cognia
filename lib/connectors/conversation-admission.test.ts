@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
 import {
@@ -17,6 +17,7 @@ import { updateSession } from "@/lib/db/sessions"
 import { shouldRespondToMessage } from "./at-gate"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import { parseSlackEventCallback } from "./adapters/slack/parse"
 import { parseQQDispatch } from "./adapters/qq-official/parse"
 
 function event(options: {
@@ -81,6 +82,37 @@ function privateThreadEvent(
 }
 
 describe("conversation admission", () => {
+  it.each([
+    ["U1", "U1", "follow up", "deny"],
+    ["GUEST", "U1", "follow up", "deny"],
+    ["U1", "U1", "<@BOT> follow up", "allow"],
+    ["U1", "BOT", "follow up", "allow"],
+    ["U1", undefined, "follow up", "deny"],
+  ] as const)(
+    "applies Slack mention_each to sender %s and thread owner %s for %s",
+    (sender, parent, text, kind) => {
+      const input = parseSlackEventCallback("sl1", "BOT", {
+        type: "event_callback",
+        event: {
+          type: "message",
+          text,
+          user: sender,
+          channel: "C01",
+          channel_type: "channel",
+          thread_ts: "1.001",
+          ts: "2.002",
+          parent_user_id: parent,
+        },
+      })!
+      expect(
+        evaluateAdmissionPolicy({
+          event: input,
+          adapter: { type: "slack", inboundActivationPolicy: "mention_each" },
+        }).kind
+      ).toBe(kind)
+    }
+  )
+
   it("normalizes QQ full-message input while retaining mention-only response admission", () => {
     const input = parseQQDispatch("qq", "bot", {
       op: 0,
@@ -121,15 +153,8 @@ describe("conversation admission", () => {
     ).toEqual({ kind: "allow" })
   })
 
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("maps every legacy at-response strategy explicitly", () => {
     expect(resolveInboundActivationPolicy({ atResponseStrategy: "mention_only" })).toBe(

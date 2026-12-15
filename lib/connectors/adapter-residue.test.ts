@@ -1,16 +1,14 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { conversationKeyPrefix, reapAdapterResidue } from "./adapter-residue"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { enqueueOutbound, markFailed, markSent } from "@/lib/db/outbound-jobs"
 import { removeAdapterInstance } from "./remove-adapter-instance"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 const KEEP = "other-adapter"
 const TARGET = { id: "tg-1", type: "telegram" }

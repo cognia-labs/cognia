@@ -3,8 +3,8 @@
  * Coverage for `probeQQOfficialIdentity`.
  */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { connectorsHttpRequest, connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import { getQQAccessToken } from "@/lib/connectors/adapters/qq-official/auth"
 import { probeQQOfficialIdentity, QQOfficialWhoamiError } from "./qq-official-whoami"
@@ -65,9 +65,9 @@ function usersMeOk(overrides: Record<string, unknown> = {}) {
   }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   mockHttp.mockReset()
   mockKeyring.mockReset()
   mockGetToken.mockReset()

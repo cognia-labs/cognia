@@ -22,6 +22,7 @@
 import "fake-indexeddb/auto"
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
+import { enqueueConnectorInboundJob } from "@/lib/db/connector-inbound-jobs"
 import { listRecent } from "@/lib/db/connector-audit"
 import {
   createFeishuPrincipal,
@@ -205,6 +206,116 @@ describe("bus inbound Step 2.5 — principal resolution", () => {
     expect(bindRequests).toHaveLength(1)
   })
 
+  it("accepts a verified live delivery racing an unverified history copy exactly once", async () => {
+    const id = await seedAdapter({ larkPrincipalRegistry: true })
+    await seedRegistry()
+    const bus = getBus()
+    const handle = jest.fn(async () => {})
+    bus.routeHandler = handle
+    await Promise.all([
+      bus.dispatchBackfilledInbound(larkEvent(id, "history")),
+      bus.dispatchInboundFull(larkEvent(id, "history", { identityScope: SCOPE }), {
+        requireAcceptance: true,
+      }),
+    ])
+    await bus.flushInboundTurns()
+    expect(handle).toHaveBeenCalledTimes(1)
+    expect(await jobRows()).toMatchObject([{ status: "completed" }])
+  })
+
+  it("keeps both catch-up cursors still when overlapping sweeps lack identity evidence", async () => {
+    const adapterId = await seedAdapter({ larkPrincipalRegistry: true })
+    await seedRegistry()
+    const bus = getBus()
+    const inbound = larkEvent(adapterId, "missing")
+    inbound.plainText = "/mode silent"
+    inbound.segments = [{ type: "text", text: inbound.plainText }]
+    const { conversationKey, conversationRef } = inbound
+    const table = getDb().connectorConversationStates
+    const cursor = { afterTimestamp: inbound.timestamp - 20_000 }
+    await table.put({
+      conversationKey,
+      adapterId,
+      activationStatus: "active",
+      deliveryReadiness: "all_messages_verified",
+      deliveryTarget: {
+        address: {
+          conversationKey,
+          adapterId,
+          platform: "lark",
+          scopeKind: "private",
+          containerId: "oc_1",
+        },
+        conversationRef,
+        refreshedAt: 1,
+      },
+      historyCursor: cursor,
+      recoveryCursor: cursor,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    let release!: () => void
+    const bothFetching = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    bus.getAdapter(adapterId)!.fetchHistoryPage = async () => {
+      if (++calls === 2) release()
+      await bothFetching
+      return { events: [inbound] }
+    }
+    await Promise.all([
+      bus.recoverActiveConversationHistory(),
+      bus.recoverActiveConversationHistory({ adapterId }),
+    ])
+    expect(await table.get(conversationKey)).toMatchObject({
+      recoveryCursor: cursor,
+      historyCursor: cursor,
+    })
+    expect(await jobRows()).toMatchObject([{ recoveryReason: "history_identity_missing" }])
+  })
+
+  it("keeps verified identity across a restart before history admission finishes", async () => {
+    const id = await seedAdapter({ larkPrincipalRegistry: true })
+    await seedRegistry()
+    const bus = getBus()
+    const handle = jest.fn(async () => {})
+    bus.routeHandler = handle
+    const history = larkEvent(id, "interrupted")
+    await enqueueConnectorInboundJob({ ...history, channelData: { backfilled: true } }, "queue")
+    await expect(bus.dispatchBackfilledInbound(history)).resolves.toBe("failed")
+    await bus.dispatchInboundFull(larkEvent(id, "interrupted", { identityScope: SCOPE }), {
+      requireAcceptance: true,
+    })
+    await bus.resumeDurableInboundJobs()
+    await bus.flushInboundTurns()
+    expect(handle).toHaveBeenCalledTimes(1)
+    expect(await jobRows()).toMatchObject([{ status: "completed" }])
+  })
+
+  it("holds backfill with missing tenant evidence until a verified delivery arrives", async () => {
+    const id = await seedAdapter({ larkPrincipalRegistry: true })
+    await seedRegistry()
+    const bus = getBus()
+    const handle = jest.fn(async () => {})
+    bus.routeHandler = handle
+    expect(await bus.dispatchBackfilledInbound(larkEvent(id, "history"))).toBe("failed")
+    expect((await jobRows())[0]).toMatchObject({
+      status: "recovery_required",
+      recoveryReason: "history_identity_missing",
+    })
+    expect(await bus.dispatchBackfilledInbound(larkEvent(id, "history"))).toBe("failed")
+    await Promise.all(
+      [1, 2].map(() =>
+        bus.dispatchInboundFull(larkEvent(id, "history", { identityScope: SCOPE }), {
+          requireAcceptance: true,
+        })
+      )
+    )
+    await flushTurns()
+    expect(handle).toHaveBeenCalledTimes(1)
+    expect((await jobRows())[0].status).toBe("completed")
+  })
   it("missing tenantKey with flag on is unbound — never guessed from whoami", async () => {
     const adapterId = await seedAdapter({ larkPrincipalRegistry: true })
     await seedRegistry()

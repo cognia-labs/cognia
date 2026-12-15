@@ -1,8 +1,7 @@
 /** @jest-environment jsdom */
 
 import { LarkApiError } from "@cognia/feishu-protocol"
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getChatSurface } from "@/lib/db/lark-chat-surfaces"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import {
@@ -101,14 +100,8 @@ describe("reconcileChatTabSurface", () => {
     }
   )
 
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("skips without touching the platform when the flag is off", async () => {
     const d = deps({

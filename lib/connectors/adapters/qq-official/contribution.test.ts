@@ -20,6 +20,14 @@ import { qqOfficialContribution } from "./contribution"
 describe("qqOfficialContribution", () => {
   const links = qqOfficialContribution.groupLinks!
 
+  it("accepts reply stream controls only in direct chats", () => {
+    const accepts = qqOfficialContribution.reply!.acceptsStreamControl!
+    const ref = { platform: "qq-official", adapterId: "b" } as const
+    expect(accepts({ ...ref, scene: "c2c" })).toBe(true)
+    expect(accepts({ ...ref, scene: "group" })).toBe(false)
+    expect(accepts(ref)).toBe(false)
+  })
+
   it("serves qq-official and loads its group links only when asked", () => {
     expect(qqOfficialContribution.platform).toBe("qq-official")
     const source = readFileSync(join(__dirname, "contribution.ts"), "utf8")

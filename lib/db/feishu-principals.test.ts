@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, CogniaDB, getDb } from "./schema"
+import { createRecreatedDbTestFixture } from "./test-fixture"
+import { CogniaDB, getDb } from "./schema"
 import {
   approveBindRequest,
   createBindRequest,
@@ -24,15 +24,10 @@ import {
 const T0 = 1_753_000_000_000
 
 describe("feishu-principals", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const dbFixture = createRecreatedDbTestFixture({ seeded: false })
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
+  beforeEach(dbFixture.restore)
 
   describe("tenants", () => {
     it("creates and re-activates tenants keyed by (tenantKey, appId)", async () => {

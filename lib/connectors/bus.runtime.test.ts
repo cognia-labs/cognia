@@ -10,8 +10,8 @@
  *   5. Private message where adapter defaultMode = "manual" → "manual-store".
  */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
 import { upsertByConversationKey, readForResolution } from "@/lib/db/conversation-overrides"
 import { getByPlatformUser } from "@/lib/db/platform-identities"
@@ -51,18 +51,10 @@ jest.mock("@cognia/redact", () => ({
   hasNoLeakingPii: () => true,
 }))
 
-// `bus.ts` imports the GENERALIZED name (`maybeHandleRunControlFollowUp`);
-// `maybeHandleLarkFollowUpControl` is only the back-compat alias. Stubbing the
-// alias alone left the real implementation wired into the bus, so both
-// follow-up-control tests below were asserting against unstubbed behaviour.
-// Override both names off the same jest.fn so either import site is stubbed.
-const mockMaybeHandleLarkFollowUpControl = jest.fn(async (..._args: unknown[]) => false)
+const mockMaybeHandleRunControlFollowUp = jest.fn(async (..._args: unknown[]) => false)
 jest.mock("./follow-up-control", () => ({
   ...jest.requireActual("./follow-up-control"),
-  maybeHandleRunControlFollowUp: (...args: unknown[]) =>
-    mockMaybeHandleLarkFollowUpControl(...args),
-  maybeHandleLarkFollowUpControl: (...args: unknown[]) =>
-    mockMaybeHandleLarkFollowUpControl(...args),
+  maybeHandleRunControlFollowUp: (...args: unknown[]) => mockMaybeHandleRunControlFollowUp(...args),
 }))
 
 // Inbound OCR is mocked so the image-gate true-branch can be asserted without
@@ -288,7 +280,7 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
     await getBus().dispatchInboundFull(event)
     await getBus().flushInboundTurns()
     expect(routeHandler).not.toHaveBeenCalled()
-    expect(mockMaybeHandleLarkFollowUpControl).not.toHaveBeenCalled()
+    expect(mockMaybeHandleRunControlFollowUp).not.toHaveBeenCalled()
   })
   it.each(["dingtalk", "wecom", "onebot", "qq-official", "matrix"] as const)(
     "does not reroute a canonical %s source after its job expires",
@@ -335,9 +327,9 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
 
   const routeHandler = jest.fn()
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetBusForTesting()
     __resetPruneCounterForTesting()
     routeHandler.mockReset()
@@ -345,8 +337,8 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
     mockConnectorDecision.mockResolvedValue({ action: "allow" })
     mockPiiDeep.mockReset()
     mockPiiDeep.mockReturnValue(true)
-    mockMaybeHandleLarkFollowUpControl.mockReset()
-    mockMaybeHandleLarkFollowUpControl.mockResolvedValue(false)
+    mockMaybeHandleRunControlFollowUp.mockReset()
+    mockMaybeHandleRunControlFollowUp.mockResolvedValue(false)
     mockRunInboundOcr.mockClear()
     mockRecordConnectorRouteGovernance.mockReset().mockResolvedValue("connector-decision")
 
@@ -386,7 +378,7 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
   }, 30_000)
 
   it("short-circuits a matched follow-up control and completes its durable inbound job", async () => {
-    mockMaybeHandleLarkFollowUpControl.mockResolvedValue(true)
+    mockMaybeHandleRunControlFollowUp.mockResolvedValue(true)
     const event = privateEvent(autoAdapterId, "msg_follow_up")
 
     await getBus().dispatchInboundFull(event)
@@ -403,7 +395,7 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
   })
 
   it("does not reinterpret a failed matched follow-up label as an AI prompt", async () => {
-    mockMaybeHandleLarkFollowUpControl.mockRejectedValue(
+    mockMaybeHandleRunControlFollowUp.mockRejectedValue(
       new LarkFollowUpControlDispatchError(new Error("control storage unavailable"))
     )
     const event = privateEvent(autoAdapterId, "msg_follow_up_failed")
@@ -415,7 +407,10 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
     const job = await getDb()
       .connectorInboundJobs.filter((row) => row.sourceMessageId === event.messageId)
       .first()
-    expect(job?.status).toBe("completed")
+    expect(job).toMatchObject({
+      status: "recovery_required",
+      recoveryReason: "lark_follow_up_control_failed",
+    })
     expect(
       (await listRecent(autoAdapterId)).some(
         (row) => row.reason === "lark_follow_up_control_failed"
@@ -712,6 +707,7 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
     const row = await readForResolution(conversationKey)
     expect(row?.nextResponseDueAt).toBeDefined()
     // ~30 minutes out (no quiet hours), allowing for test wall-clock drift.
+    expect(row?.slaInboundMessageId).toBe("msg_sla_1")
     expect(row!.nextResponseDueAt!).toBeGreaterThanOrEqual(before + 30 * 60_000 - 1000)
     expect(row!.nextResponseDueAt!).toBeLessThanOrEqual(Date.now() + 30 * 60_000 + 1000)
   })

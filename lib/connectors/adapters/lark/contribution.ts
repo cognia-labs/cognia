@@ -40,6 +40,7 @@ function readManagedSlashCommandIds(raw: unknown): Record<string, string> | unde
 
 export const larkContribution: ConnectorVendorContribution = {
   platform: "lark",
+  resumesMultipart: true,
   capabilities: LARK_CAPS,
   builtInSkills: {
     families: ["lark.base", "lark.calendar", "lark.doc", "lark.sheets", "lark.task", "lark.wiki"],

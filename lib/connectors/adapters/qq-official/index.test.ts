@@ -4082,7 +4082,7 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
         return new Promise(() => {})
       }),
     })
-    const timers = jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] })
+    const timers = jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] })
     try {
       await a.start(fakeCtx())
       for (let i = 0; i < 50 && !releaseGate; i++) await new Promise((r) => setImmediate(r))
@@ -4208,8 +4208,7 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
       expect.objectContaining({
         messageId: "qq-msg-durable-1",
         plainText: "hello durable",
-      }),
-      { requireAcceptance: true }
+      })
     )
     expect(acked).toEqual(["ingress-replay-1"])
     expect(journal).toHaveLength(0)

@@ -11,6 +11,7 @@ import {
   type InboundMediaPlan,
 } from "./inbound-media"
 import { setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
+import { listInboundOriginalRefs } from "@/lib/connectors/inbound-original-refs"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { MessageSegment } from "@/types/connectors/segment"
 
@@ -324,13 +325,24 @@ describe("enrichInboundMedia — documents", () => {
     expect((e.segments[0] as { ocrText?: string }).ocrText).toBe("the report says yes")
   })
 
-  it("does not download a file whose text can never be read back", async () => {
-    // Nothing surfaces an inbound cached blob, so caching one is disk churn.
+  it("caches non-extractable binary files as originals without running document extraction", async () => {
     const extractDocText = jest.fn()
     const h = harness()
-    await enrichInboundMedia(makeEvent([file("clip.mp4")]), h.plan, { ...h.deps, extractDocText })
+    h.fetchAttachment.mockResolvedValue({ cacheKey: "zip-key", remoteRef: "r", sizeBytes: 2048 })
+    const e = makeEvent([file("clip.mp4")])
+    await enrichInboundMedia(e, h.plan, { ...h.deps, extractDocText })
+    expect(h.fetchAttachment).toHaveBeenCalledTimes(1)
     expect(h.readAttachment).not.toHaveBeenCalled()
     expect(extractDocText).not.toHaveBeenCalled()
+    expect((e.segments[0] as { ocrText?: string }).ocrText).toBeUndefined()
+    expect(listInboundOriginalRefs(e)).toEqual([
+      expect.objectContaining({
+        adapterId: "ad-1",
+        cacheKey: "zip-key",
+        name: "clip.mp4",
+        sizeBytes: 2048,
+      }),
+    ])
   })
 
   it("does not re-extract a file that already carries text", async () => {
@@ -623,21 +635,72 @@ describe("enrichInboundMedia — a picture sent as a document", () => {
     expect(mockProcessDoc).not.toHaveBeenCalled()
   })
 
-  it("still leaves a file nothing can read as its marker", async () => {
+  it("preserves archive originals in cache without reading inline bytes or running OCR", async () => {
     const h = harness()
+    h.fetchAttachment.mockResolvedValue({ cacheKey: "archive-key", remoteRef: "r", sizeBytes: 512 })
     const e = makeEvent([
       {
         type: "file",
         url: "https://cdn.example.com/blob",
         name: "archive.zip",
         mimeType: "application/zip",
-        sizeBytes: 10,
+        sizeBytes: 512,
       },
     ])
 
     await enrichInboundMedia(e, h.plan, h.deps)
 
+    expect(h.fetchAttachment).toHaveBeenCalledTimes(1)
     expect(h.readAttachment).not.toHaveBeenCalled()
+    expect(mockProcessDoc).not.toHaveBeenCalled()
+    expect(listInboundOriginalRefs(e)).toEqual([
+      expect.objectContaining({
+        cacheKey: "archive-key",
+        name: "archive.zip",
+        mimeType: "application/zip",
+        sizeBytes: 512,
+      }),
+    ])
+  })
+
+  it("keeps InboundOriginalRef for an over-cap extractable xlsx file on first fetch and redelivery", async () => {
+    const extractDocText = jest.fn()
+    const h = harness()
+    h.readAttachment.mockResolvedValue(null)
+    h.fetchAttachment.mockResolvedValue({
+      cacheKey: "big-xlsx-key",
+      remoteRef: "r",
+      sizeBytes: 12 * 1024 * 1024,
+    })
+    const xlsxSeg: MessageSegment = {
+      type: "file",
+      url: "https://cdn.example.com/big.xlsx",
+      name: "big.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      sizeBytes: 12 * 1024 * 1024,
+    }
+
+    const first = makeEvent([xlsxSeg])
+    await enrichInboundMedia(first, h.plan, { ...h.deps, extractDocText })
+    expect(extractDocText).not.toHaveBeenCalled()
+    expect(listInboundOriginalRefs(first)).toEqual([
+      expect.objectContaining({
+        cacheKey: "big-xlsx-key",
+        name: "big.xlsx",
+        sizeBytes: 12 * 1024 * 1024,
+      }),
+    ])
+
+    const second = makeEvent([{ ...xlsxSeg }])
+    await enrichInboundMedia(second, h.plan, { ...h.deps, extractDocText })
+    expect(h.fetchAttachment).toHaveBeenCalledTimes(1)
+    expect(listInboundOriginalRefs(second)).toEqual([
+      expect.objectContaining({
+        cacheKey: "big-xlsx-key",
+        name: "big.xlsx",
+        sizeBytes: 12 * 1024 * 1024,
+      }),
+    ])
   })
 
   it("caches and inlines voice bytes when plan.voice is configured and transcript is absent (PG6)", async () => {

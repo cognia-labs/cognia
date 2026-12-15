@@ -78,6 +78,7 @@ import {
   updateAdapterInstance,
   getAdapterInstance,
   listAdapterInstances,
+  stripAdapterInstanceSecrets,
 } from "@/lib/db/adapter-instances"
 import { removeAdapterInstance } from "@/lib/connectors/remove-adapter-instance"
 import { getAdapterRuntimeStateSnapshot } from "@/lib/connectors/outbound-runner"
@@ -162,10 +163,9 @@ function toInfo(a: PlatformAdapter): PluginConnectorAdapterInfo {
 
 /** Strip the keyring pointer before any instance row crosses the plugin boundary. */
 function toInstanceInfo(row: AdapterInstanceRow): PluginAdapterInstanceInfo {
-  const copy: Partial<AdapterInstanceRow> = { ...row }
-  delete copy.credentialsRef
-  delete copy.outboundRecipients
-  return copy as PluginAdapterInstanceInfo
+  return stripAdapterInstanceSecrets(
+    row as unknown as Record<string, unknown>
+  ) as unknown as PluginAdapterInstanceInfo
 }
 
 /** Load a configured instance row or throw an actionable error. */

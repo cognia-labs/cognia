@@ -14,6 +14,8 @@ import { isRecordedInbound, recordAndCheckInbound } from "./dedup"
 import { resolveCallbackBinding } from "./adapters/_shared/a2ui-mapper"
 import {
   authorizeConnectorCallback,
+  resolveLarkCallbackConversation,
+  resolveHostRunControlBinding,
   notifyCallbackDenied,
   notifyRunControlRejected,
 } from "./callback-authorization"
@@ -55,7 +57,11 @@ jest.mock("@/lib/db/conversation-overrides", () => ({
   readForResolution: jest.fn(async () => null),
 }))
 jest.mock("./callback-authorization", () => ({
-  isHostRunControlCard: jest.fn(async () => true),
+  resolveHostRunControlBinding: jest.fn(async (_event, runId) => ({
+    runId,
+    adapterId: "lark-bot",
+    conversationKey: "lark:lark-bot:chat",
+  })),
   authorizeConnectorCallback: jest.fn(),
   notifyCallbackDenied: jest.fn(),
   notifyRunControlRejected: jest.fn(async () => undefined),
@@ -269,14 +275,28 @@ describe("ConnectorBus callback decisions", () => {
     expect(onDecision).toHaveBeenCalledWith(expect.objectContaining({ status: "accepted" }))
   })
 
-  it("reports a retryable binding failure exactly once", async () => {
+  it("keeps retryable binding failures free of terminal feedback", async () => {
     const onDecision = jest.fn()
     jest.mocked(resolveCallbackBinding).mockRejectedValueOnce(new Error("database unavailable"))
     await expect(getBus().dispatchConnectorCallback(event(), { onDecision })).resolves.toBe("retry")
-    expect(onDecision).toHaveBeenCalledTimes(1)
-    expect(onDecision).toHaveBeenCalledWith({ status: "failed" })
+    expect(onDecision).not.toHaveBeenCalled()
     expect(recordAndCheckInbound).not.toHaveBeenCalled()
   })
+
+  it.each(["host", "conversation"] as const)(
+    "leaves the callback retryable when %s lookup fails",
+    async (lookup) => {
+      const onDecision = jest.fn()
+      const error = new Error("lookup failed")
+      if (lookup === "host") jest.mocked(resolveHostRunControlBinding).mockRejectedValueOnce(error)
+      else jest.mocked(resolveLarkCallbackConversation).mockRejectedValueOnce(error)
+      const click = event({ payload: { runId: "run", action: "stop", revision: 1 } })
+      await expect(getBus().dispatchConnectorCallback(click, { onDecision })).resolves.toBe("retry")
+      expect(onDecision).not.toHaveBeenCalled()
+      expect(recordAndCheckInbound).not.toHaveBeenCalled()
+      expect(executeRunControlCommand).not.toHaveBeenCalled()
+    }
+  )
 
   it("guarantees failed when the route has no handler", async () => {
     const onDecision = jest.fn()
@@ -301,14 +321,16 @@ describe("ConnectorBus callback decisions", () => {
     }
   })
 
-  it("reports a failure before the route can be determined", async () => {
+  it("leaves the one-shot callback response available for retry when ledger lookup fails", async () => {
     const onDecision = jest.fn()
     const error = jest.spyOn(console, "error").mockImplementation(() => undefined)
     jest.mocked(isRecordedInbound).mockRejectedValueOnce(new Error("ledger unavailable"))
     try {
-      await getBus().dispatchConnectorCallback(event(), { onDecision })
-      expect(onDecision).toHaveBeenCalledTimes(1)
-      expect(onDecision).toHaveBeenCalledWith({ status: "failed" })
+      await expect(getBus().dispatchConnectorCallback(event(), { onDecision })).resolves.toBe(
+        "retry"
+      )
+      expect(onDecision).not.toHaveBeenCalled()
+      expect(recordAndCheckInbound).not.toHaveBeenCalled()
     } finally {
       error.mockRestore()
     }
@@ -369,7 +391,7 @@ describe("ConnectorBus callback decisions", () => {
   })
 
   it.each(["wf_approve", "wf_cancel", "skill_invoke"] as const)(
-    "reports %s before invoking its long-running handler",
+    "reports %s after durable admission and before slow work finishes",
     async (kind) => {
       const entered = deferred()
       const finish = deferred()
@@ -390,7 +412,9 @@ describe("ConnectorBus callback decisions", () => {
         await finish.promise
         return { status: "ok", data: {} } as const
       }
-      jest.mocked(handleWorkflowApprovalCallback).mockImplementation(async () => {
+      jest.mocked(handleWorkflowApprovalCallback).mockImplementation(async (input) => {
+        expect(onDecision).not.toHaveBeenCalled()
+        input.onAccepted?.()
         await handler()
       })
       jest.mocked(runBuiltInSkill).mockImplementation(handler)
@@ -398,10 +422,14 @@ describe("ConnectorBus callback decisions", () => {
       await entered.promise
       expect(onDecision).toHaveBeenCalledTimes(1)
       expect(onDecision).toHaveBeenCalledWith({ status: "accepted", kind, action })
-      expect(onDecision.mock.invocationCallOrder[0]).toBeLessThan(
-        jest.mocked(kind === "skill_invoke" ? runBuiltInSkill : handleWorkflowApprovalCallback).mock
-          .invocationCallOrder[0]
-      )
+      if (kind === "skill_invoke")
+        expect(onDecision.mock.invocationCallOrder[0]).toBeLessThan(
+          jest.mocked(runBuiltInSkill).mock.invocationCallOrder[0]
+        )
+      else
+        expect(onDecision.mock.invocationCallOrder[0]).toBeGreaterThan(
+          jest.mocked(handleWorkflowApprovalCallback).mock.invocationCallOrder[0]
+        )
       finish.resolve()
       await dispatch
       expect(onDecision).toHaveBeenCalledTimes(1)
@@ -721,7 +749,9 @@ it("uses a stored binding action separately from unique press dedup identity", a
   await bus.dispatchConnectorCallback(
     event({ triggerId: "press-two", bindingActionId: "stored-action" })
   )
-  expect(resolveCallbackBinding).toHaveBeenCalledWith("lark-bot", "stored-action")
+  expect(resolveCallbackBinding).toHaveBeenCalledWith("lark-bot", "stored-action", {
+    includeExpired: true,
+  })
   expect(isRecordedInbound).toHaveBeenCalledWith("lark-bot", "press-one", "callback")
   expect(isRecordedInbound).toHaveBeenCalledWith("lark-bot", "press-two", "callback")
   expect(bus.callbackHandler).toHaveBeenCalledTimes(2)

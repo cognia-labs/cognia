@@ -17,7 +17,7 @@
  *      uses the index (regression guard for "did the optimization survive?").
  */
 
-import { getBus, __resetBusForTesting } from "./bus"
+import { getBus, __resetBusForTesting, registerInboundAcceptanceHook } from "./bus"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { NormalizedInboundEvent } from "@/types/connectors"
@@ -27,6 +27,7 @@ import {
   type LarkEventEnvelope,
 } from "@/lib/connectors/adapters/lark/parse"
 import larkMessageFixture from "@/lib/connectors/adapters/lark/fixtures/dm-text.json"
+import { mergeTelegramAlbum } from "./adapters/telegram/album"
 import { parseMatrixEvent } from "./adapters/matrix/parse"
 import { insertInboundMessage } from "./runtime"
 import {
@@ -140,6 +141,42 @@ function makeDeleteEvent(
 }
 
 describe("ConnectorBus.applyMessageEdit (v49 indexed lookup)", () => {
+  it("retains the other album members when edits target the anchor and a sibling", async () => {
+    const base = {
+      ...makeEditEvent("telegram", "1", ""),
+      kind: "create" as const,
+      replacesMessageId: undefined,
+    }
+    const original = mergeTelegramAlbum(
+      ["1", "2"].map((messageId) => ({
+        ...base,
+        messageId,
+        segments: [{ type: "image" as const, url: messageId + ".jpg" }],
+      }))
+    )
+    const job = await enqueueConnectorInboundJob(original, "queue")
+    const stored = await insertInboundMessage(original, "s-test")
+    await completeConnectorInboundJob(job.id)
+    for (const id of ["1", "2"]) {
+      await getBus().dispatchInboundFull({
+        ...makeEditEvent("telegram", id, "new " + id),
+        messageId: id,
+        segments: [
+          { type: "image", url: id + ".jpg" },
+          { type: "text", text: "new " + id },
+        ],
+        raw: { update_id: Number(id), edited_message: { media_group_id: "mg" } },
+      })
+    }
+    expect((await getDb().messages.get(stored.id))?.parts).toEqual([
+      { type: "text", text: "[image: 1.jpg]" },
+      { type: "text", text: "new 1" },
+      { type: "text", text: "[image: 2.jpg]" },
+      { type: "text", text: "new 2" },
+    ])
+    expect(await getDb().connectorInboundJobs.count()).toBe(1)
+  })
+
   it("keeps a recall-before-create fence through restart within the retained window", async () => {
     const create = {
       ...makeEditEvent("telegram", "delayed", "original"),
@@ -924,3 +961,53 @@ describe("ConnectorBus edit/delete — threads and rich metadata", () => {
     expect((await getDb().sessions.get("s-test"))?.lastMessagePreview).toBe("[deleted]")
   })
 })
+
+it.each([1, 100, 1000])(
+  "acks a duplicate among %i rooms without loading other rooms",
+  async (rooms) => {
+    const event = {
+      ...makeEditEvent("telegram", "42", "hello"),
+      kind: "create" as const,
+      messageId: "42",
+      replacesMessageId: undefined,
+    }
+    const db = getDb()
+    await db.messages.bulkAdd(
+      Array.from({ length: rooms }, (_, index) => {
+        const conversationKey =
+          index === rooms - 1 ? event.conversationKey : "telegram:telegram-test:other-" + index
+        return {
+          ...makeStoredMessage({
+            id: "row-" + index,
+            platform: "telegram",
+            platformMessageId: "42",
+            scope: { adapterId: event.adapterId, conversationKey },
+          }),
+          platformConversationKey: conversationKey,
+        }
+      })
+    )
+    const where = jest.spyOn(db.messages, "where")
+    const samples: number[] = []
+    const bus = getBus()
+    try {
+      const runs = process.env.CONNECTOR_BENCHMARK === "1" ? 100 : 1
+      for (let i = 0; i <= runs; i++) {
+        const start = performance.now()
+        registerInboundAcceptanceHook(event, {
+          onAccepted: () => samples.push(performance.now() - start),
+        })
+        await bus.dispatchInboundFull(event, { requireAcceptance: true })
+      }
+      expect(where).not.toHaveBeenCalledWith("platformMessageId")
+      expect(samples).toHaveLength(runs + 1)
+      expect((await db.connectorInboundJobs.toArray()).map((job) => job.status)).toEqual([
+        "history_only",
+      ])
+      if (runs === 100)
+        console.info({ rooms, ackP95Ms: samples.slice(1).sort((a, b) => a - b)[94] })
+    } finally {
+      where.mockRestore()
+    }
+  }
+)

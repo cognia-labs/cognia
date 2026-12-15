@@ -38,6 +38,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 
 import { platformScopeOf } from "@/lib/chat/room/kind"
 import { resolveImEffectiveConfig } from "@/lib/connectors/effective-config"
+import { resolveBinding } from "@/lib/connectors/policy-resolve"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 
@@ -66,15 +67,32 @@ export function useImEffectiveConfig(
   const { adapterId, override } = input
   return useLiveQuery<ImEffectiveConfig | undefined>(async () => {
     if (typeof window === "undefined" || !adapterId) return undefined
-    const adapter = await getDb().adapterInstances.get(adapterId)
+    const db = getDb()
+    const adapter = await db.adapterInstances.get(adapterId)
     if (!adapter) return undefined
-    const session = override?.sessionId ? await getDb().sessions.get(override.sessionId) : undefined
+    const characterId = override?.characterDisabled
+      ? undefined
+      : (override?.characterId ?? adapter.defaultCharacterId)
+    const [session, character] = await Promise.all([
+      override?.sessionId ? db.sessions.get(override.sessionId) : undefined,
+      characterId ? db.characters.get(characterId) : undefined,
+    ])
+    const binding = resolveBinding({
+      adapter,
+      override: override ?? null,
+      character: character ?? null,
+    })
     const scope = session?.platformBinding ? platformScopeOf(session.platformBinding) : undefined
     return resolveImEffectiveConfig({
       adapter,
       override: override ?? null,
       rule: null,
-      system: { mode: adapter.defaultMode ?? "auto", characterId: adapter.defaultCharacterId },
+      system: {
+        mode: binding.mode,
+        characterId: binding.characterId,
+        modeSource: binding.modeSource === "conversation-override" ? undefined : binding.modeSource,
+      },
+      session,
       ...(scope ? { scope } : {}),
     })
     // `override` is depended on by identity: Dexie hands back a fresh object on

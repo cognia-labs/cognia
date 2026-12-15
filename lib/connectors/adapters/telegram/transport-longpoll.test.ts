@@ -68,6 +68,54 @@ describe("startLongPoll", () => {
     expect(calls[1][1].req.url).toContain("offset=3") // after update 1,2 → offset 3
   })
 
+  it("replays only the unaccepted tail of a batch and cancels a pending retry on stop", async () => {
+    mockInvoke
+      .mockResolvedValueOnce(makeOkResp([makeUpdate(1), makeUpdate(2), makeUpdate(3)]))
+      .mockResolvedValueOnce(makeOkResp([makeUpdate(2), makeUpdate(3)]))
+    const controller = new AbortController()
+    let failures = 0
+    const stream = startLongPoll({
+      botToken: async () => "TOKEN",
+      signal: controller.signal,
+      admissionFailures: () => failures,
+    })
+    expect((await stream.next()).value?.update_id).toBe(1)
+    expect((await stream.next()).value?.update_id).toBe(2)
+    failures++
+    const retry = stream.next()
+    await jest.advanceTimersByTimeAsync(500)
+    expect((await retry).value?.update_id).toBe(2)
+    expect(mockInvoke.mock.calls[1][1].req.url).toContain("offset=2")
+    failures++
+    const stopped = stream.next()
+    await jest.advanceTimersByTimeAsync(100)
+    controller.abort()
+    expect((await stopped).done).toBe(true)
+    expect(mockInvoke).toHaveBeenCalledTimes(2)
+  })
+
+  it("pins the offset while an album spans two polls", async () => {
+    mockInvoke
+      .mockResolvedValueOnce(makeOkResp([makeUpdate(1)]))
+      .mockResolvedValueOnce(makeOkResp([makeUpdate(1), makeUpdate(2)]))
+      .mockResolvedValueOnce(makeOkResp([makeUpdate(3)]))
+    jest.useRealTimers()
+    let canConfirm = false
+    const stream = startLongPoll({
+      botToken: async () => "TOKEN",
+      signal: new AbortController().signal,
+      canConfirm: () => canConfirm,
+    })
+    expect((await stream.next()).value?.update_id).toBe(1)
+    expect((await stream.next()).value?.update_id).toBe(2)
+    canConfirm = true
+    expect((await stream.next()).value?.update_id).toBe(3)
+    expect(
+      mockInvoke.mock.calls.map(([, args]) => new URL(args.req.url).searchParams.get("offset"))
+    ).toEqual(["0", "0", "3"])
+    await stream.return(undefined)
+  })
+
   it("backs off on 5xx error and retries", async () => {
     // Poll 1: 5xx; Poll 2: success
     // Use real timers so we don't need to manually advance fake timers

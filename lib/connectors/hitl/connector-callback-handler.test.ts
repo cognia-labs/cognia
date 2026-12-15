@@ -6,13 +6,13 @@
  * and doesn't require a real session / send pipeline.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   appendA2UIEventHistory,
   defaultConnectorCallbackHandler,
   synthesizeCallbackPrompt,
 } from "./connector-callback-handler"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
 
 jest.mock("@/lib/connectors/scheduled-outbound", () => ({
@@ -45,10 +45,9 @@ const baseEvent: ConnectorCallbackEvent = {
   raw: {},
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
+  await restoreDb()
   mockRunDigest.mockClear()
 })
 

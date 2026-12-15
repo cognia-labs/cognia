@@ -4,14 +4,22 @@
 
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
-import { getBus } from "@/lib/connectors/bus"
+import { waitFor } from "@testing-library/react"
+import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
+import { enrichSlackInboundMedia } from "./inbound-media"
 import { createSlackAdapter } from "./index"
 import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
 
 jest.mock("@/lib/connectors/bus", () => {
-  const dispatchConnectorCallback = jest.fn()
-  return { getBus: () => ({ dispatchConnectorCallback }) }
+  const bus = {
+    dispatchConnectorCallback: jest.fn(),
+    registerInboundMediaEnricher: jest.fn(),
+    unregisterInboundMediaEnricher: jest.fn(),
+  }
+  return { getBus: () => bus, registerInboundAcceptanceHook: jest.fn() }
 })
+
+jest.mock("./inbound-media", () => ({ enrichSlackInboundMedia: jest.fn() }))
 
 jest.mock("@/lib/file/file-operations", () => ({ statFile: jest.fn() }))
 
@@ -233,6 +241,10 @@ describe("createSlackAdapter", () => {
     })
     mockListen.mockResolvedValue(jest.fn())
     mockDispatchCallback.mockReset()
+    jest.mocked(registerInboundAcceptanceHook).mockClear()
+    jest.mocked(getBus().registerInboundMediaEnricher).mockClear()
+    jest.mocked(getBus().unregisterInboundMediaEnricher).mockClear()
+    jest.mocked(enrichSlackInboundMedia).mockReset().mockResolvedValue(undefined)
     mockStatFile.mockReset()
   })
 
@@ -380,6 +392,156 @@ describe("createSlackAdapter", () => {
     expect(emitted[0].platform).toBe("slack")
     expect(emitted[0].messageId).toBe("1600000000.000001")
   }, 15000)
+
+  it("ACKs durable socket events and redeliveries while the first attachment is pending", async () => {
+    const session = createFakeSocketModeSession()
+    mockListen.mockImplementation(session.listenImpl)
+    mockInvoke.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ ok: true, url: "wss://wss-primary.slack.com/link" }),
+    })
+    const adapter = makeAdapter()
+    const { ctx } = makeCtx()
+    const commit = Promise.withResolvers<void>()
+    const download = Promise.withResolvers<void>()
+    jest.mocked(enrichSlackInboundMedia).mockReturnValueOnce(download.promise)
+    const acks = () =>
+      mockInvoke.mock.calls
+        .filter(([cmd]) => cmd === "connectors_ws_send")
+        .map(([, args]) => JSON.parse(args.data).envelope_id)
+    const registrations = jest.mocked(registerInboundAcceptanceHook).mock.calls
+    ctx.emit = jest.fn(async (event: NormalizedInboundEvent) => {
+      await commit.promise
+      const hooks = registrations.find(([candidate]) => candidate === event)?.[1]
+      hooks?.onAccepted?.()
+      // Only the first durable insert runs the bus's post-acceptance work.
+      if (registrations.length === 1) await hooks?.afterAccepted?.()
+    })
+    await adapter.start(ctx)
+    try {
+      await session.waitForListeners()
+      for (const id of ["first", "duplicate"]) {
+        session.push({
+          type: "events_api",
+          envelope_id: id,
+          payload: {
+            type: "event_callback",
+            event: {
+              type: "message",
+              channel: "C1",
+              user: "U1",
+              ts: "1600000000.000001",
+              files: [{ mimetype: "image/png", url_private: "https://files.slack.com/image" }],
+            },
+          },
+        })
+      }
+      await waitFor(() => expect(ctx.emit).toHaveBeenCalledTimes(1))
+      expect(enrichSlackInboundMedia).not.toHaveBeenCalled()
+      expect(acks()).toEqual([])
+      commit.resolve()
+      await waitFor(() => expect(acks()).toEqual(["first", "duplicate"]))
+      expect(enrichSlackInboundMedia).toHaveBeenCalledTimes(1)
+    } finally {
+      commit.resolve()
+      download.resolve()
+      await adapter.stop()
+    }
+  })
+
+  it.each([true, false])(
+    "reports webhook admission before processing finishes (committed=%s)",
+    async (committed) => {
+      const adapter = makeAdapter("events-api-webhook")
+      const { ctx } = makeCtx()
+      const processing = Promise.withResolvers<void>()
+      ctx.emit = jest.fn(async () => {
+        if (!committed) throw new Error("storage unavailable")
+        jest.mocked(registerInboundAcceptanceHook).mock.calls[0][1].onAccepted?.()
+        await processing.promise
+      })
+      await adapter.start(ctx)
+      try {
+        await waitFor(() => expect(mockListen).toHaveBeenCalled())
+        mockListen.mock.calls[0][1]({
+          payload: {
+            _cognia_ingest_ack_id: "ack1",
+            type: "event_callback",
+            event: { type: "message", channel: "C1", user: "U1", text: "hello", ts: "1.1" },
+          },
+        })
+        await waitFor(() =>
+          expect(mockInvoke).toHaveBeenCalledWith("connectors_lark_callback_respond", {
+            callbackId: "ack1",
+            response: { ack: committed },
+          })
+        )
+        expect(enrichSlackInboundMedia).not.toHaveBeenCalled()
+        if (!committed) {
+          jest.mocked(ctx.emit).mockResolvedValueOnce(undefined)
+          mockListen.mock.calls[0][1]({
+            payload: {
+              _cognia_ingest_ack_id: "retry",
+              type: "event_callback",
+              event: { type: "message", channel: "C1", user: "U1", text: "hello", ts: "1.1" },
+            },
+          })
+          await waitFor(() =>
+            expect(mockInvoke).toHaveBeenCalledWith("connectors_lark_callback_respond", {
+              callbackId: "retry",
+              response: { ack: true },
+            })
+          )
+        }
+        if (committed) {
+          const [event] = jest.mocked(registerInboundAcceptanceHook).mock.calls[0]
+          const [, replay] = jest.mocked(getBus().registerInboundMediaEnricher).mock.calls[0]
+          await replay({ ...event, channelData: { backfilled: true } })
+          expect(enrichSlackInboundMedia).not.toHaveBeenCalled()
+          await replay(event)
+          expect(enrichSlackInboundMedia).toHaveBeenCalledWith(event, expect.any(Object))
+        }
+      } finally {
+        processing.resolve()
+        await adapter.stop()
+      }
+      expect(getBus().unregisterInboundMediaEnricher).toHaveBeenCalledWith(adapter.id)
+    }
+  )
+
+  it("keeps edited attachments in the revision that the bus writes directly", async () => {
+    const adapter = makeAdapter("events-api-webhook")
+    const { ctx, emitted } = makeCtx()
+    await adapter.start(ctx)
+    try {
+      await waitFor(() => expect(mockListen).toHaveBeenCalled())
+      mockListen.mock.calls[0][1]({
+        payload: {
+          type: "event_callback",
+          event: {
+            type: "message",
+            subtype: "message_changed",
+            channel: "C1",
+            ts: "1.2",
+            message: {
+              user: "U1",
+              ts: "1.1",
+              files: [{ mimetype: "image/png", url_private: "https://files.slack.com/image" }],
+            },
+          },
+        },
+      })
+      await waitFor(() => expect(emitted).toHaveLength(1))
+      expect(emitted[0].kind).toBe("edit")
+      expect(enrichSlackInboundMedia).toHaveBeenCalledWith(emitted[0], expect.any(Object))
+      expect(jest.mocked(enrichSlackInboundMedia).mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(ctx.emit).mock.invocationCallOrder[0]
+      )
+    } finally {
+      await adapter.stop()
+    }
+  })
 
   it("routes socket-mode interactive envelopes to the bus callback channel", async () => {
     const session = createFakeSocketModeSession()
@@ -630,24 +792,32 @@ describe("createSlackAdapter", () => {
   }, 15000)
 
   it("resumes a split message after a rate limit under the original thread", async () => {
-    const sent: Array<{thread_ts?:string}> = []
-    mockInvoke.mockImplementation(async (cmd: string,args?:unknown) => {
-      if(cmd !== "connectors_http_request") return undefined
-      sent.push(JSON.parse((args as {req:{body:string}}).req.body))
-      return sent.length===2 ? makeErrResp(429,"ratelimited") : makeSendOkResp("1234.5678")
+    const sent: Array<{ thread_ts?: string }> = []
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd !== "connectors_http_request") return undefined
+      sent.push(JSON.parse((args as { req: { body: string } }).req.body))
+      return sent.length === 2 ? makeErrResp(429, "ratelimited") : makeSendOkResp("1234.5678")
     })
-    const adapter=makeAdapter()
+    const adapter = makeAdapter()
     const req = {
-      conversationRef: { platform: "slack" as const, adapterId:"sl-1", channelId:"C01CHANNEL" },
-      segments:Array.from({length:60},(_,i)=>({type:"markdown" as const,md:`line ${i}`})),
-      metadata:{idempotencyKey:"rate-test"}
+      conversationRef: { platform: "slack" as const, adapterId: "sl-1", channelId: "C01CHANNEL" },
+      segments: Array.from({ length: 60 }, (_, i) => ({
+        type: "markdown" as const,
+        md: `line ${i}`,
+      })),
+      metadata: { idempotencyKey: "rate-test" },
     }
-    const parts: Array<{id?:string}>=[]
-    const onPartDelivered=async (part:{id?:string})=>{parts.push(part)}
-    expect((await adapter.send(req,{onPartDelivered})).error?.retryable).toBe(true)
-    expect(parts).toEqual([{id:"C01CHANNEL:1234.5678"}])
-    expect(await adapter.send(req,{deliveredParts:[...parts],onPartDelivered})).toMatchObject({ok:true,platformMessageId:"C01CHANNEL:1234.5678"})
-    expect(sent.map(page=>page.thread_ts)).toEqual([undefined,"1234.5678","1234.5678"])
+    const parts: Array<{ id?: string }> = []
+    const onPartDelivered = async (part: { id?: string }) => {
+      parts.push(part)
+    }
+    expect((await adapter.send(req, { onPartDelivered })).error?.retryable).toBe(true)
+    expect(parts).toEqual([{ id: "C01CHANNEL:1234.5678" }])
+    expect(await adapter.send(req, { deliveredParts: [...parts], onPartDelivered })).toMatchObject({
+      ok: true,
+      platformMessageId: "C01CHANNEL:1234.5678",
+    })
+    expect(sent.map((page) => page.thread_ts)).toEqual([undefined, "1234.5678", "1234.5678"])
     expect(parts).toHaveLength(2)
   })
 
@@ -861,6 +1031,34 @@ describe("createSlackAdapter", () => {
         call.req.url?.includes("files.completeUploadExternal")
       )!
       expect(JSON.parse(complete.req.body as string).thread_ts).toBe("1600000000.000888")
+    })
+
+    it("retries files from the first unconfirmed attachment", async () => {
+      mockUploadApis()
+      const send = mockInvoke.getMockImplementation()!
+      let complete = 0
+      mockInvoke.mockImplementation(async (cmd, args) => {
+        if (args?.req?.url?.includes("files.completeUploadExternal") && ++complete === 2)
+          return makeErrResp(429, "ratelimited")
+        return send(cmd, args)
+      })
+      const adapter = makeAdapter()
+      const parts: Array<{ id?: string }> = []
+      const onPartDelivered = async (part: { id?: string }) => {
+        parts.push(part)
+      }
+      const req = {
+        conversationRef,
+        segments: [localFileSegment, { ...localFileSegment, url: "file:///tmp/b.pdf" }],
+        metadata: { idempotencyKey: "files" },
+      }
+      expect((await adapter.send(req, { onPartDelivered })).error?.retryable).toBe(true)
+      expect(parts).toEqual([{ id: "F0EXAMPLE" }])
+      expect((await adapter.send(req, { deliveredParts: [...parts], onPartDelivered })).ok).toBe(
+        true
+      )
+      expect(parts).toHaveLength(2)
+      expect(complete).toBe(3)
     })
 
     it("uploads inline image bytes with their decoded byte length", async () => {

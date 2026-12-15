@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { getBus, __resetBusForTesting } from "@/lib/connectors/bus"
 import { __resetPruneCounterForTesting } from "@/lib/connectors/dedup"
@@ -20,12 +20,12 @@ import {
   __resetApprovalRegistryForTesting,
 } from "@/lib/ai/agent/execution/hitl/approval-registry"
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   __resetApprovalRegistryForTesting()
   __resetBusForTesting()
   __resetPruneCounterForTesting()
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
 }, 30_000)
 
 afterEach(() => {

@@ -19,21 +19,26 @@
  *   (e) queue overflow remains durable as history-only work with a diagnostic.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { waitFor } from "@testing-library/react"
 import { dispatchConnectorInboundToBots } from "@/lib/bot/sources/connector-inbound"
 import {
   enqueueConnectorInboundJob,
+  retryConnectorInboundJobFromStart,
   acceptConnectorAutomationFanOut,
   completeConnectorInboundJob,
   listPendingConnectorAutomationFanOuts,
 } from "@/lib/db/connector-inbound-jobs"
 
+jest.mock("./bootstrap/install-connector-runtime", () => ({
+  isConnectorRuntimeOwnedHere: () => true,
+}))
+
 jest.mock("@/lib/bot/sources/connector-inbound", () => ({
   dispatchConnectorInboundToBots: jest.fn().mockResolvedValue({}),
 }))
 
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
 import { upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { listRecent } from "@/lib/db/connector-audit"
@@ -122,13 +127,13 @@ function deferred<T = void>(): { promise: Promise<T>; resolve: (v: T) => void } 
   return { promise, resolve }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest
     .mocked(dispatchConnectorInboundToBots)
     .mockReset()
     .mockResolvedValue({} as never)
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetBusForTesting()
   __resetPruneCounterForTesting()
   __resetApprovalRegistryForTesting()
@@ -228,7 +233,7 @@ describe("ConnectorBus turn queue — parallelism and ordering", () => {
       )
       publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
 
-      await expect(bus.resumeDurableInboundJobs({ bootReplay: true })).resolves.toEqual({
+      await expect(bus.resumeDurableInboundJobs()).resolves.toEqual({
         resumed: 0,
         recoveryRequired: 0,
       })
@@ -249,6 +254,44 @@ describe("ConnectorBus turn queue — parallelism and ordering", () => {
       expect(readTopic("recovery.bootReplayHolds")).toEqual({})
     })
 
+    it("retries the selected wake after capacity returns while old work stays held", async () => {
+      const adapterId = await seedAdapter()
+      const bus = getBus()
+      const selected = await enqueueConnectorInboundJob(privateEvent(adapterId, "retry"), "queue", {
+        now: 1,
+      })
+      await markConnectorInboundJobRecoveryRequired(selected.id, "interrupted", { now: 2 })
+      const other = await enqueueConnectorInboundJob(
+        privateEvent(adapterId, "held", "held"),
+        "queue",
+        { now: 1 }
+      )
+      publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+      await retryConnectorInboundJobFromStart(selected.id, { confirmed: true })
+      const gate = deferred()
+      const accepted = jest.fn()
+      const pending = Array.from({ length: 16 }, (_, index) => {
+        const event = privateEvent(adapterId, "busy-" + index, "busy-" + index)
+        registerInboundAcceptanceHook(event, {
+          onAccepted: accepted,
+          afterAccepted: () => gate.promise,
+        })
+        return bus.dispatchInboundFull(event)
+      })
+      try {
+        await waitFor(() => expect(accepted).toHaveBeenCalledTimes(16))
+        await expect(bus.resumeInboundJob(selected.id)).rejects.toThrow("capacity")
+      } finally {
+        gate.resolve()
+        await Promise.all(pending)
+        await bus.flushInboundTurns()
+      }
+      expect(await bus.resumeStrandedQueuedJobs()).toBe(1)
+      await bus.flushInboundTurns()
+      expect((await getDb().connectorInboundJobs.get(selected.id))?.status).toBe("completed")
+      expect(await getDb().connectorInboundJobs.get(other.id)).toEqual(other)
+    })
+
     it("lets a person's explicit retry run while held", async () => {
       const adapterId = await seedAdapter()
       const bus = getBus()
@@ -256,12 +299,38 @@ describe("ConnectorBus turn queue — parallelism and ordering", () => {
       bus.routeHandler = async (event) => {
         handled.push(event.messageId)
       }
-      await enqueueConnectorInboundJob(privateEvent(adapterId, "msg_retry"), "queue")
+      const selected = await enqueueConnectorInboundJob(
+        privateEvent(adapterId, "msg_retry"),
+        "queue"
+      )
+      await markConnectorInboundJobRecoveryRequired(selected.id, "interrupted", { now: 8 })
+      const other = privateEvent(adapterId, "other", "other-chat")
+      other.plainText = "/new"
+      other.segments = [{ type: "text", text: other.plainText }]
+      const held = await enqueueConnectorInboundJob(other, "queue", { now: 1 })
       publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
 
-      await expect(bus.resumeDurableInboundJobs()).resolves.toMatchObject({ resumed: 1 })
+      const { hostWriteCommands } = await import("./host-writes")
+      const resolve = hostWriteCommands.connector_inbound_recovery_resolve!
+      await expect(
+        resolve(
+          {
+            id: selected.id,
+            conversationKey: selected.conversationKey,
+            updatedAt: 8,
+            action: "retry",
+            confirmed: true,
+            callerDeviceId: "phone",
+          },
+          { partition: false }
+        )
+      ).resolves.toEqual({ changed: true })
       await bus.flushInboundTurns()
       expect(handled).toEqual(["msg_retry"])
+      expect((await getDb().connectorInboundJobs.get(selected.id))?.status).toBe("completed")
+      expect(await getDb().connectorInboundJobs.get(held.id)).toEqual(held)
+      expect(await getDb().sessions.count()).toBe(0)
+      expect(readTopic("recovery.boot")?.allowed).toBe(false)
     })
   })
 
@@ -1096,4 +1165,131 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
     const deliveredImg = deliveredEvent.segments[0] as { ocrText?: string } | undefined
     expect(deliveredImg?.ocrText).toBeUndefined()
   })
+})
+
+it("claims /new once across competing durable snapshots", async () => {
+  const id = await seedAdapter()
+  const event = {
+    ...privateEvent(id, "new"),
+    plainText: "/new",
+    segments: [{ type: "text" as const, text: "/new" }],
+  }
+  const job = await enqueueConnectorInboundJob(event, "queue")
+  await Promise.all([getBus().resumeDurableInboundJobs(), getBus().resumeDurableInboundJobs()])
+  expect(
+    await getDb().sessions.where("platformConversationKey").equals(event.conversationKey).count()
+  ).toBe(1)
+  expect(await getDb().connectorInboundJobs.get(job.id)).toMatchObject({
+    status: "completed",
+    attempts: 1,
+  })
+})
+
+it("rolls back intake and withholds ACK when the placement ledger cannot commit", async () => {
+  const id = await seedAdapter()
+  const event = privateEvent(id, "ledger")
+  const onAccepted = jest.fn()
+  registerInboundAcceptanceHook(event, { onAccepted })
+  const ledger = jest
+    .spyOn(getDb().inboundLedger, "add")
+    .mockRejectedValueOnce(new Error("ledger unavailable"))
+  try {
+    await expect(getBus().dispatchInboundFull(event, { requireAcceptance: true })).rejects.toThrow(
+      "ledger unavailable"
+    )
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect(await getDb().connectorInboundJobs.count()).toBe(0)
+  } finally {
+    ledger.mockRestore()
+  }
+})
+
+it("enriches a new history event after admission", async () => {
+  const id = await seedAdapter()
+  const enrich = jest.fn(async () => {})
+  getBus().registerInboundMediaEnricher(id, enrich)
+  await getBus().dispatchBackfilledInbound(privateEvent(id, "history"))
+  expect(enrich).toHaveBeenCalledTimes(1)
+})
+
+it("does not reclaim a turn running in this boot generation", async () => {
+  const id = await seedAdapter()
+  const entered = deferred(),
+    finish = deferred()
+  const bus = getBus()
+  bus.routeHandler = async () => {
+    entered.resolve()
+    await finish.promise
+  }
+  await bus.dispatchInboundFull(privateEvent(id, "live"))
+  await entered.promise
+  try {
+    expect((await bus.resumeDurableInboundJobs({ reclaimRunning: true })).recoveryRequired).toBe(0)
+  } finally {
+    finish.resolve()
+    await bus.flushInboundTurns()
+  }
+})
+
+it("bounds concurrent preparation per adapter before ACK and leaves stop controls available", async () => {
+  const adapterId = await seedAdapter()
+  const gate = deferred(),
+    bus = getBus(),
+    accepted = jest.fn()
+  const pending = Array.from({ length: 16 }, (_, i) => {
+    const e = privateEvent(adapterId, "media-" + i, "chat-" + i)
+    registerInboundAcceptanceHook(e, { onAccepted: accepted, afterAccepted: () => gate.promise })
+    return bus.dispatchInboundFull(e, { requireAcceptance: true })
+  })
+  try {
+    await waitFor(() => expect(accepted).toHaveBeenCalledTimes(16))
+    const extra = privateEvent(adapterId, "more", "other")
+    const onAccepted = jest.fn()
+    registerInboundAcceptanceHook(extra, { onAccepted })
+    await expect(bus.dispatchInboundFull(extra, { requireAcceptance: true })).rejects.toThrow(
+      "preparation capacity"
+    )
+    expect(onAccepted).not.toHaveBeenCalled()
+    await bus.dispatchInboundFull(
+      { ...privateEvent(adapterId, "stop", "chat-0"), plainText: "/mode silent" },
+      { requireAcceptance: true }
+    )
+    expect(
+      (
+        await getDb()
+          .connectorInboundJobs.where("conversationKey")
+          .equals("telegram:" + adapterId + ":chat-0")
+          .toArray()
+      ).find((j) => j.sourceMessageId === "stop")?.status
+    ).toBe("completed")
+  } finally {
+    gate.resolve()
+    await Promise.all(pending)
+    await bus.flushInboundTurns()
+  }
+})
+
+it("keeps a control command recoverable when its claim fails before dispatch", async () => {
+  const id = await seedAdapter()
+  const event = privateEvent(id, "claim-failure")
+  event.plainText = "/mode silent"
+  event.segments = [{ type: "text", text: event.plainText }]
+  const bus = getBus()
+  const routed = jest.fn(async () => {})
+  bus.routeHandler = routed
+  const hook = getDb().connectorInboundJobs.hook("updating")
+  const failClaim = (mods: Record<string, unknown>) => {
+    if (mods.status === "running") throw new Error("claim failed")
+  }
+  hook.subscribe(failClaim)
+  try {
+    expect(await bus.dispatchBackfilledInbound(event)).toBe("failed")
+    await bus.flushInboundTurns()
+    expect(routed).not.toHaveBeenCalled()
+    expect(await getDb().connectorInboundJobs.toArray()).toMatchObject([
+      { status: "recovery_required", recoveryReason: "control_command_failed" },
+    ])
+  } finally {
+    hook.unsubscribe(failClaim)
+  }
 })

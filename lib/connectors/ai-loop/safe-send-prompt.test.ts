@@ -964,3 +964,30 @@ describe("hasNoLeakingPiiCached", () => {
     expect(hasNoLeakingPiiCached("reach me at bob@example.org any time")).toBe(false)
   })
 })
+
+describe("safeSendPrompt — deliverables scope", () => {
+  it("opens a deliverable scope during capture and closes it before settling", async () => {
+    const { findDeliverableTurnScope } = await import("@/lib/execution/deliverables")
+    const observedScopes: unknown[] = []
+    mockRun.mockImplementationOnce(async (sid) => {
+      const scope = findDeliverableTurnScope(sid)
+      observedScopes.push(scope)
+      return {
+        text: "Done",
+        messageId: "msg-deliv",
+        a2uiSurfaces: {},
+        a2uiSurfaceOrder: [],
+      }
+    })
+
+    const res = await safeSendPrompt("sess_deliv", "clean prompt", undefined, {
+      adapterId: "tg-1",
+      conversationKey: "telegram:tg-1:42",
+      executionRunId: "exec-deliv-1",
+    })
+
+    expect(res.text).toBe("Done")
+    expect(observedScopes[0]).toBeDefined()
+    expect(findDeliverableTurnScope("sess_deliv", "exec-deliv-1")).toBeUndefined()
+  })
+})

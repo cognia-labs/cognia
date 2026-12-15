@@ -123,3 +123,66 @@ describe("connectors host write commands", () => {
     ).rejects.toThrow(/adapter_update_policy.id is required/)
   })
 })
+
+const mockJob = {
+  id: "job",
+  status: "recovery_required",
+  conversationKey: "room",
+  updatedAt: 8,
+  adapterId: "a",
+  sourceMessageId: "m",
+  event: { plainText: "secret" },
+}
+const mockRetry = jest.fn(async () => true)
+const mockResume = jest.fn(async () => ({}))
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({
+    connectorInboundJobs: {
+      get: async () => mockJob,
+      where: () => ({
+        equals: (key: string) => ({
+          toArray: async () => (key === "recovery_required" ? [mockJob] : []),
+          filter: (predicate: (job: unknown) => boolean) => ({
+            toArray: async () => (key === "room" && predicate(mockJob) ? [mockJob] : []),
+          }),
+        }),
+      }),
+    },
+  }),
+}))
+jest.mock("@/lib/db/connector-inbound-jobs", () => ({
+  retryConnectorInboundJobFromStart: (...args: unknown[]) => mockRetry(...(args as [])),
+}))
+jest.mock("./bus", () => ({ getBus: () => ({ resumeInboundJob: mockResume }) }))
+
+it("discloses only the recovery summary and resolves a confirmed current job on its Host", async () => {
+  const read = hostWriteCommands.connector_inbound_recovery_get!
+  const resolve = hostWriteCommands.connector_inbound_recovery_resolve!
+  await expect(read({}, context)).rejects.toThrow()
+  expect(await read({ all: true }, context)).toEqual({
+    jobs: [{ id: "job", sourceMessageId: "m", conversationKey: "room", updatedAt: 8 }],
+  })
+  expect(await read({ conversationKey: "room" }, context)).toEqual({
+    jobs: [{ id: "job", sourceMessageId: "m", conversationKey: "room", updatedAt: 8 }],
+  })
+  const args = {
+    id: "job",
+    action: "retry",
+    conversationKey: "room",
+    updatedAt: 8,
+    callerDeviceId: "phone",
+  }
+  await expect(resolve(args, context)).rejects.toThrow(/confirmed/)
+  await expect(resolve({ ...args, confirmed: true, updatedAt: 7 }, context)).resolves.toEqual({
+    changed: false,
+  })
+  expect(mockRetry).not.toHaveBeenCalled()
+  await expect(resolve({ ...args, confirmed: true }, context)).resolves.toEqual({ changed: true })
+  expect(mockRetry).toHaveBeenCalledWith("job", {
+    confirmed: true,
+    expectedUpdatedAt: 8,
+    audit: { callerDeviceId: "phone" },
+  })
+  expect(mockResume).toHaveBeenCalledTimes(1)
+  expect(mockResume).toHaveBeenCalledWith("job")
+})

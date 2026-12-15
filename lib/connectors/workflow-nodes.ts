@@ -309,6 +309,11 @@ registerNodeExecutor({
       return {
         output: {
           ...baseOutput,
+          jobId: settled.id,
+          adapterId: settled.adapterId,
+          conversationKey: settled.conversationKey,
+          idempotencyKey: settled.idempotencyKey,
+          ...(settled.deliveredParts?.length ? { deliveredParts: settled.deliveredParts } : {}),
           delivered: settled.status === "sent",
           status: settled.status,
           ...(settled.platformMessageId ? { platformMessageId: settled.platformMessageId } : {}),

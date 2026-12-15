@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   DELIVERED_LEDGER_NAMESPACE,
   LANDED_CHAT_LEDGER_NAMESPACE,
@@ -10,10 +10,11 @@ import {
   wasDeliveredByUs,
 } from "./delivered-messages"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+// The storage-failure case closes the connection and installs per-table spies.
+const fixture = createRecreatedDbTestFixture({ seeded: false })
+beforeAll(fixture.initialize)
+beforeEach(fixture.restore)
+afterAll(fixture.dispose)
 
 describe("delivered-messages ledger", () => {
   it("records a delivered id under the outbound namespace and finds it again", async () => {

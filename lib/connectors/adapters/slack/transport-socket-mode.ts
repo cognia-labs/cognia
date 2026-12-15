@@ -6,11 +6,11 @@
  *   2. Connect via connectorsWsOpen.
  *   3. Receive hello, events_api, interactive, slash_commands, disconnect messages.
  *   4. EVERY envelope type carrying an envelope_id (events_api, interactive,
- *      slash_commands) is acked via { envelope_id }, then yielded as a
+ *      slash_commands) is ACKed after the consumer accepts the
  *      discriminated SocketModeDelivery so the adapter can route each kind.
  *   5. On disconnect → reconnect via fresh apps.connections.open.
  *
- * Returns AsyncGenerator<SocketModeDelivery>.
+ * Returns AsyncGenerator<SocketModeDelivery, void, boolean | undefined>.
  */
 
 import { connectorListen } from "@/lib/connectors/events"
@@ -35,6 +35,7 @@ export interface SocketModeOptions {
    */
   onHello?: () => void
   /** Override for testing. */
+  _generateHandleId?: () => string
   _connectionsOpenUrl?: string
   /** Backoff base ms; default 1000. */
   _backoffBaseMs?: number
@@ -133,12 +134,12 @@ async function openConnection(connectionsOpenUrl: string, appToken: string): Pro
  * Start a Slack Socket Mode generator that yields SocketModeDeliveries.
  *
  * Handles hello/events_api/interactive/slash_commands/disconnect frames,
- * ACKs every frame that carries an envelope_id, and reconnects on
+ * ACKs accepted envelopes, and reconnects on
  * disconnect or WS close.
  */
 export async function* startSocketMode(
   opts: SocketModeOptions
-): AsyncGenerator<SocketModeDelivery> {
+): AsyncGenerator<SocketModeDelivery, void, boolean | undefined> {
   const connectionsOpenUrl = opts._connectionsOpenUrl ?? SLACK_CONNECTIONS_OPEN_URL
   const backoffBaseMs = opts._backoffBaseMs ?? 1000
   let attempts = 0
@@ -164,27 +165,8 @@ export async function* startSocketMode(
 
     if (opts.signal.aborted) return
 
-    // Connect to the WSS URL
-    let handleId: string
-    try {
-      handleId = await connectorsWsOpen(wssUrl)
-    } catch {
-      if (opts.signal.aborted) return
-      attempts += 1
-      const backoff = reconnectBackoffMs(backoffBaseMs, attempts)
-      try {
-        await delay(backoff, opts.signal)
-      } catch {
-        return
-      }
-      continue
-    }
-
-    if (opts.signal.aborted) {
-      await connectorsWsClose(handleId).catch(() => {})
-      return
-    }
-
+    const handleId = opts._generateHandleId?.() ?? crypto.randomUUID()
+    let connected = false
     // Queue + wake pattern
     const queue: string[] = []
     let wakeResolve: (() => void) | null = null
@@ -205,7 +187,7 @@ export async function* startSocketMode(
       wsEnded = true
       wakeResolve?.()
       wakeResolve = null
-      void closeSocket()
+      if (connected) void closeSocket()
       disposeListeners()
     }
     opts.signal.addEventListener("abort", abortHandler)
@@ -230,6 +212,15 @@ export async function* startSocketMode(
       })
       if (opts.signal.aborted) return
 
+      // The native pump can publish HELLO/close before open returns.
+      try {
+        await connectorsWsOpen(wssUrl, undefined, handleId)
+        connected = true
+      } catch {
+        if (opts.signal.aborted) return
+        wsEnded = true
+      }
+
       outer: while (!wsEnded && !opts.signal.aborted) {
         if (queue.length === 0) {
           await new Promise<void>((r) => {
@@ -246,17 +237,7 @@ export async function* startSocketMode(
             continue
           }
 
-          // ACK anything that carries an envelope_id FIRST — Slack retries
-          // (and eventually disables the app's event delivery) when
-          // envelopes go un-acked, and that must not depend on whether we
-          // can route the payload.
-          const envelopeId = (frame as { envelope_id?: string }).envelope_id
-          if (typeof envelopeId === "string" && envelopeId.length > 0) {
-            await connectorsWsSend(handleId, JSON.stringify({ envelope_id: envelopeId })).catch(
-              () => {}
-            )
-          }
-
+          let accepted: boolean | undefined
           switch (frame.type) {
             case "hello":
               // Connection established; reset backoff
@@ -276,7 +257,7 @@ export async function* startSocketMode(
                   api_app_id: eventsFrame.payload.api_app_id,
                   event_id: eventsFrame.envelope_id,
                 }
-                yield { kind: "event", envelope }
+                accepted = yield { kind: "event", envelope }
               }
               break
             }
@@ -284,7 +265,7 @@ export async function* startSocketMode(
             case "interactive": {
               const interactiveFrame = frame as SocketModeInteractiveFrame
               if (interactiveFrame.payload) {
-                yield { kind: "interactive", payload: interactiveFrame.payload }
+                accepted = yield { kind: "interactive", payload: interactiveFrame.payload }
               }
               break
             }
@@ -292,7 +273,7 @@ export async function* startSocketMode(
             case "slash_commands": {
               const slashFrame = frame as SocketModeSlashCommandsFrame
               if (slashFrame.payload) {
-                yield { kind: "slash_command", payload: slashFrame.payload }
+                accepted = yield { kind: "slash_command", payload: slashFrame.payload }
               }
               break
             }
@@ -304,12 +285,18 @@ export async function* startSocketMode(
             default:
               break
           }
+          if (accepted !== false && "envelope_id" in frame && frame.envelope_id) {
+            await connectorsWsSend(
+              handleId,
+              JSON.stringify({ envelope_id: frame.envelope_id })
+            ).catch(() => {})
+          }
         }
       }
     } finally {
       opts.signal.removeEventListener("abort", abortHandler)
       disposeListeners()
-      await closeSocket()
+      if (connected) await closeSocket()
     }
 
     if (opts.signal.aborted) return

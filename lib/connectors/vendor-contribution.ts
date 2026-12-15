@@ -22,7 +22,11 @@ import type { z } from "zod"
 import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
 import type { TransportMode } from "@/types/connectors/adapter"
 import type { Capability } from "@/types/connectors/capability"
-import type { NormalizedInboundEvent, ParsedConversationKey } from "@/types/connectors/event"
+import type {
+  ConversationReference,
+  NormalizedInboundEvent,
+  ParsedConversationKey,
+} from "@/types/connectors/event"
 import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
 import type { RunProjectionSnapshot } from "@/types/execution/run"
 import type { IdentityPrincipalLinks } from "@/types/modules/ports/identity-principal-links"
@@ -257,6 +261,8 @@ export interface ConnectorVendorContribution {
   readonly platform: string
   /** Static channel capabilities, read without building an adapter. */
   readonly capabilities?: readonly Capability[]
+  /** The adapter reports delivered parts and skips those checkpoints on retry. */
+  readonly resumesMultipart?: boolean
   /** Build the live adapter for a persisted row. */
   buildAdapter?(row: AdapterInstanceRow): Promise<PlatformAdapter>
   /** Load the probe that confirms an adapter's own identity at start and on demand. */
@@ -324,6 +330,8 @@ export interface ConnectorVendorContribution {
   ): Promise<MessageSegment>
   /** The agent-run reply (`runtime.ts`). */
   readonly reply?: {
+    /** A streamed reply can accept typed controls without a platform message ID. */
+    acceptsStreamControl?(conversation: ConversationReference): boolean
     /** The turn's locale from the asker's message and the app language. */
     turnLocale?(text: string, language: string | undefined): Promise<string>
     /** Whether the run's presentation title is the message's first line. */

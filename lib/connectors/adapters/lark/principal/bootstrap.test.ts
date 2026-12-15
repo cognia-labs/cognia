@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { getFeishuPrincipal, getFeishuTenant, upsertFeishuTenant } from "@/lib/db/feishu-principals"
 import type { PlatformIdentityRow } from "@/lib/db/connector-types"
 import type { AuditEntry } from "@/types/connectors/audit"
@@ -52,15 +52,8 @@ function deps(identities: PlatformIdentityRow[]) {
 }
 
 describe("bootstrapFeishuRegistry", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("does nothing when the registry flag is off", async () => {
     const { overrides } = deps([identity({})])

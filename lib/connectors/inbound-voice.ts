@@ -20,7 +20,7 @@
  *    on failure.
  */
 
-import { withTimeout } from "@cognia/primitives/with-timeout"
+import { TimeoutError, withTimeout } from "@cognia/primitives/with-timeout"
 import { buildProviderOperationProfile } from "@cognia/provider-core/operations/capability-matrix"
 import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import { builtInTranscriptionModels } from "@cognia/provider-types/transcription-models"
@@ -212,6 +212,7 @@ export async function maybeTranscribeInboundVoiceSegments(
 
     let audioBytes = payload.bytes
     let audioMime = payload.mimeType
+    const controller = new AbortController()
 
     try {
       // SILK (QQ/WeChat) is not accepted directly by Whisper/cloud ASR endpoints;
@@ -230,16 +231,19 @@ export async function maybeTranscribeInboundVoiceSegments(
         deps.executor.execute<
           { model: string; audio: { bytes: Uint8Array; mimeType?: string } },
           { text: string }
-        >({
-          operationId: "transcription.create",
-          providerId: target.providerId,
-          scopes: ["provider:invoke"],
-          surface: "renderer",
-          input: {
-            model: target.modelId,
-            audio: { bytes: audioBytes, mimeType: audioMime },
+        >(
+          {
+            operationId: "transcription.create",
+            providerId: target.providerId,
+            scopes: ["provider:invoke"],
+            surface: "renderer",
+            input: {
+              model: target.modelId,
+              audio: { bytes: audioBytes, mimeType: audioMime },
+            },
           },
-        }),
+          { signal: controller.signal }
+        ),
         timeoutMs,
         "inbound-voice-transcription"
       )
@@ -271,6 +275,7 @@ export async function maybeTranscribeInboundVoiceSegments(
         })
       )
     } catch (error) {
+      if (error instanceof TimeoutError) controller.abort(error)
       deps.onError?.({ error })
     }
   }

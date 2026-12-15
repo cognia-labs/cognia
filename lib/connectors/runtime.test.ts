@@ -1093,6 +1093,7 @@ describe("installRuntime — ai-run (happy path)", () => {
     const event = makeEvent({ messageId: `${target}-${kind}-preparing` })
     await callHandler(event, "manual-store")
     const source = await getDb().messages.where("platformMessageId").equals(event.messageId).first()
+    expect(source?.platformConversationKey).toBe(event.conversationKey)
     await upsertByConversationKey({
       conversationKey: event.conversationKey,
       sessionId: source!.sessionId,
@@ -1254,6 +1255,7 @@ describe("installRuntime — ai-run (happy path)", () => {
     })
     await callHandler(event, "ai-run")
     const row = await readForResolution("telegram:adapter_sla:chat_first")
+    expect(row?.slaInboundMessageId).toBe(event.messageId)
     expect(row?.nextResponseDueAt).toBe(1_000_000 + 20 * 60_000)
 
     // Second inbound: the session exists, so the runtime does not re-stamp
@@ -2027,9 +2029,48 @@ describe("installRuntime — ai-run (streamReply weaving)", () => {
       },
     })
     expect(jobs[0].request.metadata.streamKey).toEqual(expect.any(String))
-    expect(await getDb().executionRunBindings.count()).toBe(0)
+    expect(await getDb().executionRunBindings.toArray()).toMatchObject([
+      {
+        recipientUserId: event.sender.remoteUserId,
+        deliveryMode: "final-only",
+        presentationState: { replyStreamKey: jobs[0].request.metadata.streamKey },
+      },
+    ])
     expect(h.cancelStreamReply).not.toHaveBeenCalled()
   })
+
+  it.each(["throws", "returns"])(
+    "stops a live QQ C2C capture when the interrupted provider %s",
+    async (outcome) => {
+      const { installExecutionRunControlHandlers } =
+        await import("@/lib/execution/control-handlers")
+      const { maybeHandleRunControlFollowUp } = await import("./follow-up-control")
+      const handlers = installExecutionRunControlHandlers()
+      const event = qqEvent()
+      let reason: unknown
+      const harness = qqStreamHarness(async (_sid, _content, _opts, cap) => {
+        await cap?.onPartial?.("Working")
+        await maybeHandleRunControlFollowUp(
+          { ...event, messageId: "stop-control", plainText: "/stop" },
+          { id: event.adapterId, settings: {} } as AdapterInstanceRow
+        )
+        reason = cap?.signal?.reason
+        if (outcome === "returns") return { text: "Late result", messageId: "after-stop" }
+        throw new Error("capture stopped")
+      })
+      try {
+        await callHandler(event, "ai-run")
+        expect(reason).toBe("execution_run_stopped")
+        expect(harness.cancelStreamReply).toHaveBeenCalledTimes(1)
+        const jobs = await getDb().outboundQueue.toArray()
+        expect(jobs.map((job) => job.idempotencyKey)).toEqual([
+          "run-follow-up:stop-control:stopped",
+        ])
+      } finally {
+        handlers.dispose()
+      }
+    }
+  )
 
   it.each(["draft", "group"])("keeps QQ %s captures final-only", async (kind) => {
     const h = qqStreamHarness(async (_sid, _content, _opts, cap) => {
@@ -2598,6 +2639,36 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
     }
   )
 
+  it("records execution drift on the new attempt and leaves the terminal origin immutable", async () => {
+    const event = makeEvent({ conversationKey: "telegram:adapter_1:drift", messageId: "drift" })
+    await callHandler(event, "ai-run")
+    const origin = (await getDb().executionRuns.where("kind").equals("agent-turn").first())!
+    const events = await getDb().executionRunEvents.where("runId").equals(origin.id).toArray()
+    const anchor = events.find((item) => item.type === "run.started")!.payload
+      .recoveryAnchor as Record<string, unknown>
+
+    await callHandler(
+      makeEvent({
+        ...event,
+        channelData: {
+          recoveryIntent: "continue_safely",
+          dispatchIntent: "steer-replay",
+          recoveryAnchor: { ...anchor, attemptId: "changed", executionFingerprint: "different" },
+        },
+      }),
+      "ai-run"
+    )
+    expect(DEFAULT_RUN_AND_CAPTURE).toHaveBeenCalledTimes(1)
+    expect(await getDb().executionRuns.get(origin.id)).toEqual(origin)
+    expect(await getDb().executionRunEvents.where("runId").equals(origin.id).toArray()).toEqual(
+      events
+    )
+    expect(await getDb().executionRuns.get(`${origin.id}:attempt:changed`)).toMatchObject({
+      status: "recovery_required",
+      parentRunId: origin.id,
+    })
+  })
+
   it("continues a terminal run in a linked immutable journal run", async () => {
     const conversationKey = "telegram:adapter_1:chat_resume_existing_run"
     const event = makeEvent({ conversationKey, messageId: "same-message" })
@@ -2690,13 +2761,14 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
       { isTauri: false, isHeadlessHost: false },
       {
         surface: "connector",
-        policy: { executionKind: "agent" },
+        policy: { executionKind: "agent", runtimePolicy: "claude-agent-sdk" },
         identity: { runId: executionIdentityRunId, attemptId: "recovery-test" },
       }
     )
     expect(resumedExecution.executionFingerprint).toBe(
       computeExecutionFingerprint(expectedResolution.spec)
     )
+    expect(resumedExecution.executionFingerprint).toBe(firstAnchor.executionFingerprint)
     expect(restoredDecision).toEqual({
       decision: "deny",
       message: "permission denied by recovered state",
@@ -5502,6 +5574,19 @@ describe("installRuntime — ai-run Lark result card", () => {
     return seg.card.payload as CardPayload
   }
 
+  function groupFooterOf(payload: CardPayload): string {
+    const row = payload.body?.elements.find((element) => element.element_id === "footer_row")
+    expect(row).toMatchObject({
+      tag: "column_set",
+      columns: [
+        { elements: [{ element_id: "footer", content: "<at id=ou_alice></at>" }] },
+        { elements: [{ element_id: "footer_meta", content: expect.any(String) }] },
+      ],
+    })
+    const columns = row!.columns as { elements: { content: string }[] }[]
+    return columns[1].elements[0].content
+  }
+
   it.each([true, false])(
     "persists the request locale and safe first-line title with live activity %s",
     async (liveActivity) => {
@@ -5548,10 +5633,7 @@ describe("installRuntime — ai-run Lark result card", () => {
       expect(bindings).toHaveLength(liveActivity ? 1 : 0)
       if (liveActivity) expect(bindings[0].locale).toBe("zh-CN")
       const [job] = await getDb().outboundQueue.toArray()
-      const footer = cardPayloadOf(job).body?.elements.find(
-        (element) => element.element_id === "footer"
-      )
-      expect(footer?.content).toContain("用时")
+      expect(groupFooterOf(cardPayloadOf(job))).toContain("用时")
     }
   )
 
@@ -5583,7 +5665,11 @@ describe("installRuntime — ai-run Lark result card", () => {
     const payload = cardPayloadOf(job)
     expect(payload.header).toMatchObject({ title: { content: "Release" }, template: "purple" })
     expect(payload.config?.width_mode).toBe("fill")
-    expect(payload.body?.elements.some((el) => el.element_id === "footer")).toBe(false)
+    expect(
+      payload.body?.elements.some(
+        (el) => el.element_id === "footer" || el.element_id === "footer_row"
+      )
+    ).toBe(false)
   })
 
   it("ships the completed answer as a standalone Card 2.0 segment", async () => {
@@ -5603,10 +5689,9 @@ describe("installRuntime — ai-run Lark result card", () => {
     const md = elements.filter((el) => el.tag === "markdown").map((el) => String(el.content))
     expect(md).toContain("Hello back from Claude!")
 
-    // Footer: initiator at-mention + run-details link + elapsed readout.
-    const footer = String(elements.find((el) => el.element_id === "footer")?.content ?? "")
-    expect(footer).toContain("<at id=ou_alice></at>")
-    expect(footer).toContain("https://app.example.com/agent-runs?run=")
+    const footer = groupFooterOf(payload)
+    expect(footer).toContain("https://applink.feishu.cn/client/web_url/open?mode=sidebar-semi")
+    expect(footer).toContain(encodeURIComponent("https://app.example.com/agent-runs?run="))
     expect(footer).toContain("用时")
 
     // Native reply quoting is on by default in a group → the request carries

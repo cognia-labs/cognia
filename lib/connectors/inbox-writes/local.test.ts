@@ -1,12 +1,8 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
-// Dexie `delete()` + `open()` per test is well past the 5 s default hook
-// budget when the suite runs alongside the repo's heavier DB suites.
-jest.setTimeout(30_000)
 
 // The delivery gateway runs the PII gate and adapter lookups; the unit under
 // test only cares that it is called once per NON-replayed send, with the
@@ -37,7 +33,13 @@ import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
 import { getDb } from "@/lib/db/schema"
 import { createDraft } from "@/lib/db/connector-drafts"
-import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
+import {
+  enqueueOutbound,
+  markSent,
+  type EnqueueInput,
+  type OutboundEnqueueOptions,
+} from "@/lib/db/outbound-jobs"
+import type { ConnectorDraftRow } from "@/lib/db/connector-types"
 import type { ConversationReference } from "@/types/connectors/event"
 
 import {
@@ -62,49 +64,15 @@ const KEY = "telegram:tg-1:555"
 const SESSION = "s-1"
 const REF: ConversationReference = { platform: "telegram", adapterId: ADAPTER }
 
-let jobSeq = 0
-
-/** Persist the job the gateway would have written, then hand it back. */
-function fakeGateway(): void {
-  enqueueMock.mockImplementation(
-    async (input: {
-      adapterId: string
-      conversationKey: string
-      request: OutboundJobRow["request"]
-      source: OutboundJobRow["source"]
-      localMessage?: import("@cognia/agent-config-types").StoredMessage
-    }) => {
-      const now = Date.now()
-      const row: OutboundJobRow = {
-        id: `job-${++jobSeq}`,
-        adapterId: input.adapterId,
-        conversationKey: input.conversationKey,
-        request: input.request,
-        status: "pending",
-        attempts: 0,
-        createdAt: now,
-        updatedAt: now,
-        nextAttemptAt: 0,
-        idempotencyKey: input.request.metadata.idempotencyKey,
-        source: input.source,
-      }
-      await getDb().outboundQueue.add(row)
-      if (input.localMessage)
-        await getDb().messages.put({
-          ...input.localMessage,
-          metadata: { ...input.localMessage.metadata, outboundJobId: row.id },
-        })
-      return row
-    }
-  )
-}
-
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest.clearAllMocks()
-  jobSeq = 0
-  await getDb().delete()
-  await getDb().open()
-  fakeGateway()
+  await restoreDb()
+  // Exercise the real atomic draft / transcript commit. The gateway fixtures
+  // below supply synthetic run IDs, so admission is tested separately.
+  enqueueMock.mockImplementation((input: EnqueueInput, options: OutboundEnqueueOptions) =>
+    enqueueOutbound(input, { draftApproval: options.draftApproval, slaReply: options.slaReply })
+  )
 })
 
 describe("segmentsToMessageParts", () => {
@@ -151,6 +119,32 @@ describe("sendManualReplyLocally", () => {
     segments: [{ type: "text" as const, text: "on it" }],
     idempotencyKey: "idem-1",
   }
+
+  it("attributes a typed reply to the inbound occurrence seen at enqueue", async () => {
+    await getDb().conversationOverrides.put({
+      id: "due",
+      conversationKey: KEY,
+      sessionId: SESSION,
+      nextResponseDueAt: 20,
+      slaInboundMessageId: "inbound",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await sendManualReplyLocally(input)
+    expect(enqueueMock.mock.calls[0][1].slaReply).toEqual({
+      conversationKey: KEY,
+      messageId: "inbound",
+    })
+    await sendManualReplyLocally({
+      ...input,
+      idempotencyKey: "old",
+      replyTo: { messageId: "previous" },
+    })
+    expect(enqueueMock.mock.calls[1][1].slaReply).toEqual({
+      conversationKey: KEY,
+      messageId: "previous",
+    })
+  })
 
   it("preserves internal reply and template metadata without including it in the platform request", async () => {
     const messageMetadata = {
@@ -319,6 +313,39 @@ describe("approveDraftLocally", () => {
 
   it("throws a typed error for an unknown draft", async () => {
     await expect(approveDraftLocally("nope")).rejects.toBeInstanceOf(DraftNotFoundError)
+  })
+
+  it("attributes an edited draft to its original platform message", async () => {
+    await getDb().messages.put({
+      id: "stored",
+      sessionId: SESSION,
+      role: "user",
+      parts: [],
+      createdAt: 1,
+      platformConversationKey: KEY,
+      platformMessageId: "inbound",
+    })
+    await getDb().conversationOverrides.put({
+      id: "due",
+      conversationKey: KEY,
+      sessionId: SESSION,
+      nextResponseDueAt: 20,
+      slaInboundMessageId: "inbound",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const draft = await seedDraft({ sourceMessageId: "stored" })
+    const result = await approveDraftLocally(draft.id, {
+      segments: [{ type: "text", text: "edited reply" }],
+      binding: { adapterId: ADAPTER, conversationKey: KEY, conversationRef: REF },
+    })
+    expect((await getDb().outboundQueue.get(result.jobId))?.slaReply).toEqual({
+      conversationKey: KEY,
+      messageId: "inbound",
+    })
+    expect((await getDb().conversationOverrides.get("due"))?.nextResponseDueAt).toBe(20)
+    await markSent(result.jobId, "sent")
+    expect((await getDb().conversationOverrides.get("due"))?.nextResponseDueAt).toBeUndefined()
   })
 
   it("retains the producing run after an operator edits and approves a draft", async () => {

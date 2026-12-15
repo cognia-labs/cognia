@@ -3,14 +3,12 @@
  * Tests for the audit append helper (Task 28).
  */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { appendAudit } from "./audit"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("appendAudit", () => {
   it("writes an audit entry to connectorAudit", async () => {

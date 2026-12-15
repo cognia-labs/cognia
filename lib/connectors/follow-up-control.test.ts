@@ -4,7 +4,6 @@ import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import {
   FOLLOW_UP_CONTROL_RECOVERY_REASON,
   LarkFollowUpControlDispatchError,
-  maybeHandleLarkFollowUpControl,
   maybeHandleRunControlFollowUp,
 } from "./follow-up-control"
 
@@ -147,6 +146,62 @@ describe("Lark follow-up controls", () => {
     )
   })
 
+  it("binds QQ stream control to the initiating user and still checks the actor and revision", async () => {
+    const inbound = {
+      ...event("停止"),
+      platform: "qq-official",
+      conversationRef: { platform: "qq-official", adapterId: binding.adapterId, scene: "c2c" },
+    } as NormalizedInboundEvent
+    const stream = {
+      ...binding,
+      recipientUserId: inbound.sender.remoteUserId,
+      platformMessageId: undefined,
+      presentationState: { replyStreamKey: run.id },
+    }
+    const execute = jest.fn(async () => ({ accepted: false, reason: "unauthorized" }))
+    const deps = {
+      listBindings: async () => [stream],
+      getRun: async () => run,
+      execute,
+      enqueue: jest.fn(),
+      consume: jest.fn(),
+    }
+    expect(
+      await maybeHandleRunControlFollowUp(
+        { ...inbound, conversationRef: { ...inbound.conversationRef, scene: "group" } },
+        adapter,
+        deps
+      )
+    ).toBe(false)
+    expect(
+      await maybeHandleRunControlFollowUp({ ...inbound, platform: "telegram" }, adapter, deps)
+    ).toBe(false)
+    expect(
+      await maybeHandleRunControlFollowUp(
+        { ...inbound, sender: { ...inbound.sender, remoteUserId: "other" } },
+        adapter,
+        deps
+      )
+    ).toBe(false)
+    expect(
+      await maybeHandleRunControlFollowUp(
+        { ...inbound, plainText: "stop after lunch" },
+        adapter,
+        deps
+      )
+    ).toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+    expect(await maybeHandleRunControlFollowUp(inbound, adapter, deps)).toBe(true)
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "stop",
+        expectedRevision: 4,
+        actor: expect.objectContaining({ remoteUserId: "ou-user" }),
+      }),
+      { operatorIds: ["ou-operator"] }
+    )
+    expect(deps.consume).not.toHaveBeenCalled()
+  })
   it("does not consume a refused control", async () => {
     const consume = jest.fn()
     await maybeHandleRunControlFollowUp(event("Stop"), adapter, {
@@ -162,7 +217,7 @@ describe("Lark follow-up controls", () => {
   it("authorizes a clicked localized control against the latest run revision", async () => {
     const execute = jest.fn(async () => ({ accepted: true }))
     const consume = jest.fn(async () => undefined)
-    const handled = await maybeHandleLarkFollowUpControl(event("停止"), adapter, {
+    const handled = await maybeHandleRunControlFollowUp(event("停止"), adapter, {
       now: () => 500,
       listBindings: async () => [binding],
       getRun: async () => run,
@@ -187,7 +242,7 @@ describe("Lark follow-up controls", () => {
   it("renders status without invoking a state-changing control", async () => {
     const enqueue = jest.fn(async () => undefined as unknown as OutboundJobRow)
     const execute = jest.fn()
-    const handled = await maybeHandleLarkFollowUpControl(event("View status"), adapter, {
+    const handled = await maybeHandleRunControlFollowUp(event("View status"), adapter, {
       now: () => 500,
       listBindings: async () => [binding],
       getRun: async () => run,
@@ -215,7 +270,7 @@ describe("Lark follow-up controls", () => {
   it("accepts controls in a managed thread with the same actor authorization", async () => {
     const execute = jest.fn(async () => ({ accepted: true }))
     const threadKey = "lark:lark-1:chat-1:om-root"
-    const handled = await maybeHandleLarkFollowUpControl(
+    const handled = await maybeHandleRunControlFollowUp(
       {
         ...event("停止"),
         channel: { id: "chat-1", kind: "thread" },
@@ -252,9 +307,9 @@ describe("Lark follow-up controls", () => {
       consume: jest.fn(async () => undefined),
       enqueue: jest.fn(),
     }
-    await expect(maybeHandleLarkFollowUpControl(event("Stop"), adapter, deps)).resolves.toBe(false)
+    await expect(maybeHandleRunControlFollowUp(event("Stop"), adapter, deps)).resolves.toBe(false)
     await expect(
-      maybeHandleLarkFollowUpControl(
+      maybeHandleRunControlFollowUp(
         { ...event("Stop"), channel: { id: "chat-1", kind: "thread" } },
         adapter,
         { ...deps, now: () => 500 }
@@ -264,7 +319,7 @@ describe("Lark follow-up controls", () => {
 
   it("marks a matched control failure so the bus never routes its label as an AI prompt", async () => {
     await expect(
-      maybeHandleLarkFollowUpControl(event("Stop"), adapter, {
+      maybeHandleRunControlFollowUp(event("Stop"), adapter, {
         now: () => 500,
         listBindings: async () => [binding],
         getRun: async () => run,
@@ -336,10 +391,6 @@ describe("run control is not a one-platform feature", () => {
     )
     expect(handled).toBe(false)
     expect(execute).not.toHaveBeenCalled()
-  })
-
-  it("keeps the old name working while the rename settles", () => {
-    expect(maybeHandleLarkFollowUpControl).toBe(maybeHandleRunControlFollowUp)
   })
 })
 

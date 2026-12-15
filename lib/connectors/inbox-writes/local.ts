@@ -41,7 +41,7 @@ import type {
   ConnectorDraftRow,
   OutboundJobRow,
 } from "@/lib/db/connector-types"
-import { deleteOutboundJob } from "@/lib/db/outbound-jobs"
+import { readForResolution } from "@/lib/db/conversation-overrides"
 import { getDb } from "@/lib/db/schema"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
 import type { ConversationReference } from "@/types/connectors/event"
@@ -198,6 +198,10 @@ async function persistManualReplyLocally(
   }
 
   const message = buildReplyMessage(input)
+  const messageId =
+    input.replyTo?.messageId ??
+    input.messageMetadata?.replyTo?.platformMessageId ??
+    (await readForResolution(input.conversationKey))?.slaInboundMessageId
   try {
     const job = await enqueueGoverned(
       {
@@ -214,7 +218,10 @@ async function persistManualReplyLocally(
         source: "manual",
         personalContext: explicitHostPersonalSinkContext("typed-send"),
       },
-      { executionContext: { sessionId: input.sessionId, localAuthorization } }
+      {
+        executionContext: { sessionId: input.sessionId, localAuthorization },
+        ...(messageId ? { slaReply: { conversationKey: input.conversationKey, messageId } } : {}),
+      }
     )
     // The gateway writes the transcript row inside its job transaction, not
     // through `persistMessages`, so the Inbox preview has to be stamped here
@@ -279,9 +286,8 @@ export interface ApproveDraftLocallyOptions {
   /** Edited segments; defaults to the draft's own. */
   segments?: MessageSegment[]
   /**
-   * Fallback delivery binding for drafts without an `outboundPreview` (every
-   * `draft-prepare` route draft today — `runtime.ts:createDraft` never sets a
-   * preview). Resolved from the draft's session when omitted.
+   * Fallback delivery binding for drafts without an `outboundPreview`.
+   * Resolved from the draft's session when omitted.
    */
   binding?: {
     adapterId: string
@@ -782,6 +788,10 @@ async function persistDraftApprovalLocally(
         }
       : resolved.request
 
+  const sourceId = draft.sourceMessageId ?? request.metadata.sourceMessageId
+  const source = sourceId ? await getDb().messages.get(sourceId) : undefined
+  const messageId =
+    source?.platformConversationKey === draft.conversationKey ? source.platformMessageId : undefined
   let job: OutboundJobRow
   try {
     job = await enqueueGoverned(
@@ -804,6 +814,7 @@ async function persistDraftApprovalLocally(
           localAuthorization,
         },
         draftApproval: { draftId },
+        ...(messageId ? { slaReply: { conversationKey: draft.conversationKey, messageId } } : {}),
       }
     )
   } catch (error) {
@@ -821,45 +832,6 @@ async function persistDraftApprovalLocally(
       }
     }
     throw error
-  }
-
-  // Production `enqueueOutboundMany` transitions `connectorDrafts` in the same
-  // IndexedDB transaction as `outboundQueue.bulkAdd` (F12). Unit tests that
-  // mock `enqueueGoverned` skip `enqueueOutboundMany`, so finalize here if the
-  // row is still `pending`.
-  const afterEnqueue = await getDraft(draftId)
-  if (afterEnqueue?.status === "pending") {
-    if (isDraftExpired(afterEnqueue)) {
-      await deleteOutboundJob(job.id)
-      await expireDraftIfDue(draftId)
-      throw new DraftExpiredError(draftId)
-    }
-    const transitioned = await approveDraft(draftId, { approvedJobId: job.id })
-    if (!transitioned) {
-      const latest = await getDraft(draftId)
-      if (latest?.status === "approved") {
-        const winnerJob = await findApprovedDraftJob(latest, previewKey)
-        if (winnerJob && winnerJob.id !== job.id) {
-          await deleteOutboundJob(job.id)
-        }
-        const resolvedWinner = winnerJob ?? job
-        const postApproval = await executeDispatchPostApprovalAction(latest, undefined)
-        return {
-          draftId,
-          jobId: resolvedWinner.id,
-          deliveryStatus: resolvedWinner.status,
-          alreadyApproved: true,
-          ...(postApproval ?? {}),
-        }
-      }
-      await deleteOutboundJob(job.id)
-      if (latest?.status === "expired") throw new DraftExpiredError(draftId)
-      throw new DraftApprovalConflictError(draftId, latest?.status ?? "rejected")
-    }
-  } else if (afterEnqueue && afterEnqueue.status !== "approved") {
-    await deleteOutboundJob(job.id)
-    if (afterEnqueue.status === "expired") throw new DraftExpiredError(draftId)
-    throw new DraftApprovalConflictError(draftId, afterEnqueue.status)
   }
 
   // D12-03, O2, ADV08: Execute deferred post-approval action (e.g.

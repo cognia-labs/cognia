@@ -326,7 +326,11 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
         resp.status === 429 ? parseRetryAfterMs(resp.headers, resp.body) : undefined
       )
     }
-    return resp.body ? JSON.parse(resp.body) : null
+    try {
+      return resp.body ? JSON.parse(resp.body) : null
+    } catch {
+      throw new DiscordApiError("Discord API returned malformed JSON", resp.status)
+    }
   }
 
   async function start(ctx: AdapterContext): Promise<void> {
@@ -394,101 +398,103 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
         for await (const dispatch of client.dispatches) {
           if (signal.aborted) break
 
-          // Refresh selfId from READY (captured in client.selfId)
-          if (client.selfId && !selfId) {
-            selfId = client.selfId
-          }
-
-          // INTERACTION_CREATE (components / modal_submit) flows through
-          // the ConnectorBus callback channel — `dispatchConnectorCallback`
-          // dedups via namespace="callback", recovers the surface binding
-          // and forwards to the a2ui-bridge MCP server.
-          if (dispatch.t === "INTERACTION_CREATE") {
-            const interaction = dispatch.d as DiscordInteraction
-
-            if (interaction.type === 2 || interaction.type === 4) {
-              const autocomplete = interaction.type === 4
-              await ackInteraction(
-                interaction.id,
-                interaction.token,
-                autocomplete ? 8 : 4,
-                autocomplete ? { choices: [] } : { content: "Request received.", flags: 64 }
-              ).catch(() => undefined)
-              const command = parseDiscordDispatch(opts.id, selfId, dispatch)
-              if (command) await emitInbound(command)
-              continue
+          try {
+            // Refresh selfId from READY (captured in client.selfId)
+            if (client.selfId && !selfId) {
+              selfId = client.selfId
             }
 
-            // Modal two-hop: a component click bound to a modal_open surface
-            // must answer with the modal (InteractionResponse type 9)
-            // synchronously — NOT a deferred ACK, and NOT dispatched to the bus
-            // (the modal submit arrives as a separate MODAL_SUBMIT interaction).
-            if (interaction.type === INTERACTION_TYPE_MESSAGE_COMPONENT) {
-              const customId = interaction.data?.custom_id
-              // Deadline-bounded: this lookup gates the 3s ACK below, and a
-              // modal can ONLY be the initial interaction response, so it
-              // must run first — but never long enough to void the ACK.
-              const binding = customId
-                ? await resolveBindingWithDeadline(opts.id, customId)
-                : undefined
-              if (binding?.kind === "modal_open" && binding.payload) {
+            // INTERACTION_CREATE (components / modal_submit) flows through
+            // the ConnectorBus callback channel — `dispatchConnectorCallback`
+            // dedups via namespace="callback", recovers the surface binding
+            // and forwards to the a2ui-bridge MCP server.
+            if (dispatch.t === "INTERACTION_CREATE") {
+              const interaction = dispatch.d as DiscordInteraction
+
+              if (interaction.type === 2 || interaction.type === 4) {
+                const autocomplete = interaction.type === 4
+                const command = parseDiscordDispatch(opts.id, selfId, dispatch)
+                if (command) await emitInbound(command)
+                await ackInteraction(
+                  interaction.id,
+                  interaction.token,
+                  autocomplete ? 8 : 4,
+                  autocomplete ? { choices: [] } : { content: "Request received.", flags: 64 }
+                ).catch(() => undefined)
+                continue
+              }
+
+              // Modal two-hop: a component click bound to a modal_open surface
+              // must answer with the modal (InteractionResponse type 9)
+              // synchronously — NOT a deferred ACK, and NOT dispatched to the bus
+              // (the modal submit arrives as a separate MODAL_SUBMIT interaction).
+              if (interaction.type === INTERACTION_TYPE_MESSAGE_COMPONENT) {
+                const customId = interaction.data?.custom_id
+                // Deadline-bounded: this lookup gates the 3s ACK below, and a
+                // modal can ONLY be the initial interaction response, so it
+                // must run first — but never long enough to void the ACK.
+                const binding = customId
+                  ? await resolveBindingWithDeadline(opts.id, customId)
+                  : undefined
+                if (binding?.kind === "modal_open" && binding.payload) {
+                  try {
+                    await ackInteraction(
+                      interaction.id,
+                      interaction.token,
+                      INTERACTION_RESPONSE_MODAL,
+                      buildDiscordModalData(
+                        customId as string,
+                        binding.payload as unknown as DiscordModalPayload
+                      )
+                    )
+                  } catch (error) {
+                    if (error instanceof DiscordA2UIValidationError) {
+                      await ackInteraction(interaction.id, interaction.token, 4, {
+                        content: error.message,
+                        flags: 64,
+                      }).catch(() => undefined)
+                    }
+                  }
+                  continue
+                }
+              }
+
+              const callback = parseDiscordInteraction(opts.id, selfId, dispatch)
+              if (callback) {
+                lastActivityAt = Date.now()
+                if ((await getBus().dispatchConnectorCallback(callback)) === "retry")
+                  throw new Error("Discord callback awaiting durable admission")
+              }
+              // Only acknowledge interactions after callback acceptance.
+              if (
+                interaction.type === INTERACTION_TYPE_MESSAGE_COMPONENT ||
+                interaction.type === INTERACTION_TYPE_MODAL_SUBMIT
+              ) {
                 try {
                   await ackInteraction(
                     interaction.id,
                     interaction.token,
-                    INTERACTION_RESPONSE_MODAL,
-                    buildDiscordModalData(
-                      customId as string,
-                      binding.payload as unknown as DiscordModalPayload
-                    )
+                    interaction.type === INTERACTION_TYPE_MODAL_SUBMIT && !interaction.message
+                      ? 4
+                      : INTERACTION_RESPONSE_DEFERRED_UPDATE,
+                    interaction.type === INTERACTION_TYPE_MODAL_SUBMIT && !interaction.message
+                      ? { content: "Submission received.", flags: 64 }
+                      : undefined
                   )
-                } catch (error) {
-                  if (error instanceof DiscordA2UIValidationError) {
-                    await ackInteraction(interaction.id, interaction.token, 4, {
-                      content: error.message,
-                      flags: 64,
-                    }).catch(() => undefined)
-                  }
+                } catch {
+                  // The callback is already durable.
                 }
-                continue
               }
+              continue
             }
 
-            // ACK component clicks / modal submits within Discord's 3s window
-            // so the user never sees "This interaction failed". The assistant's
-            // reply then flows through the normal bus → AI-loop → send path as
-            // a channel message (unified with every other platform — no
-            // interaction-token threading into `send`).
-            if (
-              interaction.type === INTERACTION_TYPE_MESSAGE_COMPONENT ||
-              interaction.type === INTERACTION_TYPE_MODAL_SUBMIT
-            ) {
-              try {
-                await ackInteraction(
-                  interaction.id,
-                  interaction.token,
-                  interaction.type === INTERACTION_TYPE_MODAL_SUBMIT && !interaction.message
-                    ? 4
-                    : INTERACTION_RESPONSE_DEFERRED_UPDATE,
-                  interaction.type === INTERACTION_TYPE_MODAL_SUBMIT && !interaction.message
-                    ? { content: "Submission received.", flags: 64 }
-                    : undefined
-                )
-              } catch {
-                // best-effort — still dispatch the callback below
-              }
+            const event = parseDiscordDispatch(opts.id, selfId, dispatch)
+            if (event) {
+              await emitInbound(event)
             }
-            const callback = parseDiscordInteraction(opts.id, selfId, dispatch)
-            if (callback) {
-              lastActivityAt = Date.now()
-              await getBus().dispatchConnectorCallback(callback)
-            }
-            continue
-          }
-
-          const event = parseDiscordDispatch(opts.id, selfId, dispatch)
-          if (event) {
-            await emitInbound(event)
+          } catch {
+            setHealth("degraded", "Discord dispatch was not accepted, resuming gateway")
+            client.retryDispatch()
           }
         }
         if (!stopCalled) {

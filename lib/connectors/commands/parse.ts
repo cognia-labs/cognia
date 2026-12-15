@@ -61,3 +61,44 @@ export function parseControlCommand(plainText: string): ParsedControlCommand {
 export function isReadonlyCommand(name: ControlCommandName): boolean {
   return READONLY_COMMANDS.has(name)
 }
+
+const SAFETY_GOAL_SUBCOMMANDS = new Set(["stop", "pause", "cancel", "clear", "off"])
+const SAFETY_MODE_SUBCOMMANDS = new Set(["silent", "manual", "draft", "off", "observe"])
+const SAFETY_AUTOMATION_SUBCOMMANDS = new Set(["pause", "cancel", "stop", "off"])
+const SAFETY_AGENT_SUBCOMMANDS = new Set(["off", "stop", "close"])
+const SAFETY_TARGET_OFF_SUBCOMMANDS = new Set(["off", "stop"])
+const BARE_STOP_RE = /^\/?(stop|cancel|停止|取消)$/i
+
+/**
+ * W04: Safety and lifecycle stop/pause/mute/handoff commands sent by a human
+ * during an outage must NEVER be downgraded to `history_only` by the catch-up
+ * age cutoff, execution cap, or topic expiry.
+ */
+export function isSafetyControlCommand(plainText: string): boolean {
+  const trimmed = plainText.trim()
+  if (!trimmed) return false
+  if (BARE_STOP_RE.test(trimmed)) return true
+  const parsed = parseControlCommand(trimmed)
+  if (parsed.kind === "unknown") {
+    return parsed.name === "stop" || parsed.name === "cancel"
+  }
+  if (parsed.kind !== "known") return false
+  const head = parsed.arg.split(/\s+/)[0]?.toLowerCase() ?? ""
+  switch (parsed.name) {
+    case "goal":
+      return SAFETY_GOAL_SUBCOMMANDS.has(head)
+    case "mode":
+      return SAFETY_MODE_SUBCOMMANDS.has(head)
+    case "automation":
+      return SAFETY_AUTOMATION_SUBCOMMANDS.has(head)
+    case "agent":
+      return SAFETY_AGENT_SUBCOMMANDS.has(head)
+    case "team":
+    case "workflow":
+      return SAFETY_TARGET_OFF_SUBCOMMANDS.has(head)
+    case "handoff":
+      return true
+    default:
+      return false
+  }
+}

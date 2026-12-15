@@ -91,6 +91,7 @@ async function runOnce(conversations: number): Promise<BenchmarkSample> {
   const adapterId = "benchmark-adapter"
   await seedAdapter(adapterId)
   const wireOrder: number[] = []
+  const boundary: number[] = []
   let resolveWireComplete!: () => void
   const wireComplete = new Promise<void>((resolve) => {
     resolveWireComplete = resolve
@@ -124,6 +125,8 @@ async function runOnce(conversations: number): Promise<BenchmarkSample> {
           `[connector-benchmark] conversations=${conversations} sent=${wireOrder.length}`
         )
       }
+      if (conversations === 1 && wireOrder.length >= 127 && wireOrder.length <= 130)
+        boundary.push(performance.now() - startedAt)
       if (wireOrder.length === JOB_COUNT) resolveWireComplete()
       active -= 1
       return { ok: true, platformMessageId: request.metadata.idempotencyKey }
@@ -151,7 +154,6 @@ async function runOnce(conversations: number): Promise<BenchmarkSample> {
   const runner = startOutboundRunner({
     adapters: new Map([[adapterId, adapter]]),
     signal: controller.signal,
-    pollIntervalMs: 1,
     jitter: () => 0,
     onSchedulerState: (state) => schedulerStates.push(state),
   })
@@ -178,6 +180,11 @@ async function runOnce(conversations: number): Promise<BenchmarkSample> {
   expect(new Set(wireOrder).size).toBe(JOB_COUNT)
   if (conversations === 1) {
     expect(wireOrder).toEqual(Array.from({ length: JOB_COUNT }, (_, index) => index))
+    if (boundary.length >= 3)
+      console.info("[connector-benchmark] sends 127–130", {
+        boundary,
+        gapMs: boundary[2] - boundary[1],
+      })
   }
   expect(maxActive).toBeLessThanOrEqual(MAX_ACTIVE_PLATFORM_SENDS)
   expect(Math.max(...schedulerStates.map((state) => state.activeSends))).toBeLessThanOrEqual(
@@ -216,7 +223,7 @@ benchmarkDescribe("connector outbound benchmark", () => {
   beforeAll(fixture.initialize)
   afterAll(fixture.dispose)
 
-  it("runs 1,000-job single- and multi-conversation fixtures over 20 warm samples", async () => {
+  it("compares single- and multi-conversation fixtures with the default idle deadline", async () => {
     const result: BenchmarkBaseline = {
       oneConversation: await runScenario(1),
       thousandConversations: await runScenario(JOB_COUNT),

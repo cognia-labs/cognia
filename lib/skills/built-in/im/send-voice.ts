@@ -61,8 +61,8 @@ const skill: BuiltInSkill<typeof schema> = {
     ctx.signal?.throwIfAborted()
     const { synthesizeConnectorVoice } = await import("@/lib/connectors/voice")
     const { adapter, target, characterId } = await targetOf(args.conversationKey)
-    const { getCharacter } = await import("@/lib/db/characters")
-    const character = characterId ? await getCharacter(characterId) : undefined
+    const { resolveCharacterById } = await import("@/lib/db/characters")
+    const character = characterId ? await resolveCharacterById(characterId) : undefined
     const voice = await synthesizeConnectorVoice({
       adapter,
       target: target.conversationRef,

@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getChatSurface } from "@/lib/db/lark-chat-surfaces"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { reconcileGroupMenuSurface } from "./group-menu"
@@ -111,14 +110,8 @@ describe("reconcileGroupMenuSurface", () => {
     }
   )
 
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("skips when larkGroupMenu is off (chat-tab flag does not leak over)", async () => {
     const d = deps({

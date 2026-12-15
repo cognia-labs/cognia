@@ -2,10 +2,10 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { useImRoomTeam } from "./use-im-room-team"
 
@@ -21,9 +21,9 @@ const group = (scopeKind: "group" | "private" = "group") =>
 const character = (id: string, name: string) =>
   ({ id, name, avatarColor: "x", systemPrompt: "", createdAt: 0, updatedAt: 0 }) as never
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   await getDb().characters.bulkPut([character("c-ana", "Ana"), character("c-ben", "Ben")])
   await getDb().teams.put({
     id: "ct-1",

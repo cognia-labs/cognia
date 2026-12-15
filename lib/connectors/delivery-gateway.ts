@@ -868,7 +868,9 @@ export class ConnectorDeliveryGateway {
             original.request,
             { request: original.request, adapter }
           )
-        await this.deliver([noticeInput], options)
+        // A refusal cannot transfer the original claim, approve a draft,
+        // settle a card, or count as a response to the inbound message.
+        await this.deliver([noticeInput], { signal: options?.signal })
         throw new ConnectorDeliveryDeniedError(original.source, "personal")
       }
       prepared.push({

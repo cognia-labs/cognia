@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { PlatformAdapter } from "@/types/connectors/adapter"
 import { recoverActiveConversationHistory } from "./history-recovery"
@@ -48,9 +48,9 @@ function event(
 }
 
 describe("active conversation history recovery", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await getDb().connectorConversationStates.put({
       conversationKey: TARGET.address.conversationKey,
       adapterId: "lk-1",
@@ -64,9 +64,63 @@ describe("active conversation history recovery", () => {
     })
   })
 
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+  it("advances independent rooms in parallel without rolling back a newer checkpoint", async () => {
+    const table = getDb().connectorConversationStates
+    const key = TARGET.address.conversationKey
+    const first = (await table.get(key))!
+    await table.put({
+      ...first,
+      conversationKey: key + "2",
+      deliveryTarget: { ...TARGET, address: { ...TARGET.address, conversationKey: key + "2" } },
+    })
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fetchHistoryPage = jest.fn(async (target: typeof TARGET) => {
+      if (target.address.conversationKey === key) await blocked
+      return { events: [event("recent", 90_000, target.address.conversationKey)] }
+    })
+    const work = recoverActiveConversationHistory(
+      {
+        listAdapters: () => [{ id: "lk-1", fetchHistoryPage } as unknown as PlatformAdapter],
+        dispatchBackfilledInbound: async () => "executed",
+      },
+      { now: 100_000 }
+    )
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const calls = fetchHistoryPage.mock.calls.length
+    await table.update(key, {
+      historyCursor: { afterTimestamp: 120_000 },
+      recoveryCursor: { afterTimestamp: 110_000 },
+    })
+    release()
+    await work
+    expect(calls).toBe(2)
+    expect(await table.get(key)).toMatchObject({
+      historyCursor: { afterTimestamp: 120_000 },
+      recoveryCursor: { afterTimestamp: 110_000 },
+    })
+  })
+
+  it("continues after 20 pages without resetting the per-room execution budget", async () => {
+    let n = 0
+    const fetchHistoryPage = async () => ({
+      events: [event("page-" + ++n, 40_000 + n)],
+      ...(n < 21 ? { nextCursor: { kind: "timestamp", pageToken: String(n) } } : {}),
+    })
+    const result = await recoverActiveConversationHistory(
+      {
+        listAdapters: () => [{ id: "lk-1", fetchHistoryPage } as unknown as PlatformAdapter],
+        dispatchBackfilledInbound: async () => "executed",
+      },
+      { now: 100_000, executionLimit: 1 }
+    )
+    expect(result).toEqual({ conversations: 1, executed: 1, historyOnly: 20 })
+    expect(
+      (await getDb().connectorConversationStates.get(TARGET.address.conversationKey))
+        ?.recoveryCursor
+    ).toEqual({ afterTimestamp: 40_021 })
   })
 
   it("uses the persisted target, filters scope, executes up to the limit, and checkpoints time", async () => {

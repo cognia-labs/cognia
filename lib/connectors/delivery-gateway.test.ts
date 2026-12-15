@@ -6,7 +6,11 @@ import { outboundReceipt } from "@/lib/policy/action-review/outbound-receipt"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
-import { subscribeOutboundEnqueued, type EnqueueInput } from "@/lib/db/outbound-jobs"
+import {
+  enqueueOutbound,
+  subscribeOutboundEnqueued,
+  type EnqueueInput,
+} from "@/lib/db/outbound-jobs"
 import type {
   DeliveryDecision,
   DeliveryReceipt,
@@ -121,6 +125,39 @@ function gatewayWith(overrides: Partial<ConnectorDeliveryGatewayDependencies> = 
   }
   return { gateway: new ConnectorDeliveryGateway(deps), deps }
 }
+
+it("queues a fixed notice without claiming the rejected reroute or its SLA", async () => {
+  const db = getDb()
+  const original = rowFor(input("manual"))
+  await db.outboundQueue.add({ ...original, status: "sending", claimedAt: 123 })
+  let first = true
+  const { gateway } = gatewayWith({
+    persistOne: enqueueOutbound,
+    checkPersonal: async () => {
+      if (!first) return { outcome: "allow" }
+      first = false
+      return { outcome: "withhold", persons: [], reason: "private" }
+    },
+  })
+  await expect(
+    gateway.enqueue(
+      { ...input("manual"), source: "manual", authorization: undefined },
+      {
+        reroute: { oldJobId: original.id, claimedAt: 123, mechanism: "failover", message: "retry" },
+        slaReply: { conversationKey: original.conversationKey, messageId: "inbound" },
+      }
+    )
+  ).rejects.toMatchObject({ code: CONNECTOR_DELIVERY_DENIED_CODE })
+  const after = await db.outboundQueue.get(original.id)
+  expect(after?.status).toBe("sending")
+  expect(after?.reroutedToJobId).toBeUndefined()
+  const notice = await db.outboundQueue
+    .where("idempotencyKey")
+    .equals("idem-manual:personal-notice")
+    .first()
+  expect(notice?.status).toBe("pending")
+  expect(notice?.slaReply).toBeUndefined()
+})
 
 it("keeps the Host run through immediate sends and denies private content before policy approval", async () => {
   const checkPersonal = jest.fn(async () => ({

@@ -5,10 +5,10 @@
  * pipeline tests (`bus.runtime.test.ts`) cover all other steps.
  */
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { waitFor } from "@testing-library/react"
 import { dispatchConnectorInboundToBots } from "@/lib/bot/sources/connector-inbound"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { getBus, __resetBusForTesting } from "./bus"
 import { __resetPruneCounterForTesting } from "./dedup"
@@ -107,12 +107,13 @@ it("uses common delivery capabilities before forwarding any provider's explicit 
   expect(adapter.streamReply).toHaveBeenCalledWith(req)
 })
 
-// 30s hook budget: the first cold open of the full schema (100+ Dexie
-// versions) can exceed jest's default 5s under parallel suite load.
+// Inbound jobs can outlive dispatch. Give each bus a separate DB lifetime.
+const fixture = createRecreatedDbTestFixture({ seeded: false })
+beforeAll(fixture.initialize)
+afterAll(fixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   __resetBusForTesting()
+  await fixture.restore()
   __resetPruneCounterForTesting()
   dispatchTriggerMock.mockReset()
   findMatchingWorkflowsMock.mockReset()

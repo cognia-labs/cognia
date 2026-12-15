@@ -1828,3 +1828,26 @@ describe("verified Host-owner cross-channel continuation (F8)", () => {
     expect(h2.enqueued.at(-1)?.text).toContain("⚠️")
   })
 })
+
+it("correlates a new session and its durable reply to the inbound occurrence", async () => {
+  const h = harness()
+  const enqueue = jest.fn(h.deps.enqueue!)
+  const audit = jest.fn(h.deps.audit!)
+  await maybeHandleControlCommand(
+    makeEvent({ plainText: "/new" }),
+    makeAdapter(),
+    undefined,
+    RESOLVED,
+    { ...h.deps, enqueue, audit, inboundJobId: "job" }
+  )
+  expect(enqueue).toHaveBeenCalledWith(
+    expect.objectContaining({
+      request: expect.objectContaining({ metadata: { idempotencyKey: "command:job:0" } }),
+    })
+  )
+  expect(audit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      fields: expect.objectContaining({ inboundJobId: "job", sessionId: "new-0" }),
+    })
+  )
+})

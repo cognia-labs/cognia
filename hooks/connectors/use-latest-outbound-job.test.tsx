@@ -2,9 +2,9 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
 import { useLatestOutboundJob } from "./use-latest-outbound-job"
 
@@ -29,11 +29,8 @@ function job(overrides: Partial<OutboundJobRow> & { id: string }): OutboundJobRo
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("useLatestOutboundJob", () => {
   it("returns null when the conversation has no outbound job", async () => {
@@ -54,6 +51,51 @@ describe("useLatestOutboundJob", () => {
       expect(result.current?.id).toBe("new")
     })
     expect(result.current).toMatchObject({ status: "failed", lastError: "boom" })
+  })
+
+  it("tracks a paired relay over the previous success until its own Host job arrives", async () => {
+    const db = getDb()
+    await db.outboundQueue.put(job({ id: "old" }))
+    await db.messages.put({
+      id: "local",
+      sessionId: "s1",
+      role: "user",
+      parts: [],
+      createdAt: NOW + 1,
+      metadata: { relayIdempotencyKey: "new", relayState: "pending" },
+    })
+    const { result } = renderHook(() => useLatestOutboundJob("telegram:a1:123", "s1"))
+    await waitFor(() =>
+      expect(result.current).toMatchObject({ id: "local", relayState: "pending" })
+    )
+    for (const relayState of ["failed", "discarded", "uncertain", "accepted"]) {
+      await db.messages.update("local", {
+        metadata: { relayIdempotencyKey: "new", relayState },
+      })
+      await waitFor(() => expect(result.current).toMatchObject({ id: "local", relayState }))
+    }
+    // The Host job can predate the phone's local clock. Correlate it by key.
+    await db.outboundQueue.put(job({ id: "new", status: "sending", createdAt: NOW + 1 }))
+    await waitFor(() => expect(result.current).toMatchObject({ id: "new", status: "sending" }))
+  })
+
+  it("keeps Host acceptance visible when the transcript syncs before the referenced job", async () => {
+    const db = getDb()
+    await db.outboundQueue.put(job({ id: "prior" }))
+    await db.messages.put({
+      id: "authoritative",
+      sessionId: "s1",
+      role: "user",
+      parts: [],
+      createdAt: NOW + 2,
+      metadata: { outboundJobId: "host-id" },
+    })
+    const { result } = renderHook(() => useLatestOutboundJob("telegram:a1:123", "s1"))
+    await waitFor(() =>
+      expect(result.current).toMatchObject({ id: "authoritative", relayState: "accepted" })
+    )
+    await db.outboundQueue.put(job({ id: "host-id", status: "failed", createdAt: NOW + 1 }))
+    await waitFor(() => expect(result.current).toMatchObject({ id: "host-id", status: "failed" }))
   })
 
   it("ignores other conversations", async () => {

@@ -2,11 +2,10 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { settleApprovalCard } from "./approval-card-state"
 import { buildLarkClosedApprovalSegment } from "@/lib/connectors/adapters/lark/approval-card"
 import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
-import { settleOrCancelOutboundCardJob, waitForOutboundTerminal } from "@/lib/db/outbound-jobs"
+import { settleOrCancelOutboundCardJob } from "@/lib/db/outbound-jobs"
 import { appendAudit } from "@/lib/connectors/audit"
 jest.mock("@/lib/connectors/delivery-gateway", () => ({ enqueueGoverned: jest.fn() }))
 jest.mock("@/lib/db/outbound-jobs", () => ({
-  waitForOutboundTerminal: jest.fn(),
   settleOrCancelOutboundCardJob: jest.fn(),
 }))
 jest.mock("@/lib/connectors/audit", () => ({ appendAudit: jest.fn(async () => undefined) }))
@@ -70,7 +69,7 @@ it("W03: cancels an unsent card job or defers an in-flight card without waiting 
 })
 it("uses callback message identity without waiting for delivery", async () => {
   await settleApprovalCard({ ...input, messageId: "om-2" })
-  expect(waitForOutboundTerminal).not.toHaveBeenCalled()
+  expect(settleOrCancelOutboundCardJob).not.toHaveBeenCalled()
   expect(enqueueGoverned).toHaveBeenCalledWith(
     expect.objectContaining({ request: expect.objectContaining({ editTargetMessageId: "om-2" }) })
   )

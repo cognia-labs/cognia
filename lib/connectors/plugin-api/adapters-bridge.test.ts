@@ -15,7 +15,7 @@
  * plugin takes the kind away without taking the user's rows with it.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const mockRegisterAdapter = jest.fn()
 const mockUnregisterAdapter = jest.fn()
@@ -49,7 +49,6 @@ import {
   __resetBridgeForTesting,
 } from "./adapters-bridge"
 import { buildPluginAdapter } from "@/lib/connectors/plugin-connector-registry"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { listAdapterInstancesByType } from "@/lib/db/adapter-instances"
 import type { PluginManifest } from "@/types/plugin/plugin"
 import type { PlatformAdapter } from "@/types/connectors"
@@ -110,10 +109,9 @@ function makeAdapter(id: string): PlatformAdapter {
   } as unknown as PlatformAdapter
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
+  await restoreDb()
   mockRegisterAdapter.mockClear()
   mockUnregisterAdapter.mockClear()
   mockDispatchInboundFull.mockClear()

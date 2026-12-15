@@ -58,7 +58,7 @@ import { computeDueAt } from "@/lib/connectors/sla"
 import { findSessionByConversationKey, findActiveSessionForConversation } from "./session-bindings"
 import { resolveImHostCapabilities, restrictQueuedImPermissions } from "./permission-resolve"
 import { upsertIdentity } from "@/lib/db/platform-identities"
-import { getCharacter } from "@/lib/db/characters"
+import { resolveCharacterById } from "@/lib/db/characters"
 import { getDb } from "@/lib/db/schema"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
 import { recordAndCheckInbound, isRecordedInbound } from "./dedup"
@@ -108,7 +108,7 @@ import {
   LarkFollowUpControlDispatchError,
   maybeHandleRunControlFollowUp,
 } from "./follow-up-control"
-import { parseControlCommand } from "./commands/parse"
+import { parseControlCommand, isSafetyControlCommand } from "./commands/parse"
 import { parseConversationKey } from "@/types/connectors/event"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { inspectConnectorEvent, inspectConnectorText } from "./content-safety"
@@ -126,12 +126,12 @@ import {
   markConnectorInboundJobHistoryOnly,
   markConnectorInboundJobRecoveryRequired,
   recoverStaleConnectorInboundJobs,
-  retryConnectorInboundJobFromStart,
   stampConnectorInboundJobPrincipal,
   updateConnectorInboundJobPayload,
   recordConnectorInboundRecall,
   findConnectorInboundMutation,
   recordConnectorInboundEdit,
+  recordTelegramAlbumEdit,
   listConnectorInboundMutationJobs,
   acknowledgeConnectorInboundMutation,
 } from "@/lib/db/connector-inbound-jobs"
@@ -185,6 +185,10 @@ import {
 import { safeStableActivityId } from "@/lib/execution/run-activity"
 import { invalidatePersistSnapshot, stampSessionLastMessage } from "@/lib/db/messages"
 import { assertLocalMutationAllowed } from "@/lib/collab/shared-session-access"
+
+function inboundTenant(event: NormalizedInboundEvent): string | undefined {
+  return (event.channelData?.identityScope as { tenantKey?: string } | undefined)?.tenantKey
+}
 
 export interface BusInboundHandler {
   (event: NormalizedInboundEvent): Promise<void>
@@ -274,6 +278,8 @@ const RATE_BUCKET_WINDOW_MS = 60_000
  * of queueing unboundedly.
  */
 const MAX_TURN_QUEUE_DEPTH = 100
+const MAX_PREPARING_CONVERSATIONS = 64
+const MAX_PREPARING_PER_ADAPTER = 16
 const TURN_OVERFLOW_NOTICE_COOLDOWN_MS = 60_000
 const INBOUND_JOB_LEASE_MS = 20 * 60_000
 
@@ -322,6 +328,7 @@ export function registerInboundAcceptanceHook(
 }
 
 export class ConnectorBus {
+  readonly inboundLeaseOwner = `connector-bus:${crypto.randomUUID()}`
   private adapters = new Map<string, PlatformAdapter>()
   private inboundMediaEnrichers = new Map<
     string,
@@ -389,6 +396,7 @@ export class ConnectorBus {
    * enqueueing so a fast text message cannot overtake an earlier image/file
    * message in the same conversation while transport ACK stays non-blocking.
    */
+  private readonly preparing = new Map<string, { adapterId: string; depth: number }>()
   private inboundPrepQueues = new Map<string, Promise<void>>()
   /** Singleflight per-adapter history recovery sweeps (IM04). */
   private historyRecoveryInFlight = new Map<
@@ -533,6 +541,22 @@ export class ConnectorBus {
   }
 
   /**
+   * Register a best-effort inbound media enricher for an adapter so both live
+   * post-ACK delivery and crash-recovered `connectorInboundJobs` replays
+   * download platform attachments without blocking the transport ACK (F01).
+   */
+  registerInboundMediaEnricher(
+    adapterId: string,
+    enricher: (event: NormalizedInboundEvent) => Promise<void>
+  ): void {
+    this.inboundMediaEnrichers.set(adapterId, enricher)
+  }
+
+  unregisterInboundMediaEnricher(adapterId: string): void {
+    this.inboundMediaEnrichers.delete(adapterId)
+  }
+
+  /**
    * Full inbound dispatch pipeline — Task 28.
    *
    * Runs dedup → adapter lookup → override lookup → character lookup →
@@ -555,22 +579,6 @@ export class ConnectorBus {
    * that assert on turn or fan-out side-effects must
    * `await flushInboundTurns()` after dispatching.
    */
-  /**
-   * Register a best-effort inbound media enricher for an adapter so both live
-   * post-ACK delivery and crash-recovered `connectorInboundJobs` replays
-   * download platform attachments without blocking the transport ACK (F01).
-   */
-  registerInboundMediaEnricher(
-    adapterId: string,
-    enricher: (event: NormalizedInboundEvent) => Promise<void>
-  ): void {
-    this.inboundMediaEnrichers.set(adapterId, enricher)
-  }
-
-  unregisterInboundMediaEnricher(adapterId: string): void {
-    this.inboundMediaEnrichers.delete(adapterId)
-  }
-
   async dispatchInboundFull(
     event: NormalizedInboundEvent,
     options: { requireAcceptance?: boolean } = {}
@@ -667,7 +675,13 @@ export class ConnectorBus {
       ) {
         continue
       }
-      if (heldAsLeftOver(job.createdAt)) continue
+      // A new operator decision can authorize a job from an earlier boot.
+      const acceptedAt =
+        job.recoveryReason === "operator_retry_from_start" ||
+        job.recoveryReason === "operator_continue_at_safe_boundary"
+          ? job.updatedAt
+          : job.createdAt
+      if (heldAsLeftOver(acceptedAt)) continue
       try {
         await this.runInboundPipeline(job.event, job)
         resumed++
@@ -715,15 +729,7 @@ export class ConnectorBus {
    * and are not replayed because model/tool side effects may already exist.
    */
   async resumeDurableInboundJobs(
-    options: {
-      reclaimRunning?: boolean
-      /**
-       * The start's own recovery (ADR-0260 §4): while boot replays are held,
-       * repairs still run but the jobs wait for the gate, so the start that
-       * calls this is never held. A person's explicit retry omits it.
-       */
-      bootReplay?: boolean
-    } = {}
+    options: { reclaimRunning?: boolean } = {}
   ): Promise<{ resumed: number; recoveryRequired: number }> {
     // Mutation intents commit before native runtime invalidation. Repair them
     // before resuming any turn, including intents on terminal source jobs.
@@ -745,9 +751,12 @@ export class ConnectorBus {
       await acknowledgeConnectorInboundMutation(job.id, job.mutationRevision)
     }
     const recoveryRequired = options.reclaimRunning
-      ? await recoverStaleConnectorInboundJobs({ reclaimAllRunning: true })
+      ? await recoverStaleConnectorInboundJobs({
+          reclaimAllRunning: true,
+          exceptOwner: this.inboundLeaseOwner,
+        })
       : 0
-    if (options.bootReplay && !bootReplayAllowed()) {
+    if (!bootReplayAllowed()) {
       void whenBootReplayAllowed(
         "connector-inbound",
         async () =>
@@ -759,6 +768,14 @@ export class ConnectorBus {
       return { resumed: 0, recoveryRequired }
     }
     return { resumed: await this.replayRecoverableInboundJobs(), recoveryRequired }
+  }
+
+  /** An operator decision authorizes just this job, even while boot replay is held. */
+  async resumeInboundJob(id: string): Promise<void> {
+    const job = await getDb().connectorInboundJobs.get(id)
+    if (job && (job.status === "queued" || job.status === "steering")) {
+      await this.runInboundPipeline(job.event, job)
+    }
   }
 
   /** Run every job accepted but never started, then the observers left pending. */
@@ -900,6 +917,37 @@ export class ConnectorBus {
     recoveredJob?: ConnectorInboundJobRow,
     context: { admissionNow?: number } = {}
   ): Promise<"executed" | "deduped" | "skipped" | "failed"> {
+    if ((event.kind && event.kind !== "create") || isSafetyControlCommand(event.plainText)) {
+      return this.acceptInbound(event, recoveredJob, context, true)
+    }
+    const key = event.conversationKey
+    const scope = this.preparing.get(key)
+    if (
+      scope
+        ? scope.depth >= MAX_TURN_QUEUE_DEPTH
+        : this.preparing.size >= MAX_PREPARING_CONVERSATIONS ||
+          Array.from(this.preparing.values()).filter((s) => s.adapterId === event.adapterId)
+            .length >= MAX_PREPARING_PER_ADAPTER
+    ) {
+      if (recoveredJob) this.scheduleStrandedJobSweep()
+      throw new Error("Inbound preparation capacity reached")
+    }
+    const reservation = scope ?? { adapterId: event.adapterId, depth: 0 }
+    reservation.depth++
+    this.preparing.set(key, reservation)
+    try {
+      return await this.acceptInbound(event, recoveredJob, context, false)
+    } finally {
+      if (--reservation.depth === 0) this.preparing.delete(key)
+    }
+  }
+
+  private async acceptInbound(
+    event: NormalizedInboundEvent,
+    recoveredJob: ConnectorInboundJobRow | undefined,
+    context: { admissionNow?: number },
+    bypassPrep: boolean
+  ): Promise<"executed" | "deduped" | "skipped" | "failed"> {
     const now = Date.now()
 
     // An automated room turn is this host's own (`enqueueAutomatedRoomTurn`):
@@ -970,116 +1018,115 @@ export class ConnectorBus {
       return "executed"
     }
 
-    // ── Step 1: durable insert, then compatibility ledger ────────────────────
-    // The job is the authoritative dedup record. It is committed before the
-    // legacy inbound ledger so a crash in the old breadcrumb path cannot lose
-    // the message. Its unique identity is conversation-scoped because several
-    // platforms only guarantee message ids within one chat.
-    let inboundJob = recoveredJob
-    if (!inboundJob) {
+    // Commit the occurrence and its placement evidence before releasing the transport.
+    let inboundJob: ConnectorInboundJobRow
+    if (recoveredJob) {
+      inboundJob = recoveredJob
+    } else {
       const canonical = await this.findStoredPlatformMessage(event, event.messageId)
-      const ensured = await ensureConnectorInboundJob(event, "queue", {
-        now,
-        historyOnly: canonical !== undefined,
-      })
-      inboundJob = ensured.job
-      // Durable commit has succeeded (or was already recorded): ACK the
-      // transport immediately so slow downstream media/OCR never breaches
-      // platform ACK budgets (F01).
-      notifyAccepted()
-      if (!ensured.inserted) {
-        // ADV10: A backfilled control command that previously failed transiently
-        // (`recovery_required` with `control_command_failed` /
-        // `lark_follow_up_control_failed`) must be re-executed on the next
-        // recovery pass instead of being swallowed as `deduped`.
-        const retryableControlFailure =
-          event.channelData?.backfilled === true &&
-          ensured.job.status === "recovery_required" &&
-          (ensured.job.recoveryReason === "control_command_failed" ||
-            ensured.job.recoveryReason === FOLLOW_UP_CONTROL_RECOVERY_REASON)
-        if (retryableControlFailure) {
-          const requeued = await retryConnectorInboundJobFromStart(ensured.job.id, {
-            confirmed: true,
+      const db = getDb()
+      const accepted = await db.transaction(
+        "rw",
+        db.connectorInboundJobs,
+        db.inboundLedger,
+        async () => {
+          const { job, inserted } = await ensureConnectorInboundJob(event, "queue", {
             now,
+            historyOnly: canonical !== undefined,
           })
-          if (requeued) {
-            inboundJob = {
-              ...ensured.job,
-              status: "queued",
-              dispatchMode: "queue",
-              recoveryReason: "operator_retry_from_start",
-              lastError: undefined,
-              updatedAt: now,
-            }
-          } else {
-            return "failed"
+          if (canonical) return "deduped"
+          if (inserted) {
+            await recordAndCheckInbound(
+              event.adapterId,
+              event.messageId,
+              "inbound",
+              event.conversationKey
+            )
+            return job
           }
-        } else {
+          // A queued history copy may still be resolving its sender, or may
+          // have been interrupted there. Keep the live envelope before ACK.
+          if (
+            job.status === "queued" &&
+            job.event.channelData?.backfilled &&
+            event.platform === "lark" &&
+            !inboundTenant(job.event)
+          ) {
+            if (!inboundTenant(event)) return "failed"
+            await db.connectorInboundJobs.update(job.id, { event, updatedAt: now })
+            return "identity_updated"
+          }
+          if (job.status !== "recovery_required") return "deduped"
+          if (job.recoveryReason === "history_identity_missing") {
+            if (!inboundTenant(event)) return "failed"
+          } else if (
+            !event.channelData?.backfilled ||
+            (job.recoveryReason !== "control_command_failed" &&
+              job.recoveryReason !== FOLLOW_UP_CONTROL_RECOVERY_REASON)
+          )
+            return "deduped"
+
+          // Persist the verified redelivery in the same transaction that checked
+          // its recovery reason. A second delivery now sees a queued job.
+          const resumed: ConnectorInboundJobRow = {
+            ...job,
+            event,
+            status: "queued",
+            dispatchMode: "queue",
+            updatedAt: now,
+            recoveryReason: undefined,
+            lastError: undefined,
+          }
+          await db.connectorInboundJobs.put(resumed)
+          return resumed
+        }
+      )
+      notifyAccepted()
+      if (accepted === "identity_updated") {
+        // The original preparation consumes the upgrade. A stranded job
+        // (restart before admission) has no active preparation to do so.
+        this.scheduleStrandedJobSweep()
+        return "deduped"
+      }
+      if (accepted === "failed") return "failed"
+      if (accepted === "deduped") {
+        if (!canonical)
           await appendAudit({
             adapterId: event.adapterId,
             kind: "inbound.deduped",
             at: now,
             conversationKey: event.conversationKey,
           })
-          return "deduped"
-        }
-      }
-      // Canonical history outlives terminal occurrence retention. A provider
-      // replay after pruning must not execute commands, turns or fan-out again.
-      if (canonical) {
         return "deduped"
       }
-      // Preserve the old ledger for edit/delete lookup and observability. Its
-      // boolean is intentionally ignored: a legacy ledger row without a v120
-      // job represents the historical crash window and must be recoverable.
-      await recordAndCheckInbound(
-        event.adapterId,
-        event.messageId,
-        "inbound",
-        event.conversationKey
-      )
-    } else {
-      notifyAccepted()
-    }
-    if (!inboundJob) {
-      await appendAudit({
+      inboundJob = accepted
+      const acceptedAt = Date.now()
+      void trackInboxEvent("inbound.received", {
         adapterId: event.adapterId,
-        kind: "adapter.error",
-        at: now,
         conversationKey: event.conversationKey,
-        reason: "inbound_job_missing",
+        occurrence: event,
+        fields: { platform: event.platform, acceptMs: acceptedAt - now },
+        at: acceptedAt,
       })
-      return "skipped"
     }
-    // A05: Explicit safety stop/cancel commands bypass the per-conversation
-    // media/OCR prep barrier so a human stopping an active run is never stuck
-    // behind a slow attachment download.
-    const trimmedPlain = event.plainText.trim()
-    const isUrgentStop =
-      /^\/?(stop|cancel|停止|取消)$/i.test(trimmedPlain) ||
-      (() => {
-        const cmd = parseControlCommand(trimmedPlain)
-        if (cmd.kind === "unknown") return cmd.name === "stop" || cmd.name === "cancel"
-        if (cmd.kind !== "known") return false
-        const head = cmd.arg.split(/\s+/)[0]?.toLowerCase() ?? ""
-        return (
-          cmd.name === "handoff" ||
-          (cmd.name === "goal" && ["stop", "pause", "cancel", "clear", "off"].includes(head)) ||
-          (cmd.name === "mode" && ["silent", "manual", "draft", "off", "observe"].includes(head)) ||
-          (cmd.name === "agent" && ["off", "stop", "close"].includes(head))
-        )
-      })()
-
-    const runPrepared = () =>
-      this.continueInboundAfterDurableAccept(event, inboundJob!, {
+    const runPrepared = async () => {
+      if (recoveredJob) {
+        const current = await getDb().connectorInboundJobs.get(recoveredJob.id)
+        if (!current || (current.status !== "queued" && current.status !== "steering"))
+          return "deduped" as const
+        event = current.event
+        inboundJob = current
+      }
+      return this.continueInboundAfterDurableAccept(event, inboundJob, {
         now,
         recoveredJob,
         acceptHooks,
         context,
       })
+    }
 
     try {
-      return isUrgentStop
+      return bypassPrep
         ? await runPrepared()
         : await this.withConversationPrepLock(event.conversationKey, runPrepared)
     } catch (err) {
@@ -1116,15 +1163,6 @@ export class ConnectorBus {
       }
       if (canonical) event = inboundEventFromStoredMessage(event, canonical)
     }
-    // v49 breadcrumb — fire after dedup passes so duplicate events do not
-    // inflate the inbound counter. Best-effort: trackInboxEvent swallows
-    // failures so a telemetry write never breaks the inbound pipeline.
-    void trackInboxEvent("inbound.received", {
-      adapterId: event.adapterId,
-      conversationKey: event.conversationKey,
-      fields: { platform: event.platform },
-      at: now,
-    })
     void trackEvent("connector.message.received", {
       adapterId: event.adapterId,
       platform: event.platform,
@@ -1171,6 +1209,25 @@ export class ConnectorBus {
         })
       : { status: "legacy" }
     if (principalResolution.status !== "legacy" && principalResolution.status !== "resolved") {
+      if (
+        event.channelData?.backfilled &&
+        principalResolution.status === "unbound" &&
+        (!principalResolution.tenantKey || !principalResolution.appId)
+      ) {
+        const db = getDb()
+        const upgraded = await db.transaction("rw", db.connectorInboundJobs, async () => {
+          const current = await db.connectorInboundJobs.get(inboundJob.id)
+          if (!current || current.status !== "queued") return
+          if (!inboundTenant(event) && inboundTenant(current.event)) return current
+          await markConnectorInboundJobRecoveryRequired(inboundJob.id, "history_identity_missing")
+        })
+        if (upgraded)
+          return this.continueInboundAfterDurableAccept(upgraded.event, upgraded, {
+            ...params,
+            context: {},
+          })
+        return "failed"
+      }
       // A non-legacy outcome only comes from a vendor registry, which answers it.
       await principals?.handleUnresolved(event, adapterRow, principalResolution, inboundJob.id)
       return "skipped"
@@ -1273,7 +1330,7 @@ export class ConnectorBus {
     // runs during crash recovery if the host stopped before enrichment finished.
     if (acceptHooks?.afterAccepted) {
       await acceptHooks.afterAccepted().catch(() => undefined)
-    } else if (recoveredJob) {
+    } else if (recoveredJob || event.channelData?.backfilled) {
       const enricher = this.inboundMediaEnrichers.get(event.adapterId)
       if (enricher) {
         await enricher(event).catch(() => undefined)
@@ -1331,6 +1388,7 @@ export class ConnectorBus {
             await setSlaDue(
               event.conversationKey,
               {
+                slaInboundMessageId: event.messageId,
                 nextResponseDueAt: computeDueAt(
                   now,
                   slaMinutes,
@@ -1348,7 +1406,7 @@ export class ConnectorBus {
         displayName: event.sender.displayName,
         avatarUrl: event.sender.avatarUrl,
       }).catch(() => undefined),
-      charId ? getCharacter(charId).then((c) => c ?? null) : Promise.resolve(null),
+      charId ? resolveCharacterById(charId).then((c) => c ?? null) : Promise.resolve(null),
     ])
 
     // ── Step 4.5: plugin onConnectorInbound (observe + veto + transform) ──────
@@ -1884,6 +1942,12 @@ export class ConnectorBus {
     // Both are best-effort: a help/welcome failure must never break the
     // inbound pipeline.
     if (decision !== "drop" && !evalResult.blocked) {
+      const command = parseControlCommand(event.plainText)
+      const ownsCommand =
+        adapterRow.controlCommands?.enabled !== false &&
+        command.kind !== "not-a-command" &&
+        command.name !== "help"
+      let claim: RouteHandlerContext["claim"]
       try {
         if (
           await maybeHandleRunControlFollowUp(event, adapterRow, {
@@ -1901,40 +1965,20 @@ export class ConnectorBus {
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
           return "executed"
         }
-        // Control commands (`/model`, `/mode`, `/new`, `/delegate`, …) are
-        // intercepted before help so they short-circuit the AI turn + workflow
-        // fan-out and never become a stored user message. D12-01: isolate
-        // command failures so a throwing control command is audited and stops
-        // cleanly instead of falling through to the LLM.
-        let handledControlCommand = false
-        try {
-          handledControlCommand = await maybeHandleControlCommand(
-            event,
-            adapterRow,
-            override ?? undefined,
-            resolved
-          )
-        } catch (controlErr) {
-          const errorMessage = controlErr instanceof Error ? controlErr.message : String(controlErr)
-          await appendAudit({
-            adapterId: event.adapterId,
-            kind: "adapter.error",
-            at: Date.now(),
-            conversationKey: event.conversationKey,
-            reason: "control_command_failed",
-            message: errorMessage,
+        if (ownsCommand) {
+          const acquired = await claimConnectorInboundJob(inboundJob.id, {
+            leaseOwner: this.inboundLeaseOwner,
+            leaseMs: INBOUND_JOB_LEASE_MS,
           })
-          // ADV10: Do not mark a transiently failing control command completed
-          // or return `"executed"` — keep it recoverable and freeze catch-up
-          // cursors so offline control commands are retried rather than lost.
-          await markConnectorInboundJobRecoveryRequired(inboundJob.id, "control_command_failed", {
-            error: errorMessage,
-            now: Date.now(),
-          })
-          return "failed"
+          if (!acquired) return "deduped"
+          claim = { leaseOwner: this.inboundLeaseOwner, attempts: acquired.attempts }
         }
-        if (handledControlCommand) {
-          await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
+        if (
+          await maybeHandleControlCommand(event, adapterRow, override ?? undefined, resolved, {
+            inboundJobId: inboundJob.id,
+          })
+        ) {
+          await completeConnectorInboundJob(inboundJob.id, { claim, now: Date.now() })
           return "executed"
         }
         if (await maybeHandleHelpCommand(event, adapterRow)) {
@@ -1942,24 +1986,29 @@ export class ConnectorBus {
           return "executed"
         }
       } catch (err) {
-        const followUpFailure = err instanceof LarkFollowUpControlDispatchError
-        const errorMessage = err instanceof Error ? err.message : String(err)
+        const reason =
+          err instanceof LarkFollowUpControlDispatchError
+            ? err.recoveryReason
+            : ownsCommand
+              ? "control_command_failed"
+              : "help_dispatch_failed"
+        const message = err instanceof Error ? err.message : String(err)
+        if (reason !== "help_dispatch_failed") {
+          await markConnectorInboundJobRecoveryRequired(inboundJob.id, reason, {
+            claim,
+            pendingOnly: !claim,
+            error: message,
+          })
+        }
         await appendAudit({
           adapterId: event.adapterId,
           kind: "adapter.error",
           at: Date.now(),
           conversationKey: event.conversationKey,
-          reason: followUpFailure ? FOLLOW_UP_CONTROL_RECOVERY_REASON : "help_dispatch_failed",
-          message: errorMessage,
+          reason,
+          message,
         })
-        if (followUpFailure) {
-          await markConnectorInboundJobRecoveryRequired(
-            inboundJob.id,
-            FOLLOW_UP_CONTROL_RECOVERY_REASON,
-            { error: errorMessage, now: Date.now() }
-          )
-          return "failed"
-        }
+        if (reason !== "help_dispatch_failed") return "failed"
       }
       await maybeSendWelcome(event, adapterRow).catch(() => undefined)
     }
@@ -2241,7 +2290,7 @@ export class ConnectorBus {
     const charId = override?.characterDisabled
       ? undefined
       : (override?.characterId ?? adapterRow.defaultCharacterId)
-    const character = charId ? ((await getCharacter(charId)) ?? null) : null
+    const character = charId ? ((await resolveCharacterById(charId)) ?? null) : null
     const resolved = resolveBinding({ adapter: adapterRow, character, override })
     let decision: RouteDecision = "manual-store"
     if (resolveInboundActivationPolicy(adapterRow, override ?? undefined) !== "off") {
@@ -2478,7 +2527,7 @@ export class ConnectorBus {
     let claimed: ConnectorInboundJobRow | undefined
     try {
       claimed = await claimConnectorInboundJob(inboundJobId, {
-        leaseOwner: `connector-bus:${crypto.randomUUID()}`,
+        leaseOwner: this.inboundLeaseOwner,
         leaseMs: INBOUND_JOB_LEASE_MS,
       })
     } catch (err) {
@@ -2498,6 +2547,12 @@ export class ConnectorBus {
       return { completion: Promise.resolve() }
     }
     if (!claimed) return { completion: Promise.resolve() }
+    void trackInboxEvent("inbound.claimed", {
+      adapterId: event.adapterId,
+      conversationKey: event.conversationKey,
+      occurrence: event,
+      fields: { platform: event.platform, claimMs: Date.now() - claimed.createdAt },
+    })
     const claimFence = { leaseOwner: claimed.leaseOwner!, attempts: claimed.attempts }
     const handler = this.routeHandler
     try {
@@ -2559,7 +2614,7 @@ export class ConnectorBus {
       if (!(await this.executionContentAllowed(event, currentAdapter, inboundJobId))) return
       const currentOverride = (await readForResolution(event.conversationKey)) ?? null
       const character = resolved.characterId
-        ? ((await getCharacter(resolved.characterId)) ?? null)
+        ? ((await resolveCharacterById(resolved.characterId)) ?? null)
         : null
       const currentBinding = resolveBinding({
         adapter: currentAdapter,
@@ -2768,7 +2823,7 @@ export class ConnectorBus {
     const charId = override?.characterDisabled
       ? undefined
       : (override?.characterId ?? adapterRow.defaultCharacterId)
-    const character = charId ? ((await getCharacter(charId)) ?? null) : null
+    const character = charId ? ((await resolveCharacterById(charId)) ?? null) : null
     const { trigger } = resolveBinding({ adapter: adapterRow, character, override })
     return senderTriggerRefusal(trigger, event.user.id)
   }
@@ -2782,22 +2837,45 @@ export class ConnectorBus {
     // carries no `m.thread` relation. A row stored under a thread of the
     // event's conversation (`<key>:<thread>`) is therefore the same message —
     // the platform message id is unique within its chat.
-    const candidates = await getDb()
-      .messages.where("platformMessageId")
-      .equals(replaces)
-      .filter((m) => {
-        const pm = m.metadata?.platformMessage
-        if (!pm || pm.platform !== event.platform) return false
-        if (pm.adapterId !== undefined && pm.adapterId !== event.adapterId) return false
-        if (
-          pm.conversationKey !== undefined &&
-          !mutationConversationMatches(event.conversationKey, pm.conversationKey)
-        ) {
-          return false
-        }
-        return true
-      })
+    const { messages } = getDb()
+    const index = "[platformMessageId+platformConversationKey]"
+    const matches = (m: StoredMessage) => {
+      const pm = m.metadata?.platformMessage
+      return (
+        pm?.platform === event.platform &&
+        (pm.adapterId === undefined || pm.adapterId === event.adapterId) &&
+        (pm.conversationKey === undefined ||
+          mutationConversationMatches(event.conversationKey, pm.conversationKey))
+      )
+    }
+    const exact = await messages
+      .where(index)
+      .equals([replaces, event.conversationKey])
+      .filter(matches)
+      .first()
+    if (exact) return exact
+    const threadPrefix = event.conversationKey + ":"
+    const candidates = await messages
+      .where(index)
+      .between([replaces, threadPrefix], [replaces, threadPrefix + "\uffff"])
+      .filter(matches)
       .toArray()
+    // Before v276 messages carried their scope only inside encrypted metadata.
+    // Compare index counts before reading any such rows, keeping unrelated
+    // Telegram chats out of the common path even on a miss.
+    const [total, scoped] = await Promise.all([
+      messages.where("platformMessageId").equals(replaces).count(),
+      messages.where(index).between([replaces, ""], [replaces, "\uffff"]).count(),
+    ])
+    if (total !== scoped) {
+      candidates.push(
+        ...(await messages
+          .where("platformMessageId")
+          .equals(replaces)
+          .filter((m) => m.platformConversationKey === undefined && matches(m))
+          .toArray())
+      )
+    }
     const rank = (m: StoredMessage): number => {
       const pm = m.metadata?.platformMessage
       if (pm?.adapterId !== event.adapterId) return 3
@@ -2816,13 +2894,6 @@ export class ConnectorBus {
     return undefined
   }
 
-  /**
-   * Apply a `kind === "edit"` event to the matching StoredMessage. The
-   * lookup keys off `metadata.platformMessage.messageId === replacesMessageId`
-   * so we can update in place without a Dexie schema change. When no row
-   * matches (race / dedup window expiry / never-stored direction), we just
-   * audit and move on — the platform side already shows the edit.
-   */
   /** Re-select Matrix content; removing an edit may intentionally move backwards. */
   private async reconcileMatrixRevisions(
     event: NormalizedInboundEvent,
@@ -2993,7 +3064,9 @@ export class ConnectorBus {
     })
   }
 
-  private async applyMessageEdit(event: NormalizedInboundEvent, now: number): Promise<void> {
+  private async applyMessageEdit(incoming: NormalizedInboundEvent, now: number): Promise<void> {
+    const albumEdit = await recordTelegramAlbumEdit(incoming)
+    const event = albumEdit ?? incoming
     const replaces = event.replacesMessageId
     if (!replaces) {
       await appendAudit({
@@ -3022,7 +3095,7 @@ export class ConnectorBus {
       })
       return
     }
-    await recordConnectorInboundEdit(event)
+    if (!albumEdit) await recordConnectorInboundEdit(event)
     if (target && event.platform === "matrix") {
       await this.reconcileMatrixRevisions(event, target, now)
       return
@@ -4094,7 +4167,6 @@ export class ConnectorBus {
       }
       return terminal ? "terminal" : "retry"
     } catch (err) {
-      decide({ status: "failed" })
       console.error("[connector-bus] callback pipeline failed", err)
       await appendAudit({
         adapterId: event.adapterId,
@@ -4133,41 +4205,6 @@ export class ConnectorBus {
     let bindingFound = false
     let resolvedBinding: Awaited<ReturnType<typeof resolveCallbackBinding>> = undefined
     const lookupActionId = event.bindingActionId ?? event.triggerId
-    try {
-      // Pick the lookup key the adapter actually used at outbound time:
-      // most adapters bake the action_id into the platform-side button
-      // (`buildActionId(surfaceId, componentId, action)` formatted), so
-      // `triggerId` (when assignable) lives in the `actionId` column.
-      // L08: Include expired rows so `authorizeConnectorCallback` can reject
-      // them with `binding_expired` instead of falling through to generic turns.
-      resolvedBinding = await resolveCallbackBinding(event.adapterId, lookupActionId, {
-        includeExpired: true,
-      })
-      if (resolvedBinding) {
-        bindingFound = true
-        resolvedSurfaceId = resolvedBinding.surfaceId
-        resolvedComponentId = resolvedBinding.componentId ?? resolvedComponentId
-        resolvedConversationKey = resolvedBinding.conversationKey ?? resolvedConversationKey
-      }
-    } catch (err) {
-      // TRANSIENT: a Dexie hiccup here says nothing about the click itself.
-      // Falling through on the event's self-reported fields would take a
-      // kind-specific binding (tool_approve, wf_approve, …) down the generic
-      // handler path AND permanently consume the triggerId — so instead we
-      // bail WITHOUT committing the dedup record or emitting a terminal toast,
-      // letting the adapter return a transport-level retry signal (A07).
-      await appendAudit({
-        adapterId: event.adapterId,
-        kind: "adapter.error",
-        at: now,
-        conversationKey: resolvedConversationKey ?? undefined,
-        reason: "callback_binding_lookup_failed",
-        message: err instanceof Error ? err.message : String(err),
-        fields: { triggerId: event.triggerId },
-      }).catch(() => undefined)
-      return false
-    }
-
     // Durable Execution Run controls are self-describing CardKit/Slack actions.
     // The actor comes from the signed platform callback envelope; values inside
     // the card are used only for the run/action target and optimistic revision.
@@ -4199,42 +4236,77 @@ export class ConnectorBus {
     // display-hashed (`opaque-...`) run IDs on Feishu/generic cards still verify
     // provenance and dispatch cleanly against the real run.
     let runId = rawRunId
-    const hostRunControlBinding = isRunControl
-      ? await resolveHostRunControlBinding(event, rawRunId)
-      : undefined
-    if (hostRunControlBinding) {
-      runId = hostRunControlBinding.runId
-    }
-
-    const cardConversation = await resolveLarkCallbackConversation(
-      event,
-      isRunControl ? runId : undefined,
-      resolvedBinding
-    )
-    if (cardConversation) {
-      event = { ...event, conversationKey: cardConversation }
-      resolvedConversationKey = cardConversation
-    }
-
-    // Mandatory provenance, independent of the optional callback actor-policy mode.
-    // A model/native card can copy run fields but cannot choose its platform message id.
-    if (isRunControl && !hostRunControlBinding) {
-      const recheckedBinding = await resolveHostRunControlBinding(event, rawRunId)
-      if (!recheckedBinding) {
-        decide({ status: "denied", reason: "run_conversation_mismatch" })
-        await appendAudit({
-          adapterId: event.adapterId,
-          kind: "callback.forbidden",
-          at: now,
-          conversationKey: event.conversationKey,
-          reason: "run_card_provenance_missing",
-        }).catch(() => undefined)
-        // A visible Host card can be clicked before its send receipt is stored.
-        // Deny now without consuming its stable action id; every retry must prove
-        // provenance again, so a forged message remains denied.
-        return false
+    let hostRunControlBinding: Awaited<ReturnType<typeof resolveHostRunControlBinding>>
+    try {
+      // Pick the lookup key the adapter actually used at outbound time:
+      // most adapters bake the action_id into the platform-side button
+      // (`buildActionId(surfaceId, componentId, action)` formatted), so
+      // `triggerId` (when assignable) lives in the `actionId` column.
+      // L08: Include expired rows so `authorizeConnectorCallback` can reject
+      // them with `binding_expired` instead of falling through to generic turns.
+      resolvedBinding = await resolveCallbackBinding(event.adapterId, lookupActionId, {
+        includeExpired: true,
+      })
+      if (resolvedBinding) {
+        bindingFound = true
+        resolvedSurfaceId = resolvedBinding.surfaceId
+        resolvedComponentId = resolvedBinding.componentId ?? resolvedComponentId
+        resolvedConversationKey = resolvedBinding.conversationKey ?? resolvedConversationKey
       }
-      runId = recheckedBinding.runId
+      hostRunControlBinding = isRunControl
+        ? await resolveHostRunControlBinding(event, rawRunId)
+        : undefined
+      if (hostRunControlBinding) {
+        runId = hostRunControlBinding.runId
+      }
+
+      const cardConversation = await resolveLarkCallbackConversation(
+        event,
+        isRunControl ? runId : undefined,
+        resolvedBinding
+      )
+      if (cardConversation) {
+        event = { ...event, conversationKey: cardConversation }
+        resolvedConversationKey = cardConversation
+      }
+
+      // Mandatory provenance, independent of the optional callback actor-policy mode.
+      // A model/native card can copy run fields but cannot choose its platform message id.
+      if (isRunControl && !hostRunControlBinding) {
+        hostRunControlBinding = await resolveHostRunControlBinding(event, rawRunId)
+        if (!hostRunControlBinding) {
+          decide({ status: "denied", reason: "run_conversation_mismatch" })
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "callback.forbidden",
+            at: now,
+            conversationKey: event.conversationKey,
+            reason: "run_card_provenance_missing",
+          }).catch(() => undefined)
+          // A visible Host card can be clicked before its send receipt is stored.
+          // Deny now without consuming its stable action id; every retry must prove
+          // provenance again, so a forged message remains denied.
+          return false
+        }
+        runId = hostRunControlBinding.runId
+      }
+    } catch (err) {
+      // TRANSIENT: a Dexie hiccup here says nothing about the click itself.
+      // Falling through on the event's self-reported fields would take a
+      // kind-specific binding (tool_approve, wf_approve, …) down the generic
+      // handler path AND permanently consume the triggerId — so instead we
+      // bail WITHOUT committing the dedup record or emitting a terminal toast,
+      // letting the adapter return a transport-level retry signal (A07).
+      await appendAudit({
+        adapterId: event.adapterId,
+        kind: "adapter.error",
+        at: now,
+        conversationKey: resolvedConversationKey ?? undefined,
+        reason: "callback_binding_lookup_failed",
+        message: err instanceof Error ? err.message : String(err),
+        fields: { triggerId: event.triggerId },
+      }).catch(() => undefined)
+      return false
     }
 
     // L08: Fail closed on unbound callbacks whose actionId or surfaceId belongs
@@ -4410,10 +4482,17 @@ export class ConnectorBus {
       }
     }
     if (authDecision.allowed && authDecision.consume) {
-      await authDecision.consume({
-        deliveryTarget: event.deliveryTarget,
-        ...(event.originatingMessageId ? { originatingMessageId: event.originatingMessageId } : {}),
-      })
+      try {
+        await authDecision.consume({
+          deliveryTarget: event.deliveryTarget,
+          ...(event.originatingMessageId
+            ? { originatingMessageId: event.originatingMessageId }
+            : {}),
+        })
+      } catch (err) {
+        if (resolvedBinding?.kind.startsWith("wf_")) return false
+        throw err
+      }
     }
 
     // In-card /tasks interactive controls (filter, run_now, pause, resume, delete).
@@ -4512,8 +4591,7 @@ export class ConnectorBus {
           decide({ status: "failed" })
           return true
         }
-        const activeBinding =
-          hostRunControlBinding ?? (await resolveHostRunControlBinding(event, rawRunId))
+        const activeBinding = hostRunControlBinding
         const existingRun = await getDb()
           .executionRuns.get(runId)
           .catch(() => undefined)
@@ -4818,6 +4896,9 @@ export class ConnectorBus {
           adapterId: event.adapterId,
         },
         surfaceId: resolvedSurfaceId!,
+        ...(resolvedBinding?.kind.startsWith("wf_")
+          ? { workflowBindingId: resolvedBinding.id }
+          : {}),
         messageId: event.originatingMessageId,
         state,
         ...(detail ? { detail } : {}),
@@ -4828,108 +4909,50 @@ export class ConnectorBus {
       })
     }
 
-    // ── Step 4-pre-b: wf_fanout_approve / wf_fanout_cancel short-circuit ──
-    //
-    // Companion to wf_approve/wf_cancel below. The fan-out flow writes
-    // a `workflowFanoutSubscriptions` row on Approve and a confirmation
-    // outbound text. Cancel just drops the bindings + sends "已取消".
     if (
       resolvedBinding?.kind === "wf_fanout_approve" ||
-      resolvedBinding?.kind === "wf_fanout_cancel"
+      resolvedBinding?.kind === "wf_fanout_cancel" ||
+      resolvedBinding?.kind === "wf_approve" ||
+      resolvedBinding?.kind === "wf_cancel"
     ) {
+      const { kind } = resolvedBinding
+      const fanout = kind === "wf_fanout_approve" || kind === "wf_fanout_cancel"
       const cancelled =
-        resolvedBinding.kind === "wf_fanout_cancel" ||
-        (event.value ?? "").toLowerCase() === "cancel" ||
+        kind === "wf_cancel" ||
+        kind === "wf_fanout_cancel" ||
+        event.value?.toLowerCase() === "cancel" ||
         event.actionType === "dismiss"
-      decide({
-        status: "accepted",
-        kind: resolvedBinding.kind,
-        action: cancelled ? "cancel" : "approve",
-      })
+      let accepted = false
       try {
-        const { handleWorkflowFanoutCallback } =
-          await import("@/lib/connectors/hitl/workflow-fanout-handler")
-        const fanoutOutcome = await handleWorkflowFanoutCallback({
+        const handle = fanout
+          ? (await import("./hitl/workflow-fanout-handler")).handleWorkflowFanoutCallback
+          : (await import("./hitl/workflow-approval-handler")).handleWorkflowApprovalCallback
+        const outcome = await handle({
           authorizationMode: authDecision.mode,
           binding: resolvedBinding,
           cancelled,
           adapterId: event.adapterId,
           platform: event.platform,
           conversationKey: resolvedConversationKey ?? undefined,
-          ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
-          ...(event.originatingMessageId
-            ? { originatingMessageId: event.originatingMessageId }
-            : {}),
+          deliveryTarget: event.deliveryTarget,
+          originatingMessageId: event.originatingMessageId,
+          onAccepted: () => {
+            accepted = true
+            decide({ status: "accepted", kind, action: cancelled ? "cancel" : "approve" })
+          },
         })
-        if (fanoutOutcome) {
-          await settleCallbackCard(fanoutOutcome.state)
-        }
+        if (outcome) await settleCallbackCard(outcome.state)
       } catch (err) {
-        decide({ status: "failed" })
-        await settleCallbackCard("failed")
         await appendAudit({
           adapterId: event.adapterId,
-          kind: "workflow_fanout_failed",
+          kind: fanout ? "workflow_fanout_failed" : "workflow_approval_failed",
           at: Date.now(),
           conversationKey: resolvedConversationKey ?? undefined,
           reason: err instanceof Error ? err.name : "unknown",
           message: err instanceof Error ? err.message : String(err),
-          fields: { triggerId: event.triggerId, kind: resolvedBinding.kind },
-        })
-      }
-      return true
-    }
-
-    // ── Step 4-pre-a: wf_approve / wf_cancel short-circuit ───────────
-    //
-    // When the binding is an A2UI workflow approval card, drive the run
-    // start (or cancellation acknowledgement) directly and enqueue the
-    // outbound confirmation through the standard outbound queue. The
-    // bus DOES NOT call `runConnectorDigestTurn` — IM users expect a
-    // tight "✅ Started" reply, not a synthesised model turn that says
-    // the same thing in three paragraphs. Subsequent progress + final
-    // surfaces are emitted by the execution bridge + run-presentation
-    // runner via the same outbound queue.
-    if (resolvedBinding?.kind === "wf_approve" || resolvedBinding?.kind === "wf_cancel") {
-      const cancelled =
-        resolvedBinding.kind === "wf_cancel" ||
-        (event.value ?? "").toLowerCase() === "cancel" ||
-        event.actionType === "dismiss"
-      decide({
-        status: "accepted",
-        kind: resolvedBinding.kind,
-        action: cancelled ? "cancel" : "approve",
-      })
-      try {
-        const { handleWorkflowApprovalCallback } =
-          await import("@/lib/connectors/hitl/workflow-approval-handler")
-        const approvalOutcome = await handleWorkflowApprovalCallback({
-          authorizationMode: authDecision.mode,
-          binding: resolvedBinding,
-          cancelled,
-          adapterId: event.adapterId,
-          platform: event.platform,
-          conversationKey: resolvedConversationKey ?? undefined,
-          ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
-          ...(event.originatingMessageId
-            ? { originatingMessageId: event.originatingMessageId }
-            : {}),
-        })
-        if (approvalOutcome) {
-          await settleCallbackCard(approvalOutcome.state)
-        }
-      } catch (err) {
-        decide({ status: "failed" })
-        await settleCallbackCard("failed")
-        await appendAudit({
-          adapterId: event.adapterId,
-          kind: "workflow_approval_failed",
-          at: Date.now(),
-          conversationKey: resolvedConversationKey ?? undefined,
-          reason: err instanceof Error ? err.name : "unknown",
-          message: err instanceof Error ? err.message : String(err),
-          fields: { triggerId: event.triggerId, kind: resolvedBinding.kind },
-        })
+          fields: { triggerId: event.triggerId, kind },
+        }).catch(() => undefined)
+        return accepted
       }
       return true
     }

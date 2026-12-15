@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { z } from "zod"
 import { buildConfirmSurface } from "@/lib/skills/built-in/_shared/confirm-surface"
 import type { BuiltInSkill } from "@/lib/skills/built-in/types"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { postSkillConfirmation, type SkillConfirmationInput } from "./skill-confirmation"
 
 const mockEnqueue = jest.fn()
@@ -47,13 +47,11 @@ function input(overrides: Partial<SkillConfirmationInput> = {}): SkillConfirmati
   }
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   mockEnqueue.mockReset().mockResolvedValue({ kind: "queued", job: { id: "card" } })
   mockLiveContext.mockReset().mockReturnValue(undefined)
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().sessions.put({
     id: "s_x",
     title: "Root chat",

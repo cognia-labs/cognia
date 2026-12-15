@@ -94,6 +94,16 @@ describe("parseSlackEventCallback", () => {
       expect(result!.channel.kind).toBe("thread")
     })
 
+    it("identifies the actual root author without attributing intervening bot replies", () => {
+      const parsed = parseSlackEventCallback(ADAPTER_ID, SELF_ID, {
+        ...envelope,
+        event: { ...envelope.event, parent_user_id: "UHUMAN" },
+      })
+      expect(parsed?.replyTo).toMatchObject({
+        messageId: envelope.event.thread_ts,
+        parentSenderId: "UHUMAN",
+      })
+    })
     it("conversationKey includes the thread_ts", () => {
       expect(result!.conversationKey).toBe(`slack:${ADAPTER_ID}:C555CHANNEL:1714900000.000100`)
     })

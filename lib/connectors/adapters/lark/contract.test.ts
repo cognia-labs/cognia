@@ -38,6 +38,7 @@ function makeAdapter() {
     verificationToken: async () => "contract-vtoken",
     selfBotOpenId: "ou_bot_contract",
     transport: "long-connection",
+    replyInThread: false,
   })
 }
 
@@ -547,56 +548,83 @@ describe("Lark adapter contract suite", () => {
   // -------------------------------------------------------------------------
 
   describe("history.fetch capability", () => {
-    it("fetchHistory() calls /im/v1/messages and yields parsed messages", async () => {
-      mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
-        if (cmd !== "connectors_http_request") return undefined
-        const req = (args as { req: { url: string } }).req
-        if (req.url.includes("/im/v1/messages")) {
-          return {
-            status: 200,
-            headers: {},
-            body: JSON.stringify({
-              code: 0,
-              data: {
-                items: [
-                  // REAL history-item shape (verified live): flat sender
-                  // `{id, id_type}`, `msg_type`, content under `body.content`.
-                  {
-                    message_id: "om_contract_hist",
-                    chat_id: "oc_chat_001",
-                    msg_type: "text",
-                    body: { content: '{"text":"contract history"}' },
-                    create_time: "1714900001000",
-                    deleted: false,
-                    sender: { id: "ou_contract_hist", id_type: "open_id", sender_type: "user" },
-                  },
-                ],
-                has_more: false,
-              },
-            }),
+    it.each([
+      ["p2p", "private", 0],
+      ["group", "group", 0],
+      [undefined, "private", 1],
+      [undefined, "group", 1],
+    ] as const)(
+      "fetchHistory() resolves chat_type %s to %s with %s lookups",
+      async (chatType, expected, lookups) => {
+        const requests: Array<{ url: string; method: string }> = []
+        mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+          if (cmd !== "connectors_http_request") return undefined
+          const req = (args as { req: { url: string; method: string } }).req
+          requests.push(req)
+          if (req.url.includes("/im/v1/chats/"))
+            return {
+              status: expected === "private" ? 200 : 403,
+              headers: {},
+              body: JSON.stringify(
+                expected === "private"
+                  ? { code: 0, data: { chat_mode: "p2p" } }
+                  : { code: 99991672, msg: "permission denied" }
+              ),
+            }
+          if (req.url.includes("/im/v1/messages")) {
+            return {
+              status: 200,
+              headers: {},
+              body: JSON.stringify({
+                code: 0,
+                data: {
+                  items: [
+                    // REAL history-item shape (verified live): flat sender
+                    // `{id, id_type}`, `msg_type`, content under `body.content`.
+                    {
+                      message_id: "om_contract_hist",
+                      chat_type: chatType,
+                      tenant_key: "tenant_from_history",
+                      chat_id: "oc_chat_001",
+                      msg_type: "text",
+                      body: { content: '{"text":"contract history"}' },
+                      create_time: "1714900001000",
+                      deleted: false,
+                      sender: { id: "ou_contract_hist", id_type: "open_id", sender_type: "user" },
+                    },
+                  ],
+                  has_more: false,
+                },
+              }),
+            }
           }
+          return makeTatOkResp()
+        })
+
+        const adapter = makeAdapter()
+        const events = []
+        for await (const evt of adapter.fetchHistory!("lark:lark-contract:oc_chat_001", {
+          max: 1,
+        })) {
+          events.push(evt)
         }
-        return makeTatOkResp()
-      })
-
-      const adapter = makeAdapter()
-      const events = []
-      for await (const evt of adapter.fetchHistory!("lark:lark-contract:oc_chat_001", {
-        max: 1,
-      })) {
-        events.push(evt)
+        expect(events).toHaveLength(1)
+        expect(events[0].messageId).toBe("om_contract_hist")
+        expect(events[0].plainText).toBe("contract history")
+        expect(events[0].channel.kind).toBe(expected)
+        expect(events[0].channelData?.identityScope).toEqual({
+          tenantKey: "tenant_from_history",
+          appId: "cli_contract_app",
+        })
+        expect(requests.filter((r) => r.url.includes("/im/v1/chats/"))).toHaveLength(lookups)
+        const call = requests.find((r) => r.url.includes("/im/v1/messages"))!
+        expect(call.url).toContain("/im/v1/messages")
+        expect(call.method).toBe("GET")
+        const url = new URL(call.url)
+        expect(url.searchParams.get("container_id_type")).toBe("chat")
+        expect(url.searchParams.get("container_id")).toBe("oc_chat_001")
+        expect(url.searchParams.get("page_size")).toBe("50")
       }
-      expect(events).toHaveLength(1)
-      expect(events[0].messageId).toBe("om_contract_hist")
-      expect(events[0].plainText).toBe("contract history")
-
-      const call = lastSendCall()
-      expect(call.url).toContain("/im/v1/messages")
-      expect(call.method).toBe("GET")
-      const url = new URL(call.url)
-      expect(url.searchParams.get("container_id_type")).toBe("chat")
-      expect(url.searchParams.get("container_id")).toBe("oc_chat_001")
-      expect(url.searchParams.get("page_size")).toBe("50")
-    })
+    )
   })
 })

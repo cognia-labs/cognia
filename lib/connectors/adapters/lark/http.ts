@@ -33,7 +33,7 @@ export interface LarkCredentials {
 }
 
 /** One authenticated call with an explicit bearer token (no refresh retry). */
-async function rawRequest(
+export async function rawRequest(
   method: LarkHttpMethod,
   urlPath: string,
   body: unknown,
@@ -58,7 +58,17 @@ async function rawRequest(
       message: `Lark API ${method} ${urlPath} → ${resp.status}: ${resp.body}`,
     })
   }
-  const parsed = resp.body ? (JSON.parse(resp.body) as { code?: number; msg?: string }) : null
+  let parsed: { code?: number; msg?: string } | null
+  try {
+    parsed = resp.body ? JSON.parse(resp.body) : null
+  } catch {
+    throw new LarkApiError({
+      status: resp.status,
+      headers: resp.headers,
+      code: null,
+      message: "Lark API returned malformed JSON",
+    })
+  }
   if (parsed && typeof parsed.code === "number" && parsed.code !== 0) {
     throw new LarkApiError({
       status: resp.status,

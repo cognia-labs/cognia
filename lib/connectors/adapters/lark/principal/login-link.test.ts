@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import type { Collection } from "dexie"
 import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
@@ -9,7 +9,6 @@ import {
   lockAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
 import {
-  __resetDbForTesting,
   activateAccountDatabase,
   clearAccountDatabaseSelection,
   CogniaDB,
@@ -65,15 +64,10 @@ async function principal(input: {
 }
 
 describe("login-link", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const dbFixture = createRecreatedDbTestFixture({ seeded: false })
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
+  beforeEach(dbFixture.restore)
 
   describe("attachSignInToFeishuPrincipals", () => {
     it("writes the login subject onto every principal of the person, across apps", async () => {

@@ -406,6 +406,105 @@ describe("execution run presentation projection", () => {
     expect(deliverFallback.mock.calls[0][0]).toEqual(expect.objectContaining({ deliveryTarget }))
   })
 
+  it("retries a failed Slack close by heartbeat without opening another stream or repeating fallback", async () => {
+    const request = jest
+      .fn()
+      .mockResolvedValueOnce({ ts: "123" })
+      .mockRejectedValueOnce(new Error("stop failed"))
+      .mockResolvedValue({ ok: true })
+    const driver = createSlackRunPresentationDriver(request)
+    const adapter = {
+      id: "slack-retry",
+      stop: async () => undefined,
+      meta: { type: "slack" },
+      runPresentation: driver,
+    } as unknown as PlatformAdapter
+    const conversationKey = "slack:slack-retry:C1"
+    const terminal = {
+      ...snapshot,
+      runId: "slack-retry",
+      status: "failed" as const,
+      allowedActions: [],
+    }
+    const deliverFallback = jest.fn(async () => ({
+      deliveryMode: "append" as const,
+      ref: { platformMessageId: "fallback" },
+      delivered: true,
+    }))
+    const projected = await projectExecutionRunBinding(
+      {
+        ...binding,
+        id: "slack-retry",
+        runId: terminal.runId,
+        adapterId: adapter.id,
+        conversationKey,
+        sourceMessageId: "111",
+        deliveryTarget: {
+          refreshedAt: 1,
+          address: {
+            platform: "slack",
+            adapterId: adapter.id,
+            conversationKey,
+            scopeKind: "group",
+            containerId: "C1",
+          },
+          conversationRef: { platform: "slack", adapterId: adapter.id, channelId: "C1" },
+        },
+      },
+      terminal,
+      {
+        resolveDriver: () => driver,
+        deliverFallback,
+        saveBinding: async () => undefined,
+        recordDegraded: jest.fn(),
+        checkPersonal: async () => true,
+        nativeEnabled: () => true,
+      }
+    )
+    expect(projected.status).toBe("degraded")
+    expect(areExecutionRunPresentationsFrozen([projected])).toBe(true)
+    await createExecutionRun({
+      id: terminal.runId,
+      kind: terminal.kind,
+      sourceId: "slack-retry",
+      title: terminal.title,
+      status: terminal.status,
+      currentRevision: terminal.revision,
+      latestSnapshot: terminal,
+      startedAt: 1,
+      updatedAt: 2,
+      actingIdentity: {
+        schemaVersion: 1,
+        rootRunId: terminal.runId,
+        lane: "service",
+        trigger: "external-event",
+        requesters: [],
+        authorityRevision: 0,
+      },
+    })
+    await createExecutionRunBinding(projected)
+    registerRunningAdapter(adapter.id, {
+      adapter,
+      abortController: new AbortController(),
+      restart: jest.fn(),
+    })
+    try {
+      await heartbeatExecutionRunBinding(projected.id)
+      const finished = await getExecutionRunBinding(projected.id)
+      expect(finished).toMatchObject({ status: "finished", platformMessageId: "C1:123" })
+      expect(finished?.presentationState?.pendingMutation).toBeUndefined()
+      expect(request.mock.calls.map((call) => call[1])).toEqual([
+        "chat.startStream",
+        "chat.stopStream",
+        "chat.stopStream",
+      ])
+      expect(request.mock.calls[2][2]).toMatchObject({ channel: "C1", ts: "123" })
+      expect(deliverFallback).toHaveBeenCalledTimes(1)
+    } finally {
+      unregisterRunningAdapter(adapter.id)
+    }
+  })
+
   it("commits the cursor only after a native projection succeeds", async () => {
     const saved: ExecutionRunBinding[] = []
     const driver: RunPresentationDriver = {
@@ -1197,6 +1296,32 @@ it("withholds a newly tainted presentation before a native update or fallback ca
   expect(deliverFallback).not.toHaveBeenCalled()
   expect(deliverPersonalNotice).toHaveBeenCalledTimes(1)
   expect(row.presentationState?.personalWithheld).toBe(true)
+})
+
+it("freezes the QQ stream control binding without posting a second progress or terminal message", async () => {
+  const stream = {
+    ...binding,
+    deliveryMode: "final-only" as const,
+    presentationState: { replyStreamKey: snapshot.runId },
+  }
+  const deps = {
+    checkPersonal: jest.fn(async () => true),
+    deliverFallback: jest.fn(),
+    saveBinding: jest.fn(),
+    resolveDriver: jest.fn(),
+    nativeEnabled: () => true,
+    recordDegraded: jest.fn(),
+  }
+  const active = await projectExecutionRunBinding(stream, snapshot, deps)
+  const finished = await projectExecutionRunBinding(
+    active,
+    { ...snapshot, status: "completed", revision: 3 },
+    deps
+  )
+  expect(finished.status).toBe("finished")
+  expect(finished.lastProjectedRevision).toBe(3)
+  expect(deps.deliverFallback).not.toHaveBeenCalled()
+  expect(deps.resolveDriver).not.toHaveBeenCalled()
 })
 
 it("does not bypass a mid-call taint when a native presentation fails over", async () => {

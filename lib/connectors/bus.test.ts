@@ -1041,24 +1041,30 @@ describe("ConnectorBus — ask_user short-circuit", () => {
     expect(generic).not.toHaveBeenCalled()
   })
 
-  it("falls through to the generic handler when no prompt owns the surface", async () => {
-    const bus = getBus()
-    const generic = jest.fn()
-    bus.callbackHandler = generic
-    mockGetPendingAskUserBySurface.mockReturnValueOnce(undefined)
+  it.each([
+    ["au_ffffffffffffffff", 0],
+    ["ordinary_input", 1],
+  ] as const)(
+    "routes %s only to its owning handler when no prompt is live",
+    async (surfaceId, calls) => {
+      const bus = getBus()
+      const generic = jest.fn()
+      bus.callbackHandler = generic
+      mockGetPendingAskUserBySurface.mockReturnValueOnce(undefined)
 
-    await bus.dispatchConnectorCallback(
-      makeCallback({
-        triggerId: "msg-reply-2",
-        surfaceId: "au_ffffffffffffffff",
-        actionType: "input",
-        value: "stray",
-      })
-    )
+      await bus.dispatchConnectorCallback(
+        makeCallback({
+          triggerId: "msg-reply-2",
+          surfaceId,
+          actionType: "input",
+          value: "stray",
+        })
+      )
 
-    expect(mockApplyAskUserCallback).not.toHaveBeenCalled()
-    expect(generic).toHaveBeenCalledTimes(1)
-  })
+      expect(mockApplyAskUserCallback).not.toHaveBeenCalled()
+      expect(generic).toHaveBeenCalledTimes(calls)
+    }
+  )
 })
 
 it("records an accepted steer's requester before marking its inbound job complete", async () => {
@@ -1074,7 +1080,9 @@ it("records an accepted steer's requester before marking its inbound job complet
     accepted: true,
     executionRunId: "run",
   }))
-  await expect(internal.enqueueRouteHandlerTurn("job", event, {}, {}, null, {})).resolves.toBe(true)
+  await expect(
+    internal.enqueueRouteHandlerTurn("job", event, "ai-run", {}, null, {})
+  ).resolves.toBe(true)
   expect(recordAbsorbedRequester).toHaveBeenCalledWith("run", {
     kind: "platform",
     platform: "telegram",
@@ -1108,7 +1116,7 @@ it("completes an accepted steer without waiting for requester recording", async 
     executionRunId: "run",
   }))
   await expect(
-    internal.enqueueRouteHandlerTurn("nonblocking-job", event, {}, {}, null, {})
+    internal.enqueueRouteHandlerTurn("nonblocking-job", event, "ai-run", {}, null, {})
   ).resolves.toBe(true)
   expect(completeConnectorInboundJob).toHaveBeenCalledWith(
     "nonblocking-job",

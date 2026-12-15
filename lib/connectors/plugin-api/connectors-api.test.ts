@@ -185,6 +185,7 @@ const getAdapterInstance = jest.fn(async (id: string) =>
 )
 const listAdapterInstances = jest.fn(async () => [INSTANCE_ROW, DISABLED_ROW])
 jest.mock("@/lib/db/adapter-instances", () => ({
+  ...jest.requireActual("@/lib/db/adapter-instances"),
   createAdapterInstance: (...a: unknown[]) => createAdapterInstance(...(a as [never])),
   updateAdapterInstance: (...a: unknown[]) => updateAdapterInstance(...(a as [never, never])),
   getAdapterInstance: (...a: unknown[]) => getAdapterInstance(...(a as [string])),

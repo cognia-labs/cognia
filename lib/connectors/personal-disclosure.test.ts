@@ -306,11 +306,29 @@ it("discloses canonical history only to a later turn in the same conversation se
   await commitPersonalDisclosureHistory(job)
   const stored = (await getDb().messages.get("answer"))!
   expect(stored.metadata!.personalDisclosures).toHaveLength(1)
-  const after = await preparePersonalHistory("group-session", [stored], {
-    executionRunId: context.executionRunId,
-  })
-  expect(after.withheldMessageIds).toEqual([])
-  expect(after.visibilityDigest).not.toBe(before.visibilityDigest)
+  const receipts = jest.spyOn(getDb().actionReviewReceipts, "bulkGet")
+  const jobs = jest.spyOn(getDb().outboundQueue, "bulkGet")
+  try {
+    const project = () =>
+      preparePersonalHistory("group-session", [stored], {
+        executionRunId: context.executionRunId,
+      })
+    const after = await project()
+    expect(after.withheldMessageIds).toEqual([])
+    expect(after.visibilityDigest).not.toBe(before.visibilityDigest)
+    expect(receipts).toHaveBeenCalledWith([row!.id])
+    expect(jobs).toHaveBeenCalledWith([job.id])
+    await getDb().outboundQueue.delete(job.id)
+    const revoked = await project()
+    expect(revoked.withheldMessageIds).toContain("answer")
+    expect(revoked.visibilityDigest).not.toBe(after.visibilityDigest)
+    expect(receipts).toHaveBeenCalledTimes(2)
+    expect(jobs).toHaveBeenCalledTimes(2)
+    await getDb().outboundQueue.put({ ...job, status: "sent" })
+  } finally {
+    receipts.mockRestore()
+    jobs.mockRestore()
+  }
   const elsewhere = await preparePersonalHistory("another-session", [stored], {
     executionRunId: context.executionRunId,
   })

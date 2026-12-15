@@ -37,16 +37,13 @@ export interface HandleWorkflowApprovalInput {
   conversationKey?: string
   deliveryTarget?: ConversationDeliveryTarget
   originatingMessageId?: string
+  onAccepted?: () => void
   signal?: AbortSignal
   authorizationMode?: CallbackAuthorizationMode
 }
 
 export interface HandleWorkflowApprovalResult {
   state: ApprovalCardState
-}
-
-type WorkflowDispatchWithCard = NonNullable<ConnectorCallbackBindingRow["workflowDispatch"]> & {
-  originatingMessageId?: string
 }
 
 interface ApprovalPayload {
@@ -165,7 +162,7 @@ async function dispatchAcceptedApproval(
             ...(input.originatingMessageId
               ? { originatingMessageId: input.originatingMessageId }
               : {}),
-          } as WorkflowDispatchWithCard,
+          },
         })
         return true
       })
@@ -179,9 +176,16 @@ async function dispatchAcceptedApproval(
     }
     binding = await db.connectorCallbackBindings.get(binding.id)
   }
-  const receipt = binding?.workflowDispatch as WorkflowDispatchWithCard | undefined
-  if (!binding || !receipt || receipt.status === "settled" || input.signal?.aborted)
+  const receipt = binding?.workflowDispatch
+  if (
+    !binding ||
+    !receipt ||
+    receipt.status === "settled" ||
+    receipt.status === "card_pending" ||
+    input.signal?.aborted
+  )
     return undefined
+  input.onAccepted?.()
   input = {
     ...input,
     binding,
@@ -189,21 +193,25 @@ async function dispatchAcceptedApproval(
     deliveryTarget: receipt.deliveryTarget ?? input.deliveryTarget,
     originatingMessageId: receipt.originatingMessageId ?? input.originatingMessageId,
   }
-  const settle = () =>
+  const settle = (cardState: "processed" | "denied" | "failed") =>
     db.connectorCallbackBindings.update(binding!.id, {
-      workflowDispatch: { ...receipt, status: "settled" },
+      workflowDispatch: {
+        ...receipt,
+        status: receipt.originatingMessageId ? "card_pending" : "settled",
+        cardState,
+      },
     })
   const payload = readPayload(input.binding)
   if (!payload) {
     // Malformed binding — clean it up and abort. Already-audited as
     // `workflow_approval_failed` by the bus dispatcher if this throws.
-    await settle()
+    await settle("failed")
     return { state: "failed" }
   }
 
   const conversationKey = input.conversationKey ?? payload.triggeredFrom.conversationKey
   if (!conversationKey) {
-    await settle()
+    await settle("failed")
     return { state: "failed" }
   }
 
@@ -225,7 +233,7 @@ async function dispatchAcceptedApproval(
       text: "⊘ Workflow 已取消",
       idempotencyKey: `wfcan:${input.binding.surfaceId}`,
     })
-    await settle()
+    await settle("denied")
     return { state: "denied" }
   }
 
@@ -238,7 +246,7 @@ async function dispatchAcceptedApproval(
       text: "✗ 无法启动：此审批未固定发布版本，请重新请求审批 / Approval has no pinned publication; request a new approval.",
       idempotencyKey: `wferr:${input.binding.surfaceId}`,
     })
-    await settle()
+    await settle("failed")
     return { state: "failed" }
   }
   const admitted = receipt.runId ? await db.workflowRuns.get(receipt.runId) : undefined
@@ -264,7 +272,7 @@ async function dispatchAcceptedApproval(
       text: "✗ 无法启动 / Could not start workflow",
       idempotencyKey: `wferr:${input.binding.surfaceId}`,
     })
-    await settle()
+    await settle("failed")
     return { state: "failed" }
   }
 
@@ -284,7 +292,7 @@ async function dispatchAcceptedApproval(
   // the driver has left pending; recovery reenters the same invocation.
   const startedRun = await db.workflowRuns.get(result.runId)
   if (!startedRun || startedRun.status === "pending") return { state: "processed" }
-  await settle()
+  await settle("processed")
   return { state: "processed" }
 }
 
@@ -312,33 +320,22 @@ export async function recoverPendingWorkflowApprovals(
       const conversationKey = binding.conversationKey
       if (!conversationKey) continue
       const platform = parseConversationKey(conversationKey).platform
-      const dispatch = binding.workflowDispatch as WorkflowDispatchWithCard
+      const dispatch = binding.workflowDispatch
       const isFanout = binding.kind === "wf_fanout_approve" || binding.kind === "wf_fanout_cancel"
-      const outcome = isFanout
-        ? await handleWorkflowFanoutCallback({
-            binding,
-            adapterId: binding.adapterId,
-            platform,
-            conversationKey,
-            cancelled: dispatch.decision === "cancel",
-            ...(dispatch.deliveryTarget ? { deliveryTarget: dispatch.deliveryTarget } : {}),
-            ...(dispatch.originatingMessageId
-              ? { originatingMessageId: dispatch.originatingMessageId }
-              : {}),
-            signal: options.signal,
-          })
-        : await handleWorkflowApprovalCallback({
-            binding,
-            adapterId: binding.adapterId,
-            platform,
-            conversationKey,
-            cancelled: dispatch.decision === "cancel",
-            ...(dispatch.deliveryTarget ? { deliveryTarget: dispatch.deliveryTarget } : {}),
-            ...(dispatch.originatingMessageId
-              ? { originatingMessageId: dispatch.originatingMessageId }
-              : {}),
-            signal: options.signal,
-          })
+      const handle = isFanout ? handleWorkflowFanoutCallback : handleWorkflowApprovalCallback
+      const outcome =
+        dispatch.status === "card_pending" && dispatch.cardState
+          ? { state: dispatch.cardState }
+          : await handle({
+              binding,
+              adapterId: binding.adapterId,
+              platform,
+              conversationKey,
+              cancelled: dispatch.decision === "cancel",
+              deliveryTarget: dispatch.deliveryTarget,
+              originatingMessageId: dispatch.originatingMessageId,
+              signal: options.signal,
+            })
       // L12 / A08: Update the original approval card on recovery settlement too.
       if (outcome && dispatch.originatingMessageId) {
         await settleApprovalCard({
@@ -350,6 +347,7 @@ export async function recoverPendingWorkflowApprovals(
             adapterId: binding.adapterId,
           },
           surfaceId: binding.surfaceId,
+          workflowBindingId: binding.id,
           messageId: dispatch.originatingMessageId,
           state: outcome.state,
         })

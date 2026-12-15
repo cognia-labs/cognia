@@ -36,7 +36,7 @@
  */
 
 import type { TriggerBlocker, TriggerPolicy, TriggerRule } from "@/types/connectors/policy"
-import { validateSafePattern } from "./safe-pattern"
+import { validateSafePattern } from "@/lib/utils/safe-pattern"
 
 export interface TriggerRuleDraft {
   /** Every message in a chat the platform reports as private. */

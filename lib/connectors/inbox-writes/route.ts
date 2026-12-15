@@ -40,6 +40,7 @@ export type InboxWriteRoute = WritePlaneRoute
 /** The RPC each relayed write travels as; local writes never leave the process. */
 export const INBOX_WRITE_COMMANDS = Object.freeze({
   send: "connector_enqueue_outbound",
+  recovery: "connector_inbound_recovery_resolve",
   approve: "connector_approve_draft",
   reject: "connector_reject_draft",
   override: "conversation_overrides_update",

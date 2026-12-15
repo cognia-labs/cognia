@@ -15,6 +15,7 @@
 import type {
   PlatformAdapter,
   AdapterContext,
+  AdapterSendOptions,
   AdapterHealth,
   AdapterHealthState,
   AdapterLogger,
@@ -53,7 +54,7 @@ import { startSocketMode } from "./transport-socket-mode"
 import { startSlackWebhookTransport } from "./transport-webhook"
 import { parseConversationKey } from "@/types/connectors/event"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { getBus } from "@/lib/connectors/bus"
+import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 
 export interface SlackAdapterOptions {
@@ -373,6 +374,57 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
     const signal = abortController.signal
     logger = ctx.logger
 
+    // A crash can leave a committed live event with only private file URLs.
+    // Replay that download, but keep bulk history backfills media-free.
+    const enrich = async (event: NormalizedInboundEvent) => {
+      if (!event.channelData?.backfilled) {
+        await enrichSlackInboundMedia(event, { botToken: opts.botToken })
+      }
+    }
+    getBus().registerInboundMediaEnricher(opts.id, enrich)
+
+    const acceptInbound = async (event: NormalizedInboundEvent) => {
+      if (!(await gateInboundEvent(opts.id, event))) return
+      lastActivityAt = Date.now()
+      // Edits write the revision directly, without a queued job or a later
+      // media phase. Preserve its attachments before committing the edit.
+      if (event.kind === "edit") {
+        await enrich(event)
+        return ctx.emit(event)
+      }
+      // Both generators ACK on resumption. Release them at durable commit
+      // (including dedup), leaving downloads in the bus's per-chat FIFO.
+      await new Promise<void>((accept, reject) => {
+        registerInboundAcceptanceHook(event, {
+          onAccepted: accept,
+          afterAccepted: () => enrich(event),
+        })
+        // Failed admission leaves this delivery unacknowledged.
+        // The bus audits and recovers failures after acceptance separately.
+        void ctx.emit(event).then(accept, reject)
+      })
+    }
+
+    // Send the admission decision back into the generator for this envelope.
+    // A rejected database write must not tear down the transport subscription.
+    async function consume<T>(
+      stream: AsyncGenerator<T, void, boolean | undefined>,
+      deliver: (item: T) => Promise<void>
+    ) {
+      let item = await stream.next()
+      while (!item.done) {
+        if (signal.aborted) return stream.return()
+        let accepted = false
+        try {
+          await deliver(item.value)
+          accepted = true
+        } catch (error) {
+          ctx.logger.warn("slack: admission rejected", { reason: String(error) })
+        }
+        item = await stream.next(accepted)
+      }
+    }
+
     if (opts.transport === "socket-mode") {
       // Stay "starting" until the first Socket Mode `hello` frame confirms a
       // live connection — reporting "running" before any connection attempt
@@ -401,32 +453,20 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
               healthReason = undefined
             },
           })
-          for await (const delivery of generator) {
-            if (signal.aborted) break
-
+          await consume(generator, async (delivery) => {
             // A2UI round-trip: block_actions / view_submission / view_closed
             // route to the bus callback channel, not the message stream.
             if (delivery.kind === "interactive") {
               await handleInteractivePayload(delivery.payload)
-              continue
+              return
             }
 
             const event =
               delivery.kind === "slash_command"
                 ? parseSlackSlashCommand(opts.id, opts.selfId, delivery.payload)
                 : parseSlackEventCallback(opts.id, opts.selfId, delivery.envelope)
-            if (event) {
-              // im-refactored-crayon — at-strategy + chat allow/blocklist gate.
-              if (!(await gateInboundEvent(opts.id, event))) continue
-              lastActivityAt = Date.now()
-              // Download what the parser could only reference: `url_private`
-              // needs the bot token, so without this the model was handed a
-              // link that answers a login page. After the gate — a message
-              // that is going to be dropped costs no downloads.
-              await enrichSlackInboundMedia(event, { botToken: opts.botToken })
-              await ctx.emit(event)
-            }
-          }
+            if (event) await acceptInbound(event)
+          })
           if (!stopCalled) {
             healthState = "down"
             healthReason = "socket-mode stream ended unexpectedly"
@@ -454,9 +494,7 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
       ;(async () => {
         try {
           const generator = startSlackWebhookTransport({ adapterId: opts.id, signal })
-          for await (const envelope of generator) {
-            if (signal.aborted) break
-
+          await consume(generator, async (envelope) => {
             // The Rust side also emits decoded interactive payloads (the
             // inner JSON of the form-encoded `payload=` field) on the same
             // channel — route those to the callback channel instead of the
@@ -470,7 +508,7 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
               kind === "message_action"
             ) {
               await handleInteractivePayload(envelope as unknown as SlackInteractivePayload)
-              continue
+              return
             }
 
             const event =
@@ -481,18 +519,8 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
                     envelope as unknown as SlackSlashCommandPayload
                   )
                 : parseSlackEventCallback(opts.id, opts.selfId, envelope)
-            if (event) {
-              // im-refactored-crayon — at-strategy + chat allow/blocklist gate.
-              if (!(await gateInboundEvent(opts.id, event))) continue
-              lastActivityAt = Date.now()
-              // Download what the parser could only reference: `url_private`
-              // needs the bot token, so without this the model was handed a
-              // link that answers a login page. After the gate — a message
-              // that is going to be dropped costs no downloads.
-              await enrichSlackInboundMedia(event, { botToken: opts.botToken })
-              await ctx.emit(event)
-            }
-          }
+            if (event) await acceptInbound(event)
+          })
           if (!stopCalled) {
             healthState = "down"
             healthReason = "webhook subscription ended unexpectedly"
@@ -513,6 +541,7 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
 
   async function stop(): Promise<void> {
     stopCalled = true
+    getBus().unregisterInboundMediaEnricher(opts.id)
     abortController?.abort()
     abortController = null
     healthState = "down"
@@ -644,7 +673,8 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
     return { localUrl: file.url, remoteRef: fileId }
   }
 
-  async function send(req: OutboundRequest): Promise<OutboundResult> {
+  async function send(req: OutboundRequest, options?: AdapterSendOptions): Promise<OutboundResult> {
+    let platformMessageId: string | undefined
     try {
       // Partition: file/image segments whose source is NOT a remote http(s)
       // URL (file://, asset://, bare paths) go through the external upload
@@ -665,7 +695,8 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
       const refChannel = String(ref["channelId"] ?? "")
       const refThreadTs = threadTsFromRef(req)
 
-      let platformMessageId: string | undefined
+      let pageCount = 0
+      const delivered = options?.deliveredParts ?? []
       // Post the block/text message first (when there is one) so the reply
       // text lands above its attachments. When ALL segments are uploads,
       // skip chat.postMessage entirely — completeUploadExternal with
@@ -677,8 +708,11 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
         // messages. Continuations are threaded under the first one so a long
         // answer stays together instead of being scattered down the channel —
         // and, when the conversation is already a thread, they simply join it.
-        let continuationThreadTs = serialized.threadTs
+        pageCount = serialized.pages.length
+        platformMessageId = delivered[0]?.id
+        let continuationThreadTs = serialized.threadTs ?? platformMessageId?.split(":").pop()
         for (const [index, payload] of serialized.pages.entries()) {
+          if (index < delivered.length) continue
           const pagePayload =
             index === 0 || !continuationThreadTs
               ? payload
@@ -709,16 +743,14 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
             }
           }
 
+          const channel = result?.channel ?? String(payload["channel"] ?? "")
+          const id = result?.ts ? (channel ? `${channel}:${result.ts}` : result.ts) : undefined
+          if (pageCount + uploads.length > 1) await options?.onPartDelivered?.({ id })
           if (index === 0) {
             // Composite "<channelId>:<ts>" — message-scoped follow-ups (edit /
             // delete / reactions / pins) are channel-scoped on Slack, so the
             // channel must ride in the platform message id.
-            const channel = result?.channel ?? String(payload["channel"] ?? "")
-            platformMessageId = result?.ts
-              ? channel
-                ? `${channel}:${result.ts}`
-                : result.ts
-              : undefined
+            platformMessageId = id
             // Root the continuations on the first page when we are not already
             // inside a thread.
             if (!continuationThreadTs && result?.ts) continuationThreadTs = result.ts
@@ -726,8 +758,9 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
         }
       }
 
-      for (const seg of uploads) {
-        await uploadToSlack(
+      for (const [index, seg] of uploads.entries()) {
+        if (pageCount + index < delivered.length) continue
+        const id = await uploadToSlack(
           {
             url: seg.url,
             name:
@@ -739,11 +772,12 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
           },
           { channelId: refChannel || undefined, threadTs: refThreadTs }
         )
+        if (pageCount + uploads.length > 1) await options?.onPartDelivered?.({ id })
       }
 
       return { ok: true, platformMessageId }
     } catch (err) {
-      return { ok: false, error: toOutboundError(err) }
+      return { ok: false, platformMessageId, error: toOutboundError(err) }
     }
   }
 
@@ -757,7 +791,9 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
     const callback = parseSlackInteractivePayload(opts.id, opts.selfId, payload)
     if (!callback) return
     lastActivityAt = Date.now()
-    await getBus().dispatchConnectorCallback(callback)
+    if ((await getBus().dispatchConnectorCallback(callback)) === "retry") {
+      throw new Error("Slack callback awaiting durable admission")
+    }
   }
 
   async function edit(messageId: string, patch: OutboundRequest): Promise<OutboundResult> {

@@ -248,7 +248,7 @@ describe("remoteHostOperations", () => {
 })
 
 describe("INBOX_WRITE_COMMANDS", () => {
-  it("names the four relayed commands the host manifest advertises", () => {
+  it("names the relayed commands the host manifest advertises", () => {
     // The facade, the host manifest, and the Rust `KNOWN_COMMANDS` list have
     // to agree; this pins the TS half of that contract.
     for (const command of Object.values(INBOX_WRITE_COMMANDS)) {

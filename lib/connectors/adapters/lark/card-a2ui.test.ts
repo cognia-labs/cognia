@@ -3,11 +3,11 @@
  * Tests for buildLarkA2UICard + parseLarkInteractiveCallback (G3.4).
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { buildLarkA2UICard, segmentsToLarkBodyAsync } from "./card"
 import { parseLarkInteractiveCallback } from "./parse"
 import type { LarkEventEnvelope } from "./parse"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   recordCallbackBinding,
   resolveCallbackBinding,
@@ -15,11 +15,8 @@ import {
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 import { assistantReplyToSegments } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 const baseInput = (surface: A2UISegmentContent) => ({
   adapterId: "adp_lk",

@@ -35,6 +35,7 @@
  * `registerBuiltInExecutors()`) and is not undone by the teardown.
  */
 
+import { notifyOutboundEnqueued } from "@/lib/db/outbound-jobs"
 import type { PlatformAdapter } from "@/types/connectors/adapter"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { isTauri } from "@/lib/tauri"
@@ -343,6 +344,25 @@ export function installConnectorRuntime(
   // reverse-WS). Single source of truth for both "does the inbound server
   // need to start" and "which registrations to reap on teardown".
   const serverAdapterIds = new Set<string>()
+  let serverStarting: Promise<void> | undefined
+  const startInboundServer = async () => {
+    try {
+      await connectorsStartServer(CONNECTORS_SERVER_PORT, true)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (!/already running/i.test(message)) {
+        serverStarting = undefined
+        log("error", `[connector-bus] inbound server failed to start: ${message}`)
+        await appendAudit({
+          adapterId: "__connectors_server__",
+          kind: "adapter.error",
+          at: Date.now(),
+          reason: "server_start_failed",
+          message,
+        }).catch(() => undefined)
+      }
+    }
+  }
   // Services contributed vendors start with the runtime (ADR-0250 §14).
   let vendorServices: ConnectorVendorService[] = []
   let slaEscalationSweep: DailyScheduleHandle | null = null
@@ -478,6 +498,7 @@ export function installConnectorRuntime(
           restart: () => supervisor.restartAdapter(row.id, "compatibility_restart"),
           owner: "adapter-instance",
         })
+        if (serverAdapterIds.has(row.id) && !serverStarting) serverStarting = startInboundServer()
         void recordHeartbeatNow(adapter).catch(() => undefined)
       },
       unpublish: (adapterId) => {
@@ -548,6 +569,7 @@ export function installConnectorRuntime(
         ...(pendingOutboundRunner ? [Promise.resolve(pendingOutboundRunner)] : []),
         ...removals,
       ])
+      await serverStarting
       serverAdapterIds.clear()
       await connectorsStopServer().catch(() => undefined)
       // ADR-0131 §2.7 — the lease moved to another process while jobs were
@@ -559,17 +581,18 @@ export function installConnectorRuntime(
       // unmount (window closed, app quit) is not a handoff and the rows stay
       // leased for the normal expiry path.
       if (reason === "lease-lost") {
-        await recoverStaleConnectorInboundJobs({ reclaimAllRunning: true }).catch(
-          (error: unknown) => {
-            log(
-              "error",
-              `[connector-bus] inbound recovery after lease loss failed: ${
-                error instanceof Error ? error.message : String(error)
-              }`
-            )
-            return 0
-          }
-        )
+        await recoverStaleConnectorInboundJobs({
+          reclaimAllRunning: true,
+          onlyOwner: getBus().inboundLeaseOwner,
+        }).catch((error: unknown) => {
+          log(
+            "error",
+            `[connector-bus] inbound recovery after lease loss failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          )
+          return 0
+        })
         opts.onRuntimeReleased?.("lease-lost")
       }
     })()
@@ -736,95 +759,13 @@ export function installConnectorRuntime(
     // process-wide wiring first; these per-item operations cannot determine
     // whether the required connector runtime itself is installed.
     const recoverAdapters = async (): Promise<void> => {
-      // A remote host handoff suspends plugin-owned transports without
-      // discarding their restart closures. Resume them only after the local
-      // runtime and callback routes are installed, so no early inbound event is
-      // dropped during the hand-back.
-      await resumeSuspendedAdaptersByOwner("plugin").catch((error) => {
-        log("error", `[connector-bus] plugin adapter recovery failed: ${String(error)}`)
-      })
-      if (cancelled) return
-
-      // Instantiate and register each enabled adapter.
-      // Whether any enabled adapter receives inbound events over the Rust axum
-      // server (webhook / reverse-WS) is derived from `serverAdapterIds`, which
-      // `bootAdapter` populates as it registers each such adapter. The server
-      // is started once, after the boot loop, only when the set is non-empty —
-      // long-poll / gateway adapters dial out and need no local listener.
-      await Promise.all(
-        enabled.map(async (row) => {
-          try {
-            await reconcilePresenceSchedule(row.id)
-            if (cancelled) return
-            const booted = await bootAdapter(undefined, row, bus)
-            if (!booted) {
-              const reason = supervisor.getSnapshot(row.id)?.reasonCode ?? "unknown"
-              log("error", `[connector-bus] adapter ${row.id} failed to boot: ${reason}`)
-            }
-          } catch (error) {
-            log("error", `[connector-bus] adapter ${row.id} failed to boot: ${String(error)}`)
-          }
-        })
-      )
-
-      if (cancelled) return
-
-      // Reclaim messages durably accepted before the previous process stopped.
-      // This runs only after every enabled adapter is registered so recovered
-      // jobs resolve the same capabilities and delivery paths as live traffic.
-      // Stale running leases are surfaced as recovery-required and are never
-      // replayed automatically by the bus. While boot replays are held
-      // (ADR-0260 §4) the jobs wait for the gate and this start goes on.
-      await bus
-        .resumeDurableInboundJobs({ reclaimRunning: true, bootReplay: true })
-        .catch((error) => {
-          log(
-            "error",
-            `[connector-bus] durable inbound recovery failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`
-          )
-        })
-
-      if (cancelled) return
-      await bus.recoverActiveConversationHistory().catch((error) => {
-        log(
-          "error",
-          `[connector-bus] active conversation history recovery failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`
-        )
-      })
-
-      // Start the Rust axum inbound server iff a webhook / reverse-WS adapter
-      // is enabled. Bind loopback-only — public reachability for webhook
-      // adapters comes from the cloudflared tunnel, never a bound public
-      // interface. The Rust command is idempotent (returns an "already
-      // running" Err if a handle exists), which we treat as success so a
-      // StrictMode double-mount can't spuriously audit a failure.
-      if (!cancelled && serverAdapterIds.size > 0) {
-        try {
-          await connectorsStartServer(CONNECTORS_SERVER_PORT, true)
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err)
-          if (!/already running/i.test(message)) {
-            log("error", `[connector-bus] inbound server failed to start: ${message}`)
-            await appendAudit({
-              adapterId: "__connectors_server__",
-              kind: "adapter.error",
-              at: Date.now(),
-              reason: "server_start_failed",
-              message,
-            }).catch(() => undefined)
-          }
-        }
-      }
-      if (cancelled) return
       // Live adapter lookup for the outbound runner — resolved through the
       // bus registry per delivery so a credential-rotation rebuild (which
       // re-registers a fresh instance) or a post-boot registration is picked
       // up immediately; a boot-time Map snapshot kept delivering through the
       // stale instance forever.
+      const booting = new Set(enabled.map((row) => row.id))
+      let resumingPlugins = true
       const adapters = { get: (adapterId: string) => bus.getAdapter(adapterId) }
       const ownsAutomationAdapter = async (adapterId: string) => {
         if (
@@ -844,6 +785,7 @@ export function installConnectorRuntime(
       outboundRunnerPromise = Promise.resolve(
         startOutboundRunner({
           adapters,
+          deferAdapter: (id) => booting.has(id) || (resumingPlugins && !bus.getAdapter(id)),
           ownsAdapter: ownsAutomationAdapter,
           signal: ac.signal,
           onDelivered: (conversationKey) => bus.recordBotReply(conversationKey),
@@ -856,6 +798,67 @@ export function installConnectorRuntime(
         ownsAdapter: ownsAutomationAdapter,
         onError: (error) =>
           log("warn", `[connector-bus] workflow approval recovery failed: ${String(error)}`),
+      })
+
+      // A remote host handoff suspends plugin-owned transports without
+      // discarding their restart closures. Resume them only after the local
+      // runtime and callback routes are installed, so no early inbound event is
+      // dropped during the hand-back.
+      const pluginsReady = resumeSuspendedAdaptersByOwner("plugin")
+        .catch((error) => {
+          log("error", `[connector-bus] plugin adapter recovery failed: ${String(error)}`)
+        })
+        .finally(() => {
+          resumingPlugins = false
+          notifyOutboundEnqueued()
+        })
+      if (cancelled) return
+
+      await Promise.all([
+        pluginsReady,
+        ...enabled.map(async (row) => {
+          try {
+            await reconcilePresenceSchedule(row.id)
+            if (cancelled) return
+            const booted = await bootAdapter(undefined, row, bus)
+            if (!booted) {
+              const reason = supervisor.getSnapshot(row.id)?.reasonCode ?? "unknown"
+              log("error", `[connector-bus] adapter ${row.id} failed to boot: ${reason}`)
+            }
+          } catch (error) {
+            log("error", `[connector-bus] adapter ${row.id} failed to boot: ${String(error)}`)
+          } finally {
+            booting.delete(row.id)
+            notifyOutboundEnqueued()
+          }
+        }),
+      ])
+
+      if (cancelled) return
+
+      // Reclaim messages durably accepted before the previous process stopped.
+      // This runs only after every enabled adapter is registered so recovered
+      // jobs resolve the same capabilities and delivery paths as live traffic.
+      // Stale running leases are surfaced as recovery-required and are never
+      // replayed automatically by the bus. While boot replays are held
+      // (ADR-0260 §4) the jobs wait for the gate and this start goes on.
+      await bus.resumeDurableInboundJobs({ reclaimRunning: true }).catch((error) => {
+        log(
+          "error",
+          `[connector-bus] durable inbound recovery failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
+      })
+
+      if (cancelled) return
+      await bus.recoverActiveConversationHistory().catch((error) => {
+        log(
+          "error",
+          `[connector-bus] active conversation history recovery failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
       })
     }
 
@@ -957,11 +960,8 @@ export function installConnectorRuntime(
       // host) no longer takes the run-control dispatch table with it. The
       // headless brain has no React tree and installs it through this path.
       disposeExecutionRunControlHandlers = installExecutionControlPlane()
-      // A crashed run resumed through run control may have inbound jobs
-      // waiting on it; they continue where this runtime runs.
-      stopResumeOnRunResumed = onAgentRunResumed(async () => {
-        await bus.resumeDurableInboundJobs()
-      })
+      // A run-control decision authorizes only the job restored by that run.
+      stopResumeOnRunResumed = onAgentRunResumed((_runId, jobId) => bus.resumeInboundJob(jobId))
       void recoverPendingRunInterrupts().catch((error) => {
         console.error("[execution-run] pending interrupt recovery failed", error)
       })
@@ -1051,23 +1051,6 @@ export function installConnectorRuntime(
                 err instanceof Error ? err.message : String(err)
               }`
             )
-          }
-        }
-
-        // A hot-added webhook / reverse-WS adapter needs the inbound server.
-        // Idempotent in Rust ("already running" ⇒ success), so a no-op when it
-        // is already up for another adapter.
-        if (!cancelled && serverAdapterIds.size > 0) {
-          try {
-            await connectorsStartServer(CONNECTORS_SERVER_PORT, true)
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err)
-            if (!/already running/i.test(message)) {
-              log(
-                "error",
-                `[connector-bus] inbound server failed to start after hot-enable: ${message}`
-              )
-            }
           }
         }
       }

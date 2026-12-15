@@ -5,6 +5,7 @@ import {
 } from "@/lib/execution/personal-disclosure"
 import { attachPersonalDisclosure, finishPersonalDisclosureDelivery } from "./personal-disclosure"
 import { validateOutboundFeatures } from "./outbound-features"
+import { resolveOutboundAssetSegments } from "./outbound-deliverables"
 
 /**
  * Outbound delivery runner — Tasks 38 & 39.
@@ -47,6 +48,7 @@ import type { PlatformAdapter } from "@/types/connectors"
 import { createMutex, computeBackoffDelay } from "@cognia/primitives"
 import { isInQuietRange, msUntilQuietRangeEnd } from "@/lib/notifications/policy/quiet-hours"
 import { placeMessage } from "./message-placement"
+import { connectorVendor } from "./vendor-contribution"
 import {
   checkConnectorPersonalSink,
   narrowPersonalDelivery,
@@ -58,7 +60,8 @@ import {
   recordPersonalSinkReceipt,
 } from "@/lib/execution/personal-sink"
 import {
-  consumePendingCardSettlement,
+  listUnsettledCardIds,
+  expirePendingReceipts,
   deleteOutboundJob,
   listDueConversationHeads,
   peekNextWakeAt,
@@ -73,8 +76,7 @@ import {
   markFailed,
   markDeliveryUnknown,
   markDeadlettered,
-  transferReroutedOutboundMetadata,
-  REROUTE_SUPERSEDED_CODE,
+  OutboundSourceChangedError,
   unclaimSending,
   recoverStaleSendingJobs,
   reconcileOutboundJobExecutions,
@@ -99,11 +101,7 @@ import type {
   OutboundJobRow,
   OutboundTuningConfig,
 } from "@/lib/db/connector-types"
-import {
-  markResponded,
-  readForResolution,
-  wakeSnoozedConversations,
-} from "@/lib/db/conversation-overrides"
+import { readForResolution, wakeSnoozedConversations } from "@/lib/db/conversation-overrides"
 import { appendAudit } from "./audit"
 import { enforceTwinDisclosureFromProvenance } from "@/lib/twin/outbound-disclosure"
 import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
@@ -339,6 +337,7 @@ export interface OutboundRunnerOptions {
    * platform adapter on the wire (e.g. lease still held and adapter still
    * enabled on this host).
    */
+  deferAdapter?: (adapterId: string) => boolean
   ownsAdapter?: (adapterId: string) => boolean | Promise<boolean>
   /**
    * Idle-sleep ceiling in ms (default 60 000). The loop is event-driven —
@@ -467,6 +466,7 @@ function readStoredAuthorization(value: unknown): OutboundAuthorization | undefi
 // ── Per-adapter state ────────────────────────────────────────────────────────
 
 interface AdapterState {
+  retryAfterUntil?: number
   breaker: CircuitBreaker
   bucket: TokenBucket
   /**
@@ -533,7 +533,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   // heartbeat probe can read circuit / rate-limit snapshots. Cleared on
   // signal abort below.
   currentAdapterStateMap = adapterState
-  const idempotencyCache = new LruMap<string, string>(IDEMPOTENCY_LRU_CAP)
+  const idempotencyCache = new LruMap<string, string | undefined>(IDEMPOTENCY_LRU_CAP)
   // Task 39: per-conversation FIFO lanes
   const lanes = new Map<string, ConversationLane>()
   let activeSends = 0
@@ -624,6 +624,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       if (lane.pendingCount() === 0 && lanes.get(conversationKey) === lane) {
         lanes.delete(conversationKey)
         publishSchedulerState()
+        wake()
       }
     })
     lanes.set(conversationKey, lane)
@@ -661,7 +662,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     claimedAt?: number
   ): Promise<boolean> {
     // A personal grant names the original adapter and conversation exactly.
-    if (job.personalDisclosureReceiptId) return false
+    if (job.personalDisclosureReceiptId || job.deliveredParts?.length) return false
     const candidates =
       (mechanism === "failover" ? fromRow.failoverAdapterIds : fromRow.balanceAdapterIds) ?? []
     if (candidates.length === 0) return false
@@ -765,6 +766,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             conversationRef: reroutedRef,
           }
         : undefined
+      const reasonText = mechanism === "failover" ? "circuit open" : "rate limited"
       let newJob: Awaited<ReturnType<typeof enqueueOutbound>>
       try {
         newJob = await enqueueOutbound(
@@ -811,48 +813,24 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             },
           },
           {
+            reroute: {
+              oldJobId: job.id,
+              claimedAt: claimStamp,
+              mechanism,
+              message: `${mechanism === "failover" ? "Failed over" : "Balanced"} to ${targetId} (${reasonText})`,
+            },
             // Inherit the exact live Host job before settling the original.
             executionContext: { executionRunId: `execution:job:outbound:${job.id}` },
           }
         )
       } catch (error) {
+        if (error instanceof OutboundSourceChangedError) return true
         // The copy was refused (the mode turned to enforce after the original
         // was authorized). The original goes back to the queue, unsent, and is
         // planned next pass.
         await releaseClaim()
         if (error instanceof ConnectorDeliveryDeniedError) return true
         throw error
-      }
-      const reasonText = mechanism === "failover" ? "circuit open" : "rate limited"
-      // L11: Atomically dead-letter the original job and hand over the unique
-      // `notificationOperationKey`, notification intent `outboundJobId`, and
-      // card lifecycle metadata to the sibling job.
-      const handover = await transferReroutedOutboundMetadata({
-        oldJobId: job.id,
-        newJobId: newJob.id,
-        claimedAt: claimStamp,
-        mechanism,
-        errorCode: mechanism,
-        message: `${mechanism === "failover" ? "Failed over" : "Balanced"} to ${targetId} (${reasonText})`,
-        now,
-      })
-      if (handover.kind === "superseded") {
-        // Another runner recovered the original's claim while this one
-        // rerouted it; the original is that runner's to finish. The copy was
-        // cancelled unless a runner had already claimed it too.
-        await appendAudit({
-          adapterId: targetId,
-          kind: "delivery.deadlettered",
-          at: now,
-          conversationKey: newConversationKey,
-          idempotencyKey: newJob.request.metadata.idempotencyKey,
-          reason: REROUTE_SUPERSEDED_CODE,
-          message: handover.replacementCancelled
-            ? `Reroute of ${job.id} cancelled: the original was taken over before it completed`
-            : `Reroute of ${job.id} lost the original, and the copy was already claimed`,
-          fields: { originalJobId: job.id, newJobId: newJob.id },
-        })
-        return true
       }
       await appendAudit({
         adapterId: job.adapterId,
@@ -1106,28 +1084,33 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   }
 
   async function flushPendingCardSettlement(jobId: string): Promise<void> {
-    const consumed = await consumePendingCardSettlement(jobId).catch(() => undefined)
-    if (!consumed || !consumed.job.platformMessageId) return
-    const { job, settlement } = consumed
+    const job = await getDb().outboundQueue.get(jobId)
+    if (job?.status !== "sent" || !job.platformMessageId) return
+    const { pendingCardSettlement: settlement } = readOutboundJobCardLifecycle(job)
+    if (!settlement) return
     try {
-      await enqueueOutbound({
-        personalContext: settlement.personalContext,
-        adapterId: job.adapterId,
-        conversationKey: job.conversationKey,
-        request: {
-          conversationRef: job.request.conversationRef,
-          ...(job.request.deliveryTarget ? { deliveryTarget: job.request.deliveryTarget } : {}),
-          editTargetMessageId: job.platformMessageId,
-          segments: settlement.segments,
-          metadata: { idempotencyKey: settlement.idempotencyKey },
+      await enqueueOutbound(
+        {
+          personalContext: settlement.personalContext,
+          adapterId: job.adapterId,
+          conversationKey: job.conversationKey,
+          request: {
+            conversationRef: job.request.conversationRef,
+            ...(job.request.deliveryTarget ? { deliveryTarget: job.request.deliveryTarget } : {}),
+            editTargetMessageId: job.platformMessageId,
+            segments: settlement.segments,
+            metadata: { idempotencyKey: settlement.idempotencyKey },
+          },
+          source: "ai-run",
+          authorization: {
+            kind: "system-notice",
+            inboundConversationKey: settlement.conversationKey,
+          },
         },
-        source: "ai-run",
-        authorization: {
-          kind: "system-notice",
-          inboundConversationKey: settlement.conversationKey,
-        },
-      })
-    } catch {
+        { cardSettlement: { jobId, idempotencyKey: settlement.idempotencyKey } }
+      )
+    } catch (error) {
+      if (error instanceof OutboundSourceChangedError) return
       await appendAudit({
         adapterId: job.adapterId,
         conversationKey: job.conversationKey,
@@ -1366,7 +1349,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
 
     // ── Idempotency short-circuit ─────────────────────────────────────────
     if (idempotencyCache.has(idempotencyKey)) {
-      const platformMsgId = idempotencyCache.get(idempotencyKey)!
+      const platformMsgId = idempotencyCache.get(idempotencyKey)
       await markSent(job.id, platformMsgId)
       try {
         opts.onDelivered?.(conversationKey)
@@ -1410,11 +1393,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     //     operator reconciles against. QQ is a special case — its passive
     //     `msg_seq` is derived from the key, so the retry is REJECTED by the
     //     platform (dead-lettered `platform_4xx`) rather than delivered twice.
-    const rowEvidence =
-      job.platformMessageId ??
-      (await findDeliveredByIdempotencyKey(idempotencyKey, job.id).catch(() => undefined))
-        ?.platformMessageId
-    if (rowEvidence) {
+    const deliveredJob = job.platformMessageId
+      ? job
+      : await findDeliveredByIdempotencyKey(idempotencyKey, job.id)
+    if (deliveredJob) {
+      const rowEvidence = deliveredJob.platformMessageId
       await markSent(job.id, rowEvidence)
       idempotencyCache.set(idempotencyKey, rowEvidence)
       try {
@@ -1508,6 +1491,15 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     }
 
     // ── Circuit breaker ───────────────────────────────────────────────────
+    if (adapterRuntime.retryAfterUntil && adapterRuntime.retryAfterUntil > now) {
+      await deferUnclaimed(
+        job.id,
+        "rate_limited",
+        "Provider Retry-After",
+        adapterRuntime.retryAfterUntil
+      )
+      return
+    }
     if (!breaker.canPass()) {
       // Multi-bot failover: before deferring, try to re-enqueue the payload
       // through an enabled same-platform sibling from this bot's
@@ -1917,7 +1909,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     // platform can't do it".
     let result: Awaited<ReturnType<PlatformAdapter["send"]>>
     const editTargetId = request.editTargetMessageId
-    let wireStarted = false
+    let wireStartedAt: number | undefined
     let preWireAbort:
       | "stopped"
       | "adapter_removed"
@@ -2051,7 +2043,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             }
           }
           if (!(await verifyReadyForWire())) return abortedPlaceholderResult
-          wireStarted = true
+          wireStartedAt = clock()
           onEnteredWire?.()
           return adapter.edit!(editTargetId, request)
         }, opts.signal)
@@ -2079,22 +2071,54 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             }
           }
           if (!(await verifyReadyForWire())) return abortedPlaceholderResult
-          wireStarted = true
+          const resolvedAssets = await resolveOutboundAssetSegments(request)
+          if (!resolvedAssets.ok) {
+            return {
+              ok: false,
+              error: {
+                code: "validation",
+                message: resolvedAssets.message,
+                retryable: false,
+              },
+            }
+          }
+          const wireRequest = resolvedAssets.request
+          wireStartedAt = clock()
           onEnteredWire?.()
+          if (connectorVendor(adapter.meta.type)?.resumesMultipart) {
+            const deliveredParts = [...(job.deliveredParts ?? [])]
+            return adapter.send(wireRequest, {
+              ...identityOptions,
+              deliveredParts,
+              onPartDelivered: async (part) => {
+                deliveredParts.push(part)
+                const db = getDb()
+                await db.transaction("rw", db.outboundQueue, async () => {
+                  const current = await db.outboundQueue.get(job.id)
+                  if (current?.status !== "sending" || current.claimedAt !== now)
+                    throw new OutboundSourceChangedError("Multipart delivery claim changed")
+                  await db.outboundQueue.update(job.id, { deliveredParts, updatedAt: clock() })
+                })
+              },
+            })
+          }
           return adapter.meta.capabilities.includes("events.delivery-status")
-            ? adapter.send(request, {
+            ? adapter.send(wireRequest, {
                 ...identityOptions,
                 onPendingReceipt: async (receipt) => {
                   await markAwaitingDeliveryReceipt(job.id, receipt)
                 },
               })
             : identityOptions
-              ? adapter.send(request, identityOptions)
-              : adapter.send(request)
+              ? adapter.send(wireRequest, identityOptions)
+              : adapter.send(wireRequest)
         }, opts.signal)
       }
     } catch (err: unknown) {
-      if (!wireStarted && (err instanceof RunnerAbortedError || opts.signal.aborted)) {
+      if (
+        wireStartedAt === undefined &&
+        (err instanceof RunnerAbortedError || opts.signal.aborted)
+      ) {
         await unclaimSending(
           job.id,
           "runner_stopped",
@@ -2298,7 +2322,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       return
     }
     if (result.ok) {
-      const platformMsgId = result.platformMessageId ?? idempotencyKey
+      const deliveredAt = clock()
+      const platformMsgId = result.platformMessageId
       await markSent(job.id, platformMsgId)
       await flushPendingCardSettlement(job.id)
       await commitPersonalDisclosureHistory(job)
@@ -2308,8 +2333,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           console.warn("[outbound-runner] personal notice delivery failed", error)
         )
       // Delivered-message ledger (exact `reply-to-bot` rule): only a REAL
-      // platform id counts — the idempotencyKey fallback is never something a
-      // user can reply to. Best-effort, never throws.
+      // platform id counts. Best-effort, never throws.
       if (result.platformMessageId || result.platformChatId) {
         await recordDeliveredMessage(
           adapterId,
@@ -2333,15 +2357,19 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         conversationKey,
         idempotencyKey,
       })
-      // Clear the response-SLA deadline now that a reply has gone out (CRM,
-      // schema v83). No-op when the conversation has no SLA / override row.
-      await markResponded(conversationKey, now).catch(() => undefined)
       // v49 breadcrumb
       void trackInboxEvent("outbound.sent", {
         adapterId,
         conversationKey,
-        fields: { jobId: job.id, attempts: job.attempts + 1 },
-        at: now,
+        occurrence: job.slaReply,
+        fields: {
+          jobId: job.id,
+          attempts: job.attempts + 1,
+          platform: adapter.meta.type,
+          outboundQueueMs: wireStartedAt! - job.createdAt,
+          wireMs: deliveredAt - wireStartedAt!,
+        },
+        at: deliveredAt,
       })
       void trackEvent("connector.message.sent", {
         adapterId,
@@ -2455,6 +2483,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         })
       } else if (err.retryable) {
         const retryAfter = err.retryAfterMs ?? 0
+        if (err.code === "rate_limited" && retryAfter > 0)
+          adapterRuntime.retryAfterUntil = Math.max(
+            adapterRuntime.retryAfterUntil ?? 0,
+            clock() + retryAfter
+          )
         const backoff =
           computeBackoffDelay(job.attempts, {
             baseDelayMs: BASE_BACKOFF_MS,
@@ -2554,6 +2587,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   })
   const preWireTasks = new Set<Promise<void>>()
 
+  let cursor: { pending: number; failed: number } | undefined
   // ── Wake-driven loop ──────────────────────────────────────────────────────
   try {
     await reconcileOutboundJobExecutions()
@@ -2570,6 +2604,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // adapter is not remotely idempotent) in a single transaction.
       if (clock() >= nextStaleRecoveryAt) {
         try {
+          await expirePendingReceipts(clock())
+          for (const id of await listUnsettledCardIds()) await flushPendingCardSettlement(id)
           const recoveredRows = await recoverStaleSendingJobs(clock(), undefined, {
             canRetry: (row) => {
               const recoveredAdapter = opts.adapters.get(row.adapterId)
@@ -2622,11 +2658,18 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         // L09: Resolve up to OUTBOUND_DUE_BATCH_SIZE distinct dispatchable
         // conversation heads, paging past blocked or active-lane conversations
         // so one backed-up chat can never starve other bots.
-        const { heads: resolvedHeads, hasMore } = await listDueConversationHeads({
+        const {
+          heads: resolvedHeads,
+          hasMore,
+          cursor: nextCursor,
+        } = await listDueConversationHeads({
+          cursor,
           now: drainNow,
           limit: OUTBOUND_DUE_BATCH_SIZE,
           excludeConversationKeys: activeLaneKeys,
+          deferAdapter: opts.deferAdapter,
         })
+        cursor = nextCursor
         lastDueBatchSize = resolvedHeads.length
         publishSchedulerState()
         if (hasMore) wake()
@@ -2697,9 +2740,6 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             } finally {
               resolvePreWire()
               if (current) inFlight.delete(current.id)
-              // Re-evaluate: the job may have been rescheduled to a sooner
-              // deadline than the loop is currently sleeping for.
-              wake()
             }
           })
         }

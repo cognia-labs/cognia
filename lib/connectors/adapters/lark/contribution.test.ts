@@ -20,8 +20,12 @@ jest.mock("./command-cards", () => ({
 jest.mock("./approval-card", () => ({
   buildLarkClosedApprovalSegment: jest.fn(() => ({ type: "text", text: "closed" })),
 }))
-jest.mock("./card-kit", () => ({ larkReplyLocale: jest.fn(() => "en") }))
+jest.mock("./card-kit", () => ({
+  ...jest.requireActual<typeof import("./card-kit")>("./card-kit"),
+  larkReplyLocale: jest.fn(() => "en"),
+}))
 jest.mock("./result-card", () => ({
+  ...jest.requireActual<typeof import("./result-card")>("./result-card"),
   withLarkResultCard: jest.fn((segments: unknown[]) => [
     ...segments,
     { type: "card", card: { kind: "lark", payload: "result" } },
@@ -117,6 +121,7 @@ describe("larkContribution", () => {
 
   it("serves the lark platform with its static capabilities", () => {
     expect(larkContribution.platform).toBe("lark")
+    expect(larkContribution.resumesMultipart).toBe(true)
     expect(larkContribution.capabilities).toBe(LARK_CAPS)
   })
 
@@ -216,7 +221,10 @@ describe("larkContribution", () => {
     await larkContribution.commands!.renderStatus!(view)
     expect(buildLarkStatusCard).toHaveBeenCalledWith(view)
     await larkContribution.closedApprovalSegment!("answered", "**Q**")
-    expect(buildLarkClosedApprovalSegment).toHaveBeenCalledWith("answered", "**Q**")
+    expect(buildLarkClosedApprovalSegment).toHaveBeenCalledWith("answered", "**Q**", undefined)
+    const meta = { actorName: "Ari", closedAtMs: 1234 }
+    await larkContribution.closedApprovalSegment!("answered", "**Q**", meta)
+    expect(buildLarkClosedApprovalSegment).toHaveBeenLastCalledWith("answered", "**Q**", meta)
   })
 
   it("picks the turn locale from the message and titles the run from it", async () => {

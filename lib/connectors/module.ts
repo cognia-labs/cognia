@@ -152,6 +152,8 @@ export default defineHostModule({
     commands: [
       "adapter_update_policy",
       "adapter_instance_mutate",
+      "connector_inbound_recovery_get",
+      "connector_inbound_recovery_resolve",
       "connector_enqueue_outbound",
       "connector_approve_draft",
       "connector_reject_draft",

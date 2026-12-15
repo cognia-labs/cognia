@@ -9,8 +9,8 @@
  * the new pipeline deterministically via `__setDigestSendPromptForTesting`.
  */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import type { ChatSession } from "@cognia/agent-config-types"
 import {
   __setDigestSendPromptForTesting,
@@ -210,14 +210,13 @@ async function callExecutorAborted(type: string, task: unknown, execution: unkno
 
 // ── lifecycle ────────────────────────────────────────────────────────────────
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   __resetBusForTesting()
   // fake-indexeddb persists across tests when the singleton isn't dropped;
   // delete the active DB so Dexie reopens at v38 and every test starts
   // with empty outboundQueue / connectorAudit tables.
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
+  await restoreDb()
   await startToolExecutionRun(undefined, { runId: "e1", automation: "schedule" })
   await startToolExecutionRun(mockSession.id, { runId: "digest-fixture", automation: "schedule" })
   registeredExecutors.clear()

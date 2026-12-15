@@ -380,3 +380,10 @@ it("does not fall back to another token when admission has no authorization snap
   expect(mSnapshot).not.toHaveBeenCalled()
   expect(mHttp).not.toHaveBeenCalled()
 })
+
+it("maps non-JSON success responses to LarkApiError", async () => {
+  mHttp.mockResolvedValue({ status: 200, body: "invalid" })
+  await expect(
+    larkTenantRequest(CREDS, "GET", "/x", undefined, "service-data")
+  ).rejects.toBeInstanceOf(LarkApiError)
+})

@@ -202,3 +202,35 @@ describe("Slack run presentation driver", () => {
     expect(mode).toBe("timeline")
   })
 })
+
+it.each(["failed", "completed", "cancelled"] as const)(
+  "closes with a visible %s status even if the first projection is terminal",
+  async (status) => {
+    const request = jest.fn(async () => ({ ts: "1" }))
+    await createSlackRunPresentationDriver(request).open(
+      {
+        adapterId: "slack-1",
+        conversationKey: deliveryTarget.address.conversationKey,
+        sourceMessageId: "111.2",
+        deliveryTarget,
+      },
+      {
+        ...snapshot("agent-turn"),
+        status,
+        activities: [],
+        activeSteps: [],
+        activityCount: 0,
+        omittedActivityCount: 0,
+      }
+    )
+    expect(request).toHaveBeenLastCalledWith(
+      "POST",
+      "chat.stopStream",
+      expect.objectContaining({
+        ts: "1",
+        channel: "C1",
+        markdown_text: expect.stringContaining("Task " + status),
+      })
+    )
+  }
+)

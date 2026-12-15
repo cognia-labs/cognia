@@ -35,6 +35,10 @@ export interface LongPollOptions {
   onPollError?: (info: PollErrorInfo) => void
   /** Invoked after every successful poll (clears degraded health upstream). */
   onPollSuccess?: () => void
+  /** A higher offset confirms every prior update, including album siblings. */
+  canConfirm?: () => boolean
+  /** Includes album flushes that may fail while a poll is in flight. */
+  admissionFailures?: () => number
 }
 
 const DEFAULT_BASE_URL = "https://api.telegram.org"
@@ -59,11 +63,15 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
       reject(new DOMException("Aborted", "AbortError"))
       return
     }
-    const tid = setTimeout(resolve, ms)
-    signal.addEventListener("abort", () => {
+    const tid = setTimeout(() => {
+      signal.removeEventListener("abort", abort)
+      resolve()
+    }, ms)
+    function abort() {
       clearTimeout(tid)
       reject(new DOMException("Aborted", "AbortError"))
-    })
+    }
+    signal.addEventListener("abort", abort, { once: true })
   })
 }
 
@@ -82,9 +90,32 @@ export async function* startLongPoll(opts: LongPollOptions): AsyncGenerator<Tele
   const allowedUpdates = encodeURIComponent(JSON.stringify(TELEGRAM_ALLOWED_UPDATES))
 
   let offset = 0
+  let consumed = 0
   let attempts = 0
+  let observedFailures = opts.admissionFailures?.()
+  let replayAttempts = 0
 
   while (!opts.signal.aborted) {
+    // Keep uncommitted members replayable at Telegram while still polling
+    // for parts split across responses. Suppress repeats only in this run.
+    const failures = opts.admissionFailures?.()
+    const retry = failures !== observedFailures
+    if (retry || opts.canConfirm?.() === false) {
+      // Rewind the local duplicate filter too. The platform still has the
+      // failed update and any earlier siblings waiting on the same commit.
+      if (retry) {
+        observedFailures = failures
+        consumed = offset
+      }
+      try {
+        await delay(retry ? reconnectBackoffMs(300, replayAttempts++) : 300, opts.signal)
+      } catch {
+        return
+      }
+    } else {
+      offset = consumed
+      replayAttempts = 0
+    }
     const token = await opts.botToken()
     const url = `${baseUrl}/bot${token}/getUpdates?offset=${offset}&timeout=${timeoutSec}&allowed_updates=${allowedUpdates}`
 
@@ -123,8 +154,12 @@ export async function* startLongPoll(opts: LongPollOptions): AsyncGenerator<Tele
       opts.onPollSuccess?.()
       for (const update of body.result ?? []) {
         if (opts.signal.aborted) return
-        offset = update.update_id + 1
+        if (opts.admissionFailures?.() !== observedFailures) break
+        if (update.update_id < consumed) continue
         yield update
+        if (opts.admissionFailures?.() !== observedFailures) break
+        consumed = update.update_id + 1
+        if (opts.canConfirm?.() !== false) offset = consumed
       }
     } catch (err) {
       if (opts.signal.aborted) return

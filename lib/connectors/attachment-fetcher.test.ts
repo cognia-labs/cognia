@@ -11,7 +11,7 @@
  * only be dropped once Rust confirms its blob is gone.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   computeCacheKey,
   enforceAttachmentBudget,
@@ -20,7 +20,7 @@ import {
   reconcileOrphanedAttachments,
   runCleanupLedger,
 } from "./attachment-fetcher"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   connectorsAttachmentDelete,
   connectorsAttachmentEnforceBudget,
@@ -78,10 +78,9 @@ async function seedRow(
   return row
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
+  await restoreDb()
   for (const m of [mockFetch, mockList, mockDelete, mockEvict, mockBudget]) m.mockReset()
   mockFetch.mockResolvedValue({
     cacheKey: "a".repeat(64),

@@ -1,7 +1,9 @@
+import { mergeTelegramAlbumEdit } from "@/lib/connectors/adapters/telegram/album"
 import type { ActiveRunDispatchMode } from "@/types/connectors/policy"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import { CONVERSATION_KEY_SEP } from "@/types/connectors/event"
 import type { ConnectorInboundJobRow } from "./connector-types"
+import { append as appendAudit } from "./connector-audit"
 import { getDb, withDbReopenRetry } from "./schema"
 import {
   inboundEditRevision,
@@ -34,7 +36,11 @@ function compactTerminalEvent(
   const compacted = {
     ...identity,
     segments,
-    ...(options.retainRecoveryChannelData && channelData ? { channelData } : {}),
+    ...(options.retainRecoveryChannelData && channelData
+      ? { channelData }
+      : event.platform === "telegram" && channelData?.telegramAlbum
+        ? { channelData: { telegramAlbum: channelData.telegramAlbum } }
+        : {}),
   }
   // Active jobs always carry `raw`; terminal rows intentionally do not. The
   // shared event type remains unchanged so every adapter parser keeps one
@@ -220,6 +226,10 @@ export async function ensureConnectorInboundJob(
       .equals([event.adapterId, platformMessageId])
       .first()
     if (existing) return acceptExisting(existing)
+    if (event.platform === "telegram" && event.channelData?.telegramAlbum) {
+      const album = await findTelegramAlbum(event, event.messageId)
+      if (album) return { job: album, inserted: false }
+    }
     try {
       await db.connectorInboundJobs.add(row)
       return { job: row, inserted: true }
@@ -354,6 +364,36 @@ export async function findConnectorInboundMutation(
       undefined
     )
   )
+}
+
+function findTelegramAlbum(event: NormalizedInboundEvent, memberId: string) {
+  return getDb()
+    .connectorInboundJobs.where("conversationKey")
+    .equals(event.conversationKey)
+    .filter((row) => {
+      const members = row.event.channelData?.telegramAlbum as { messageIds: string[] } | undefined
+      return row.adapterId === event.adapterId && members?.messageIds.includes(memberId) === true
+    })
+    .first()
+}
+
+/** Read and revise the latest album atomically so concurrent edits do not overwrite siblings. */
+export async function recordTelegramAlbumEdit(
+  event: NormalizedInboundEvent
+): Promise<NormalizedInboundEvent | undefined> {
+  // A pending edit is already the assembled album on recovery.
+  const memberId = event.replacesMessageId
+  if (event.platform !== "telegram" || !memberId || event.channelData?.telegramAlbum) return
+  if (!event.segments.some((segment) => ["image", "file", "video", "voice"].includes(segment.type)))
+    return
+  const db = getDb()
+  return db.transaction("rw", db.connectorInboundJobs, async () => {
+    const album = await findTelegramAlbum(event, memberId)
+    if (!album) return
+    const merged = mergeTelegramAlbumEdit(album.pendingEdit ?? album.event, event)
+    await recordConnectorInboundEdit(merged)
+    return merged
+  })
 }
 
 export async function recordConnectorInboundEdit(event: NormalizedInboundEvent): Promise<void> {
@@ -626,7 +666,12 @@ export async function markConnectorInboundJobHistoryOnly(
 export async function markConnectorInboundJobRecoveryRequired(
   id: string,
   reason: string,
-  options: { error?: string; now?: number; claim?: ConnectorInboundJobClaimFence } = {}
+  options: {
+    error?: string
+    now?: number
+    claim?: ConnectorInboundJobClaimFence
+    pendingOnly?: boolean
+  } = {}
 ): Promise<boolean> {
   return updateTerminalJob(
     id,
@@ -640,14 +685,19 @@ export async function markConnectorInboundJobRecoveryRequired(
     },
     {
       retainRecoveryChannelData: true,
-      allowedStatuses: COMPLETABLE_STATUSES,
+      allowedStatuses: options.pendingOnly ? PENDING_STATUSES : COMPLETABLE_STATUSES,
       ...(options.claim ? { claim: options.claim } : {}),
     }
   )
 }
 
 export async function recoverStaleConnectorInboundJobs(
-  options: { now?: number; reclaimAllRunning?: boolean } = {}
+  options: {
+    now?: number
+    reclaimAllRunning?: boolean
+    exceptOwner?: string
+    onlyOwner?: string
+  } = {}
 ): Promise<number> {
   return withDbReopenRetry(async () => {
     const db = getDb()
@@ -657,8 +707,10 @@ export async function recoverStaleConnectorInboundJobs(
       .equals("running")
       .filter(
         (row) =>
-          options.reclaimAllRunning === true ||
-          (row.leaseExpiresAt !== undefined && row.leaseExpiresAt <= now)
+          (options.onlyOwner === undefined || row.leaseOwner === options.onlyOwner) &&
+          (options.exceptOwner === undefined || row.leaseOwner !== options.exceptOwner) &&
+          (options.reclaimAllRunning === true ||
+            (row.leaseExpiresAt !== undefined && row.leaseExpiresAt <= now))
       )
       .toArray()
     let recovered = 0
@@ -709,64 +761,98 @@ export async function recoverStaleConnectorInboundJobs(
   })
 }
 
+interface RecoveryDecisionOptions {
+  now?: number
+  expectedUpdatedAt?: number
+  audit?: { callerDeviceId?: string }
+}
+
+/** A paired operator's decision and its audit record commit together. */
+async function applyRecoveryDecision(
+  id: string,
+  action: "continue" | "retry" | "dismiss",
+  options: RecoveryDecisionOptions,
+  changes: (current: ConnectorInboundJobRow, now: number) => Partial<ConnectorInboundJobRow>
+): Promise<ConnectorInboundJobRow | undefined> {
+  const db = getDb()
+  const now = options.now ?? Date.now()
+  return db.transaction("rw", db.connectorInboundJobs, db.connectorAudit, async () => {
+    const current = await db.connectorInboundJobs.get(id)
+    if (
+      !current ||
+      current.status !== "recovery_required" ||
+      (options.expectedUpdatedAt !== undefined && current.updatedAt !== options.expectedUpdatedAt)
+    )
+      return undefined
+    await db.connectorInboundJobs.update(id, changes(current, now))
+    if (options.audit) {
+      await appendAudit({
+        adapterId: current.adapterId,
+        conversationKey: current.conversationKey,
+        kind: "command.applied",
+        at: now,
+        reason: "inbound_recovery",
+        fields: { action, callerDeviceId: options.audit.callerDeviceId, jobId: id },
+      })
+    }
+    return current
+  })
+}
+
 export async function continueConnectorInboundJobSafely(
   id: string,
-  options: { now?: number; recoveryAnchor?: Record<string, unknown> } = {}
+  options: RecoveryDecisionOptions & { recoveryAnchor?: Record<string, unknown> } = {}
 ): Promise<boolean> {
-  const db = getDb()
-  return db.transaction("rw", db.connectorInboundJobs, async () => {
-    const current = await db.connectorInboundJobs.get(id)
-    if (!current || current.status !== "recovery_required") return false
-    const continuationText =
-      "Continue from the persisted session at the last verified safe boundary. Do not repeat the original user request or completed tool calls."
-    const channelData = { ...current.event.channelData }
-    // A recovery turn must enter the canonical replay path. Retaining this
-    // hint lets the bus live-steer it into an unrelated active run before the
-    // recovery anchor and drift checks execute.
-    delete channelData.activeRunDispatchMode
-    await db.connectorInboundJobs.update(id, {
-      status: "steering",
-      dispatchMode: "steer",
-      event: {
-        ...current.event,
-        plainText: continuationText,
-        segments: [{ type: "text", text: continuationText }],
-        channelData: {
-          ...channelData,
-          dispatchIntent: "steer-replay",
-          recoveryIntent: "continue_safely",
-          ...(options.recoveryAnchor ? { recoveryAnchor: options.recoveryAnchor } : {}),
+  return (
+    (await applyRecoveryDecision(id, "continue", options, (current, now) => {
+      const continuationText =
+        "Continue from the persisted session at the last verified safe boundary. Do not repeat the original user request or completed tool calls."
+      const channelData = { ...current.event.channelData }
+      // A recovery turn must enter the canonical replay path. Retaining this
+      // hint lets the bus live-steer it into an unrelated active run before the
+      // recovery anchor and drift checks execute.
+      delete channelData.activeRunDispatchMode
+      return {
+        status: "steering",
+        dispatchMode: "steer",
+        event: {
+          ...current.event,
+          plainText: continuationText,
+          segments: [{ type: "text", text: continuationText }],
+          channelData: {
+            ...channelData,
+            dispatchIntent: "steer-replay",
+            recoveryIntent: "continue_safely",
+            ...(options.recoveryAnchor ? { recoveryAnchor: options.recoveryAnchor } : {}),
+          },
         },
-      },
-      recoveryReason: "operator_continue_at_safe_boundary",
-      lastError: undefined,
-      updatedAt: options.now ?? Date.now(),
-    })
-    return true
-  })
+        recoveryReason: "operator_continue_at_safe_boundary",
+        lastError: undefined,
+        updatedAt: now,
+      }
+    })) !== undefined
+  )
 }
 
 export async function retryConnectorInboundJobFromStart(
   id: string,
-  options: { confirmed: true; now?: number }
+  options: RecoveryDecisionOptions & { confirmed: true }
 ): Promise<boolean> {
-  const db = getDb()
-  return db.transaction("rw", db.connectorInboundJobs, async () => {
-    const current = await db.connectorInboundJobs.get(id)
-    if (!current || current.status !== "recovery_required") return false
-    const channelData = { ...current.event.channelData }
-    delete channelData.dispatchIntent
-    delete channelData.recoveryIntent
-    await db.connectorInboundJobs.update(id, {
-      status: "queued",
-      dispatchMode: "queue",
-      event: { ...current.event, channelData },
-      recoveryReason: "operator_retry_from_start",
-      lastError: undefined,
-      updatedAt: options.now ?? Date.now(),
-    })
-    return true
-  })
+  return (
+    (await applyRecoveryDecision(id, "retry", options, (current, now) => {
+      const channelData = { ...current.event.channelData }
+      delete channelData.dispatchIntent
+      delete channelData.recoveryIntent
+      return {
+        status: "queued",
+        dispatchMode: "queue",
+        event: { ...current.event, channelData },
+        recoveryReason: "operator_retry_from_start",
+        lastError: undefined,
+        updatedAt: now,
+      }
+    })) !== undefined
+  )
 }
 
 /**
@@ -832,21 +918,15 @@ async function reconcileRemovedRecoveryJobs(
 
 export async function dismissConnectorInboundJobRecovery(
   id: string,
-  options: { now?: number } = {}
+  options: RecoveryDecisionOptions = {}
 ): Promise<boolean> {
   const now = options.now ?? Date.now()
-  const db = getDb()
-  const dismissed = await db.transaction("rw", db.connectorInboundJobs, async () => {
-    const current = await db.connectorInboundJobs.get(id)
-    if (!current || current.status !== "recovery_required") return undefined
-    await db.connectorInboundJobs.update(id, {
-      status: "dismissed",
-      recoveryReason: "operator_dismissed",
-      updatedAt: now,
-      event: compactTerminalEvent(current.event),
-    })
-    return current
-  })
+  const dismissed = await applyRecoveryDecision(id, "dismiss", { ...options, now }, (current) => ({
+    status: "dismissed",
+    recoveryReason: "operator_dismissed",
+    updatedAt: now,
+    event: compactTerminalEvent(current.event),
+  }))
   if (!dismissed) return false
   await reconcileRemovedRecoveryJobs([dismissed], "Inbound recovery dismissed by operator", now)
   return true

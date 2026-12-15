@@ -124,6 +124,11 @@ import {
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import { assistantReplyToSegments } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
+import { persistInboundFileOriginals } from "@/lib/connectors/inbound-file-inputs"
+import {
+  buildOutboundDeliverableGroups,
+  deliverableToFileSegment,
+} from "@/lib/connectors/outbound-deliverables"
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
 import { connectorTurnLane } from "./credential-lane"
 import { buildSteerPayload, steerBlocksOf } from "@/lib/chat/steer"
@@ -145,6 +150,7 @@ import {
 } from "./reply-stream"
 import { connectorInjectionProtection, inspectConnectorText } from "./content-safety"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
+import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
 import { appendAudit } from "./audit"
 import type { getBus } from "./bus"
 import {
@@ -270,15 +276,28 @@ export async function resolveRecoveryExecutionSpec(
   recoveringSafely: boolean,
   requiredRouteKind?: "gateway" | "direct"
 ): Promise<AgentExecutionSendSpec> {
-  // The initial send already resolved and (for gateway) minted its exact
-  // ticket in build-options. Reuse it; only a recovery attempt needs remint.
-  if (sendOptions.execution && !recoveringSafely) return sendOptions.execution
-  const [{ resolveAgentExecutionSpecForConfig }, { sendSpecFromResolved }, { isTauri }] =
-    await Promise.all([
-      import("@/lib/ai/agent/execution/agent-execution-service"),
-      import("@/lib/ai/agent/execution/resolve-agent-execution-spec"),
-      import("@/lib/tauri"),
-    ])
+  // build-options resolves the complete policy, composition and ticket for
+  // each attempt. Only a previous attempt's wire spec needs a fresh mint.
+  const execution = sendOptions.execution
+  if (
+    execution &&
+    (!recoveringSafely ||
+      (execution.identity.runId === identity.runId &&
+        execution.identity.attemptId === identity.attemptId))
+  ) {
+    if (recoveringSafely && requiredRouteKind === "gateway" && execution.route.kind !== "gateway")
+      throw new Error("recovery_gateway_ticket_remint_failed")
+    return execution
+  }
+  const [
+    { resolveAgentExecutionSpecForConfig },
+    { sendSpecFromResolved },
+    { resolveAgentExecutionEnvironment },
+  ] = await Promise.all([
+    import("@/lib/ai/agent/execution/agent-execution-service"),
+    import("@/lib/ai/agent/execution/resolve-agent-execution-spec"),
+    import("@/lib/ai/agent/execution/host-environment"),
+  ])
   const resolution = await resolveAgentExecutionSpecForConfig(
     {
       sessionId,
@@ -286,28 +305,21 @@ export async function resolveRecoveryExecutionSpec(
       model: sendOptions.model,
       toolsEnabled: true,
     },
-    { isTauri: isTauri(), isHeadlessHost: false },
+    resolveAgentExecutionEnvironment(),
     {
       surface: "connector",
-      policy: { executionKind: "agent" },
+      policy: {
+        executionKind: "agent",
+        ...(isSidecarEngine(execution?.runtimeAdapter)
+          ? { runtimePolicy: execution.runtimeAdapter }
+          : {}),
+      },
       identity,
     }
   )
   if (recoveringSafely && requiredRouteKind === "gateway") {
     if (resolution.spec.route.kind !== "gateway") {
       throw new Error("recovery_gateway_ticket_remint_failed")
-    }
-    // build-options already runs for this recovery turn. Reuse its freshly
-    // minted ticket when it was issued for the same frozen fingerprint; this
-    // avoids minting and leaking a second provisional ticket.
-    if (
-      sendOptions.execution?.route.kind === "gateway" &&
-      sendOptions.execution.executionFingerprint === resolution.spec.executionFingerprint
-    ) {
-      return sendSpecFromResolved(resolution.spec, {
-        endpoint: sendOptions.execution.route.endpoint,
-        ticketId: sendOptions.execution.route.ticketId,
-      })
     }
     const { mintSessionRouteTicket } = await import("@/lib/gateway/mint-session-ticket")
     const minted = await mintSessionRouteTicket({
@@ -622,6 +634,8 @@ export type RunAndCaptureFn = (
   cap?: import("@/lib/ai/agent/execution/capture-types").RunAndCaptureOptions & {
     adapterId?: string
     conversationKey?: string
+    inboundFileInputs?: readonly import("@/types/execution/file-handoff").FileHandoffItem[]
+    executionRunId?: string
   }
 ) => Promise<{
   text: string
@@ -651,6 +665,7 @@ export type RunAndCaptureFn = (
    */
   usage?: import("@/lib/chat/sdk-message-adapter").UsageInfo
   sdkSessionId?: string
+  deliverables?: import("@/types/execution/file-handoff").FileHandoffItem[]
 }>
 
 export interface RuntimeOptions {
@@ -1278,6 +1293,7 @@ async function insertInboundMessageWithRevision(
     // index resolves edit/delete events in O(log n). Kept in sync with the
     // metadata blob below.
     platformMessageId: event.messageId,
+    platformConversationKey: event.conversationKey,
     metadata: {
       platformMessage: {
         messageId: event.messageId,
@@ -1665,6 +1681,8 @@ async function resolveInboundSendOptions(params: {
           runId: personalExecutionRunId ?? executionIdentity.runId,
         }
       : undefined,
+    nativeRecoveryRunId:
+      personalExecutionRunId !== executionIdentity?.runId ? executionIdentity?.runId : undefined,
     personalCredentialContext: {
       sessionId: session.id,
       executionRunId: personalExecutionRunId ?? executionIdentity?.runId,
@@ -1765,6 +1783,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
       // first-ever inbound (no session → no override row); now that the
       // session exists, backfill it. Idempotent + best-effort.
       await stampSlaDeadline({
+        inboundMessageId: event.messageId,
         conversationKey: event.conversationKey,
         sessionId: session.id,
         adapter: adapterRow,
@@ -2725,7 +2744,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 { claim: routeContext.claim }
               )
               await runEventJournal.append(
-                recoveryParent?.id ?? executionRunId,
+                executionRunId,
                 semanticRunEvent("run.recovery_required", {
                   reason: "gateway-ticket-remint-failed",
                 })
@@ -2756,7 +2775,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 { error: validation.mismatches.join(","), claim: routeContext.claim }
               )
               await runEventJournal.append(
-                recoveryParent?.id ?? executionRunId,
+                executionRunId,
                 semanticRunEvent("run.recovery_required", {
                   reason: "execution-drift",
                   detail: validation.mismatches,
@@ -2826,15 +2845,13 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             !requireAcceptance &&
             outboundTarget.adapterId === event.adapterId &&
             outboundTarget.conversationKey === event.conversationKey
+          const qqReplyStream =
+            streamsThroughReceiver &&
+            targetAdapter?.meta.type === "qq-official" &&
+            event.conversationRef.scene === "c2c" &&
+            typeof targetAdapter.streamReply === "function"
           const liveActivityEnabled =
-            override?.liveActivity !== false &&
-            !requireAcceptance &&
-            !(
-              streamsThroughReceiver &&
-              targetAdapter?.meta.type === "qq-official" &&
-              event.conversationRef.scene === "c2c" &&
-              typeof targetAdapter.streamReply === "function"
-            )
+            override?.liveActivity !== false && !requireAcceptance && !qqReplyStream
           // Persist one locale for the complete turn, including replay without
           // an IM binding and the terminal result card.
           const vendorReply = connectorVendor(event.platform)?.reply
@@ -2857,7 +2874,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             })
           }
           const presentedRunId = delegationRunId ?? executionRunId
-          if (liveActivityEnabled) {
+          if (liveActivityEnabled || qqReplyStream) {
             const teamId =
               typeof event.conversationRef.teamId === "string"
                 ? event.conversationRef.teamId
@@ -2869,7 +2886,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               adapterId: event.adapterId,
               conversationKey: event.conversationKey,
               status: "active",
-              deliveryMode: "native",
+              deliveryMode: qqReplyStream ? "final-only" : "native",
+              ...(qqReplyStream ? { presentationState: { replyStreamKey: executionRunId } } : {}),
               // A Feishu card answers in the language its reader wrote in,
               // not the host's own UI language.
               locale: runLocale,
@@ -3117,14 +3135,19 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               .map((permission) => permission.requestId)
           )
           const sourceSendState: { changed: { deleted: boolean } | null } = { changed: null }
+          let captureStartedAt = 0
+          let firstTextMs: number | undefined
           const cap: import("@/lib/ai/agent/execution/capture-types").RunAndCaptureOptions & {
             adapterId?: string
             conversationKey?: string
+            inboundFileInputs?: readonly import("@/types/execution/file-handoff").FileHandoffItem[]
+            executionRunId?: string
           } = {
             // Connector context for the injected PII gate (`safeSendPrompt`) and
             // its usage telemetry; ignored by the raw capture wrapper.
             adapterId: event.adapterId,
             conversationKey: event.conversationKey,
+            executionRunId,
             timeoutMs: CONNECTOR_TURN_TIMEOUT_MS,
             idleTimeoutMs: CONNECTOR_TURN_IDLE_TIMEOUT_MS,
             pauseTimeoutWhileAwaitingPermission: true,
@@ -3195,6 +3218,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 })
             },
             onEvent: (ev: import("@/lib/ai/agent/execution/capture-types").CaptureStreamEvent) => {
+              if (ev.type === "text-delta" && ev.delta && firstTextMs === undefined)
+                firstTextMs = Date.now() - captureStartedAt
               const canonical = canonicalEventFromCaptureEvent(ev)
               void runProducer.onCaptureEvent(ev, Date.now()).catch(() => undefined)
               if (canonical) void persistCanonicalEvent(canonical).catch(() => undefined)
@@ -3223,10 +3248,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                       }).catch(() => undefined)
                       return
                     }
-                    if (replyStream) {
-                      replyStream.onPartial(safeText)
-                      return
-                    }
+                    if (replyStream) return replyStream.onPartial(safeText)
                     void targetAdapter.streamReply!({
                       conversationRef: event.conversationRef,
                       text: safeText,
@@ -3274,6 +3296,26 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               ? event
               : { ...event, mediaModelPolicy: effectiveMediaPolicy }
           const inboundPrompt = inboundEventToSendContent(promptEvent)
+          // Persist cached inbound original files into SessionAsset so
+          // `safeSendPrompt` can stage verified copies into the run's working
+          // directory before invoking the agent (Gaps 2 & 3).
+          const persistedInboundOriginals = await persistInboundFileOriginals(
+            session.id,
+            promptEvent
+          ).catch(() => ({ items: [], failures: [] }))
+          if (persistedInboundOriginals.items.length > 0) {
+            cap.inboundFileInputs = persistedInboundOriginals.items
+          }
+          for (const failure of persistedInboundOriginals.failures) {
+            await appendAudit({
+              adapterId: event.adapterId,
+              kind: "adapter.error",
+              at: Date.now(),
+              conversationKey: event.conversationKey,
+              reason: "inbound_original_staging_failed",
+              message: `${failure.name}: ${failure.reason}`,
+            }).catch(() => undefined)
+          }
           // Quote + unseen group context ride into the model turn. The stored
           // row keeps its clean body — this augments only what the sidecar sees.
           // A member reads the room from its transcript, so only the quote rides
@@ -3340,6 +3382,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 executionRunId,
                 executionIdentity.attemptId
               )
+              captureStartedAt = Date.now()
               return opts.runAndCapture(runSessionId, prompt, sendOptions, cap)
             })
             if (!started) {
@@ -3351,6 +3394,18 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               return { kind: "halted" }
             }
             captured = await started.pending
+            void trackInboxEvent("inbound.captured", {
+              adapterId: event.adapterId,
+              conversationKey: event.conversationKey,
+              occurrence: event,
+              fields: {
+                platform: event.platform,
+                captureMs: Date.now() - captureStartedAt,
+                firstTextMs,
+              },
+            })
+            if (runController.signal.reason === "execution_run_stopped")
+              runController.signal.throwIfAborted()
             await Promise.all([
               canonicalTail.catch(() => undefined),
               recoveryMetadataTail.catch(() => undefined),
@@ -3375,6 +3430,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 )
               return { kind: "halted" }
             }
+            const stoppedByOperator = runController.signal.reason === "execution_run_stopped"
             const pausedByOperator =
               runController.signal.aborted && runController.signal.reason === "execution_run_paused"
             if (pausedByOperator) {
@@ -3424,7 +3480,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             // the generic `ai_run_capture_failed` row so we don't double-audit
             // or mislabel a deliberate PII block as a sidecar failure.
             const isPiiBlocked = err instanceof Error && err.name === "PiiGateBlocked"
-            if (!isPiiBlocked) {
+            if (!isPiiBlocked && !stoppedByOperator) {
               await appendAudit({
                 adapterId: event.adapterId,
                 kind: "adapter.error",
@@ -3445,7 +3501,11 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               await runProducer.finish(
                 captureSignal.aborted ? "cancelled" : "failed",
                 Date.now(),
-                isPiiBlocked ? "Sensitive content was blocked" : "Agent run failed"
+                stoppedByOperator
+                  ? "Stopped by operator"
+                  : isPiiBlocked
+                    ? "Sensitive content was blocked"
+                    : "Agent run failed"
               )
             } catch {
               /* best-effort — the original error is what matters */
@@ -3455,6 +3515,12 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 await import("@/lib/execution/delegation-bridge")
               await syncDelegationChildren(delegationRunId).catch(() => undefined)
               await maybeSettleDelegation(delegationRunId).catch(() => undefined)
+            }
+            if (stoppedByOperator) {
+              if (sendOptions.spanId) endSpan(sendOptions.spanId)
+              unregisterRunController()
+              unregisterLiveSteer?.()
+              return { kind: "halted" }
             }
             // A capture failure may have stopped mid-run, after tool calls had
             // side effects, so the inbound job must stay eligible for the
@@ -3770,10 +3836,13 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // whether its product ships or waits for a human. That is why `draft`
           // stopped being a route: routing it separately meant deciding WHO runs
           // the turn from a flag about WHO signs off on it.
+          const capturedDeliverables = captured.deliverables ?? []
           if (effectiveRequireAcceptance) {
-            const draftSegments: MessageSegment[] = outboundSegments.length
-              ? outboundSegments
-              : [{ type: "text", text: deliveredText }]
+            const deliverableSegments = capturedDeliverables.map(deliverableToFileSegment)
+            const draftSegments: MessageSegment[] =
+              outboundSegments.length || deliverableSegments.length
+                ? [...outboundSegments, ...deliverableSegments]
+                : [{ type: "text", text: deliveredText }]
             const localDraft = await checkPersonalSink(
               { sessionId: session.id, executionRunId },
               { kind: "host-local" },
@@ -3860,28 +3929,48 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // for multi-part vendor groups) BEFORE marking the run/delegation
           // `completed`. If enqueue fails, mark the run `failed` and rethrow so
           // the inbound job remains recoverable and no completed lie is persisted.
+          const replyOptions = {
+            executionContext: { sessionId: session.id, executionRunId },
+            slaReply: { conversationKey: event.conversationKey, messageId: event.messageId },
+          }
           try {
-            if (vendorGroups) {
-              const vendorInputs = vendorGroups.map((group, index) => ({
+            if (vendorGroups || capturedDeliverables.length > 0) {
+              const baseReplyGroups = vendorGroups ?? [outboundSegments]
+              const atomicGroups =
+                capturedDeliverables.length > 0
+                  ? buildOutboundDeliverableGroups({
+                      baseIdempotencyKey: idempotencyKey,
+                      replyGroups: baseReplyGroups,
+                      deliverables: capturedDeliverables,
+                    })
+                  : baseReplyGroups.map((group, index) => ({
+                      segments: group,
+                      idempotencyKey:
+                        baseReplyGroups.length > 1
+                          ? `${idempotencyKey}:part:${index}`
+                          : idempotencyKey,
+                      isDeliverable: false,
+                    }))
+              const queuedInputs = atomicGroups.map((group, index) => ({
                 personalContext: { sessionId: session.id, executionRunId },
                 adapterId: outboundTarget.adapterId,
                 conversationKey: outboundTarget.conversationKey,
                 request: {
                   conversationRef: outboundRequest.conversationRef,
                   deliveryTarget: outboundRequest.deliveryTarget,
-                  segments: group,
+                  segments: group.segments,
                   // The reply anchor rides on the first message of the turn.
                   ...(index === 0 && quoteReply ? { replyTo: { messageId: event.messageId } } : {}),
                   metadata: {
                     ...outboundRequest.metadata,
-                    // Multi-part turns need distinct keys — the runner dedupes
-                    // delivered idempotency keys, so sharing `airun:…` across
-                    // parts would drop every part after the first.
-                    idempotencyKey:
-                      vendorGroups.length > 1 ? `${idempotencyKey}:part:${index}` : idempotencyKey,
+                    // Multi-part turns and deliverables need distinct keys —
+                    // each deliverable becomes its own single-POST outbound job
+                    // so non-idempotent platforms (Telegram) never mix multiple
+                    // HTTP calls inside one retryable job.
+                    idempotencyKey: group.idempotencyKey,
                     // Card-bearing groups carry the terminal-card marker the
                     // `onConnectorOutbound` hook exposes as `resultCard`.
-                    ...(group.some((segment) => segment.type === "card")
+                    ...(group.segments.some((segment) => segment.type === "card")
                       ? {
                           resultCard: {
                             runId: executionRunId,
@@ -3898,9 +3987,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                   inboundConversationKey: event.conversationKey,
                 },
               }))
-              await enqueueGovernedMany(vendorInputs, {
-                executionContext: { sessionId: session.id, executionRunId },
-              })
+              await enqueueGovernedMany(queuedInputs, replyOptions)
+              if (!vendorGroups) replyStream?.handoff()
             } else {
               await enqueueOutbound(
                 {
@@ -3915,7 +4003,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                     inboundConversationKey: event.conversationKey,
                   },
                 },
-                { executionContext: { sessionId: session.id, executionRunId } }
+                replyOptions
               )
               replyStream?.handoff()
             }

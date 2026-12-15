@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { findImportBySourceHash, computeImportSourceHash } from "@/lib/db/lark-message-imports"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import {
@@ -79,14 +79,8 @@ describe("importLarkMessages", () => {
     )
   })
 
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("denies when the larkMessageShortcut flag is off", async () => {
     const deps = makeDeps({
@@ -382,14 +376,8 @@ describe("importLarkMessages", () => {
 })
 
 describe("importLarkMessages failure arms", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("skips messages whose platform fetch throws", async () => {
     const deps = makeDeps({
@@ -465,4 +453,52 @@ describe("buildImportedContextBlock", () => {
     expect(block.startsWith("[Imported from Feishu")).toBe(true)
     expect(block.endsWith("[End of imported messages / 导入结束]")).toBe(true)
   })
+})
+
+it("fetches group topics concurrently and keeps attachment provenance in selection order", async () => {
+  let active = 0
+  let peak = 0
+  const deps = makeDeps({
+    tenantRequest: jest.fn(async (_c: unknown, _m: string, path: string) => {
+      const id = path.split("/").pop()!
+      active++
+      peak = Math.max(peak, active)
+      await Promise.resolve()
+      active--
+      return {
+        data: {
+          items: [
+            rawMessage(id, {
+              thread_id: id === "om_b" ? "omt_b" : "omt_a",
+              root_id: id === "om_b" ? "om_root_b" : "om_root_a",
+              ...(id === "om_pic"
+                ? { msg_type: "image", body: { content: '{"image_key":"hidden-key"}' } }
+                : {}),
+            }),
+          ],
+        },
+      }
+    }),
+  })
+  const result = await importLarkMessages(
+    {
+      adapterId: ADAPTER_ID,
+      chatId: CHAT_ID,
+      messageIds: ["om_a", "om_b", "om_pic"],
+      verifiedIdentity: IDENTITY,
+    },
+    deps
+  )
+  expect(peak).toBeGreaterThan(1)
+  expect(result).toMatchObject({
+    ok: true,
+    imported: 3,
+    conversationKey: expect.stringContaining("om_root_a"),
+  })
+  expect(await getDb().sessions.count()).toBe(2)
+  const blocks = await getDb().messages.toArray()
+  const first = blocks.find((row) => JSON.stringify(row.parts).includes("hello from om_a"))
+  expect(first?.metadata?.larkImport).toMatchObject({ messageIds: ["om_a", "om_pic"] })
+  expect(JSON.stringify(first?.parts)).toContain("image")
+  expect(JSON.stringify(first?.parts)).not.toContain("hidden-key")
 })

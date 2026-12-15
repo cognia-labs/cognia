@@ -8,7 +8,7 @@
 
 import { isReplyToSelf, type NormalizedInboundEvent } from "@/types/connectors/event"
 import type { TriggerBlocker, TriggerPolicy, TriggerRule } from "@/types/connectors/policy"
-import { safePatternTest } from "./safe-pattern"
+import { safePatternTest } from "@/lib/utils/safe-pattern"
 
 /**
  * Snapshot of the rate-limit / cooldown counters at dispatch time.

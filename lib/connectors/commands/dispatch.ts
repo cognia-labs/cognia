@@ -124,6 +124,7 @@ export function __resetCrossChannelSessionSnapshotsForTesting(): void {
 }
 
 export interface ControlCommandDeps {
+  inboundJobId?: string
   cancelAutomations?: (adapterId: string, conversationKey: string, cutoff: number) => Promise<void>
   retainAutomations?: (conversationKey: string) => Promise<void>
   resumeAutomations?: () => Promise<void>
@@ -310,6 +311,7 @@ export async function maybeHandleControlCommand(
     deps.isWorkflowExecutable ??
     (async (workflowId: string) => Boolean(await resolveWorkflowDeployment(workflowId)))
 
+  let replyIndex = 0
   const reply = async (
     content: string | MessageSegment[],
     kind: "applied" | "denied" | "unknown",
@@ -331,7 +333,11 @@ export async function maybeHandleControlCommand(
               ? [await vendor.commands.renderReply(parsed.name, content, kind)]
               : [{ type: "text", text: content }]
             : content,
-        metadata: { idempotencyKey: newIdempotencyKey() },
+        metadata: {
+          idempotencyKey: deps.inboundJobId
+            ? `command:${deps.inboundJobId}:${replyIndex++}`
+            : newIdempotencyKey(),
+        },
       },
       source: "ai-run",
       authorization: { kind: "system-notice", inboundConversationKey: event.conversationKey },
@@ -341,7 +347,11 @@ export async function maybeHandleControlCommand(
       kind: `command.${kind}`,
       at,
       conversationKey: event.conversationKey,
-      fields: { command: parsed.name, ...(extraFields ?? {}) },
+      fields: {
+        command: parsed.name,
+        ...(deps.inboundJobId ? { inboundJobId: deps.inboundJobId } : {}),
+        ...(extraFields ?? {}),
+      },
     })
   }
 
@@ -743,7 +753,7 @@ export async function maybeHandleControlCommand(
       await reply(
         R.confirmNewSession(created.title, idPrefix(created.id), privateThread),
         "applied",
-        undefined,
+        { sessionId: created.id },
         personalSinkHost.sessionPersonalSinkContext(created.id)
       )
       return true

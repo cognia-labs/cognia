@@ -29,7 +29,7 @@ import {
 import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
-import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
+import { getAdapterInstance, patchAdapterInstanceSettings } from "@/lib/db/adapter-instances"
 import { parseRetryAfter } from "@/lib/updates/backoff"
 import { MATRIX_A2UI_CAPABILITY, MATRIX_CAPS } from "./capability"
 import { normalizeHomeserver } from "./auth"
@@ -52,7 +52,7 @@ import {
   type MatrixMediaChunk,
   type MatrixSendContent,
 } from "./serialize"
-import { MatrixSyncAuthError, startMatrixSync } from "./transport-sync"
+import { MatrixSyncAuthError, retrySyncStep, startMatrixSync } from "./transport-sync"
 import { rotateMatrixAccessToken } from "./token-rotation"
 import { MatrixE2EERuntime } from "./e2ee"
 import { MatrixKeyBackup, MatrixRequestNotDispatchedError } from "./key-backup"
@@ -192,26 +192,27 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
     return `${prefix}:${crypto.randomUUID()}`
   }
 
+  let tokenWrites = Promise.resolve()
+
   /**
    * Persist the latest `next_batch` into `AdapterInstanceRow.settings` so a
    * restart resumes from where we stopped instead of re-priming (which
    * permanently drops every message received while the app was down).
    * Settings are MERGED — homeserver etc. live in the same blob.
    */
-  async function flushSyncToken(): Promise<void> {
-    const token = pendingSyncToken
-    if (token === null) return
+  function flushSyncToken(): Promise<void> {
     lastTokenPersistAt = Date.now()
-    try {
-      const row = await getAdapterInstance(opts.id)
-      await updateAdapterInstance(opts.id, {
-        settings: { ...(row?.settings ?? {}), syncSinceToken: token },
-      })
-      if (pendingSyncToken === token) pendingSyncToken = null
-    } catch {
-      // Best-effort: a failed persist only costs downtime catch-up on the
-      // next restart; the live loop keeps its in-memory cursor.
-    }
+    tokenWrites = tokenWrites.then(async () => {
+      const token = pendingSyncToken
+      if (token === null) return
+      try {
+        await patchAdapterInstanceSettings(opts.id, { syncSinceToken: token })
+        if (pendingSyncToken === token) pendingSyncToken = null
+      } catch {
+        // Keep the pending cursor for the next periodic flush or stop().
+      }
+    })
+    return tokenWrites
   }
 
   function onNextBatch(token: string): void {
@@ -359,56 +360,33 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
     return sendRoomEvent(roomId, "m.room.message", txnId, content)
   }
 
-  async function processTimelineEvent(
+  async function admitTimelineEvent(
     ctx: AdapterContext,
     roomId: string,
-    incoming: Parameters<typeof parseMatrixEvent>[3],
+    event: Parameters<typeof parseMatrixEvent>[3],
     runGeneration: number
   ): Promise<void> {
+    const callback = await parseMatrixReplyCorrelation(opts.id, opts.selfId, roomId, event)
     if (runGeneration !== generation) return
-    let event = incoming
-    if (event.type === "m.room.encrypted") {
-      const decrypted = await e2ee?.decryptOrQueue(roomId, event)
-      if (!decrypted || runGeneration !== generation) return
-      event = decrypted
-    }
-
-    try {
-      const callback = await parseMatrixReplyCorrelation(opts.id, opts.selfId, roomId, event)
-      if (runGeneration !== generation) return
-      if (callback) {
-        lastActivityAt = Date.now()
-        await getBus().dispatchConnectorCallback(callback)
-        return
-      }
-    } catch (err) {
-      ctx.logger.warn("matrix:reply correlation failed", {
-        reason: err instanceof Error ? err.message : String(err),
-      })
-    }
-
-    let dispatching = false
-    try {
-      const normalized = parseMatrixEvent(opts.id, opts.selfId, roomId, event, {
-        homeserver: base,
-        ownEventIds,
-      })
-      if (!normalized || runGeneration !== generation) return
-      if (!(await gateInboundEvent(opts.id, normalized)) || runGeneration !== generation) return
-      await resolveInboundMatrixMedia(normalized, {
-        accessToken: await opts.accessToken(),
-      })
-      if (runGeneration !== generation) return
+    if (callback) {
       lastActivityAt = Date.now()
-      dispatching = true
-      await ctx.emit(normalized)
-    } catch (err) {
-      // A failed durable admission must stop this batch before next_batch.
-      if (dispatching) throw err
-      ctx.logger.warn("matrix:event parse/dispatch failed", {
-        reason: err instanceof Error ? err.message : String(err),
-      })
+      if ((await getBus().dispatchConnectorCallback(callback)) === "retry") {
+        throw new Error("Matrix reply awaiting durable admission")
+      }
+      return
     }
+    const normalized = parseMatrixEvent(opts.id, opts.selfId, roomId, event, {
+      homeserver: base,
+      ownEventIds,
+    })
+    if (!normalized || runGeneration !== generation) return
+    if (!(await gateInboundEvent(opts.id, normalized)) || runGeneration !== generation) return
+    await resolveInboundMatrixMedia(normalized, {
+      accessToken: await opts.accessToken(),
+    })
+    if (runGeneration !== generation) return
+    lastActivityAt = Date.now()
+    await ctx.emit(normalized)
   }
 
   async function start(ctx: AdapterContext): Promise<void> {
@@ -439,12 +417,44 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
     healthState = "starting"
     healthReason = undefined
 
+    const retryAdmission = <T>(operation: () => Promise<T>) =>
+      retrySyncStep(
+        operation,
+        signal,
+        (error) => {
+          healthState = "degraded"
+          healthReason = "sync_failed"
+          ctx.logger.warn("matrix:retrying sync admission", { reason: String(error) })
+        },
+        () => {
+          if (healthReason === "sync_failed") {
+            healthState = "running"
+            healthReason = undefined
+          }
+        }
+      )
+
+    // Hold /sync on the same event. Retry with the decrypted plaintext if a
+    // later admission step fails, without decrypting the ciphertext twice.
+    const processTimelineEvent = (
+      roomId: string,
+      event: Parameters<typeof parseMatrixEvent>[3]
+    ): Promise<void> =>
+      retryAdmission(async () => {
+        if (event.type === "m.room.encrypted") {
+          const decrypted = await crypto.decryptOrQueue(roomId, event)
+          if (!decrypted || signal.aborted) return
+          event = decrypted
+        }
+        await admitTimelineEvent(ctx, roomId, event, runGeneration)
+      })
+
     const crypto = new MatrixE2EERuntime({
       adapterId: opts.id,
       userId: opts.selfId,
       deviceId: opts.deviceId,
       request: matrixRequest,
-      onRecoveredEvent: (roomId, event) => processTimelineEvent(ctx, roomId, event, runGeneration),
+      onRecoveredEvent: processTimelineEvent,
       onDegraded: (reason) => {
         if (runGeneration === generation) {
           healthState = "degraded"
@@ -478,43 +488,37 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
     }
     healthState = "running"
 
-    // Resume from the persisted cursor when one exists (messages received
-    // while the app was down are then delivered instead of discarded).
-    let initialSince: string | undefined
-    try {
-      const row = await getAdapterInstance(opts.id)
-      const persisted = (row?.settings as { syncSinceToken?: unknown } | undefined)?.syncSinceToken
-      if (typeof persisted === "string" && persisted) initialSince = persisted
-    } catch {
-      // No row / storage unavailable — fall back to prime-and-discard.
-    }
-
-    if (runGeneration !== generation || signal.aborted) return
-
-    const feed = startMatrixSync({
-      homeserver: base,
-      accessToken: opts.accessToken,
-      signal,
-      initialSince,
-      onNextBatch: (token) => {
-        if (runGeneration === generation) onNextBatch(token)
-      },
-      onSyncResponse: async (body, hasGap) => {
-        if (runGeneration !== generation) return
-        await crypto.receiveSync(body, hasGap)
-      },
-      canAdvanceCursor: () => runGeneration === generation && crypto.canAdvanceCursor(),
-      // An expiring access token is recoverable: refreshing keeps the device,
-      // and with it every E2EE key it holds. Without this the bot stops for
-      // good and a person has to sign in again from the settings panel.
-      refreshAccessToken: () => rotateMatrixAccessToken(opts.id, base),
-      logger: ctx.logger,
-    })
     syncTask = (async () => {
       try {
+        // Only a successful read with no cursor permits prime-and-discard.
+        const row = await retryAdmission(() => getAdapterInstance(opts.id))
+        const persisted = (row?.settings as { syncSinceToken?: unknown } | undefined)
+          ?.syncSinceToken
+        const initialSince = typeof persisted === "string" && persisted ? persisted : undefined
+        if (signal.aborted) return
+
+        const feed = startMatrixSync({
+          homeserver: base,
+          accessToken: opts.accessToken,
+          signal,
+          initialSince,
+          onNextBatch: (token) => {
+            if (runGeneration === generation) onNextBatch(token)
+          },
+          onSyncResponse: async (body, hasGap) => {
+            if (runGeneration !== generation) return
+            await crypto.receiveSync(body, hasGap)
+          },
+          canAdvanceCursor: () => runGeneration === generation && crypto.canAdvanceCursor(),
+          // An expiring access token is recoverable: refreshing keeps the device,
+          // and with it every E2EE key it holds. Without this the bot stops for
+          // good and a person has to sign in again from the settings panel.
+          refreshAccessToken: () => rotateMatrixAccessToken(opts.id, base),
+          logger: ctx.logger,
+        })
         for await (const { roomId, event } of feed) {
           if (signal.aborted || runGeneration !== generation) break
-          await processTimelineEvent(ctx, roomId, event, runGeneration)
+          await processTimelineEvent(roomId, event)
         }
         if (!stopCalled && runGeneration === generation) healthState = "down"
       } catch (err) {

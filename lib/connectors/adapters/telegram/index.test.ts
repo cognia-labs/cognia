@@ -11,11 +11,17 @@ const mockDispatchConnectorCallback = jest.fn().mockResolvedValue(undefined)
 const mockGetAdapterInstance = jest.fn().mockResolvedValue(undefined)
 const mockUpdateAdapterInstance = jest.fn().mockResolvedValue(undefined)
 const mockAppendAudit = jest.fn().mockResolvedValue(undefined)
+type MediaHooks = { onAccepted: () => void; afterAccepted: () => Promise<void> }
+const mockMediaHooks = new WeakMap<NormalizedInboundEvent, MediaHooks>()
 
 jest.mock("@/lib/connectors/bus", () => ({
   getBus: () => ({
     dispatchConnectorCallback: (...args: unknown[]) => mockDispatchConnectorCallback(...args),
+    registerInboundMediaEnricher: jest.fn(),
+    unregisterInboundMediaEnricher: jest.fn(),
   }),
+  registerInboundAcceptanceHook: (event: NormalizedInboundEvent, hooks: MediaHooks) =>
+    mockMediaHooks.set(event, hooks),
 }))
 
 jest.mock("@/lib/db/adapter-instances", () => ({
@@ -74,6 +80,9 @@ function makeCtx(): { ctx: AdapterContext; emitted: NormalizedInboundEvent[] } {
   const ctx: AdapterContext = {
     emit: jest.fn(async (e: NormalizedInboundEvent) => {
       emitted.push(e)
+      const hooks = mockMediaHooks.get(e)
+      hooks?.onAccepted()
+      await hooks?.afterAccepted()
     }),
     tauri: {
       httpRequest: jest.fn(),
@@ -149,8 +158,7 @@ describe("createTelegramAdapter", () => {
         return makeOkUpdateResp([makeUpdate(1)])
       }
       // Stall subsequent polls until the test is done
-      await new Promise((r) => setTimeout(r, 50000))
-      return makeOkUpdateResp([])
+      return new Promise(() => undefined)
     })
 
     const adapter = createTelegramAdapter({
@@ -172,7 +180,94 @@ describe("createTelegramAdapter", () => {
     expect(emitted[0].messageId).toBe("1")
   })
 
-  it("resolves media before the event reaches the bus", async () => {
+  it.each(["message", "album"])(
+    "replays an unconfirmed %s after a storage outage",
+    async (kind) => {
+      jest.useFakeTimers()
+      const updates =
+        kind === "album"
+          ? [1, 2].map((id) => ({
+              update_id: id,
+              message: { ...makeUpdate(id).message, media_group_id: "g" },
+            }))
+          : [makeUpdate(1)]
+      const offsets: string[] = []
+      mockInvoke.mockImplementation(async (_, { req }) => {
+        const offset = new URL(req.url).searchParams.get("offset")!
+        offsets.push(offset)
+        if (offset !== "0") return new Promise(() => undefined)
+        return makeOkUpdateResp(updates)
+      })
+      const adapter = createTelegramAdapter({
+        id: "tg-replay",
+        displayName: "Test Bot",
+        transport: "longpoll",
+        botToken: async () => "TOKEN",
+        selfId: "987654321",
+      })
+      const { ctx, emitted } = makeCtx()
+      jest.mocked(ctx.emit).mockRejectedValueOnce(new Error("storage unavailable"))
+      try {
+        await adapter.start(ctx)
+        await jest.advanceTimersByTimeAsync(100)
+        expect(offsets).toEqual(["0"])
+        await jest.advanceTimersByTimeAsync(kind === "album" ? 5000 : 1100)
+        expect(emitted.map((event) => event.messageId)).toEqual(["1"])
+        expect(offsets.length).toBeGreaterThan(2)
+        expect(offsets.slice(0, -1).every((offset) => offset === "0")).toBe(true)
+        expect(offsets.at(-1)).toBe(String(updates.length + 1))
+        expect(adapter.health().state).toBe("running")
+      } finally {
+        await adapter.stop()
+        jest.useRealTimers()
+      }
+    }
+  )
+
+  it("admits /stop while an accepted photo is downloading", async () => {
+    const photo = makeUpdate(1)
+    const stop = makeUpdate(2)
+    stop.message.text = "/stop"
+    mockInvoke
+      .mockResolvedValueOnce(
+        makeOkUpdateResp([
+          {
+            ...photo,
+            message: {
+              ...photo.message,
+              photo: [{ file_id: "f1", file_unique_id: "u1", width: 10, height: 10 }],
+            },
+          },
+          stop,
+        ])
+      )
+      .mockImplementation(() => new Promise(() => undefined))
+    let release!: () => void
+    mockEnrich.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        release = resolve
+      })
+    )
+    const adapter = createTelegramAdapter({
+      id: "tg-media-control",
+      displayName: "Test Bot",
+      transport: "longpoll",
+      botToken: async () => "TOKEN",
+      selfId: "987654321",
+    })
+    const { ctx, emitted } = makeCtx()
+    try {
+      await adapter.start(ctx)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(mockEnrich).toHaveBeenCalled()
+      expect(emitted.map((e) => e.messageId)).toEqual(["1", "2"])
+    } finally {
+      release()
+      await adapter.stop()
+    }
+  })
+
+  it("resolves media in the bus before the model turn", async () => {
     // Without this the model receives the literal text `tg://file/<id>` in
     // place of the picture, and the inbound OCR pass never runs.
     let pollCount = 0
@@ -192,8 +287,7 @@ describe("createTelegramAdapter", () => {
           },
         ])
       }
-      await new Promise((r) => setTimeout(r, 50000))
-      return makeOkUpdateResp([])
+      return new Promise(() => undefined)
     })
 
     const adapter = createTelegramAdapter({
@@ -234,8 +328,7 @@ describe("createTelegramAdapter", () => {
     mockInvoke.mockImplementation(async () => {
       pollCount += 1
       if (pollCount === 1) return makeOkUpdateResp(album)
-      await new Promise((r) => setTimeout(r, 50000))
-      return makeOkUpdateResp([])
+      return new Promise(() => undefined)
     })
 
     const adapter = createTelegramAdapter({
@@ -259,7 +352,10 @@ describe("createTelegramAdapter", () => {
     // The caption rode on part 2 and still reaches the trigger matcher.
     expect(emitted[0].plainText).toContain("what are these")
     expect(emitted[0].segments.filter((s) => s.type === "image")).toHaveLength(3)
-    expect(emitted[0].channelData?.telegramAlbum).toEqual({ messageIds: ["1", "2", "3"] })
+    expect(emitted[0].channelData?.telegramAlbum).toEqual({
+      messageIds: ["1", "2", "3"],
+      segmentCounts: [1, 2, 1],
+    })
   })
 
   it("send() calls the correct Telegram API method", async () => {
@@ -721,6 +817,48 @@ describe("createTelegramAdapter — webhook registration", () => {
     })
     expect(adapter.health().state).toBe("running")
     await adapter.stop()
+  })
+
+  it("acks the verified webhook only after the update reaches durable admission", async () => {
+    installBotApi()
+    let push!: (payload: unknown) => void
+    setConnectorListen(async <T>(_name: string, listener: (event: { payload: T }) => void) => {
+      push = (payload) => listener({ payload: payload as T })
+      return () => {}
+    })
+    const adapter = makeWebhookAdapter()
+    const ctx = makeWebhookCtx()
+    let accept!: () => void
+    const admission = new Promise<void>((resolve) => {
+      accept = resolve
+    })
+    ctx.emit = jest.fn(() => admission)
+    await adapter.start(ctx)
+    try {
+      push({ ...makeUpdate(1), _cognia_ingest_ack_id: "webhook-1" })
+      await waitFor(() => jest.mocked(ctx.emit).mock.calls.length === 1, "admission")
+      const replies = () =>
+        mockInvoke.mock.calls.filter(([cmd]) => cmd === "connectors_lark_callback_respond")
+      expect(replies()).toHaveLength(0)
+      accept()
+      await waitFor(() => replies().length === 1, "webhook ACK")
+      expect(replies()[0][1]).toEqual({ callbackId: "webhook-1", response: { ack: true } })
+      jest.mocked(ctx.emit).mockRejectedValueOnce(new Error("storage unavailable"))
+      push({ ...makeUpdate(2), _cognia_ingest_ack_id: "webhook-2" })
+      push({ ...makeUpdate(2), _cognia_ingest_ack_id: "retry" })
+      await waitFor(() => replies().length === 3, "webhook redelivery")
+      expect(
+        replies()
+          .slice(1)
+          .map(([, args]) => args)
+      ).toEqual([
+        { callbackId: "webhook-2", response: { ack: false } },
+        { callbackId: "retry", response: { ack: true } },
+      ])
+    } finally {
+      accept()
+      await adapter.stop()
+    }
   })
 
   it("long-poll adapters never call setWebhook", async () => {
@@ -1367,4 +1505,81 @@ it("readRoomMembers lists a group's administrators with its member count (ADR-01
   await expect(adapter.readRoomMembers!(target, { maxMembers: 500 })).rejects.toThrow(
     /chat not found/
   )
+})
+
+test("multi-call send returns delivery_unknown (not retryable 429) after a prior call succeeds", async () => {
+  mockInvoke.mockResolvedValueOnce(makeSendOkResp(101)).mockResolvedValueOnce(
+    JSON.stringify({
+      status: 429,
+      headers: { "retry-after": "5" },
+      body: JSON.stringify({
+        ok: false,
+        description: "Too Many Requests: retry after 5",
+        parameters: { retry_after: 5 },
+      }),
+    })
+  )
+  const adapter = createTelegramAdapter({
+    id: "tg-multi-429",
+    displayName: "Test",
+    transport: "longpoll",
+    botToken: async () => "TOKEN",
+    selfId: "100",
+  })
+
+  const res = await adapter.send({
+    conversationRef: { platform: "telegram", adapterId: "tg-multi-429", chatId: "555" },
+    segments: [
+      { type: "text", text: "Here is the report" },
+      {
+        type: "file",
+        url: "data:application/octet-stream;base64,UEsDBAo=",
+        name: "report.xlsx",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        sizeBytes: 5,
+      },
+    ],
+    metadata: { idempotencyKey: "multi-429-key" },
+  })
+
+  expect(res).toEqual({
+    ok: false,
+    error: expect.objectContaining({
+      code: "delivery_unknown",
+      retryable: false,
+    }),
+  })
+})
+
+test("pre-send media upload validation error returns validation instead of delivery_unknown/platform_5xx", async () => {
+  mockInvoke.mockRejectedValueOnce(new Error("pre_send_error: local media must not be a symlink"))
+  const adapter = createTelegramAdapter({
+    id: "tg-presend",
+    displayName: "Test",
+    transport: "longpoll",
+    botToken: async () => "TOKEN",
+    selfId: "100",
+  })
+
+  const res = await adapter.send({
+    conversationRef: { platform: "telegram", adapterId: "tg-presend", chatId: "555" },
+    segments: [
+      {
+        type: "file",
+        url: "/tmp/link.xlsx",
+        name: "link.xlsx",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        sizeBytes: 5,
+      },
+    ],
+    metadata: { idempotencyKey: "presend-err-key" },
+  })
+
+  expect(res).toEqual({
+    ok: false,
+    error: expect.objectContaining({
+      code: "validation",
+      retryable: false,
+    }),
+  })
 })

@@ -1,5 +1,5 @@
+import { rawRequest } from "./http"
 import {
-  extractLarkCode,
   isLarkPermissionDenied,
   isLarkRateLimitError,
   isLarkUserTokenInvalidation,
@@ -50,7 +50,6 @@ import type { MessageSegment } from "@/types/connectors/segment"
 import type { OutboundError, OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
 import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
 import {
-  connectorsHttpRequest,
   connectorsLarkCallbackRespond,
   connectorsLarkUserAuth,
   connectorsLarkUploadFile,
@@ -458,46 +457,6 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     }
   }
 
-  /** Issue one authenticated Lark API call with an explicit bearer token. */
-  async function sendHttp(
-    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
-    urlPath: string,
-    body: unknown,
-    token: string
-  ): Promise<unknown> {
-    const resp = await connectorsHttpRequest({
-      url: `${LARK_API_BASE}${urlPath}`,
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json; charset=utf-8",
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
-    if (resp.status >= 400) {
-      // Lark embeds its business error code in the body even on HTTP >= 400
-      // (e.g. 99991663 "invalid access_token" inside a 400). Extract it so
-      // `isLarkTatInvalidation` / retryability mapping see the real code —
-      // with `code: null` the main send path never triggered a TAT refresh.
-      throw new LarkApiError({
-        status: resp.status,
-        headers: resp.headers,
-        code: extractLarkCode(resp.body),
-        message: `Lark API ${method} ${urlPath} → ${resp.status}: ${resp.body}`,
-      })
-    }
-    const parsed = resp.body ? (JSON.parse(resp.body) as { code?: number; msg?: string }) : null
-    if (parsed && typeof parsed.code === "number" && parsed.code !== 0) {
-      throw new LarkApiError({
-        status: resp.status,
-        headers: resp.headers,
-        code: parsed.code,
-        message: `Lark API error: code=${parsed.code}, msg=${parsed.msg ?? "unknown"}`,
-      })
-    }
-    return parsed
-  }
-
   async function doRequest(
     purpose: TenantTokenPurposeV1,
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -524,7 +483,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             credentialContext: reqOpts.credentialContext,
           },
           async (tok) => {
-            return sendHttp(method, urlPath, body, tok)
+            return rawRequest(method, urlPath, body, tok)
           }
         )
       } catch (err) {
@@ -546,7 +505,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
 
     return withTatRefresh(creds, purpose, async () => {
       const tat = await getTenantToken(creds, purpose)
-      return sendHttp(method, urlPath, body, tat)
+      return rawRequest(method, urlPath, body, tat)
     })
   }
 
@@ -811,11 +770,12 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             })
           })
       }
-      const respond = (decision?: ConnectorCallbackDecision) => {
-        respondRaw(decision ? { toast: larkCallbackToast(decision, locale) } : {})
+      const respond = (decision: ConnectorCallbackDecision) => {
+        if (decision.status === "in_flight") return
+        respondRaw({ toast: larkCallbackToast(decision, locale) })
       }
-      // Release Rust before its 2.5s budget even if storage/routing is stalled.
-      if (callbackId) timer = setTimeout(() => respond(), 2_200)
+      // An undecided callback is not accepted. Ask for redelivery before Rust's 2.5s deadline.
+      if (callbackId) timer = setTimeout(() => respondRaw({ _cognia_retry: true }), 2_200)
       const task = Promise.resolve()
         .then(() => getBus().dispatchConnectorCallback(callback, { onDecision: respond }))
         .then((outcome) => {
@@ -1134,7 +1094,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             registerInboundAcceptanceHook(outcome.event, {
               onAccepted: () => ackOnce(true),
             })
-            await ctx.emit(outcome.event, { requireAcceptance: true })
+            await ctx.emit(outcome.event)
             ackOnce(true)
             return
           }
@@ -1207,7 +1167,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             await enrichEventMedia(event)
           },
         })
-        await ctx.emit(event, { requireAcceptance: true })
+        await ctx.emit(event)
         ackOnce(true)
         // Only fall back to direct enrichment when ctx.emit bypassed
         // ConnectorBus (e.g. unit-test mocks); deduped/blocked events handled
@@ -1329,7 +1289,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
   async function deliverCardRequest(
     req: OutboundRequest,
     editMessageId?: string,
-    credentialContext?: PersonalCredentialContext
+    credentialContext?: PersonalCredentialContext,
+    sendOptions?: AdapterSendOptions
   ) {
     // Identity is a precondition for the whole outbound transaction. Check
     // before media upload so an expired user binding cannot upload bytes
@@ -1425,6 +1386,11 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         if (i === 0) {
           botCreated = !asUser && urlPath.startsWith("/im/v1/messages?receive_id_type=")
         }
+        const prior = sendOptions?.deliveredParts?.[i]
+        if (prior) {
+          if (i === 0) primaryResponse = { data: { message_id: prior.id, chat_id: prior.chatId } }
+          continue
+        }
         const resp = (await doRequest("transport", call.method, urlPath, call.payload, {
           ...(asUser ? { asUser } : {}),
           credentialContext,
@@ -1432,6 +1398,12 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           data?: { message_id?: string; chat_id?: string }
         } | null
         if (i === 0) primaryResponse = resp
+        if (batches.length > 1) {
+          await sendOptions?.onPartDelivered?.({
+            id: resp?.data?.message_id,
+            chatId: resp?.data?.chat_id,
+          })
+        }
       }
       return primaryResponse
     }
@@ -1513,11 +1485,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         response: resp,
         fallbackReason,
         landedChatId,
-      } = await deliverCardRequest(req, undefined, credentialContext)
-      // Surface the real platform message id so the outbound runner persists
-      // it on the job row — downstream consumers (workflow send node output,
-      // edit/reaction chains, delivery audit) need the `om_…` id, not the
-      // idempotency-key placeholder the runner falls back to.
+      } = await deliverCardRequest(req, undefined, credentialContext, sendOptions)
+      // Only a platform-issued ID can be used as an edit or reaction target.
       const messageId = resp?.data?.message_id
       // IM08: Outbound HTTP send succeeding proves nothing about inbound
       // transport liveness (long-conn WS or webhook ingress). Never promote
@@ -1665,6 +1634,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
 
     const events: NormalizedInboundEvent[] = []
     const items = response?.data?.items ?? []
+    const appId = await opts.appId()
     // When `/im/v1/messages` omits `chat_type` (standard Feishu behaviour) and
     // the caller target does not already prove `private` scope, lazily query
     // `GET /im/v1/chats/:id` once to learn whether an `oc_` chat is `p2p` (A14).
@@ -1697,6 +1667,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         message_id?: string
         chat_id?: string
         chat_type?: string
+        tenant_key?: string
         msg_type?: string
         body?: { content?: string }
         mentions?: unknown
@@ -1723,6 +1694,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       const envelope: LarkEventEnvelope = {
         schema: "2.0",
         header: {
+          app_id: appId,
+          tenant_key: raw.tenant_key,
           event_id: `hist:${raw.message_id ?? "?"}`,
           event_type: "im.message.receive_v1",
         },

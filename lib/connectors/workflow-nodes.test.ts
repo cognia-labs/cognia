@@ -1,3 +1,7 @@
+const mockWait = jest.fn()
+jest.mock("@/lib/db/outbound-jobs", () => ({
+  waitForOutboundTerminal: (...args: unknown[]) => mockWait(...args),
+}))
 const mockEnqueueAuthorized = jest.fn()
 const mockForwardGoverned = jest.fn()
 const mockCreateDraft = jest.fn(async () => ({ id: "draft-personal" }))
@@ -128,6 +132,33 @@ describe("action.connector.send and the outbound policy (ADR-0239)", () => {
       { executionContext: { executionRunId: "execution:workflow:run-1" } }
     )
     expect(output).toMatchObject({ jobId: "job-1" })
+  })
+
+  it("reports the canonical destination and partial receipts when waiting", async () => {
+    mockEnqueueAuthorized.mockResolvedValue({ kind: "queued", job: { id: "original" } })
+    const settled = {
+      id: "sibling",
+      adapterId: "bot-b",
+      conversationKey: "lark:bot-b:oc_1",
+      idempotencyKey: "new",
+      status: "failed",
+      deliveredParts: [{ id: "part1" }],
+    }
+    mockWait.mockResolvedValue(settled)
+    const result = await getExecutor("action.connector.send" as never, 1)!.execute({
+      ...ctx,
+      params: { ...ctx.params, waitForDelivery: true },
+    } as never)
+    expect(result).toMatchObject({
+      output: {
+        jobId: "sibling",
+        adapterId: "bot-b",
+        conversationKey: settled.conversationKey,
+        idempotencyKey: "new",
+        delivered: false,
+        deliveredParts: settled.deliveredParts,
+      },
+    })
   })
 
   it("reports a send held as a draft, without waiting for a delivery", async () => {

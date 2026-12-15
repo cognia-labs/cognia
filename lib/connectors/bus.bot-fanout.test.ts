@@ -7,8 +7,7 @@
  * when it deliberately does not.
  */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { getBus, __resetBusForTesting } from "./bus"
 import { __resetPruneCounterForTesting } from "./dedup"
@@ -86,9 +85,9 @@ function privateEvent(adapterId: string, messageId: string): NormalizedInboundEv
   }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetBusForTesting()
   __resetPruneCounterForTesting()
   dispatchConnectorInboundToBots.mockClear()

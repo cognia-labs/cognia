@@ -94,6 +94,39 @@ it("prefers the conversation's own axes over the bot defaults", async () => {
   })
 })
 
+it.each(["direct", "team", "workflow"] as const)(
+  "follows character defaults and their source live on a %s target",
+  async (kind) => {
+    const db = getDb()
+    await db.adapterInstances.put(makeAdapter({ defaultCharacterId: "c1" }))
+    const setMode = (mode: "manual" | "draft") =>
+      db.characters.put({ id: "c1", platformDefaults: { mode } } as never)
+    await setMode("manual")
+    const target =
+      kind === "team" ? { squadId: "team" } : kind === "workflow" ? { workflowId: "wf" } : {}
+    const { result, rerender } = renderHook(
+      (override: ConversationOverrideRow) => useImEffectiveConfig({ adapterId: "cai_1", override }),
+      { initialProps: makeOverride(target) }
+    )
+    await waitFor(() => {
+      expect(result.current?.autonomy).toMatchObject({
+        effective: "observe",
+        source: "character-default",
+      })
+      expect(result.current?.engagement.effective).toBe("human")
+      expect(result.current?.target.effective.kind).toBe(kind)
+    })
+    await setMode("draft")
+    await waitFor(() => expect(result.current?.autonomy.effective).toBe("suggest"))
+    rerender(makeOverride({ ...target, mode: "auto" }))
+    await waitFor(() => expect(result.current?.mode.source).toBe("conversation-override"))
+    expect(result.current?.autonomy.effective).toBe("act")
+    rerender(makeOverride({ ...target, characterDisabled: true }))
+    await waitFor(() => expect(result.current?.mode.source).toBe("adapter-default"))
+    expect(result.current?.autonomy.effective).toBe("act")
+  }
+)
+
 // The target is what makes `delegate` selectable, so the chip has to read it
 // from here rather than assuming `direct`.
 it("reports a bound team as the effective target", async () => {

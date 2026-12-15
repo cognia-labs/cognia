@@ -1,11 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   __resetPendingOverridesForTests,
   markPendingOverrideMutation,
@@ -41,10 +41,10 @@ function row(
 }
 
 describe("syncConversationOverrides", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     __resetPendingOverridesForTests()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     setActiveRuntimeTargetContext("acct-test", "mobile-companion")
   })
 

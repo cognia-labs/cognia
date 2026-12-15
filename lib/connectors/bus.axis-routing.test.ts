@@ -20,21 +20,16 @@
  * what makes the change need no backfill, and it is asserted alongside.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginEventHooks: () => ({
     dispatchConnectorDecision: async () => ({ decision: "allow" as const }),
   }),
 }))
-jest.mock("@cognia/redact", () => ({
-  hasNoLeakingPiiDeep: () => true,
-  hasNoLeakingPii: () => true,
-}))
 jest.mock("./follow-up-control", () => ({
   ...jest.requireActual("./follow-up-control"),
   maybeHandleRunControlFollowUp: async () => false,
-  maybeHandleLarkFollowUpControl: async () => false,
 }))
 jest.mock("./inbound-ocr", () => ({
   ...jest.requireActual("./inbound-ocr"),
@@ -44,7 +39,7 @@ jest.mock("@/lib/governance/producers/connector", () => ({
   recordConnectorRouteGovernance: async () => "connector-decision",
 }))
 
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { getBus, __resetBusForTesting } from "./bus"
@@ -122,12 +117,13 @@ async function routeOnce(adapterId: string, messageId = "m1"): Promise<RouteDeci
     seen = decision
   }
   await bus.dispatchInboundFull(privateEvent(adapterId, messageId))
+  await bus.flushInboundTurns()
   return seen
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetBusForTesting()
   __resetPruneCounterForTesting()
 }, 30_000)
@@ -214,6 +210,15 @@ describe("ConnectorBus — routing from the composition axes", () => {
       updatedAt: 1,
     } as never)
 
+    expect(await routeOnce(adapterId)).toBe("manual-store")
+  })
+
+  it("applies the inherited mode of a variant", async () => {
+    const adapterId = await seedAdapter({ defaultCharacterId: "variant" })
+    await getDb().characters.bulkPut([
+      { id: "base", name: "Quiet", platformDefaults: { mode: "manual" } },
+      { id: "variant", name: "Child", variant: { baseId: "base", ownFields: [] } },
+    ] as never)
     expect(await routeOnce(adapterId)).toBe("manual-store")
   })
 

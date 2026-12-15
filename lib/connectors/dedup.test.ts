@@ -3,13 +3,13 @@
  * Tests for the inbound dedup layer (Task 28).
  */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { recordAndCheckInbound, __resetPruneCounterForTesting } from "./dedup"
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetPruneCounterForTesting()
 })
 

@@ -51,6 +51,7 @@ import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import { assistantReplyToSegments } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
+import { buildOutboundDeliverableGroups } from "@/lib/connectors/outbound-deliverables"
 import { sanitizeOutboundSegments } from "@cognia/a2ui-core/segment-sanitize"
 import { safeSendPrompt, PiiGateBlocked } from "@/lib/connectors/ai-loop/safe-send-prompt"
 import {
@@ -749,7 +750,17 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     await replyStream?.cancel()
     return { success: false, error: "Scheduled digest aborted before delivery" }
   }
+  const capturedDeliverables = captured.deliverables ?? []
   try {
+    const auth = input.authorization ?? {
+      kind: "unattended" as const,
+      ownerRef: `digest:${sourceTaskId ?? conversationKey}`,
+      sessionId: session.id,
+    }
+    const enqueueOpts = {
+      ...(input.signal ? { signal: input.signal } : {}),
+      executionContext: personalContext,
+    }
     const delivered = await enqueueAuthorized(
       {
         adapterId,
@@ -759,24 +770,18 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
           deliveryTarget,
           segments: outboundSegments,
           metadata: {
-            idempotencyKey,
+            idempotencyKey:
+              capturedDeliverables.length > 0 ? `${idempotencyKey}:part:0` : idempotencyKey,
             ...(replyStream ? { streamKey: replyStream.streamKey } : {}),
             ...(twinDisclosure ? { provenance: twinDisclosure.provenance } : {}),
             scheduledTaskId: sourceTaskId,
           },
         },
         source: "ai-run",
-        authorization: input.authorization ?? {
-          kind: "unattended",
-          ownerRef: `digest:${sourceTaskId ?? conversationKey}`,
-          sessionId: session.id,
-        },
+        authorization: auth,
         personalContext,
       },
-      {
-        ...(input.signal ? { signal: input.signal } : {}),
-        executionContext: personalContext,
-      }
+      enqueueOpts
     )
     if (delivered.kind === "drafted") {
       await replyStream?.cancel()
@@ -788,6 +793,35 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
           assistantMessageId: captured.messageId,
         },
       })
+    }
+    if (capturedDeliverables.length > 0) {
+      const deliverableGroups = buildOutboundDeliverableGroups({
+        baseIdempotencyKey: idempotencyKey,
+        replyGroups: [],
+        deliverables: capturedDeliverables,
+      })
+      for (const group of deliverableGroups) {
+        await enqueueAuthorized(
+          {
+            adapterId,
+            conversationKey,
+            request: {
+              conversationRef: deliveryTarget.conversationRef,
+              deliveryTarget,
+              segments: group.segments,
+              metadata: {
+                idempotencyKey: group.idempotencyKey,
+                ...(twinDisclosure ? { provenance: twinDisclosure.provenance } : {}),
+                scheduledTaskId: sourceTaskId,
+              },
+            },
+            source: "ai-run",
+            authorization: auth,
+            personalContext,
+          },
+          enqueueOpts
+        )
+      }
     }
     replyStream?.handoff()
     const job = delivered.job

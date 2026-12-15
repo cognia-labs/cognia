@@ -3,8 +3,8 @@
  * Coverage for `probeDiscordIdentity`.
  */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { connectorsHttpRequest, connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import { probeDiscordIdentity, fetchDiscordBotUser, DiscordWhoamiError } from "./discord-whoami"
 
@@ -48,9 +48,9 @@ function appOk(id: string) {
   return { status: 200, headers: {}, body: JSON.stringify({ id, name: "Cognia App" }) }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   mockHttp.mockReset()
   mockKeyring.mockReset()
 })

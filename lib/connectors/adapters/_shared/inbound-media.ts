@@ -59,6 +59,14 @@ import { evaluateFetchTarget } from "@cognia/network-guard"
 
 import { isTauri } from "@/lib/tauri"
 import {
+  computeCacheKey,
+  fetchAttachment as fetchIndexedAttachment,
+} from "@/lib/connectors/attachment-fetcher"
+import {
+  inboundSegmentOriginalKey,
+  recordInboundOriginalRef,
+} from "@/lib/connectors/inbound-original-refs"
+import {
   connectorsAttachmentFetch,
   connectorsAttachmentRead,
   hasConnectorCommandInvoker,
@@ -68,10 +76,17 @@ import type { MessageSegment } from "@/types/connectors/segment"
 
 /**
  * Max bytes to inline as base64 (image vision / OCR) or read for text
- * extraction. Larger media stays on disk in the cache but is not inlined — the
- * segment keeps its original marker.
+ * extraction. Larger media stays on disk in the encrypted attachment cache and
+ * keeps its `InboundOriginalRef` for workspace staging, while skipping inline
+ * text extraction.
  */
 export const MAX_INLINE_BYTES = 5 * 1024 * 1024
+
+/**
+ * Max bytes preserved as an inbound original in the encrypted attachment cache
+ * (matches Rust `attachments.rs` `MAX_ATTACHMENT_BYTES`).
+ */
+export const MAX_ORIGINAL_BYTES = 50 * 1024 * 1024
 
 /** The two segment kinds this pass can enrich. */
 export type EnrichableSegment = Extract<MessageSegment, { type: "image" | "file" }>
@@ -302,6 +317,36 @@ function defaultExtractor(label: string) {
   }
 }
 
+function base64DecodedBytes(b64: string): number {
+  const trimmed = b64.trim()
+  if (!trimmed) return 0
+  const padding = trimmed.endsWith("==") ? 2 : trimmed.endsWith("=") ? 1 : 0
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding)
+}
+
+async function defaultFetchIndexedAttachment(
+  adapterId: string,
+  remoteRef: string,
+  sourceUrl: string,
+  headers?: Record<string, string>,
+  mimeType?: string
+) {
+  try {
+    const result = await fetchIndexedAttachment({
+      adapterId,
+      remoteRef,
+      sourceUrl,
+      headers,
+      mimeType,
+    })
+    return result.ref
+  } catch {
+    // Fallback when IndexedDB/Dexie is unavailable (e.g. minimal unit harness):
+    // still fetch through the Rust attachment cache rather than dropping media.
+    return connectorsAttachmentFetch(adapterId, remoteRef, sourceUrl, headers)
+  }
+}
+
 /**
  * Segments this pass would do work on: media that still needs bytes AND that
  * the plan can name. A text-only message resolves no credentials and makes no
@@ -310,18 +355,24 @@ function defaultExtractor(label: string) {
 function targetsOf(
   event: NormalizedInboundEvent,
   plan: InboundMediaPlan
-): Array<{ seg: EnrichableSegment | Extract<MessageSegment, { type: "voice" }>; ref: string }> {
+): Array<{
+  seg: EnrichableSegment | Extract<MessageSegment, { type: "voice" }>
+  index: number
+  ref: string
+}> {
   const targets: Array<{
     seg: EnrichableSegment | Extract<MessageSegment, { type: "voice" }>
+    index: number
     ref: string
   }> = []
-  for (const seg of event.segments) {
+  for (let index = 0; index < event.segments.length; index++) {
+    const seg = event.segments[index]
     if (seg.type === "voice") {
       if (!plan.voice) continue
       const voice = seg as InlineVoiceSegment
       if (voice.transcript?.trim() || voice.dataBase64 || voice.url.startsWith("data:")) continue
       const ref = plan.voice.ref(seg, event)
-      if (ref) targets.push({ seg, ref })
+      if (ref) targets.push({ seg, index, ref })
       continue
     }
     if (seg.type !== "image" && seg.type !== "file") continue
@@ -330,43 +381,34 @@ function targetsOf(
     if (seg.type === "image" && (seg as InlineImageSegment).dataBase64) continue
     if (seg.type === "file") {
       if (seg.ocrText || seg.dataBase64) continue
-      // A file is only worth downloading when something can read it back:
-      // nothing surfaces an inbound cached blob, so caching one nobody can open
-      // is pure disk churn. Two things can — the document extractor, and (for a
-      // picture sent as a document, which is how Telegram sends an
-      // uncompressed screenshot) the inbound OCR pass.
-      if (!isExtractableDoc(seg.name) && !isImageMediaType(seg.mimeType)) continue
+      // Download EVERY file attachment that the plan can name — including
+      // non-extractable binary originals (.zip, .parquet, .mp4, etc.) — so the
+      // run-staging layer can materialize originals into the agent workspace.
+      // Text extraction / OCR stays conditional on format & inline size cap.
     }
     const ref = plan.ref(seg, event)
-    if (ref) targets.push({ seg, ref })
+    if (ref) targets.push({ seg, index, ref })
   }
   return targets
 }
 
 /**
- * Refs whose cached entry is known to be over the inline cap.
- *
- * `connectors_attachment_read` answers `null` both for "not cached" and for
- * "cached, but bigger than `maxBytes`" (`attachments.rs`), so the cache-first
- * short circuit cannot fire for an over-cap file: every later message naming it
- * would pay `plan.source` again — a `getFile` round trip on Telegram, a keyring
- * read on Lark and Slack — to re-request a file whose bytes are already on disk
- * and will be discarded again. Remembering the verdict is what closes that;
- * `fetchAttachment` reports the real `sizeBytes`, so the entry is authoritative
- * the first time.
+ * Refs whose cached entry is known to be over the inline cap, together with
+ * their cache key and real byte size so redeliveries can still attach an
+ * `InboundOriginalRef` without re-calling `plan.source`.
  *
  * Bounded and process-local: it is an optimisation, and a cold start simply
  * pays the round trip once more.
  */
-const OVER_CAP_REFS = new Set<string>()
+const OVER_CAP_REFS = new Map<string, { cacheKey: string; sizeBytes: number }>()
 const OVER_CAP_MEMO_LIMIT = 512
 
-function rememberOverCap(key: string): void {
-  if (OVER_CAP_REFS.size >= OVER_CAP_MEMO_LIMIT) {
+function rememberOverCap(key: string, info: { cacheKey: string; sizeBytes: number }): void {
+  if (OVER_CAP_REFS.size >= OVER_CAP_MEMO_LIMIT && !OVER_CAP_REFS.has(key)) {
     // Insertion-ordered, so the oldest goes first.
-    OVER_CAP_REFS.delete(OVER_CAP_REFS.values().next().value as string)
+    OVER_CAP_REFS.delete(OVER_CAP_REFS.keys().next().value as string)
   }
-  OVER_CAP_REFS.add(key)
+  OVER_CAP_REFS.set(key, info)
 }
 
 /** Test seam — the memo outlives a single pass by design. */
@@ -438,24 +480,95 @@ export async function enrichInboundMedia(
   const targets = targetsOf(event, plan)
   if (targets.length === 0) return
 
-  const fetchAttachment = deps.fetchAttachment ?? connectorsAttachmentFetch
+  const fetchToCache = (
+    remoteRef: string,
+    sourceUrl: string,
+    headers?: Record<string, string>,
+    mimeType?: string
+  ) =>
+    deps.fetchAttachment
+      ? deps.fetchAttachment(adapterId, remoteRef, sourceUrl, headers)
+      : defaultFetchIndexedAttachment(adapterId, remoteRef, sourceUrl, headers, mimeType)
   const readAttachment = deps.readAttachment ?? connectorsAttachmentRead
   const extractDocText = deps.extractDocText ?? defaultExtractor(plan.extractLabel)
   const maxBytes = deps.maxInlineBytes ?? MAX_INLINE_BYTES
   const adapterId = event.adapterId
 
-  for (const { seg, ref } of targets) {
+  const recordOriginalForFile = async (
+    seg: Extract<MessageSegment, { type: "file" }>,
+    index: number,
+    ref: string,
+    info: { cacheKey?: string; sizeBytes?: number; mimeType?: string }
+  ) => {
+    const cacheKey = info.cacheKey || (await computeCacheKey(adapterId, ref))
+    recordInboundOriginalRef(event, {
+      segmentKey: inboundSegmentOriginalKey(seg, index),
+      adapterId,
+      remoteRef: ref,
+      cacheKey,
+      name: seg.name,
+      mimeType: info.mimeType ?? seg.mimeType ?? "application/octet-stream",
+      sizeBytes: info.sizeBytes ?? seg.sizeBytes ?? 0,
+    })
+  }
+
+  for (const { seg, index, ref } of targets) {
     try {
       const memoKey = `${adapterId}:${ref}`
-      // Known over-cap: the bytes are cached and unusable, and `plan.source`
-      // would only pay a round trip to learn that again.
-      if (OVER_CAP_REFS.has(memoKey)) {
+      const isFileSegment = seg.type === "file"
+      const fileNeedsInline =
+        isFileSegment && (isExtractableDoc(seg.name) || isImageMediaType(seg.mimeType))
+
+      // Non-extractable, non-image file: cache the original bytes on disk and
+      // record its `InboundOriginalRef` without reading base64 into renderer
+      // memory or running document extraction.
+      if (isFileSegment && !fileNeedsInline) {
+        const source = await plan.source(seg, event)
+        if (!source) {
+          recordMediaFailure(seg, "attachment download source unavailable")
+          continue
+        }
+        if (!isPublicHttpUrl(source.url) && !plan.allowPrivateHost?.(source.url)) {
+          recordMediaFailure(seg, "attachment download URL blocked")
+          continue
+        }
+        const stored = await fetchToCache(
+          ref,
+          source.url,
+          source.headers,
+          seg.mimeType || source.mimeType
+        )
+        if (!stored) {
+          recordMediaFailure(seg, "attachment could not be downloaded")
+          continue
+        }
+        await recordOriginalForFile(seg, index, ref, {
+          cacheKey: stored.cacheKey,
+          sizeBytes: stored.sizeBytes,
+          mimeType: seg.mimeType || source.mimeType,
+        })
+        continue
+      }
+
+      // Known over-cap: the bytes are cached and unusable for inline
+      // extraction, and `plan.source` would only pay a round trip to learn
+      // that again. For file segments, still preserve the original ref so run
+      // staging can materialize the full file into the agent workspace.
+      const rememberedOverCap = OVER_CAP_REFS.get(memoKey)
+      if (rememberedOverCap) {
+        if (isFileSegment) {
+          await recordOriginalForFile(seg, index, ref, {
+            cacheKey: rememberedOverCap.cacheKey,
+            sizeBytes: rememberedOverCap.sizeBytes,
+          })
+        }
         recordMediaFailure(seg, formatInlineCapError(maxBytes))
         continue
       }
 
       let bytes = await readAttachment(adapterId, ref, maxBytes)
       let resolvedMime: string | undefined
+      let storedMeta: { cacheKey?: string; sizeBytes?: number } | undefined
       if (!bytes) {
         const source =
           seg.type === "voice"
@@ -471,12 +584,31 @@ export async function enrichInboundMedia(
           continue
         }
         resolvedMime = source.mimeType
-        const stored = await fetchAttachment(adapterId, ref, source.url, source.headers)
+        const stored = await fetchToCache(
+          ref,
+          source.url,
+          source.headers,
+          seg.mimeType ?? source.mimeType
+        )
+        if (stored) {
+          storedMeta = { cacheKey: stored.cacheKey, sizeBytes: stored.sizeBytes }
+        }
         // The fetch reports the real size, which is the only place the two
         // meanings of a `null` read are distinguishable. Record it and skip the
-        // read that would answer `null` again.
+        // read that would answer `null` again, while still preserving the file's
+        // `InboundOriginalRef` for workspace staging.
         if (stored && stored.sizeBytes > maxBytes) {
-          rememberOverCap(memoKey)
+          rememberOverCap(memoKey, {
+            cacheKey: stored.cacheKey || (await computeCacheKey(adapterId, ref)),
+            sizeBytes: stored.sizeBytes,
+          })
+          if (isFileSegment) {
+            await recordOriginalForFile(seg, index, ref, {
+              cacheKey: stored.cacheKey,
+              sizeBytes: stored.sizeBytes,
+              mimeType: seg.mimeType || resolvedMime,
+            })
+          }
           recordMediaFailure(seg, formatInlineCapError(maxBytes))
           continue
         }
@@ -485,8 +617,23 @@ export async function enrichInboundMedia(
       // The fetch stored nothing usable — record why instead of leaving a
       // silent placeholder (A13).
       if (!bytes) {
+        if (isFileSegment && storedMeta) {
+          await recordOriginalForFile(seg, index, ref, {
+            cacheKey: storedMeta.cacheKey,
+            sizeBytes: storedMeta.sizeBytes,
+            mimeType: seg.mimeType || resolvedMime,
+          })
+        }
         recordMediaFailure(seg, "attachment could not be downloaded or exceeds inline size limit")
         continue
+      }
+
+      if (isFileSegment) {
+        await recordOriginalForFile(seg, index, ref, {
+          cacheKey: storedMeta?.cacheKey,
+          sizeBytes: storedMeta?.sizeBytes ?? base64DecodedBytes(bytes),
+          mimeType: seg.mimeType || resolvedMime,
+        })
       }
 
       // The bytes decide the media type; every other source is a guess. See

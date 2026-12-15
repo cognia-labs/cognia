@@ -54,6 +54,7 @@ export interface SlackMessageEvent {
   text?: string
   ts: string
   thread_ts?: string
+  parent_user_id?: string
   channel_type?: string
   subtype?: string
   files?: SlackFile[]
@@ -365,7 +366,13 @@ export function parseSlackEventCallback(
     // A threaded reply's `thread_ts` IS the parent message id. Slack sends no
     // quoted text, so the snippet is empty by contract; the id is what the
     // reply-aware paths (quote → issue, ADR-0132) need.
-    ...(threadTs ? { replyTo: { messageId: threadTs, snippet: "" } } : { replyTo: undefined }),
+    replyTo: threadTs
+      ? {
+          messageId: threadTs,
+          snippet: "",
+          ...(event.parent_user_id ? { parentSenderId: event.parent_user_id } : {}),
+        }
+      : undefined,
     mentions: { selfMentioned, users },
     timestamp: Math.round(parseFloat(event.ts) * 1000),
     raw: envelope,

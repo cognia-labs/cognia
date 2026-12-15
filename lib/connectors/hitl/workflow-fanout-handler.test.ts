@@ -166,6 +166,39 @@ describe("handleWorkflowFanoutCallback", () => {
     ).toMatchObject({ status: "settled", decision: "cancel" })
   })
 
+  it("acknowledges a committed choice and resumes just the unfinished card", async () => {
+    const { adapterId, conversationKey } = await seedBindingPair()
+    const binding = (await getDb().connectorCallbackBindings.get(adapterId + ":wffanoutapp:abc"))!
+    const onAccepted = jest.fn()
+    await handleWorkflowFanoutCallback({
+      binding,
+      adapterId,
+      conversationKey,
+      platform: "lark",
+      cancelled: false,
+      authorizationMode: "audit",
+      originatingMessageId: "card",
+      onAccepted,
+    })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    const table = getDb().connectorCallbackBindings
+    expect((await table.get(binding.id))?.workflowDispatch).toMatchObject({
+      status: "card_pending",
+      cardState: "processed",
+    })
+    jest.mocked(enqueueGoverned).mockRejectedValueOnce(new Error("offline"))
+    await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
+    expect((await table.get(binding.id))?.workflowDispatch?.status).toBe("card_pending")
+    await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
+    expect((await table.get(binding.id))?.workflowDispatch?.status).toBe("settled")
+    expect(await getDb().workflowFanoutSubscriptions.count()).toBe(1)
+    expect(
+      (await getDb().outboundQueue.toArray()).filter(
+        (row) => row.request.editTargetMessageId === "card"
+      )
+    ).toHaveLength(1)
+  })
+
   it("recovers a consumed fan-out approval after a crash before subscription write (A08)", async () => {
     const { adapterId, conversationKey } = await seedBindingPair()
     const approveBinding = (await getDb()

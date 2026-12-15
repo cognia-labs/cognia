@@ -345,6 +345,23 @@ export async function projectExecutionRunBinding(
   ) {
     return binding
   }
+  // QQ C2C owns the wire through streamReply and its queued final. The
+  // binding exists solely to route controls to that same live execution.
+  if (binding.presentationState?.replyStreamKey) {
+    const control: ExecutionRunBinding = {
+      ...binding,
+      status: TERMINAL.has(snapshot.status) ? "finished" : "active",
+      lastProjectedRevision: snapshot.revision,
+      presentationState: {
+        ...binding.presentationState,
+        lastProjectedStatus: snapshot.status,
+        ...(retry ? { projectedRetryAt: retry.at } : {}),
+      },
+      updatedAt: Date.now(),
+    }
+    await deps.saveBinding(control)
+    return control
+  }
   const withholdPersonal = async (): Promise<ExecutionRunBinding> => {
     if (!binding.presentationState?.personalWithheld) await deps.deliverPersonalNotice?.(binding)
     const withheld: ExecutionRunBinding = {
@@ -475,10 +492,10 @@ export async function projectExecutionRunBinding(
   const fallbackRef = fallback.ref
   const isTerminal = TERMINAL.has(snapshot.status)
   const needsTerminalNativeReplay =
-    isTerminal &&
-    Boolean((fallbackRef.opaqueState ?? latestBinding.presentationState)?.pendingMutation)
+    isTerminal && Boolean(latestBinding.presentationState?.pendingMutation)
   const mergedState = {
-    ...(fallbackRef.opaqueState ?? latestBinding.presentationState),
+    ...latestBinding.presentationState,
+    ...fallbackRef.opaqueState,
     pendingRetryProjectionAt: undefined,
     ...(retry ? { projectedRetryAt: retry.at, retryRunId: retry.runId } : {}),
     ...(needsTerminalNativeReplay
@@ -493,13 +510,13 @@ export async function projectExecutionRunBinding(
   }
   const next: ExecutionRunBinding = {
     ...latestBinding,
-    ...(fallbackRef.platformMessageId ? { platformMessageId: fallbackRef.platformMessageId } : {}),
-    ...(Object.keys(mergedState).length > 0 ? { presentationState: mergedState } : {}),
+    ...(!needsTerminalNativeReplay && fallbackRef.platformMessageId
+      ? { platformMessageId: fallbackRef.platformMessageId }
+      : {}),
+    presentationState: mergedState,
     deliveryMode: fallback.deliveryMode,
     lastProjectedRevision: snapshot.revision,
-    // Keep terminal degraded projections with an unacknowledged CardKit
-    // pendingMutation retryable by the heartbeat instead of abandoning them
-    // as finished (F16). `terminalFallbackDelivered` lets freeze proceed.
+    // The fallback lets freeze proceed while the heartbeat retries the native mutation.
     status: isTerminal && !needsTerminalNativeReplay ? "finished" : "degraded",
     updatedAt: Date.now(),
   }
@@ -977,7 +994,7 @@ async function runHeartbeatExecutionRunBinding(bindingId: string): Promise<void>
   if (
     !binding ||
     (binding.status !== "active" && binding.status !== "degraded") ||
-    binding.deliveryMode === "final-only"
+    (binding.deliveryMode === "final-only" && !binding.presentationState?.pendingMutation)
   ) {
     return
   }

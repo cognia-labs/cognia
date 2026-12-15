@@ -83,6 +83,7 @@ const mockBus = {
   unregisterAdapter: mockUnregisterAdapterBus,
   listAdapters: mockListAdapters,
   resumeDurableInboundJobs: mockResumeDurableInboundJobs,
+  resumeInboundJob: jest.fn(),
   resumeAutomationFanOuts: jest.fn().mockResolvedValue(undefined),
   recoverActiveConversationHistory: mockRecoverActiveConversationHistory,
 }
@@ -403,6 +404,29 @@ describe("installConnectorRuntime", () => {
     expect(hasTaskExecutor("connection:scheduled:digest")).toBe(false)
   })
 
+  it("starts outbound delivery while another adapter is still connecting", async () => {
+    mockedIsTauri.mockReturnValue(true)
+    const row = makeTelegramRow()
+    mockListEnabled.mockResolvedValue([row])
+    const adapter = makeFakeAdapter(row.id)
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockBuildAdapterFromRow.mockImplementationOnce(async () => {
+      await blocked
+      return adapter
+    })
+    install()
+    try {
+      await waitFor(() => expect(mockStartOutboundRunner).toHaveBeenCalledTimes(1))
+      expect(mockRegisterAdapter).not.toHaveBeenCalled()
+    } finally {
+      release()
+    }
+    await waitFor(() => expect(mockRegisterAdapter).toHaveBeenCalled())
+  })
+
   it("registers one adapter per enabled row in Tauri mode", async () => {
     mockedIsTauri.mockReturnValue(true)
     const row = makeTelegramRow()
@@ -420,8 +444,11 @@ describe("installConnectorRuntime", () => {
     expect(mockInstallRuntime).toHaveBeenCalledTimes(1)
     expect(mockResumeDurableInboundJobs).toHaveBeenCalledWith({
       reclaimRunning: true,
-      bootReplay: true,
     })
+    const { notifyAgentRunResumed } = await import("@/lib/execution/run-resume-listeners")
+    await notifyAgentRunResumed("run-1", "job-1")
+    expect(mockBus.resumeInboundJob).toHaveBeenCalledWith("job-1")
+    expect(mockResumeDurableInboundJobs).toHaveBeenCalledTimes(1)
     expect(mockStartOutboundRunner).toHaveBeenCalledTimes(1)
   })
 
@@ -956,9 +983,8 @@ describe("installConnectorRuntime", () => {
       await waitFor(() => expect(adapter.start).toHaveBeenCalledTimes(1))
       await waitFor(() => expect(onBootstrapped).toHaveBeenCalledWith({ ok: true }))
       expect(subscribeAdapterChanges).toHaveBeenCalledTimes(1)
-      // The runner deadletters unknown adapters, so queued messages must wait
-      // until the initial adapter pass has settled even though installation is ready.
-      expect(mockStartOutboundRunner).not.toHaveBeenCalled()
+      expect(mockStartOutboundRunner).toHaveBeenCalledTimes(1)
+      expect(mockStartOutboundRunner.mock.calls[0][0].deferAdapter(row.id)).toBe(true)
       expect(mockStartWorkflowBridge).toHaveBeenCalledTimes(1)
       expect(mockRegisterAdapter).not.toHaveBeenCalled()
     } finally {
@@ -990,7 +1016,7 @@ describe("installConnectorRuntime", () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(mockRecoverActiveConversationHistory).not.toHaveBeenCalled()
     expect(mockStartServer).not.toHaveBeenCalled()
-    expect(mockStartOutboundRunner).not.toHaveBeenCalled()
+    expect(mockStartOutboundRunner.mock.calls[0][0].signal.aborted).toBe(true)
   })
 
   it("reports a global subscription installation failure before starting individual adapters", async () => {
@@ -1033,7 +1059,7 @@ describe("installConnectorRuntime", () => {
     expect(mockRegisterAdapter).not.toHaveBeenCalled()
     expect(adapter.stop).toHaveBeenCalled()
     expect(mockResumeDurableInboundJobs).not.toHaveBeenCalled()
-    expect(mockStartOutboundRunner).not.toHaveBeenCalled()
+    expect(mockStartOutboundRunner.mock.calls[0][0].signal.aborted).toBe(true)
   })
 
   it("calls adapter.stop() on dispose for every started adapter", async () => {
@@ -1874,7 +1900,7 @@ describe("installConnectorRuntime", () => {
       await waitFor(() =>
         expect(log).toHaveBeenCalledWith(
           "error",
-          expect.stringContaining("inbound server failed to start after hot-enable")
+          expect.stringContaining("inbound server failed to start")
         )
       )
     })

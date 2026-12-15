@@ -12,6 +12,7 @@
  */
 
 import { connectorListen as listen } from "@/lib/connectors/events"
+import { connectorsLarkCallbackRespond } from "@/lib/connectors/tauri/commands"
 import type { SlackEventEnvelope } from "./parse"
 
 export interface SlackWebhookOptions {
@@ -21,11 +22,11 @@ export interface SlackWebhookOptions {
 
 export async function* startSlackWebhookTransport(
   opts: SlackWebhookOptions
-): AsyncGenerator<SlackEventEnvelope> {
+): AsyncGenerator<SlackEventEnvelope, void, boolean | undefined> {
   if (opts.signal.aborted) return
   const eventName = `connectors://webhook/${opts.adapterId}`
 
-  const queue: SlackEventEnvelope[] = []
+  const queue: Array<SlackEventEnvelope & { _cognia_ingest_ack_id?: string }> = []
   let resolve: (() => void) | null = null
   let done = false
 
@@ -50,7 +51,13 @@ export async function* startSlackWebhookTransport(
   try {
     while (!done || queue.length > 0) {
       if (queue.length > 0) {
-        yield queue.shift()!
+        const { _cognia_ingest_ack_id: id, ...envelope } = queue.shift()!
+        let accepted = false
+        try {
+          accepted = (yield envelope) !== false
+        } finally {
+          if (id) await connectorsLarkCallbackRespond(id, { ack: accepted })
+        }
       } else {
         await new Promise<void>((r) => {
           resolve = r

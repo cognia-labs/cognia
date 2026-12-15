@@ -55,6 +55,9 @@ import {
 } from "@/lib/task-workspace/run-lease"
 import { remapExactRoots } from "@/lib/task-workspace/root-aliases"
 import type { AcquireWorkspaceBundle, BeginTaskWorkspaceTurn } from "@/lib/task-workspace/types"
+import { openDeliverableTurnScope } from "@/lib/execution/deliverables"
+import { stageConnectorInboundFiles } from "@/lib/connectors/inbound-file-inputs"
+import type { FileHandoffItem } from "@/types/execution/file-handoff"
 
 export interface SafeSendPromptOptions extends RunAndCaptureOptions {
   /**
@@ -67,6 +70,10 @@ export interface SafeSendPromptOptions extends RunAndCaptureOptions {
    * row so the operator can jump straight to the offending thread.
    */
   conversationKey: string
+  /** Persisted inbound originals to stage into this run's working directory. */
+  inboundFileInputs?: readonly FileHandoffItem[]
+  /** Host execution run id for scoping staged inputs and registered deliverables. */
+  executionRunId?: string
 }
 
 /**
@@ -362,6 +369,45 @@ export async function safeSendPrompt(
   const workspaceTurn = await openConnectorWorkspaceTurn(sessionId, options, opts)
   const sendOptions = workspaceTurn?.options ?? options
 
+  const books = Boolean(opts.adapterId && opts.conversationKey)
+  const turnOptions = sendOptions
+    ? { ...sendOptions, turnId: sendOptions.turnId ?? crypto.randomUUID() }
+    : undefined
+  const scopeRunId =
+    opts.executionRunId ??
+    workspaceTurn?.lease.run.runId ??
+    turnOptions?.turnId ??
+    `connector:${sessionId}`
+
+  // Stage persisted inbound file originals into the turn's final working
+  // directory (after workspace bundle alias resolution) before starting the
+  // agent, and prepend the verified relative paths to the prompt.
+  let effectivePrompt: SendContent = prompt
+  if (opts.inboundFileInputs && opts.inboundFileInputs.length > 0) {
+    try {
+      const staged = await stageConnectorInboundFiles({
+        runId: scopeRunId,
+        root: sendOptions?.cwd,
+        inputs: opts.inboundFileInputs,
+        prompt,
+        signal: opts.signal,
+      })
+      effectivePrompt = staged.prompt
+    } catch (stageError) {
+      if (workspaceTurn) await workspaceTurn.lease.abort().catch(() => undefined)
+      throw stageError
+    }
+  }
+
+  // Open a turn-scoped deliverable collector bound to the real `cwd` so
+  // `deliver_file` freezes immutable snapshots BEFORE `workspaceTurn.lease.settle`.
+  const deliverableScope = openDeliverableTurnScope({
+    sessionId,
+    executionRunId: scopeRunId,
+    cwd: sendOptions?.cwd,
+    originConversationKey: opts.conversationKey,
+  })
+
   // ── 3. Delegate to the existing capture wrapper ────────────────────
   // Forward the FULL capture surface, not just signal/timeout/onPartial:
   // the primary inbound ai-run wires `onPermissionRequest` (IM tool-approval
@@ -373,10 +419,6 @@ export async function safeSendPrompt(
   // `chat` row naming none of them, so the turn is claimed and counts once
   // (F02). Only a call that will book claims (an unnamed adapter writes no
   // row), and only a turn whose id it chose can be claimed.
-  const books = Boolean(opts.adapterId && opts.conversationKey)
-  const turnOptions = sendOptions
-    ? { ...sendOptions, turnId: sendOptions.turnId ?? crypto.randomUUID() }
-    : undefined
   if (books && turnOptions) claimTurnUsage(sessionId, turnOptions.turnId)
   const usageTracker = trackCaptureUsage()
   let confirmExecutorStop!: () => void
@@ -386,7 +428,7 @@ export async function safeSendPrompt(
   let result: RunAndCaptureResult | undefined
   let settledSuccess = false
   try {
-    result = await runAndCaptureAssistantReply(sessionId, prompt, turnOptions, {
+    result = await runAndCaptureAssistantReply(sessionId, effectivePrompt, turnOptions, {
       beforeSend: opts.beforeSend,
       signal: opts.signal,
       timeoutMs: opts.timeoutMs,
@@ -411,6 +453,11 @@ export async function safeSendPrompt(
         label: `${opts.adapterId} · ${opts.conversationKey}`,
       },
     })
+    const registeredDeliverables = deliverableScope.deliverables()
+    if (registeredDeliverables.length > 0) {
+      result = { ...result, deliverables: registeredDeliverables }
+    }
+    deliverableScope.close()
     confirmExecutorStop()
     const grounding = groundSendOptionsAnswer(result.text, sendOptions, "external_send")
     if (grounding?.blocked) {
@@ -431,6 +478,7 @@ export async function safeSendPrompt(
     settledSuccess = true
     if (workspaceTurn) await workspaceTurn.lease.settle("ready", executorStop)
   } catch (error) {
+    deliverableScope.close()
     // R2B-1: never re-settle an already-attempted post-success `settle("ready")`;
     // classify timeouts & aborts as "cancelled" (keeping stop unproven), and
     // confirm stop on deterministic non-timeout errors so roots are not tainted.
@@ -452,6 +500,7 @@ export async function safeSendPrompt(
     }
     throw error
   } finally {
+    deliverableScope.close()
     // Also for a turn that failed, timed out or was blocked: its calls were billed.
     const billed = usageTracker.resolve(result?.usage)
     if (books && billed) {

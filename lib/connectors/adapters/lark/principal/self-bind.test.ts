@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import type { UserBindingRow } from "@/lib/accounts/account-db"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   createFeishuPrincipal,
   getFeishuPrincipal,
@@ -83,16 +83,11 @@ async function ownerConfirmedInApp1(overrides: { status?: "active" | "disabled" 
 }
 
 describe("selfBindSignedInOwner", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await upsertFeishuTenant({ tenantKey: "tk_a", appId: "cli_1", cogniaAccountId: "acct_a" })
     await upsertFeishuTenant({ tenantKey: "tk_a", appId: "cli_2", cogniaAccountId: "acct_a" })
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
   })
 
   it("admits the owner in another app once they confirmed themselves in one", async () => {

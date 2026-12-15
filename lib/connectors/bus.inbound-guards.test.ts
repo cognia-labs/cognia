@@ -23,7 +23,7 @@
  * that is genuinely about to be enqueued.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 // Same deterministic stand-ins bus.runtime.test.ts uses: the PII heuristics,
 // plugin decision hook, follow-up control and OCR all have their own suites,
@@ -40,7 +40,6 @@ jest.mock("@cognia/redact", () => ({
 jest.mock("./follow-up-control", () => ({
   ...jest.requireActual("./follow-up-control"),
   maybeHandleRunControlFollowUp: async () => false,
-  maybeHandleLarkFollowUpControl: async () => false,
 }))
 let mockControlCommandOverride: ((...args: unknown[]) => Promise<boolean>) | undefined
 jest.mock("./commands/dispatch", () => {
@@ -76,7 +75,7 @@ jest.mock("@/lib/connectors/hitl/media-grant", () => ({
   requestMediaGrant: (input: unknown) => mockRequestMediaGrant(input),
 }))
 
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { listRecent } from "@/lib/db/connector-audit"
@@ -201,9 +200,9 @@ async function historyOnlyReasons(): Promise<(string | undefined)[]> {
   return jobs.filter((j) => j.status === "history_only").map((j) => j.recoveryReason)
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetBusForTesting()
   __resetPruneCounterForTesting()
   __resetSiblingBotCacheForTesting()

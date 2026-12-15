@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { handlePlusCreate, sessionSeed, type PlusCreateDependencies } from "./plus-create"
 
@@ -27,14 +27,8 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe("handlePlusCreate", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("denies when the larkPlusMenu flag is off", async () => {
     const deps = makeDeps({ getAdapter: jest.fn(async () => adapterRow({ larkPlusMenu: false })) })

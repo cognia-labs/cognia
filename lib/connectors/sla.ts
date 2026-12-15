@@ -64,6 +64,7 @@ export async function stampSlaDeadline(
   input: {
     conversationKey: string
     sessionId: string
+    inboundMessageId?: string
     adapter: Pick<AdapterInstanceRow, "defaultSlaResponseMinutes" | "quietHours">
     now?: number
   },
@@ -71,7 +72,7 @@ export async function stampSlaDeadline(
     readOverride?: (conversationKey: string) => Promise<ConversationOverrideRow | undefined>
     setSlaDue?: (
       conversationKey: string,
-      due: { nextResponseDueAt?: number },
+      due: { nextResponseDueAt?: number; slaInboundMessageId?: string },
       sessionId?: string
     ) => Promise<void>
   } = {}
@@ -86,6 +87,7 @@ export async function stampSlaDeadline(
   await write(
     input.conversationKey,
     {
+      slaInboundMessageId: input.inboundMessageId,
       nextResponseDueAt: computeDueAt(
         now,
         minutes,

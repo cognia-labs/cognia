@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "./schema"
+import { setupDbTestFixture } from "./test-fixture"
+import { getDb } from "./schema"
 import {
   computeImportSourceHash,
   findImportBySourceHash,
@@ -9,15 +9,8 @@ import {
 } from "./lark-message-imports"
 
 describe("lark-message-imports", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("hashes selections order-independently", async () => {
     const a = await computeImportSourceHash("lk-1", "oc_1", ["om_2", "om_1"])

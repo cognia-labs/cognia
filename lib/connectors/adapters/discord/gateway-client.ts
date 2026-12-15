@@ -112,6 +112,8 @@ export interface GatewayClient {
   readonly selfId: string
   /** The async generator of dispatched events. */
   readonly dispatches: AsyncGenerator<DiscordDispatch>
+  /** Reject the current dispatch and resume from the last accepted sequence. */
+  retryDispatch(): void
   /**
    * Send a Presence Update (op 3) with a Custom Status activity carrying
    * `state`. Returns false when no gateway connection is currently live
@@ -152,6 +154,7 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
     sequence: null as number | null,
   }
 
+  let rejected = false
   let selfId = ""
   let attempts = 0
   /** Live WS handle for out-of-band sends (presence). Null between connections. */
@@ -164,25 +167,8 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
           ? `${session.resumeGatewayUrl}?v=10&encoding=json`
           : gatewayUrl
 
-      let handleId: string
-      try {
-        handleId = await connectorsWsOpen(connectUrl)
-      } catch {
-        if (opts.signal.aborted) return
-        attempts += 1
-        opts.onStatus?.({ kind: "connect_failed", attempts })
-        const backoff = reconnectBackoffMs(backoffBaseMs, attempts)
-        try {
-          await delay(backoff, opts.signal)
-        } catch {
-          return
-        }
-        continue
-      }
-
-      if (opts.signal.aborted) return
-      activeHandleId = handleId
-
+      rejected = false
+      const handleId = crypto.randomUUID()
       // Queue + wake pattern for inbound events
       const queue: string[] = []
       let wakeResolve: (() => void) | null = null
@@ -195,9 +181,21 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
       /** True while a heartbeat is in flight without its ACK (op 11). */
       let awaitingAck = false
 
-      const unlisten = await connectorListen<string>(
-        `connectors://ws/${handleId}/message`,
-        (event) => {
+      let unlisten: (() => void) | undefined
+      let unlistenClose: (() => void) | undefined
+      const abortHandler = () => {
+        wsEnded = true
+        wakeResolve?.()
+        wakeResolve = null
+        if (activeHandleId) {
+          void connectorsWsClose(handleId).catch(() => {})
+          activeHandleId = null
+        }
+      }
+      opts.signal.addEventListener("abort", abortHandler)
+
+      try {
+        unlisten = await connectorListen<string>(`connectors://ws/${handleId}/message`, (event) => {
           // Process heartbeat ACK and server-requested heartbeats directly on
           // arrival so a slow yielded dispatch consumer cannot trigger a false
           // zombie-heartbeat disconnect (QQ-05 sibling).
@@ -222,33 +220,31 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
           queue.push(event.payload)
           wakeResolve?.()
           wakeResolve = null
-        }
-      )
+        })
 
-      // The close payload is `{code, reason}` on upgraded proxies and
-      // `undefined` on legacy ones — read it defensively.
-      const unlistenClose = await connectorListen<unknown>(
-        `connectors://ws/${handleId}/close`,
-        (event) => {
-          const payload = event.payload as { code?: unknown } | undefined | null
-          if (payload && typeof payload === "object" && typeof payload.code === "number") {
-            closeCode = payload.code
+        // The close payload is `{code, reason}` on upgraded proxies and
+        // `undefined` on legacy ones — read it defensively.
+        if (opts.signal.aborted) return
+        unlistenClose = await connectorListen<unknown>(
+          `connectors://ws/${handleId}/close`,
+          (event) => {
+            const payload = event.payload as { code?: unknown } | undefined | null
+            if (payload && typeof payload === "object" && typeof payload.code === "number") {
+              closeCode = payload.code
+            }
+            wsEnded = true
+            wakeResolve?.()
+            wakeResolve = null
           }
+        )
+
+        if (opts.signal.aborted) return
+        try {
+          await connectorsWsOpen(connectUrl, undefined, handleId)
+          activeHandleId = handleId
+        } catch {
           wsEnded = true
-          wakeResolve?.()
-          wakeResolve = null
         }
-      )
-
-      const abortHandler = () => {
-        wsEnded = true
-        wakeResolve?.()
-        wakeResolve = null
-        void connectorsWsClose(handleId).catch(() => {})
-      }
-      opts.signal.addEventListener("abort", abortHandler)
-
-      try {
         outer: while (!wsEnded && !opts.signal.aborted) {
           if (queue.length === 0) {
             await new Promise<void>((r) => {
@@ -263,10 +259,6 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
               msg = JSON.parse(raw) as { op: number; d?: unknown; s?: number; t?: string }
             } catch {
               continue
-            }
-
-            if (msg.s !== undefined && msg.s !== null) {
-              session.sequence = msg.s
             }
 
             switch (msg.op) {
@@ -357,6 +349,7 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
                       op: OP_DISPATCH,
                       d: { id, channel_id: bulk.channel_id, guild_id: bulk.guild_id },
                     }
+                    if (rejected) break outer
                   }
                 } else if (msg.t && FORWARDED_DISPATCH_TYPES.has(msg.t)) {
                   yield {
@@ -366,6 +359,9 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
                     d: msg.d as DiscordDispatch["d"],
                   }
                 }
+                if (rejected) break outer
+                // Advance only after every yielded event was accepted.
+                if (msg.s != null) session.sequence = msg.s
                 break
               }
 
@@ -404,13 +400,13 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
           }
         }
       } finally {
-        activeHandleId = null
         if (heartbeatTimer !== null) clearTimeout(heartbeatTimer)
         opts.signal.removeEventListener("abort", abortHandler)
-        unlisten()
-        unlistenClose()
-        if (!opts.signal.aborted) {
-          void connectorsWsClose(handleId).catch(() => {})
+        unlisten?.()
+        unlistenClose?.()
+        if (activeHandleId) {
+          activeHandleId = null
+          await connectorsWsClose(handleId).catch(() => {})
         }
       }
 
@@ -486,6 +482,9 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
       return selfId
     },
     dispatches,
+    retryDispatch() {
+      rejected = true
+    },
     updatePresence,
   }
 }

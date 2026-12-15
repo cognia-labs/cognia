@@ -1,13 +1,14 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
-
-// Dexie `delete()` + `open()` per test is well past the 5 s default hook
-// budget when the suite runs alongside the repo's heavier DB suites.
-jest.setTimeout(30_000)
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
+import {
+  recordFailure,
+  retryDeadletter,
+  withdrawQueuedAction,
+} from "@/lib/db/mobile-outbound-queue"
 import { createDraft } from "@/lib/db/connector-drafts"
 import {
   clearActiveRuntimeTargetContext,
@@ -39,11 +40,11 @@ const manualInput = {
   clientMessageId: "client-msg-1",
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   __resetPendingOverridesForTests()
   setActiveRuntimeTargetContext("acct-1", "host-1")
-  await getDb().delete()
-  await getDb().open()
+  await restoreDb()
 })
 
 afterEach(() => clearActiveRuntimeTargetContext())
@@ -81,7 +82,8 @@ describe("sendManualReplyRemotely", () => {
     expect(mirror?.role).toBe("user")
     expect(mirror?.parts).toEqual([{ type: "text", text: "on it" }])
     // The host stamps `outboundJobId`; until it syncs down the mirror only
-    // carries the relay key so the delivery pill knows to keep waiting.
+    // carries relay state, separate from actual platform delivery.
+    expect(mirror?.metadata?.relayState).toBe("pending")
     expect(mirror?.metadata?.relayIdempotencyKey).toBe("idem-1")
     expect(mirror?.metadata?.personalMarkVersion).toBe(1)
     expect(mirror?.metadata?.outboundJobId).toBeUndefined()
@@ -98,6 +100,42 @@ describe("sendManualReplyRemotely", () => {
     const session = await getDb().sessions.get(SESSION)
     expect(session?.lastMessagePreview).toBe("on it")
     expect(session?.lastMessageAt).toBe(mirror?.createdAt)
+  })
+
+  it("restores the previous preview on failure, re-stamps on retry and never rewinds newer traffic", async () => {
+    const db = getDb()
+    await db.sessions.add({ id: SESSION, title: "t", createdAt: 1, updatedAt: 1 } as never)
+    await db.messages.add({
+      id: "prior",
+      sessionId: SESSION,
+      role: "user",
+      parts: [{ type: "text", text: "previous" }],
+      createdAt: 10,
+    })
+    const { queueRow, messageId } = await sendManualReplyRemotely(manualInput)
+    const sentAt = (await db.messages.get(messageId))!.createdAt
+    await recordFailure({
+      id: queueRow.id,
+      error: Object.assign(new Error("denied"), { retryable: false }),
+    })
+    expect(await db.sessions.get(SESSION)).toMatchObject({
+      lastMessagePreview: "previous",
+      lastMessageAt: 10,
+    })
+    await retryDeadletter(queueRow.id)
+    expect((await db.sessions.get(SESSION))?.lastMessagePreview).toBe("on it")
+    await db.sessions.update(SESSION, { lastMessageAt: sentAt + 1, lastMessagePreview: "newer" })
+    await withdrawQueuedAction(queueRow.id)
+    expect((await db.sessions.get(SESSION))?.lastMessagePreview).toBe("newer")
+  })
+
+  it("clears the preview when the only message is withdrawn", async () => {
+    await getDb().sessions.add({ id: SESSION, title: "t", createdAt: 1, updatedAt: 1 } as never)
+    const { queueRow } = await sendManualReplyRemotely(manualInput)
+    await withdrawQueuedAction(queueRow.id)
+    const session = await getDb().sessions.get(SESSION)
+    expect(session?.lastMessageAt).toBeUndefined()
+    expect(session?.lastMessagePreview).toBeUndefined()
   })
 
   it("carries replyTo / threadId through to the host", async () => {

@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { getChatSurface } from "@/lib/db/lark-chat-surfaces"
 import { listBotChats, seedLarkChatSurfaces, type LarkChatListItem } from "./chat-seed"
 
@@ -81,14 +81,8 @@ describe("listBotChats", () => {
 })
 
 describe("seedLarkChatSurfaces", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("does nothing when both surface flags are off", async () => {
     const { request } = pagedRequest([[{ chat_id: "oc_1" }]])

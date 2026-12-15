@@ -11,8 +11,8 @@
  * invalid-target reason (not_found / disabled / muted / cross_platform).
  */
 
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import { resolveRespondViaTarget } from "./runtime"
@@ -77,10 +77,8 @@ const EVENT = {
 } satisfies NormalizedInboundEvent
 const ROW = { type: "telegram" } as AdapterInstanceRow
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("resolveRespondViaTarget", () => {
   // 30 s timeout: the first cold Dexie open in this suite regularly exceeds

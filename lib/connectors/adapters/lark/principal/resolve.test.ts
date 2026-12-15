@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   createFeishuPrincipal,
   setFeishuPrincipalStatus,
@@ -29,15 +29,8 @@ async function seedResolved(accountId = "acct_a") {
 }
 
 describe("resolveLarkPrincipal", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("returns legacy when the registry flag is off", async () => {
     const result = await resolveLarkPrincipal({
@@ -161,15 +154,8 @@ describe("resolveLarkPrincipal", () => {
 })
 
 describe("union_id evidence", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("carries the sender's union_id on an unbound result, for the bind request", async () => {
     await upsertFeishuTenant({ tenantKey: "tk_a", appId: "cli_1", cogniaAccountId: "acct_a" })

@@ -126,6 +126,27 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+/** Retry a local admission step without advancing /sync or blocking stop(). */
+export async function retrySyncStep<T>(
+  operation: () => Promise<T>,
+  signal: AbortSignal,
+  onRetry: (error: unknown) => void,
+  onRecovered: () => void
+): Promise<T> {
+  for (let attempts = 0; ; attempts++) {
+    signal.throwIfAborted()
+    try {
+      const value = await abortable(operation(), signal)
+      if (attempts > 0) onRecovered()
+      return value
+    } catch (error) {
+      if (signal.aborted || error instanceof MatrixSyncAuthError) throw error
+      onRetry(error)
+      await delay(reconnectBackoffMs(300, attempts), signal)
+    }
+  }
+}
+
 /**
  * Inline sync filter: lazy-load member state (the priming full-state sync on
  * a large account is otherwise enormous) and cap each room timeline. The

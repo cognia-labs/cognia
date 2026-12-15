@@ -42,15 +42,15 @@ jest.mock("@/lib/connectors/at-gate", () => ({
 // layer — mock it so node-env tests need no IndexedDB and can assert writes.
 jest.mock("@/lib/db/adapter-instances", () => ({
   getAdapterInstance: jest.fn(async () => undefined),
-  updateAdapterInstance: jest.fn(async () => undefined),
+  patchAdapterInstanceSettings: jest.fn(async () => undefined),
 }))
 
-import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
+import { getAdapterInstance, patchAdapterInstanceSettings } from "@/lib/db/adapter-instances"
 
 const mockInvoke = invoke as jest.Mock
 const mockGate = gateInboundEvent as jest.Mock
 const mockGetInstance = getAdapterInstance as jest.Mock
-const mockUpdateInstance = updateAdapterInstance as jest.Mock
+const mockUpdateInstance = patchAdapterInstanceSettings as jest.Mock
 
 it("does not initialize crypto for a pre-aborted runtime", async () => {
   const adapter = createMatrixAdapter({
@@ -370,6 +370,22 @@ describe("createMatrixAdapter", () => {
     expect(a.health().state).toBe("starting")
   })
 
+  it("never discards a priming batch on a temporary cursor read failure", async () => {
+    mockGetInstance
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockResolvedValueOnce({ settings: { syncSinceToken: "saved" } })
+    mockInvoke.mockImplementation(() => new Promise(() => undefined))
+    const a = adapter()
+    try {
+      await a.start(makeCtx().ctx)
+      await until(() => mockInvoke.mock.calls.length > 0)
+      expect(mockInvoke.mock.calls[0][1].req.url).toContain("since=saved")
+      expect(a.health().state).toBe("running")
+    } finally {
+      await a.stop()
+    }
+  })
+
   it("start() drives /sync and emits parsed events", async () => {
     let n = 0
     mockInvoke.mockImplementation(async () => {
@@ -403,6 +419,46 @@ describe("createMatrixAdapter", () => {
     expect(a.health().state).toBe("running")
     await a.stop()
     expect(a.health().state).toBe("down")
+  })
+
+  it("holds the sync cursor through gate and emit failures, then resumes", async () => {
+    mockGate.mockRejectedValueOnce(new Error("Storage unavailable"))
+    mockInvoke
+      .mockResolvedValueOnce(syncResp("s1", {}))
+      .mockResolvedValueOnce(
+        syncResp("s2", {
+          "!r:matrix.org": {
+            timeline: {
+              events: [
+                {
+                  type: "m.room.message",
+                  event_id: "$e1",
+                  sender: "@alice:matrix.org",
+                  origin_server_ts: 1,
+                  content: { msgtype: "m.text", body: "hello" },
+                },
+              ],
+            },
+          },
+        })
+      )
+      .mockImplementation(() => new Promise(() => undefined))
+    const a = adapter()
+    const { ctx, emitted } = makeCtx()
+    jest.mocked(ctx.emit).mockRejectedValueOnce(new Error("write failed"))
+    await a.start(ctx)
+    try {
+      await until(() => a.health().state === "degraded")
+      expect(a.health().reason).toBe("sync_failed")
+      expect(mockInvoke).toHaveBeenCalledTimes(2)
+      expect(ctx.emit).not.toHaveBeenCalled()
+      await until(() => mockInvoke.mock.calls.length === 3)
+      expect(emitted.map((event) => event.plainText)).toEqual(["hello"])
+      expect(mockInvoke.mock.calls[2][1].req.url).toContain("since=s2")
+      expect(a.health().state).toBe("running")
+    } finally {
+      await a.stop()
+    }
   })
 
   it("start() resolves Matrix mxc media URLs before emitting events", async () => {
@@ -987,9 +1043,32 @@ describe("createMatrixAdapter", () => {
     // The fresh next_batch is persisted with the settings MERGED.
     await until(() => mockUpdateInstance.mock.calls.length > 0)
     expect(mockUpdateInstance).toHaveBeenCalledWith("mx-1", {
-      settings: { homeserver: "https://matrix.org", syncSinceToken: "fresh-2" },
+      syncSinceToken: "fresh-2",
     })
     await a.stop()
+  })
+
+  it("drains an older in-flight cursor write before persisting the final cursor", async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockUpdateInstance.mockImplementationOnce(() => held)
+    mockInvoke
+      .mockResolvedValueOnce(syncResp("old", {}))
+      .mockResolvedValueOnce(syncResp("last", {}))
+      .mockImplementation(() => new Promise(() => {}))
+    const a = adapter()
+    await a.start(makeCtx().ctx)
+    await until(
+      () => mockInvoke.mock.calls.length >= 3 && mockUpdateInstance.mock.calls.length === 1
+    )
+    const pending = a.stop()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(mockUpdateInstance).toHaveBeenCalledTimes(1)
+    release()
+    await pending
+    expect(mockUpdateInstance).toHaveBeenCalledTimes(2)
   })
 
   it("stop() flushes the pending sync cursor", async () => {
@@ -1007,7 +1086,7 @@ describe("createMatrixAdapter", () => {
     await a.stop()
     // First token persisted immediately; the remainder flushed by stop().
     const persistedTokens = mockUpdateInstance.mock.calls.map(
-      ([, patch]) => (patch as { settings: { syncSinceToken?: string } }).settings.syncSinceToken
+      ([, patch]) => (patch as { syncSinceToken?: string }).syncSinceToken
     )
     expect(persistedTokens).toContain("tok-1")
     expect(persistedTokens[persistedTokens.length - 1]).toBe("tok-2")

@@ -44,6 +44,12 @@ describe("the connectors manifest", () => {
   })
 
   it("owns the inbound job store and provides it to recovery and the testing API", async () => {
+    expect(connectors.hostWriteCommands?.commands).toEqual(
+      expect.arrayContaining([
+        "connector_inbound_recovery_get",
+        "connector_inbound_recovery_resolve",
+      ])
+    )
     expect(connectors.owns).toContain("lib/db/connector-inbound-jobs.ts")
     expect(connectors.api).toContain("lib/db/connector-inbound-jobs.ts")
     const inboundJobs = connectors.provides!.find((provision) => provision.port === "inbound-jobs")

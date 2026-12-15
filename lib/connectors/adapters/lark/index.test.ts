@@ -740,7 +740,9 @@ describe("createLarkAdapter", () => {
   })
 
   describe.each(["webhook", "long-connection"] as const)("%s callback replies", (transport) => {
-    beforeEach(() => jest.useFakeTimers())
+    beforeEach(() =>
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
+    )
     afterEach(() => jest.useRealTimers())
 
     async function startCallbackHarness() {
@@ -3635,14 +3637,67 @@ describe("Lark adapter IM07, IM09 & A17 regressions", () => {
     expect(JSON.parse(sentPayloads[1].content)).toEqual({ image_key: "img_uploaded_1" })
     expect(sentPayloads[0].uuid).not.toBe(sentPayloads[1].uuid)
 
-    sentPayloads.length=0
-    const resumed = await adapter.send({
-      conversationRef: {platform:"lark",adapterId:"lark-a17",channelId:"oc_a17"},
-      segments:[{type:"text",text:"Here is the screenshot"},{type:"image",url:"https://cdn.example.com/screen.png"}],
-      metadata:{idempotencyKey:"k-a17-1"}
-    },{deliveredParts:[{id:"om_already"}]})
+    sentPayloads.length = 0
+    const resumed = await adapter.send(
+      {
+        conversationRef: { platform: "lark", adapterId: "lark-a17", channelId: "oc_a17" },
+        segments: [
+          { type: "text", text: "Here is the screenshot" },
+          { type: "image", url: "https://cdn.example.com/screen.png" },
+        ],
+        metadata: { idempotencyKey: "k-a17-1" },
+      },
+      { deliveredParts: [{ id: "om_already" }] }
+    )
     expect(resumed.platformMessageId).toBe("om_already")
-    expect(sentPayloads.map(p=>p.msg_type)).toEqual(["image"])
+    expect(sentPayloads.map((p) => p.msg_type)).toEqual(["image"])
+
+    // The second part failed in the first process. Only durable receipts
+    // are passed to the next adapter instance.
+    const send = mockInvoke.getMockImplementation()!
+    sentPayloads.length = 0
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (
+        cmd === "connectors_http_request" &&
+        args.req.url.includes("/im/v1/messages") &&
+        sentPayloads.length === 1
+      )
+        return {
+          status: 429,
+          headers: {},
+          body: JSON.stringify({ code: 99991400, msg: "rate limited" }),
+        }
+      return send(cmd, args)
+    })
+    const partial = {
+      conversationRef: { platform: "lark" as const, adapterId: "lark-a17", channelId: "oc_a17" },
+      segments: [
+        { type: "text" as const, text: "first" },
+        { type: "image" as const, url: "img_v3_key" },
+      ],
+      metadata: { idempotencyKey: "partial" },
+    }
+    const parts: Array<{ id?: string }> = []
+    const onPartDelivered = async (part: { id?: string }) => {
+      parts.push(part)
+    }
+    expect((await adapter.send(partial, { onPartDelivered })).error?.retryable).toBe(true)
+    expect(parts).toEqual([{ id: "om_a17_1" }])
+    mockInvoke.mockImplementation(send)
+    const restarted = createLarkAdapter({
+      id: "lark-a17",
+      displayName: "A17 Bot",
+      appId: async () => "cli_a17",
+      appSecret: async () => "sec",
+      verificationToken: async () => "tok",
+      selfBotOpenId: "ou_bot",
+      transport: "webhook",
+    })
+    expect(
+      await restarted.send(partial, { onPartDelivered, deliveredParts: [...parts] })
+    ).toMatchObject({ ok: true, platformMessageId: "om_a17_1" })
+    expect(sentPayloads.map((p) => p.msg_type)).toEqual(["text", "image"])
+    expect(parts.map((p) => p.id)).toEqual(["om_a17_1", "om_a17_2"])
 
     // Case 2: [markdown, file] → interactive card + native file message (not "[file]" placeholder)
     sentPayloads.length = 0

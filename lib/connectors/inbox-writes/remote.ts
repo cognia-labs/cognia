@@ -57,53 +57,50 @@ export async function sendManualReplyRemotely(
   options: RemoteWriteOptions = {}
 ): Promise<RemoteManualReplyResult> {
   const db = getDb()
-  let mirrored: StoredMessage | null = null
-  const queueRow = await db.transaction("rw", db.mobileOutboundQueue, db.messages, async () => {
-    const queued = await enqueue({
-      command: INBOX_WRITE_COMMANDS.send,
-      idempotencyKey: input.idempotencyKey,
-      label: options.label,
-      payload: {
-        adapterId: input.adapterId,
-        conversationKey: input.conversationKey,
-        sessionId: input.sessionId,
-        clientMessageId: input.clientMessageId,
-        ...(input.messageMetadata ? { messageMetadata: input.messageMetadata } : {}),
-        request: {
-          conversationRef: input.conversationRef,
-          segments: input.segments,
-          metadata: { idempotencyKey: input.idempotencyKey },
-          ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-          ...(input.threadId ? { threadId: input.threadId } : {}),
+  const queueRow = await db.transaction(
+    "rw",
+    [db.mobileOutboundQueue, db.messages, db.sessions],
+    async () => {
+      const queued = await enqueue({
+        command: INBOX_WRITE_COMMANDS.send,
+        idempotencyKey: input.idempotencyKey,
+        label: options.label,
+        payload: {
+          adapterId: input.adapterId,
+          conversationKey: input.conversationKey,
+          sessionId: input.sessionId,
+          clientMessageId: input.clientMessageId,
+          ...(input.messageMetadata ? { messageMetadata: input.messageMetadata } : {}),
+          request: {
+            conversationRef: input.conversationRef,
+            segments: input.segments,
+            metadata: { idempotencyKey: input.idempotencyKey },
+            ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+            ...(input.threadId ? { threadId: input.threadId } : {}),
+          },
         },
-      },
-    })
-    const parts = segmentsToMessageParts(input.segments)
-    const row: StoredMessage = {
-      id: input.clientMessageId,
-      sessionId: input.sessionId,
-      role: "user",
-      parts: parts.length > 0 ? parts : [{ type: "text", text: "" }],
-      // The host stamps `outboundJobId` on its authoritative copy; until that
-      // syncs down the mirror only carries the relay key so the pill can wait.
-      metadata: {
-        ...input.messageMetadata,
-        relayIdempotencyKey: input.idempotencyKey,
-        personalMarkVersion: 1,
-      },
-      createdAt: Date.now(),
+      })
+      const parts = segmentsToMessageParts(input.segments)
+      const row: StoredMessage = {
+        id: input.clientMessageId,
+        sessionId: input.sessionId,
+        role: "user",
+        parts: parts.length > 0 ? parts : [{ type: "text", text: "" }],
+        // The host stamps `outboundJobId` on its authoritative copy; until that
+        // syncs down, track the relay independently of platform delivery.
+        metadata: {
+          ...input.messageMetadata,
+          relayIdempotencyKey: input.idempotencyKey,
+          relayState: "pending",
+          personalMarkVersion: 1,
+        },
+        createdAt: Date.now(),
+      }
+      await db.messages.put(row)
+      await stampSessionLastMessage(input.sessionId, row)
+      return queued
     }
-    await db.messages.put(row)
-    mirrored = row
-    return queued
-  })
-  // Outside the queue transaction (it does not cover `sessions`): the optimistic
-  // row is the conversation's newest message on this device until the host's
-  // copy syncs down, so the Inbox preview should say so.
-  // Re-widen: `mirrored` is only assigned inside the transaction closure, so
-  // the compiler's outer-flow type stays at its `null` initializer.
-  const mirroredRow = mirrored as StoredMessage | null
-  if (mirroredRow) await stampSessionLastMessage(input.sessionId, mirroredRow)
+  )
   markSessionDirty(input.sessionId)
   invalidatePersistSnapshot(input.sessionId)
   return { queueRow, messageId: input.clientMessageId }

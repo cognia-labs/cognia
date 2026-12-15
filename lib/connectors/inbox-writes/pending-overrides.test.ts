@@ -1,11 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
-
-// Dexie `delete()` + `open()` per test is well past the 5 s default hook
-// budget when the suite runs alongside the repo's heavier DB suites.
-jest.setTimeout(30_000)
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
@@ -24,16 +20,9 @@ import {
 const KEY = "telegram:tg-1:555"
 const OTHER = "slack:sl-1:C1"
 
-beforeEach(async () => {
+beforeEach(() => {
   __resetPendingOverridesForTests()
-  // The durable queue is scoped to an (account, target) pair; a thin client
-  // always has one active while it is relaying.
-  setActiveRuntimeTargetContext("acct-1", "host-1")
-  await getDb().delete()
-  await getDb().open()
 })
-
-afterEach(() => clearActiveRuntimeTargetContext())
 
 describe("markPendingOverrideMutation", () => {
   it("marks and releases", () => {
@@ -64,6 +53,14 @@ describe("markPendingOverrideMutation", () => {
 })
 
 describe("pendingOverrideConversationKeys", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(async () => {
+    // The durable queue is scoped to the thin client's active account and target.
+    setActiveRuntimeTargetContext("acct-1", "host-1")
+    await restoreDb()
+  })
+  afterEach(() => clearActiveRuntimeTargetContext())
+
   it("unions memory markers with unfinished queue rows", async () => {
     markPendingOverrideMutation(KEY)
     await enqueue({

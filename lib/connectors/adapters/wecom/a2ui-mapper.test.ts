@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   buildWeComTemplateCard,
   parseTemplateCardEvent,
@@ -31,10 +31,8 @@ function surface(): A2UIMessageSegment {
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("buildWeComTemplateCard", () => {
   it("maps Card + Buttons to a button_interaction card and records bindings", async () => {

@@ -1,12 +1,8 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
-// Dexie `delete()` + `open()` per test is well past the 5 s default hook
-// budget when the suite runs alongside the repo's heavier DB suites.
-jest.setTimeout(30_000)
 
 jest.mock("@/lib/connectors/delivery-gateway", () => ({ enqueueGoverned: jest.fn() }))
 jest.mock("@/lib/sync/host-invalidate", () => ({ publishSyncInvalidate: jest.fn() }))
@@ -79,12 +75,12 @@ function asStandalone(): void {
   })
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest.clearAllMocks()
   jobSeq = 0
   setActiveRuntimeTargetContext("acct-1", "host-1")
-  await getDb().delete()
-  await getDb().open()
+  await restoreDb()
   enqueueMock.mockImplementation(async (input: Record<string, never>) => {
     const now = Date.now()
     const row = {

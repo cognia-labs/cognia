@@ -1,46 +1,70 @@
 "use client"
 
-/**
- * Resolve the NEWEST `outboundQueue` row for a conversation — the job whose
- * delivery status the Inbox conversation header surfaces (ADR-0009 §3A.2:
- * "delivery status pill"). Sibling of `useLastInboundForConversation`: that
- * hook answers "when did we last hear from the user?", this one answers
- * "did our last reply actually go out?".
- *
- * Implementation choices:
- *   - Uses the `[conversationKey+createdAt]` compound index and takes the
- *     last entry, so it is O(log n) regardless of queue size — no table scan
- *     and no per-row liveQuery fan-out (which is why the pill is mounted
- *     once in the header, not per conversation row).
- *   - Returns the full row (or `null`) — the pill needs status, lastError,
- *     source and id for the retry action.
- *   - SSR-safe: `null` when `window` is undefined so static export does not
- *     touch Dexie.
- */
-
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
-import type { OutboundJobRow } from "@/lib/db/connector-types"
+import type { ManualRelayState } from "@/lib/db/mobile-outbound-queue"
+import type { OutboundJobRow, OutboundJobStatus } from "@/lib/db/connector-types"
 
-/**
- * Live-queries `outboundQueue` for the most recently created job keyed to
- * `conversationKey`. Returns `null` when the conversation has no outbound
- * job, when the key is empty, or during SSR. Re-runs reactively as the
- * outbound runner mutates rows.
- */
+// A relay can need attention before any platform job exists. The host's
+// acceptance is not a platform delivery confirmation.
+const RELAY_STATUS = {
+  pending: "pending",
+  accepted: "pending",
+  failed: "failed",
+  discarded: "deadlettered",
+  uncertain: "delivery_unknown",
+} as const satisfies Record<ManualRelayState, OutboundJobStatus>
+
+export type LatestOutbound =
+  OutboundJobRow | { id: string; relayState: ManualRelayState; status: OutboundJobStatus }
+
+/** One subscription per open conversation, shared by its attention dot and pill. */
 export function useLatestOutboundJob(
-  conversationKey: string | null | undefined
-): OutboundJobRow | null {
-  return (
-    useLiveQuery<OutboundJobRow | null>(() => {
-      if (typeof window === "undefined" || !conversationKey) {
-        return Promise.resolve(null)
+  conversationKey: string | null | undefined,
+  sessionId?: string
+): LatestOutbound | null {
+  const current = useLiveQuery(async () => {
+    if (typeof window === "undefined" || !conversationKey) return null
+    const db = getDb()
+    const job = await db.outboundQueue
+      .where("[conversationKey+createdAt]")
+      .between([conversationKey, -Infinity], [conversationKey, Infinity], true, true)
+      .last()
+    if (sessionId) {
+      const message = await db.messages
+        .where("[sessionId+createdAt]")
+        .between([sessionId, job?.createdAt ?? 0], [sessionId, Infinity], true)
+        .reverse()
+        .filter(({ metadata }) => Boolean(metadata?.relayIdempotencyKey || metadata?.outboundJobId))
+        .first()
+      const meta = message?.metadata
+      if (
+        message &&
+        meta &&
+        (!job || (job.id !== meta.outboundJobId && job.idempotencyKey !== meta.relayIdempotencyKey))
+      ) {
+        // Host sync replaces the relay metadata with the authoritative job
+        // ID. Its transcript can arrive before the corresponding queue row.
+        if (
+          typeof meta.outboundJobId === "string" &&
+          (await db.outboundQueue.get(meta.outboundJobId))
+        ) {
+          return { conversationKey, sessionId, value: job }
+        }
+        const relayState = meta.outboundJobId
+          ? "accepted"
+          : ((meta.relayState ?? "pending") as ManualRelayState)
+        return {
+          conversationKey,
+          sessionId,
+          value: { id: message.id, relayState, status: RELAY_STATUS[relayState] },
+        }
       }
-      return getDb()
-        .outboundQueue.where("[conversationKey+createdAt]")
-        .between([conversationKey, -Infinity], [conversationKey, Infinity], true, true)
-        .last()
-        .then((row) => row ?? null)
-    }, [conversationKey]) ?? null
-  )
+    }
+    return { conversationKey, sessionId, value: job }
+  }, [conversationKey, sessionId])
+  // Dexie retains the previous result during a session switch.
+  return current && current.conversationKey === conversationKey && current.sessionId === sessionId
+    ? (current.value ?? null)
+    : null
 }

@@ -10,7 +10,7 @@
  *   4. re-fetches EVERY message by id from the platform and drops any whose
  *      `chat_id` differs from the claimed chat (id smuggling), any recalled/
  *      deleted message, and any without recoverable content,
- *   5. writes one delimited quoted block per private thread into separate
+ *   5. writes one delimited quoted block per thread into separate
  *      platform-bound sessions (one chat session when threads are disabled),
  *      marked as imports in metadata, never impersonating organic user turns.
  *      Model calls happen later through the normal send path, so the existing
@@ -18,7 +18,6 @@
  */
 
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import { appendAudit } from "@/lib/connectors/audit"
 import { isLarkFeatureEnabled } from "@/lib/connectors/feature-flags"
@@ -158,7 +157,7 @@ async function fetchVerifiedMessage(
     },
   }
   const event = parseLarkEventEnvelope(adapterId, "", envelope, {
-    replyInThread: chatType === "p2p" && replyInThread,
+    replyInThread: replyInThread && (chatType === "p2p" || !!raw.thread_id),
   })
   if (!event || !event.plainText.trim()) return { skip: "unsupported" }
   return { event }
@@ -293,25 +292,33 @@ export async function importLarkMessages(
     }
     return fallbackChatTypePromise
   }
-  for (const messageId of ids) {
-    const result = await fetchVerifiedMessage(
-      deps,
-      creds,
-      input.adapterId,
-      input.chatId,
-      messageId,
-      replyInThread,
-      resolveFallbackChatType
+  // Keep request fan-out bounded while preserving selection order within each topic.
+  const batchSize = 4
+  for (let offset = 0; offset < ids.length; offset += batchSize) {
+    const batch = ids.slice(offset, offset + batchSize)
+    const results = await Promise.all(
+      batch.map((messageId) =>
+        fetchVerifiedMessage(
+          deps,
+          creds,
+          input.adapterId,
+          input.chatId,
+          messageId,
+          replyInThread,
+          resolveFallbackChatType
+        )
+      )
     )
-    if ("event" in result) events.push(result.event)
-    else skipped.push({ messageId, reason: result.skip })
+    results.forEach((result, index) => {
+      if ("event" in result) events.push(result.event)
+      else skipped.push({ messageId: batch[index], reason: result.skip })
+    })
   }
   if (events.length === 0) return deny("no_importable_messages")
 
-  const baseKey = buildConversationKey("lark", input.adapterId, input.chatId)
   const conversations = new Map<string, NormalizedInboundEvent[]>()
   for (const event of events) {
-    const key = event.channel.kind === "private" && replyInThread ? event.conversationKey : baseKey
+    const key = event.conversationKey
     const partition = conversations.get(key) ?? []
     partition.push(event)
     conversations.set(key, partition)
@@ -342,14 +349,7 @@ export async function importLarkMessages(
 
       let primary: { sessionId: string; conversationKey: string } | undefined
       for (const [conversationKey, partition] of conversations) {
-        const seed = partition[0]
-        const sessionSeed: NormalizedInboundEvent = {
-          ...seed,
-          adapterId: input.adapterId,
-          conversationKey,
-          channel: { ...seed.channel, id: conversationKey },
-        }
-        const session = await createPlatformSession(sessionSeed, undefined)
+        const session = await createPlatformSession(partition[0], undefined)
         const block = buildImportedContextBlock(partition, {
           chatId: input.chatId,
           importedAt: now,
