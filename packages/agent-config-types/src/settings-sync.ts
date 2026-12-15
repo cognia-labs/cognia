@@ -76,6 +76,7 @@ export const SETTINGS_SYNC = {
   sessionImportWatch: { category: "desktop-only" },
   subagentNesting: { category: "desktop-only" },
   subagentRuntime: { category: "desktop-only" },
+  workspaceSnapshotEnabled: { category: "desktop-only" },
   backgroundTasks: { category: "desktop-only" },
   webTools: { category: "desktop-only" },
   webReader: { category: "desktop-only" },
@@ -356,6 +357,11 @@ export const SETTINGS_SYNC = {
   installUuid: { category: "desktop-only" },
   sandboxDefaultEnabled: { category: "desktop-only" },
   claudeCodeRuntime: { category: "desktop-only" },
+  aiSdkRuntime: {
+    category: "server-authoritative",
+    rationale:
+      "The execution Host owns the shell timeout, meter and minimal-mode kill switch. Paired clients need these defaults to show the effective thread mode and can submit individual mode choices through session.runtime.",
+  },
   workspaceConfinementEnabled: { category: "desktop-only" },
   canvasCodeSandboxEnabled: { category: "desktop-only" },
   sandboxTier: { category: "desktop-only" },

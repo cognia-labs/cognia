@@ -61,6 +61,27 @@ describe("classifyTurnResult", () => {
     })
   })
 
+  it.each(["aborted_streaming", "aborted_tools"])(
+    "recognizes an SDK interrupt despite the execution subtype (%s)",
+    (terminal_reason) => {
+      const frame = { subtype: "error_during_execution", is_error: true, terminal_reason }
+      expect(isProviderFailureResult(frame)).toBe(false)
+      expect(classifyTurnResult(frame)).toEqual({ kind: "incomplete", reason: terminal_reason })
+      expect(classifyTurnResult({ ...frame, api_error_status: 503 }).kind).toBe("failed")
+    }
+  )
+
+  it("requires the requested structured result without treating falsy values as missing", () => {
+    const required = { ...SUCCESS, __cogniaExpectStructuredOutput: true }
+    expect(classifyTurnResult(required)).toEqual({
+      kind: "failed",
+      reason: "structured_output_missing",
+    })
+    expect(failureCodeFromResult(required)).toBe("structured_output_missing")
+    expect(turnResultCompleted({ ...required, structured_output: false })).toBe(true)
+    expect(turnResultCompleted(SUCCESS)).toBe(true)
+  })
+
   it("fails an execution error and an unknown error subtype", () => {
     expect(
       classifyTurnResult({ type: "result", subtype: "error_during_execution", is_error: true })

@@ -23,6 +23,17 @@ function keysOf(category: SettingsSyncCategory): Key[] {
 }
 
 describe("SETTINGS_SYNC", () => {
+  it("keeps workspace snapshot consent on the local desktop", () => {
+    expect(SETTINGS_SYNC.workspaceSnapshotEnabled.category).toBe("desktop-only")
+    expect(CROSS_PLATFORM_SETTING_KEYS).not.toContain("workspaceSnapshotEnabled")
+    expect(MOBILE_WRITABLE_SETTING_KEYS).not.toContain("workspaceSnapshotEnabled")
+  })
+
+  it("mirrors AI SDK defaults and the kill switch without granting remote policy writes", () => {
+    expect(CROSS_PLATFORM_SETTING_KEYS).toContain("aiSdkRuntime")
+    expect(MOBILE_WRITABLE_SETTING_KEYS).not.toContain("aiSdkRuntime")
+  })
+
   it("keeps Claude namespace requests and retry budgets on the owning host", () => {
     expect(
       (SETTINGS_SYNC as Record<string, { category: string }>).claudeCodeRuntime?.category

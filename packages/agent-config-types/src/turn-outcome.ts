@@ -27,6 +27,9 @@
  */
 export const TURN_INTERRUPTED_REASON = "interrupted"
 
+export const MISSING_STRUCTURED_OUTPUT_MESSAGE =
+  "the turn completed but returned no structured_output for the requested json_schema"
+
 /** The subset of an SDK `result` frame this classification reads. */
 export interface TurnResultFrame {
   type?: unknown
@@ -35,6 +38,9 @@ export interface TurnResultFrame {
   terminal_reason?: unknown
   stop_reason?: unknown
   api_error_status?: unknown
+  /** Set by the Claude rail from the effective send options, absent on ordinary turns. */
+  __cogniaExpectStructuredOutput?: unknown
+  structured_output?: unknown
   [key: string]: unknown
 }
 
@@ -96,9 +102,15 @@ export function isProviderFailureResult(value: unknown): boolean {
   ) {
     return true
   }
-  if (result.subtype === "error_during_execution") return true
-  // Last resort: an HTTP status is only ever attached when a request failed.
-  return typeof result.api_error_status === "number" && result.api_error_status >= 400
+  if (typeof result.api_error_status === "number" && result.api_error_status >= 400) return true
+  // The SDK also uses error_during_execution for an explicit interruption.
+  return result.subtype === "error_during_execution" && !isAbortedResult(result)
+}
+
+function isAbortedResult(result: TurnResultFrame) {
+  return (
+    result.terminal_reason === "aborted_streaming" || result.terminal_reason === "aborted_tools"
+  )
 }
 
 /**
@@ -118,6 +130,12 @@ export function failureCodeFromResult(value: unknown): string {
   if (reason && reason !== "completed") return reason
   const stop = typeof result?.stop_reason === "string" ? result.stop_reason : ""
   if (INCOMPLETE_STOP_REASONS.has(stop)) return stop
+  if (
+    result?.__cogniaExpectStructuredOutput === true &&
+    result.structured_output === undefined &&
+    result.is_error !== true
+  )
+    return "structured_output_missing"
   return "error"
 }
 
@@ -127,13 +145,14 @@ export function failureCodeFromResult(value: unknown): string {
  * A missing or malformed frame is `incomplete` (`no_result`): nothing says
  * the work was done, and a caller must not infer success from silence.
  */
-export function classifyTurnResult(value: unknown): TurnOutcome {
+export function classifyTurnResult(value: unknown, expectStructuredOutput = false): TurnOutcome {
   const result = asRecord(value)
   if (!result) return { kind: "incomplete", reason: "no_result" }
   const subtype = typeof result.subtype === "string" ? result.subtype : undefined
   if (subtype && TURN_CEILING_SUBTYPES.has(subtype)) return { kind: "incomplete", reason: subtype }
   if (isProviderFailureResult(result))
     return { kind: "failed", reason: failureCodeFromResult(result) }
+  if (isAbortedResult(result)) return { kind: "incomplete", reason: String(result.terminal_reason) }
   if (result.is_error === true || (subtype !== undefined && subtype !== "success")) {
     return { kind: "failed", reason: failureCodeFromResult(result) }
   }
@@ -141,6 +160,11 @@ export function classifyTurnResult(value: unknown): TurnOutcome {
   if (terminal && terminal !== "completed") return { kind: "incomplete", reason: terminal }
   const stop = typeof result.stop_reason === "string" ? result.stop_reason : undefined
   if (stop && INCOMPLETE_STOP_REASONS.has(stop)) return { kind: "incomplete", reason: stop }
+  if (
+    (expectStructuredOutput || result.__cogniaExpectStructuredOutput === true) &&
+    result.structured_output === undefined
+  )
+    return { kind: "failed", reason: "structured_output_missing" }
   return { kind: "completed" }
 }
 

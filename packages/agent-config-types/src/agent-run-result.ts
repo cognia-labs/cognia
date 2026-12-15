@@ -148,6 +148,8 @@ export type AgentWorkspaceCaptureReceipt =
     }
 
 export interface AgentRunUsage {
+  /** One or more model calls omitted usage. Counts are lower bounds. */
+  incomplete?: boolean
   inputTokens?: number
   outputTokens?: number
   cacheReadTokens?: number
@@ -247,6 +249,13 @@ export function validateAgentRunResult(value: unknown): string[] {
   }
   if (typeof value.text !== "string") errors.push("text must be a string")
   if (!Array.isArray(value.capabilities)) errors.push("capabilities must be an array")
+
+  if (
+    isRecord(value.usage) &&
+    value.usage.incomplete !== undefined &&
+    typeof value.usage.incomplete !== "boolean"
+  )
+    errors.push("usage.incomplete must be a boolean")
 
   const session = value.session
   if (!isRecord(session) || typeof session.persisted !== "boolean") {

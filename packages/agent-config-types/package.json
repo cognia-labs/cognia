@@ -51,13 +51,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@cognia/agent": "workspace:*",
     "@cognia/agent-contracts": "workspace:*",
-    "@cognia/memory": "workspace:*",
-    "@cognia/plugin-contract": "workspace:*",
-    "@cognia/provider-types": "workspace:*",
-    "@cognia/router-fusion": "workspace:*",
-    "@cognia/web-search": "workspace:*"
+    "@cognia/plugin-contract": "workspace:*"
   },
   "peerDependencies": {
     "ai": "*"

@@ -14,7 +14,7 @@ export const PINNED_RUNTIME_VERSIONS = {
   /** crates/cognia-gateway Cargo.toml package version. */
   gatewayCrateVersion: "0.1.0",
   /** tests/conformance/suite-manifest.mjs SUITE_VERSION. */
-  certificationSuiteVersion: "2",
+  certificationSuiteVersion: "3",
 } as const
 
 export type PinnedRuntimeVersions = typeof PINNED_RUNTIME_VERSIONS

@@ -419,6 +419,18 @@ describe("validateThreadHandoffRefs", () => {
     expect(validateThreadHandoffRefs(ticket)).toEqual([])
   })
 
+  it("preserves a minimal AI SDK mode in a portable continuation", () => {
+    const ticket = makeTicket({
+      continuation: {
+        ...makeTicket().continuation,
+        runtimeKind: "builtin",
+        runtimeFamily: "ai-sdk",
+        engineMode: "minimal",
+      },
+    })
+    expect(validateThreadHandoffTicket(ticket)).toEqual([])
+  })
+
   it("validates portable continuation engine fields and rejects local paths in runtimeFamily (O4)", () => {
     const valid = makeTicket({
       continuation: {
@@ -442,7 +454,7 @@ describe("validateThreadHandoffRefs", () => {
     expect(validateThreadHandoffTicket(invalid)).toEqual(
       expect.arrayContaining([
         'continuation.runtimeKind must be "builtin" or "external"',
-        'continuation.engineMode must be "enhanced" or "pure"',
+        'continuation.engineMode must be "enhanced", "pure" or "minimal"',
       ])
     )
     expect(validateThreadHandoffRefs(invalid)).toContain(

@@ -27,6 +27,15 @@ function result(overrides: Partial<AgentRunResultV1> = {}): AgentRunResultV1 {
 }
 
 describe("validateAgentRunResult", () => {
+  it("distinguishes partial counters from complete usage after JSON serialization", () => {
+    const partial = JSON.parse(
+      JSON.stringify(result({ usage: { inputTokens: 20, incomplete: true } }))
+    )
+    expect(validateAgentRunResult(partial)).toEqual([])
+    partial.usage.incomplete = "false"
+    expect(validateAgentRunResult(partial)).toContain("usage.incomplete must be a boolean")
+  })
+
   it("retains bounded ledger receipts in JSON results without file bodies", () => {
     const workspaceCapture = {
       available: true as const,

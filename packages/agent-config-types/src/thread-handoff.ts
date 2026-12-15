@@ -19,6 +19,7 @@
 //
 // Zero-dependency hand-written guards, matching the rest of this package.
 
+import { isEngineMode } from "@cognia/agent-contracts/engine-mode"
 import type { SessionFidelity } from "./canonical-session"
 import { absolutePathViolation, isNonEmptyString, refViolation } from "./ref-safety"
 
@@ -320,12 +321,8 @@ function validateContinuation(cont: unknown, errors: string[]): void {
   if (cont.runtimeFamily !== undefined && !isNonEmptyString(cont.runtimeFamily)) {
     errors.push("continuation.runtimeFamily must be a non-empty string")
   }
-  if (
-    cont.engineMode !== undefined &&
-    cont.engineMode !== "enhanced" &&
-    cont.engineMode !== "pure"
-  ) {
-    errors.push('continuation.engineMode must be "enhanced" or "pure"')
+  if (cont.engineMode !== undefined && !isEngineMode(cont.engineMode)) {
+    errors.push('continuation.engineMode must be "enhanced", "pure" or "minimal"')
   }
   if (!isNonEmptyString(cont.fidelity)) errors.push("continuation.fidelity is required")
   if (!isNonEmptyString(cont.sequenceDigest)) {
