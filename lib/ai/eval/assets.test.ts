@@ -103,3 +103,18 @@ describe("evaluation asset ingestion", () => {
     ).rejects.toThrow(/size changed/i)
   })
 })
+
+it("checks stored media clearance before decrypting an attachment for a cloud request", async () => {
+  const { resolveEvalAsset } = await import("./assets")
+  const scope = {
+    assertActive: jest.fn(),
+    db: {
+      evalAssets: {
+        get: jest.fn(async () => ({ digest: "asset", clearance: { contentDigest: "other" } })),
+      },
+    },
+  }
+  await expect(resolveEvalAsset(new Uint8Array(32), "asset", true, scope as never)).rejects.toThrow(
+    /clearance/
+  )
+})

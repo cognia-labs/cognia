@@ -81,7 +81,7 @@ export function useEvalRunConfiguration() {
     }),
     [appSettings, evalSettings.deterministicOnly, evalSettings.judgeModel]
   )
-  const { deterministicOnly } = useMemo(
+  const { deterministicOnly, deps } = useMemo(
     () => buildConfiguredRunDeps(executionOptions),
     [executionOptions]
   )
@@ -94,6 +94,7 @@ export function useEvalRunConfiguration() {
     evalSettings,
     defaultModel: appSettings?.defaultModel ?? "claude-opus-4-8",
     deterministicOnly,
+    resolvedJudgeModel: deps?.judgeModel,
     run,
   }
 }

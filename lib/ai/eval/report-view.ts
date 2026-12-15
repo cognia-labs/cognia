@@ -1,5 +1,9 @@
 import {
   buildEvalReportView,
+  buildEvalDecisionEvidence,
+  projectEvalTaskEvidence,
+  type EvalEvidenceInput,
+  type EvalEvidenceManifest,
   type EvalPersistedArtifact,
   type EvalReportCaseInput,
   type EvalReportView,
@@ -20,6 +24,7 @@ import type {
   EvalScoreRow,
   EvalTaskRow,
 } from "@/lib/db/eval-lab"
+import { loadCurrentEvalRecommendations } from "@/lib/db/eval-lab"
 import { getDb } from "@/lib/db/schema"
 export interface EvalReportViewDependencies {
   loadExperiment(id: string): Promise<EvalExperimentRow | undefined>
@@ -35,15 +40,25 @@ const defaultDependencies: EvalReportViewDependencies = {
   loadTasks: (id) => getDb().evalTasks.where("experimentId").equals(id).toArray(),
   loadSamples: (id) => getDb().evalSamples.where("experimentId").equals(id).toArray(),
   loadScores: (id) => getDb().evalScores.where("experimentId").equals(id).toArray(),
-  loadRecommendations: (id) =>
-    getDb().evalRecommendations.where("experimentId").equals(id).toArray(),
+  loadRecommendations: loadCurrentEvalRecommendations,
   decryptArtifact: decryptEvalArtifact,
+}
+
+export async function computeDecisionEvidence(
+  manifest: EvalEvidenceManifest,
+  input: EvalEvidenceInput
+) {
+  if (typeof Worker === "undefined" || input.samples.length < 100)
+    return buildEvalDecisionEvidence(manifest, input)
+  const { runEvidenceWorker } = await import("./evidence-client")
+  return runEvidenceWorker(manifest, input)
 }
 
 export async function loadEvalReportView(
   experimentId: string,
   artifactKey: Uint8Array,
-  dependencies: EvalReportViewDependencies = defaultDependencies
+  dependencies: EvalReportViewDependencies = defaultDependencies,
+  limit?: number
 ): Promise<EvalReportView> {
   const experiment = await dependencies.loadExperiment(experimentId)
   if (!experiment) throw new Error(`Evaluation experiment ${experimentId} not found`)
@@ -60,7 +75,7 @@ export async function loadEvalReportView(
     scoresBySample.set(score.sampleId, rows)
   }
   const cases = await Promise.all(
-    samples.map(async (sampleRow): Promise<EvalReportCaseInput> => {
+    samples.slice(0, limit).map(async (sampleRow): Promise<EvalReportCaseInput> => {
       const artifact = await dependencies.decryptArtifact<EvalPersistedArtifact>(
         artifactKey,
         sampleRow.encryptedArtifact
@@ -73,6 +88,7 @@ export async function loadEvalReportView(
           value: score.value,
           passed: score.passed,
           status: score.status,
+          insufficientEvidence: score.insufficientEvidence,
           dimension: score.dimension,
           error: score.error,
           reasoning: score.encryptedReasoning
@@ -87,6 +103,7 @@ export async function loadEvalReportView(
       )
       return {
         case: artifact.case,
+        ...(sampleRow.evidenceWithheld ? { evidenceWithheld: true } : {}),
         sample: {
           ...artifact.sample,
           ...(sampleRow.executionStatus ? { executionStatus: sampleRow.executionStatus } : {}),
@@ -124,7 +141,9 @@ export async function loadEvalReportView(
     return {
       ...row,
       pairedComparisons: comparisons,
-      ...(experiment.manifest.decisionPolicy.formal && legacyCountsUnknown
+      ...(experiment.manifest.decisionPolicy.formal &&
+      legacyCountsUnknown &&
+      row.result.reason !== "review_pending"
         ? {
             result: {
               status: "no_conclusion" as const,
@@ -137,12 +156,24 @@ export async function loadEvalReportView(
         : {}),
     }
   })
-  return buildEvalReportView({
-    experiment,
-    tasks,
-    samples,
-    scores,
-    recommendations: normalizedRecommendations,
-    cases,
-  })
+  const precomputedEvidence =
+    normalizedRecommendations.sort((a, b) => b.createdAt - a.createdAt)[0]?.evidence ??
+    (
+      await computeDecisionEvidence(
+        experiment.manifest,
+        projectEvalTaskEvidence(experiment.manifest, { tasks, samples, scores })
+      )
+    ).evidence
+  return {
+    ...buildEvalReportView({
+      precomputedEvidence,
+      experiment,
+      tasks,
+      samples,
+      scores,
+      recommendations: normalizedRecommendations,
+      cases,
+    }),
+    totalSamples: samples.length,
+  }
 }

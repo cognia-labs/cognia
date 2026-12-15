@@ -55,6 +55,16 @@ describe("evaluation project inputs", () => {
       snapshotVersion: async () => version,
     })
 
+    const partial = await loadEvalDatasetSelection(dataset.id, {
+      getDataset: async () => ({
+        ...dataset,
+        incompleteImport: { rowNamespace: "incoming", id: "batch", total: 3, written: 2 },
+      }),
+      listCases: async () => cases,
+      snapshotVersion: async () => version,
+    })
+    expect(partial.holdoutCaseIds).toEqual([])
+    expect(partial.caseIds).toEqual(selected.caseIds)
     expect(selected).toEqual({
       datasetId: dataset.id,
       version: dataset.version,
@@ -179,6 +189,22 @@ describe("evaluation project inputs", () => {
     )
 
     expect(ready.capabilities).toEqual(expect.arrayContaining(["text", "image", "tool"]))
+    const changed = resolveEvalVariantReadiness({ ...ready, modelId: "gpt-3.5-turbo" }, settings)
+    expect(changed.capabilities).not.toContain("image")
+    const legacy = resolveEvalVariantReadiness(
+      {
+        ...ready,
+        declaredCapabilities: undefined,
+        modelId: "gpt-3.5-turbo",
+      },
+      settings
+    )
+    expect(legacy.capabilities).toEqual(["text"])
+    const manual = resolveEvalVariantReadiness(
+      { ...changed, declaredCapabilities: ["text", "image"] },
+      settings
+    )
+    expect(manual.capabilities).toContain("image")
     expect(ready.runtimeReady).toBe(true)
     expect(ready.catalogFingerprint).toMatch(/^fnv1a:[0-9a-f]{8}$/)
     expect(
@@ -186,4 +212,26 @@ describe("evaluation project inputs", () => {
         .catalogFingerprint
     ).toBe(ready.catalogFingerprint)
   })
+})
+
+it("keeps imported pipeline smoke tests out of the formal holdout", async () => {
+  const copy = {
+    ...cases[1],
+    id: "evc_new_evc_previous_starter-1",
+    metadata: { purpose: "pipeline-smoke-test" },
+  }
+  const selected = await loadEvalDatasetSelection(dataset.id, {
+    getDataset: async () => dataset,
+    listCases: async () => [copy, cases[1]],
+    snapshotVersion: async () => ({
+      id: "v",
+      datasetId: dataset.id,
+      version: 4,
+      caseIds: [copy.id, cases[1].id],
+      casesHash: "abc",
+      createdAt: 3,
+    }),
+  })
+  expect(selected.caseIds).toContain(copy.id)
+  expect(selected.holdoutCaseIds).toEqual([cases[1].id])
 })

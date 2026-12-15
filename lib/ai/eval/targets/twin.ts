@@ -90,7 +90,7 @@ export function createTwinTarget(config: TwinTargetConfig, deps: ChatTargetDeps)
       return hydrateTwinRetrievalSpans(await deps.fetchSpans(sessionId), config.twinId)
     },
   }
-  return createChatTarget(
+  const live = createChatTarget(
     {
       label: config.label,
       model: config.model,
@@ -100,4 +100,37 @@ export function createTwinTarget(config: TwinTargetConfig, deps: ChatTargetDeps)
     },
     twinDeps
   )
+  const isolated = createChatTarget(
+    {
+      label: config.label,
+      model: config.model,
+      providerId: config.providerId,
+      timeoutMs: config.timeoutMs,
+      character: {
+        ...characterWithoutTwin(character),
+        systemPrompt:
+          "Answer in the voice of the provided examples. Ask for clarification when information is missing.",
+      },
+    },
+    twinDeps
+  )
+  return {
+    label: config.label,
+    run(row, signal) {
+      if (row.split !== "holdout" || !row.metadata?.twinBenchmarkKind) return live.run(row, signal)
+      const examples = row.metadata.twinExamples
+      if (
+        typeof examples !== "string" ||
+        (row.metadata.twinId && row.metadata.twinId !== config.twinId)
+      ) {
+        throw new Error("Twin holdout requires frozen examples for the selected Twin")
+      }
+      const input = "Voice examples:\n" + examples + "\n\nRequest:\n" + row.input
+      return isolated.run({ ...row, input }, signal)
+    },
+  }
+}
+
+function characterWithoutTwin({ twinId: _twinId, ...character }: Character) {
+  return character
 }

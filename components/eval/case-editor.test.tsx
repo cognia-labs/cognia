@@ -87,6 +87,28 @@ describe("CaseEditor", () => {
     expect(onSave).toHaveBeenCalled()
   })
 
+  it("clears empty patch keys and keeps the imported grading on a title edit", () => {
+    const save = jest.fn()
+    render(
+      <CaseEditor
+        initial={{
+          input: "old",
+          split: "test",
+          reference: { expectedOutput: "4", grading: { mode: "numeric" } },
+        }}
+        onSave={save}
+        onCancel={jest.fn()}
+      />
+    )
+    fireEvent.change(screen.getByLabelText("case.input"), { target: { value: "new" } })
+    fireEvent.change(screen.getByLabelText("case.split"), { target: { value: "" } })
+    fireEvent.click(screen.getByText("case.save"))
+    expect(save.mock.calls[0][0]).toHaveProperty("split", undefined)
+    expect(save.mock.calls[0][0].reference.grading.mode).toEqual("numeric")
+    fireEvent.change(screen.getByLabelText("case.expectedOutput"), { target: { value: "" } })
+    fireEvent.click(screen.getByText("case.save"))
+    expect(save.mock.calls[1][0]).toHaveProperty("reference", undefined)
+  })
   it("cancels", () => {
     const onCancel = jest.fn()
     render(<CaseEditor onSave={jest.fn()} onCancel={onCancel} />)

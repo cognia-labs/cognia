@@ -35,7 +35,12 @@ import {
   type CalibrationItemRow,
   type CalibrationLabel,
 } from "@/lib/db/calibration-items"
-import { runCalibration, CalibrationNoJudgeError } from "@/lib/ai/eval/calibration/runner"
+import { LAB_JUDGE_RUBRICS } from "@cognia/eval-core"
+import {
+  runCalibration,
+  CalibrationNoJudgeError,
+  CalibrationPairError,
+} from "@/lib/ai/eval/calibration/runner"
 import type { AgreementMetrics } from "@/lib/ai/eval/calibration/metrics"
 import type { CalibrationRunRow } from "@/lib/db/calibration-runs"
 
@@ -95,6 +100,9 @@ function ItemRow({ item }: { item: CalibrationItemRow }) {
         </Badge>
       </div>
       <div className="flex items-center justify-between gap-2">
+        {item.source === "eval-case" && !item.confirmedAt ? (
+          <Badge variant="outline">{t("runDetail.ungraded")}</Badge>
+        ) : null}
         <GoldToggle item={item} />
         <Button
           size="sm"
@@ -139,6 +147,21 @@ function NewSetForm({
   return (
     <Card className="flex flex-col gap-2 p-3">
       <p className="text-sm font-medium">{t("calibration.newSet")}</p>
+      <div className="flex gap-2">
+        {LAB_JUDGE_RUBRICS.map((rule) => (
+          <Button
+            variant="outline"
+            size="sm"
+            key={rule.id}
+            onClick={() => {
+              setCriterion(rule.criterion)
+              setRubric(rule.rubric)
+            }}
+          >
+            {rule.criterion}
+          </Button>
+        ))}
+      </div>
       <Input
         aria-label={t("calibration.setName")}
         placeholder={t("calibration.setNamePlaceholder")}
@@ -196,6 +219,7 @@ function AddItemForm({
       ...(reference.trim() ? { reference: reference.trim() } : {}),
       goldLabel,
       source: "handwritten",
+      origin: "authored",
     })
     setInput("")
     setOutput("")
@@ -410,7 +434,8 @@ function HistoryStrip({ runs }: { runs: CalibrationRunRow[] }) {
                 {delta === null ? DASH : `${delta > 0 ? "+" : ""}${delta.toFixed(2)}`}
               </span>
               <span className="text-muted-foreground w-32 shrink-0 truncate" title={r.judgeModel}>
-                {r.judgeModel}
+                {r.judgeModel}{" "}
+                {r.protocol ? t("calibration.pairCount", { count: r.scoredPairs ?? 0 }) : null}
               </span>
             </li>
           )
@@ -421,7 +446,15 @@ function HistoryStrip({ runs }: { runs: CalibrationRunRow[] }) {
   )
 }
 
-export function CalibrationPanel() {
+export function CalibrationPanel({
+  judges = [],
+  onCalibrated,
+}: {
+  judges?: { providerId: string; modelId: string }[]
+  onCalibrated?: () => void
+}) {
+  const [selection, setSelection] = useState(0)
+  const selected = judges[selection]
   const t = useTranslations("eval")
   const appSettings = useEvalSettingsView((s) => s)
   const sets = useCalibrationSets()
@@ -458,40 +491,49 @@ export function CalibrationPanel() {
   const criterion = activeSet?.criterion ?? pendingSet?.criterion ?? ""
   const rubric = activeSet?.rubric ?? pendingSet?.rubric ?? ""
 
-  const handleRun = useCallback(async () => {
-    if (!effectiveSetId) return
-    setRunning(true)
-    setError(null)
-    setProgress({ done: 0, total: items.length })
-    // The runner has always accepted a signal; the panel simply never passed
-    // one, so a calibration run over a large set could not be stopped.
-    const controller = new AbortController()
-    abortRef.current = controller
-    try {
-      await runCalibration({
-        setId: effectiveSetId,
-        appSettings,
-        signal: controller.signal,
-        onProgress: setProgress,
-      })
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        // Cancelling is not a failure; the runner persists nothing.
-      } else {
-        setError(
-          err instanceof CalibrationNoJudgeError
-            ? t("calibration.noJudge")
-            : err instanceof Error
-              ? err.message
-              : String(err)
-        )
+  const handleRun = useCallback(
+    async (paired: boolean) => {
+      if (!effectiveSetId) return
+      setRunning(true)
+      setError(null)
+      setProgress({ done: 0, total: items.length })
+      // The runner has always accepted a signal; the panel simply never passed
+      // one, so a calibration run over a large set could not be stopped.
+      const controller = new AbortController()
+      abortRef.current = controller
+      try {
+        await runCalibration({
+          setId: effectiveSetId,
+          appSettings,
+          paired,
+          judgeProvider: selected?.providerId,
+          judgeModel: selected?.modelId,
+          signal: controller.signal,
+          onProgress: setProgress,
+        })
+        onCalibrated?.()
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          // Cancelling is not a failure; the runner persists nothing.
+        } else {
+          setError(
+            err instanceof CalibrationNoJudgeError
+              ? t("calibration.noJudge")
+              : err instanceof CalibrationPairError
+                ? t("calibration.pairError")
+                : err instanceof Error
+                  ? err.message
+                  : String(err)
+          )
+        }
+      } finally {
+        setRunning(false)
+        setProgress(null)
+        abortRef.current = null
       }
-    } finally {
-      setRunning(false)
-      setProgress(null)
-      abortRef.current = null
-    }
-  }, [effectiveSetId, items.length, appSettings, t])
+    },
+    [effectiveSetId, items.length, appSettings, selected, onCalibrated, t]
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4">
@@ -502,7 +544,20 @@ export function CalibrationPanel() {
           <p className="text-muted-foreground text-sm">{t("calibration.subtitle")}</p>
         </div>
       </header>
-
+      {selected && <p className="text-muted-foreground text-sm">{t("calibration.pairHelp")}</p>}
+      {judges.length > 0 ? (
+        <NativeSelect
+          aria-label={t("lab.scoring.judgeModel")}
+          value={String(selection)}
+          onChange={(e) => setSelection(Number(e.target.value))}
+        >
+          {judges.map((judge, index) => (
+            <NativeSelectOption key={index} value={String(index)}>
+              {judge.providerId} / {judge.modelId}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <label className="text-sm">
           {t("calibration.pickSet")}{" "}
@@ -529,11 +584,20 @@ export function CalibrationPanel() {
         <Button
           size="sm"
           disabled={!effectiveSetId || items.length === 0 || running}
-          onClick={handleRun}
+          onClick={() => handleRun(false)}
         >
           <PlayIcon className="size-4" />
           {running ? t("calibration.running") : t("calibration.run")}
         </Button>
+        {selected && (
+          <Button
+            size="sm"
+            disabled={!effectiveSetId || !items.length || running}
+            onClick={() => handleRun(true)}
+          >
+            {t("calibration.runPair")}
+          </Button>
+        )}
         {progress && (
           <span className="text-muted-foreground text-xs" role="status">
             {progress.done}/{progress.total}

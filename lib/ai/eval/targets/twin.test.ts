@@ -92,3 +92,26 @@ it("blocks unredacted PII before the Twin Eval chat path", async () => {
   ).rejects.toThrow("unredacted PII")
   expect(runTurn).not.toHaveBeenCalled()
 })
+
+it("uses only the frozen examples and disables live retrieval on holdout cases", async () => {
+  const runTurn = jest.fn(async () => ({ text: "answer", sessionId: "eval-session" }))
+  const target = createTwinTarget(
+    { label: "Alice", twinId: "alice", model: "m" },
+    { runTurn, fetchSpans: async () => [], isToolCapable: () => true }
+  )
+  await target.run({
+    id: "x",
+    input: "test",
+    datasetId: "d",
+    split: "holdout",
+    metadata: { twinBenchmarkKind: "decision", twinExamples: "example" },
+  } as never)
+  expect(runTurn).toHaveBeenCalledWith(
+    expect.objectContaining({ prompt: expect.stringContaining("example") })
+  )
+  expect(runTurn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      character: expect.not.objectContaining({ twinId: expect.anything() }),
+    })
+  )
+})

@@ -343,7 +343,10 @@ export function EvalSettingsSection() {
               </p>
               <ScorerPicker
                 value={expandScorerSelection(resolved.defaultScorerIds)}
-                onChange={(ids) => patch({ defaultScorerIds: normalizeScorerSelection(ids) })}
+                onChange={(ids) => {
+                  const defaultScorerIds = normalizeScorerSelection(ids)
+                  if (defaultScorerIds) patch({ defaultScorerIds })
+                }}
                 judgeAvailable={!deterministicOnly}
               />
             </div>

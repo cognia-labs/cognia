@@ -31,11 +31,12 @@ export function expandScorerSelection(ids: readonly string[]): string[] {
   return ids.length === 0 ? [...ALL_SCORER_IDS] : [...ids]
 }
 
-/** Full selection → `[]` (the engine's "all" sentinel); otherwise passes through. */
-export function normalizeScorerSelection(ids: readonly string[]): string[] {
+/** Full selection → `[]` (all). No selection has no valid scoring configuration. */
+export function normalizeScorerSelection(ids: readonly string[]): string[] | undefined {
   const set = new Set(ids)
-  const isAll = ALL_SCORER_IDS.every((id) => set.has(id)) && set.size === ALL_SCORER_IDS.length
-  return isAll ? [] : ALL_SCORER_IDS.filter((id) => set.has(id))
+  const selected = ALL_SCORER_IDS.filter((id) => set.has(id))
+  if (!selected.length) return undefined
+  return selected.length === ALL_SCORER_IDS.length ? [] : selected
 }
 
 export interface ScorerPickerProps {
@@ -78,22 +79,24 @@ export function ScorerPicker({
     <div className={cn("flex flex-col gap-3", className)} data-testid="scorer-picker">
       {SCORER_DIMENSIONS.map((dimension) => {
         const entries = scorersForDimension(dimension)
-        const groupChecked = entries.filter((e) => checked.has(e.id)).length
-        const allOn = groupChecked === entries.length
+        const enabled = entries.filter((e) => judgeAvailable || !e.requiresLlm)
+        const groupChecked = enabled.filter((e) => checked.has(e.id)).length
+        const allOn = groupChecked === enabled.length
         return (
           <div key={dimension} className="rounded-md border p-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium">{dimensionLabel(dimension)}</span>
                 <span className="text-muted-foreground text-xs tabular-nums">
-                  {t("scorerPicker.groupCount", { on: groupChecked, total: entries.length })}
+                  {t("scorerPicker.groupCount", { on: groupChecked, total: enabled.length })}
                 </span>
               </div>
               <Button
                 size="sm"
                 variant="ghost"
                 className="h-6 px-2 text-xs"
-                onClick={() => setGroup(entries, !allOn)}
+                disabled={!enabled.length}
+                onClick={() => setGroup(enabled, !allOn)}
               >
                 {allOn ? t("scorerPicker.none") : t("scorerPicker.all")}
               </Button>

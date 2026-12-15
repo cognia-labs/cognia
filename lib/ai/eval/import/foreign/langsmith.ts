@@ -51,6 +51,7 @@ export function fromLangSmith(raw: unknown, deps: MappingDeps): ImportPreview {
       buildCase(deps, {
         input,
         inputVars: inputs,
+        metadata: { needsGrading: true },
         ...(expectedOutput ? { reference: { expectedOutput } } : {}),
       })
     )

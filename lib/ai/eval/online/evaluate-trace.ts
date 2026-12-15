@@ -107,7 +107,11 @@ export async function evaluateTraceDeterministically(
   const observations = scores.map((score, index) =>
     buildObservation({
       id: input.newId(scorers[index].id),
-      scope: { traceId: input.traceId, caseId: prepared.evalCase.id },
+      scope: {
+        traceId: input.traceId,
+        caseId: prepared.evalCase.id,
+        policyVersionId: input.policy.versionId,
+      },
       origin: "online",
       evaluatorVersionId: builtInEvaluatorVersionId(scorers[index].id),
       score,

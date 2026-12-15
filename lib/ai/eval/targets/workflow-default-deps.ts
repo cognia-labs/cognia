@@ -9,6 +9,7 @@ import { queryByTrace } from "@/lib/db/agent-traces"
 import type { WorkflowTargetDeps } from "./workflow"
 import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
 import Dexie from "dexie"
+import { waitForEvalTracePersistence } from "./trace-persistence"
 
 export function defaultWorkflowTargetDeps(scope?: EvalPersistenceScope): WorkflowTargetDeps {
   return {
@@ -35,6 +36,8 @@ export function defaultWorkflowTargetDeps(scope?: EvalPersistenceScope): Workflo
           `eval workflow target: version "${versionId}" does not belong to workflow "${workflowId}"`
         )
       }
+      if (versionId && !version?.definition)
+        throw new Error("eval workflow target: pinned definition unavailable")
       let workflow = version?.definition
       if (!workflow) {
         // A playbook-derived draft is evaluated as its playbook compiles now,
@@ -75,10 +78,13 @@ export function defaultWorkflowTargetDeps(scope?: EvalPersistenceScope): Workflo
         runId: result.runId,
         status: result.status,
         output: result.output,
+        ...(result.error?.message ? { error: result.error.message } : {}),
         traceId,
       }
     },
     async fetchSpansByTrace(traceId: string) {
+      scope?.assertActive()
+      await waitForEvalTracePersistence()
       scope?.assertActive()
       const spans = await (scope
         ? scope.db.agentTraces

@@ -88,6 +88,35 @@ const optsOf = (call: number) =>
   bulkAddCases.mock.calls[call][2] as unknown as { upsertBySourceId: boolean }
 
 describe("ImportDialog — file source", () => {
+  it("imports native JSONL without flattening or remapping the grading rule", async () => {
+    renderDialog()
+    const row = {
+      schema: "cognia-eval-case/v1",
+      datasetId: "src",
+      id: "stable",
+      capability: "vision",
+      source: "synthetic",
+      createdAt: 1,
+      updatedAt: 1,
+      input: "Number?",
+      reference: { expectedOutput: "4", grading: { mode: "numeric" } },
+      notes: "keep",
+    }
+    fireEvent.change(screen.getByLabelText("import.file.pick"), {
+      target: { files: [textFile("export.jsonl", JSON.stringify(row))] },
+    })
+    await waitFor(() => expect(screen.getByTestId("import-preview")).toHaveTextContent("numeric"))
+    expect(screen.queryByTestId("mapping")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText('import.action:{"count":1}'))
+    await waitFor(() => expect(bulkAddCases).toHaveBeenCalled())
+    expect(casesOf(0)[0]).toMatchObject({
+      reference: row.reference,
+      capability: "vision",
+      notes: "keep",
+      datasetId: "src",
+    })
+    expect(optsOf(0).upsertBySourceId).toBe(true)
+  })
   it("maps columns and previews before writing anything", async () => {
     renderDialog()
     await loadCsv()
@@ -456,7 +485,10 @@ describe("ImportDialog — chrome", () => {
       },
     })
     await waitFor(() => expect(screen.getByTestId("import-preview")).toBeInTheDocument())
-    fireEvent.click(screen.getByText('import.action:{"count":1}'))
+    const action = screen.getByText('import.action:{"count":1}')
+    expect(action).toBeDisabled()
+    fireEvent.click(screen.getByRole("checkbox", { name: 'confirmUngraded:{"count":1}' }))
+    fireEvent.click(action)
     await waitFor(() => expect(bulkAddCases).toHaveBeenCalled())
     const c = casesOf(0)[0]
     expect(c.input).toBe("hi")

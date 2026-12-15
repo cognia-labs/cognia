@@ -8,6 +8,44 @@ import {
   type ModelTurn,
 } from "./eval-runner"
 
+describe("field regression checks", () => {
+  const suite = (fields: unknown) =>
+    parseEvalSuite({
+      evals: [
+        {
+          name: "catalog",
+          prompt: "list",
+          expect: {
+            callsTool: "list",
+            output: { requiredFields: fields, nonEmptyFields: ["/label"] },
+          },
+        },
+      ],
+    })
+  it("checks nested fields, keeps zero and false and permits explicitly nullable fields", async () => {
+    const doc = suite(["/items/0/a~1b", "/optional"])
+    const invokeTool = async () => ({ items: [{ "a/b": false }], optional: null, label: 0 })
+    expect((await runEvalSuite(doc, "offline", { invokeTool }))[0].passed).toBe(true)
+    const [failed] = await runEvalSuite(doc, "offline", {
+      invokeTool: async () => ({ items: [], label: "  " }),
+    })
+    expect(failed.passed).toBe(false)
+    expect(failed.failures.join(" ")).toContain("/items/0/a~1b")
+    expect(failed.failures.join(" ")).toContain("/label")
+    expect(failed.failures.join(" ")).toContain("/optional")
+  })
+  it("ignores inherited properties and accepts escaped keys", () => {
+    expect(matchField("value", {}, { requiredFields: ["/constructor"] })).toContain("/constructor")
+    expect(matchField("value", { "~key": [] }, { nonEmptyFields: ["/~0key"] })).toContain("/~0key")
+  })
+  it.each([null, [], ["no-slash"], ["/x~7"], [true]].map((bad) => ({ bad })))(
+    "rejects invalid field baselines %j",
+    ({ bad }) => {
+      expect(() => suite(bad)).toThrow("requiredFields")
+    }
+  )
+})
+
 describe("matchField", () => {
   it("treats a bare primitive as deep-equality", () => {
     expect(matchField("x", "a", "a")).toBeNull()

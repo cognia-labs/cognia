@@ -8,7 +8,7 @@ import type { EvalCase } from "@/types/eval/eval"
 
 /** Full-fidelity JSONL: one JSON case per line. */
 export function toJsonl(cases: EvalCase[]): string {
-  return cases.map((c) => JSON.stringify(c)).join("\n")
+  return cases.map((c) => JSON.stringify({ ...c, schema: "cognia-eval-case/v1" })).join("\n")
 }
 
 const CSV_COLUMNS = ["id", "input", "expectedOutput", "capability", "split", "tags"] as const

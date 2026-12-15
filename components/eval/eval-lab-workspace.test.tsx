@@ -81,8 +81,16 @@ jest.mock("@/lib/ai/eval/project-inputs", () => ({
 jest.mock("@/lib/ai/eval/starter-template", () => ({
   ensureEvalStarterDataset: (...args: unknown[]) => mockEnsureStarterDataset(...args),
 }))
+const mockRecommendationDigest = jest.fn(() => "digest")
 jest.mock("@/lib/db/eval-lab", () => ({
   saveEvalProject: (...args: unknown[]) => mockSaveProject(...args),
+  loadCurrentEvalRecommendations: async () => [
+    {
+      id: "recommendation",
+      evidenceDigest: mockRecommendationDigest(),
+      result: { status: "recommended" },
+    },
+  ],
   listEvalProjects: () => mockListProjects(),
   listEvalExperiments: (...args: unknown[]) => mockListExperiments(...args),
   getLatestEvalConfigurationApply: (...args: unknown[]) => mockLatestApplication(...args),
@@ -691,6 +699,8 @@ describe("EvalLabWorkspace", () => {
     mockLoadReport.mockResolvedValue({
       experiment: { id: "experiment-1", manifest },
       recommendation: {
+        id: "recommendation",
+        evidenceDigest: "digest",
         result: {
           status: "recommended",
           recommendedVariantId: "variant-a",
@@ -752,6 +762,11 @@ describe("EvalLabWorkspace", () => {
     expect(screen.getByText("lab.review.providerErrors")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "lab.review.apply.preview" }))
     await waitFor(() => expect(screen.getByText("providerId")).toBeInTheDocument())
+    mockRecommendationDigest.mockReturnValueOnce("recalculated")
+    await user.click(screen.getByRole("button", { name: "lab.review.apply.confirm" }))
+    expect(await screen.findByText("lab.review.apply.reviewChanged")).toBeInTheDocument()
+    expect(mockApplicationWrite).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "lab.review.apply.preview" }))
     await user.click(screen.getByRole("button", { name: "lab.review.apply.confirm" }))
     await waitFor(() => expect(mockApplicationWrite).toHaveBeenCalled())
     await user.click(screen.getByRole("button", { name: "lab.review.apply.rollback" }))

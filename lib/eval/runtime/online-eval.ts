@@ -5,12 +5,14 @@
  * settles into a terminal state the retention sweep can prune; without it the
  * queue only grows.
  *
- * Self-gating: with no enabled policy (the default, and the state whenever the
- * Eval Lab flag is down) the scheduler refreshes an empty cache and drains
- * nothing. The manifest says why the brain has no adapter.
+ * The Eval Lab flag gates the scheduler. A Lab without enabled policies still
+ * settles work left behind when the last policy was retired.
  */
 
+import { isEvalLabEnabled } from "@/lib/ai/eval/feature-flags"
+
 export async function start(): Promise<() => void> {
+  if (!isEvalLabEnabled()) return () => {}
   const { startOnlineEvalScheduler } = await import("@/lib/ai/eval/online/scheduler")
   return startOnlineEvalScheduler()
 }

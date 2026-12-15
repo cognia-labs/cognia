@@ -12,6 +12,23 @@ beforeEach(() => {
 })
 
 describe("mapRowsToCases", () => {
+  it("provides aliases for a single contains-any column", () => {
+    const mapped = mapRowsToCases(
+      {
+        columns: ["q", "a"],
+        rows: [
+          { q: "City?", a: "NYC" },
+          { q: "City?", a: ["NYC", "New York"] },
+        ],
+      },
+      { input: "q", expected: "a", grading: { mode: "contains-any" } },
+      deps
+    )
+    expect(mapped.cases.map((c) => c.reference?.expectedContains)).toEqual([
+      ["NYC"],
+      ["NYC", "New York"],
+    ])
+  })
   it("maps a single input column + expected to a case", () => {
     const out = mapRowsToCases(
       { columns: ["q", "a"], rows: [{ q: "hi", a: "yo" }] },
@@ -157,4 +174,20 @@ describe("mapRowsToCases — split, grading and provenance", () => {
       mapRowsToCases(rows, { input: "q", sourceKind: "synthetic" }, deps).cases[0].source
     ).toBe("synthetic")
   })
+})
+
+it("converts scalar aliases but skips malformed alias cells with a reason", () => {
+  const result = mapRowsToCases(
+    {
+      columns: ["q", "a"],
+      rows: [4, [0, false, "no"], [{ bad: "alias" }]].map((a) => ({ q: "?", a })),
+    },
+    { input: "q", expected: "a", grading: { mode: "contains-any" } },
+    deps
+  )
+  expect(result.cases.map((c) => c.reference?.expectedContains)).toEqual([
+    ["4"],
+    ["0", "false", "no"],
+  ])
+  expect(result.skipped).toEqual([{ row: 2, reason: expect.stringMatching(/alias/) }])
 })

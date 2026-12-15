@@ -69,3 +69,8 @@ describe("ScorerPicker", () => {
     expect(screen.getByLabelText("scorerCatalog.tool-selection")).not.toBeDisabled()
   })
 })
+
+it("does not normalize zero selected scorers to all", () => {
+  expect(normalizeScorerSelection([])).toBeUndefined()
+  expect(normalizeScorerSelection(["old-scorer"])).toBeUndefined()
+})

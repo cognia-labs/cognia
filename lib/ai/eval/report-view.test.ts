@@ -215,6 +215,24 @@ describe("evaluation report view", () => {
           : { reasoning: "exact match", passed: false, ciphertext: "not-public" }) as T,
     })
 
+    const summary = await loadEvalReportView(
+      manifest.id,
+      new Uint8Array(32),
+      {
+        loadExperiment: async () => experiment,
+        loadTasks: async () => [task],
+        loadSamples: async () => [sampleRow],
+        loadScores: async () => [score],
+        loadRecommendations: async () => [{ ...recommendation, evidence: view.evidence }],
+        decryptArtifact: async () => {
+          throw new Error("Summary should not decrypt any private rows")
+        },
+      },
+      0
+    )
+    expect(summary.cases).toEqual([])
+    expect(summary.totalSamples).toBe(1)
+    expect(summary.evidence).toEqual(view.evidence)
     expect(view.cases[0].scores[0]).not.toHaveProperty("encryptedReasoning")
     expect(JSON.stringify(view)).not.toContain("ciphertext")
     expect(view.recommendation?.result.recommendedVariantId).toBe("variant")
@@ -344,7 +362,7 @@ describe("evaluation report view", () => {
     const view = await loadEvalReportView(manifest.id, key)
 
     expect(view.cases[0]).toMatchObject({
-      status: "errored",
+      status: "scorerError",
       sample: { output: "output" },
       scores: [{ reasoning: "invalid" }],
     })

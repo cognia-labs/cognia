@@ -1,4 +1,5 @@
-import { buildComparison } from "./compare"
+import { SCORING_VERSION } from "@cognia/eval-core"
+import { buildComparison, defaultComparisonRuns } from "./compare"
 import type { EvalReport } from "@/types/eval/eval"
 import type { EvalRunCaseRow } from "@/lib/db/eval-run-cases"
 
@@ -7,6 +8,8 @@ const report = (runId: string): EvalReport =>
     runId,
     datasetId: "d",
     datasetVersion: 1,
+    datasetVersionId: "v1",
+    scoringVersion: SCORING_VERSION,
     targetLabel: runId,
     k: 1,
     caseCount: 1,
@@ -27,6 +30,16 @@ const row = (runId: string, caseId: string, passAt1: boolean): EvalRunCaseRow =>
 })
 
 describe("buildComparison", () => {
+  it("selects the most recent matching pair even when older reports arrive first", () => {
+    expect(
+      defaultComparisonRuns([
+        { ...report("old"), createdAt: 1 },
+        { ...report("unrelated"), createdAt: 4, datasetId: "another" },
+        { ...report("new"), createdAt: 3 },
+        { ...report("baseline"), createdAt: 2 },
+      ])
+    ).toEqual(["baseline", "new"])
+  })
   it("returns empty for no reports", () => {
     expect(buildComparison([], {})).toEqual({ runIds: [], rows: [] })
   })
@@ -65,9 +78,31 @@ describe("buildComparison", () => {
     const c1 = cmp.rows[0]
     expect(c1.cells[1].passAt1).toBe(false)
     expect(c1.cells[1].scores).toEqual({})
-    expect(c1.cells[1].regression).toBe(true) // baseline passed, B "failed" (missing)
+    expect(c1.cells[1].regression).toBe(false)
+    expect(c1.cells[1].verdict).toBe("missing")
+    expect(c1.cells[1].delta).toBeUndefined()
   })
 
+  it("never interprets ungraded or incompatible evidence as a change", () => {
+    const base = report("A")
+    for (const candidate of [
+      { ...report("B"), k: 2 },
+      { ...report("B"), datasetVersionId: "v2" },
+      { ...report("B"), datasetId: "other" },
+    ]) {
+      const result = buildComparison([base, candidate], {
+        A: [row("A", "c", true)],
+        B: [row("B", "c", false)],
+      })
+      expect(result.rows[0].cells[1].delta).toBeUndefined()
+    }
+    const result = buildComparison([base, report("B")], {
+      A: [row("A", "c", true)],
+      B: [{ ...row("B", "c", false), verdict: "ungraded" }],
+    })
+    expect(result.rows[0].cells[1].regression).toBe(false)
+    expect(result.rows[0].cells[1].delta).toBeUndefined()
+  })
   it("unions case ids across runs in first-seen order", () => {
     const reports = [report("A"), report("B")]
     const caseResultsByRun = {
@@ -77,4 +112,16 @@ describe("buildComparison", () => {
     const cmp = buildComparison(reports, caseResultsByRun)
     expect(cmp.rows.map((r) => r.caseId)).toEqual(["c1", "c2"])
   })
+})
+
+it("defaults only to equivalent case selectors while keeping explicit overlap comparable", () => {
+  const scoped = (id: string, split: string, caseIds: string[]): EvalReport => ({
+    ...report(id),
+    config: { targetKind: "chat", scorerIds: [], k: 1, subset: { split, caseIds } },
+  })
+  const a = scoped("a", "test", ["1", "2"])
+  const b = scoped("b", "train", ["1", "2"])
+  expect(defaultComparisonRuns([a, b])).toEqual([])
+  expect(defaultComparisonRuns([a, scoped("c", "test", ["3", "4"])])).toEqual([])
+  expect(defaultComparisonRuns([a, scoped("d", "test", ["2", "1"])])).toEqual(["a", "d"])
 })

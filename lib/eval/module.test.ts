@@ -25,10 +25,11 @@ describe("eval module manifest", () => {
     expect(evalModule.settings).toEqual({ keys: ["evalSettings"] })
   })
 
-  it("provides the twin benchmark and the Prompt Center slot comparison ports", async () => {
+  it("provides twin benchmarks, Prompt Center comparisons and Workflow evaluations", async () => {
     expect(evalModule.provides?.map((entry) => entry.port)).toEqual([
       "eval-benchmarks",
       "prompt-evaluation",
+      "workflow-evaluation",
     ])
     const comparison = evalModule.provides?.find((entry) => entry.port === "prompt-evaluation")
     const loaded = (await comparison?.load()) as unknown as { port?: Record<string, unknown> }

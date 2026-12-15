@@ -36,7 +36,7 @@ export function VersionHistory({ datasetId }: { datasetId: string }) {
   const [restoreAck, setRestoreAck] = useState<string | null>(null)
   const [restored, setRestored] = useState<{ deleted: number; readded: number } | null>(null)
 
-  const casesById = useMemo(() => new Map(cases.map((c) => [c.id, c])), [cases])
+  const repair = useTranslations("evalRepair")
   const currentIds = useMemo(() => cases.map((c) => c.id), [cases])
 
   const applyTag = async (id: string) => {
@@ -75,7 +75,7 @@ export function VersionHistory({ datasetId }: { datasetId: string }) {
         {versions.map((v) => {
           const plan = planRestore(v, currentIds)
           const confirming = restoreAck === v.id
-          const diff = from && from.id !== v.id ? diffVersions(from, v, casesById) : null
+          const diff = from && from.id !== v.id ? diffVersions(from, v) : null
           return (
             <li
               key={v.id}
@@ -145,6 +145,7 @@ export function VersionHistory({ datasetId }: { datasetId: string }) {
 
               {confirming && (
                 <p className="text-destructive text-xs" role="alert" data-testid="restore-confirm">
+                  {repair("membershipOnly")}{" "}
                   {t("versions.restoreConfirm", { deleted: plan.toDelete.length })}
                   {plan.missing.length > 0
                     ? ` ${t("versions.restoreMissing", { count: plan.missing.length })}`
@@ -157,7 +158,11 @@ export function VersionHistory({ datasetId }: { datasetId: string }) {
                   <p className="text-muted-foreground">
                     {t("versions.diffHeading", { from: from.version, to: v.version })}
                   </p>
-                  {diff.added.length === 0 &&
+                  {diff.unknown.length > 0 && (
+                    <span>{repair("unknownCases", { count: diff.unknown.length })} </span>
+                  )}
+                  {diff.unknown.length === 0 &&
+                  diff.added.length === 0 &&
                   diff.removed.length === 0 &&
                   diff.changed.length === 0 ? (
                     <p className="text-muted-foreground">{t("versions.diffNone")}</p>

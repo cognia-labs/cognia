@@ -4,6 +4,7 @@ import { Suspense } from "react"
 import { useSearchParams } from "next/navigation"
 
 import { EvalWorkspace } from "@/components/eval/eval-workspace"
+import { OnlineEvalPanel } from "@/components/eval/online-eval-panel"
 import { EvalLabWorkspace } from "@/components/eval/eval-lab-workspace"
 import { isEvalLabEnabled } from "@/lib/ai/eval/feature-flags"
 
@@ -35,11 +36,14 @@ function EvalPageBody() {
   // Keyed so a second `?dataset=` or `?project=` link while the page is open
   // still selects.
   return isEvalLabEnabled() ? (
-    <EvalLabWorkspace
-      key={`${datasetId ?? ""}:${projectId ?? ""}`}
-      initialDatasetId={datasetId}
-      initialProjectId={projectId}
-    />
+    <>
+      <OnlineEvalPanel />
+      <EvalLabWorkspace
+        key={`${datasetId ?? ""}:${projectId ?? ""}`}
+        initialDatasetId={datasetId}
+        initialProjectId={projectId}
+      />
+    </>
   ) : (
     <EvalWorkspace key={datasetId} initialDatasetId={datasetId} />
   )

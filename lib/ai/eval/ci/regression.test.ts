@@ -38,11 +38,46 @@ describe("golden regression gate", () => {
       minPassHatK: 1,
       minPassAt1: 1,
       minScorerPassRate: 1,
+      maxUngradedRatio: 0,
+      requiredScorerIds: ["assertion"],
     })
 
     // Surface the exact breach in CI output before asserting.
     if (!gate.passed) throw new Error(`eval gate failed:\n${gate.failures.join("\n")}`)
     expect(gate.passed).toBe(true)
     expect(report.caseCount).toBe(GOLDEN_ENTRIES.length)
+    expect(report.gradedCaseCount).toBe(GOLDEN_ENTRIES.length)
+    const required: Record<string, string[]> = {
+      "golden-read-file": ["tool-selection", "tool-args", "trajectory-unordered"],
+      "golden-grep-edit": ["tool-selection", "tool-order", "trajectory-unordered"],
+      "golden-rag-recall": ["rag-context-recall"],
+    }
+    for (const result of results) {
+      const graded = result.repetitions[0].scores
+        .filter((s) => s.status === "scored" && s.passed)
+        .map((s) => s.scorerId)
+      expect(graded).toEqual(expect.arrayContaining(required[result.caseId]))
+    }
   })
+})
+
+it("rejects an unexpected write in a read-only task and accepts a no-tool response", async () => {
+  const scorers = deterministicScorers()
+  const row = { ...GOLDEN_ENTRIES[0].case, reference: { expectedTools: [] } }
+  for (const toolCalls of [[], [{ name: "Edit", args: { path: "test" }, index: 0 }]]) {
+    const sample = { ...GOLDEN_ENTRIES[0].sample, toolCalls }
+    const scores = await Promise.all(scorers.map((s) => s.score(sample, row)))
+    const report = buildReport({
+      runId: "plan",
+      datasetId: "golden",
+      datasetVersion: 1,
+      targetLabel: "plan",
+      k: 1,
+      createdAt: 0,
+      results: [{ caseId: row.id, repetitions: [{ sample, scores }] }],
+    })
+    expect(evaluateGate(report, { minPassHatK: 1, maxUngradedRatio: 0 }).verdict).toBe(
+      toolCalls.length ? "fail" : "pass"
+    )
+  }
 })

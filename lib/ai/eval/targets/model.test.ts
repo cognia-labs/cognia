@@ -28,6 +28,41 @@ const evalCase: EvalCase = {
 }
 
 describe("pure model evaluation target", () => {
+  it("checks rendered system text and the output cap before provider dispatch", async () => {
+    const generateText = jest.fn()
+    const onDispatch = jest.fn()
+    const target = createPureModelEvalTarget(
+      {
+        label: "Bounded",
+        onDispatch,
+        providerId: "remote",
+        modelId: "m",
+        isLocal: false,
+        settings: { defaultProvider: "remote", providerSettings: {}, customProviders: [] },
+        price: { inputPerMillion: 1, outputPerMillion: 2, currency: "USD" },
+        maxCostUsd: 0.001,
+        systemPrompt: () => "x".repeat(1024),
+        parameters: { maxOutputTokens: 32 },
+      },
+      {
+        createSnapshot: (() => ({})) as never,
+        resolveProvider: (() => ({
+          kind: "resolved",
+          providerId: "remote",
+          protocol: "openai",
+          model: "m",
+        })) as never,
+        createModel: (() => ({})) as never,
+        generateText: generateText as never,
+      }
+    )
+    await expect(target.run({ ...evalCase, contentParts: undefined })).rejects.toThrow(
+      "reserved cost"
+    )
+    expect(generateText).not.toHaveBeenCalled()
+    expect(onDispatch).not.toHaveBeenCalled()
+  })
+
   it.each([-1, NaN, Infinity])(
     "keeps valid usage components and marks malformed provider usage %p partial",
     async (invalid) => {
@@ -258,6 +293,8 @@ describe("pure model evaluation target", () => {
     expect(payload).not.toContain("alice@example.com")
     expect(payload).not.toContain("never send this answer")
     expect(payload).toContain("image/png")
+    await target.run({ ...evalCase, contentParts: evalCase.contentParts?.slice(1) })
+    expect(JSON.stringify(generate.mock.calls[1][0])).toContain("<EMAIL_001>")
     expect(result).toMatchObject({
       output: "answer",
       latencyMs: 25,
@@ -424,4 +461,56 @@ describe("pure model evaluation target", () => {
     await expect(target.run(textCase)).rejects.toThrow("missing topic")
     expect(generateText).toHaveBeenCalledTimes(2)
   })
+})
+
+const mockReserve = jest.fn()
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () =>
+    mockReserve.getMockImplementation()
+      ? { routerFusion: { enabled: true, surfaces: { utilityLedger: true } } }
+      : null,
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  loadRouterFusionHost: async () => ({ beginLedgeredUtilityCall: mockReserve }),
+}))
+
+it("reserves only gated evaluation text and does not charge local dispatch on a refusal", async () => {
+  mockReserve.mockResolvedValue({ kind: "refused", code: "BUDGET_EXHAUSTED" })
+  const generateText = jest.fn()
+  const onDispatch = jest.fn()
+  const target = createPureModelEvalTarget(
+    {
+      label: "metered",
+      providerId: "remote",
+      modelId: "fixture",
+      isLocal: false,
+      onDispatch,
+      settings: { defaultProvider: "remote", providerSettings: {}, customProviders: [] },
+      price: { inputPerMillion: 1, outputPerMillion: 3, currency: "USD" },
+    },
+    {
+      createSnapshot: (() => ({})) as never,
+      resolveProvider: (() => ({
+        kind: "resolved",
+        providerId: "remote",
+        model: "fixture",
+        protocol: "openai",
+      })) as never,
+      createModel: (() => ({})) as never,
+      generateText: generateText as never,
+    }
+  )
+  await expect(target.run({ ...evalCase, contentParts: undefined })).rejects.toThrow(
+    "BUDGET_EXHAUSTED"
+  )
+  expect(mockReserve).toHaveBeenCalledWith(
+    expect.objectContaining({
+      featureId: "eval.pure-model",
+      providerId: "remote",
+      modelId: "fixture",
+      prompt: expect.not.stringContaining("alice@example.com"),
+    })
+  )
+  expect(generateText).not.toHaveBeenCalled()
+  expect(onDispatch).not.toHaveBeenCalled()
 })

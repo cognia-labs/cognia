@@ -1,10 +1,14 @@
 import {
   buildBlindAssignments,
+  evalInputParts,
+  LAB_JUDGE_RUBRICS,
   type BlindPairInput,
   type BlindPrivateMapping,
   type BlindPublicAssignment,
   type EvalReportCaseEvidence,
+  type EvalCase,
 } from "@cognia/eval-core"
+import { matchToolArguments } from "@cognia/eval-core/scorers/tool-correctness"
 import {
   createEvalDataKey,
   decryptEvalArtifact,
@@ -15,6 +19,9 @@ import {
   type EvalWrappedDataKey,
 } from "./artifact-crypto"
 import {
+  compareEvalAdjudications,
+  latestEvalReviewBatch,
+  pendingReviewResult,
   mergeEvalReviewVotes,
   type EvalAdjudicationRow,
   type EvalReviewBatchRow,
@@ -61,6 +68,7 @@ export async function createBlindReviewBatch(
   input: {
     experimentId: string
     pairs: BlindPairInput[]
+    reviewSources?: EvalCase[]
     seed: number
     artifactKey: Uint8Array
   },
@@ -76,30 +84,59 @@ export async function createBlindReviewBatch(
     experimentId: input.experimentId,
     status: "open",
     blindedAssignmentDigest: await digest(blinded.publicAssignments),
+    assignmentCount: blinded.publicAssignments.length,
+    ...(input.reviewSources?.length
+      ? {
+          encryptedReviewSources: await encryptEvalArtifact(input.artifactKey, input.reviewSources),
+          reviewSourceDigest: await digest(input.reviewSources),
+        }
+      : {}),
     encryptedAssignments: await encryptEvalArtifact(input.artifactKey, blinded.publicAssignments),
     encryptedPrivateMapping: await encryptEvalArtifact(input.artifactKey, blinded.privateMapping),
     createdAt: now,
     updatedAt: now,
   }
   scope.assertActive()
-  return scope.db.transaction("rw", scope.db.evalReviewBatches, async () => {
-    scope.assertActive()
-    if (reuseExisting) {
-      const batches = await scope.db.evalReviewBatches
-        .where("experimentId")
-        .equals(input.experimentId)
-        .toArray()
+  return scope.db.transaction(
+    "rw",
+    scope.db.evalReviewBatches,
+    scope.db.evalRecommendations,
+    async () => {
       scope.assertActive()
-      const latest = batches.sort((left, right) => right.createdAt - left.createdAt)[0]
-      if (latest?.blindedAssignmentDigest === row.blindedAssignmentDigest) return latest
-      // Stable ordering also applies to batches created in the same clock tick.
+      const latest = await latestEvalReviewBatch(scope.db, input.experimentId)
+      scope.assertActive()
+      if (
+        reuseExisting &&
+        latest?.blindedAssignmentDigest === row.blindedAssignmentDigest &&
+        latest.reviewSourceDigest === row.reviewSourceDigest
+      )
+        return latest
       row.createdAt = Math.max(row.createdAt, (latest?.createdAt ?? 0) + 1)
       row.updatedAt = row.createdAt
+      await invalidateRecommendation(scope, input.experimentId)
+      await scope.db.evalReviewBatches.add(row)
+      scope.assertActive()
+      return row
     }
-    await scope.db.evalReviewBatches.add(row)
+  )
+}
+
+/** The private authorization inputs never travel with the review bundle. */
+async function assertReviewAccess(
+  batch: EvalReviewBatchRow,
+  artifactKey: Uint8Array,
+  scope: EvalFinalizationScope
+) {
+  if (!batch.encryptedReviewSources) return
+  const sources = await decryptEvalArtifact<EvalCase[]>(artifactKey, batch.encryptedReviewSources)
+  const { personalEvalCaseForRun } = await import("./service")
+  scope.assertActive()
+  for (const source of sources) {
+    const approved = await personalEvalCaseForRun(source)
     scope.assertActive()
-    return row
-  })
+    if (approved.capability === "withheld")
+      throw new Error("Required review context is no longer available")
+  }
 }
 
 export async function openBlindReviewBatch(
@@ -112,6 +149,7 @@ export async function openBlindReviewBatch(
   if (!batch?.encryptedAssignments || !batch.encryptedPrivateMapping) {
     throw new Error(`Evaluation review batch ${batchId} is unavailable`)
   }
+  await assertReviewAccess(batch, artifactKey, scope)
   const [assignments, privateMapping] = await Promise.all([
     decryptEvalArtifact<BlindPublicAssignment[]>(artifactKey, batch.encryptedAssignments),
     decryptEvalArtifact<Record<string, BlindPrivateMapping>>(
@@ -189,11 +227,12 @@ export async function importEvalReviewBundle(
   ) {
     throw new Error("Review bundle contains votes for another batch")
   }
-  const pairIds = new Set(payload.assignments.map((assignment) => assignment.pairId))
+  const pairs = new Map(payload.assignments.map((assignment) => [assignment.pairId, assignment]))
   if (
     payload.votes.some(
       (vote) =>
-        !pairIds.has(vote.pairId) ||
+        !pairs.has(vote.pairId) ||
+        (pairs.get(vote.pairId)?.unjudgeable && vote.preference !== "abstain") ||
         !vote.id ||
         !vote.reviewerId?.trim() ||
         !["a", "b", "tie", "abstain"].includes(vote.preference) ||
@@ -205,7 +244,7 @@ export async function importEvalReviewBundle(
   scope.assertActive()
   return scope.db.transaction(
     "rw",
-    [scope.db.evalReviewVotes, scope.db.evalReviewBatches],
+    [scope.db.evalReviewVotes, scope.db.evalReviewBatches, scope.db.evalRecommendations],
     async () => {
       scope.assertActive()
       const result = await mergeEvalReviewVotes(payload.votes, scope)
@@ -227,13 +266,14 @@ export async function adjudicateEvalReview(
     artifactKey: Uint8Array
   },
   scope = captureScope(),
-  idempotencyId?: string
+  decisionDigest?: string
 ): Promise<EvalAdjudicationRow> {
   scope.assertActive()
   const batch = await scope.db.evalReviewBatches.get(input.batchId)
   if (!batch) throw new Error(`Evaluation review batch ${input.batchId} not found`)
   const row: EvalAdjudicationRow = {
-    id: idempotencyId ?? crypto.randomUUID(),
+    id: crypto.randomUUID(),
+    decisionDigest,
     batchId: input.batchId,
     pairId: input.pairId,
     adjudicatorId: input.adjudicatorId,
@@ -248,27 +288,31 @@ export async function adjudicateEvalReview(
     createdAt: Date.now(),
   }
   scope.assertActive()
-  await scope.db.transaction(
+  const saved = await scope.db.transaction(
     "rw",
-    [scope.db.evalAdjudications, scope.db.evalReviewBatches],
+    [scope.db.evalAdjudications, scope.db.evalReviewBatches, scope.db.evalRecommendations],
     async () => {
       scope.assertActive()
-      if (idempotencyId && (await scope.db.evalAdjudications.get(idempotencyId))) {
-        scope.assertActive()
-        return
-      }
-      await scope.db.evalAdjudications.put(row)
+      const previous = await scope.db.evalAdjudications
+        .where("[batchId+pairId]")
+        .equals([batch.id, input.pairId])
+        .toArray()
+      const latest = previous.sort(compareEvalAdjudications).at(-1)
+      scope.assertActive()
+      if (decisionDigest && latest?.decisionDigest === decisionDigest) return latest
+      row.reviewRevision = await advanceReviewRevision(scope, batch.id)
+      await scope.db.evalAdjudications.add(row)
       scope.assertActive()
       await scope.db.evalReviewBatches.update(batch.id, {
         status: "adjudicated",
         updatedAt: Date.now(),
       })
-      await advanceReviewRevision(scope, batch.id)
       scope.assertActive()
+      return row
     }
   )
   scope.assertActive()
-  return row
+  return saved
 }
 
 export function reviewAgreement(
@@ -296,6 +340,72 @@ export function reviewAgreement(
   }
 }
 
+function blindToolCalls(row: EvalReportCaseEvidence) {
+  const rule = row.case.reference
+  if (!rule?.expectedTools && !rule?.expectedToolArgs) return
+  const expected = rule.expectedToolArgs ?? {}
+  const names = new Set([...(rule.expectedTools ?? []), ...Object.keys(expected)])
+  const calls: NonNullable<BlindPairInput["first"]["toolCalls"]> = []
+  for (const call of row.sample.toolCalls) {
+    const name = names.has(call.name) ? call.name : null
+    const argsRequired = Object.hasOwn(expected, call.name)
+    const argsMatch = argsRequired ? matchToolArguments(call, expected[call.name]) : undefined
+    if (argsRequired && argsMatch === undefined) return null
+    calls.push({
+      name,
+      ...(argsRequired ? { argsMatch } : {}),
+      ...(call.errored ? { errored: true } : {}),
+    })
+  }
+  return calls
+}
+
+function blindReviewContext(left: EvalReportCaseEvidence, right: EvalReportCaseEvidence) {
+  const parts = evalInputParts(left.case)
+  const question = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+  if (
+    !question.trim() ||
+    parts.some((part) => part.type === "asset") ||
+    [left, right].some(
+      (row) =>
+        row.evidenceWithheld || row.sample.evidenceWithheld || row.case.capability === "withheld"
+    )
+  )
+    return { unjudgeable: true }
+
+  const rule = left.case.reference
+  // Raw retrieval passages are outside the blind bundle. Explicit abstention
+  // rules are judged from the answer alone, just as in the recall scorer.
+  const required = rule?.requiredScorerIds ?? []
+  if (
+    required.includes("rag-faithfulness") ||
+    required.includes("rag-context-precision") ||
+    (!rule?.expectedAbstentions?.length &&
+      (rule?.expectedContext?.length || required.includes("rag-context-recall")))
+  )
+    return { unjudgeable: true }
+  const criteria: string[] = LAB_JUDGE_RUBRICS.map(({ rubric }) => rubric)
+  if (rule) {
+    const details = JSON.stringify({
+      grading: rule.grading,
+      expectedContains: rule.expectedContains,
+      containsCaseSensitive: rule.containsCaseSensitive,
+      requiredScorerIds: rule.requiredScorerIds,
+      expectedTools: rule.expectedTools,
+      expectedToolArgs: rule.expectedToolArgs,
+      expectedContext: rule.expectedContext,
+      expectedAbstentions: rule.expectedAbstentions,
+    })
+    if (details !== "{}") criteria.push(details)
+  }
+  return {
+    question,
+    history: left.case.history,
+    reference: rule?.expectedOutput ?? rule?.expectedContains?.join(", "),
+    rubric: criteria.join("\n"),
+  }
+}
+
 export function buildBlindReviewPairs(cases: EvalReportCaseEvidence[]): BlindPairInput[] {
   const groups = new Map<string, EvalReportCaseEvidence[]>()
   for (const item of cases) {
@@ -305,23 +415,30 @@ export function buildBlindReviewPairs(cases: EvalReportCaseEvidence[]): BlindPai
     groups.set(key, rows)
   }
   const pairs: BlindPairInput[] = []
-  for (const [key, rows] of groups) {
+  for (const rows of groups.values()) {
     const sorted = [...rows].sort((left, right) => left.variantId.localeCompare(right.variantId))
     for (let leftIndex = 0; leftIndex < sorted.length; leftIndex += 1) {
       for (let rightIndex = leftIndex + 1; rightIndex < sorted.length; rightIndex += 1) {
         const left = sorted[leftIndex]
         const right = sorted[rightIndex]
+        const context = blindReviewContext(left, right)
+        const firstCalls = !context.unjudgeable ? blindToolCalls(left) : undefined
+        const secondCalls = !context.unjudgeable ? blindToolCalls(right) : undefined
+        const unavailable = context.unjudgeable || firstCalls === null || secondCalls === null
         pairs.push({
-          pairId: `${key}:${left.variantId}:${right.variantId}`,
+          pairId: `pair-${pairs.length + 1}`,
+          ...(unavailable ? { unjudgeable: true } : context),
           first: {
             variantId: left.variantId,
             sampleId: left.sampleId,
-            output: left.sample.output,
+            output: unavailable ? "" : left.sample.output,
+            ...(!unavailable && firstCalls ? { toolCalls: firstCalls } : {}),
           },
           second: {
             variantId: right.variantId,
             sampleId: right.sampleId,
-            output: right.sample.output,
+            output: unavailable ? "" : right.sample.output,
+            ...(!unavailable && secondCalls ? { toolCalls: secondCalls } : {}),
           },
         })
       }
@@ -330,17 +447,30 @@ export function buildBlindReviewPairs(cases: EvalReportCaseEvidence[]): BlindPai
   return pairs
 }
 
+async function invalidateRecommendation(scope: EvalFinalizationScope, experimentId: string) {
+  const table = scope.db.evalRecommendations
+  const row = await table.where("experimentId").equals(experimentId).first()
+  scope.assertActive()
+  if (row && row.result.reason !== "review_pending")
+    await table.update(row.id, { result: pendingReviewResult })
+}
+
 /** Must be called in the same transaction as the review mutation. */
-async function advanceReviewRevision(scope: EvalFinalizationScope, batchId: string): Promise<void> {
+async function advanceReviewRevision(
+  scope: EvalFinalizationScope,
+  batchId: string
+): Promise<number> {
   scope.assertActive()
   const batch = await scope.db.evalReviewBatches.get(batchId)
   scope.assertActive()
   if (!batch) throw new Error("Review batch is unavailable")
-  await scope.db.evalReviewBatches.update(batchId, {
-    reviewRevision: (batch.reviewRevision ?? 0) + 1,
-    updatedAt: Date.now(),
-  })
+  if ((await latestEvalReviewBatch(scope.db, batch.experimentId))?.id !== batchId)
+    throw new Error("Review batch was superseded")
+  await invalidateRecommendation(scope, batch.experimentId)
+  const reviewRevision = (batch.reviewRevision ?? 0) + 1
+  await scope.db.evalReviewBatches.update(batchId, { reviewRevision, updatedAt: Date.now() })
   scope.assertActive()
+  return reviewRevision
 }
 
 export interface EvalReviewSnapshot {
@@ -353,7 +483,7 @@ export interface EvalReviewSnapshot {
 
 export interface EvalReviewMutationResult {
   snapshot: EvalReviewSnapshot
-  recommendation: { status: "updated" } | { status: "pending"; message: string }
+  recommendation: { status: "updated" | "deferred" } | { status: "pending"; message: string }
 }
 
 export interface EvalReviewService {
@@ -415,9 +545,33 @@ export function createEvalReviewService(options: {
     return batch
   }
 
+  let cached:
+    | {
+        id: string
+        assignments: BlindPublicAssignment[]
+        pairs: Map<string, BlindPublicAssignment>
+      }
+    | undefined
+  async function assignmentsFor(experimentId: string, batchId: string) {
+    const batch = await requireBatch(experimentId, batchId)
+    await assertReviewAccess(batch, artifactKey, scope)
+    if (cached?.id === batch.id) return cached
+    if (!batch.encryptedAssignments) throw new Error("Review assignments are unavailable")
+    const assignments = await decryptEvalArtifact<BlindPublicAssignment[]>(
+      artifactKey,
+      batch.encryptedAssignments
+    )
+    assertActive()
+    cached = {
+      id: batch.id,
+      assignments,
+      pairs: new Map(assignments.map((item) => [item.pairId, item])),
+    }
+    return cached
+  }
+
   async function snapshot(experimentId: string, batchId: string): Promise<EvalReviewSnapshot> {
-    await requireBatch(experimentId, batchId)
-    const opened = await openBlindReviewBatch(batchId, artifactKey, scope)
+    const opened = await assignmentsFor(experimentId, batchId)
     const votes = await db.evalReviewVotes.where("batchId").equals(batchId).toArray()
     const batch = await requireBatch(experimentId, batchId)
     return {
@@ -441,7 +595,7 @@ export function createEvalReviewService(options: {
     const batch = await requireBatch(experimentId, batchId)
     const revision = batch.reviewRevision ?? 0
     try {
-      await refreshEvalRecommendationAfterReview(experimentId, artifactKey, scope, {
+      const change = await refreshEvalRecommendationAfterReview(experimentId, artifactKey, scope, {
         batchId,
         revision,
       })
@@ -471,7 +625,7 @@ export function createEvalReviewService(options: {
               status: "pending",
               message: "Review changed while recommendations were refreshed",
             }
-          : { status: "updated" },
+          : { status: change ?? "updated" },
       }
     } catch (cause) {
       assertActive()
@@ -485,10 +639,17 @@ export function createEvalReviewService(options: {
     }
   }
 
-  async function requirePair(experimentId: string, batchId: string, pairId: string) {
-    const current = await snapshot(experimentId, batchId)
-    if (!current.assignments.some((assignment) => assignment.pairId === pairId))
-      throw new Error("Review pair is unavailable")
+  async function requirePair(
+    experimentId: string,
+    batchId: string,
+    pairId: string,
+    decision: string
+  ) {
+    const current = await assignmentsFor(experimentId, batchId)
+    const pair = current.pairs.get(pairId)
+    if (!pair) throw new Error("Review pair is unavailable")
+    if (pair.unjudgeable && decision !== "abstain" && decision !== "exclude")
+      throw new Error("Required review context is unavailable")
   }
 
   return {
@@ -505,8 +666,45 @@ export function createEvalReviewService(options: {
     },
     async open({ experimentId, cases, seed }) {
       assertActive()
+      const { personalEvalCaseForRun } = await import("./service")
+      const approved = await Promise.all(
+        cases.map(async (item) => ({
+          ...item,
+          case: await personalEvalCaseForRun(item.case),
+        }))
+      )
+      assertActive()
+      const sources = new Map<string, EvalCase>()
+      for (const { case: row } of approved) {
+        if (row.capability === "withheld" || sources.has(row.id)) continue
+        if (
+          row.sourceTraceId ||
+          row.source === "real-trace" ||
+          row.metadata?.personalMarks ||
+          "personalMarks" in row
+        ) {
+          sources.set(row.id, {
+            id: row.id,
+            sourceTraceId: row.sourceTraceId,
+            source: row.source,
+            datasetId: row.datasetId,
+            capability: row.capability,
+            input: row.input,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            metadata: { personalMarks: row.metadata?.personalMarks },
+            ...("personalMarks" in row ? { personalMarks: row.personalMarks } : {}),
+          })
+        }
+      }
       const batch = await createBlindReviewBatch(
-        { experimentId, pairs: buildBlindReviewPairs(cases), seed, artifactKey },
+        {
+          experimentId,
+          pairs: buildBlindReviewPairs(approved),
+          seed,
+          artifactKey,
+          reviewSources: [...sources.values()],
+        },
         scope,
         true
       )
@@ -516,31 +714,35 @@ export function createEvalReviewService(options: {
       const reviewer = reviewerId.trim()
       if (!reviewer || !["a", "b", "tie", "abstain"].includes(preference))
         throw new TypeError("A valid reviewer and preference are required")
-      await requirePair(experimentId, batchId, pairId)
+      await requirePair(experimentId, batchId, pairId, preference)
       const id = await digest([batchId, pairId, reviewer])
       assertActive()
-      await db.transaction("rw", [db.evalReviewVotes, db.evalReviewBatches], async () => {
-        assertActive()
-        const previous = await db.evalReviewVotes
-          .where("[batchId+pairId]")
-          .equals([batchId, pairId])
-          .filter((vote) => vote.reviewerId === reviewer)
-          .first()
-        assertActive()
-        if (previous?.preference === preference) return
-        await db.evalReviewVotes.put({
-          id: previous?.id ?? id,
-          batchId,
-          experimentId,
-          pairId,
-          reviewerId: reviewer,
-          preference,
-          rubric: {},
-          createdAt: Date.now(),
-        })
-        await advanceReviewRevision(scope, batchId)
-        assertActive()
-      })
+      await db.transaction(
+        "rw",
+        [db.evalReviewVotes, db.evalReviewBatches, db.evalRecommendations],
+        async () => {
+          assertActive()
+          const previous = await db.evalReviewVotes
+            .where("[batchId+pairId]")
+            .equals([batchId, pairId])
+            .filter((vote) => vote.reviewerId === reviewer)
+            .first()
+          assertActive()
+          if (previous?.preference === preference) return
+          await db.evalReviewVotes.put({
+            id: previous?.id ?? id,
+            batchId,
+            experimentId,
+            pairId,
+            reviewerId: reviewer,
+            preference,
+            rubric: {},
+            createdAt: Date.now(),
+          })
+          await advanceReviewRevision(scope, batchId)
+          assertActive()
+        }
+      )
       return mutationResult(experimentId, batchId)
     },
     async exportBundle({ experimentId, batchId, password }) {
@@ -564,7 +766,7 @@ export function createEvalReviewService(options: {
       const adjudicator = adjudicatorId.trim()
       if (!adjudicator || !["a", "b", "tie", "exclude"].includes(decision))
         throw new TypeError("A valid adjudicator and decision are required")
-      await requirePair(experimentId, batchId, pairId)
+      await requirePair(experimentId, batchId, pairId, decision)
       const id = await digest([batchId, pairId, adjudicator, decision, reasoning?.trim() ?? ""])
       assertActive()
       await adjudicateEvalReview(

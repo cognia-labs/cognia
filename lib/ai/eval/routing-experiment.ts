@@ -244,7 +244,7 @@ export async function openRoutingEvalWorkspace(
             (await fusionStore.artifactStore(runId).get(artifactId))?.content ?? null,
           now,
         },
-        options
+        { ...options, incremental: true }
       )
     },
     listSamples: (options = {}) => store.listRoutingSamples(db, options),

@@ -2,7 +2,7 @@
 
 export { parseCsv } from "./parse-tabular"
 export { parseStructured } from "./parse-structured"
-export { mapRowsToCases, type MappingDeps } from "./field-mapping"
+export { isNativeEvalCase, mapRowsToCases, type MappingDeps } from "./field-mapping"
 export { importForeign, fromPromptfoo, fromOpenAiEvals, fromLangSmith } from "./foreign"
 export {
   importHuggingFace,

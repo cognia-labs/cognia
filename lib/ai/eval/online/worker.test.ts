@@ -5,7 +5,6 @@ import type { EvalObservationV1 } from "@cognia/eval-core"
 import type { EvalOnlineBudgetRow } from "@/lib/db/eval-online-types"
 import {
   drainOnlineEvalQueue,
-  JUDGE_COST_ESTIMATE_USD,
   ONLINE_EVAL_READINESS_WAIT_MS,
   ONLINE_EVAL_RETRY_MS,
   traceReadiness,
@@ -120,7 +119,18 @@ function harness(overrides: Partial<OnlineEvalWorkerDependencies> = {}) {
   const deps: OnlineEvalWorkerDependencies = {
     claim: async () => [row()],
     policies: () => [policy()],
-    loadSpans: async () => [span()],
+    loadSpans: async () => [span({ inputPreview: "request", outputPreview: "reply" })],
+    resolveJudge: async () => ({
+      complete: async (_prompt, opts) => {
+        opts?.onUsage?.({
+          inputTokens: 100,
+          outputTokens: 20,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        })
+        return JSON.stringify({ pass: true, confidence: 1, reasoning: "Correct." })
+      },
+    }),
     writeObservations,
     setState,
     defer,
@@ -144,7 +154,19 @@ describe("drainOnlineEvalQueue", () => {
   it("settles every claimed row terminally — the only states retention can prune", async () => {
     // A row that never leaves `queued` can never be deleted, which turns the
     // queue into an unbounded table.
-    const { deps, setState } = harness()
+    const { deps, setState } = harness({
+      loadSpans: async () => [
+        span(),
+        span({
+          id: "tool",
+          spanId: "tool",
+          parentSpanId: "root",
+          operationName: "execute_tool",
+          toolName: "Read",
+          metadata: { args: { path: "a" } },
+        }),
+      ],
+    })
     const result = await drainOnlineEvalQueue(20, deps)
     expect(result.evaluated).toBe(1)
     // `claimQueuedOnlineEvals` already set `running` inside its claim
@@ -238,7 +260,121 @@ describe("drainOnlineEvalQueue", () => {
 
   describe("judge leg", () => {
     const judging = (overrides: Partial<OnlineEvalPolicyV1> = {}) =>
-      policy({ judgeEvaluatorVersionIds: ["rubric@1"], ...overrides })
+      policy({
+        judgeEvaluatorVersionIds: ["rubric@1"],
+        judge: {
+          providerId: "p",
+          modelId: "m",
+          rubric: "Be accurate",
+          inputPerMillion: 1,
+          outputPerMillion: 2,
+        },
+        ...overrides,
+      })
+
+    it("counts only scored verdicts and distinguishes partial failure from skipped judging", async () => {
+      const mixed = judging({
+        deterministicEvaluatorVersionIds: ["tool-redundancy", "cost"].map(
+          builtInEvaluatorVersionId
+        ),
+      })
+      const missing = harness({ policies: () => [mixed], loadSpans: async () => [span()] })
+      expect(await drainOnlineEvalQueue(20, missing.deps)).toMatchObject({
+        observations: 2,
+        evaluated: 0,
+        skipped: 1,
+        failed: 0,
+        processed: 1,
+        measured: 1,
+      })
+      const invalid = harness({
+        policies: () => [mixed],
+        resolveJudge: async () => ({ complete: async () => "invalid" }),
+      })
+      expect(await drainOnlineEvalQueue(20, invalid.deps)).toMatchObject({
+        observations: 3,
+        evaluated: 0,
+        skipped: 0,
+        failed: 1,
+        processed: 1,
+        partialFailures: 1,
+        measured: 1,
+      })
+      const valid = harness({ policies: () => [mixed] })
+      expect(await drainOnlineEvalQueue(20, valid.deps)).toMatchObject({
+        observations: 3,
+        evaluated: 1,
+        processed: 1,
+        failed: 0,
+        partialFailures: 0,
+        measured: 1,
+      })
+    })
+
+    it("bounds concurrent calls per provider while making progress across providers", async () => {
+      const first = judging()
+      const second = judging({
+        id: "p2",
+        versionId: "v2",
+        judge: { ...first.judge!, providerId: "other" },
+      })
+      const active = new Map<string, number>()
+      let peak = 0,
+        perProvider = 0
+      const { deps } = harness({
+        policies: () => [first, second],
+        claim: async () =>
+          Array.from({ length: 12 }, (_, i) =>
+            row({ id: "row" + i, ...(i >= 6 ? { policyId: "p2", policyVersionId: "v2" } : {}) })
+          ),
+        resolveJudge: async ({ providerId }) => ({
+          complete: async () => {
+            const count = (active.get(providerId) ?? 0) + 1
+            active.set(providerId, count)
+            peak = Math.max(
+              peak,
+              [...active.values()].reduce((a, b) => a + b, 0)
+            )
+            perProvider = Math.max(perProvider, count)
+            await new Promise((resolve) => setTimeout(resolve, 1))
+            active.set(providerId, active.get(providerId)! - 1)
+            return '{"pass":true}'
+          },
+        }),
+      })
+      const result = await drainOnlineEvalQueue(20, deps)
+      expect(result.judge.completed).toBe(12)
+      expect(perProvider).toBe(2)
+      expect(peak).toBe(4)
+    })
+
+    it.each([true, false])(
+      "settles total SDK input once and retains unknown spend (missing output %s)",
+      async (missing) => {
+        const { readUsageDelta } = await import("@/lib/twin/distill/llm")
+        const { deps, reserve, settle } = harness({
+          policies: () => [judging()],
+          resolveJudge: async () => ({
+            complete: async (_prompt, options) => {
+              options?.onUsage?.(
+                readUsageDelta({
+                  inputTokens: 1000,
+                  outputTokens: missing ? undefined : 10,
+                  inputTokenDetails: {
+                    noCacheTokens: 50,
+                    cacheReadTokens: 900,
+                    cacheWriteTokens: 50,
+                  },
+                })
+              )
+              return '{"pass":true}'
+            },
+          }),
+        })
+        await drainOnlineEvalQueue(20, deps)
+        expect(settle.mock.calls[0][2]).toBe(missing ? reserve.mock.calls[0][1] : 0.00102)
+      }
+    )
 
     it("takes no reservation at all when a policy has no judge", async () => {
       const { deps, reserve, settle } = harness()
@@ -249,20 +385,31 @@ describe("drainOnlineEvalQueue", () => {
     })
 
     it("charges the estimate against the cap before running, and releases it after", async () => {
-      const { deps, reserve, settle } = harness({ policies: () => [judging()] })
-      await drainOnlineEvalQueue(20, deps)
-      expect(reserve).toHaveBeenCalledWith("p1", JUDGE_COST_ESTIMATE_USD, 5, 1_000, "q1")
-      // Released with zero spend — the rubric call itself is not implemented
-      // yet, and leaking the reservation would silently shrink the cap.
-      expect(settle).toHaveBeenCalledWith(
+      const { deps, reserve, settle, writeObservations } = harness({ policies: () => [judging()] })
+      const result = await drainOnlineEvalQueue(20, deps)
+      expect(result.observations).toBe(2)
+      expect(result.judge).toEqual({
+        selected: 1,
+        dispatched: 1,
+        completed: 1,
+        bookedUsd: 0.00014,
+        observations: 1,
+      })
+      expect(writeObservations.mock.calls[1][0][0]).toMatchObject({
+        score: { passed: true, reasoning: "Correct." },
+        scope: { policyVersionId: "p1@1" },
+      })
+      expect(reserve).toHaveBeenCalledWith(
         "p1",
-        JUDGE_COST_ESTIMATE_USD,
-        0,
-        false,
-        1_000,
-        1_000,
-        "q1"
+        expect.any(Number),
+        5,
+        1000,
+        "q1",
+        expect.objectContaining({ id: "p1" })
       )
+      const amount = reserve.mock.calls[0][1]
+      expect(amount).toBeGreaterThan(0.00014)
+      expect(settle).toHaveBeenCalledWith("p1", amount, 0.00014, true, 1000, 1000, "q1")
     })
 
     // Audit A14: the settle read the clock again, so a call that straddled
@@ -286,11 +433,40 @@ describe("drainOnlineEvalQueue", () => {
       expect(settle.mock.calls[0][6]).toBe("q1")
     })
 
+    it("keeps missing previews out of paid and completed counts", async () => {
+      const { deps, reserve } = harness({
+        policies: () => [judging({ deterministicEvaluatorVersionIds: [] })],
+        loadSpans: async () => [span()],
+      })
+      const result = await drainOnlineEvalQueue(20, deps)
+      expect(result.judge).toEqual({
+        selected: 1,
+        dispatched: 0,
+        completed: 0,
+        bookedUsd: 0,
+        observations: 0,
+      })
+      expect(result.judgeDecisions).toEqual({ "skipped-missing-preview": 1 })
+      expect(reserve).not.toHaveBeenCalled()
+    })
+
+    it("records parse failures separately and conservatively books unknown provider usage", async () => {
+      const { deps, reserve, settle } = harness({
+        policies: () => [judging({ deterministicEvaluatorVersionIds: [] })],
+        resolveJudge: async () => ({ complete: async () => "invalid" }),
+      })
+      const result = await drainOnlineEvalQueue(20, deps)
+      const amount = reserve.mock.calls[0][1]
+      expect(result).toMatchObject({
+        failed: 1,
+        evaluated: 0,
+        judge: { selected: 1, dispatched: 1, completed: 0, bookedUsd: amount, observations: 1 },
+      })
+      expect(settle).toHaveBeenCalledWith("p1", amount, amount, false, 1000, 1000, "q1")
+    })
+
     it("says the rubric is unimplemented rather than reusing 'no judge'", async () => {
-      // Working Rule 7: the judge leg is deliberately inert, and this pins it
-      // as inert AND distinguishable. "sampling chose this trace and nothing
-      // ran" must not read the same as "this policy has no judge".
-      const { deps } = harness({ policies: () => [judging()] })
+      const { deps } = harness({ policies: () => [judging({ judge: undefined })] })
       const result = await drainOnlineEvalQueue(20, deps)
       expect(result.judgeDecisions).toEqual({ "skipped-judge-unimplemented": 1 })
     })
@@ -332,4 +508,18 @@ describe("drainOnlineEvalQueue", () => {
       expect(result.judgeDecisions).toEqual({ "skipped-not-sampled": 1 })
     })
   })
+})
+
+it("keeps an unresolved judge-only request out of evaluated counts", async () => {
+  const { deps, skip } = harness({
+    policies: () => [
+      policy({ deterministicEvaluatorVersionIds: [], judgeEvaluatorVersionIds: ["missing"] }),
+    ],
+  })
+  expect(await drainOnlineEvalQueue(20, deps)).toMatchObject({
+    evaluated: 0,
+    observations: 0,
+    skipped: 1,
+  })
+  expect(skip).toHaveBeenCalledWith("q1", "skipped-judge-unimplemented", 1000)
 })

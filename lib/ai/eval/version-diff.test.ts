@@ -54,16 +54,27 @@ describe("versionCaseIds", () => {
 })
 
 describe("diffVersions", () => {
+  it("compares frozen per-case digests even when the current cases are missing", () => {
+    const diff = diffVersions(
+      version("v1", ["a"], { caseDigests: { a: "abc" } }),
+      version("v2", ["a"], { caseDigests: { a: "def" } })
+    )
+    expect(diff.changed).toEqual(["a"])
+    expect(diff.unknown).toEqual([])
+  })
   it("reports added and removed cases", () => {
     const diff = diffVersions(version("v1", ["a", "b"]), version("v2", ["b", "c"]))
     expect(diff.added).toEqual(["c"])
     expect(diff.removed).toEqual(["a"])
-    expect(diff.unchanged).toEqual(["b"])
+    expect(diff.unknown).toEqual(["b"])
     expect(diff.changed).toEqual([])
   })
 
   it("reports nothing for identical snapshots", () => {
-    const diff = diffVersions(version("v1", ["a", "b"]), version("v2", ["a", "b"]))
+    const diff = diffVersions(
+      version("v1", ["a", "b"]),
+      version("v2", ["a", "b"], { casesHash: "hash-v1" })
+    )
     expect(diff).toMatchObject({ added: [], removed: [], changed: [] })
     expect(diff.unchanged).toEqual(["a", "b"])
   })
@@ -76,7 +87,7 @@ describe("diffVersions", () => {
     const current = new Map([["a", evalCase("a", { input: "edited prompt" })]])
     const diff = diffVersions(before, after, current)
     expect(diff.changed).toEqual(["a"])
-    expect(diff.unchanged).toEqual(["b"])
+    expect(diff.unknown).toEqual(["b"])
   })
 
   it("ignores timestamp-only differences", () => {
@@ -102,11 +113,9 @@ describe("diffVersions", () => {
   })
 
   it("does not invent changes when neither snapshot kept copies", () => {
-    // Id-only snapshots have nothing to compare, so the shared ids are
-    // reported as unchanged rather than guessed at.
     const diff = diffVersions(version("v1", ["a"]), version("v2", ["a"]))
     expect(diff.changed).toEqual([])
-    expect(diff.unchanged).toEqual(["a"])
+    expect(diff.unknown).toEqual(["a"])
   })
 
   it("does not report a change for a case that no longer exists", () => {

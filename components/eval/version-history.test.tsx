@@ -105,7 +105,7 @@ describe("VersionHistory", () => {
     fireEvent.click(screen.getAllByLabelText("versions.compare")[1]) // pick v1 as the baseline
     const diff = screen.getByTestId("version-diff")
     // v1 → v2: dropped b, added c, kept a.
-    expect(diff).toHaveTextContent('{"added":1,"removed":1,"changed":0,"unchanged":1}')
+    expect(diff).toHaveTextContent('{"added":1,"removed":1,"changed":0,"unchanged":0}')
   })
 
   it("toggles the compare baseline off again", () => {
@@ -124,7 +124,7 @@ describe("VersionHistory", () => {
     expect(screen.queryByTestId("version-diff")).not.toBeInTheDocument()
   })
 
-  it("says the snapshots are identical when nothing moved", () => {
+  it("marks shared cases with no historical digest as unknown", () => {
     versions = [version("v2", 2, ["a", "b"]), version("v1", 1, ["a", "b"])]
     cases = [
       { id: "a", input: "one" },
@@ -132,7 +132,7 @@ describe("VersionHistory", () => {
     ]
     render(<VersionHistory datasetId="d" />)
     fireEvent.click(screen.getAllByLabelText("versions.compare")[1])
-    expect(screen.getByTestId("version-diff")).toHaveTextContent("versions.diffNone")
+    expect(screen.getByTestId("version-diff")).toHaveTextContent("unknownCases")
   })
 
   it("confirms before a destructive restore, then runs it", async () => {

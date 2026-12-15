@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -112,7 +113,7 @@ function BlindReviewSession({
     setSnapshot(result.snapshot)
     setPendingRecommendation(result.recommendation.status === "pending")
     if (result.recommendation.status === "pending") setError(result.recommendation.message)
-    else await onRecommendationChanged?.()
+    else if (result.recommendation.status === "updated") await onRecommendationChanged?.()
   }
 
   const createBatch = () =>
@@ -209,15 +210,48 @@ function BlindReviewSession({
         </Button>
         {assignment ? (
           <div className="space-y-4">
+            {assignment.unjudgeable ? (
+              <Alert>
+                <AlertTitle>{t("lab.review.blind.unjudgeable")}</AlertTitle>
+              </Alert>
+            ) : null}
+            {assignment.history?.map((turn, index) => (
+              <div key={index} className="whitespace-pre-wrap text-sm">
+                <span className="font-medium">{t(`lab.review.blind.${turn.role}`)}</span>
+                <p>{turn.content}</p>
+              </div>
+            ))}
+            {assignment.question ? (
+              <p className="whitespace-pre-wrap font-medium">{assignment.question}</p>
+            ) : null}
+            {assignment.reference ? (
+              <p>
+                {t("calibration.reference")} · {assignment.reference}
+              </p>
+            ) : null}
+            {assignment.rubric ? (
+              <p className="text-sm">
+                {t("calibration.rubric")} · {assignment.rubric}
+              </p>
+            ) : null}
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="min-h-32 rounded-lg border border-transparent bg-muted/50 p-4">
-                <Badge>{t("lab.review.blind.left")}</Badge>
-                <p className="mt-3 whitespace-pre-wrap text-sm">{assignment.left.output}</p>
-              </div>
-              <div className="min-h-32 rounded-lg border border-transparent bg-muted/50 p-4">
-                <Badge>{t("lab.review.blind.right")}</Badge>
-                <p className="mt-3 whitespace-pre-wrap text-sm">{assignment.right.output}</p>
-              </div>
+              {(["left", "right"] as const).map((side) => (
+                <Surface
+                  key={side}
+                  className="min-h-32 rounded-lg border border-transparent bg-muted/50 p-4"
+                >
+                  <Badge>{t(`lab.review.blind.${side}`)}</Badge>
+                  <p className="mt-3 whitespace-pre-wrap text-sm">{assignment[side].output}</p>
+                  {assignment[side].toolCalls && (
+                    <p className="mt-3 text-sm">
+                      {t("lab.variants.capability.tool")} ·{" "}
+                      <code className="break-all">
+                        {JSON.stringify(assignment[side].toolCalls)}
+                      </code>
+                    </p>
+                  )}
+                </Surface>
+              ))}
             </div>
             <div className="grid gap-2 sm:max-w-sm">
               <Label htmlFor="eval-reviewer-id">{t("lab.review.blind.reviewer")}</Label>
@@ -228,15 +262,21 @@ function BlindReviewSession({
               />
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button disabled={busy || !reviewerId.trim()} onClick={() => void vote("a")}>
+              <Button
+                disabled={busy || !reviewerId.trim() || assignment.unjudgeable}
+                onClick={() => void vote("a")}
+              >
                 {t("lab.review.blind.preferLeft")}
               </Button>
-              <Button disabled={busy || !reviewerId.trim()} onClick={() => void vote("b")}>
+              <Button
+                disabled={busy || !reviewerId.trim() || assignment.unjudgeable}
+                onClick={() => void vote("b")}
+              >
                 {t("lab.review.blind.preferRight")}
               </Button>
               <Button
                 variant="outline"
-                disabled={busy || !reviewerId.trim()}
+                disabled={busy || !reviewerId.trim() || assignment.unjudgeable}
                 onClick={() => void vote("tie")}
               >
                 {t("lab.review.blind.tie")}
@@ -265,7 +305,7 @@ function BlindReviewSession({
                 })}
               </AlertDescription>
             </Alert>
-            <div className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-4">
+            <Surface className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-4">
               <div className="grid gap-2 sm:max-w-sm">
                 <Label htmlFor="eval-review-password">{t("lab.review.blind.password")}</Label>
                 <Input
@@ -298,8 +338,8 @@ function BlindReviewSession({
                   {t("lab.review.blind.import")}
                 </Button>
               </div>
-            </div>
-            <div className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-4">
+            </Surface>
+            <Surface className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-2">
                   <Label htmlFor="eval-adjudicator-id">{t("lab.review.blind.adjudicator")}</Label>
@@ -325,14 +365,18 @@ function BlindReviewSession({
                   <Button
                     key={decision}
                     variant="outline"
-                    disabled={busy || !adjudicatorId.trim()}
+                    disabled={
+                      busy ||
+                      !adjudicatorId.trim() ||
+                      (assignment.unjudgeable && decision !== "exclude")
+                    }
                     onClick={() => void adjudicate(decision)}
                   >
                     {t(`lab.review.blind.decisions.${decision}`)}
                   </Button>
                 ))}
               </div>
-            </div>
+            </Surface>
           </div>
         ) : null}
       </CardContent>

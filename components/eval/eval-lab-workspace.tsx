@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useRouter } from "next/navigation"
+import { liveQuery } from "dexie"
 import { useFormatter, useTranslations } from "next-intl"
 import {
   ActivityIcon,
@@ -33,6 +34,9 @@ import {
 } from "lucide-react"
 import {
   evaluateJudgeCalibration,
+  LAB_JUDGE_RUBRICS,
+  LAB_PAIR_PROTOCOL_VERSION,
+  SCORING_VERSION,
   runProjectPreflight,
   type EvalCapability,
   type EvalEnvironmentCompatibility,
@@ -97,8 +101,10 @@ import {
 import { EvalReportPanel } from "./eval-report-panel"
 import { browserEvalConfigurationApplicationDeps } from "@/lib/ai/eval/configuration-targets"
 import {
+  EvalReviewChangedError,
   applyEvalRecommendation,
   previewConfigurationDiff,
+  projectApplicationFields,
   rollbackEvalRecommendation,
   type EvalConfigurationDiffEntry,
   type EvalConfigurationTarget,
@@ -107,6 +113,7 @@ import { ensureEvalStarterDataset } from "@/lib/ai/eval/starter-template"
 import { listRecentCalibrationRuns, type CalibrationRunRow } from "@/lib/db/calibration-runs"
 import {
   deleteExpiredEvalArtifacts,
+  loadCurrentEvalRecommendations,
   getLatestEvalConfigurationApply,
   listEvalExperiments,
   listEvalProjects,
@@ -298,6 +305,9 @@ function EvalLabWorkspaceContent({
   const [savedProjects, setSavedProjects] = useState<EvalProject[]>([])
   const [projectExperiments, setProjectExperiments] = useState<EvalExperimentRow[]>([])
   const [datasetLoading, setDatasetLoading] = useState(false)
+  const [draftRates, setDraftRates] = useState<
+    Record<string, Partial<NonNullable<EvalVariant["price"]>>>
+  >({})
   const [variants, setVariants] = useState<EvalVariant[]>([
     initialEvalVariant("variant-a", "A"),
     initialEvalVariant("variant-b", "B"),
@@ -305,19 +315,32 @@ function EvalLabWorkspaceContent({
   // A `?dataset=` link lands on the datasets tool, open on that dataset.
   const [legacyTool, setLegacyTool] = useState<LegacyTool>(initialDatasetId ? "datasets" : null)
   const [evidenceOpen, setEvidenceOpen] = useState(false)
-  const { experimentId, reportView, status: progress, pending: controlPending } = execution
+  const {
+    experimentId,
+    reportView: loadedReport,
+    status: progress,
+    pending: controlPending,
+  } = execution
+  const [invalidatedReport, setInvalidatedReport] = useState<typeof loadedReport>(null)
+  const reportView = useMemo(
+    () =>
+      loadedReport && loadedReport === invalidatedReport
+        ? { ...loadedReport, recommendation: undefined }
+        : loadedReport,
+    [invalidatedReport, loadedReport]
+  )
   const queueState = progress.state
   const [localRunError, setRunError] = useState<string | null>(null)
   const runError = localRunError ?? execution.error
   const [actionError, setActionError] = useState<string | null>(null)
   const [judgeProvider, setJudgeProvider] = useState("")
   const [judgeModel, setJudgeModel] = useState("")
-  const [judgeInputPrice, setJudgeInputPrice] = useState(0)
-  const [judgeOutputPrice, setJudgeOutputPrice] = useState(0)
+  const [judgeInputPrice, setJudgeInputPrice] = useState<number | undefined>()
+  const [judgeOutputPrice, setJudgeOutputPrice] = useState<number | undefined>()
   const [secondJudgeProvider, setSecondJudgeProvider] = useState("")
   const [secondJudgeModel, setSecondJudgeModel] = useState("")
-  const [secondJudgeInputPrice, setSecondJudgeInputPrice] = useState(0)
-  const [secondJudgeOutputPrice, setSecondJudgeOutputPrice] = useState(0)
+  const [secondJudgeInputPrice, setSecondJudgeInputPrice] = useState<number | undefined>()
+  const [secondJudgeOutputPrice, setSecondJudgeOutputPrice] = useState<number | undefined>()
   const [calibrationRuns, setCalibrationRuns] = useState<CalibrationRunRow[]>([])
   const [reportVariant, setReportVariant] = useState("")
   const [reportStatus, setReportStatus] = useState("")
@@ -326,6 +349,27 @@ function EvalLabWorkspaceContent({
     targetId: "global",
   })
   const [applicationDiff, setApplicationDiff] = useState<EvalConfigurationDiffEntry[]>([])
+  const [previewDigest, setPreviewDigest] = useState<string>()
+  useEffect(() => {
+    const prior = loadedReport?.recommendation
+    if (!experimentId || prior?.result.status !== "recommended") return
+    const invalidate = () => {
+      setInvalidatedReport(loadedReport)
+      setApplicationDiff([])
+    }
+    const subscription = liveQuery(() => loadCurrentEvalRecommendations(experimentId)).subscribe({
+      next([current]) {
+        if (
+          current?.result.status !== "recommended" ||
+          current.id !== prior.id ||
+          current.evidenceDigest !== prior.evidenceDigest
+        )
+          invalidate()
+      },
+      error: invalidate,
+    })
+    return () => subscription.unsubscribe()
+  }, [experimentId, loadedReport])
   const [application, setApplication] = useState<EvalConfigurationApplyRow | null>(null)
   const [applicationError, setApplicationError] = useState<string | null>(null)
   const [applicationPending, setApplicationPending] = useState(false)
@@ -390,10 +434,34 @@ function EvalLabWorkspaceContent({
     () => variants.map((variant) => resolveEvalVariantReadiness(variant, appSettings)),
     [appSettings, variants]
   )
-  const calibration = useMemo(
-    () => calibrationRuns.find((item) => item.judgeModel === judgeModel),
-    [calibrationRuns, judgeModel]
-  )
+  const calibration = useMemo(() => {
+    const judges = [
+      { provider: judgeProvider, model: judgeModel },
+      { provider: secondJudgeProvider, model: secondJudgeModel },
+    ]
+    const checks = judges.flatMap((judge) =>
+      LAB_JUDGE_RUBRICS.map((rule) =>
+        calibrationRuns.find(
+          (item) =>
+            item.judgeProvider === judge.provider &&
+            item.judgeModel === judge.model &&
+            item.scoringVersion === SCORING_VERSION &&
+            item.protocol === LAB_PAIR_PROTOCOL_VERSION &&
+            item.criterion === rule.criterion &&
+            item.rubric === rule.rubric
+        )
+      )
+    )
+    if (!checks.every((run): run is CalibrationRunRow => Boolean(run))) return undefined
+    return {
+      ids: checks.map((row) => row.runId),
+      scoredCount: Math.min(...checks.map((row) => row.scoredPairs ?? 0)),
+      metrics: {
+        cohenKappa: Math.min(...checks.map((row) => row.metrics.cohenKappa ?? 0)),
+        accuracy: Math.min(...checks.map((row) => row.metrics.accuracy ?? 0)),
+      },
+    }
+  }, [calibrationRuns, judgeModel, judgeProvider, secondJudgeProvider, secondJudgeModel])
 
   const project = useMemo<EvalProject>(() => {
     const calibrationStatus = evaluateJudgeCalibration({
@@ -422,7 +490,7 @@ function EvalLabWorkspaceContent({
         ...(judgeProvider ? { providerId: judgeProvider } : {}),
         ...(judgeModel ? { modelId: judgeModel } : {}),
         isLocal: judgeIsLocal,
-        ...(!judgeIsLocal
+        ...(judgeInputPrice !== undefined && judgeOutputPrice !== undefined
           ? {
               price: {
                 currency: "USD",
@@ -435,7 +503,7 @@ function EvalLabWorkspaceContent({
         ...(secondJudgeProvider ? { secondJudgeProviderId: secondJudgeProvider } : {}),
         ...(secondJudgeModel ? { secondJudgeModelId: secondJudgeModel } : {}),
         secondJudgeIsLocal,
-        ...(!secondJudgeIsLocal
+        ...(secondJudgeInputPrice !== undefined && secondJudgeOutputPrice !== undefined
           ? {
               secondJudgePrice: {
                 currency: "USD",
@@ -444,6 +512,8 @@ function EvalLabWorkspaceContent({
               },
             }
           : {}),
+        calibrationRunIds: calibration?.ids,
+        calibrationProtocol: calibration ? LAB_PAIR_PROTOCOL_VERSION : undefined,
         calibrated: Boolean(calibration) && calibrationStatus.passed,
         anchorCount: calibration?.scoredCount ?? 0,
         kappa: calibration?.metrics.cohenKappa ?? 0,
@@ -555,6 +625,7 @@ function EvalLabWorkspaceContent({
     setRetentionDays(DEFAULT_EVAL_RETENTION_DAYS)
     setBudget(DEFAULT_EVAL_BUDGET_USD)
     setDataset(null)
+    setDraftRates({})
     setVariants([initialEvalVariant("variant-a", "A"), initialEvalVariant("variant-b", "B")])
     setProjectExperiments([])
     void execution.select(null)
@@ -562,12 +633,12 @@ function EvalLabWorkspaceContent({
     setActionError(null)
     setJudgeProvider("")
     setJudgeModel("")
-    setJudgeInputPrice(0)
-    setJudgeOutputPrice(0)
+    setJudgeInputPrice(undefined)
+    setJudgeOutputPrice(undefined)
     setSecondJudgeProvider("")
     setSecondJudgeModel("")
-    setSecondJudgeInputPrice(0)
-    setSecondJudgeOutputPrice(0)
+    setSecondJudgeInputPrice(undefined)
+    setSecondJudgeOutputPrice(undefined)
     setReportVariant("")
     setReportStatus("")
     setApplicationTarget({ targetType: "default-model", targetId: "global" })
@@ -598,6 +669,7 @@ function EvalLabWorkspaceContent({
     setDescription(saved.description ?? "")
     setMode(saved.mode)
     setDataset(structuredClone(saved.dataset))
+    setDraftRates({})
     setVariants(structuredClone(saved.variants))
     setFormal(saved.decisionPolicy.formal)
     setDecisionPolicy(structuredClone(saved.decisionPolicy))
@@ -606,12 +678,12 @@ function EvalLabWorkspaceContent({
     setBudget(saved.budget.hardCap)
     setJudgeProvider(saved.judgePolicy.providerId ?? "")
     setJudgeModel(saved.judgePolicy.modelId ?? "")
-    setJudgeInputPrice(saved.judgePolicy.price?.inputPerMillion ?? 0)
-    setJudgeOutputPrice(saved.judgePolicy.price?.outputPerMillion ?? 0)
+    setJudgeInputPrice(saved.judgePolicy.price?.inputPerMillion)
+    setJudgeOutputPrice(saved.judgePolicy.price?.outputPerMillion)
     setSecondJudgeProvider(saved.judgePolicy.secondJudgeProviderId ?? "")
     setSecondJudgeModel(saved.judgePolicy.secondJudgeModelId ?? "")
-    setSecondJudgeInputPrice(saved.judgePolicy.secondJudgePrice?.inputPerMillion ?? 0)
-    setSecondJudgeOutputPrice(saved.judgePolicy.secondJudgePrice?.outputPerMillion ?? 0)
+    setSecondJudgeInputPrice(saved.judgePolicy.secondJudgePrice?.inputPerMillion)
+    setSecondJudgeOutputPrice(saved.judgePolicy.secondJudgePrice?.outputPerMillion)
     void execution.select(null)
     setProjectExperiments([])
     setRunError(null)
@@ -652,12 +724,46 @@ function EvalLabWorkspaceContent({
   }
 
   const updateVariant = (index: number, patch: Partial<EvalVariant>) => {
+    if ("modelId" in patch || "providerId" in patch) {
+      setDraftRates((current) => {
+        const next = { ...current }
+        delete next[variants[index].id]
+        return next
+      })
+    }
     setVariants((current) =>
       current.map((variant, variantIndex) => {
         if (variantIndex !== index) return variant
-        return resolveEvalVariantReadiness({ ...variant, ...patch }, appSettings)
+        return resolveEvalVariantReadiness(
+          {
+            ...variant,
+            ...patch,
+            ...(patch.capabilities ? { declaredCapabilities: patch.capabilities } : {}),
+          },
+          appSettings
+        )
       })
     )
+  }
+
+  const updatePrice = (
+    index: number,
+    field: "inputPerMillion" | "outputPerMillion",
+    raw: string
+  ) => {
+    const variant = variants[index]
+    const rates = {
+      ...(draftRates[variant.id] ?? variant.price),
+      [field]: raw === "" ? undefined : Number(raw),
+    }
+    const { inputPerMillion, outputPerMillion } = rates
+    setDraftRates((current) => ({ ...current, [variant.id]: rates }))
+    updateVariant(index, {
+      price:
+        inputPerMillion !== undefined && outputPerMillion !== undefined
+          ? { inputPerMillion, outputPerMillion, currency: "USD" }
+          : undefined,
+    })
   }
 
   const addVariant = () => {
@@ -838,10 +944,13 @@ function EvalLabWorkspaceContent({
     try {
       const dependencies = await browserEvalConfigurationApplicationDeps()
       const diff = previewConfigurationDiff(
-        await dependencies.read(target),
+        projectApplicationFields(target, await dependencies.read(target), recommendedConfiguration),
         recommendedConfiguration
       )
-      if (selectionGenerationRef.current === generation) setApplicationDiff(diff)
+      if (selectionGenerationRef.current === generation) {
+        setPreviewDigest(reportView?.recommendation?.evidenceDigest)
+        setApplicationDiff(diff)
+      }
     } catch (error) {
       if (selectionGenerationRef.current === generation) setApplicationError(errorMessage(error))
     } finally {
@@ -854,6 +963,8 @@ function EvalLabWorkspaceContent({
       !experimentId ||
       !recommendedConfiguration ||
       !applicationDiff.length ||
+      !reportView?.recommendation ||
+      reportView.recommendation.evidenceDigest !== previewDigest ||
       applicationPending
     ) {
       return
@@ -867,11 +978,17 @@ function EvalLabWorkspaceContent({
         experimentId,
         target,
         recommendedConfiguration,
-        await browserEvalConfigurationApplicationDeps()
+        await browserEvalConfigurationApplicationDeps(),
+        reportView.recommendation
       )
       if (selectionGenerationRef.current === generation) setApplication(applied)
     } catch (error) {
-      if (selectionGenerationRef.current === generation) setApplicationError(errorMessage(error))
+      if (selectionGenerationRef.current === generation) {
+        if (error instanceof EvalReviewChangedError) {
+          setApplicationDiff([])
+          setApplicationError(t("lab.review.apply.reviewChanged"))
+        } else setApplicationError(errorMessage(error))
+      }
     } finally {
       setApplicationPending(false)
     }
@@ -911,7 +1028,19 @@ function EvalLabWorkspaceContent({
           {legacyTool === "datasets" ? <EvalDashboard initialDatasetId={initialDatasetId} /> : null}
           {legacyTool === "compare" ? <RunsComparePanel /> : null}
           {legacyTool === "annotate" ? <TraceAnnotationPanel /> : null}
-          {legacyTool === "calibrate" ? <CalibrationPanel /> : null}
+          {legacyTool === "calibrate" ? (
+            <CalibrationPanel
+              judges={[
+                { providerId: judgeProvider, modelId: judgeModel },
+                { providerId: secondJudgeProvider, modelId: secondJudgeModel },
+              ].filter((judge) => judge.providerId && judge.modelId)}
+              onCalibrated={() =>
+                void listRecentCalibrationRuns()
+                  .then(setCalibrationRuns)
+                  .catch((error) => setActionError(errorMessage(error)))
+              }
+            />
+          ) : null}
         </div>
       </div>
     )
@@ -1229,7 +1358,9 @@ function EvalLabWorkspaceContent({
                             const providerId = event.target.value
                             updateVariant(index, {
                               providerId,
-                              ...(providerId === variant.providerId ? {} : { modelId: "" }),
+                              ...(providerId === variant.providerId
+                                ? {}
+                                : { modelId: "", price: undefined }),
                             })
                           }}
                           placeholder={t("lab.variants.providerPlaceholder")}
@@ -1242,7 +1373,7 @@ function EvalLabWorkspaceContent({
                           list={`${variant.id}-model-ids`}
                           value={variant.modelId}
                           onChange={(event) =>
-                            updateVariant(index, { modelId: event.target.value })
+                            updateVariant(index, { modelId: event.target.value, price: undefined })
                           }
                           placeholder={t("lab.variants.modelPlaceholder")}
                         />
@@ -1316,7 +1447,7 @@ function EvalLabWorkspaceContent({
                       ) : null}
                     </>
                   ) : null}
-                  <div className="flex items-center justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+                  <Surface className="flex items-center justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
                     <div>
                       <p className="text-sm font-medium">{t("lab.variants.local")}</p>
                       <p className="text-xs text-muted-foreground">{t("lab.variants.localHint")}</p>
@@ -1326,55 +1457,43 @@ function EvalLabWorkspaceContent({
                         ? t("lab.variants.localConfirmed")
                         : t("lab.variants.cloudOrUnverified")}
                     </Badge>
-                  </div>
-                  {!variant.isLocal ? (
-                    <div className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3 sm:grid-cols-2">
-                      <div className="grid gap-2">
-                        <Label htmlFor={`${variant.id}-input-price`}>
-                          {t("lab.variants.inputPrice")}
-                        </Label>
-                        <Input
-                          id={`${variant.id}-input-price`}
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={variant.price?.inputPerMillion ?? ""}
-                          onChange={(event) =>
-                            updateVariant(index, {
-                              price: {
-                                inputPerMillion: Number(event.target.value),
-                                outputPerMillion: variant.price?.outputPerMillion ?? 0,
-                                currency: "USD",
-                              },
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor={`${variant.id}-output-price`}>
-                          {t("lab.variants.outputPrice")}
-                        </Label>
-                        <Input
-                          id={`${variant.id}-output-price`}
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={variant.price?.outputPerMillion ?? ""}
-                          onChange={(event) =>
-                            updateVariant(index, {
-                              price: {
-                                inputPerMillion: variant.price?.inputPerMillion ?? 0,
-                                outputPerMillion: Number(event.target.value),
-                                currency: "USD",
-                              },
-                            })
-                          }
-                        />
-                      </div>
+                  </Surface>
+
+                  <Surface className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3 sm:grid-cols-2">
+                    <div className="grid gap-2">
+                      <Label htmlFor={`${variant.id}-input-price`}>
+                        {t("lab.variants.inputPrice")}
+                      </Label>
+                      <Input
+                        id={`${variant.id}-input-price`}
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={(draftRates[variant.id] ?? variant.price)?.inputPerMillion ?? ""}
+                        onChange={(event) =>
+                          updatePrice(index, "inputPerMillion", event.target.value)
+                        }
+                      />
                     </div>
-                  ) : null}
+                    <div className="grid gap-2">
+                      <Label htmlFor={`${variant.id}-output-price`}>
+                        {t("lab.variants.outputPrice")}
+                      </Label>
+                      <Input
+                        id={`${variant.id}-output-price`}
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={(draftRates[variant.id] ?? variant.price)?.outputPerMillion ?? ""}
+                        onChange={(event) =>
+                          updatePrice(index, "outputPerMillion", event.target.value)
+                        }
+                      />
+                    </div>
+                  </Surface>
+
                   {mode === "model" ? (
-                    <div className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+                    <Surface className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
                       <div>
                         <p className="text-sm font-medium">{t("lab.variants.inference")}</p>
                         <p className="text-xs text-muted-foreground">
@@ -1472,9 +1591,9 @@ function EvalLabWorkspaceContent({
                           placeholder={t("lab.variants.systemPromptPlaceholder")}
                         />
                       </div>
-                    </div>
+                    </Surface>
                   ) : null}
-                  <div className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3">
+                  <Surface className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3">
                     <div>
                       <p className="text-sm font-medium">{t("lab.variants.capabilities")}</p>
                       <p className="text-xs text-muted-foreground">
@@ -1502,8 +1621,15 @@ function EvalLabWorkspaceContent({
                               onCheckedChange={(enabled) =>
                                 updateVariant(index, {
                                   capabilities: enabled
-                                    ? [...new Set([...variant.capabilities, capability])]
-                                    : variant.capabilities.filter((item) => item !== capability),
+                                    ? [
+                                        ...new Set([
+                                          ...(variant.declaredCapabilities ?? variant.capabilities),
+                                          capability,
+                                        ]),
+                                      ]
+                                    : (variant.declaredCapabilities ?? variant.capabilities).filter(
+                                        (item) => item !== capability
+                                      ),
                                 })
                               }
                               aria-label={t(`lab.variants.capability.${capability}`)}
@@ -1512,7 +1638,7 @@ function EvalLabWorkspaceContent({
                         )
                       })}
                     </div>
-                  </div>
+                  </Surface>
                 </CardContent>
               </Card>
             ))}
@@ -1538,7 +1664,7 @@ function EvalLabWorkspaceContent({
               <CardDescription>{t("lab.scoring.policyHint")}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
+              <Surface className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
                 <div>
                   <p className="text-sm font-medium">{t("lab.scoring.formal")}</p>
                   <p className="text-xs text-muted-foreground">{t("lab.scoring.formalHint")}</p>
@@ -1548,7 +1674,7 @@ function EvalLabWorkspaceContent({
                   onCheckedChange={setFormal}
                   aria-label={t("lab.scoring.formal")}
                 />
-              </div>
+              </Surface>
               <div className="grid gap-2">
                 <Label htmlFor="eval-budget">{t("lab.scoring.budget")}</Label>
                 <Input
@@ -1560,7 +1686,7 @@ function EvalLabWorkspaceContent({
                 />
               </div>
               {formal ? (
-                <div className="grid gap-4 rounded-lg border border-transparent bg-muted/50 p-4">
+                <Surface className="grid gap-4 rounded-lg border border-transparent bg-muted/50 p-4">
                   <div className="grid gap-2 sm:grid-cols-2">
                     <div className="grid gap-2">
                       <Label htmlFor="eval-judge-provider">{t("lab.scoring.judgeProvider")}</Label>
@@ -1570,7 +1696,11 @@ function EvalLabWorkspaceContent({
                         value={judgeProvider}
                         onChange={(event) => {
                           const providerId = event.target.value
-                          if (providerId !== judgeProvider) setJudgeModel("")
+                          if (providerId !== judgeProvider) {
+                            setJudgeModel("")
+                            setJudgeInputPrice(undefined)
+                            setJudgeOutputPrice(undefined)
+                          }
                           setJudgeProvider(providerId)
                         }}
                       />
@@ -1581,7 +1711,11 @@ function EvalLabWorkspaceContent({
                         id="eval-judge-model"
                         list="eval-judge-models"
                         value={judgeModel}
-                        onChange={(event) => setJudgeModel(event.target.value)}
+                        onChange={(event) => {
+                          setJudgeModel(event.target.value)
+                          setJudgeInputPrice(undefined)
+                          setJudgeOutputPrice(undefined)
+                        }}
                       />
                       <datalist id="eval-judge-models">
                         {modelOptions
@@ -1596,44 +1730,52 @@ function EvalLabWorkspaceContent({
                       </datalist>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
+                  <Surface className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
                     <span className="text-sm font-medium">{t("lab.scoring.judgeLocal")}</span>
                     <Badge variant={judgeIsLocal ? "default" : "secondary"}>
                       {judgeIsLocal
                         ? t("lab.variants.localConfirmed")
                         : t("lab.variants.cloudOrUnverified")}
                     </Badge>
-                  </div>
-                  {!judgeIsLocal ? (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="grid gap-2">
-                        <Label htmlFor="eval-judge-input-price">
-                          {t("lab.scoring.judgeInputPrice")}
-                        </Label>
-                        <Input
-                          id="eval-judge-input-price"
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={judgeInputPrice}
-                          onChange={(event) => setJudgeInputPrice(Number(event.target.value))}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="eval-judge-output-price">
-                          {t("lab.scoring.judgeOutputPrice")}
-                        </Label>
-                        <Input
-                          id="eval-judge-output-price"
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={judgeOutputPrice}
-                          onChange={(event) => setJudgeOutputPrice(Number(event.target.value))}
-                        />
-                      </div>
+                  </Surface>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="grid gap-2">
+                      <Label htmlFor="eval-judge-input-price">
+                        {t("lab.scoring.judgeInputPrice")}
+                      </Label>
+                      <Input
+                        id="eval-judge-input-price"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={judgeInputPrice ?? ""}
+                        onChange={(event) =>
+                          setJudgeInputPrice(
+                            event.target.value === "" ? undefined : Number(event.target.value)
+                          )
+                        }
+                      />
                     </div>
-                  ) : null}
+                    <div className="grid gap-2">
+                      <Label htmlFor="eval-judge-output-price">
+                        {t("lab.scoring.judgeOutputPrice")}
+                      </Label>
+                      <Input
+                        id="eval-judge-output-price"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={judgeOutputPrice ?? ""}
+                        onChange={(event) =>
+                          setJudgeOutputPrice(
+                            event.target.value === "" ? undefined : Number(event.target.value)
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+
                   <div className="grid gap-2 sm:grid-cols-2">
                     <div className="grid gap-2">
                       <Label htmlFor="eval-second-judge-provider">
@@ -1645,7 +1787,11 @@ function EvalLabWorkspaceContent({
                         value={secondJudgeProvider}
                         onChange={(event) => {
                           const providerId = event.target.value
-                          if (providerId !== secondJudgeProvider) setSecondJudgeModel("")
+                          if (providerId !== secondJudgeProvider) {
+                            setSecondJudgeModel("")
+                            setSecondJudgeInputPrice(undefined)
+                            setSecondJudgeOutputPrice(undefined)
+                          }
                           setSecondJudgeProvider(providerId)
                         }}
                       />
@@ -1658,7 +1804,11 @@ function EvalLabWorkspaceContent({
                         id="eval-second-judge-model"
                         list="eval-second-judge-models"
                         value={secondJudgeModel}
-                        onChange={(event) => setSecondJudgeModel(event.target.value)}
+                        onChange={(event) => {
+                          setSecondJudgeModel(event.target.value)
+                          setSecondJudgeInputPrice(undefined)
+                          setSecondJudgeOutputPrice(undefined)
+                        }}
                       />
                       <datalist id="eval-second-judge-models">
                         {modelOptions
@@ -1676,49 +1826,57 @@ function EvalLabWorkspaceContent({
                       </datalist>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
+                  <Surface className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
                     <span className="text-sm font-medium">{t("lab.scoring.secondJudgeLocal")}</span>
                     <Badge variant={secondJudgeIsLocal ? "default" : "secondary"}>
                       {secondJudgeIsLocal
                         ? t("lab.variants.localConfirmed")
                         : t("lab.variants.cloudOrUnverified")}
                     </Badge>
-                  </div>
-                  {!secondJudgeIsLocal ? (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="grid gap-2">
-                        <Label htmlFor="eval-second-judge-input-price">
-                          {t("lab.scoring.secondJudgeInputPrice")}
-                        </Label>
-                        <Input
-                          id="eval-second-judge-input-price"
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={secondJudgeInputPrice}
-                          onChange={(event) => setSecondJudgeInputPrice(Number(event.target.value))}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="eval-second-judge-output-price">
-                          {t("lab.scoring.secondJudgeOutputPrice")}
-                        </Label>
-                        <Input
-                          id="eval-second-judge-output-price"
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={secondJudgeOutputPrice}
-                          onChange={(event) =>
-                            setSecondJudgeOutputPrice(Number(event.target.value))
-                          }
-                        />
-                      </div>
+                  </Surface>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="grid gap-2">
+                      <Label htmlFor="eval-second-judge-input-price">
+                        {t("lab.scoring.secondJudgeInputPrice")}
+                      </Label>
+                      <Input
+                        id="eval-second-judge-input-price"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={secondJudgeInputPrice ?? ""}
+                        onChange={(event) =>
+                          setSecondJudgeInputPrice(
+                            event.target.value === "" ? undefined : Number(event.target.value)
+                          )
+                        }
+                      />
                     </div>
-                  ) : null}
+                    <div className="grid gap-2">
+                      <Label htmlFor="eval-second-judge-output-price">
+                        {t("lab.scoring.secondJudgeOutputPrice")}
+                      </Label>
+                      <Input
+                        id="eval-second-judge-output-price"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={secondJudgeOutputPrice ?? ""}
+                        onChange={(event) =>
+                          setSecondJudgeOutputPrice(
+                            event.target.value === "" ? undefined : Number(event.target.value)
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={calibration ? "default" : "secondary"}>
-                      {calibration ? t("lab.scoring.calibrated") : t("lab.scoring.notCalibrated")}
+                    <Badge variant={project.judgePolicy.calibrated ? "default" : "secondary"}>
+                      {project.judgePolicy.calibrated
+                        ? t("lab.scoring.calibrated")
+                        : t("lab.scoring.notCalibrated")}
                     </Badge>
                     {calibration ? (
                       <span className="text-xs text-muted-foreground">
@@ -1733,7 +1891,7 @@ function EvalLabWorkspaceContent({
                       {t("lab.scoring.openCalibration")}
                     </Button>
                   </div>
-                </div>
+                </Surface>
               ) : null}
             </CardContent>
           </Card>
@@ -1763,7 +1921,7 @@ function EvalLabWorkspaceContent({
             </CardHeader>
             <CardContent className="space-y-3">
               {decisionPolicy.dimensions.map((dimension, index) => (
-                <div
+                <Surface
                   key={`dimension-${index}`}
                   className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3 sm:grid-cols-[1fr_10rem_8rem_auto] sm:items-end"
                 >
@@ -1851,7 +2009,7 @@ function EvalLabWorkspaceContent({
                   >
                     <Trash2Icon />
                   </Button>
-                </div>
+                </Surface>
               ))}
             </CardContent>
           </Card>
@@ -1884,7 +2042,7 @@ function EvalLabWorkspaceContent({
                 <p className="text-sm text-muted-foreground">{t("lab.scoring.noConstraints")}</p>
               ) : null}
               {decisionPolicy.constraints.map((constraint, index) => (
-                <div
+                <Surface
                   key={`constraint-${index}`}
                   className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3 sm:grid-cols-[1fr_10rem_8rem_auto] sm:items-end"
                 >
@@ -1970,7 +2128,7 @@ function EvalLabWorkspaceContent({
                   >
                     <Trash2Icon />
                   </Button>
-                </div>
+                </Surface>
               ))}
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="grid gap-2">
@@ -2036,7 +2194,7 @@ function EvalLabWorkspaceContent({
           </Alert>
           <div className="space-y-2">
             {preflight.issues.map((issue, index) => (
-              <div
+              <Surface
                 key={`${issue.code}-${issue.variantId ?? index}`}
                 data-testid="preflight-issue"
                 className="flex items-start gap-3 rounded-lg border border-transparent bg-muted/50 p-3"
@@ -2045,7 +2203,7 @@ function EvalLabWorkspaceContent({
                   {issue.code}
                 </Badge>
                 <p className="text-sm text-muted-foreground">{issue.message}</p>
-              </div>
+              </Surface>
             ))}
           </div>
         </div>
@@ -2234,13 +2392,17 @@ function EvalLabWorkspaceContent({
                 : t("lab.review.noConclusionHint")}
           </AlertDescription>
         </Alert>
-        {reportView && experimentId ? (
+        {reportView?.totalSamples && reportView.totalSamples > reportView.cases.length ? (
+          <Button onClick={() => void execution.refreshReport(Number.POSITIVE_INFINITY)}>
+            {t("annotate.nextPage")} · {reportView.cases.length} / {reportView.totalSamples}
+          </Button>
+        ) : reportView && experimentId ? (
           <BlindReviewPanel
             experimentId={experimentId}
             cases={reportView.cases}
             service={execution.reviewService}
             seed={reportView.experiment.manifest.randomSeed}
-            onRecommendationChanged={execution.refreshReport}
+            onRecommendationChanged={() => execution.refreshReport(Number.POSITIVE_INFINITY)}
           />
         ) : null}
         {recommendation?.status === "recommended" ? (
@@ -2339,7 +2501,7 @@ function EvalLabWorkspaceContent({
                 </Alert>
               ) : null}
               {applicationDiff.length ? (
-                <div className="overflow-hidden rounded-lg border border-transparent bg-muted/50">
+                <Surface className="overflow-hidden rounded-lg border border-transparent bg-muted/50">
                   <Table className="text-sm">
                     <TableHeader>
                       <TableRow className="text-muted-foreground hover:bg-transparent">
@@ -2362,7 +2524,7 @@ function EvalLabWorkspaceContent({
                       ))}
                     </TableBody>
                   </Table>
-                </div>
+                </Surface>
               ) : null}
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -2375,7 +2537,12 @@ function EvalLabWorkspaceContent({
                   {t("lab.review.apply.preview")}
                 </Button>
                 <Button
-                  disabled={applicationPending || !applicationDiff.length || Boolean(application)}
+                  disabled={
+                    applicationPending ||
+                    !applicationDiff.length ||
+                    Boolean(application) ||
+                    reportView?.recommendation?.evidenceDigest !== previewDigest
+                  }
                   onClick={() => void applyRecommendation()}
                 >
                   {t("lab.review.apply.confirm")}

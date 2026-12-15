@@ -1,6 +1,8 @@
 import { liveQuery } from "dexie"
 import {
   deterministicScorers,
+  LAB_JUDGE_RUBRICS,
+  PAIR_JUDGE_SYSTEM,
   SCORING_VERSION,
   type EvalProject,
   type EvalExperimentState,
@@ -11,7 +13,11 @@ import {
 import type { AppSettings } from "@cognia/agent-config-types"
 import { APP_VERSION } from "@/lib/app-version"
 import { getDb } from "@/lib/db/schema"
-import { recoverInterruptedEvalWork, type EvalPersistenceScope } from "@/lib/db/eval-lab"
+import {
+  loadCurrentEvalRecommendations,
+  recoverInterruptedEvalWork,
+  type EvalPersistenceScope,
+} from "@/lib/db/eval-lab"
 import {
   getActiveRuntimeTargetContext,
   subscribeRuntimeTargetContext,
@@ -23,7 +29,7 @@ import { useAccountStore } from "@/stores/account/account-store"
 import { loadOrCreateEvalArtifactKey, decryptEvalArtifact } from "./artifact-crypto"
 import { createBrowserEvalOrchestrator, type EvalExecutedTaskArtifacts } from "./browser-execution"
 import type { DurableEvalOrchestrator } from "./orchestrator"
-import { EvalProjectService } from "./project-service"
+import { EvalProjectService, digestEvalDependency } from "./project-service"
 import { checkEvalEnvironmentCompatibility } from "./environment-preflight"
 import { loadEvalAppSettings } from "./runtime-context"
 import { loadEvalReportView } from "./report-view"
@@ -259,9 +265,31 @@ export class EvalExecutionRuntime {
       }
       const experiment = await this.projectService.start(project.id, {
         appVersion: APP_VERSION,
-        scorerVersions: Object.fromEntries(
-          deterministicScorers().map((scorer) => [scorer.id, String(SCORING_VERSION)])
-        ),
+        scorerVersions: {
+          ...Object.fromEntries(
+            deterministicScorers().map((scorer) => [scorer.id, String(SCORING_VERSION)])
+          ),
+          ...(project.judgePolicy.enabled
+            ? Object.fromEntries(
+                await Promise.all(
+                  [
+                    ...LAB_JUDGE_RUBRICS,
+                    ...["faithfulness", "answer-relevancy", "context-precision"].map((metric) => ({
+                      id: "rag-" + metric,
+                    })),
+                  ].map(async (definition) => [
+                    definition.id,
+                    await digestEvalDependency({
+                      version: SCORING_VERSION,
+                      definition,
+                      pairSystem: project.decisionPolicy.formal ? PAIR_JUDGE_SYSTEM : undefined,
+                      judges: project.judgePolicy,
+                    }),
+                  ])
+                )
+              )
+            : {}),
+        },
         randomSeed: options.randomSeed ?? crypto.getRandomValues(new Uint32Array(1))[0],
         environmentCompatibility: environment,
         executionProtocol:
@@ -381,27 +409,31 @@ export class EvalExecutionRuntime {
     }
   }
 
-  async report(id: string): Promise<EvalReportView> {
+  async report(id: string, limit?: number): Promise<EvalReportView> {
     const key = await this.artifactKey()
     this.assertActive()
     const db = this.options.db
-    const report = await loadEvalReportView(id, key, {
-      loadExperiment: (id) => db.evalExperiments.get(id),
-      loadTasks: (id) => db.evalTasks.where("experimentId").equals(id).toArray(),
-      loadSamples: (id) => db.evalSamples.where("experimentId").equals(id).toArray(),
-      loadScores: (id) => db.evalScores.where("experimentId").equals(id).toArray(),
-      loadRecommendations: (id) =>
-        db.evalRecommendations.where("experimentId").equals(id).toArray(),
-      decryptArtifact: async <T>(
-        key: Uint8Array,
-        envelope: Parameters<typeof decryptEvalArtifact>[1]
-      ) => {
-        this.assertActive()
-        const result = await decryptEvalArtifact<T>(key, envelope)
-        this.assertActive()
-        return result
+    const report = await loadEvalReportView(
+      id,
+      key,
+      {
+        loadExperiment: (id) => db.evalExperiments.get(id),
+        loadTasks: (id) => db.evalTasks.where("experimentId").equals(id).toArray(),
+        loadSamples: (id) => db.evalSamples.where("experimentId").equals(id).toArray(),
+        loadScores: (id) => db.evalScores.where("experimentId").equals(id).toArray(),
+        loadRecommendations: (id) => loadCurrentEvalRecommendations(id, db),
+        decryptArtifact: async <T>(
+          key: Uint8Array,
+          envelope: Parameters<typeof decryptEvalArtifact>[1]
+        ) => {
+          this.assertActive()
+          const result = await decryptEvalArtifact<T>(key, envelope)
+          this.assertActive()
+          return result
+        },
       },
-    })
+      limit
+    )
     this.assertActive()
     return report
   }

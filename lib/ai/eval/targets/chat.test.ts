@@ -50,6 +50,7 @@ it("keeps source visibility when a child sample outlives its transient source", 
     { sessionId: "private-source" },
   ])
   expect(filtered.output).toContain("[Withheld: personal content of")
+  expect(filtered.evidenceWithheld).toBe(true)
   expect(JSON.stringify(filtered)).not.toMatch(/PRIVATE|PrivateTool/)
   expect(await personalEvalSampleForRun(filtered)).toEqual(filtered)
   const publicSample = assembleSampleFromSpans([], { output: "public output" })
@@ -400,6 +401,43 @@ describe("createChatTarget", () => {
     expect(cleanupSession).toHaveBeenCalledWith("eval-session")
   })
 
+  it("does not treat missing traces as proof that the agent never called a tool", async () => {
+    const target = createChatTarget(
+      { label: "agent", model: "x" },
+      {
+        runTurn: async () => ({ text: "answer", sessionId: "s" }),
+        fetchSpans: async () => [],
+        isToolCapable: () => true,
+      }
+    )
+    const task = { ...makeCase(), reference: { expectedTools: [] } }
+    await expect(target.run(task)).resolves.toMatchObject({
+      executionStatus: "failed",
+      evidenceWithheld: true,
+      error: expect.stringMatching(/trace/i),
+    })
+    await expect(target.run(makeCase())).resolves.toMatchObject({
+      executionStatus: "completed",
+      output: "answer",
+    })
+  })
+
+  it("uses captured tool names when the trace sink did not persist tool spans", async () => {
+    const target = createChatTarget(
+      { label: "agent", model: "x" },
+      {
+        runTurn: async () => ({ text: "answer", sessionId: "s", toolNames: ["Read", "Read"] }),
+        fetchSpans: async () => [],
+        isToolCapable: () => true,
+      }
+    )
+    const sample = await target.run({ ...makeCase(), reference: { expectedTools: [] } })
+    expect(sample.toolCalls).toEqual(
+      [0, 1].map((index) => ({ index, name: "Read", args: {}, argsKnown: false }))
+    )
+    expect(sample.stepCount).toBe(2)
+  })
+
   it("marks the sample degraded when the run is not tool-capable", async () => {
     const target = createChatTarget(
       { label: "web", model: "x" },
@@ -429,6 +467,27 @@ describe("createChatTarget", () => {
     expect(seen.prompt).toBe("USER: EARLIER\n\nNOW")
   })
 
+  it("includes the question with assets from the editor", async () => {
+    const runTurn = jest.fn(async () => ({ text: "ok", sessionId: "s" }))
+    const target = createChatTarget(
+      { label: "vision", model: "x" },
+      {
+        runTurn,
+        resolveAsset: async () => ({ data: "data", mediaType: "image/png" }),
+        fetchSpans: async () => [],
+        isToolCapable: () => true,
+      }
+    )
+    await target.run({
+      ...makeCase("Describe"),
+      contentParts: [{ type: "asset", assetId: "a", mediaType: "image/png", privacy: "scanned" }],
+    })
+    expect(runTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: [{ type: "text", text: "Describe" }, expect.objectContaining({ type: "image" })],
+      })
+    )
+  })
   it("preserves ordered multimodal parts through the existing chat transport", async () => {
     const runTurn = jest.fn(async () => ({ text: "ok", sessionId: "s" }))
     const target = createChatTarget(

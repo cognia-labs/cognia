@@ -12,9 +12,11 @@ import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 import { getDataset, listCases } from "@/lib/db/eval-datasets"
 import { saveRun } from "@/lib/db/eval-runs"
-import { snapshotVersion } from "@/lib/db/eval-dataset-versions"
+import { freezeDataset, snapshotVersion } from "@/lib/db/eval-dataset-versions"
 import { saveCaseResult } from "@/lib/db/eval-run-cases"
+import { resolveModelPricing } from "@cognia/provider-core/providers/model-pricing"
 import { deterministicScorers, llmScorers } from "@cognia/eval-core"
+import type { UsageDelta } from "@/lib/ai/llm-client-contract"
 import { resolveEvalSettings } from "./settings"
 import { defaultChatTargetDeps } from "./targets/chat"
 import { defaultTeamTargetDeps } from "./targets/team-default-deps"
@@ -53,16 +55,46 @@ export interface ConfiguredRunDepsResult {
  * (+ optional cross-model judge) scorer set.
  */
 export function buildConfiguredRunDeps(args: BrowserRunDepsArgs): ConfiguredRunDepsResult {
-  const client = args.forceDeterministic
-    ? null
-    : buildRendererLlmClient({
-        session: args.session ?? null,
-        appSettings: args.appSettings,
-        featureId: "eval-judge",
-        ...(args.judgeModel ? { modelOverride: args.judgeModel } : {}),
-      })
+  const settings = resolveEvalSettings(args.appSettings)
+  const judgeModel = args.judgeModel ?? settings.judgeModel
+  const client =
+    args.forceDeterministic || settings.deterministicOnly
+      ? null
+      : buildRendererLlmClient({
+          session: args.session ?? null,
+          appSettings: args.appSettings,
+          featureId: "eval-judge",
+          ...(judgeModel ? { modelOverride: judgeModel } : {}),
+        })
+  const pricing =
+    client?.provider && client.model
+      ? resolveModelPricing(client.provider, client.model, {
+          providerSettings: args.appSettings?.providerSettings,
+          customProviders: args.appSettings?.customProviders,
+        })
+      : null
+  function priceUsage(usage: UsageDelta) {
+    if (
+      usage.incomplete ||
+      pricing?.promptPer1M === undefined ||
+      pricing.completionPer1M === undefined ||
+      (usage.cacheReadTokens && pricing.cachedInputPer1M === undefined) ||
+      (usage.cacheCreationTokens && pricing.cacheCreationPer1M === undefined)
+    )
+      return undefined
+    return (
+      ((usage.noCacheTokens ?? usage.inputTokens) * pricing.promptPer1M +
+        usage.outputTokens * pricing.completionPer1M +
+        usage.cacheReadTokens * (pricing.cachedInputPer1M ?? 0) +
+        usage.cacheCreationTokens * (pricing.cacheCreationPer1M ?? 0)) /
+      1_000_000
+    )
+  }
   const allScorers = client
-    ? [...deterministicScorers(), ...llmScorers({ client })]
+    ? [
+        ...deterministicScorers(),
+        ...llmScorers({ client: { complete: client.complete.bind(client), priceUsage } }),
+      ]
     : deterministicScorers()
 
   const targetDeps = {
@@ -78,13 +110,15 @@ export function buildConfiguredRunDeps(args: BrowserRunDepsArgs): ConfiguredRunD
       loadDataset: getDataset,
       loadCases: listCases,
       snapshot: snapshotVersion,
+      freezeDataset,
+      ...(client && (client.model || judgeModel) ? { judgeModel: client.model ?? judgeModel } : {}),
       buildTarget: (spec) => createTargetFromSpec(spec, targetDeps),
       allScorers,
       saveRun,
       saveCaseResult,
       now: () => Date.now(),
       newRunId: newEvalRunId,
-      maxStoredOutputChars: resolveEvalSettings(args.appSettings).maxStoredOutputChars,
+      maxStoredOutputChars: settings.maxStoredOutputChars,
     },
   }
 }

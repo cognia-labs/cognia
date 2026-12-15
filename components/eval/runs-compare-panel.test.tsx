@@ -50,6 +50,7 @@ describe("RunsComparePanel", () => {
     render(<RunsComparePanel />)
     expect(comparisonProps).toHaveBeenCalledWith(
       expect.objectContaining({
+        inputDigests: { c1: expect.any(String), c2: expect.any(String) },
         inputsByCase: { c1: "first prompt", c2: "second prompt" },
       })
     )

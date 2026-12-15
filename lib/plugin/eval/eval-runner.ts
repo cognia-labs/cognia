@@ -30,6 +30,10 @@ export interface EvalMatcher {
   equals?: unknown
   /** RegExp source tested against the stringified value. */
   regex?: string
+  /** JSON pointers that must still be present. Explicit null is allowed. */
+  requiredFields?: string[]
+  /** JSON pointers that must still have a value (including zero or false). */
+  nonEmptyFields?: string[]
 }
 
 /** A matcher, or a bare primitive shorthand for `{ equals: <primitive> }`. */
@@ -75,7 +79,15 @@ export interface EvalResult {
 // ---------------------------------------------------------------------------
 
 function isMatcher(v: EvalFieldExpect): v is EvalMatcher {
-  return typeof v === "object" && v !== null && ("includes" in v || "equals" in v || "regex" in v)
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    ("includes" in v ||
+      "equals" in v ||
+      "regex" in v ||
+      "requiredFields" in v ||
+      "nonEmptyFields" in v)
+  )
 }
 
 function stringify(value: unknown): string {
@@ -108,6 +120,27 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return false
 }
 
+// Keep this runner usable by the offline CLI without importing integration storage.
+// Only own JSON properties and canonical array indices are fields.
+function lostFields(value: unknown, pointers: string[], requireValue: boolean): string[] {
+  return pointers.filter((path) => {
+    let field = value
+    for (const token of path.slice(1).split("/")) {
+      const key = token.replaceAll("~1", "/").replaceAll("~0", "~")
+      if (!field || typeof field !== "object" || !Object.hasOwn(field, key)) return true
+      if (Array.isArray(field) && !/^(0|[1-9][0-9]*)$/.test(key)) return true
+      field = (field as Record<string, unknown>)[key]
+    }
+    return (
+      field === undefined ||
+      (requireValue &&
+        (field === null ||
+          (typeof field === "string" && !field.trim()) ||
+          (typeof field === "object" && Object.keys(field).length === 0)))
+    )
+  })
+}
+
 /**
  * Test a single value against an expectation. Returns null on success, or a
  * human-readable failure description.
@@ -121,6 +154,13 @@ export function matchField(
     return deepEqual(actual, expected)
       ? null
       : `${label}: expected ${stringify(expected)}, got ${stringify(actual)}`
+  }
+  if (expected.requiredFields || expected.nonEmptyFields) {
+    const lost = new Set([
+      ...lostFields(actual, expected.requiredFields ?? [], false),
+      ...lostFields(actual, expected.nonEmptyFields ?? [], true),
+    ])
+    if (lost.size) return `${label}: fields lost: ${[...lost].join(", ")}`
   }
   if (expected.includes !== undefined) {
     if (!stringify(actual).includes(expected.includes)) {
@@ -196,12 +236,34 @@ export function parseEvalSuite(doc: unknown): EvalSuite {
     if (typeof c.expect !== "object" || c.expect === null) {
       throw new Error(`evals[${i}].expect is required`)
     }
+    const expect = c.expect as EvalExpect
+    for (const [key, matcher] of [
+      ["output", expect.output],
+      ...Object.entries(expect.withArgs ?? {}).map(([key, v]) => [`withArgs.${key}`, v] as const),
+    ] as const) {
+      if (!matcher || typeof matcher !== "object") continue
+      for (const field of ["requiredFields", "nonEmptyFields"] as const) {
+        const paths = matcher[field]
+        if (
+          paths !== undefined &&
+          (!Array.isArray(paths) ||
+            !paths.length ||
+            paths.some(
+              (path) => typeof path !== "string" || !path.startsWith("/") || /~(?![01])/.test(path)
+            ))
+        ) {
+          throw new Error(
+            `evals[${i}].expect.${key}.${field} requires a nonempty list of JSON field pointers`
+          )
+        }
+      }
+    }
     return {
       name: c.name,
       prompt: c.prompt,
       config: (c.config as Record<string, unknown> | undefined) ?? undefined,
       args: (c.args as Record<string, unknown> | undefined) ?? undefined,
-      expect: c.expect as EvalExpect,
+      expect,
     } satisfies EvalCase
   })
   return { evals }

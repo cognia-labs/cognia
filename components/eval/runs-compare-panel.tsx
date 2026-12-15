@@ -9,6 +9,7 @@ import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { GitCompareIcon } from "lucide-react"
 import { useEvalCases, useRecentRuns } from "@/hooks/eval/use-eval-data"
+import { hashCases } from "@/lib/db/eval-dataset-versions"
 import { RunComparisonView } from "./run-comparison-view"
 
 export function RunsComparePanel() {
@@ -18,6 +19,10 @@ export function RunsComparePanel() {
   // raw `evc_imp_…` id — the prop existed but only a Storybook story passed it.
   const datasetId = runs[0]?.datasetId
   const cases = useEvalCases(datasetId)
+  const inputDigests = useMemo(
+    () => Object.fromEntries(cases.map((row) => [row.id, hashCases([row])])),
+    [cases]
+  )
   const inputsByCase = useMemo(() => Object.fromEntries(cases.map((c) => [c.id, c.input])), [cases])
 
   return (
@@ -35,7 +40,7 @@ export function RunsComparePanel() {
       {runs.length === 0 ? (
         <p className="text-muted-foreground text-sm">{t("runs.empty")}</p>
       ) : (
-        <RunComparisonView runs={runs} inputsByCase={inputsByCase} />
+        <RunComparisonView runs={runs} inputsByCase={inputsByCase} inputDigests={inputDigests} />
       )}
     </div>
   )

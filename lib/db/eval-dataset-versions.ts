@@ -15,7 +15,7 @@
 import type { EvalDatasetVersion } from "@/types/eval/version"
 import type { EvalCase } from "@/types/eval/eval"
 import { getDb } from "./schema"
-import { getDataset, listCases } from "./eval-datasets"
+import { listCases, reconcileAssetReferences } from "./eval-datasets"
 
 function versionId(): string {
   return "evdv_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
@@ -45,29 +45,39 @@ export function hashCases(cases: EvalCase[]): string {
  * for the current `version`, it is returned instead of creating a duplicate.
  */
 export async function snapshotVersion(datasetId: string): Promise<EvalDatasetVersion> {
-  const ds = await getDataset(datasetId)
-  if (!ds) throw new Error(`snapshotVersion: dataset "${datasetId}" not found`)
-  const cases = await listCases(datasetId)
-  const casesHash = hashCases(cases)
-  const existing = await getDb()
-    .evalDatasetVersions.where("[datasetId+version]")
-    .equals([datasetId, ds.version])
-    .toArray()
-  const dup = existing.find((v) => v.casesHash === casesHash)
-  if (dup) return dup
-  const row: EvalDatasetVersion = {
-    id: versionId(),
-    datasetId,
-    version: ds.version,
-    // Ids, not full copies — see the type's docblock. The hash still pins the
-    // CONTENT, so an edit that leaves the id set unchanged still yields a new
-    // snapshot.
-    caseIds: cases.map((c) => c.id),
-    casesHash,
-    createdAt: Date.now(),
-  }
-  await getDb().evalDatasetVersions.put(row)
-  return row
+  return (await freezeDataset(datasetId)).version
+}
+
+/** One transaction pins the dataset gate, case content and version for the executor. */
+export async function freezeDataset(datasetId: string) {
+  const db = getDb()
+  return db.transaction("rw", [db.evalDatasets, db.evalCases, db.evalDatasetVersions], async () => {
+    const ds = await db.evalDatasets.get(datasetId)
+    if (!ds) throw new Error(`snapshotVersion: dataset "${datasetId}" not found`)
+    const cases = await listCases(datasetId, db)
+    const casesHash = hashCases(cases)
+    const existing = await db.evalDatasetVersions
+      .where("[datasetId+version]")
+      .equals([datasetId, ds.version])
+      .toArray()
+    const dup = existing.find((v) => v.casesHash === casesHash)
+    if (dup?.caseDigests) return { dataset: ds, cases, version: dup }
+    const row: EvalDatasetVersion = {
+      ...dup,
+      id: dup?.id ?? versionId(),
+      datasetId,
+      version: ds.version,
+      // Ids, not full copies — see the type's docblock. The hash still pins the
+      // CONTENT, so an edit that leaves the id set unchanged still yields a new
+      // snapshot.
+      caseIds: cases.map((c) => c.id),
+      caseDigests: Object.fromEntries(cases.map((c) => [c.id, hashCases([c])])),
+      casesHash,
+      createdAt: dup?.createdAt ?? Date.now(),
+    }
+    await db.evalDatasetVersions.put(row)
+    return { dataset: ds, cases, version: row }
+  })
 }
 
 export async function getVersion(id: string): Promise<EvalDatasetVersion | undefined> {
@@ -97,35 +107,34 @@ export async function listVersions(datasetId: string): Promise<EvalDatasetVersio
 export async function restoreVersion(
   versionId: string
 ): Promise<{ deleted: number; readded: number }> {
-  const version = await getVersion(versionId)
-  if (!version) throw new Error(`restoreVersion: version "${versionId}" not found`)
   const db = getDb()
-  const snapshotIds = new Set(version.caseIds ?? version.cases?.map((c) => c.id) ?? [])
-  const copies = version.cases ?? []
-
-  let deleted = 0
-  let readded = 0
-  await db.transaction("rw", db.evalCases, async () => {
-    const current = await db.evalCases.where("datasetId").equals(version.datasetId).toArray()
-    const stale = current.filter((c) => !snapshotIds.has(c.id)).map((c) => c.id)
-    if (stale.length > 0) {
-      await db.evalCases.bulkDelete(stale)
-      deleted = stale.length
+  return db.transaction(
+    "rw",
+    [db.evalDatasetVersions, db.evalDatasets, db.evalCases, db.evalAssets],
+    async () => {
+      const version = await db.evalDatasetVersions.get(versionId)
+      if (!version) throw new Error(`restoreVersion: version "${versionId}" not found`)
+      const ds = await db.evalDatasets.get(version.datasetId)
+      if (!ds) throw new Error(`restoreVersion: dataset "${version.datasetId}" not found`)
+      const copies = version.cases ?? []
+      const snapshotIds = new Set(version.caseIds ?? copies.map((c) => c.id))
+      const current = await db.evalCases.where("datasetId").equals(ds.id).toArray()
+      const stale = current.filter((c) => !snapshotIds.has(c.id))
+      const present = new Set(current.map((c) => c.id))
+      const missing = copies
+        .filter((c) => !present.has(c.id))
+        .map((c) => ({ ...c, datasetId: ds.id }))
+      if (stale.length || missing.length) {
+        await reconcileAssetReferences(stale, missing, db)
+        if (stale.length) await db.evalCases.bulkDelete(stale.map((c) => c.id))
+        // A legacy id may now belong to another dataset. A primary-key
+        // conflict must abort the entire restore, including attachment counts.
+        if (missing.length) await db.evalCases.bulkAdd(missing)
+        await db.evalDatasets.put({ ...ds, version: ds.version + 1, updatedAt: Date.now() })
+      }
+      return { deleted: stale.length, readded: missing.length }
     }
-    const present = new Set(current.map((c) => c.id))
-    const missing = copies.filter((c) => !present.has(c.id))
-    if (missing.length > 0) {
-      await db.evalCases.bulkPut(missing)
-      readded = missing.length
-    }
-  })
-  if (deleted > 0 || readded > 0) {
-    const ds = await getDataset(version.datasetId)
-    if (ds) {
-      await db.evalDatasets.put({ ...ds, version: ds.version + 1, updatedAt: Date.now() })
-    }
-  }
-  return { deleted, readded }
+  )
 }
 
 /** Set or clear a human tag on a version (e.g. "prod"). */

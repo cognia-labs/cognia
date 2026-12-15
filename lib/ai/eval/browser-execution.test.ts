@@ -1,11 +1,11 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { EvalExperimentManifest, EvalTask, EvalVariant } from "@cognia/eval-core"
 import { llmScorers } from "@cognia/eval-core"
 import type { EvalCase, EvalSample, Scorer } from "@/types/eval/eval"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createEvalExperiment } from "@/lib/db/eval-lab"
 import { digestEvalDependency } from "./project-service"
 import {
@@ -167,6 +167,150 @@ describe("browser evaluation task execution", () => {
     mockDecryptArtifact.mockReset()
   })
 
+  it("does not submit an unapproved Agent response or its placeholder to a judge", async () => {
+    const score = jest.fn(async () => ({
+      scorerId: "judge-test",
+      dimension: "response-quality" as const,
+      status: "scored" as const,
+      value: 1,
+      passed: true,
+    }))
+    const execute = createBrowserEvalTaskExecutor(
+      { appSettings: {} as AppSettings, artifactKey: new Uint8Array(32) },
+      {
+        loadExperiment: async () => ({
+          id: manifest.id,
+          projectId: manifest.projectId,
+          manifest: {
+            ...manifest,
+            mode: "agent",
+            variants: [{ ...variant, kind: "chat", runtimeTarget: "desktop" }],
+          },
+          state: "running",
+          spentCost: 0,
+          reservedCost: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        }),
+        loadCase: async () => evalCase,
+        buildTarget: () => ({
+          label: "agent",
+          run: async () => ({ ...sample, output: "private response" }),
+        }),
+        resolveScorers: () => [
+          {
+            id: "judge-test",
+            dimension: "response-quality",
+            requiresLlm: true,
+            gating: true,
+            score,
+          },
+        ],
+        encryptArtifact: async () => ({
+          version: "cognia-eval-encrypted/v1",
+          algorithm: "AES-GCM",
+          iv: "iv",
+          ciphertext: "ciphertext",
+        }),
+      }
+    )
+    const result = await execute(task, new AbortController().signal)
+    expect(score).not.toHaveBeenCalled()
+    expect(result.value.scores[0].status).toBe("errored")
+    expect(result.actualCost).toBe(sample.costUsd)
+  })
+
+  it("checks tool trace availability after stripping the reference from a Lab request", async () => {
+    const called = jest.fn(async (input: EvalCase) => {
+      expect(input).not.toHaveProperty("reference")
+      return {
+        ...sample,
+        metricAvailability: {
+          steps: "unavailable" as const,
+          usage: "known" as const,
+          cost: "known" as const,
+          latency: "known" as const,
+        },
+      }
+    })
+    const execute = createBrowserEvalTaskExecutor(
+      { appSettings: {} as AppSettings, artifactKey: new Uint8Array(32) },
+      {
+        loadExperiment: async () => ({
+          id: manifest.id,
+          projectId: manifest.projectId,
+          manifest,
+          state: "running",
+          spentCost: 0,
+          reservedCost: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        }),
+        loadCase: async () => ({ ...evalCase, reference: { expectedTools: [] } }),
+        buildTarget: () => ({ label: "empty", run: called }),
+        resolveScorers: () => [
+          {
+            id: "tool-selection",
+            dimension: "response-quality",
+            requiresLlm: false,
+            gating: true,
+            score: () => ({
+              scorerId: "tool-selection",
+              dimension: "response-quality",
+              status: "scored",
+              value: 1,
+              passed: true,
+            }),
+          },
+        ],
+      }
+    )
+    const result = await execute(task, new AbortController().signal)
+    expect(called).toHaveBeenCalledTimes(1)
+    expect(result.value.scores[0]).toMatchObject({ status: "errored", passed: false })
+    expect(result.value.sample.evidenceWithheld).toBe(true)
+  })
+
+  it("preserves evidence structure when redacting quoted values", async () => {
+    let id = 0
+    const execute = createBrowserEvalTaskExecutor(
+      {
+        appSettings: {} as AppSettings,
+        artifactKey: new Uint8Array(32),
+      },
+      {
+        loadExperiment: async () => ({
+          id: manifest.id,
+          projectId: manifest.projectId,
+          manifest,
+          state: "running",
+          spentCost: 0,
+          reservedCost: 0.5,
+          createdAt: 1,
+          updatedAt: 1,
+        }),
+        loadCase: async () => evalCase,
+        buildTarget: () => ({
+          label: "A",
+          run: async () => ({ ...sample, output: '"demo/.ssh/sample"' }),
+        }),
+        resolveScorers: () => [],
+        encryptArtifact: async () => ({
+          version: "cognia-eval-encrypted/v1",
+          algorithm: "AES-GCM",
+          iv: "iv",
+          ciphertext: "ciphertext",
+        }),
+        now: () => 1_000,
+        newId: () => `id-${++id}`,
+      }
+    )
+
+    const result = await execute(task, new AbortController().signal)
+
+    expect(result.value.sample.judgeRedactionPolicy).toBe("redacted")
+  })
+
   it("encrypts the complete case/sample evidence and scorer reasoning before persistence", async () => {
     const scorer: Scorer = {
       id: "exact",
@@ -282,7 +426,7 @@ describe("browser evaluation task execution", () => {
       expect.objectContaining({
         providerId: "provider-a",
         modelId: "model-a",
-        systemPrompt: "[Withheld: personal content of unverified person]",
+        systemPrompt: "Be concise",
         parameters: { temperature: 0.2, topP: 0.8, maxOutputTokens: 512 },
       }),
       expect.objectContaining({
@@ -294,7 +438,7 @@ describe("browser evaluation task execution", () => {
     )
     expect(result.value.scores.length).toBeGreaterThan(0)
     const dispatched = mockDefaultTargetRun.mock.calls[0][0] as EvalCase
-    expect(dispatched.input).toBe("[Withheld: personal content of unverified person]")
+    expect(dispatched.input).toBe(evalCase.input)
     expect(dispatched).not.toHaveProperty("reference")
 
     const targetDependencies = mockCreatePureModelTarget.mock.calls[0][1] as {
@@ -679,6 +823,7 @@ describe("browser evaluation task execution", () => {
         }),
         loadCase: async () => ({
           ...evalCase,
+          source: "real-trace",
           input: "private request",
           history: [{ role: "assistant", content: "private remembered answer" }],
           contentParts: [{ type: "text", text: "private attachment" }],
@@ -713,12 +858,126 @@ describe("browser evaluation task execution", () => {
         }),
       }
     )
-    await execute(task, new AbortController().signal)
-    expect(dispatched?.input).toBe("[Withheld: personal content of unverified person]")
-    expect(JSON.stringify(dispatched)).not.toContain("private")
-    expect(score).toHaveBeenCalledTimes(1)
-    expect(JSON.stringify(score.mock.calls)).not.toContain("private")
+    await expect(execute(task, new AbortController().signal)).rejects.toThrow("not available")
+    expect(dispatched).toBeUndefined()
+    expect(score).not.toHaveBeenCalled()
   })
+
+  it("judges only a completed peer and the current trial anonymously, and saves both verdicts", async () => {
+    const primary = jest.fn(async (prompt: string) => {
+      if (!prompt.startsWith("{")) return JSON.stringify({ relevancy: 1 })
+      const { A, B } = JSON.parse(prompt)
+      return JSON.stringify({ A: A === "answer", B: B === "answer", confidence: 0.98 })
+    })
+    const secondary = jest.fn(async () => "{}")
+    mockRendererClient
+      .mockReturnValueOnce({ complete: primary })
+      .mockReturnValueOnce({ complete: secondary })
+    const price = { currency: "USD" as const, inputPerMillion: 0, outputPerMillion: 0 }
+    const pairedManifest = {
+      ...manifest,
+      variants: [variant, { ...variant, id: "peer", modelId: "model-b" }],
+      decisionPolicy: { ...manifest.decisionPolicy, formal: true },
+      judgePolicy: {
+        ...manifest.judgePolicy,
+        enabled: true,
+        price,
+        secondJudgeProviderId: "second",
+        secondJudgeModelId: "judge",
+        secondJudgePrice: price,
+      },
+    }
+    const result = await createBrowserEvalTaskExecutor(
+      { appSettings: {} as AppSettings, artifactKey: new Uint8Array(32) },
+      {
+        loadExperiment: async () => ({
+          id: manifest.id,
+          projectId: manifest.projectId,
+          manifest: pairedManifest,
+          state: "running",
+          spentCost: 0,
+          reservedCost: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        }),
+        loadCase: async () => evalCase,
+        loadPeers: async () => [{ id: "peer-sample", variantId: "peer", output: "wrong" }],
+        buildTarget: () => ({ label: "A", run: async () => sample }),
+      }
+    )({ ...task, pairedJudging: true }, new AbortController().signal)
+    const prompts = primary.mock.calls.map(([text]) => text).filter((text) => text.startsWith("{"))
+    expect(prompts).toHaveLength(2)
+    for (const prompt of prompts) {
+      expect(prompt).not.toMatch(/model-a|model-b|variant-a|peer-sample/)
+      expect(prompt).toContain("answer")
+      expect(prompt).toContain("wrong")
+    }
+    expect(secondary).not.toHaveBeenCalled()
+    const decisions = result.value.scores.filter(
+      (score) => score.scorerId === "judge-task-completion"
+    )
+    expect(decisions).toMatchObject([
+      { sampleId: result.value.sample.id, passed: true },
+      { sampleId: "peer-sample", passed: false },
+    ])
+  })
+
+  it.each(["absent", "incomplete", "complete"])(
+    "preserves per-call billing status when later paid judge usage is %s",
+    async (billing) => {
+      let calls = 0
+      const price = { currency: "USD" as const, inputPerMillion: 1, outputPerMillion: 1 }
+      const judge = {
+        getUsageSnapshot: () => ({ inputTokens: calls ? 100 : 0, outputTokens: 0 }),
+        complete: async (prompt: string, options: { onUsage?(usage: unknown): void }) => {
+          calls++
+          if (calls === 1 || billing !== "absent")
+            options.onUsage?.({
+              inputTokens: calls === 1 ? 100 : 0,
+              outputTokens: 0,
+              incomplete: calls > 1 && billing === "incomplete",
+            })
+          return JSON.stringify(
+            prompt.startsWith("{") ? { A: true, B: true, confidence: 1 } : { relevancy: 1 }
+          )
+        },
+      }
+      mockRendererClient.mockReturnValueOnce(judge).mockReturnValueOnce({ complete: jest.fn() })
+      const result = await createBrowserEvalTaskExecutor(
+        { appSettings: {} as AppSettings, artifactKey: new Uint8Array(32) },
+        {
+          loadExperiment: async () => ({
+            id: manifest.id,
+            projectId: manifest.projectId,
+            state: "running",
+            spentCost: 0,
+            reservedCost: 0,
+            createdAt: 1,
+            updatedAt: 1,
+            manifest: {
+              ...manifest,
+              variants: [variant, { ...variant, id: "peer" }],
+              decisionPolicy: { ...manifest.decisionPolicy, formal: true },
+              judgePolicy: {
+                ...manifest.judgePolicy,
+                enabled: true,
+                price,
+                secondJudgeProviderId: "second",
+                secondJudgeModelId: "judge",
+                secondJudgePrice: price,
+              },
+            },
+          }),
+          loadCase: async () => evalCase,
+          loadPeers: async () => [{ id: "peer-sample", variantId: "peer", output: "answer" }],
+          buildTarget: () => ({ label: "A", run: async () => sample }),
+        }
+      )({ ...task, pairedJudging: true }, new AbortController().signal)
+      expect(calls).toBe(3)
+      expect(result.value.sample.judgeCost).toBe(0.0001)
+      expect(result.costStatus).toBe(billing === "complete" ? "estimated" : "partial")
+    }
+  )
 
   it("constructs the independent judge tier and blocks when the configured judge is unavailable", async () => {
     const judgedManifest = {
@@ -828,13 +1087,20 @@ describe("browser evaluation task execution", () => {
       overrides
     )(task, new AbortController().signal)
     expect(ungraded.value.sample.actualCost).toBeGreaterThan(0)
-    expect(ungraded.value.scores).toEqual([
+    expect(ungraded.value.scores.filter((s) => s.status === "errored")).toEqual([
       expect.objectContaining({
         scorerId: "evaluation-configuration",
         status: "errored",
         error: expect.stringContaining("judge is unavailable"),
       }),
     ])
+    expect(ungraded.value.scores).toContainEqual(
+      expect.objectContaining({
+        scorerId: "exact-match",
+        status: "scored",
+        passed: true,
+      })
+    )
   })
 
   it("retains a returned sample and measured spend when cancellation arrives during execution", async () => {
@@ -1045,11 +1311,9 @@ describe("browser evaluation task execution", () => {
 })
 
 describe("Dexie evaluation orchestrator repository", () => {
+  const restoreDb = setupDbTestFixture()
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
-    await whenSeeded()
+    await restoreDb()
     await getDb().evalExperiments.clear()
     await getDb().evalTasks.clear()
     await createEvalExperiment(manifest)

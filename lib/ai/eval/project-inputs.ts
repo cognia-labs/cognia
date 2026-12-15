@@ -1,5 +1,10 @@
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { EvalCapability, EvalProjectDataset, EvalVariant } from "@cognia/eval-core"
+import {
+  isFormalHoldout,
+  type EvalCapability,
+  type EvalProjectDataset,
+  type EvalVariant,
+} from "@cognia/eval-core"
 import type { EvalCase, EvalDataset } from "@/types/eval/eval"
 import type { EvalDatasetVersion } from "@/types/eval/version"
 import {
@@ -95,9 +100,9 @@ export async function loadEvalDatasetSelection(
     version: dataset.version,
     digest: `fnv1a:${version.casesHash}`,
     caseIds: cases.map((item) => item.id),
-    holdoutCaseIds: cases
-      .filter((item) => item.split === "test" || item.split === "holdout")
-      .map((item) => item.id),
+    holdoutCaseIds: dataset.incompleteImport
+      ? []
+      : cases.filter(isFormalHoldout).map((item) => item.id),
     requiredModalities: deriveRequiredModalities(dataset, cases),
     mediaClearance: deriveMediaClearance(cases),
   }
@@ -147,12 +152,19 @@ export function resolveEvalVariantReadiness(
     appSettings.providerSettings,
     appSettings.customProviders
   )
-  const capabilities = new Set(variant.capabilities)
+  // Legacy catalog resolutions stored inferred and selected capabilities together.
+  const declaredCapabilities =
+    variant.declaredCapabilities ??
+    (variant.catalogFingerprint
+      ? variant.capabilities.filter((value) => value !== "image" && value !== "tool")
+      : variant.capabilities)
+  const capabilities = new Set(declaredCapabilities)
   if (metadata.supportsVision) capabilities.add("image")
   if (metadata.supportsTools) capabilities.add("tool")
   return {
     ...variant,
     isLocal: resolution.kind === "resolved" && isConfirmedLocalProvider(resolution),
+    declaredCapabilities,
     capabilities: [...capabilities],
     catalogFingerprint: modelCatalogFingerprint(variant.providerId, variant.modelId, metadata),
     available: resolution.kind === "resolved",

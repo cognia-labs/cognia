@@ -17,6 +17,7 @@ jest.mock("@/lib/db/eval-runs", () => ({
       return {
         runId: "r1",
         datasetId: "d1",
+        scoringVersion: 4,
         passAt1: 0.9,
         passHatK: 0.8,
         totalCostUsd: 0.4,
@@ -28,6 +29,7 @@ jest.mock("@/lib/db/eval-runs", () => ({
       return {
         runId: "r-ungraded",
         datasetId: "d1",
+        scoringVersion: 4,
         caseCount: 4,
         gradedCaseCount: 0,
         ungradedCaseCount: 4,
@@ -213,4 +215,22 @@ describe("the module's workflowNodes contribution", () => {
     const { listRegisteredKinds } = await import("@/lib/workflow/nodes/registry")
     expect([...listRegisteredKinds()].sort()).toEqual([...workflowNodeKinds].sort())
   })
+})
+
+it("passes a workflow version and judge configuration through to the runner", async () => {
+  await getExecutor("eval.run", 1)!.execute(
+    ctx({
+      datasetId: "d",
+      targetKind: "workflow",
+      workflowId: "wf",
+      versionId: "v1",
+      forceDeterministic: true,
+    })
+  )
+  expect(runEvalService).toHaveBeenCalledWith(
+    expect.objectContaining({
+      forceDeterministic: true,
+      config: expect.objectContaining({ targets: [expect.objectContaining({ versionId: "v1" })] }),
+    })
+  )
 })

@@ -119,7 +119,29 @@ function makeDeps(): RunConfiguredDeps {
 }
 
 describe("runEvalService", () => {
-  it("selects original capability labels before withholding the case envelope", async () => {
+  it.each(["handwritten", "synthetic"] as const)(
+    "keeps %s prompts and grading intact",
+    async (source) => {
+      const row = { ...cases[0], source, input: "2+2?", reference: { expectedOutput: "4" } }
+      expect(await personalEvalCaseForRun(row)).toEqual(row)
+    }
+  )
+  it("never dispatches a trace after the source is deleted", async () => {
+    const deps = makeDeps()
+    deps.loadCases = async () => [{ ...cases[0], source: "real-trace", sourceTraceId: "missing" }]
+    const run = jest.fn()
+    deps.buildTarget = () => ({ label: "target", run })
+    await expect(
+      runEvalService({
+        datasetId: "d1",
+        config: { targets: [{ kind: "chat", label: "t", model: "m" }], scorerIds: [], k: 1 },
+        appSettings: null,
+        deps,
+      })
+    ).rejects.toThrow(/unavailable/)
+    expect(run).not.toHaveBeenCalled()
+  })
+  it("selects original capability labels and passes the exact independent case", async () => {
     const deps = makeDeps()
     deps.loadCases = async () => [{ ...cases[0], capability: "private-capability" }]
     const run = jest.fn(async () => ({
@@ -146,7 +168,10 @@ describe("runEvalService", () => {
     })
     expect(run).toHaveBeenCalledTimes(1)
     expect(result.reports[0].caseCount).toBe(1)
-    expect(JSON.stringify(run.mock.calls)).not.toContain("private-capability")
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ input: "hi", capability: "private-capability" }),
+      undefined
+    )
   })
   it("withholds a trace-derived case as a whole, including fallback snapshots and golden tools", async () => {
     const db = getDb()
@@ -220,10 +245,31 @@ describe("runEvalService", () => {
       appSettings: null,
       deps,
     })
-    expect(judge).toHaveBeenCalled()
+    expect(judge).not.toHaveBeenCalled()
     expect(JSON.stringify(judge.mock.calls)).not.toMatch(/PRIVATE|PrivateTool/)
-    expect(judge.mock.calls[0][0].output).toContain("[Withheld: personal content of")
   })
+  it("cannot return a passing gate for an empty target list", async () => {
+    await expect(
+      runEvalService({
+        datasetId: "d1",
+        appSettings: null,
+        deps: makeDeps(),
+        config: { targets: [], scorerIds: [], k: 1 },
+      })
+    ).rejects.toThrow("at least one target")
+  })
+
+  it("stores the requested filter without copying the full case list into the report", async () => {
+    const subset = { capabilities: [cases[0].capability] }
+    const { reports } = await runEvalService({
+      datasetId: "d1",
+      appSettings: null,
+      deps: makeDeps(),
+      config: { targets: [{ kind: "chat", label: "t", model: "m" }], scorerIds: [], k: 1, subset },
+    })
+    expect(reports[0].config?.subset).toEqual(subset)
+  })
+
   it("runs, reports progress per case, and gates each report", async () => {
     const ticks: Array<{ done: number; total: number; passing: number }> = []
     const res = await runEvalService({
@@ -387,4 +433,86 @@ describe("createEvalDataset", () => {
       "database unavailable"
     )
   })
+})
+
+it("scores the original public Chat reply and tool calls, but never a withheld trajectory", async () => {
+  const { createChatTarget } = await import("./targets/chat")
+  const { deterministicScorers } = await import("@cognia/eval-core")
+  const sessionId = "public-eval"
+  await getDb().sessions.put({ id: sessionId, title: "Eval", createdAt: 1, updatedAt: 1 } as never)
+  const run = await startToolExecutionRun(sessionId, { localAuthorization: LOCAL_PERSON_RUN })
+  await finishToolExecutionRun(run.id)
+  const deps = makeDeps()
+  deps.loadCases = async () => [
+    { ...cases[0], reference: { expectedOutput: "4", grading: { mode: "exact" } } },
+    { ...cases[1], reference: { expectedTools: [] } },
+  ]
+  deps.allScorers = deterministicScorers()
+  const results: Array<{ verdict?: string; output?: string }> = []
+  deps.saveCaseResult = async (row) => {
+    results.push(row)
+  }
+  deps.buildTarget = () =>
+    createChatTarget(
+      { label: "t", model: "m" },
+      {
+        runTurn: async () => ({ text: "4", sessionId }),
+        fetchSpans: async () => [
+          {
+            sessionId,
+            runId: run.id,
+            operationName: "execute_tool",
+            toolName: "edit",
+            startTime: 1,
+          } as never,
+        ],
+        isToolCapable: () => true,
+      }
+    )
+  const execute = () =>
+    runEvalService({
+      datasetId: "d1",
+      appSettings: null,
+      deps,
+      config: { targets: [{ kind: "chat", model: "m", label: "t" }], scorerIds: [], k: 1 },
+    })
+  await execute()
+  expect(results.map((row) => [row.output, row.verdict])).toEqual([
+    ["4", "pass"],
+    ["4", "fail"],
+  ])
+  await getDb().executionRuns.delete(run.id)
+  const { reports } = await execute()
+  expect(reports[0].gradedCaseCount).toBe(0)
+  expect(results.slice(2).map((row) => row.verdict)).toEqual(["ungraded", "ungraded"])
+})
+
+it("refuses an unsupported workflow attachment before starting any matrix target", async () => {
+  const deps = makeDeps()
+  deps.loadCases = async () => [
+    {
+      ...cases[0],
+      contentParts: [
+        { type: "asset", assetId: "asset", privacy: "manual", mediaType: "image/png" },
+      ],
+    },
+  ]
+  const run = jest.fn(deps.buildTarget({ kind: "chat", label: "x", model: "m" }).run)
+  deps.buildTarget = () => ({ label: "agent", run })
+  await expect(
+    runEvalService({
+      deps,
+      appSettings: null,
+      datasetId: "d1",
+      config: {
+        targets: [
+          { kind: "chat", model: "m", label: "first" },
+          { kind: "workflow", workflowId: "w", label: "second" },
+        ],
+        k: 1,
+        scorerIds: [],
+      },
+    })
+  ).rejects.toThrow(/asset/)
+  expect(run).not.toHaveBeenCalled()
 })

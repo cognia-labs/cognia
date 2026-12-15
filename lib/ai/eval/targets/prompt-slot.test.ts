@@ -2,6 +2,7 @@ import type { EvalCase } from "@/types/eval/eval"
 import type { PromptSlotTargetSpec } from "@/types/eval/run-config"
 import {
   createPromptSlotTarget,
+  promptSlotTargetDeps,
   missingPromptVariables,
   promptVariableText,
   PromptSlotVariableMissingError,
@@ -112,6 +113,9 @@ describe("the variant parameter an Eval Lab project carries", () => {
 })
 
 describe("prompt slot target", () => {
+  it("connects browser prompt slots to the protected attachment resolver", () => {
+    expect(promptSlotTargetDeps(null).model?.resolveAsset).toEqual(expect.any(Function))
+  })
   function target(generateText: jest.Mock, isLocal = false) {
     return createPromptSlotTarget(SPEC, {
       settings: { defaultProvider: "openai", providerSettings: {}, customProviders: [] },

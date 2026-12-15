@@ -471,3 +471,75 @@ it.each([
   expect(lookup("cost.estimate")).toContain("{cost}")
   expect(lookup("cost.overBudget")).toContain("{budget}")
 })
+
+it("requires explicit collection mode after the last scorer is unchecked", async () => {
+  renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+  for (const button of screen.getAllByRole("button", { name: "scorerPicker.none" }))
+    fireEvent.click(button)
+  const run = screen.getByRole("button", { name: "runConfig.run" })
+  expect(run).toBeDisabled()
+  fireEvent.click(screen.getByRole("checkbox", { name: "runConfig.collectOnly" }))
+  fireEvent.click(run)
+  await waitFor(() => expect(runEvalService).toHaveBeenCalled())
+  expect(runEvalService.mock.calls[0][0].config).toMatchObject({ collectOnly: true, scorerIds: [] })
+})
+
+it("pins the requested workflow version for deployment evidence", async () => {
+  renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+  await selectOption(screen.getByLabelText("runConfig.targetKind"), "workflow")
+  await selectOption(screen.getByLabelText("runConfig.targetRef"), "wf")
+  fireEvent.change(screen.getByLabelText("runConfig.versionId"), { target: { value: "v1" } })
+  fireEvent.click(screen.getByText("runConfig.run"))
+  await waitFor(() => expect(runEvalService).toHaveBeenCalled())
+  expect(runEvalService.mock.calls[0][0].config.targets[0]).toMatchObject({
+    workflowId: "wf",
+    versionId: "v1",
+  })
+})
+
+it("excludes past judge spend from collection-only estimates", () => {
+  evalRuns.mockReturnValue([
+    {
+      runId: "old",
+      createdAt: 1,
+      caseCount: 1,
+      k: 1,
+      totalCostUsd: 3,
+      targetCostUsd: 1,
+      judgeUsage: { calls: 1, costUsd: 2, costStatus: "estimated" },
+    },
+  ])
+  renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+  fireEvent.click(screen.getByRole("checkbox", { name: "runConfig.collectOnly" }))
+  expect(screen.getByText(/cost\.estimate/)).toHaveTextContent('{"cost":"1.00"}')
+})
+
+it("withholds a paid judge estimate inferred from a different scorer configuration", () => {
+  evalRuns.mockReturnValue([
+    {
+      runId: "old",
+      createdAt: 1,
+      caseCount: 1,
+      k: 1,
+      totalCostUsd: 1,
+      config: { scorerIds: ["cost"] },
+    },
+  ])
+  renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+  expect(screen.queryByText(/cost\.estimate/)).not.toBeInTheDocument()
+  expect(screen.getByText("lab.review.metricUnavailable")).toBeVisible()
+})
+
+it("runs the exact staging split without allowing ad-hoc filters", async () => {
+  renderDialog({
+    datasetId: "d",
+    pinnedWorkflow: { workflowId: "wf", versionId: "v", split: "test" },
+    appSettings: null,
+    onClose: jest.fn(),
+  })
+  expect(screen.getByLabelText("runConfig.split")).toBeDisabled()
+  expect(screen.getByLabelText("runConfig.capabilities")).toBeDisabled()
+  fireEvent.click(screen.getByText("runConfig.run"))
+  await waitFor(() => expect(runEvalService).toHaveBeenCalled())
+  expect(runEvalService.mock.calls[0][0].config.subset).toEqual({ split: "test" })
+})

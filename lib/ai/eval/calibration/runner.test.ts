@@ -35,6 +35,8 @@ function item(overrides: Partial<CalibrationItemRow> = {}): CalibrationItemRow {
     output: "a",
     goldLabel: "pass",
     source: "handwritten",
+    origin: "authored",
+    confirmedAt: 1,
     createdAt: 1,
     updatedAt: 1,
     ...overrides,
@@ -83,6 +85,27 @@ function makeDeps(
 }
 
 describe("runCalibration", () => {
+  it("scores an authored anchor as written and excludes unconfirmed machine labels", async () => {
+    const judge = scriptedJudge({ i1: { passed: true } })
+    const score = jest.spyOn(judge, "score")
+    const saved: CalibrationRunRow[] = []
+    await runCalibration({
+      setId: "s",
+      appSettings: null,
+      deps: makeDeps(
+        [
+          item(),
+          item({ id: "i2", source: "eval-case", origin: "verified-run", confirmedAt: undefined }),
+        ],
+        judge,
+        saved
+      ),
+    })
+    expect(score).toHaveBeenCalledTimes(1)
+    expect(score.mock.calls[0][0].output).toBe("a")
+    expect(score.mock.calls[0][1].input).toBe("q")
+    expect(saved[0]).toMatchObject({ scoredCount: 1, rubric: "Pass only if complete." })
+  })
   it("scores each item, builds metrics, and persists the run", async () => {
     const items = [
       item({ id: "i1", goldLabel: "pass" }),
@@ -110,7 +133,7 @@ describe("runCalibration", () => {
     expect(row.scoredCount).toBe(4)
     expect(row.erroredCount).toBe(0)
     expect(row.metrics.matrix).toEqual({ tp: 1, fp: 1, tn: 1, fn: 1 })
-    expect(row.criterion).toBe("[Withheld: personal content of unverified person]")
+    expect(row.criterion).toBe("task completion")
     expect(row.judgeModel).toBe("claude-sonnet-4-6")
     // disagreement reasoning is preserved
     expect(row.verdicts.find((v) => v.itemId === "i3")?.reasoning).toBe("missed a step")
@@ -181,6 +204,8 @@ describe("runCalibration", () => {
     const deps = makeDeps(
       [
         item({
+          origin: undefined,
+          confirmedAt: undefined,
           criterion: "private criterion",
           rubric: "private rubric",
           input: "private request",
@@ -193,14 +218,10 @@ describe("runCalibration", () => {
       []
     )
     const makeJudge = jest.spyOn(deps, "makeJudge")
-    await runCalibration({ setId: "set-a", appSettings: null, deps })
-    expect(makeJudge).toHaveBeenCalledWith(
-      "[Withheld: personal content of unverified person]",
-      "[Withheld: personal content of unverified person]"
-    )
-    expect(JSON.stringify(score.mock.calls)).not.toContain("private")
-    expect(score.mock.calls[0][0].output).toBe("[Withheld: personal content of unverified person]")
-    expect(score.mock.calls[0][1]).not.toHaveProperty("history")
+    const result = await runCalibration({ setId: "set-a", appSettings: null, deps })
+    expect(makeJudge).not.toHaveBeenCalled()
+    expect(score).not.toHaveBeenCalled()
+    expect(result.scoredCount).toBe(0)
   })
 
   it("throws AbortError and saves nothing when the signal is already aborted", async () => {
@@ -251,4 +272,81 @@ describe("buildCalibrationRunDeps", () => {
     expect(typeof deps.now()).toBe("number")
     expect(deps.newRunId()).toMatch(/^calrun_/)
   })
+})
+
+describe("anonymous pair calibration", () => {
+  const anchors = Array.from({ length: 30 }, (_, i) => [
+    item({ id: "good-" + i, input: "q" + i, output: "yes", goldLabel: "pass" }),
+    item({ id: "bad-" + i, input: "q" + i, output: "no", goldLabel: "fail" }),
+  ]).flat()
+  it("runs both orientations against the human labels and counts independent pairs", async () => {
+    const saved: CalibrationRunRow[] = []
+    const ask = jest.fn(async (prompt: string) => {
+      const { A, B } = JSON.parse(prompt)
+      return JSON.stringify({ A: A === "yes", B: B === "yes", confidence: 1 })
+    })
+    const deps = makeDeps(anchors, scriptedJudge({}), saved)
+    const run = await runCalibration({
+      setId: "set-a",
+      appSettings: null,
+      paired: true,
+      deps: { ...deps, askPair: ask },
+    })
+    expect(ask).toHaveBeenCalledTimes(60)
+    expect(JSON.parse(ask.mock.calls[0][0])).toMatchObject({
+      A: "yes",
+      B: "no",
+      question: "q0",
+      rubric: "Pass only if complete.",
+    })
+    expect(JSON.parse(ask.mock.calls[1][0])).toMatchObject({ A: "no", B: "yes", question: "q0" })
+    expect(run).toMatchObject({
+      protocol: "anonymous-pair/v1",
+      scoredCount: 60,
+      scoredPairs: 30,
+      metrics: { cohenKappa: 1, accuracy: 1 },
+    })
+    expect(saved).toEqual([run])
+  })
+  it("rejects a position-only judge even when the label order alternates", async () => {
+    const alternating = anchors.map((_, i) => anchors[i % 4 < 2 ? i : i ^ 1])
+    const deps = makeDeps(alternating, scriptedJudge({}), [])
+    const run = await runCalibration({
+      setId: "set-a",
+      appSettings: null,
+      paired: true,
+      deps: { ...deps, askPair: async () => JSON.stringify({ A: true, B: false, confidence: 1 }) },
+    })
+    expect(run).toMatchObject({ scoredPairs: 0, scoredCount: 0, erroredCount: 60 })
+  })
+  it("cannot reuse a binary response as calibration for two answers", async () => {
+    const deps = makeDeps(anchors, scriptedJudge({}), [])
+    const run = await runCalibration({
+      setId: "set-a",
+      appSettings: null,
+      paired: true,
+      deps: { ...deps, askPair: async () => JSON.stringify({ pass: true, confidence: 1 }) },
+    })
+    expect(run).toMatchObject({ scoredPairs: 0, scoredCount: 0, erroredCount: 60 })
+  })
+  it.each([
+    [item()],
+    [item(), item({ id: "copy" })],
+    [item(), item({ id: "next", input: "another", output: "no" })],
+  ])(
+    "requires distinct human-labeled answers for each identical context before calling the judge",
+    async (...examples) => {
+      const deps = makeDeps(examples, scriptedJudge({}), [])
+      const askPair = jest.fn()
+      await expect(
+        runCalibration({
+          setId: "set-a",
+          appSettings: null,
+          paired: true,
+          deps: { ...deps, askPair },
+        })
+      ).rejects.toThrow(/two distinct/)
+      expect(askPair).not.toHaveBeenCalled()
+    }
+  )
 })

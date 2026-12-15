@@ -1,5 +1,6 @@
 import {
   runProjectPreflight,
+  isFormalHoldout,
   type EvalEnvironmentCompatibility,
   type EvalExperimentManifest,
   type EvalPreflightResult,
@@ -10,6 +11,7 @@ import {
 import {
   createEvalExperiment,
   getEvalExperiment,
+  loadCurrentEvalRecommendations,
   type EvalExperimentRow,
   type EvalPersistenceScope,
 } from "@/lib/db/eval-lab"
@@ -60,9 +62,19 @@ export async function digestEvalDependency(value: unknown): Promise<string> {
 
 export function estimateEvalTaskCost(
   variant: EvalVariant,
-  judgePolicy: EvalProject["judgePolicy"]
+  judgePolicy: EvalProject["judgePolicy"],
+  evalCase?: unknown,
+  peerCount = 0
 ): number {
-  const inputTokens = Number(variant.parameters?.estimatedInputTokens ?? 8_192)
+  const payloadBytes =
+    evalCase === undefined
+      ? 0
+      : new TextEncoder().encode(JSON.stringify([evalCase, variant.parameters?.systemPrompt]))
+          .byteLength + 512
+  const inputTokens = Math.max(
+    payloadBytes,
+    Number(variant.parameters?.estimatedInputTokens ?? 8_192)
+  )
   const outputTokens = Number(variant.parameters?.maxOutputTokens ?? 4_096)
   const configuredCap = variant.parameters?.maxCostUsd
   const targetCost =
@@ -71,27 +83,27 @@ export function estimateEvalTaskCost(
     Number.isFinite(configuredCap) &&
     configuredCap > 0
       ? configuredCap
-      : variant.isLocal || !variant.price
+      : !variant.price
         ? 0
         : (inputTokens * variant.price.inputPerMillion +
             outputTokens * variant.price.outputPerMillion) /
           1_000_000
-  if (!judgePolicy.enabled || judgePolicy.isLocal || !judgePolicy.price) return targetCost
-  const judgeInputTokens = inputTokens + outputTokens
+  if (!judgePolicy.enabled) return targetCost
+  const judgeInputTokens = inputTokens + outputTokens * (peerCount > 0 ? 2 : 1)
   const judgeOutputTokens = judgePolicy.maxOutputTokens ?? 300
-  const judgeCallCount = 5
-  const primaryJudgeCost =
-    (judgeCallCount *
-      (judgeInputTokens * judgePolicy.price.inputPerMillion +
-        judgeOutputTokens * judgePolicy.price.outputPerMillion)) /
-    1_000_000
-  const secondJudgeCost =
-    judgePolicy.secondJudgeIsLocal || !judgePolicy.secondJudgePrice
-      ? 0
-      : (judgeCallCount *
-          (judgeInputTokens * judgePolicy.secondJudgePrice.inputPerMillion +
-            judgeOutputTokens * judgePolicy.secondJudgePrice.outputPerMillion)) /
-        1_000_000
+  const judgeCallCount = 3 + 2 * Math.max(1, peerCount)
+  const primaryJudgeCost = !judgePolicy.price
+    ? 0
+    : (judgeCallCount *
+        (judgeInputTokens * judgePolicy.price.inputPerMillion +
+          judgeOutputTokens * judgePolicy.price.outputPerMillion)) /
+      1_000_000
+  const secondJudgeCost = !judgePolicy.secondJudgePrice
+    ? 0
+    : (judgeCallCount *
+        (judgeInputTokens * judgePolicy.secondJudgePrice.inputPerMillion +
+          judgeOutputTokens * judgePolicy.secondJudgePrice.outputPerMillion)) /
+      1_000_000
   return targetCost + primaryJudgeCost + secondJudgeCost
 }
 
@@ -316,6 +328,44 @@ export class EvalProjectService {
     return this.checkEnvironment(project)
   }
 
+  private async plan(
+    project: EvalProject,
+    environment?: EvalEnvironmentCompatibility,
+    starting = false
+  ) {
+    const { dataset, decisionPolicy } = project
+    const ids = decisionPolicy.formal ? dataset.holdoutCaseIds : dataset.caseIds
+    const db = this.database()
+    const [rows, source] = await Promise.all([
+      decisionPolicy.formal || starting ? db.evalCases.bulkGet(ids) : [],
+      decisionPolicy.formal ? db.evalDatasets.get(dataset.datasetId) : undefined,
+    ])
+    const caseById = new Map(rows.map((row, index) => [ids[index], row]))
+    // Re-open saved projects using the same eligibility rules as fresh selections.
+    const selection = decisionPolicy.formal
+      ? {
+          ...dataset,
+          holdoutCaseIds: source?.incompleteImport
+            ? []
+            : ids.filter((id) => {
+                const item = caseById.get(id)
+                return item && item.datasetId === dataset.datasetId && isFormalHoldout(item)
+              }),
+        }
+      : dataset
+    const ready = {
+      ...project,
+      dataset: selection,
+      variants: environment
+        ? project.variants.map((variant) => ({
+            ...variant,
+            runtimeReady: environment.runtimeByVariant[variant.id]?.available ?? false,
+          }))
+        : project.variants,
+    }
+    return { ready, caseById, result: runProjectPreflight(ready, environment) }
+  }
+
   async verifiedPreflight(projectId: string): Promise<{
     environmentCompatibility: EvalEnvironmentCompatibility
     result: EvalPreflightResult
@@ -325,16 +375,7 @@ export class EvalProjectService {
     const environmentCompatibility = await this.checkEnvironment(project)
     return {
       environmentCompatibility,
-      result: runProjectPreflight(
-        {
-          ...project,
-          variants: project.variants.map((variant) => ({
-            ...variant,
-            runtimeReady: environmentCompatibility.runtimeByVariant[variant.id]?.available ?? false,
-          })),
-        },
-        environmentCompatibility
-      ),
+      result: (await this.plan(project, environmentCompatibility)).result,
     }
   }
 
@@ -344,7 +385,7 @@ export class EvalProjectService {
   ): Promise<EvalPreflightResult> {
     const project = await this.database().evalProjects.get(projectId)
     if (!project) throw new Error(`Evaluation project ${projectId} not found`)
-    return runProjectPreflight(project, environmentCompatibility)
+    return (await this.plan(project, environmentCompatibility)).result
   }
 
   async start(projectId: string, options: EvalStartOptions): Promise<EvalExperimentRow> {
@@ -360,15 +401,11 @@ export class EvalProjectService {
     const db = this.database()
     const project = await db.evalProjects.get(projectId)
     if (!project) throw new Error(`Evaluation project ${projectId} not found`)
-    const projectWithRuntime = {
-      ...project,
-      variants: project.variants.map((variant) => ({
-        ...variant,
-        runtimeReady:
-          options.environmentCompatibility.runtimeByVariant[variant.id]?.available ?? false,
-      })),
-    }
-    const preflight = runProjectPreflight(projectWithRuntime, options.environmentCompatibility)
+    const {
+      ready: projectWithRuntime,
+      caseById,
+      result: preflight,
+    } = await this.plan(project, options.environmentCompatibility, true)
     if (!preflight.ok) {
       throw new Error(
         `Evaluation preflight failed: ${preflight.issues.map((issue) => issue.code).join(", ")}`
@@ -380,6 +417,8 @@ export class EvalProjectService {
     const compatible = projectWithRuntime.variants.filter((variant) =>
       preflight.compatibleVariantIds.includes(variant.id)
     )
+    const pairedJudging =
+      project.decisionPolicy.formal && project.judgePolicy.enabled && compatible.length > 1
     const manifest: EvalExperimentManifest = {
       id: experimentId,
       projectId: project.id,
@@ -403,10 +442,7 @@ export class EvalProjectService {
         await Promise.all(
           preflight.effectiveCaseIds.map(
             async (caseId) =>
-              [
-                caseId,
-                await digestEvalDependency((await db.evalCases.get(caseId)) ?? null),
-              ] as const
+              [caseId, await digestEvalDependency(caseById.get(caseId) ?? null)] as const
           )
         )
       ),
@@ -459,7 +495,13 @@ export class EvalProjectService {
       state: "queued" as const,
       attempt: 0,
       reservedCost: 0,
-      estimatedWorstCaseCost: estimateEvalTaskCost(variant, project.judgePolicy),
+      estimatedWorstCaseCost: estimateEvalTaskCost(
+        variant,
+        project.judgePolicy,
+        caseById.get(caseId),
+        pairedJudging ? compatible.length - 1 : 0
+      ),
+      ...(pairedJudging ? { pairedJudging: true } : {}),
       ...(variant.kind === "team" && variant.targetId
         ? { concurrencyKey: `team:${variant.targetId}` }
         : {}),
@@ -551,9 +593,25 @@ export class EvalProjectService {
     const db = this.database()
     const experiment = await db.evalExperiments.get(experimentId)
     if (!experiment) throw new Error(`Evaluation experiment ${experimentId} not found`)
-    const rows = await db.evalTasks.where("experimentId").equals(experimentId).toArray()
     const tasks: Partial<Record<EvalTaskState, number>> = {}
-    for (const row of rows) tasks[row.state] = (tasks[row.state] ?? 0) + 1
+    const states: EvalTaskState[] = [
+      "queued",
+      "running",
+      "paused",
+      "interrupted",
+      "completed",
+      "failed",
+      "cancelled",
+    ]
+    await Promise.all(
+      states.map(async (state) => {
+        const count = await db.evalTasks
+          .where("[experimentId+state]")
+          .equals([experimentId, state])
+          .count()
+        if (count) tasks[state] = count
+      })
+    )
     this.options.scope?.assertActive()
     return { experiment, tasks }
   }
@@ -565,7 +623,7 @@ export class EvalProjectService {
       await Promise.all([
         db.evalSamples.where("experimentId").equals(experimentId).toArray(),
         db.evalScores.where("experimentId").equals(experimentId).toArray(),
-        db.evalRecommendations.where("experimentId").equals(experimentId).toArray(),
+        loadCurrentEvalRecommendations(experimentId, db),
         db.evalReviewBatches.where("experimentId").equals(experimentId).toArray(),
         db.evalReviewVotes.where("experimentId").equals(experimentId).toArray(),
         db.evalAdjudications.toArray(),

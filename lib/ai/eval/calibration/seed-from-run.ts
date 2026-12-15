@@ -62,6 +62,10 @@ export function buildCalibrationSeed(input: SeedFromRunInput): SeedFromRunResult
       skipped.push({ caseId: row.caseId, reason: `verdict was ${score.status}` })
       continue
     }
+    if (row.outputTruncated) {
+      skipped.push({ caseId: row.caseId, reason: "truncated answer" })
+      continue
+    }
     if (!row.output) {
       skipped.push({ caseId: row.caseId, reason: "run kept no answer for this case" })
       continue
@@ -96,7 +100,12 @@ export function judgeScorerIds(rows: EvalRunCaseRow[]): string[] {
   const ids = new Set<string>()
   for (const row of rows) {
     for (const [id, score] of Object.entries(row.scores)) {
-      if (score.status === undefined || score.status === "scored") ids.add(id)
+      if (
+        id !== "judge-twin-style" &&
+        id.startsWith("judge-") &&
+        (score.status === undefined || score.status === "scored")
+      )
+        ids.add(id)
     }
   }
   return [...ids].sort()

@@ -19,17 +19,20 @@ function summary(over: Partial<TraceSummary>): TraceSummary {
 }
 
 describe("tracesToCases", () => {
-  it("maps a trace to a real-trace case carrying sourceTraceId + expectedTools", () => {
+  it("maps a trace to a real-trace case carrying a stable source and unconfirmed tool observations", () => {
     const out = tracesToCases([summary({ toolNames: ["Read", "Edit"] })], deps)
     expect(out.cases[0].source).toBe("real-trace")
     expect(out.cases[0].sourceTraceId).toBe("t1")
     expect(out.cases[0].input).toBe("hello")
-    expect(out.cases[0].reference?.expectedTools).toEqual(["Read", "Edit"])
+    expect(out.cases[0].reference).toBeUndefined()
+    expect(out.cases[0].metadata?.observedTools).toEqual(["Read", "Edit"])
+    expect(out.cases[0].id).toEqual(tracesToCases([summary({})], deps).cases[0].id)
   })
 
-  it("falls back to traceId when preview is empty", () => {
+  it("reports missing prompts without substituting a trace id", () => {
     const out = tracesToCases([summary({ preview: "" })], deps)
-    expect(out.cases[0].input).toBe("t1")
+    expect(out.cases).toHaveLength(0)
+    expect(out.skipped).toHaveLength(1)
   })
 
   it("filters by toolNames / time window / explicit ids", () => {

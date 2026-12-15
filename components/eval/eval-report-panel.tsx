@@ -1,6 +1,7 @@
 "use client"
 
 import { useMemo } from "react"
+import { gateTextForModel } from "@cognia/redact"
 import { useFormatter, useTranslations } from "next-intl"
 import { ChevronDownIcon, ShieldCheckIcon } from "lucide-react"
 import { filterEvalReportCases, type EvalReportView } from "@cognia/eval-core"
@@ -36,6 +37,10 @@ export function EvalReportPanel({
   onStatusChange,
 }: EvalReportPanelProps) {
   const t = useTranslations("eval")
+  const diagnostic = (error: string) => {
+    const safe = gateTextForModel(error)
+    return safe.ok ? safe.text.slice(0, 500) : t("lab.review.metricUnavailable")
+  }
   const format = useFormatter()
   const recommendation = reportView?.recommendation?.result
   const resourceMetric = (value: number, availability?: "known" | "partial" | "unavailable") =>
@@ -57,7 +62,9 @@ export function EvalReportPanel({
       reportView
         ? filterEvalReportCases(reportView.cases, {
             ...(reportVariant ? { variantId: reportVariant } : {}),
-            ...(reportStatus ? { status: reportStatus as "passed" | "failed" | "errored" } : {}),
+            ...(reportStatus
+              ? { status: reportStatus as EvalReportView["cases"][number]["status"] }
+              : {}),
           })
         : [],
     [reportView, reportVariant, reportStatus]
@@ -230,6 +237,10 @@ export function EvalReportPanel({
                 <NativeSelectOption value="failed">
                   {t("lab.review.statuses.failed")}
                 </NativeSelectOption>
+                <NativeSelectOption value="ungraded">{t("runDetail.ungraded")}</NativeSelectOption>
+                <NativeSelectOption value="scorerError">
+                  {t("lab.review.statuses.scorerError")}
+                </NativeSelectOption>
                 <NativeSelectOption value="errored">
                   {t("lab.review.statuses.errored")}
                 </NativeSelectOption>
@@ -252,7 +263,10 @@ export function EvalReportPanel({
                       {reportView.experiment.manifest.variants.find(
                         (variant) => variant.id === item.variantId
                       )?.name ?? item.variantId}{" "}
-                      · {t(`lab.review.statuses.${item.status}`)}
+                      ·{" "}
+                      {item.status === "ungraded"
+                        ? t("runDetail.ungraded")
+                        : t(`lab.review.statuses.${item.status}`)}
                     </span>
                     <ChevronDownIcon className="size-4 shrink-0 transition-transform group-data-[state=open]/collapsible:rotate-180" />
                   </Button>
@@ -285,10 +299,39 @@ export function EvalReportPanel({
                     </p>
                     <p className="mt-1 whitespace-pre-wrap">{item.sample.output}</p>
                   </div>
+                  {item.sample.error && (
+                    <p className="text-destructive">
+                      {t("runDetail.sampleError", { error: diagnostic(item.sample.error) })}
+                    </p>
+                  )}
+                  {item.scores.map(
+                    (score) =>
+                      score.status === "errored" &&
+                      score.error && (
+                        <p key={score.id} className="text-destructive">
+                          {t("runDetail.scorerError", {
+                            id: score.scorerId,
+                            error: diagnostic(score.error),
+                          })}
+                        </p>
+                      )
+                  )}
                   <div className="flex flex-wrap gap-2">
                     {item.scores.map((score) => (
-                      <Badge key={score.id} variant={score.passed ? "default" : "destructive"}>
-                        {score.scorerId}: {score.value.toFixed(2)}
+                      <Badge
+                        key={score.id}
+                        variant={
+                          score.status && score.status !== "scored"
+                            ? "secondary"
+                            : score.passed
+                              ? "default"
+                              : "destructive"
+                        }
+                      >
+                        {score.scorerId}:{" "}
+                        {score.status && score.status !== "scored"
+                          ? score.status
+                          : score.value.toFixed(2)}
                       </Badge>
                     ))}
                   </div>

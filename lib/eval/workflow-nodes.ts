@@ -22,6 +22,7 @@ import type { StepExecutionContext } from "@/types/workflow/visual"
 import type { TargetSpec } from "@/types/eval/run-config"
 import type { GateThresholds } from "@/types/eval/gate"
 import { runEvalService } from "@/lib/ai/eval/service"
+import { resolveEvalSettings } from "@/lib/ai/eval/settings"
 import { evaluateGate } from "@cognia/eval-core"
 
 function str(params: Record<string, unknown>, key: string): string | undefined {
@@ -52,7 +53,8 @@ export function buildTargetSpec(params: Record<string, unknown>): TargetSpec {
   if (kind === "workflow") {
     const workflowId = str(params, "workflowId")
     if (!workflowId) throw new Error("eval.run: workflowId is required for a workflow target")
-    return { kind, label: label ?? workflowId, workflowId }
+    const versionId = str(params, "versionId")
+    return { kind, label: label ?? workflowId, workflowId, ...(versionId ? { versionId } : {}) }
   }
   const model = str(params, "model")
   if (!model) throw new Error("eval.run: model is required for a chat target")
@@ -69,17 +71,22 @@ registerNodeExecutor({
     const split = str(ctx.params, "split")
     const capabilities = strList(ctx.params, "capabilities")
     const kRaw = ctx.params.k
+    const appSettings = await loadAppSettings()
+    const defaults = resolveEvalSettings(appSettings)
+    const judgeModel = str(ctx.params, "judgeModel")
     const result = await runEvalService({
+      ...(ctx.params.forceDeterministic === true ? { forceDeterministic: true } : {}),
+      ...(judgeModel ? { judgeModel } : {}),
       datasetId,
       config: {
         targets: [buildTargetSpec(ctx.params)],
-        scorerIds: strList(ctx.params, "scorerIds") ?? [],
-        k: typeof kRaw === "number" && kRaw >= 1 ? Math.floor(kRaw) : 1,
+        scorerIds: strList(ctx.params, "scorerIds") ?? defaults.defaultScorerIds,
+        k: typeof kRaw === "number" && kRaw >= 1 ? Math.floor(kRaw) : defaults.defaultK,
         ...(split || capabilities
           ? { subset: { ...(split ? { split } : {}), ...(capabilities ? { capabilities } : {}) } }
           : {}),
       },
-      appSettings: await loadAppSettings(),
+      appSettings,
       signal: ctx.signal,
     })
     const report = result.reports[0]
@@ -91,6 +98,11 @@ registerNodeExecutor({
         passAt1: report.passAt1,
         passHatK: report.passHatK,
         totalCostUsd: report.totalCostUsd,
+        config: report.config,
+        judgeCalls: report.judgeUsage?.calls ?? 0,
+        judgeUsage: report.judgeUsage,
+        deterministicOnly: result.deterministicOnly,
+        ...(result.gates ? { gates: result.gates } : {}),
         ...(result.gatePassed !== undefined ? { gatePassed: result.gatePassed } : {}),
       },
     }

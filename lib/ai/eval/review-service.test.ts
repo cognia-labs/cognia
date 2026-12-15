@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   adjudicateEvalReview,
   createEvalReviewService,
@@ -50,12 +50,10 @@ function reviewCases() {
 }
 
 describe("blind multi-reviewer evaluation", () => {
+  const restoreDb = setupDbTestFixture()
   beforeEach(async () => {
     refreshRecommendation.mockReset().mockResolvedValue(undefined)
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
-    await whenSeeded()
+    await restoreDb()
     await getDb().evalReviewBatches.clear()
     await getDb().evalReviewVotes.clear()
     await getDb().evalAdjudications.clear()
@@ -126,11 +124,159 @@ describe("blind multi-reviewer evaluation", () => {
     ).toEqual({ eligiblePairs: 2, agreedPairs: 1, agreementRate: 0.5 })
   })
   it("builds all variant pairs in the application service", () => {
-    expect(buildBlindReviewPairs(reviewCases()).map((pair) => pair.pairId)).toEqual([
-      "case-1:1:a:b",
-      "case-1:1:a:c",
-      "case-1:1:b:c",
+    const pairs = buildBlindReviewPairs(reviewCases())
+    expect(pairs.map((pair) => pair.pairId)).toEqual(["pair-1", "pair-2", "pair-3"])
+    expect(pairs.map((pair) => [pair.first.variantId, pair.second.variantId])).toEqual([
+      ["a", "b"],
+      ["a", "c"],
+      ["b", "c"],
     ])
+    expect(pairs.every((pair) => pair.question === "Question" && pair.rubric)).toBe(true)
+  })
+
+  it("sends the history and exact grading rule without private row metadata", async () => {
+    const cases = reviewCases().slice(0, 2)
+    for (const item of cases) {
+      item.case.input = "Repeat the previous answer"
+      item.case.history = [{ role: "assistant", content: "GREEN" }]
+      item.case.reference = { grading: { mode: "regex", pattern: "^GREEN$" } }
+      item.case.metadata = { privateId: "do-not-share" }
+    }
+    const service = createEvalReviewService({ artifactKey: new Uint8Array(32), assertActive() {} })
+    const snapshot = await service.open({ experimentId: "experiment", cases, seed: 1 })
+    expect(snapshot.assignments[0].history).toEqual([{ role: "assistant", content: "GREEN" }])
+    expect(snapshot.assignments[0].rubric).toContain("^GREEN$")
+    expect(JSON.stringify(snapshot.assignments)).not.toMatch(/do-not-share|sample-a|sample-b/)
+  })
+
+  it("shows only relevant tool evidence and abstains when arguments were never captured", async () => {
+    const cases = reviewCases().slice(0, 2)
+    for (const item of cases) {
+      item.sample.output = "done"
+      item.case.reference = {
+        expectedTools: ["search"],
+        expectedToolArgs: { search: { q: "GREEN" } },
+      }
+    }
+    cases[0].sample.toolCalls = [
+      { name: "search", args: { q: "GREEN", private: "not-shared" }, index: 0 },
+      { name: "not-shared", args: {}, index: 1 },
+    ]
+    const service = createEvalReviewService({ artifactKey: new Uint8Array(32), assertActive() {} })
+    const input = { experimentId: "experiment", cases, seed: 1 }
+    const {
+      assignments: [pair],
+    } = await service.open(input)
+    expect([pair.left.toolCalls, pair.right.toolCalls]).toEqual(
+      expect.arrayContaining([[{ name: "search", argsMatch: true }, { name: null }], []])
+    )
+    expect(JSON.stringify(pair)).not.toContain("not-shared")
+    cases[0].sample.toolCalls[0].argsKnown = false
+    const unavailable = await service.open(input)
+    expect(unavailable.assignments[0].unjudgeable).toBe(true)
+    expect(unavailable.assignments[0].left.toolCalls).toBeUndefined()
+  })
+
+  it.each(["rag-context-recall", "rag-context-precision", "rag-faithfulness"])(
+    "withholds a pair when %s requires private retrieval evidence",
+    async (scorerId) => {
+      const cases = reviewCases().slice(0, 2)
+      for (const [index, item] of cases.entries()) {
+        item.sample.output = "done"
+        item.sample.retrievedChunks = [{ text: index ? "GREEN" : "RED" }]
+        item.case.reference = {
+          requiredScorerIds: [scorerId],
+          ...(scorerId === "rag-context-recall" ? { expectedContext: ["GREEN"] } : {}),
+        }
+      }
+      const service = createEvalReviewService({
+        artifactKey: new Uint8Array(32),
+        assertActive() {},
+      })
+      const experimentId = "experiment"
+      const {
+        assignments: [pair],
+        batchId,
+      } = await service.open({ experimentId, cases, seed: 9 })
+      expect(pair.unjudgeable).toBe(true)
+      expect(JSON.stringify(pair)).not.toMatch(/GREEN|RED|done/)
+      await expect(
+        service.vote({
+          experimentId,
+          batchId,
+          pairId: pair.pairId,
+          reviewerId: "r",
+          preference: "a",
+        })
+      ).rejects.toThrow(/context/)
+    }
+  )
+
+  it("keeps answer-only relevance and explicit abstention rules reviewable", () => {
+    const cases = reviewCases()
+    for (const item of cases)
+      item.case.reference = {
+        requiredScorerIds: ["rag-context-recall", "rag-answer-relevancy"],
+        expectedAbstentions: ["not enough evidence"],
+      }
+    const [pair] = buildBlindReviewPairs(cases)
+    expect(pair.unjudgeable).toBeFalsy()
+    expect(pair.rubric).toContain("not enough evidence")
+  })
+
+  it("rechecks trace authorization before returning a cached review or exporting its history", async () => {
+    const db = getDb()
+    await db.executionRuns.put({
+      id: "public",
+      actingIdentity: { rootRunId: "public" },
+      personalMarks: [],
+    } as never)
+    await db.agentTraces.put({
+      id: "span",
+      traceId: "trace",
+      startTime: 1,
+      runId: "public",
+    } as never)
+    const cases = reviewCases().slice(0, 2)
+    for (const item of cases) {
+      item.case.sourceTraceId = "trace"
+      item.case.history = [{ role: "user", content: "restricted" }]
+    }
+    const experimentId = "experiment"
+    const service = createEvalReviewService({ artifactKey: new Uint8Array(32), assertActive() {} })
+    try {
+      const { batchId, assignments } = await service.open({ experimentId, cases, seed: 1 })
+      expect(assignments[0].history?.[0].content).toBe("restricted")
+      await db.agentTraces.delete("span")
+      await expect(service.load({ experimentId })).rejects.toThrow(/context/)
+      await expect(
+        service.exportBundle({ experimentId, batchId, password: "pass" })
+      ).rejects.toThrow(/context/)
+    } finally {
+      await db.executionRuns.delete("public")
+    }
+  })
+
+  it("withholds unavailable context and permits exclusion only", async () => {
+    const cases = reviewCases().slice(0, 2)
+    cases[0].case.capability = "withheld"
+    cases[0].case.history = [{ role: "user", content: "private" }]
+    cases[1].sample.output = "private"
+    const service = createEvalReviewService({ artifactKey: new Uint8Array(32), assertActive() {} })
+    const experimentId = "experiment"
+    const { assignments, batchId } = await service.open({ experimentId, cases, seed: 1 })
+    expect(assignments[0].unjudgeable).toBe(true)
+    expect(JSON.stringify(assignments)).not.toContain("private")
+    const pair = { experimentId, batchId, pairId: assignments[0].pairId }
+    await expect(service.vote({ ...pair, reviewerId: "r", preference: "a" })).rejects.toThrow(
+      /context/
+    )
+    await expect(
+      service.adjudicate({ ...pair, adjudicatorId: "r", decision: "b" })
+    ).rejects.toThrow(/context/)
+    await expect(
+      service.adjudicate({ ...pair, adjudicatorId: "r", decision: "exclude" })
+    ).resolves.toBeDefined()
   })
 
   it("reuses a batch on retries/concurrent opens and restores its public snapshot", async () => {
@@ -339,6 +485,34 @@ describe("blind multi-reviewer evaluation", () => {
     await expect(
       service.importBundle({ ...vote, text: "{bad", password: "secret" })
     ).rejects.toThrow()
+  })
+
+  it("records A to B to A as three ordered decisions even within one clock tick", async () => {
+    const service = createEvalReviewService({
+      artifactKey: crypto.getRandomValues(new Uint8Array(32)),
+      assertActive: () => {},
+    })
+    const experimentId = "experiment"
+    const opened = await service.open({ experimentId, cases: reviewCases(), seed: 42 })
+    const input = {
+      experimentId,
+      batchId: opened.batchId,
+      pairId: opened.assignments[0].pairId,
+      adjudicatorId: "lead",
+    }
+    const clock = jest.spyOn(Date, "now").mockReturnValue(123)
+    try {
+      for (const decision of ["a", "b", "a"] as const)
+        await service.adjudicate({ ...input, decision })
+      expect((await getDb().evalReviewBatches.get(input.batchId))?.reviewRevision).toBe(3)
+      const rows = (await getDb().evalAdjudications.toArray()).sort(
+        (a, b) => (a.reviewRevision ?? 0) - (b.reviewRevision ?? 0)
+      )
+      expect(rows.map((row) => row.reviewRevision)).toEqual([1, 2, 3])
+      expect(rows.map((row) => row.decision)).toEqual(["a", "b", "a"])
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it("does not duplicate adjudications on repeated submission", async () => {

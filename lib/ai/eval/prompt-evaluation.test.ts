@@ -162,7 +162,13 @@ describe("the Eval Lab project for a comparison", () => {
 
 describe("evidence for a published text", () => {
   function table<T>(rows: T[]) {
-    return { filter: (keep: (row: T) => boolean) => ({ toArray: async () => rows.filter(keep) }) }
+    return {
+      where: () => ({
+        equals: () => ({
+          filter: (keep: (row: T) => boolean) => ({ toArray: async () => rows.filter(keep) }),
+        }),
+      }),
+    }
   }
   const run = (over: Partial<EvalReport>): EvalReport =>
     ({

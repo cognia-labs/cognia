@@ -9,7 +9,7 @@
 import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { useEvalRuns } from "@/hooks/eval/use-eval-data"
-import { evaluateGate } from "@cognia/eval-core"
+import { SCORING_VERSION, evaluateGate } from "@cognia/eval-core"
 import { isPartialRun } from "@cognia/eval-core"
 import type { EvalRunRow } from "@/lib/db/eval-runs"
 import type { GateThresholds } from "@/types/eval/gate"
@@ -45,7 +45,10 @@ export function RunsListView({ runs, gate, onOpenRun }: RunsListViewProps) {
     <ul className="flex flex-col gap-1" data-testid="runs-list">
       {runs.map((run) => {
         const partial = isPartialRun(run)
-        const gateResult = gate && !partial ? evaluateGate(run, gate) : undefined
+        const gateResult =
+          gate && run.scoringVersion === SCORING_VERSION && !partial
+            ? evaluateGate(run, gate)
+            : undefined
         return (
           <li key={run.runId} className="motion-safe:animate-in motion-safe:fade-in">
             <button
@@ -88,9 +91,25 @@ export function RunsListView({ runs, gate, onOpenRun }: RunsListViewProps) {
                     {t(`status.${run.status}` as never)}
                   </Badge>
                 )}
+                {run.scoringVersion !== SCORING_VERSION && (
+                  <Badge variant="outline">{evalT("gate.legacy")}</Badge>
+                )}
                 {gateResult && (
-                  <Badge variant={gateResult.passed ? "secondary" : "destructive"}>
-                    {gateResult.passed ? t("gatePassed") : t("gateFailed")}
+                  <Badge
+                    title={gateResult.inconclusiveReasons.join(" · ") || undefined}
+                    variant={
+                      gateResult.verdict === "inconclusive"
+                        ? "outline"
+                        : gateResult.passed
+                          ? "secondary"
+                          : "destructive"
+                    }
+                  >
+                    {gateResult.verdict === "inconclusive"
+                      ? evalT("gate.inconclusive")
+                      : gateResult.passed
+                        ? t("gatePassed")
+                        : t("gateFailed")}
                   </Badge>
                 )}
               </span>

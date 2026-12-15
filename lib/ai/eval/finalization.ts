@@ -1,15 +1,20 @@
 import {
   recommendVariants,
-  buildEvalCandidateEvidence,
-  buildPairedQualityComparisons,
+  type EvalEvidenceInput,
+  type BlindPrivateMapping,
   projectEvalTaskEvidence,
-  selectAdaptiveRepetitions,
+  planEvalRepetition,
   type EvalAdaptivePlanItem,
   type EvalCandidateEvidence,
-  type EvalDecisionConstraint,
   type EvalExperimentManifest,
 } from "@cognia/eval-core"
-import type { EvalSampleRow } from "@/lib/db/eval-lab"
+import { computeDecisionEvidence } from "./report-view"
+import {
+  compareEvalAdjudications,
+  latestEvalReviewBatch,
+  matchesEvalReview,
+  type EvalReviewBatchRow,
+} from "@/lib/db/eval-lab"
 import { getDb } from "@/lib/db/schema"
 import { decryptEvalArtifact } from "./artifact-crypto"
 
@@ -18,104 +23,103 @@ export interface EvalFinalizationScope {
   assertActive(): void
 }
 
-function constraintMargin(value: number, constraint: EvalDecisionConstraint): number {
-  return constraint.operator === "gte" || constraint.operator === "gt"
-    ? value - constraint.value
-    : constraint.value - value
-}
-
 interface ReviewQualityResult {
   pending: boolean
-  qualityByVariant: Map<string, number>
+  byPeer: Map<string, Map<string, number>>
+  excluded: Set<string>
+  decisions: unknown[]
 }
 
 async function buildReviewQuality(
-  experimentId: string,
-  samples: EvalSampleRow[],
+  batch: EvalReviewBatchRow | undefined,
   artifactKey: Uint8Array | undefined,
   scope: EvalFinalizationScope
 ): Promise<ReviewQualityResult> {
   const { db } = scope
-  scope.assertActive()
-  const batches = await db.evalReviewBatches.where("experimentId").equals(experimentId).toArray()
-  scope.assertActive()
-  const latestBatch = [...batches].sort((left, right) => right.createdAt - left.createdAt)[0]
-  if (!artifactKey || !latestBatch) return { pending: true, qualityByVariant: new Map() }
-  const expectedPairs = [
-    ...new Set(samples.map((sample) => `${sample.caseId}:${sample.repetition}`)),
-  ]
-    .map((caseKey) => {
-      const variantCount = new Set(
-        samples
-          .filter((sample) => `${sample.caseId}:${sample.repetition}` === caseKey)
-          .map((sample) => sample.variantId)
-      ).size
-      return (variantCount * (variantCount - 1)) / 2
-    })
-    .reduce((sum, count) => sum + count, 0)
-  const wins = new Map<string, number>()
-  const comparisons = new Map<string, number>()
-  let resolvedPairs = 0
-  let assignmentCount = 0
-  for (const batch of [latestBatch]) {
-    if (!batch.encryptedAssignments || !batch.encryptedPrivateMapping) continue
-    const [assignments, mapping, votes, adjudications] = await Promise.all([
-      decryptEvalArtifact<Array<{ assignmentId: string; pairId: string }>>(
-        artifactKey,
-        batch.encryptedAssignments
-      ),
-      decryptEvalArtifact<Record<string, { leftVariantId: string; rightVariantId: string }>>(
-        artifactKey,
-        batch.encryptedPrivateMapping
-      ),
-      db.evalReviewVotes.where("batchId").equals(batch.id).toArray(),
-      db.evalAdjudications.where("batchId").equals(batch.id).toArray(),
+  const byPeer = new Map<string, Map<string, number>>()
+  const excluded = new Set<string>()
+  const decisions: unknown[] = []
+  const result = { pending: true, byPeer, excluded, decisions }
+  if (!artifactKey || !batch?.encryptedAssignments || !batch.encryptedPrivateMapping) return result
+  // Even unanimous votes require two distinct reviewers. Avoid opening any
+  // assignment text or vote history until a complete decision is possible.
+  if (batch.assignmentCount) {
+    const [votes, adjudications] = await Promise.all([
+      db.evalReviewVotes.where("batchId").equals(batch.id).count(),
+      db.evalAdjudications.where("batchId").equals(batch.id).count(),
     ])
     scope.assertActive()
-    assignmentCount += assignments.length
-    for (const assignment of assignments) {
-      const privateMapping = mapping[assignment.assignmentId]
-      if (!privateMapping) continue
-      const adjudication = adjudications
-        .filter((item) => item.pairId === assignment.pairId)
-        .sort((left, right) => right.createdAt - left.createdAt)[0]
-      let decision: "a" | "b" | "tie" | "exclude" | undefined = adjudication?.decision
-      if (!decision) {
-        const pairVotes = votes.filter(
-          (vote) => vote.pairId === assignment.pairId && vote.preference !== "abstain"
-        )
-        const reviewers = new Set(pairVotes.map((vote) => vote.reviewerId))
-        const preferences = new Set(pairVotes.map((vote) => vote.preference))
-        if (reviewers.size >= 2 && preferences.size === 1) {
-          decision = pairVotes[0]?.preference as "a" | "b" | "tie" | undefined
-        }
-      }
-      if (!decision) continue
-      resolvedPairs += 1
-      if (decision === "exclude") continue
-      const left = privateMapping.leftVariantId
-      const right = privateMapping.rightVariantId
-      comparisons.set(left, (comparisons.get(left) ?? 0) + 1)
-      comparisons.set(right, (comparisons.get(right) ?? 0) + 1)
-      if (decision === "tie") {
-        wins.set(left, (wins.get(left) ?? 0) + 0.5)
-        wins.set(right, (wins.get(right) ?? 0) + 0.5)
-      } else {
-        const winner = decision === "a" ? left : right
-        wins.set(winner, (wins.get(winner) ?? 0) + 1)
-      }
-    }
+    if (adjudications + Math.floor(votes / 2) < batch.assignmentCount) return result
   }
-  const qualityByVariant = new Map(
-    [...comparisons].map(([variantId, count]) => [
-      variantId,
-      count > 0 ? (wins.get(variantId) ?? 0) / count : 0,
-    ])
+  const [assignments, mapping, votes, adjudications] = await Promise.all([
+    decryptEvalArtifact<Array<{ assignmentId: string; pairId: string }>>(
+      artifactKey,
+      batch.encryptedAssignments
+    ),
+    decryptEvalArtifact<Record<string, BlindPrivateMapping>>(
+      artifactKey,
+      batch.encryptedPrivateMapping
+    ),
+    db.evalReviewVotes.where("batchId").equals(batch.id).toArray(),
+    db.evalAdjudications.where("batchId").equals(batch.id).toArray(),
+  ])
+  scope.assertActive()
+  const latest = new Map<string, (typeof adjudications)[number]>()
+  for (const row of adjudications) {
+    const current = latest.get(row.pairId)
+    if (!current || compareEvalAdjudications(row, current) > 0) latest.set(row.pairId, row)
+  }
+  const byPair = new Map<string, typeof votes>()
+  for (const vote of votes) {
+    const list = byPair.get(vote.pairId) ?? []
+    list.push(vote)
+    byPair.set(vote.pairId, list)
+  }
+  const record = (id: string, peer: string, value: number) => {
+    const ratings = byPeer.get(id) ?? new Map<string, number>()
+    ratings.set(peer, value)
+    byPeer.set(id, ratings)
+  }
+  for (const { assignmentId, pairId } of assignments) {
+    const assignment = mapping[assignmentId]
+    if (!assignment?.leftSampleId || !assignment.rightSampleId) return result
+    const { leftSampleId: left, rightSampleId: right } = assignment
+    const pairVotes = (byPair.get(pairId) ?? []).sort((a, b) => a.id.localeCompare(b.id))
+    const active = pairVotes.filter((v) => v.preference !== "abstain")
+    const adjudication = latest.get(pairId)
+    const unanimous =
+      new Set(active.map((v) => v.reviewerId)).size >= 2 &&
+      new Set(active.map((v) => v.preference)).size === 1
+    const decision = adjudication?.decision ?? (unanimous ? active[0]?.preference : undefined)
+    if (!decision) return result
+    decisions.push({ pairId, left, right, decision, votes: pairVotes, adjudication })
+    if (decision === "exclude") {
+      excluded.add(left)
+      excluded.add(right)
+      continue
+    }
+    record(left, right, decision === "a" ? 1 : decision === "tie" ? 0.5 : 0)
+    record(right, left, decision === "b" ? 1 : decision === "tie" ? 0.5 : 0)
+  }
+  result.pending = !assignments.length
+  return result
+}
+
+function reviewedSamples(input: EvalEvidenceInput, review: ReviewQualityResult): EvalEvidenceInput {
+  const excludedTasks = new Set(
+    input.samples.filter((s) => review.excluded.has(s.id)).map((s) => s.taskId)
   )
   return {
-    pending:
-      expectedPairs === 0 || assignmentCount < expectedPairs || resolvedPairs < assignmentCount,
-    qualityByVariant,
+    ...input,
+    samples: input.samples
+      .filter((s) => !review.excluded.has(s.id))
+      .map((sample) => {
+        const reviewByPeer = review.byPeer.get(sample.id)
+        if (!reviewByPeer) return sample
+        const total = [...reviewByPeer.values()].reduce((sum, rating) => sum + rating, 0)
+        return { ...sample, reviewByPeer, reviewQuality: total / reviewByPeer.size }
+      }),
+    resourceSamples: input.resourceSamples?.filter((s) => !excludedTasks.has(s.taskId)),
   }
 }
 
@@ -125,23 +129,7 @@ export function planAdaptiveStage(
   completedRepetition: number
 ): EvalAdaptivePlanItem[] {
   if (completedRepetition >= manifest.adaptiveRepetitions.maximum) return []
-  return selectAdaptiveRepetitions(
-    evidence.map((candidate) => ({
-      variantId: candidate.variantId,
-      repetitions: completedRepetition,
-      constraintMargins: manifest.decisionPolicy.constraints.map((constraint) =>
-        constraintMargin(
-          candidate.metrics[constraint.metric] ?? Number.NEGATIVE_INFINITY,
-          constraint
-        )
-      ),
-      rankingInterval: [
-        candidate.intervals.quality?.low ?? candidate.metrics.quality ?? 0,
-        candidate.intervals.quality?.high ?? candidate.metrics.quality ?? 0,
-      ],
-    })),
-    { boundaryMargin: 0.03 }
-  )
+  return planEvalRepetition(evidence, manifest.decisionPolicy, completedRepetition)
 }
 
 async function evidenceDigest(value: unknown): Promise<string> {
@@ -161,6 +149,7 @@ export async function prepareNextEvalStage(
   options: {
     artifactKey?: Uint8Array
     forceRecommendation?: boolean
+    onDeferred?: () => void
     scope?: EvalFinalizationScope
     reviewRevision?: { batchId: string; revision: number }
   } = {}
@@ -177,6 +166,28 @@ export async function prepareNextEvalStage(
     .first()
   scope.assertActive()
   if (existingRecommendation && !options.forceRecommendation) return false
+  const formal = experiment.manifest.decisionPolicy.formal
+  const batch = await latestEvalReviewBatch(db, experimentId)
+  scope.assertActive()
+  const reviewRevision =
+    options.reviewRevision ??
+    (batch
+      ? {
+          batchId: batch.id,
+          revision: batch.reviewRevision ?? 0,
+        }
+      : undefined)
+  if (!matchesEvalReview(batch, reviewRevision))
+    throw new Error("Review changed while recommendations were refreshed")
+  const review = formal ? await buildReviewQuality(batch, options.artifactKey, scope) : undefined
+  if (
+    options.forceRecommendation &&
+    review?.pending &&
+    existingRecommendation?.result.reason === "review_pending"
+  ) {
+    options.onDeferred?.()
+    return false
+  }
   const [tasks, samples, scores] = await Promise.all([
     db.evalTasks.where("experimentId").equals(experimentId).toArray(),
     db.evalSamples.where("experimentId").equals(experimentId).toArray(),
@@ -185,7 +196,23 @@ export async function prepareNextEvalStage(
   scope.assertActive()
   const completedRepetition = Math.max(1, ...tasks.map((task) => task.repetition))
   const evidenceInput = projectEvalTaskEvidence(experiment.manifest, { samples, scores, tasks })
-  const evidence = buildEvalCandidateEvidence(experiment.manifest, evidenceInput)
+  if (review && !review.pending) {
+    const counts = new Map<string, number>()
+    for (const sample of samples) {
+      const key = JSON.stringify([sample.caseId, sample.repetition])
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    review.pending =
+      review.decisions.length !==
+      [...counts.values()].reduce((sum, n) => sum + (n * (n - 1)) / 2, 0)
+  }
+  const decisionInput =
+    review && !review.pending ? reviewedSamples(evidenceInput, review) : evidenceInput
+  const { evidence, pairedComparisons, pairedUtilities } = await computeDecisionEvidence(
+    experiment.manifest,
+    decisionInput
+  )
+  scope.assertActive()
   const plan =
     options.forceRecommendation ||
     experiment.manifest.executionProtocol?.kind === "balanced" ||
@@ -194,8 +221,10 @@ export async function prepareNextEvalStage(
       : planAdaptiveStage(experiment.manifest, evidence, completedRepetition)
   if (plan.length) {
     const now = Date.now()
-    const sourceByVariant = new Map(
-      tasks.filter((task) => task.repetition === 1).map((task) => [task.variantId, task] as const)
+    const sources = new Map(
+      tasks
+        .filter((task) => task.repetition === 1)
+        .map((task) => [JSON.stringify([task.variantId, task.caseId]), task] as const)
     )
     const existing = new Set(
       tasks.map((task) => `${task.variantId}:${task.caseId}:${task.repetition}`)
@@ -204,9 +233,9 @@ export async function prepareNextEvalStage(
       ? experiment.manifest.dataset.holdoutCaseIds
       : experiment.manifest.dataset.caseIds
     const additions = plan.flatMap((item) => {
-      const source = sourceByVariant.get(item.variantId)
-      if (!source) return []
       return effectiveCaseIds.flatMap((caseId) => {
+        const source = sources.get(JSON.stringify([item.variantId, caseId]))
+        if (!source) return []
         const key = `${item.variantId}:${caseId}:${item.nextRepetition}`
         if (existing.has(key)) return []
         return [
@@ -221,6 +250,8 @@ export async function prepareNextEvalStage(
             reservedCost: 0,
             estimatedWorstCaseCost: source.estimatedWorstCaseCost,
             providerId: source.providerId,
+            concurrencyKey: source.concurrencyKey,
+            pairedJudging: source.pairedJudging,
             updatedAt: now,
           },
         ]
@@ -237,22 +268,11 @@ export async function prepareNextEvalStage(
     scope.assertActive()
     return true
   }
-  const reviewQuality = experiment.manifest.decisionPolicy.formal
-    ? await buildReviewQuality(experimentId, samples, options.artifactKey, scope)
-    : { pending: false, qualityByVariant: new Map<string, number>() }
-  const reviewedEvidence = evidence.map((candidate) => {
-    const reviewQualityValue = reviewQuality.qualityByVariant.get(candidate.variantId)
-    if (reviewQualityValue === undefined) return candidate
-    return {
-      ...candidate,
-      metrics: {
-        ...candidate.metrics,
-        quality: (candidate.metrics.quality + reviewQualityValue) / 2,
-      },
-    }
-  })
-  const pairedComparisons = buildPairedQualityComparisons(experiment.manifest, evidenceInput)
-  const formalCaseCount = Math.max(30, experiment.manifest.dataset.holdoutCaseIds.length)
+  const formalCaseCount = Math.max(
+    30,
+    experiment.manifest.decisionPolicy.minimumEffectiveCases,
+    review?.excluded.size ? 0 : experiment.manifest.dataset.holdoutCaseIds.length
+  )
   const requiredPairCount =
     (experiment.manifest.variants.length * (experiment.manifest.variants.length - 1)) / 2
   const insufficientPairs =
@@ -260,44 +280,45 @@ export async function prepareNextEvalStage(
     (pairedComparisons.length < requiredPairCount ||
       pairedComparisons.some((comparison) => comparison.pairedCaseCount < formalCaseCount))
   const recommendation =
-    reviewQuality.pending || insufficientPairs
+    review?.pending || insufficientPairs
       ? {
           status: "no_conclusion" as const,
-          reason: reviewQuality.pending
-            ? ("review_pending" as const)
-            : ("insufficient_cases" as const),
+          reason: review?.pending ? ("review_pending" as const) : ("insufficient_cases" as const),
           paretoVariantIds: [],
           utilityByVariant: {},
           excluded: [],
         }
-      : recommendVariants(experiment.manifest.decisionPolicy, reviewedEvidence)
+      : recommendVariants(experiment.manifest.decisionPolicy, evidence, pairedUtilities)
   const recommendationRow = {
     id: crypto.randomUUID(),
+    reviewRevision,
     experimentId,
     result: recommendation,
-    evidenceDigest: await evidenceDigest({ evidence: reviewedEvidence, reviewQuality }),
+    evidenceDigest: await evidenceDigest({
+      version: 3,
+      reviewRevision,
+      executionProtocol: experiment.manifest.executionProtocol,
+      judgeInputs: samples
+        .map(({ id, judgeRedactionDigest }) => ({ id, judgeRedactionDigest }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+      evidence,
+      review: review?.decisions,
+      scorers: experiment.manifest.scorerVersions,
+      judges: experiment.manifest.judgePolicy,
+      pairedUtilities,
+      pairedComparisons,
+    }),
+    evidence,
+    pairedUtilities,
     pairedComparisons,
     createdAt: Date.now(),
   }
   await db.transaction("rw", [db.evalRecommendations, db.evalReviewBatches], async () => {
     scope.assertActive()
-    if (options.reviewRevision) {
-      const batch = await db.evalReviewBatches.get(options.reviewRevision.batchId)
-      const batches = await db.evalReviewBatches
-        .where("experimentId")
-        .equals(experimentId)
-        .toArray()
-      const latest = batches.sort((left, right) => right.createdAt - left.createdAt)[0]
-      scope.assertActive()
-      if (
-        !batch ||
-        batch.experimentId !== experimentId ||
-        latest?.id !== batch.id ||
-        (batch.reviewRevision ?? 0) !== options.reviewRevision.revision
-      ) {
-        throw new Error("Review changed while recommendations were refreshed")
-      }
-    }
+    const latest = await latestEvalReviewBatch(db, experimentId)
+    scope.assertActive()
+    if (!matchesEvalReview(latest, reviewRevision))
+      throw new Error("Review changed while recommendations were refreshed")
     if (existingRecommendation) {
       await db.evalRecommendations.put({ ...recommendationRow, id: existingRecommendation.id })
     } else {
@@ -313,13 +334,18 @@ export async function refreshEvalRecommendationAfterReview(
   artifactKey: Uint8Array,
   scope?: EvalFinalizationScope,
   reviewRevision?: { batchId: string; revision: number }
-): Promise<void> {
+): Promise<"updated" | "deferred"> {
+  let deferred = false
   await prepareNextEvalStage(experimentId, {
+    onDeferred: () => {
+      deferred = true
+    },
     artifactKey,
     forceRecommendation: true,
     scope,
     reviewRevision,
   })
+  return deferred ? "deferred" : "updated"
 }
 
 // Compatibility exports for callers that previously used the persistence module.

@@ -1,4 +1,5 @@
 import { generateText as aiGenerateText } from "ai"
+import { withLedgeredGeneration } from "@/lib/ai/ledgered-model-call"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { applyPiiGate } from "@/lib/workflow/nodes/ai/pii-gate"
 import {
@@ -8,11 +9,18 @@ import {
   type ProviderSettingsSnapshotInput,
   type ResolvedProvider,
 } from "@/lib/ai/provider-consumption"
-import type { EvalCase, EvalInputPart, EvalSample } from "@/types/eval/eval"
-import type { EvalTarget } from "@cognia/eval-core"
+import type { EvalCase, EvalSample } from "@/types/eval/eval"
+import { evalInputParts, type EvalTarget } from "@cognia/eval-core"
 import { isConfirmedLocalProvider } from "../provider-locality"
 
 const PART_SEPARATOR = "\u001eCOGNIA_EVAL_PART\u001e"
+
+export class EvalCostLimitError extends Error {
+  constructor() {
+    super("Prepared evaluation request exceeds the reserved cost")
+    this.name = "EvalCostLimitError"
+  }
+}
 
 export interface PureModelEvalTargetConfig {
   label: string
@@ -20,6 +28,9 @@ export interface PureModelEvalTargetConfig {
   modelId: string
   isLocal: boolean
   price?: { inputPerMillion: number; outputPerMillion: number; currency: string }
+  maxCostUsd?: number
+  /** Budgeted requests expose the final reservation at the provider boundary. */
+  onDispatch?(reservationUsd: number): void
   settings: ProviderSettingsSnapshotInput
   /**
    * The system prompt, fixed or derived from each case (a Prompt Center slot's
@@ -67,12 +78,6 @@ async function digestText(value: string): Promise<string> {
   return `sha256:${Array.from(new Uint8Array(hash))
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("")}`
-}
-
-function caseParts(evalCase: EvalCase): EvalInputPart[] {
-  return evalCase.contentParts?.length
-    ? evalCase.contentParts
-    : [{ type: "text", text: evalCase.input }]
 }
 
 function gatedTextParts(
@@ -136,7 +141,7 @@ export function createPureModelEvalTarget(
     label: config.label,
     async run(evalCase, signal) {
       const startedAt = deps.now()
-      const parts = caseParts(evalCase)
+      const parts = evalInputParts(evalCase)
       if (
         !isLocal &&
         parts.some((part) => part.type === "asset" && part.privacy === "local-only")
@@ -190,21 +195,52 @@ export function createPureModelEvalTarget(
       if (!hasNoLeakingPiiDeep({ system, messages })) {
         throw new Error("Evaluation payload failed the PII redaction gate")
       }
-      config.onPreparedTextParts?.(
-        Object.freeze(gated.values.slice(systemText.length + historyText.length))
+      const maxOutputTokens = config.parameters?.maxOutputTokens ?? 4096
+      let reservation = 0
+      if (config.maxCostUsd !== undefined || config.onDispatch) {
+        if (!hasKnownPrice(config.price) && !isLocal)
+          throw new Error("Evaluation price unavailable")
+        const bytes = new TextEncoder().encode(JSON.stringify({ system, messages })).length
+        reservation = calculateCost(config.price, bytes + 512, maxOutputTokens)
+        if (config.maxCostUsd !== undefined && reservation > config.maxCostUsd)
+          throw new EvalCostLimitError()
+      }
+      const result = await withLedgeredGeneration(
+        {
+          binding: {
+            surface: "utilityLedger",
+            origin: "utility",
+            featureId: "eval.pure-model",
+            providerId: resolution.providerId,
+            modelId: config.modelId,
+            workspaceId: null,
+          },
+          prompt: gated.values.slice(systemText.length).join("\n"),
+          system,
+          signal,
+          maxOutputTokens,
+        },
+        (limits) => {
+          config.onPreparedTextParts?.(
+            Object.freeze(gated.values.slice(systemText.length + historyText.length))
+          )
+          config.onDispatch?.(reservation)
+          return deps.generateText({
+            model,
+            ...(system ? { system } : {}),
+            messages: messages as never,
+            abortSignal: signal,
+            ...config.parameters,
+            maxOutputTokens,
+            ...(config.reasoningEffort
+              ? { providerOptions: { openai: { reasoningEffort: config.reasoningEffort } } }
+              : {}),
+            // Retries belong to the eval runner so each billable attempt is visible.
+            maxRetries: 0,
+            ...limits,
+          })
+        }
       )
-      const result = await deps.generateText({
-        model,
-        ...(system ? { system } : {}),
-        messages: messages as never,
-        abortSignal: signal,
-        ...config.parameters,
-        ...(config.reasoningEffort
-          ? { providerOptions: { openai: { reasoningEffort: config.reasoningEffort } } }
-          : {}),
-        // Retries belong to the eval runner so each billable attempt is visible.
-        maxRetries: 0,
-      })
       const latencyMs = Math.max(0, deps.now() - startedAt)
       const inputKnown =
         typeof result.usage?.inputTokens === "number" &&

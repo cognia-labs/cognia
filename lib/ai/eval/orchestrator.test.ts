@@ -41,6 +41,7 @@ function repository(
     repo: {
       getExperiment: async () => ({ state: states.at(-1) ?? "queued", hardCap: cap }),
       listTasks: async () => [...rows.values()],
+      getTask: async (id: string) => rows.get(id),
       setExperimentState: async (_id, state) => void states.push(state),
       updateTask: async (id, patch) => void Object.assign(rows.get(id)!, patch),
       reserveTask: async (id, amount) => {
@@ -77,6 +78,38 @@ function repository(
 }
 
 describe("durable evaluation orchestrator", () => {
+  it("refills the free slot before the slow task completes without reading all rows again", async () => {
+    const { repo, states } = repository(
+      [task({ id: "slow" }), task({ id: "quick" }), task({ id: "next" })],
+      5
+    )
+    const reads = jest.spyOn(repo, "listTasks")
+    const events: string[] = []
+    let release!: () => void
+    const slow = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fallback = setTimeout(release, 250)
+    const orchestrator = new DurableEvalOrchestrator(
+      repo,
+      async ({ id }) => {
+        events.push(id)
+        if (id === "slow") {
+          await slow
+          events.push("slow done")
+        }
+        if (id === "next") release()
+        return { actualCost: 0, value: "ok" }
+      },
+      { maxConcurrentTasks: 2 }
+    )
+    await orchestrator.run("experiment-1")
+    clearTimeout(fallback)
+    expect(events).toEqual(["slow", "quick", "next", "slow done"])
+    expect(states.at(-1)).toBe("completed")
+    expect(reads).toHaveBeenCalledTimes(1)
+  })
+
   it("persists explicit pause, resume, and cancellation commands", async () => {
     const { repo, states } = repository([task()], 1)
     const orchestrator = new DurableEvalOrchestrator(

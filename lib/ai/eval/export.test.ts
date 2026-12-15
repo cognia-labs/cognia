@@ -1,3 +1,4 @@
+import { parseStructured, mapRowsToCases } from "./import"
 import { toJsonl, toCsv } from "./export"
 import { parseCsv } from "./import/parse-tabular"
 import type { EvalCase } from "@/types/eval/eval"
@@ -16,6 +17,37 @@ function caseRow(over: Partial<EvalCase>): EvalCase {
 }
 
 describe("toJsonl", () => {
+  it("round-trips native history, tags, parts, metadata and grading", () => {
+    const original = caseRow({
+      tags: ["tag"],
+      history: [{ role: "user", content: "previous" }],
+      metadata: { domain: "math" },
+      reference: {
+        requiredScorerIds: ["exact"],
+        containsCaseSensitive: true,
+        grading: { mode: "exact" },
+        expectedOutput: "4",
+      },
+      contentParts: [{ type: "text", text: "hi" }],
+    })
+    const input = parseStructured(toJsonl([original]), "jsonl")
+    const result = mapRowsToCases(
+      input,
+      { input: "input", expected: "reference" },
+      { id: () => "ignored", datasetId: "other", capability: "unknown", now: () => 4 }
+    )
+    expect(result.cases).toEqual([{ ...original, datasetId: "other" }])
+  })
+  it("keeps structured references when importing a pre-versioned native file", () => {
+    const original = caseRow({ reference: { expectedTools: ["lookup"] }, notes: "legacy" })
+    const input = parseStructured(JSON.stringify(original), "jsonl")
+    const result = mapRowsToCases(
+      input,
+      { input: "input" },
+      { id: () => "ignored", datasetId: "other", capability: "unknown", now: () => 4 }
+    )
+    expect(result.cases).toEqual([{ ...original, datasetId: "other" }])
+  })
   it("emits one full-fidelity JSON object per line", () => {
     const out = toJsonl([caseRow({ id: "a" }), caseRow({ id: "b", tags: ["x"] })])
     const lines = out.split("\n")

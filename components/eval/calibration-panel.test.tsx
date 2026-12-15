@@ -44,6 +44,7 @@ jest.mock("@/lib/ai/eval/calibration/runner", () => {
   return {
     runCalibration: (...args: unknown[]) => mockRun(...args),
     CalibrationNoJudgeError,
+    CalibrationPairError: class extends Error {},
   }
 })
 import { CalibrationNoJudgeError as FakeNoJudge } from "@/lib/ai/eval/calibration/runner"
@@ -196,6 +197,27 @@ describe("CalibrationPanel", () => {
     expect(mockDelete).toHaveBeenCalledWith("i1")
   })
 
+  it("offers paired calibration for the selected Lab judge", async () => {
+    mockSets.mockReturnValue([
+      {
+        setId: "set-a",
+        setName: "Set A",
+        criterion: "c",
+        rubric: "r",
+        itemCount: 2,
+        criterionMismatch: false,
+      },
+    ])
+    mockItems.mockReturnValue([item(), item({ id: "i2", output: "other" })])
+    mockRun.mockResolvedValue(run())
+    render(<CalibrationPanel judges={[{ providerId: "p", modelId: "m" }]} />)
+    fireEvent.click(screen.getByRole("button", { name: "calibration.runPair" }))
+    await waitFor(() =>
+      expect(mockRun).toHaveBeenCalledWith(
+        expect.objectContaining({ paired: true, judgeProvider: "p", judgeModel: "m" })
+      )
+    )
+  })
   it("runs calibration when items exist", async () => {
     mockSets.mockReturnValue([
       {

@@ -80,16 +80,19 @@ export function useEvalExecution() {
     []
   )
 
-  const refreshReport = useCallback(async () => {
-    const owner = bindingRef.current
-    const { id, generation } = selection.current
-    if (!owner || !id) return
-    const request = ++reportRequest.current
-    const report = await owner.runtime.report(id)
-    if (isCurrent(owner, generation) && request === reportRequest.current) {
-      setView((previous) => ({ ...previous, reportView: report }))
-    }
-  }, [isCurrent])
+  const refreshReport = useCallback(
+    async (limit = 100) => {
+      const owner = bindingRef.current
+      const { id, generation } = selection.current
+      if (!owner || !id) return
+      const request = ++reportRequest.current
+      const report = await owner.runtime.report(id, limit)
+      if (isCurrent(owner, generation) && request === reportRequest.current) {
+        setView((previous) => ({ ...previous, reportView: report }))
+      }
+    },
+    [isCurrent]
+  )
 
   const select = useCallback(
     async (id: string | null): Promise<boolean> => {

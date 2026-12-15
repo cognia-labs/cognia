@@ -1,6 +1,9 @@
+import { getDb } from "@/lib/db/schema"
+import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
 import type { EvalInputPart } from "@/types/eval/eval"
 import {
   loadOrCreateEvalArtifactKey,
+  decryptEvalArtifact,
   encryptEvalArtifact,
   type EvalArtifactKeyDependencies,
 } from "./artifact-crypto"
@@ -121,4 +124,40 @@ export async function ingestEvalAsset(
           ? "manual"
           : "local-only",
   }
+}
+
+export async function resolveEvalAsset(
+  artifactKey: Uint8Array,
+  assetId: string,
+  requireCloudClearance: boolean,
+  scope?: EvalPersistenceScope
+) {
+  scope?.assertActive()
+  const asset = await (scope?.db ?? getDb()).evalAssets.get(assetId)
+  scope?.assertActive()
+  if (!asset) throw new Error(`Evaluation asset ${assetId} is unavailable`)
+  if (
+    requireCloudClearance &&
+    (!asset.clearance || asset.clearance.contentDigest !== asset.digest)
+  ) {
+    throw new Error(`Evaluation asset ${assetId} has no verified cloud-media clearance`)
+  }
+  const decrypted = await decryptEvalArtifact<{ data: string; mediaType?: string }>(
+    artifactKey,
+    asset.encryptedBytes
+  )
+  scope?.assertActive()
+  return { data: decrypted.data, mediaType: decrypted.mediaType ?? asset.mediaType }
+}
+
+/** Chat and prompt slots may forward to a cloud provider. Require the stored clearance. */
+export async function resolveCurrentEvalAsset(assetId: string, scope?: EvalPersistenceScope) {
+  const { useAccountStore } = await import("@/stores/account/account-store")
+  const accountId = useAccountStore.getState().unlockedAccountId
+  if (!accountId) throw new Error("An unlocked account is required to read evaluation attachments")
+  const key = await loadOrCreateEvalArtifactKey(accountId)
+  const asset = await resolveEvalAsset(key, assetId, true, scope)
+  if (useAccountStore.getState().unlockedAccountId !== accountId)
+    throw new Error("Evaluation account changed")
+  return asset
 }

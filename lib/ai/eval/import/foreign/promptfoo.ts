@@ -14,8 +14,6 @@ interface PromptfooAssert {
   value?: unknown
 }
 
-const CONTAINS_TYPES = new Set(["contains", "icontains", "contains-any", "includes"])
-
 function pickInput(vars: Record<string, unknown>): string {
   for (const key of ["input", "prompt", "question", "query", "text"]) {
     if (typeof vars[key] === "string") return vars[key] as string
@@ -24,20 +22,35 @@ function pickInput(vars: Record<string, unknown>): string {
   return str(first)
 }
 
-function toReference(assert: PromptfooAssert[]): EvalReference | undefined {
+function toReference(assert: PromptfooAssert[]): EvalReference | string {
   const ref: EvalReference = {}
-  const contains: string[] = []
+  const normalize = { caseInsensitive: false, collapseWhitespace: false }
   for (const a of assert) {
-    if (!a || typeof a.type !== "string") continue
-    if (a.type === "equals" && typeof a.value === "string") ref.expectedOutput = a.value
-    else if (CONTAINS_TYPES.has(a.type)) {
-      if (typeof a.value === "string") contains.push(a.value)
-      else if (Array.isArray(a.value))
-        for (const v of a.value) if (typeof v === "string") contains.push(v)
-    }
+    if (a?.type === "equals" && typeof a.value === "string" && a.value && !ref.grading) {
+      ref.expectedOutput = a.value
+      ref.grading = { mode: "exact", normalize }
+    } else if (
+      a?.type === "contains-any" &&
+      assert.length === 1 &&
+      Array.isArray(a.value) &&
+      a.value.length &&
+      a.value.every((v) => typeof v === "string" && v.length)
+    ) {
+      ref.expectedContains = a.value
+      ref.grading = { mode: "contains-any", normalize }
+    } else if (
+      ["contains", "icontains", "includes"].includes(a?.type ?? "") &&
+      typeof a?.value === "string" &&
+      a.value
+    ) {
+      const sensitive = a.type !== "icontains"
+      if (ref.containsCaseSensitive !== undefined && ref.containsCaseSensitive !== sensitive)
+        return "mixed contains and icontains"
+      ref.containsCaseSensitive = sensitive
+      ;(ref.expectedContains ??= []).push(a.value)
+    } else return "unsupported assertion or combination: " + (a?.type ?? "unknown")
   }
-  if (contains.length > 0) ref.expectedContains = contains
-  return ref.expectedOutput || ref.expectedContains ? ref : undefined
+  return ref
 }
 
 export function fromPromptfoo(raw: unknown, deps: MappingDeps): ImportPreview {
@@ -60,13 +73,28 @@ export function fromPromptfoo(raw: unknown, deps: MappingDeps): ImportPreview {
       skipped.push({ row: index, reason: "no input/vars" })
       return
     }
-    const reference = Array.isArray(test.assert) ? toReference(test.assert) : undefined
+    if (test.assert !== undefined && !Array.isArray(test.assert)) {
+      skipped.push({ row: index, reason: "expected assertion list" })
+      return
+    }
+    const reference = test.assert?.length ? toReference(test.assert) : undefined
+    if (typeof reference === "string") {
+      skipped.push({ row: index, reason: reference })
+      return
+    }
     cases.push(
       buildCase(deps, {
         input,
         ...(Object.keys(vars).length > 0 ? { inputVars: vars } : {}),
         ...(reference ? { reference } : {}),
-        ...(test.description ? { metadata: { description: test.description } } : {}),
+        ...(test.description || !reference
+          ? {
+              metadata: {
+                ...(test.description ? { description: test.description } : {}),
+                ...(!reference ? { needsGrading: true } : {}),
+              },
+            }
+          : {}),
       })
     )
   })

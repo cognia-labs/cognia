@@ -19,6 +19,7 @@ jest.mock("@/lib/db/eval-run-cases", () => ({
   listCaseResults: (...a: unknown[]) => listCaseResults(...(a as [string])),
 }))
 
+import { SCORING_VERSION } from "@cognia/eval-core"
 import { RunComparisonView } from "./run-comparison-view"
 
 const run = (runId: string, passAt1: number): EvalRunRow =>
@@ -37,10 +38,29 @@ const run = (runId: string, passAt1: number): EvalRunRow =>
     totalCostUsd: 0,
     avgLatencyMs: 0,
     createdAt: 0,
-    scoringVersion: 3,
+    scoringVersion: SCORING_VERSION,
+    datasetVersionId: "v1",
   }) as EvalRunRow
 
 describe("RunComparisonView", () => {
+  it("sets the older matching run as baseline and skips unrelated datasets", async () => {
+    render(
+      <RunComparisonView
+        runs={[
+          { ...run("B", 0), createdAt: 3 },
+          { ...run("Other", 1), datasetId: "other", createdAt: 2 },
+          { ...run("A", 1), createdAt: 1 },
+        ]}
+      />
+    )
+    await waitFor(() => expect(screen.getByTestId("compare-cards")).toBeInTheDocument())
+    expect(document.querySelectorAll('[data-regression="true"]')).toHaveLength(1)
+    expect(screen.getByLabelText('compare.selectRun:{"label":"Other"}')).not.toBeChecked()
+    fireEvent.click(screen.getByRole("button", { name: "setBaseline" }))
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-regression="true"]')).toHaveLength(0)
+    )
+  })
   it("auto-selects two runs, loads results, and flags a regression cell", async () => {
     render(<RunComparisonView runs={[run("A", 1), run("B", 0)]} inputsByCase={{ c1: "hi" }} />)
     // the case input renders twice: small-screen cards + the desktop table

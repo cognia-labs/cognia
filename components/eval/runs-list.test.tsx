@@ -22,7 +22,7 @@ const RUN = {
   totalCostUsd: 0.5,
   avgLatencyMs: 100,
   createdAt: 1717400000000,
-  scoringVersion: 3 as const,
+  scoringVersion: 4 as const,
   status: "completed" as const,
 }
 
@@ -110,4 +110,15 @@ describe("RunsList", () => {
     expect(screen.queryByTestId("runs-list-status")).not.toBeInTheDocument()
     expect(screen.getByText("gatePassed")).toBeInTheDocument()
   })
+})
+
+it("distinguishes inconclusive evidence and read-only older scoring versions", () => {
+  ;(useEvalRuns as jest.Mock).mockReturnValueOnce([
+    { ...RUN, gradedCaseCount: 0, ungradedCaseCount: 10 },
+    { ...RUN, runId: "legacy", scoringVersion: 3 },
+  ])
+  render(<RunsList datasetId="d1" gate={{ minPassAt1: 1 }} onOpenRun={jest.fn()} />)
+  expect(screen.getByText("gate.inconclusive")).toHaveAttribute("title", expect.any(String))
+  expect(screen.getByText("gate.legacy")).toBeVisible()
+  expect(screen.queryByText("gateFailed")).not.toBeInTheDocument()
 })

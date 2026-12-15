@@ -6,7 +6,8 @@ import type { EvalReportView } from "@cognia/eval-core"
 import { EvalReportPanel } from "./eval-report-panel"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: { error?: string }) =>
+    values?.error ? key + " " + values.error : key,
   useFormatter: () => ({ number: (value: number) => `$${value}` }),
 }))
 
@@ -145,3 +146,27 @@ it.each(["isolated-text", "desktop-chat", "pure-model"] as const)(
     }
   }
 )
+
+it("filters scorer failures separately and displays their causes", async () => {
+  const cases: EvalReportView["cases"] = [
+    {
+      ...report.cases[0],
+      status: "scorerError",
+      scores: [{ ...report.cases[0].scores[0], status: "errored", error: "Judge timeout" }],
+    },
+    {
+      ...report.cases[1],
+      status: "errored",
+      sample: { ...report.cases[1].sample, error: "Execution failed" },
+    },
+  ]
+  const handlers = props()
+  render(
+    <EvalReportPanel {...handlers} reportView={{ ...report, cases }} reportStatus="scorerError" />
+  )
+  expect(screen.queryByRole("button", { name: /case-b/ })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: /case-a/ }))
+  expect(screen.getByText(/Judge timeout/)).toBeVisible()
+  await selectOption(screen.getByLabelText("lab.review.filterStatus"), "errored")
+  expect(handlers.onStatusChange).toHaveBeenCalledWith("errored")
+})

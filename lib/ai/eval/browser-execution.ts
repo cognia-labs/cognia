@@ -27,6 +27,7 @@ import {
 } from "@/lib/db/eval-lab"
 import { getCase } from "@/lib/db/eval-datasets"
 import { getDb } from "@/lib/db/schema"
+import { resolveEvalAsset as artifactResolver } from "./assets"
 import { decryptEvalArtifact, encryptEvalArtifact } from "./artifact-crypto"
 import {
   DurableEvalOrchestrator,
@@ -34,7 +35,14 @@ import {
   type EvalOrchestratorRepository,
   type EvalTaskExecutionResult,
 } from "./orchestrator"
-import { deterministicScorers, llmScorers } from "@cognia/eval-core"
+import {
+  missingToolTrace,
+  deterministicScorers,
+  llmScorers,
+  LAB_JUDGE_RUBRICS,
+  judgeBlindPair,
+  PAIR_JUDGE_SYSTEM,
+} from "@cognia/eval-core"
 import { prepareNextEvalStage } from "./finalization"
 import type { EvalTarget } from "@cognia/eval-core"
 import { createTargetFromSpec } from "./targets/create-from-spec"
@@ -48,8 +56,8 @@ import {
 import { defaultTeamTargetDeps } from "./targets/team-default-deps"
 import { defaultWorkflowTargetDeps } from "./targets/workflow-default-deps"
 import { isConfirmedLocalProvider } from "./provider-locality"
-import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
+import { gateValueForModel, hasNoLeakingPiiDeep } from "@cognia/redact"
+
 import {
   digestEvalDependency,
   estimateEvalTaskCost,
@@ -87,6 +95,12 @@ export class DexieEvalOrchestratorRepository implements EvalOrchestratorReposito
           concurrencyLimit: experiment.manifest.executionProtocol?.outerConcurrency,
         }
       : undefined
+  }
+
+  async getTask(id: string) {
+    const row = await this.database().evalTasks.get(id)
+    this.scope?.assertActive()
+    return row
   }
 
   async listTasks(experimentId: string) {
@@ -228,11 +242,13 @@ interface BuildTargetInput {
   appSettings: AppSettings
   artifactKey: Uint8Array
   confirmedLocal: boolean
+  maxCostUsd: number
   scope?: EvalPersistenceScope
 }
 
 export interface BrowserEvalExecutorDependencies {
   loadExperiment(id: string): Promise<EvalExperimentRow | undefined>
+  loadPeers(task: EvalTask): Promise<Array<{ id: string; variantId: string; output: string }>>
   loadCase(id: string): Promise<EvalCase | undefined>
   readTargetDependency(variant: EvalVariant): Promise<unknown>
   buildTarget(input: BuildTargetInput): EvalTarget
@@ -252,6 +268,8 @@ interface JudgeUsage {
 }
 
 interface ResolvedEvalScorers {
+  promptDigests?: string[]
+  compare?: (input: Parameters<typeof judgeBlindPair>[0]) => ReturnType<typeof judgeBlindPair>
   scorers: Scorer[]
   getJudgeAccounting?: () => JudgeUsage & {
     cost: number
@@ -314,35 +332,12 @@ function agentTargetSpec(variant: EvalVariant): TargetSpec {
   throw new Error(`Variant ${variant.id} is not an Agent target`)
 }
 
-async function artifactResolver(
-  artifactKey: Uint8Array,
-  assetId: string,
-  requireCloudClearance: boolean,
-  scope?: EvalPersistenceScope
-) {
-  scope?.assertActive()
-  const asset = await (scope?.db ?? getDb()).evalAssets.get(assetId)
-  scope?.assertActive()
-  if (!asset) throw new Error(`Evaluation asset ${assetId} is unavailable`)
-  if (
-    requireCloudClearance &&
-    (!asset.clearance || asset.clearance.contentDigest !== asset.digest)
-  ) {
-    throw new Error(`Evaluation asset ${assetId} has no verified cloud-media clearance`)
-  }
-  const decrypted = await decryptEvalArtifact<{ data: string; mediaType?: string }>(
-    artifactKey,
-    asset.encryptedBytes
-  )
-  scope?.assertActive()
-  return { data: decrypted.data, mediaType: decrypted.mediaType ?? asset.mediaType }
-}
-
 function defaultBuildTarget({
   variant,
   appSettings,
   artifactKey,
   confirmedLocal,
+  maxCostUsd,
   scope,
 }: BuildTargetInput): EvalTarget {
   if (variant.kind !== "model") {
@@ -362,6 +357,7 @@ function defaultBuildTarget({
       providerId: required(variant.providerId, "Provider id"),
       modelId: required(variant.modelId, "Model id"),
       isLocal: confirmedLocal,
+      maxCostUsd,
       ...(variant.price ? { price: variant.price } : {}),
       settings: providerSnapshotInput(appSettings),
       ...(typeof variant.parameters?.systemPrompt === "string"
@@ -372,9 +368,7 @@ function defaultBuildTarget({
           ? { temperature: variant.parameters.temperature }
           : {}),
         ...(typeof variant.parameters?.topP === "number" ? { topP: variant.parameters.topP } : {}),
-        ...(typeof variant.parameters?.maxOutputTokens === "number"
-          ? { maxOutputTokens: variant.parameters.maxOutputTokens }
-          : {}),
+        maxOutputTokens: Number(variant.parameters?.maxOutputTokens ?? 4096),
       },
     },
     {
@@ -513,8 +507,8 @@ function defaultResolveScorers(
     throw new Error("The configured second evaluation judge is unavailable")
   }
   let admittedJudgeCost = 0
-  let admittedJudgeCalls = 0
   let ambiguousJudgeSpend = false
+  const promptDigests: string[] = []
   const scopedJudge = (
     judge: NonNullable<typeof client>,
     price: EvalExperimentManifest["judgePolicy"]["price"]
@@ -525,15 +519,10 @@ function defaultResolveScorers(
       if (!hasNoLeakingPiiDeep({ prompt, system: options?.system })) {
         throw new Error("Evaluation judge prompt blocked by the PII gate")
       }
-      const projected = await preparePersonalDerivedHistory(undefined, [
-        { id: "eval-judge-prompt", text: prompt },
-        { id: "eval-judge-system", text: options?.system ?? "" },
-      ])
-      execution?.assertActive()
-      prompt = projected.messages[0].text
-      if (options?.system !== undefined)
-        options = { ...options, system: projected.messages[1].text }
-      const maxTokens = options?.maxTokens ?? manifest.judgePolicy.maxOutputTokens ?? 300
+      const maxTokens = Math.min(
+        options?.maxTokens ?? 300,
+        manifest.judgePolicy.maxOutputTokens ?? 300
+      )
       if (!Number.isInteger(maxTokens) || maxTokens <= 0)
         throw new Error("Evaluation judge requires a bounded output token limit")
       // A loopback endpoint can forward to a paid cloud provider. Explicit
@@ -564,60 +553,90 @@ function defaultResolveScorers(
         throw new Error("Evaluation judge call exceeds its reserved budget")
       }
       admittedJudgeCost += reservation
-      if (price.inputPerMillion + price.outputPerMillion > 0) admittedJudgeCalls += 1
+      promptDigests.push(await digestEvalDependency({ prompt, system: options?.system }))
+      execution?.assertActive()
+      const billable = price.inputPerMillion + price.outputPerMillion > 0
+      let metered = false
       try {
         const result = await judge.complete(prompt, {
           ...options,
+          onUsage(delta) {
+            metered = !delta.incomplete
+            options?.onUsage?.(delta)
+          },
           maxTokens,
           maxRetries: 0,
           ...(execution ? { abortSignal: execution.signal } : {}),
         })
-        if (price.inputPerMillion + price.outputPerMillion > 0 && !judge.getUsageSnapshot)
-          ambiguousJudgeSpend = true
+        // A positive cumulative snapshot from a sibling call cannot settle this one.
+        if (billable && (!metered || !judge.getUsageSnapshot)) ambiguousJudgeSpend = true
         return result
       } catch (error) {
         // A failed HTTP/client response does not prove the provider did not
         // perform billable work. Preserve uncertainty instead of booking zero.
-        if (price.inputPerMillion + price.outputPerMillion > 0) ambiguousJudgeSpend = true
+        if (billable) ambiguousJudgeSpend = true
         throw error
       }
     },
   })
-  const primaryScorers = llmScorers({
-    client: scopedJudge(client, manifest.judgePolicy.price),
-  })
-  const secondaryScorers = secondClient
-    ? llmScorers({
-        client: scopedJudge(secondClient, manifest.judgePolicy.secondJudgePrice),
-      })
-    : []
+  const primaryJudge = scopedJudge(client, manifest.judgePolicy.price)
+  const secondJudge = secondClient
+    ? scopedJudge(secondClient, manifest.judgePolicy.secondJudgePrice)
+    : undefined
+  const primaryScorers = llmScorers({ client: primaryJudge })
+  const secondaryScorers = secondJudge ? llmScorers({ client: secondJudge }) : []
+  const pairwise = manifest.decisionPolicy.formal && manifest.variants.length > 1
+  const ask = (judge: typeof primaryJudge) => (prompt: string) =>
+    judge.complete(prompt, {
+      system: PAIR_JUDGE_SYSTEM,
+      temperature: 0,
+      maxTokens: manifest.judgePolicy.maxOutputTokens ?? 300,
+    })
   const escalatedScorers = primaryScorers.map((primary, index): Scorer => {
     const secondary = secondaryScorers[index]
     if (!secondary) return primary
     return {
       ...primary,
       async score(sample, evalCase) {
-        const [first, second] = await Promise.all([
-          primary.score(sample, evalCase),
-          secondary.score(sample, evalCase),
-        ])
+        const first = await primary.score(sample, evalCase, execution?.signal)
+        if (first.status === "not-applicable" || first.status === "measurement") return first
+        const reliable = (score: Score) =>
+          score.status === "scored" &&
+          (score.scorerId.startsWith("rag-") ||
+            (typeof score.metadata?.confidence === "number" && score.metadata.confidence >= 0.8))
+        if (reliable(first)) return first
+        execution?.assertActive()
+        const second = await secondary.score(sample, evalCase, execution?.signal)
         if (first.status === "errored" && second.status === "errored") {
           return {
             ...first,
             error: `primary: ${first.error ?? "malformed"}; second: ${second.error ?? "malformed"}`,
           }
         }
-        if (first.status === "errored") {
+        if (first.status === "errored" && reliable(second)) {
           return {
             ...second,
             scorerId: primary.id,
             metadata: { ...second.metadata, escalatedFrom: "primary-error" },
           }
         }
-        if (second.status === "errored") {
+        if (first.status === "errored" || second.status === "errored") {
           return {
             ...first,
-            metadata: { ...first.metadata, secondJudgeError: second.error ?? "malformed" },
+            status: "errored",
+            passed: false,
+            value: 0,
+            error: "An independent verdict was unavailable; human review required",
+            metadata: { primaryError: first.error, secondError: second.error },
+          }
+        }
+        if (typeof second.metadata?.confidence === "number" && !reliable(second)) {
+          return {
+            ...first,
+            status: "errored",
+            passed: false,
+            value: 0,
+            error: "Independent verdicts require human review due to low confidence",
           }
         }
         if (first.value !== second.value || first.passed !== second.passed) {
@@ -654,7 +673,19 @@ function defaultResolveScorers(
     }
   }
   return {
-    scorers: [...scorers, ...escalatedScorers],
+    scorers: [
+      ...scorers,
+      ...escalatedScorers.filter(
+        (s) =>
+          s.id !== "judge-twin-style" &&
+          (!pairwise || !LAB_JUDGE_RUBRICS.some((r) => r.id === s.id))
+      ),
+    ],
+    compare: pairwise
+      ? (input) =>
+          judgeBlindPair(input, ask(primaryJudge), secondJudge ? ask(secondJudge) : undefined)
+      : undefined,
+    promptDigests,
     getJudgeAccounting: () => {
       const primary = accountingFor(client, manifest.judgePolicy.price)
       const secondary = secondClient
@@ -664,16 +695,7 @@ function defaultResolveScorers(
         inputTokens: primary.inputTokens + secondary.inputTokens,
         outputTokens: primary.outputTokens + secondary.outputTokens,
         cost: primary.cost + secondary.cost,
-        costStatus:
-          ambiguousJudgeSpend ||
-          (admittedJudgeCalls > 0 &&
-            primary.inputTokens +
-              primary.outputTokens +
-              secondary.inputTokens +
-              secondary.outputTokens ===
-              0)
-            ? "partial"
-            : "estimated",
+        costStatus: ambiguousJudgeSpend ? "partial" : "estimated",
       }
     },
   }
@@ -696,23 +718,18 @@ function redactJudgeEvidence(
 ): {
   evalCase: EvalCase
   sample: EvalSample
-} {
-  const payload = applyPiiGate("redact", {
-    user: JSON.stringify({
-      input: evalCase.input,
-      history: evalCase.history,
-      reference: evalCase.reference,
-      output: sample.output,
-      retrievedChunks: sample.retrievedChunks,
-    }),
+} | null {
+  // Redact each leaf independently, so quotes and multi-field boundaries
+  // cannot be consumed by a text matcher.
+  const payload = gateValueForModel({
+    input: evalCase.input,
+    history: evalCase.history,
+    reference: evalCase.reference,
+    output: sample.output,
+    retrievedChunks: sample.retrievedChunks,
   })
-  const redacted = JSON.parse(payload.user) as {
-    input: string
-    history?: EvalCase["history"]
-    reference?: EvalCase["reference"]
-    output: string
-    retrievedChunks?: EvalSample["retrievedChunks"]
-  }
+  if (!payload.ok) return null
+  const redacted = payload.value
   return {
     evalCase: {
       ...evalCase,
@@ -736,6 +753,44 @@ export function createBrowserEvalTaskExecutor(
   signal: AbortSignal
 ) => Promise<EvalTaskExecutionResult<EvalExecutedTaskArtifacts>> {
   const dependencies: BrowserEvalExecutorDependencies = {
+    loadPeers: async (task) => {
+      const db = options.scope?.db ?? getDb()
+      const rows = await db.evalSamples
+        .where("[experimentId+caseId]")
+        .equals([task.experimentId, task.caseId])
+        .toArray()
+      const peers = rows.filter(
+        (row) =>
+          row.repetition === task.repetition &&
+          row.variantId !== task.variantId &&
+          !row.evidenceWithheld &&
+          row.executionStatus === "completed"
+      )
+      const completed = await db.evalTasks.bulkGet(peers.map((peer) => peer.taskId))
+      return Promise.all(
+        peers
+          .filter(
+            (peer, i) =>
+              completed[i]?.state === "completed" && completed[i]?.attempt === peer.attempt
+          )
+          .map(async (peer) => {
+            const artifact = await decryptEvalArtifact<{
+              judgeOutput: string
+              variantId: string
+              repetition: number
+              case: EvalCase
+            }>(options.artifactKey, peer.encryptedArtifact)
+            if (
+              typeof artifact.judgeOutput !== "string" ||
+              artifact.variantId !== peer.variantId ||
+              artifact.case.id !== task.caseId ||
+              artifact.repetition !== task.repetition
+            )
+              throw new Error("Missing approved peer evidence for this trial")
+            return { id: peer.id, variantId: peer.variantId, output: artifact.judgeOutput }
+          })
+      )
+    },
     loadExperiment: (id) => (options.scope?.db ?? getDb()).evalExperiments.get(id),
     loadCase: options.scope ? (id) => options.scope!.db.evalCases.get(id) : getCase,
     readTargetDependency: (variant) => readEvalTargetDependency(variant, options.scope),
@@ -784,8 +839,10 @@ export function createBrowserEvalTaskExecutor(
               experiment.reservedCost
           )
     const judgeReservation = estimateEvalTaskCost(
-      { ...variant, kind: "model", isLocal: true },
-      experiment.manifest.judgePolicy
+      { ...variant, kind: "model", isLocal: true, price: undefined },
+      experiment.manifest.judgePolicy,
+      evalCase,
+      task.pairedJudging ? experiment.manifest.variants.length - 1 : 0
     )
     const targetLimit = Math.max(0, caseReservation - judgeReservation)
     const boundedVariant =
@@ -807,6 +864,10 @@ export function createBrowserEvalTaskExecutor(
     // The manifest and encrypted evidence retain the canonical case. Model
     // inputs use its Host provenance, never the stored experiment's identity.
     const { personalEvalCaseForRun } = await import("./service")
+    const visibleCase = await personalEvalCaseForRun(evalCase)
+    assertActive()
+    if (visibleCase.capability === "withheld")
+      throw new Error("Evaluation case is not available to this execution")
     const visibleVariant = { ...boundedVariant }
     // A Prompt Center slot version frozen into the variant renders per case:
     // its template with this case's variables becomes the system prompt.
@@ -815,16 +876,7 @@ export function createBrowserEvalTaskExecutor(
     if (promptSlot) {
       visibleVariant.parameters = {
         ...boundedVariant.parameters,
-        systemPrompt: renderPromptSlotCase(promptSlot, evalCase),
-      }
-    }
-    if (typeof visibleVariant.parameters?.systemPrompt === "string") {
-      const projected = await preparePersonalDerivedHistory(undefined, [
-        { id: variant.id, text: visibleVariant.parameters.systemPrompt },
-      ])
-      visibleVariant.parameters = {
-        ...visibleVariant.parameters,
-        systemPrompt: projected.messages[0].text,
+        systemPrompt: renderPromptSlotCase(promptSlot, visibleCase),
       }
     }
     const target = dependencies.buildTarget({
@@ -833,20 +885,32 @@ export function createBrowserEvalTaskExecutor(
       appSettings: options.appSettings,
       artifactKey: options.artifactKey,
       confirmedLocal,
+      maxCostUsd: targetLimit,
       scope: options.scope,
     })
     const preparedAgentCase =
       variant.kind === "model"
         ? undefined
-        : await prepareAgentTargetCase(evalCase, variant, confirmedLocal)
-    const targetCase = await personalEvalCaseForRun(preparedAgentCase?.evalCase ?? evalCase)
+        : await prepareAgentTargetCase(visibleCase, variant, confirmedLocal)
+    const targetCase = { ...(preparedAgentCase?.evalCase ?? visibleCase) }
+    delete targetCase.reference
     assertActive()
     const targetSample = await target.run(targetCase, signal)
     // An abort after model work must not discard returned usage or elapsed
     // time. Account scope still fences persistence to the owning account.
     assertScope()
+    // Host provenance is keyed by the exact sample returned by the adapter.
+    // Project it before copying fields for the experiment envelope.
+    const approved =
+      variant.kind === "model"
+        ? targetSample
+        : await (await import("./targets/chat")).personalEvalSampleForRun(targetSample)
+    const evidenceAvailable =
+      approved === targetSample &&
+      !approved.evidenceWithheld &&
+      !missingToolTrace(approved, visibleCase)
     const capturedSample: EvalSample = {
-      ...targetSample,
+      ...approved,
       executionStatus: signal.aborted
         ? "cancelled"
         : (targetSample.executionStatus ?? (targetSample.error ? "failed" : "completed")),
@@ -876,6 +940,7 @@ export function createBrowserEvalTaskExecutor(
         })
       } catch (error) {
         resolutionError = error
+        resolvedScorers = deterministicScorers()
       }
     }
     const scorers = signal.aborted
@@ -890,26 +955,84 @@ export function createBrowserEvalTaskExecutor(
           outputTokens: 0,
           cost: 0,
         })
-    const { personalEvalSampleForRun } = await import("./targets/chat")
-    const judgeEvidence = redactJudgeEvidence(
-      await personalEvalCaseForRun(evalCase),
-      await personalEvalSampleForRun(sample)
-    )
-    const judgeRedactionDigest = await digestTargetPayload(judgeEvidence)
+    const judgeEvidence = redactJudgeEvidence(visibleCase, sample)
+
     assertScope()
     const scores = await Promise.all(
       scorers.map(async (scorer) => {
         try {
           assertActive()
-          return await scorer.score(
-            scorer.requiresLlm ? judgeEvidence.sample : sample,
-            scorer.requiresLlm ? judgeEvidence.evalCase : evalCase
-          )
+          if (!evidenceAvailable)
+            return errorScore(scorer, new Error("Evaluation output unavailable for scoring"))
+          if (sample.executionStatus !== "completed")
+            return errorScore(scorer, new Error("Target did not complete"))
+          if (!scorer.requiresLlm) return await scorer.score(sample, visibleCase, signal)
+          if (!judgeEvidence)
+            return errorScore(scorer, new Error("Judge evidence blocked by the PII gate"))
+          return await scorer.score(judgeEvidence.sample, judgeEvidence.evalCase, signal)
         } catch (error) {
           return errorScore(scorer, error)
         }
       })
     )
+    const sampleId = dependencies.newId()
+    const pairScores: Array<{ score: Score; sampleId: string }> = []
+    if (
+      !Array.isArray(resolvedScorers) &&
+      evidenceAvailable &&
+      judgeEvidence &&
+      resolvedScorers.compare &&
+      sample.executionStatus === "completed"
+    ) {
+      const compare = resolvedScorers.compare
+      const peers = await dependencies.loadPeers(task)
+      for (const peer of peers) {
+        const orientation = await digestEvalDependency([
+          experiment.manifest.randomSeed,
+          task.caseId,
+          task.repetition,
+          variant.id,
+          peer.variantId,
+        ])
+        const swap = parseInt(orientation.slice(-1), 16) >= 8
+        for (const rule of LAB_JUDGE_RUBRICS) {
+          assertActive()
+          const result = await compare({
+            question: judgeEvidence.evalCase.input,
+            history: judgeEvidence.evalCase.history,
+            reference: judgeEvidence.evalCase.reference?.expectedOutput,
+            rubric: rule.rubric,
+            first: judgeEvidence.sample.output,
+            second: peer.output,
+            swap,
+          })
+          for (const [side, id, other] of [
+            ["first", sampleId, peer.id],
+            ["second", peer.id, sampleId],
+          ] as const) {
+            const passed = "first" in result ? result[side] : false
+            pairScores.push({
+              sampleId: id,
+              score: {
+                scorerId: rule.id,
+                dimension: "response-quality",
+                status: result.error ? "errored" : "scored",
+                passed,
+                value: passed ? 1 : 0,
+                ...(result.error ? { error: result.error } : {}),
+                metadata: {
+                  peerSampleId: other,
+                  ...(result.error ? { reviewableConflict: result.reviewableConflict } : {}),
+                  escalated: result.escalated,
+                  ...("confidence" in result ? { confidence: result.confidence } : {}),
+                  position: (side === "first") !== swap ? "A" : "B",
+                },
+              },
+            })
+          }
+        }
+      }
+    }
     if (resolutionError)
       scores.push({
         scorerId: "evaluation-configuration",
@@ -940,36 +1063,41 @@ export function createBrowserEvalTaskExecutor(
         cost: "partial",
       }
     const createdAt = dependencies.now()
-    const sampleId = dependencies.newId()
     const encryptedArtifact = await dependencies.encryptArtifact(options.artifactKey, {
       case: evalCase,
+      ...(task.pairedJudging && evidenceAvailable && judgeEvidence
+        ? { judgeOutput: judgeEvidence.sample.output }
+        : {}),
       sample,
       variantId: variant.id,
       repetition: task.repetition,
     })
     assertScope()
     const scoreRows: EvalScoreRow[] = await Promise.all(
-      scores.map(async (score) => ({
-        id: dependencies.newId(),
-        experimentId: experiment.id,
-        sampleId,
-        scorerId: score.scorerId,
-        scorerVersion: experiment.manifest.scorerVersions[score.scorerId] ?? "unversioned",
-        value: score.value,
-        passed: score.passed,
-        status: score.status,
-        dimension: score.dimension,
-        ...(score.error ? { error: score.error } : {}),
-        ...(score.metadata ? { metadata: score.metadata } : {}),
-        ...(score.reasoning
-          ? {
-              encryptedReasoning: await dependencies.encryptArtifact(options.artifactKey, {
-                reasoning: score.reasoning,
-              }),
-            }
-          : {}),
-        createdAt,
-      }))
+      [...scores.map((score) => ({ score, sampleId })), ...pairScores].map(
+        async ({ score, sampleId }) => ({
+          id: dependencies.newId(),
+          experimentId: experiment.id,
+          sampleId,
+          scorerId: score.scorerId,
+          scorerVersion: experiment.manifest.scorerVersions[score.scorerId] ?? "unversioned",
+          value: score.value,
+          passed: score.passed,
+          status: score.status,
+          ...(score.insufficientEvidence ? { insufficientEvidence: true } : {}),
+          dimension: score.dimension,
+          ...(score.error ? { error: score.error } : {}),
+          ...(score.metadata ? { metadata: score.metadata } : {}),
+          ...(score.reasoning
+            ? {
+                encryptedReasoning: await dependencies.encryptArtifact(options.artifactKey, {
+                  reasoning: score.reasoning,
+                }),
+              }
+            : {}),
+          createdAt,
+        })
+      )
     )
     assertScope()
     const persistedSample: EvalSampleRow = {
@@ -986,8 +1114,15 @@ export function createBrowserEvalTaskExecutor(
       judgeInputTokens: judgeUsage.inputTokens,
       judgeOutputTokens: judgeUsage.outputTokens,
       judgeCost: actualJudgeCost,
+      ...(!evidenceAvailable ? { evidenceWithheld: true } : {}),
+      ...(evalCase.reference?.requiredScorerIds
+        ? { requiredScorerIds: evalCase.reference.requiredScorerIds }
+        : {}),
       judgeRedactionPolicy: "redacted",
-      judgeRedactionDigest,
+      judgeRedactionDigest: await digestTargetPayload({
+        evidence: judgeEvidence,
+        promptDigests: Array.isArray(resolvedScorers) ? [] : resolvedScorers.promptDigests?.sort(),
+      }),
       actualCost,
       executionStatus: sample.executionStatus,
       metricAvailability: sample.metricAvailability,

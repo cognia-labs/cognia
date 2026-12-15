@@ -22,7 +22,8 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { listCaseResults, type EvalRunCaseRow } from "@/lib/db/eval-run-cases"
-import { buildComparison } from "@/lib/ai/eval/compare"
+import { Button } from "@/components/ui/button"
+import { buildComparison, defaultComparisonRuns, sameComparisonPlan } from "@/lib/ai/eval/compare"
 import type { EvalRunRow } from "@/lib/db/eval-runs"
 
 export interface RunComparisonViewProps {
@@ -30,18 +31,25 @@ export interface RunComparisonViewProps {
   runs: EvalRunRow[]
   /** Optional caseId → input text for the row labels. */
   inputsByCase?: Record<string, string>
+  inputDigests?: Record<string, string>
 }
 
-export function RunComparisonView({ runs, inputsByCase = {} }: RunComparisonViewProps) {
+export function RunComparisonView({
+  runs,
+  inputsByCase = {},
+  inputDigests,
+}: RunComparisonViewProps) {
   const t = useTranslations("eval")
-  // `null` = no explicit user choice yet → derive a default (two most recent
-  // runs). Deriving instead of seeding via an effect keeps the component free
-  // of set-state-in-effect.
+  const repair = useTranslations("evalRepair")
+  // Keep an explicit baseline until the operator resets the selection.
   const [override, setOverride] = useState<string[] | null>(null)
   const [resultsByRun, setResultsByRun] = useState<Record<string, EvalRunCaseRow[]>>({})
 
   const selected = useMemo(
-    () => override ?? (runs.length >= 2 ? [runs[0].runId, runs[1].runId] : []),
+    () =>
+      override
+        ? override.filter((id) => runs.some((run) => run.runId === id))
+        : defaultComparisonRuns(runs),
     [override, runs]
   )
 
@@ -72,11 +80,27 @@ export function RunComparisonView({ runs, inputsByCase = {} }: RunComparisonView
     () => selected.map((id) => runs.find((r) => r.runId === id)).filter(Boolean) as EvalRunRow[],
     [selected, runs]
   )
-  const comparison = useMemo(
-    () => buildComparison(selectedReports, resultsByRun, inputsByCase),
-    [selectedReports, resultsByRun, inputsByCase]
-  )
+  const comparison = useMemo(() => {
+    const baseline = selectedReports[0]
+    const labels =
+      inputDigests && baseline
+        ? Object.fromEntries(
+            (resultsByRun[baseline.runId] ?? [])
+              .filter((row) => row.caseDigest && inputDigests[row.caseId] === row.caseDigest)
+              .map((row) => [row.caseId, inputsByCase[row.caseId]])
+          )
+        : inputsByCase
+    return buildComparison(selectedReports, resultsByRun, labels)
+  }, [selectedReports, resultsByRun, inputsByCase, inputDigests])
 
+  const verdictLabel = (verdict: string) =>
+    verdict === "pass"
+      ? t("compare.pass")
+      : verdict === "fail"
+        ? t("compare.fail")
+        : verdict === "ungraded"
+          ? repair("ungraded")
+          : repair("missing")
   const toggle = (runId: string) =>
     setOverride((cur) => {
       const base = cur ?? selected
@@ -87,7 +111,7 @@ export function RunComparisonView({ runs, inputsByCase = {} }: RunComparisonView
     <div className="flex flex-col gap-3" data-testid="run-comparison-view">
       <div className="flex flex-wrap gap-2">
         {runs.map((r) => (
-          <label key={r.runId} className="flex items-center gap-1 text-sm">
+          <div key={r.runId} className="flex items-center gap-1 text-sm">
             <Checkbox
               checked={selected.includes(r.runId)}
               onCheckedChange={() => toggle(r.runId)}
@@ -95,9 +119,21 @@ export function RunComparisonView({ runs, inputsByCase = {} }: RunComparisonView
             />
             <span>{r.targetLabel}</span>
             <Badge variant="outline" className="text-[10px]">
-              {Math.round(r.passAt1 * 100)}%
+              {r.gradedCaseCount ? Math.round(r.passAt1 * 100) + "%" : repair("ungraded")}
             </Badge>
-          </label>
+            {selected.includes(r.runId) &&
+              (selected[0] === r.runId ? (
+                <Badge>{repair("baseline")}</Badge>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setOverride([r.runId, ...selected.filter((id) => id !== r.runId)])}
+                >
+                  {repair("setBaseline")}
+                </Button>
+              ))}
+          </div>
         ))}
       </div>
 
@@ -112,6 +148,19 @@ export function RunComparisonView({ runs, inputsByCase = {} }: RunComparisonView
         <p className="text-muted-foreground text-sm">{t("compare.noCases")}</p>
       ) : (
         <>
+          <p className="text-muted-foreground text-sm">
+            {repair("matched", {
+              count: comparison.rows.filter((row) =>
+                row.cells.slice(1).every((cell) => cell.delta !== undefined)
+              ).length,
+              total: comparison.rows.length,
+            })}
+          </p>
+          {selectedReports.some((run) => !sameComparisonPlan(selectedReports[0], run)) && (
+            <p role="note" className="text-sm">
+              {repair("differentPlan")}
+            </p>
+          )}
           {/* <md: per-case cards (the table below is unusable on small screens) */}
           <div className="flex flex-col gap-2 md:hidden" data-testid="compare-cards">
             {comparison.rows.map((row) => (
@@ -123,11 +172,10 @@ export function RunComparisonView({ runs, inputsByCase = {} }: RunComparisonView
                     return (
                       <Badge
                         key={cell.runId}
-                        variant={cell.passAt1 ? "secondary" : "destructive"}
+                        variant={cell.verdict === "fail" ? "destructive" : "secondary"}
                         className={cn("text-[10px]", cell.regression && "ring-destructive ring-2")}
                       >
-                        {run?.targetLabel ?? cell.runId}:{" "}
-                        {cell.passAt1 ? t("compare.pass") : t("compare.fail")}
+                        {run?.targetLabel ?? cell.runId}: {verdictLabel(cell.verdict)}
                       </Badge>
                     )
                   })}
@@ -161,12 +209,16 @@ export function RunComparisonView({ runs, inputsByCase = {} }: RunComparisonView
                         key={cell.runId}
                         className={cn(
                           "border p-2 text-center",
-                          cell.passAt1 ? "bg-emerald-500/15" : "bg-destructive/15",
+                          cell.passAt1
+                            ? "bg-emerald-500/15"
+                            : cell.verdict === "fail"
+                              ? "bg-destructive/15"
+                              : "",
                           cell.regression && "ring-2 ring-destructive ring-inset"
                         )}
                         data-regression={cell.regression ? "true" : undefined}
                       >
-                        <span>{cell.passAt1 ? t("compare.pass") : t("compare.fail")}</span>
+                        <span>{verdictLabel(cell.verdict)}</span>
                         {i > 0 && typeof cell.delta === "number" && cell.delta !== 0 && (
                           <span className="text-muted-foreground ml-1 text-xs">
                             {cell.delta > 0 ? "▲" : "▼"}

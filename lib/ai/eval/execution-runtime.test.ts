@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import type { EvalEnvironmentCompatibility, EvalProject } from "@cognia/eval-core"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"
@@ -128,14 +128,43 @@ describe("scope-owned evaluation execution", () => {
     await getDb().evalExperiments.update(experiment.id, { state })
     return experiment.id
   }
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
+  afterEach(() => {
     for (const runtime of runtimes.splice(0)) runtime.dispose()
-    await getDb().delete()
-    __resetDbForTesting()
+  })
+
+  it("withholds the previous winner when a review revision has not been recomputed", async () => {
+    const experimentId = await seed("paused")
+    const { runtime } = setup()
+    const db = getDb()
+    await db.evalRecommendations.add({
+      id: "result",
+      experimentId,
+      evidenceDigest: "digest",
+      createdAt: 1,
+      result: {
+        status: "recommended",
+        recommendedVariantId: "a",
+        paretoVariantIds: ["a"],
+        utilityByVariant: { a: 1 },
+        excluded: [],
+      },
+    })
+    expect((await runtime.report(experimentId)).recommendation?.result.status).toBe("recommended")
+    await db.evalReviewBatches.add({
+      id: "batch",
+      experimentId,
+      status: "open",
+      blindedAssignmentDigest: "pairs",
+      reviewRevision: 1,
+      createdAt: 2,
+      updatedAt: 2,
+    })
+    expect((await runtime.report(experimentId)).recommendation?.result).toMatchObject({
+      status: "no_conclusion",
+      reason: "review_pending",
+    })
   })
 
   it("deduplicates simultaneous starts and keeps execution alive after observer unmount", async () => {

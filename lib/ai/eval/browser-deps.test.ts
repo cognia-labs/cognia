@@ -65,3 +65,55 @@ describe("buildConfiguredRunDeps", () => {
     )
   })
 })
+
+it("uses saved judge settings across hosts and never starts a judge in deterministic mode", () => {
+  const client = buildRendererLlmClient as jest.Mock
+  client.mockClear()
+  buildConfiguredRunDeps({ appSettings: { evalSettings: { deterministicOnly: true } } as never })
+  expect(client).not.toHaveBeenCalled()
+  client.mockReturnValue({ model: "selected", complete: jest.fn() })
+  const { deps } = buildConfiguredRunDeps({
+    appSettings: { evalSettings: { judgeModel: "chosen" } } as never,
+  })
+  expect(client).toHaveBeenCalledWith(expect.objectContaining({ modelOverride: "chosen" }))
+  expect(deps.judgeModel).toBe("selected")
+})
+
+jest.mock("@cognia/provider-core/providers/model-pricing", () => ({
+  resolveModelPricing: () => ({
+    promptPer1M: 1,
+    completionPer1M: 1,
+    cachedInputPer1M: 0.1,
+    cacheCreationPer1M: 2,
+  }),
+}))
+it("prices only uncached judge tokens at the ordinary input rate", async () => {
+  const { readUsageDelta } = await import("@/lib/twin/distill/llm")
+  let input: Record<string, unknown> = {
+    inputTokens: 1000,
+    outputTokens: 10,
+    inputTokenDetails: { noCacheTokens: 100, cacheReadTokens: 900 },
+  }
+  ;(buildRendererLlmClient as jest.Mock).mockReturnValue({
+    model: "m",
+    provider: "fixture",
+    complete: async (_prompt: string, options: { onUsage: (tokens: unknown) => void }) => {
+      options.onUsage(readUsageDelta(input))
+      return '{"pass":true}'
+    },
+  })
+  const judge = buildConfiguredRunDeps({ appSettings: settings }).deps.allScorers.find(
+    (s) => s.id === "judge-task-completion"
+  )!
+  const charge = async () =>
+    (await judge.score({ output: "4" } as never, { input: "2+2" } as never)).judgeUsage
+  expect(await charge()).toMatchObject({ inputTokens: 1000, costUsd: 0.0002 })
+  input = {
+    inputTokens: 1000,
+    outputTokens: 10,
+    inputTokenDetails: { noCacheTokens: 0, cacheReadTokens: 900, cacheWriteTokens: 100 },
+  }
+  expect(await charge()).toMatchObject({ costUsd: 0.0003 })
+  input = { inputTokens: 1000 }
+  expect(await charge()).toMatchObject({ costStatus: "unavailable" })
+})

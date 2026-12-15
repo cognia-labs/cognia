@@ -109,6 +109,17 @@ describe("defaultChatTargetDeps", () => {
     )
   })
 
+  it("collects streamed tool names without copying raw arguments into a fallback trajectory", async () => {
+    jest.mocked(runAndCaptureAssistantReply).mockImplementationOnce(async (_, __, ___, cap) => {
+      cap?.onEvent?.({ type: "tool-call", toolName: "Read", input: { path: "private" } })
+      return { text: "done", messageId: "m" } as Awaited<
+        ReturnType<typeof runAndCaptureAssistantReply>
+      >
+    })
+    const result = await defaultChatTargetDeps().runTurn({ prompt: "hi", model: "x" })
+    expect(result).toEqual({ text: "done", sessionId: "ses-eval", toolNames: ["Read"] })
+  })
+
   it("resolves an existing character by id", async () => {
     const deps = defaultChatTargetDeps()
     const result = await deps.runTurn({ prompt: "hi", model: "x", characterId: "known", cwd: "/w" })

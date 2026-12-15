@@ -1,3 +1,5 @@
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   applyEvalRecommendation,
   previewConfigurationDiff,
@@ -10,6 +12,74 @@ describe("recommendation application", () => {
     targetType: "default-model",
     targetId: "global",
   }
+
+  describe("reviewed recommendations", () => {
+    const restore = setupDbTestFixture({ seeded: false })
+    beforeEach(restore)
+
+    it.each(["current", "invalidated", "edited"])(
+      "checks the review at commit and preserves concurrent edits (%s)",
+      async (mode) => {
+        const db = getDb()
+        const experimentId = "experiment"
+        const batchId = "batch"
+        await db.evalReviewBatches.add({
+          id: batchId,
+          experimentId,
+          status: "open",
+          blindedAssignmentDigest: "pairs",
+          reviewRevision: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        const preview = { id: "rec", evidenceDigest: "digest" }
+        await db.evalRecommendations.add({
+          ...preview,
+          experimentId,
+          createdAt: 2,
+          reviewRevision: { batchId, revision: 1 },
+          result: {
+            status: "recommended",
+            recommendedVariantId: "a",
+            paretoVariantIds: ["a"],
+            utilityByVariant: { a: 1 },
+            excluded: [],
+          },
+        })
+        let current: Record<string, unknown> = { modelId: "before" }
+        const apply = applyEvalRecommendation(
+          experimentId,
+          target,
+          { modelId: "new" },
+          {
+            read: async () => current,
+            write: async (_, value) => {
+              if (mode !== "current" && value.modelId === "new") {
+                await db.evalReviewBatches.update(batchId, { reviewRevision: 2 })
+                if (mode === "edited") {
+                  current = { modelId: "manual" }
+                  return
+                }
+              }
+              current = value
+            },
+            saveRecord: async (row) => void (await db.evalConfigurationApplies.add(row)),
+            getRecord: jest.fn(),
+            updateRecord: jest.fn(),
+            now: Date.now,
+            newId: () => "apply",
+          },
+          preview
+        )
+        if (mode === "current") await expect(apply).resolves.toMatchObject({ id: "apply" })
+        else await expect(apply).rejects.toThrow(/changed/i)
+        expect(current.modelId).toBe(
+          mode === "current" ? "new" : mode === "edited" ? "manual" : "before"
+        )
+        expect(await db.evalConfigurationApplies.count()).toBe(mode === "current" ? 1 : 0)
+      }
+    )
+  })
 
   it("shows a stable field-level diff before explicit application", () => {
     expect(
@@ -54,6 +124,33 @@ describe("recommendation application", () => {
     await rollbackEvalRecommendation(application.id, deps)
     expect(current).toEqual({ providerId: "old", modelId: "old-model" })
     await expect(rollbackEvalRecommendation(application.id, deps)).rejects.toThrow(/already/i)
+  })
+
+  it("reverts a character patch without overwriting unrelated changes", async () => {
+    const character = { model: "old", systemPrompt: "keep", permissionMode: "ask" }
+    let record: import("@/lib/db/eval-lab").EvalConfigurationApplyRow | undefined
+    const deps: import("./recommendation-application").EvalConfigurationApplicationDeps = {
+      read: async () => character,
+      write: async (_, patch) => {
+        Object.assign(character, patch)
+      },
+      getRecord: async () => record,
+      saveRecord: async (row) => {
+        record = row
+      },
+      updateRecord: jest.fn(),
+      newId: () => "a",
+      now: Date.now,
+    }
+    await applyEvalRecommendation(
+      "e",
+      { targetType: "character", targetId: "c" },
+      { model: "new" },
+      deps
+    )
+    character.systemPrompt = "edited"
+    await rollbackEvalRecommendation("a", deps)
+    expect(character).toEqual({ model: "old", systemPrompt: "edited", permissionMode: "ask" })
   })
 
   it("refuses rollback when the target changed after application", async () => {

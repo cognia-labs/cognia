@@ -1,5 +1,6 @@
 import type { AddCaseInput } from "@/lib/db/eval-datasets"
-import { bulkAddCases, createDataset, getDataset, listCases } from "@/lib/db/eval-datasets"
+import { getDb } from "@/lib/db/schema"
+import { bulkAddCases, createDataset, getDataset } from "@/lib/db/eval-datasets"
 
 export const EVAL_STARTER_DATASET_ID = "eval-lab-starter-v1"
 
@@ -19,7 +20,7 @@ function starterCases(): AddCaseInput[] {
       split: "test",
       tags: ["starter", "deterministic", number % 2 === 0 ? "even" : "odd"],
       reference: { expectedOutput: marker, grading: { mode: "exact" as const } },
-      metadata: { templateVersion: 1, sequence: number },
+      metadata: { templateVersion: 1, sequence: number, purpose: "pipeline-smoke-test" },
     }
   })
 }
@@ -27,19 +28,22 @@ function starterCases(): AddCaseInput[] {
 export async function ensureEvalStarterDataset(
   labels: EvalStarterTemplateLabels
 ): Promise<NonNullable<Awaited<ReturnType<typeof getDataset>>>> {
-  let dataset = await getDataset(EVAL_STARTER_DATASET_ID)
-  if (!dataset) {
-    dataset = await createDataset({
-      id: EVAL_STARTER_DATASET_ID,
-      name: labels.name,
-      description: labels.description,
-      capability: "chat.qa.deterministic",
-    })
-  }
-  const existing = await listCases(dataset.id)
-  if (existing.length < 30) {
-    await bulkAddCases(dataset.id, starterCases(), { upsertBySourceId: true })
-    dataset = (await getDataset(dataset.id)) ?? dataset
-  }
-  return dataset
+  const db = getDb()
+  return db.transaction(
+    "rw",
+    [db.evalDatasets, db.evalCases, db.evalAssets, db.evalDatasetVersions],
+    async () => {
+      const existing = await getDataset(EVAL_STARTER_DATASET_ID)
+      if (existing) return existing
+      const dataset = await createDataset({
+        id: EVAL_STARTER_DATASET_ID,
+        name: labels.name,
+        description: labels.description,
+        capability: "chat.qa.deterministic",
+      })
+
+      await bulkAddCases(dataset.id, starterCases(), { upsertBySourceId: true })
+      return (await getDataset(dataset.id)) ?? dataset
+    }
+  )
 }

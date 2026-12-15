@@ -54,14 +54,14 @@ export function tracesToCases(
   const skipped: { row: number; reason: string }[] = []
   summaries.forEach((summary, index) => {
     if (!matches(summary, filter)) return
-    const input = options.prompts?.[summary.traceId] || summary.preview || summary.traceId
+    const input = options.prompts?.[summary.traceId]?.trim() || summary.preview || ""
     if (!input.trim()) {
       skipped.push({ row: index, reason: "empty trace preview" })
       return
     }
     const ts = deps.now()
     cases.push({
-      id: deps.id(),
+      id: "trace-" + summary.traceId,
       datasetId: deps.datasetId,
       input,
       capability: deps.capability,
@@ -69,7 +69,7 @@ export function tracesToCases(
       sourceTraceId: summary.traceId,
       createdAt: ts,
       updatedAt: ts,
-      ...(summary.toolNames.length > 0 ? { reference: { expectedTools: summary.toolNames } } : {}),
+      ...(summary.toolNames.length > 0 ? { metadata: { observedTools: summary.toolNames } } : {}),
     })
   })
   return { cases, skipped }

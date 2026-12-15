@@ -48,6 +48,7 @@ export default defineHostModule({
   provides: [
     { port: "eval-benchmarks", load: () => import("./benchmarks-port") },
     { port: "prompt-evaluation", load: () => import("./prompt-evaluation-port") },
+    { port: "workflow-evaluation", load: () => import("./workflow-evaluation-port") },
   ],
   // Every `eval*` table. Another module that reads one directly is a
   // `tableAccess` entry in the module baseline (ADR-0250 §14, G4).

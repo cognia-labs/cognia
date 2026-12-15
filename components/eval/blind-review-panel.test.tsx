@@ -117,6 +117,49 @@ describe("BlindReviewPanel", () => {
     })
   })
 
+  it("displays the tool evidence next to each anonymous answer", async () => {
+    const runtime = service()
+    runtime.load.mockResolvedValue({
+      ...snapshot,
+      assignments: [
+        {
+          ...snapshot.assignments[0],
+          left: {
+            ...snapshot.assignments[0].left,
+            toolCalls: [{ name: "search", argsMatch: true }],
+          },
+          right: { ...snapshot.assignments[0].right, toolCalls: [] },
+        },
+      ],
+    })
+    render(<BlindReviewPanel {...props} service={runtime} />)
+    expect((await screen.findByText("Left output")).parentElement).toHaveTextContent("search")
+    expect(screen.getByText("Right output").parentElement).toHaveTextContent("[]")
+  })
+
+  it("shows prior conversation and prevents a vote when context is incomplete", async () => {
+    const runtime = service()
+    runtime.load.mockResolvedValue({
+      ...snapshot,
+      assignments: [
+        {
+          ...snapshot.assignments[0],
+          history: [{ role: "assistant", content: "GREEN" }],
+          rubric: "^GREEN$",
+          unjudgeable: true,
+        },
+      ],
+    })
+    render(<BlindReviewPanel {...props} service={runtime} />)
+    await screen.findByText("GREEN")
+    expect(screen.getByText(/\^GREEN\$/)).toBeInTheDocument()
+    expect(screen.getByText("lab.review.blind.unjudgeable")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText("lab.review.blind.reviewer"), {
+      target: { value: "reviewer-1" },
+    })
+    expect(screen.getByRole("button", { name: "lab.review.blind.preferLeft" })).toBeDisabled()
+  })
+
   it("restores an existing batch when the panel opens", async () => {
     const runtime = service()
     runtime.load.mockResolvedValue(snapshot)

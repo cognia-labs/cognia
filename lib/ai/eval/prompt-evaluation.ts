@@ -255,6 +255,8 @@ export async function listPromptEvaluationEvidence(
 ): Promise<PromptEvaluationEvidence[]> {
   const [runs, experiments] = await Promise.all([
     db.evalRuns
+      .where("[config.targetKind+config.targetId+config.targetVersionId]")
+      .equals(["prompt-slot", promptId, templateDigest])
       .filter(
         (run) =>
           run.config?.targetKind === "prompt-slot" &&
@@ -263,6 +265,8 @@ export async function listPromptEvaluationEvidence(
       )
       .toArray(),
     db.evalExperiments
+      .where("promptEvidenceKeys")
+      .equals(JSON.stringify([promptId, templateDigest]))
       .filter((experiment) =>
         experiment.manifest.variants.some((variant) => {
           const slot = slotOf(variant)

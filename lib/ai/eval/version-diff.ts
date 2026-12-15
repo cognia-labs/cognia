@@ -31,6 +31,7 @@ export interface VersionDiff {
   changed: string[]
   /** In both and unchanged. */
   unchanged: string[]
+  unknown: string[]
 }
 
 /** Stable, order-independent fingerprint of a case's gradable content. */
@@ -53,13 +54,7 @@ function caseFingerprint(evalCase: EvalCase): string {
   return JSON.stringify(sortKeys(rest))
 }
 
-/**
- * What changed between two snapshots.
- *
- * `casesById` supplies the CURRENT case rows; ids present in both snapshots
- * but absent from it cannot be compared and are reported as `unchanged`
- * (nothing is known to have moved) rather than invented as `changed`.
- */
+/** Only supply casesById when comparing against a known live snapshot. */
 export function diffVersions(
   from: EvalDatasetVersion,
   to: EvalDatasetVersion,
@@ -72,21 +67,24 @@ export function diffVersions(
   const removed: string[] = []
   const changed: string[] = []
   const unchanged: string[] = []
+  const unknown: string[] = []
 
   for (const id of toIds) if (!fromIds.has(id)) added.push(id)
   for (const id of fromIds) if (!toIds.has(id)) removed.push(id)
 
-  // Content comparison only works where the snapshot kept full copies (legacy
-  // rows). For id-only snapshots there is nothing to compare against, so the
-  // shared ids are reported as unchanged.
   const fromCases = new Map((from.cases ?? []).map((c) => [c.id, c]))
   const toCases = new Map((to.cases ?? []).map((c) => [c.id, c]))
   for (const id of toIds) {
     if (!fromIds.has(id)) continue
     const before = fromCases.get(id)
     const after = toCases.get(id) ?? casesById.get(id)
-    if (before && after && caseFingerprint(before) !== caseFingerprint(after)) changed.push(id)
-    else unchanged.push(id)
+    const previous = from.caseDigests?.[id]
+    const next = to.caseDigests?.[id]
+    if (previous && next) (previous === next ? unchanged : changed).push(id)
+    else if (before && after)
+      (caseFingerprint(before) === caseFingerprint(after) ? unchanged : changed).push(id)
+    else if (from.casesHash && from.casesHash === to.casesHash) unchanged.push(id)
+    else unknown.push(id)
   }
 
   const sort = (xs: string[]) => xs.sort()
@@ -94,6 +92,7 @@ export function diffVersions(
     added: sort(added),
     removed: sort(removed),
     changed: sort(changed),
+    unknown: sort(unknown),
     unchanged: sort(unchanged),
   }
 }

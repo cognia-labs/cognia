@@ -33,10 +33,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { getVersion, hashCases } from "@/lib/db/eval-dataset-versions"
 import { getRun, type EvalRunRow } from "@/lib/db/eval-runs"
 import { useCalibrationSets, useEvalCases, useEvalRunCaseResults } from "@/hooks/eval/use-eval-data"
-import { evaluateGate } from "@cognia/eval-core"
-import { fullyErroredScorers, isPartialRun } from "@cognia/eval-core"
+import { SCORING_VERSION, evaluateGate } from "@cognia/eval-core"
+import { LAB_JUDGE_RUBRICS, fullyErroredScorers, isPartialRun } from "@cognia/eval-core"
 import { buildCalibrationSeed, judgeScorerIds } from "@/lib/ai/eval/calibration/seed-from-run"
 import { newCalibrationSetId, upsertCalibrationItem } from "@/lib/db/calibration-items"
 import type { GateThresholds } from "@/types/eval/gate"
@@ -70,8 +71,15 @@ function CaseCell({
   const reasoned = scorerIds
     .map((id) => ({ id, score: row.scores[id] }))
     .filter((x) => x.score?.reasoning)
+  const scorerErrors = Object.entries(row.scores).filter(([, score]) => score.error)
   const hasDetail = Boolean(
-    row.output || row.sampleError || row.executionProfile || reasoned.length > 0
+    scorerErrors.length ||
+    row.attempts?.[0]?.traceCollectionMs !== undefined ||
+    row.output ||
+    row.sampleError ||
+    row.executionProfile ||
+    reasoned.length > 0 ||
+    (row.attempts?.length ?? 0) > 1
   )
 
   if (!hasDetail) return <span className="line-clamp-2">{label}</span>
@@ -98,6 +106,14 @@ function CaseCell({
             {t("sampleError", { error: row.sampleError })}
           </p>
         )}
+        {row.attempts?.length === 1 && row.attempts[0].traceCollectionMs !== undefined && (
+          <p>{t("traceCollection", { ms: row.attempts[0].traceCollectionMs })}</p>
+        )}
+        {scorerErrors.map(([id, score]) => (
+          <p key={id} className="text-destructive">
+            {t("scorerError", { id, error: score.error! })}
+          </p>
+        ))}
         {row.output && (
           <div>
             <p className="text-muted-foreground font-medium">{t("agentOutput")}</p>
@@ -109,6 +125,46 @@ function CaseCell({
             </p>
           </div>
         )}
+        {row.attempts &&
+          row.attempts.length > 1 &&
+          row.attempts.map((attempt) => (
+            <details key={attempt.repetition}>
+              <summary className="cursor-pointer">
+                {t("attempt", { n: attempt.repetition })} · {attempt.verdict} ·{" "}
+                {attempt.executionStatus}
+              </summary>
+              <p>
+                {attempt.metricAvailability?.latency === "unavailable"
+                  ? evalT("lab.review.metricUnavailable")
+                  : t("latency", { ms: Math.round(attempt.latencyMs) })}{" "}
+                ·{" "}
+                {attempt.metricAvailability?.cost === "unavailable"
+                  ? evalT("lab.review.metricUnavailable")
+                  : "$" + attempt.costUsd.toFixed(4)}
+              </p>
+              {attempt.traceCollectionMs !== undefined && (
+                <p>{t("traceCollection", { ms: attempt.traceCollectionMs })}</p>
+              )}
+              {attempt.sampleError && (
+                <p className="text-destructive">
+                  {t("sampleError", { error: attempt.sampleError })}
+                </p>
+              )}
+              {attempt.output && (
+                <p className="whitespace-pre-wrap break-words">
+                  {attempt.output}
+                  {attempt.outputTruncated && t("outputTruncated")}
+                </p>
+              )}
+              {Object.entries(attempt.scores).map(([id, score]) => (
+                <p key={id}>
+                  {id} · {score.status === "scored" ? (score.passed ? "✓" : "×") : score.status}{" "}
+                  {score.error && t("scorerError", { id, error: score.error })}
+                  {score.reasoning}
+                </p>
+              ))}
+            </details>
+          ))}
         {reasoned.map(({ id, score }) => (
           <div key={id}>
             <p className="text-muted-foreground font-medium">{id}</p>
@@ -153,22 +209,27 @@ function SeedCalibration({
 
   const existing = sets.find((s) => s.setId === targetSetId)
   const resolvedName = existing?.setName ?? newSetName.trim()
-  const canSeed = Boolean(targetSetId || newSetName.trim())
+  const rule = LAB_JUDGE_RUBRICS.find((item) => item.id === effectiveScorer)
+  const criterion = rule?.criterion ?? effectiveScorer
+  const rubric = rule?.rubric ?? existing?.rubric ?? ""
+  const canSeed = existing
+    ? !existing.criterionMismatch && existing.criterion === criterion && existing.rubric === rubric
+    : Boolean(newSetName.trim())
 
   const preview = useMemo(
     () =>
       effectiveScorer
         ? buildCalibrationSeed({
             setId: targetSetId || "preview",
-            criterion: effectiveScorer,
-            rubric: existing?.rubric ?? "",
+            criterion,
+            rubric,
             scorerId: effectiveScorer,
             rows,
             inputsByCase: Object.fromEntries(inputByCase),
             referencesByCase: referenceByCase,
           })
         : { items: [], skipped: [] },
-    [effectiveScorer, targetSetId, existing?.rubric, rows, inputByCase, referenceByCase]
+    [effectiveScorer, targetSetId, criterion, rubric, rows, inputByCase, referenceByCase]
   )
 
   const seed = useCallback(async () => {
@@ -178,7 +239,12 @@ function SeedCalibration({
       // A brand-new set gets a fresh opaque id here, not the typed name.
       const setId = targetSetId || newCalibrationSetId()
       for (const item of preview.items) {
-        await upsertCalibrationItem({ ...item, setId, setName: resolvedName })
+        await upsertCalibrationItem({
+          ...item,
+          origin: "verified-run",
+          setId,
+          setName: resolvedName,
+        })
       }
       setDone({ added: preview.items.length, skipped: preview.skipped.length })
     } finally {
@@ -292,11 +358,18 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
   const evalT = useTranslations("eval")
   const rows = useEvalRunCaseResults(runId)
   const [run, setRun] = useState<EvalRunRow | null>(null)
+  const [caseDigests, setCaseDigests] = useState<Record<string, string>>({})
 
   useEffect(() => {
     let cancelled = false
-    void getRun(runId).then((r) => {
-      if (!cancelled) setRun(r ?? null)
+    void getRun(runId).then(async (r) => {
+      const version = r?.datasetVersionId ? await getVersion(r.datasetVersionId) : undefined
+      if (cancelled) return
+      setCaseDigests(
+        version?.caseDigests ??
+          Object.fromEntries((version?.cases ?? []).map((item) => [item.id, hashCases([item])]))
+      )
+      setRun(r ?? null)
     })
     return () => {
       cancelled = true
@@ -306,9 +379,27 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
   const cases = useEvalCases(run?.datasetId)
   const inputByCase = useMemo(() => {
     const m = new Map<string, string>()
-    for (const c of cases) m.set(c.id, c.input)
+    const rowDigests = new Map(rows.map((row) => [row.caseId, row.caseDigest]))
+    for (const c of cases) {
+      const pinned = rowDigests.get(c.id) ?? caseDigests[c.id]
+      if (pinned && pinned === hashCases([c])) m.set(c.id, c.input)
+    }
     return m
-  }, [cases])
+  }, [cases, rows, caseDigests])
+  const seedInputs = useMemo(() => {
+    const eligible = new Map<string, string>()
+    for (const item of cases) {
+      if (
+        item.sourceTraceId ||
+        item.source === "real-trace" ||
+        item.metadata?.personalMarks ||
+        "personalMarks" in item
+      )
+        continue
+      if (caseDigests[item.id] === hashCases([item])) eligible.set(item.id, item.input)
+    }
+    return eligible
+  }, [cases, caseDigests])
   const referenceByCase = useMemo(() => {
     const m: Record<string, string> = {}
     for (const c of cases) {
@@ -321,7 +412,10 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
   // A run that stopped early reports rates over the cases that finished —
   // gating on that would grade the agent on an arbitrary prefix.
   const gateResult = useMemo(
-    () => (run && gate && !isPartialRun(run) ? evaluateGate(run, gate) : undefined),
+    () =>
+      run && gate && run.scoringVersion === SCORING_VERSION && !isPartialRun(run)
+        ? evaluateGate(run, gate)
+        : undefined,
     [run, gate]
   )
   const brokenScorers = useMemo(() => (run ? fullyErroredScorers(run) : []), [run])
@@ -385,14 +479,80 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
             {t(`status.${run.status}` as never)}
           </Badge>
         )}
+        {run.scoringVersion !== SCORING_VERSION && (
+          <Badge variant="outline">{evalT("gate.legacy")}</Badge>
+        )}
         {gateResult && (
-          <Badge variant={gateResult.passed ? "secondary" : "destructive"}>
-            {gateResult.passed ? t("gatePassed") : t("gateFailed")}
+          <Badge
+            title={gateResult.inconclusiveReasons.join(" · ") || undefined}
+            variant={
+              gateResult.verdict === "inconclusive"
+                ? "outline"
+                : gateResult.passed
+                  ? "secondary"
+                  : "destructive"
+            }
+          >
+            {gateResult.verdict === "inconclusive"
+              ? evalT("gate.inconclusive")
+              : gateResult.passed
+                ? t("gatePassed")
+                : t("gateFailed")}
           </Badge>
         )}
       </div>
 
       <dl className="flex flex-wrap items-center gap-2 text-xs">
+        {run.config && (
+          <>
+            <dt>{evalT("runConfig.scorers", { count: run.config.scorerIds.length })}</dt>
+            <dd>
+              {run.config.collectOnly
+                ? evalT("runConfig.collectOnly")
+                : run.config.scorerIds.join(", ")}
+            </dd>
+          </>
+        )}
+        {run.config?.targetVersionId && (
+          <>
+            <dt>{evalT("runConfig.versionId")}</dt>
+            <dd>{run.config.targetVersionId}</dd>
+          </>
+        )}
+        {run.config?.judgeModel && (
+          <dd>{evalT("judge.using", { model: run.config.judgeModel })}</dd>
+        )}
+        {run.judgeUsage && run.targetCostUsd !== undefined && (
+          <>
+            <dt>
+              {evalT("runConfig.targets")} · {evalT("lab.scoring.metrics.cost")}
+            </dt>
+            <dd>{resourceMeasurement("$" + run.targetCostUsd.toFixed(4), run.targetCostStatus)}</dd>
+          </>
+        )}
+        {run.judgeUsage && (
+          <>
+            <dt>{t("judgeUsage", { count: run.judgeUsage.calls })}</dt>
+            <dd>
+              {resourceMeasurement(
+                "$" + run.judgeUsage.costUsd.toFixed(4),
+                run.judgeUsage.costStatus
+              )}
+            </dd>
+          </>
+        )}
+        {run.rag?.meanAveragePrecisionAtK !== undefined && (
+          <>
+            <dt>{t("ragMap")}</dt>
+            <dd>{run.rag.meanAveragePrecisionAtK.toFixed(3)}</dd>
+          </>
+        )}
+        {run.rag?.abstentionRate !== undefined && (
+          <>
+            <dt>{t("abstention")}</dt>
+            <dd>{Math.round(run.rag.abstentionRate * 100)}%</dd>
+          </>
+        )}
         <dt className="font-medium text-muted-foreground">{evalT("lab.executionProfile.label")}</dt>
         <dd className="flex flex-wrap gap-1">
           {executionProfiles.map((profile) => (
@@ -418,7 +578,7 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
         </p>
       )}
 
-      <SeedCalibration rows={rows} inputByCase={inputByCase} referenceByCase={referenceByCase} />
+      <SeedCalibration rows={rows} inputByCase={seedInputs} referenceByCase={referenceByCase} />
 
       {brokenScorers.length > 0 && (
         <p
@@ -438,8 +598,15 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
       )}
 
       {gateResult && !gateResult.passed && (
-        <ul className="text-destructive flex flex-col gap-0.5 text-xs" role="alert">
-          {gateResult.failures.map((f) => (
+        <ul
+          className={
+            gateResult.verdict === "inconclusive"
+              ? "text-muted-foreground text-xs"
+              : "text-destructive flex flex-col gap-0.5 text-xs"
+          }
+          role="alert"
+        >
+          {[...gateResult.failures, ...gateResult.inconclusiveReasons].map((f) => (
             <li key={f}>{f}</li>
           ))}
         </ul>

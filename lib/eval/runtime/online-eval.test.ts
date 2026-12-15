@@ -1,3 +1,5 @@
+const mockEnabled = jest.fn(() => true)
+jest.mock("@/lib/ai/eval/feature-flags", () => ({ isEvalLabEnabled: () => mockEnabled() }))
 const mockUnsubscribe = jest.fn()
 const mockStartOnlineEvalScheduler = jest.fn(async () => mockUnsubscribe)
 jest.mock("@/lib/ai/eval/online/scheduler", () => ({
@@ -13,4 +15,12 @@ describe("online eval runtime", () => {
     teardown()
     expect(mockUnsubscribe).toHaveBeenCalledTimes(1)
   })
+})
+
+it("does not start the queue when the Lab is rolled back", async () => {
+  mockStartOnlineEvalScheduler.mockClear()
+  mockEnabled.mockReturnValueOnce(false)
+  const stop = await start()
+  expect(mockStartOnlineEvalScheduler).not.toHaveBeenCalled()
+  stop()
 })

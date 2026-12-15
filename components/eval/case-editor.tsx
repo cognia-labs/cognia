@@ -102,7 +102,14 @@ export function CaseEditor({ initial, onSave, onCancel, onAttach }: CaseEditorPr
         return
       }
     }
-    const reference: EvalReference = {}
+    const reference: EvalReference = { ...ref }
+    delete reference.expectedOutput
+    delete reference.expectedContains
+    delete reference.expectedContext
+    delete reference.expectedToolArgs
+    if (ref?.expectedTools?.length !== 0) delete reference.expectedTools
+    if (ref?.grading?.mode !== "regex" && !expectedOutput.trim() && !expectedContains.trim())
+      delete reference.grading
     if (expectedOutput.trim()) reference.expectedOutput = expectedOutput
     if (expectedTools.trim()) reference.expectedTools = splitCommas(expectedTools)
     if (expectedContains.trim()) reference.expectedContains = splitLines(expectedContains)
@@ -113,11 +120,15 @@ export function CaseEditor({ initial, onSave, onCancel, onAttach }: CaseEditorPr
       input,
       source: initial?.source ?? "handwritten",
       ...(capability.trim() ? { capability: capability.trim() } : {}),
-      ...(split.trim() ? { split: split.trim() } : {}),
-      ...(tags.trim() ? { tags: splitCommas(tags) } : {}),
-      ...(notes.trim() ? { notes } : {}),
-      ...(contentParts.length ? { contentParts } : {}),
-      ...(Object.keys(reference).length > 0 ? { reference } : {}),
+      split: split.trim() || undefined,
+      tags: tags.trim() ? splitCommas(tags) : undefined,
+      notes: notes.trim() ? notes : undefined,
+      contentParts: contentParts.length
+        ? contentParts.map((p) =>
+            p.type === "text" && p.text === initial?.input ? { ...p, text: input } : p
+          )
+        : undefined,
+      reference: Object.keys(reference).length ? reference : undefined,
     })
   }
 

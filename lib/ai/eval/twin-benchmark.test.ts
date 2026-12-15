@@ -52,7 +52,8 @@ function profile(): TwinProfile {
 describe("buildTwinBenchmarkCases", () => {
   it("builds at most ten editable cases for each existing benchmark kind", () => {
     const cases = buildTwinBenchmarkCases(profile(), new Map([["sc0", "safe style text"]]))
-    expect(cases).toHaveLength(30)
+    expect(cases).toHaveLength(31)
+    expect(cases.filter((row) => row.tags?.includes("clarification"))).toHaveLength(1)
     expect(cases.filter((row) => row.tags?.includes("decision"))).toHaveLength(10)
     expect(cases.filter((row) => row.tags?.includes("style"))).toHaveLength(10)
     expect(cases.filter((row) => row.tags?.includes("playbook"))).toHaveLength(10)
@@ -75,7 +76,7 @@ describe("buildTwinBenchmarkCases", () => {
 
     await expect(createTwinBenchmark("t1")).resolves.toEqual({
       datasetId: "dataset-1",
-      caseCount: 30,
+      caseCount: 31,
     })
     expect(createDataset).toHaveBeenCalledWith(
       expect.objectContaining({ capability: "twin.identity", name: "Alice Twin Benchmark" })
@@ -105,4 +106,38 @@ describe("buildTwinBenchmarkCases", () => {
     jest.mocked(getTwinProfile).mockResolvedValueOnce(undefined)
     await expect(createTwinBenchmark("t1")).rejects.toThrow(/no distilled profile/i)
   })
+})
+
+it("splits disjoint source groups, grades all decision facts and asks for clarification", () => {
+  const twin = profile()
+  twin.decisions[0].sourceChunkIds = ["sc0", "pc0"]
+  const rows = buildTwinBenchmarkCases(twin, new Map([["sc0", "redacted"]]))
+  const splits = new Map<string, Set<string>>()
+  for (const row of rows)
+    for (const id of row.metadata?.sourceChunkIds as string[]) {
+      const set = splits.get(id) ?? new Set<string>()
+      set.add(row.split!)
+      splits.set(id, set)
+    }
+  expect([...splits.values()].every((set) => set.size === 1)).toBe(true)
+  expect(new Set(rows.map((r) => r.split))).toContain("holdout")
+  expect(rows.find((r) => r.metadata?.decisionId)?.reference?.grading?.mode).not.toBe(
+    "contains-any"
+  )
+  expect(rows.find((r) => r.metadata?.styleSampleId)?.reference?.expectedContext).toBeUndefined()
+  expect(
+    rows.find((r) => r.metadata?.twinBenchmarkKind === "clarification")?.reference
+      ?.requiredScorerIds
+  ).toEqual(["regex-match"])
+})
+
+it("asks an ambiguous question without revealing the exact response", () => {
+  const row = buildTwinBenchmarkCases(profile()).find(
+    (row) => row.metadata?.twinBenchmarkKind === "clarification"
+  )!
+  expect(row.input).not.toContain("Which options and constraints should I consider?")
+  expect(row.reference?.grading?.mode).toBe("regex")
+  const rule = new RegExp(row.reference!.grading!.pattern!, "i")
+  expect(rule.test("Which options and constraints should I consider?")).toBe(true)
+  expect(rule.test("Definitely choose A.")).toBe(false)
 })

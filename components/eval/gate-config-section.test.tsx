@@ -74,3 +74,13 @@ describe("GateConfigSection", () => {
     await waitFor(() => expect(updateDataset).toHaveBeenCalledWith("d1", { gate: undefined }))
   })
 })
+
+it("preserves mandatory scorer ids and advanced floors through a numeric edit", async () => {
+  const gate = { minPassAt1: 0.5, minScorerPassRate: { judge: 0.8 }, requiredScorerIds: ["judge"] }
+  render(<GateConfigSection datasetId="d" gate={gate} />)
+  fireEvent.change(screen.getByLabelText("fields.minPassAt1"), { target: { value: "0.75" } })
+  fireEvent.click(screen.getByRole("button", { name: "save" }))
+  await waitFor(() =>
+    expect(updateDataset).toHaveBeenCalledWith("d", { gate: { ...gate, minPassAt1: 0.75 } })
+  )
+})

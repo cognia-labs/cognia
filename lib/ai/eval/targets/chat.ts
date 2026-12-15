@@ -14,7 +14,7 @@ import type { Character, SendContent, SendContentBlock } from "@cognia/agent-con
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { accountingContributions } from "@cognia/agent-trace/accounting"
 import type { EvalCase, EvalSample, EvalToolCall, EvalRetrievedChunk } from "@/types/eval/eval"
-import type { EvalTarget } from "@cognia/eval-core"
+import { evalInputParts, missingToolTrace, type EvalTarget } from "@cognia/eval-core"
 import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
 import Dexie from "dexie"
 import { createEvalDeadline } from "./deadline"
@@ -49,10 +49,15 @@ export async function personalEvalSampleForRun(
         { person: { kind: "local-person" }, source: "legacy-eval-sample", markedAt: 0 },
       ])
     } else {
-      const unique = new Map(
-        sources.map((source) => [JSON.stringify([source.sessionId, source.runId]), source])
-      )
-      for (const source of unique.values()) {
+      // A session-only span and its run spans describe a single source. Check
+      // all observed run identities together with the session's retained marks.
+      const bySession = new Map<string | undefined, Set<string>>()
+      for (const { sessionId, runId } of sources) {
+        const ids = bySession.get(sessionId) ?? new Set<string>()
+        if (runId) ids.add(runId)
+        bySession.set(sessionId, ids)
+      }
+      for (const [sessionId, runIds] of bySession) {
         const evidence = await preparePersonalDerivedHistory(
           undefined,
           [
@@ -62,7 +67,7 @@ export async function personalEvalSampleForRun(
               metadata: { personalMarks: [] as PersonalMarkV1[] },
             },
           ],
-          { sessionId: source.sessionId, ...(source.runId ? { runIds: [source.runId] } : {}) }
+          { sessionId, runIds: [...runIds] }
         )
         // This projection has no reader. A denied source can never become
         // available merely because its transient session was deleted later.
@@ -91,11 +96,13 @@ export async function personalEvalSampleForRun(
   if (visible.withheldMessageIds.length === 0) return sample
   const filtered: EvalSample = {
     output: visible.messages[0].text,
+    evidenceWithheld: true,
     toolCalls: [],
     retrievedChunks: [],
     usage: sample.usage,
     costUsd: sample.costUsd,
     latencyMs: sample.latencyMs,
+    traceCollectionMs: sample.traceCollectionMs,
     stepCount: sample.stepCount,
     degraded: sample.degraded,
     ...(sample.executionStatus ? { executionStatus: sample.executionStatus } : {}),
@@ -307,7 +314,7 @@ async function renderPrompt(
       text: `${evalCase.history.map((t) => `${t.role.toUpperCase()}: ${t.content}`).join("\n")}\n\n`,
     })
   }
-  for (const part of evalCase.contentParts) {
+  for (const part of evalInputParts(evalCase)) {
     if (part.type === "text") {
       blocks.push({ type: "text", text: part.text })
       continue
@@ -348,7 +355,7 @@ export interface ChatTargetDeps {
     cwd?: string
     timeoutMs?: number
     signal?: AbortSignal
-  }): Promise<{ text: string; sessionId: string }>
+  }): Promise<{ text: string; sessionId: string; toolNames?: string[] }>
   resolveAsset?(assetId: string): Promise<{ data: string; mediaType: string }>
   /** Fetch the spans emitted for a session. */
   fetchSpans(sessionId: string): Promise<AgentTraceSpan[]>
@@ -381,14 +388,28 @@ export function createChatTarget(config: ChatTargetConfig, deps: ChatTargetDeps)
         )
         sessionId = result.sessionId
         const spans = await deadline.run(() => deps.fetchSpans(result.sessionId))
+        const sample = assembleSampleFromSpans(spans, {
+          output: result.text,
+          degraded: !deps.isToolCapable(),
+          wallTimeMs: Math.max(0, Date.now() - startedAt),
+        })
+        // The event stream is independent of the optional trace sink. Never
+        // persist raw arguments when the trace capture policy withheld them.
+        if (result.toolNames && result.toolNames.length > sample.toolCalls.length) {
+          sample.stepCount += result.toolNames.length - sample.toolCalls.length
+          sample.toolCalls = result.toolNames.map((name, index) => ({
+            name,
+            index,
+            args: {},
+            argsKnown: false,
+          }))
+        }
+        const missingTrace = missingToolTrace(sample, evalCase)
         return await personalEvalSampleForRun(
           {
-            ...assembleSampleFromSpans(spans, {
-              output: result.text,
-              degraded: !deps.isToolCapable(),
-              wallTimeMs: Math.max(0, Date.now() - startedAt),
-            }),
-            executionStatus: "completed",
+            ...sample,
+            executionStatus: missingTrace ? "failed" : "completed",
+            ...(missingTrace ? { evidenceWithheld: true, error: "Tool trace unavailable" } : {}),
             executionProfile: "desktop-chat",
           },
           undefined,
@@ -420,6 +441,10 @@ export function defaultChatTargetDeps(scope?: EvalPersistenceScope): ChatTargetD
     await deleteSession(sessionId, ...(scope ? ([scope] as const) : []))
   }
   return {
+    async resolveAsset(assetId) {
+      const { resolveCurrentEvalAsset } = await import("../assets")
+      return resolveCurrentEvalAsset(assetId, scope)
+    },
     async runTurn({
       prompt,
       providerId,
@@ -508,12 +533,16 @@ export function defaultChatTargetDeps(scope?: EvalPersistenceScope): ChatTargetD
             : {}),
         })
         assertActive()
+        const toolNames: string[] = []
         const result = await runner.runAndCaptureAssistantReply(session.id, prompt, sendOptions, {
+          onEvent: (event) => {
+            if (event.type === "tool-call") toolNames.push(event.toolName)
+          },
           ...(signal ? { signal } : {}),
           ...(typeof timeoutMs === "number" ? { timeoutMs } : {}),
         })
         assertActive()
-        return { text: result.text ?? "", sessionId: session.id }
+        return { text: result.text ?? "", sessionId: session.id, toolNames }
       } catch (error) {
         await cleanupSession(session.id)
         throw error

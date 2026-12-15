@@ -115,3 +115,68 @@ describe("importForeign dispatch", () => {
     expect(fromPromptfoo([42], deps).skipped[0].reason).toMatch(/not an object/)
   })
 })
+
+it("carries the actual matching rule and chat history across formats", () => {
+  const promptfoo = (type: string, value: unknown) =>
+    fromPromptfoo([{ vars: { input: "x" }, assert: [{ type, value }] }], deps)
+  expect(promptfoo("equals", "x").cases[0].reference?.grading?.mode).toBe("exact")
+  expect(promptfoo("contains-any", ["x", "y"]).cases[0].reference?.grading?.mode).toBe(
+    "contains-any"
+  )
+  expect(promptfoo("javascript", "unsupported").skipped[0].reason).toContain("javascript")
+  const chat = fromOpenAiEvals(
+    [
+      {
+        input: [
+          { role: "user", content: "a" },
+          { role: "assistant", content: "b" },
+          { role: "user", content: "c" },
+        ],
+        ideal: ["x", "y"],
+      },
+    ],
+    deps
+  ).cases[0]
+  expect(chat.history).toEqual([
+    { role: "user", content: "a" },
+    { role: "assistant", content: "b" },
+  ])
+  expect(chat.reference?.grading?.mode).toBe("contains-any")
+})
+
+it("marks implicit rules for preview and retains system context", () => {
+  const sample = fromOpenAiEvals(
+    [
+      {
+        input: [
+          { role: "system", content: "terse" },
+          { role: "user", content: "ask" },
+        ],
+        ideal: "a",
+      },
+    ],
+    deps
+  ).cases[0]
+  expect(sample.history).toEqual([
+    { role: "user", content: "Imported source context (original system messages):\nterse" },
+  ])
+  expect(sample.metadata).toMatchObject({ systemMessages: ["terse"], needsGrading: true })
+  expect(
+    fromLangSmith([{ inputs: { input: "ask" }, outputs: { answer: "a" } }], deps).cases[0].metadata
+      ?.needsGrading
+  ).toBe(true)
+  expect(
+    fromPromptfoo(
+      [
+        {
+          vars: { input: "q" },
+          assert: [
+            { type: "contains-any", value: ["a", "b"] },
+            { type: "contains", value: "c" },
+          ],
+        },
+      ],
+      deps
+    ).skipped[0].reason
+  ).toContain("contains-any")
+})

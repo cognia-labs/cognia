@@ -39,6 +39,7 @@ import { bulkAddCases, updateDataset } from "@/lib/db/eval-datasets"
 import {
   parseCsv,
   parseStructured,
+  isNativeEvalCase,
   mapRowsToCases,
   importForeign,
   importHuggingFace,
@@ -55,7 +56,6 @@ import type {
   ParsedRows,
 } from "@/types/eval/import"
 import type { GradingSpec } from "@/types/eval/grading"
-import type { EvalCase } from "@/types/eval/eval"
 import { GradingEditor } from "./grading-editor"
 
 type SourceTab = "file" | "huggingface" | "history" | "foreign"
@@ -116,6 +116,7 @@ export function ImportDialog({
   onClose,
 }: ImportDialogProps) {
   const t = useTranslations("eval")
+  const repair = useTranslations("evalRepair")
   const online = useOnline()
   const [tab, setTab] = useState<SourceTab>("file")
   const [error, setError] = useState<string | null>(null)
@@ -140,7 +141,12 @@ export function ImportDialog({
   const [probing, setProbing] = useState(false)
 
   // ── Sources that produce cases directly ──
-  const [directCases, setDirectCases] = useState<EvalCase[] | null>(null)
+  const [directCases, setDirectCases] = useState<
+    (ImportPreview & { nativeOwners?: Map<string, string> }) | null
+  >(null)
+  const [confirmTools, setConfirmTools] = useState(false)
+  const [gradeImported, setGradeImported] = useState(false)
+  const [acceptUngraded, setAcceptUngraded] = useState(false)
   const [foreignFormat, setForeignFormat] = useState<ForeignFormat>("promptfoo")
   const traces = useRecentTraces(50)
   const tracePrompts = useTracePrompts(traces)
@@ -158,6 +164,9 @@ export function ImportDialog({
   /** Drop whatever source is staged. Stable, so the source loaders can depend on it. */
   const clearSource = useCallback(() => {
     reset()
+    setConfirmTools(false)
+    setGradeImported(false)
+    setAcceptUngraded(false)
     setParsed(null)
     setDirectCases(null)
     setProgress(null)
@@ -176,10 +185,31 @@ export function ImportDialog({
   }, [inputCol, expectedCol, idCol, splitCol, splitLiteral, useGrading, grading])
 
   const preview = useMemo<ImportPreview | null>(() => {
-    if (directCases) return { cases: directCases, skipped: [] }
+    if (directCases)
+      return {
+        skipped: directCases.skipped,
+        cases: directCases.cases.map((row) => {
+          const observed = row.metadata?.observedTools
+          if (tab === "history" && confirmTools && Array.isArray(observed))
+            return { ...row, reference: { expectedTools: observed } }
+          const answer = row.reference?.expectedOutput
+          if (tab === "foreign" && gradeImported && row.metadata?.needsGrading && answer) {
+            const { needsGrading: _pending, ...metadata } = row.metadata
+            const reference =
+              grading.mode === "contains-any"
+                ? { expectedContains: [answer], grading }
+                : { ...row.reference, grading }
+            return { ...row, metadata, reference }
+          }
+          return row
+        }),
+      }
     if (!parsed || !spec) return null
     return mapRowsToCases(parsed, spec, makeDeps(datasetId, capability))
-  }, [directCases, parsed, spec, datasetId, capability])
+  }, [directCases, parsed, spec, datasetId, capability, tab, gradeImported, grading, confirmTools])
+
+  const pending = preview?.cases.filter((row) => row.metadata?.needsGrading === true).length ?? 0
+  const needsConfirmation = pending > 0 && !acceptUngraded
 
   /** A real golden answer from the source, for the grading extraction preview. */
   const sampleExpected = useMemo(() => {
@@ -204,12 +234,23 @@ export function ImportDialog({
       try {
         const text = await file.text()
         const fmt = detectFormat(file.name)
-        acceptRows(fmt === "csv" ? parseCsv(text) : parseStructured(text, fmt))
+        const rows = fmt === "csv" ? parseCsv(text) : parseStructured(text, fmt)
+        if (fmt === "jsonl" && rows.rows.length && rows.rows.every(isNativeEvalCase)) {
+          const imported = mapRowsToCases(rows, { input: "input" }, makeDeps(datasetId, capability))
+          const nativeOwners = new Map(
+            rows.rows.flatMap((row) =>
+              typeof row.id === "string" && typeof row.datasetId === "string"
+                ? [[row.id, row.datasetId] as const]
+                : []
+            )
+          )
+          setDirectCases({ ...imported, nativeOwners })
+        } else acceptRows(rows)
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
       }
     },
-    [acceptRows, clearSource]
+    [acceptRows, clearSource, datasetId, capability]
   )
 
   const probeHf = useCallback(async () => {
@@ -237,7 +278,7 @@ export function ImportDialog({
         const text = await file.text()
         const raw: unknown =
           foreignFormat === "openai-evals" ? parseStructured(text, "jsonl").rows : JSON.parse(text)
-        setDirectCases(importForeign(foreignFormat, raw, makeDeps(datasetId, capability)).cases)
+        setDirectCases(importForeign(foreignFormat, raw, makeDeps(datasetId, capability)))
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
       }
@@ -254,7 +295,7 @@ export function ImportDialog({
         { traceIds: [...picked] },
         // The original prompts, not the truncated previews.
         { prompts: tracePrompts }
-      ).cases
+      )
     )
   }, [traces, tracePrompts, picked, datasetId, capability, clearSource])
 
@@ -264,6 +305,7 @@ export function ImportDialog({
    * downloading a thousand just to render a mapping form would be rude.
    */
   const runImport = useCallback(async () => {
+    if (needsConfirmation) return
     if (!preview || !spec) {
       if (!directCases) return
     }
@@ -297,8 +339,12 @@ export function ImportDialog({
         datasetId,
         cases.map((c) => ({
           id: c.id,
+          datasetId: directCases?.nativeOwners?.get(c.id),
           input: c.input,
           source: c.source,
+          capability: c.capability,
+          notes: c.notes,
+          createdAt: c.createdAt,
           ...(c.reference ? { reference: c.reference } : {}),
           ...(c.history ? { history: c.history } : {}),
           ...(c.contentParts ? { contentParts: c.contentParts } : {}),
@@ -310,14 +356,14 @@ export function ImportDialog({
           ...(c.failureMode ? { failureMode: c.failureMode } : {}),
         })),
         {
-          upsertBySourceId: Boolean(idCol) || tab === "history",
+          upsertBySourceId: tab === "history" || (directCases ? tab === "file" : Boolean(idCol)),
           signal: ac.signal,
           onProgress: (written, total) => setProgress({ done: written, total }),
         }
       )
       setDone(result)
       // Remember the rule so the next import into this dataset starts there.
-      if (useGrading && expectedCol) {
+      if (!directCases && useGrading && expectedCol) {
         await updateDataset(datasetId, { defaultGrading: grading })
       }
     } catch (err) {
@@ -329,6 +375,7 @@ export function ImportDialog({
     }
   }, [
     preview,
+    needsConfirmation,
     spec,
     directCases,
     tab,
@@ -575,10 +622,62 @@ export function ImportDialog({
             {preview.skipped.length > 0 &&
               ` · ${t("import.skipped", { count: preview.skipped.length })}`}
           </p>
+          {tab === "history" &&
+            directCases?.cases.some((row) => Array.isArray(row.metadata?.observedTools)) && (
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={confirmTools}
+                  onCheckedChange={(value) => setConfirmTools(value === true)}
+                />
+                {repair("confirmTools")}
+              </label>
+            )}
+          {tab === "foreign" &&
+            directCases?.cases.some(
+              (row) => row.metadata?.needsGrading && row.reference?.expectedOutput
+            ) && (
+              <>
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={gradeImported}
+                    onCheckedChange={(value) => {
+                      setGradeImported(value === true)
+                      setAcceptUngraded(false)
+                    }}
+                  />
+                  {t("import.mapping.useGrading")}
+                </label>
+                {gradeImported && <GradingEditor value={grading} onChange={setGrading} />}
+              </>
+            )}
+          {pending > 0 && (
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={acceptUngraded}
+                onCheckedChange={(value) => setAcceptUngraded(value === true)}
+              />
+              {repair("confirmUngraded", { count: pending })}
+            </label>
+          )}
           <ul className="max-h-32 overflow-y-auto text-xs">
+            {preview.skipped.slice(0, 5).map((row) => (
+              <li key={"skip-" + row.row}>
+                {repair("skippedRow", { row: row.row + 1, reason: row.reason })}
+              </li>
+            ))}
             {preview.cases.slice(0, 5).map((c, i) => (
               <li key={i} className="truncate">
-                {c.input}
+                {c.input}{" "}
+                {c.reference?.grading?.mode ??
+                  (c.reference?.expectedTools
+                    ? repair("toolCheck")
+                    : c.reference?.expectedContains?.length
+                      ? repair("allMatch")
+                      : repair("noRule"))}
+                {c.reference?.expectedContains?.join(" / ")}
+                {tab === "history" && Array.isArray(c.metadata?.observedTools)
+                  ? c.metadata.observedTools.join(", ")
+                  : ""}
                 {c.reference?.expectedOutput ? ` → ${c.reference.expectedOutput}` : ""}
               </li>
             ))}
@@ -616,7 +715,7 @@ export function ImportDialog({
       <div className="flex gap-2">
         <Button
           size="sm"
-          disabled={busy || !preview || preview.cases.length === 0}
+          disabled={busy || needsConfirmation || !preview || preview.cases.length === 0}
           onClick={() => void runImport()}
         >
           {busy && <Loader2Icon className="size-4 animate-spin" />}

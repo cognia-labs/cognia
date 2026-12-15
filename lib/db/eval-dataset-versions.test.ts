@@ -1,5 +1,6 @@
 import {
   snapshotVersion,
+  freezeDataset,
   getVersion,
   listVersions,
   tagVersion,
@@ -133,6 +134,19 @@ describe("eval-dataset-versions", () => {
     expect(version.casesHash).toBeTruthy()
   })
 
+  it("freezes the input rows and gate in the same revision as the saved digests", async () => {
+    const ds = await createDataset({ name: "Pinned", capability: "qa", gate: { minPassAt1: 0.9 } })
+    const c = await addCase(ds.id, { input: "old", source: "handwritten" })
+    const frozen = await freezeDataset(ds.id)
+    await updateCase(c.id, { input: "changed" })
+    expect(frozen.dataset.version).toEqual(frozen.version.version)
+    expect(frozen.dataset.gate).toEqual({ minPassAt1: 0.9 })
+    expect(frozen.cases[0].input).toBe("old")
+    expect(frozen.version.caseDigests?.[c.id]).toEqual(hashCases([c]))
+    expect((await snapshotVersion(ds.id)).caseDigests?.[c.id]).not.toEqual(
+      frozen.version.caseDigests?.[c.id]
+    )
+  })
   it("still yields a new snapshot when case CONTENT changes under the same ids", async () => {
     // The hash pins content, so editing a case in place is still a new version.
     const ds = await createDataset({ name: "A", capability: "chat.qa" })
@@ -147,6 +161,42 @@ describe("eval-dataset-versions", () => {
 })
 
 describe("restoreVersion", () => {
+  it("rolls back all case changes when the dataset revision cannot be saved", async () => {
+    const db = getDb()
+    const ds = await createDataset({ name: "Atomic", capability: "chat" })
+    const snap = await snapshotVersion(ds.id)
+    const current = await addCase(ds.id, { input: "keep", source: "handwritten" })
+    const write = jest
+      .spyOn(db.evalDatasets, "put")
+      .mockRejectedValueOnce(new Error("revision failed"))
+    try {
+      await expect(restoreVersion(snap.id)).rejects.toThrow("revision failed")
+      expect(await listCases(ds.id)).toEqual([current])
+    } finally {
+      write.mockRestore()
+    }
+  })
+
+  it("never takes an id from another dataset when restoring legacy copies", async () => {
+    const db = getDb()
+    const ds = await createDataset({ name: "Archive", capability: "chat" })
+    const old = await addCase(ds.id, { id: "fixed", input: "old", source: "handwritten" })
+    const snap = await snapshotVersion(ds.id)
+    await db.evalDatasetVersions.put({ ...snap, cases: [old] })
+    await deleteCase(old.id)
+    const other = await createDataset({ name: "Owner", capability: "chat" })
+    const current = await addCase(other.id, { id: "fixed", input: "live", source: "handwritten" })
+    await expect(restoreVersion(snap.id)).rejects.toThrow()
+    expect(await listCases(other.id)).toEqual([current])
+  })
+
+  it("coalesces simultaneous snapshots of an unchanged revision", async () => {
+    const ds = await createDataset({ name: "Concurrent", capability: "chat" })
+    const [first, second] = await Promise.all([snapshotVersion(ds.id), snapshotVersion(ds.id)])
+    expect(first.id).toBe(second.id)
+    expect(await listVersions(ds.id)).toHaveLength(1)
+  })
+
   it("deletes cases added since the snapshot and bumps the version once", async () => {
     const ds = await createDataset({ name: "A", capability: "chat.qa" })
     const a = await addCase(ds.id, { input: "first", source: "handwritten" })
@@ -174,6 +224,43 @@ describe("restoreVersion", () => {
     // leaves it deleted rather than silently dropping the request.
     expect(result.readded).toBe(0)
     expect((await listCases(ds.id)).map((c) => c.id)).toEqual([a.id])
+  })
+
+  it("updates attachment references when a legacy restore replaces live cases", async () => {
+    const db = getDb()
+    const ds = await createDataset({ name: "A", capability: "chat" })
+    const attach = async (digest: string) => {
+      await db.evalAssets.put({
+        digest,
+        mediaType: "image/png",
+        size: 1,
+        encryptedBytes: {
+          version: "cognia-eval-encrypted/v1",
+          algorithm: "AES-GCM",
+          iv: "iv",
+          ciphertext: "ciphertext",
+        },
+        referenceCount: 0,
+        createdAt: 1,
+        expiresAt: Date.now() + 10000,
+      })
+      return addCase(ds.id, {
+        input: "image",
+        source: "handwritten",
+        contentParts: [
+          { type: "asset", assetId: digest, mediaType: "image/png", privacy: "local-only" },
+        ],
+      })
+    }
+    const old = await attach("old")
+    const snap = await snapshotVersion(ds.id)
+    await db.evalDatasetVersions.put({ ...snap, cases: [old] })
+    await deleteCase(old.id)
+    await attach("new")
+    await restoreVersion(snap.id)
+    expect(await db.evalAssets.get("old")).toMatchObject({ referenceCount: 1 })
+    expect(await db.evalAssets.get("new")).toMatchObject({ referenceCount: 0 })
+    await deleteCase(old.id)
   })
 
   it("re-adds a deleted case from a legacy full-copy snapshot", async () => {

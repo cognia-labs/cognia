@@ -19,6 +19,7 @@ import { useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
 import { PlusIcon, Trash2Icon, PlayIcon, Loader2Icon, ScaleIcon, SettingsIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Input } from "@/components/ui/input"
@@ -29,7 +30,7 @@ import { useEvalRuns, useEvalCases } from "@/hooks/eval/use-eval-data"
 import { useEvalRunStore } from "@/stores/eval/eval-run-store"
 import type { EvalRunConfig, TargetKind, TargetSpec } from "@/types/eval/run-config"
 import { SCORER_CATALOG } from "@cognia/eval-core/scorers/catalog"
-import { ScorerPicker, expandScorerSelection, normalizeScorerSelection } from "./scorer-picker"
+import { ScorerPicker, expandScorerSelection } from "./scorer-picker"
 
 export type { RunConfigOptions } from "@/hooks/eval/use-run-config-options"
 
@@ -38,6 +39,7 @@ interface TargetDraft {
   label: string
   /** model (chat) | teamId (team) | workflowId (workflow). */
   ref: string
+  versionId?: string
   characterId?: string
   /** Twin targets need both a Twin registry id (`ref`) and a model. */
   model?: string
@@ -54,12 +56,19 @@ function draftToSpec(d: TargetDraft): TargetSpec {
     }
   }
   if (d.kind === "team") return { kind: "team", label, teamId: d.ref }
-  if (d.kind === "workflow") return { kind: "workflow", label, workflowId: d.ref }
+  if (d.kind === "workflow")
+    return {
+      kind: "workflow",
+      label,
+      workflowId: d.ref,
+      ...(d.versionId?.trim() ? { versionId: d.versionId.trim() } : {}),
+    }
   return { kind: "twin", label, twinId: d.ref, model: d.model ?? "" }
 }
 
 export interface RunConfigDialogProps {
   datasetId: string
+  pinnedWorkflow?: { workflowId: string; versionId: string; split?: string }
   options?: RunConfigOptions
   onClose: () => void
   onComplete?: (runCount: number) => void
@@ -68,15 +77,24 @@ export interface RunConfigDialogProps {
 export function RunConfigDialog({
   datasetId,
   options = {},
+  pinnedWorkflow,
   onClose,
   onComplete,
 }: RunConfigDialogProps) {
   const t = useTranslations("eval")
   const router = useRouter()
-  const { evalSettings, defaultModel, deterministicOnly, run } = useEvalRunConfiguration()
+  const { evalSettings, defaultModel, deterministicOnly, resolvedJudgeModel, run } =
+    useEvalRunConfiguration()
 
   const [targets, setTargets] = useState<TargetDraft[]>([
-    { kind: "chat", label: "", ref: defaultModel },
+    pinnedWorkflow
+      ? {
+          kind: "workflow",
+          label: pinnedWorkflow.workflowId,
+          ref: pinnedWorkflow.workflowId,
+          versionId: pinnedWorkflow.versionId,
+        }
+      : { kind: "chat", label: "", ref: defaultModel },
   ])
   const [k, setK] = useState(evalSettings.defaultK)
   // Judge scorers are dropped from the initial selection when no judge client
@@ -85,7 +103,8 @@ export function RunConfigDialog({
   const [scorerIds, setScorerIds] = useState<string[]>(() =>
     expandScorerSelection(evalSettings.defaultScorerIds)
   )
-  const [split, setSplit] = useState("")
+  const [collectOnly, setCollectOnly] = useState(false)
+  const [split, setSplit] = useState(pinnedWorkflow?.split ?? "")
   const [capabilities, setCapabilities] = useState("")
   const [error, setError] = useState<string | null>(null)
   // Run state lives in the store, not here: closing this dialog used to drop
@@ -98,23 +117,49 @@ export function RunConfigDialog({
   const running = activeRun !== null
   const progress = activeRun?.progress ?? null
 
-  // Cost estimate: extrapolate the dataset's most recent run's per-(case×rep)
-  // cost across the current case count × k × target count. An upper bound (it
-  // ignores the case subset), which is the safe side for a "this may be pricey"
-  // warning. Null until the dataset has at least one prior run.
+  const selectableScorerIds = useMemo(
+    () =>
+      SCORER_CATALOG.filter(
+        (e) => scorerIds.includes(e.id) && (!deterministicOnly || !e.requiresLlm)
+      ).map((e) => e.id),
+    [scorerIds, deterministicOnly]
+  )
+
+  const judgeCount = collectOnly
+    ? 0
+    : SCORER_CATALOG.filter((e) => e.requiresLlm && selectableScorerIds.includes(e.id)).length
+
+  // Estimate from completed runs. A changed judge model or set of paid
+  // scorers invalidates the previous estimate. Collection only pays the target.
   const datasetRuns = useEvalRuns(datasetId)
   const cases = useEvalCases(datasetId)
   const lastRun = useMemo(() => {
     let last: (typeof datasetRuns)[number] | undefined
-    for (const r of datasetRuns) if (!last || r.createdAt > last.createdAt) last = r
+    for (const r of datasetRuns)
+      if ((!r.status || r.status === "completed") && (!last || r.createdAt > last.createdAt))
+        last = r
     return last
   }, [datasetRuns])
+  const previousConfig = lastRun?.config
+  const judgeChanged =
+    judgeCount > 0 &&
+    previousConfig &&
+    (previousConfig.judgeModel !== resolvedJudgeModel ||
+      SCORER_CATALOG.some(
+        (e) =>
+          e.requiresLlm &&
+          selectableScorerIds.includes(e.id) !== previousConfig.scorerIds.includes(e.id)
+      ))
+  const costAvailability =
+    !judgeCount && lastRun?.targetCostStatus
+      ? lastRun.targetCostStatus
+      : lastRun?.metricAvailability?.cost
   const costUnavailable =
-    lastRun?.metricAvailability?.cost === "unavailable" ||
-    lastRun?.metricAvailability?.cost === "partial"
+    judgeChanged || costAvailability === "unavailable" || costAvailability === "partial"
   const costPerUnit =
     lastRun && !costUnavailable
-      ? lastRun.totalCostUsd / Math.max(1, lastRun.caseCount * lastRun.k)
+      ? (judgeCount ? lastRun.totalCostUsd : (lastRun.targetCostUsd ?? lastRun.totalCostUsd)) /
+        Math.max(1, lastRun.caseCount * lastRun.k)
       : null
 
   const targetCount = Math.max(1, targets.filter((d) => d.ref.trim()).length)
@@ -128,17 +173,13 @@ export function RunConfigDialog({
 
   // The cost guard is per-configuration: acknowledging a $3 run must not also
   // pre-approve the $30 one you get after adding two targets and raising k.
-  const configKey = useMemo(() => JSON.stringify([targets, k, scorerIds]), [targets, k, scorerIds])
+  const configKey = useMemo(
+    () =>
+      JSON.stringify([targets, k, scorerIds, collectOnly, resolvedJudgeModel, split, capabilities]),
+    [targets, k, scorerIds, collectOnly, resolvedJudgeModel, split, capabilities]
+  )
   const [ackedConfig, setAckedConfig] = useState<string | null>(null)
   const costAck = ackedConfig === configKey
-
-  const selectableScorerIds = useMemo(
-    () =>
-      deterministicOnly
-        ? scorerIds.filter((id) => !SCORER_CATALOG.find((e) => e.id === id)?.requiresLlm)
-        : scorerIds,
-    [scorerIds, deterministicOnly]
-  )
 
   const setTarget = (i: number, patch: Partial<TargetDraft>) =>
     setTargets((cur) => cur.map((tg, idx) => (idx === i ? { ...tg, ...patch } : tg)))
@@ -160,7 +201,9 @@ export function RunConfigDialog({
     try {
       const config: EvalRunConfig = {
         targets: targets.filter((d) => d.ref.trim()).map(draftToSpec),
-        scorerIds: normalizeScorerSelection(selectableScorerIds),
+        ...(collectOnly
+          ? { collectOnly: true, scorerIds: [] }
+          : { scorerIds: selectableScorerIds }),
         k: Math.max(1, k),
         ...(split.trim() || capabilities.trim()
           ? {
@@ -200,6 +243,7 @@ export function RunConfigDialog({
     configKey,
     targets,
     selectableScorerIds,
+    collectOnly,
     k,
     split,
     capabilities,
@@ -220,33 +264,51 @@ export function RunConfigDialog({
         <span className="text-sm font-medium">{t("runConfig.targets")}</span>
         {targets.map((d, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2 rounded-md border p-2">
-            <NativeSelect
-              aria-label={t("runConfig.targetKind")}
-              size="sm"
-              value={d.kind}
-              onChange={(e) => {
-                const kind = e.target.value as TargetKind
-                setTarget(i, {
-                  kind,
-                  ref: "",
-                  model: kind === "twin" ? defaultModel : undefined,
-                })
-              }}
-            >
-              <NativeSelectOption value="chat">{t("runConfig.kind.chat")}</NativeSelectOption>
-              <NativeSelectOption value="team">{t("runConfig.kind.team")}</NativeSelectOption>
-              <NativeSelectOption value="workflow">
-                {t("runConfig.kind.workflow")}
-              </NativeSelectOption>
-              <NativeSelectOption value="twin">{t("runConfig.kind.twin")}</NativeSelectOption>
-            </NativeSelect>
-            <RefField
-              kind={d.kind}
-              value={d.ref}
-              options={options}
-              onChange={(v) => setTarget(i, { ref: v })}
-              label={t("runConfig.targetRef")}
-            />
+            {pinnedWorkflow ? (
+              <span className="text-xs">
+                {d.ref} · {d.versionId}
+              </span>
+            ) : (
+              <>
+                <NativeSelect
+                  aria-label={t("runConfig.targetKind")}
+                  size="sm"
+                  value={d.kind}
+                  onChange={(e) => {
+                    const kind = e.target.value as TargetKind
+                    setTarget(i, {
+                      kind,
+                      ref: "",
+                      versionId: undefined,
+                      model: kind === "twin" ? defaultModel : undefined,
+                    })
+                  }}
+                >
+                  <NativeSelectOption value="chat">{t("runConfig.kind.chat")}</NativeSelectOption>
+                  <NativeSelectOption value="team">{t("runConfig.kind.team")}</NativeSelectOption>
+                  <NativeSelectOption value="workflow">
+                    {t("runConfig.kind.workflow")}
+                  </NativeSelectOption>
+                  <NativeSelectOption value="twin">{t("runConfig.kind.twin")}</NativeSelectOption>
+                </NativeSelect>
+                <RefField
+                  kind={d.kind}
+                  value={d.ref}
+                  options={options}
+                  onChange={(v) => setTarget(i, { ref: v, versionId: undefined })}
+                  label={t("runConfig.targetRef")}
+                />
+                {d.kind === "workflow" && (
+                  <Input
+                    aria-label={t("runConfig.versionId")}
+                    placeholder={t("runConfig.versionId")}
+                    value={d.versionId ?? ""}
+                    onChange={(e) => setTarget(i, { versionId: e.target.value })}
+                    className="h-8 w-44"
+                  />
+                )}
+              </>
+            )}
             {d.kind === "twin" ? (
               <ModelField
                 value={d.model ?? defaultModel}
@@ -289,16 +351,18 @@ export function RunConfigDialog({
             )}
           </div>
         ))}
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() =>
-            setTargets((cur) => [...cur, { kind: "chat", label: "", ref: defaultModel }])
-          }
-        >
-          <PlusIcon className="size-4" />
-          {t("runConfig.addTarget")}
-        </Button>
+        {!pinnedWorkflow && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              setTargets((cur) => [...cur, { kind: "chat", label: "", ref: defaultModel }])
+            }
+          >
+            <PlusIcon className="size-4" />
+            {t("runConfig.addTarget")}
+          </Button>
+        )}
       </div>
 
       {targets.some((target) => target.kind === "team") ? (
@@ -322,12 +386,14 @@ export function RunConfigDialog({
           />
         </label>
         <Input
+          disabled={!!pinnedWorkflow}
           aria-label={t("runConfig.split")}
           placeholder={t("runConfig.split")}
           value={split}
           onChange={(e) => setSplit(e.target.value)}
         />
         <Input
+          disabled={!!pinnedWorkflow}
           aria-label={t("runConfig.capabilities")}
           placeholder={t("runConfig.capabilities")}
           value={capabilities}
@@ -340,9 +406,11 @@ export function RunConfigDialog({
         <span className="flex min-w-0 items-center gap-1.5">
           <ScaleIcon className="size-3.5 shrink-0" />
           <span className="truncate">
-            {deterministicOnly
+            {deterministicOnly || !judgeCount
               ? t("judge.deterministic")
-              : t("judge.using", { model: evalSettings.judgeModel ?? t("judge.auto") })}
+              : t("judge.using", {
+                  model: resolvedJudgeModel ?? evalSettings.judgeModel ?? t("judge.auto"),
+                })}
           </span>
         </span>
         <Button
@@ -358,14 +426,33 @@ export function RunConfigDialog({
 
       {/* Scorer subset — grouped by dimension */}
       <div className="flex flex-col gap-1">
-        <span className="text-sm font-medium">
-          {t("runConfig.scorers", { count: selectableScorerIds.length })}
-        </span>
-        <ScorerPicker
-          value={selectableScorerIds}
-          onChange={setScorerIds}
-          judgeAvailable={!deterministicOnly}
-        />
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            checked={collectOnly}
+            onCheckedChange={(state) => setCollectOnly(state === true)}
+          />
+          {t("runConfig.collectOnly")}
+        </label>
+        {!collectOnly && (
+          <>
+            <span className="text-sm font-medium">
+              {t("runConfig.scorers", { count: selectableScorerIds.length })}
+            </span>
+            <ScorerPicker
+              value={selectableScorerIds}
+              onChange={setScorerIds}
+              judgeAvailable={!deterministicOnly}
+            />
+            {judgeCount > 0 && (
+              <p className="text-xs">{t("runConfig.external", { count: judgeCount })}</p>
+            )}
+            {!selectableScorerIds.length && (
+              <p role="alert" className="text-xs">
+                {t("runConfig.none")}
+              </p>
+            )}
+          </>
+        )}
       </div>
 
       {deterministicOnly && (
@@ -442,7 +529,7 @@ export function RunConfigDialog({
       ) : null}
       <Button
         onClick={() => void handleRun()}
-        disabled={running || cases.length === 0}
+        disabled={running || cases.length === 0 || (!collectOnly && !selectableScorerIds.length)}
         variant={overBudget && costAck ? "destructive" : "default"}
       >
         {running ? (

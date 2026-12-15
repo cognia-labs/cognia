@@ -83,6 +83,15 @@ describe("buildCalibrationSeed", () => {
     ])
   })
 
+  it("excludes truncated answers and non-judge scores", () => {
+    expect(buildCalibrationSeed({ ...base, rows: [row({ outputTruncated: true })] }).items).toEqual(
+      []
+    )
+    expect(
+      judgeScorerIds([row({ scores: { assertion: { value: 1, passed: true, status: "scored" } } })])
+    ).toEqual([])
+  })
+
   it("skips a case whose answer was not kept", () => {
     // Output storage can be disabled; an item with no answer is unlabelable.
     const noOutput = row()

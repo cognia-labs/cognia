@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { EvalEnvironmentCompatibility, EvalProject } from "@cognia/eval-core"
 import {
@@ -12,7 +12,7 @@ import { getSettings } from "@/lib/db/settings"
 import { saveEvalProject } from "@/lib/db/eval-lab"
 import { publishPromptOverride, savePromptOverrideDraft } from "@/lib/db/prompt-overrides"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 
 const project = (): EvalProject => ({
@@ -61,15 +61,10 @@ const environment: EvalEnvironmentCompatibility = {
 }
 
 describe("EvalProjectService v2", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await saveEvalProject(project())
-  })
-
-  afterAll(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
   })
 
   it("preflights and atomically queues every stage-one variant × holdout case", async () => {
@@ -136,11 +131,24 @@ describe("EvalProjectService v2", () => {
       secondJudgeModelId: "second-judge-model",
       secondJudgeIsLocal: false,
       secondJudgePrice: { currency: "USD", inputPerMillion: 10, outputPerMillion: 20 },
+      calibrationProtocol: "anonymous-pair/v1",
       calibrated: true,
       anchorCount: 30,
       kappa: 0.7,
       accuracy: 0.9,
     }
+    await getDb().evalCases.bulkPut(
+      formal.dataset.holdoutCaseIds.map((id) => ({
+        id,
+        datasetId: formal.dataset.datasetId,
+        input: id,
+        capability: "qa",
+        source: "handwritten" as const,
+        split: "test",
+        createdAt: 1,
+        updatedAt: 1,
+      }))
+    )
     await saveEvalProject(formal)
     const service = new EvalProjectService({ now: () => 100, newId: () => crypto.randomUUID() })
 
@@ -153,6 +161,47 @@ describe("EvalProjectService v2", () => {
 
     const firstTask = await getDb().evalTasks.where("experimentId").equals(experiment.id).first()
     expect(firstTask?.estimatedWorstCaseCost).toBeGreaterThan(0)
+
+    await getDb().evalDatasets.put({
+      id: formal.dataset.datasetId,
+      version: 2,
+      name: "Partial import",
+      capability: "qa",
+      createdAt: 1,
+      updatedAt: 2,
+      incompleteImport: { rowNamespace: "incoming", id: "batch", written: 30, total: 31 },
+    })
+    await expect(service.preflight(formal.id, environment)).resolves.toMatchObject({
+      ok: false,
+      issues: expect.arrayContaining([expect.objectContaining({ code: "HOLDOUT_TOO_SMALL" })]),
+    })
+    await getDb().evalDatasets.update(formal.dataset.datasetId, { incompleteImport: undefined })
+    await expect(service.preflight(formal.id, environment)).resolves.toMatchObject({ ok: true })
+
+    // A project saved before purpose-aware selection may still pin a reimported smoke case.
+    await getDb().evalCases.put({
+      id: "case-0",
+      datasetId: formal.dataset.datasetId,
+      input: "marker",
+      capability: "qa",
+      source: "synthetic",
+      split: "test",
+      metadata: { purpose: "pipeline-smoke-test" },
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await expect(service.preflight(formal.id, environment)).resolves.toMatchObject({
+      ok: false,
+      issues: expect.arrayContaining([expect.objectContaining({ code: "HOLDOUT_TOO_SMALL" })]),
+    })
+    await expect(
+      service.start(formal.id, {
+        appVersion: "1",
+        scorerVersions: {},
+        randomSeed: 2,
+        environmentCompatibility: environment,
+      })
+    ).rejects.toThrow(/HOLDOUT_TOO_SMALL/)
   })
 
   it("runs the concrete environment adapter before returning verified preflight", async () => {

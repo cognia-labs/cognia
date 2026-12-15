@@ -434,6 +434,54 @@ describe("runConfiguredEval", () => {
     expect((target.run as jest.Mock).mock.calls).toHaveLength(1) // only case "b"
   })
 
+  it("retains the second scorer's sanitized failure independently of target errors", async () => {
+    let n = 0
+    const { deps, savedCases } = makeDeps({
+      allScorers: [
+        {
+          ...passScorer,
+          score(...args) {
+            if (++n === 2) throw new Error("judge timeout for person@example.com")
+            return passScorer.score(...args)
+          },
+        },
+      ],
+    })
+    await runConfiguredEval(
+      "d",
+      { targets: [{ kind: "chat", label: "A", model: "m" }], scorerIds: [], k: 2 },
+      deps
+    )
+    const attempt = savedCases.mock.calls[0][0].attempts![1]
+    expect(attempt.scores["always-pass"]).toMatchObject({
+      status: "errored",
+      error: expect.stringContaining("judge timeout"),
+    })
+    expect(JSON.stringify(attempt)).not.toContain("person@example.com")
+    expect(attempt.sampleError).toBeUndefined()
+  })
+
+  it("retains every repetition, including the second error", async () => {
+    let count = 0
+    const { deps, savedCases } = makeDeps({
+      buildTarget: () => ({
+        label: "t",
+        run: async () => {
+          if (++count === 2) throw new Error("second failed")
+          return { ...sample, output: "first" }
+        },
+      }),
+    })
+    await runConfiguredEval(
+      "d",
+      { targets: [{ kind: "chat", label: "A", model: "m" }], scorerIds: [], k: 2 },
+      deps
+    )
+    expect(savedCases.mock.calls[0][0].attempts).toMatchObject([
+      { repetition: 1, output: "first" },
+      { repetition: 2, sampleError: "second failed", verdict: "fail" },
+    ])
+  })
   it("throws on a missing dataset", async () => {
     const { deps } = makeDeps({ loadDataset: async () => undefined })
     await expect(

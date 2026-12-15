@@ -36,6 +36,10 @@ jest.mock("@/hooks/eval/use-eval-data", () => ({
   ]),
   useCalibrationSets: jest.fn(() => calibrationSets),
 }))
+jest.mock("@/lib/db/eval-dataset-versions", () => ({
+  getVersion: jest.fn(async () => ({ caseDigests: { c1: "pinned", c2: "pinned" } })),
+  hashCases: () => "pinned",
+}))
 jest.mock("@/lib/db/eval-runs", () => ({
   getRun: jest.fn(),
 }))
@@ -69,6 +73,7 @@ const RUN = {
   runId: "r1",
   datasetId: "d1",
   datasetVersion: 1,
+  datasetVersionId: "version",
   targetLabel: "opus",
   k: 1,
   caseCount: 2,
@@ -80,7 +85,7 @@ const RUN = {
   totalCostUsd: 0.12,
   avgLatencyMs: 800,
   createdAt: 1717400000000,
-  scoringVersion: 3 as const,
+  scoringVersion: 4 as const,
 }
 
 function agg(scorerId: string, over: Record<string, number> = {}) {
@@ -363,6 +368,15 @@ describe("RunDetail", () => {
       expect(screen.queryByTestId("seed-calibration-open")).not.toBeInTheDocument()
     })
 
+    it("skips an answer when the case changed since the run", async () => {
+      const { getVersion } = jest.requireMock("@/lib/db/eval-dataset-versions")
+      getVersion.mockResolvedValueOnce({ caseDigests: { c1: "changed" } })
+      ;(useEvalRunCaseResults as jest.Mock).mockReturnValue(judged)
+      render(<RunDetail runId="r1" onBack={jest.fn()} />)
+      fireEvent.click(await screen.findByTestId("seed-calibration-open"))
+      expect(screen.getByTestId("seed-preview")).toHaveTextContent('{"count":0,"skipped":1}')
+    })
+
     it("seeds a set with the judge's verdict as the starting gold label", async () => {
       // Calibration sets could only be built by retyping (request, answer)
       // pairs by hand, so nobody built one and no judge was ever measured.
@@ -407,7 +421,8 @@ describe("RunDetail", () => {
       fireEvent.click(screen.getByText('calibration.seed:{"count":1}'))
       await waitFor(() => expect(upsertCalibrationItem).toHaveBeenCalled())
       expect(upsertCalibrationItem.mock.calls[0][0]).toMatchObject({
-        criterion: "judge-task-completion",
+        criterion: "task completion",
+        origin: "verified-run",
         goldLabel: "pass",
       })
     })
@@ -418,7 +433,7 @@ describe("RunDetail", () => {
           setId: "calset_existing",
           setName: "Judge A",
           criterion: "task completion",
-          rubric: "r",
+          rubric: "Pass only if the answer fully accomplishes what the user asked for.",
           itemCount: 5,
           criterionMismatch: false,
         },
@@ -456,4 +471,66 @@ describe("RunDetail", () => {
       expect(upsertCalibrationItem).not.toHaveBeenCalled()
     })
   })
+})
+
+it("shows inconclusive evidence and makes every repetition available for review", async () => {
+  ;(getRun as jest.Mock).mockResolvedValue({
+    ...RUN,
+    k: 2,
+    gradedCaseCount: 0,
+    ungradedCaseCount: 2,
+    judgeUsage: { calls: 2, costUsd: 0.2, costStatus: "estimated" },
+    rag: { meanAveragePrecisionAtK: 0.5, abstentionRate: 1 },
+  })
+  ;(useEvalRunCaseResults as jest.Mock).mockReturnValue([
+    {
+      id: "r1::c1",
+      runId: "r1",
+      caseId: "c1",
+      scores: {},
+      verdict: "ungraded",
+      attempts: [1, 2].map((n) => ({
+        repetition: n,
+        verdict: "ungraded",
+        scores: {},
+        output: "output-" + n,
+        latencyMs: 2,
+        costUsd: 0.3,
+      })),
+    },
+  ])
+  render(<RunDetail runId="r1" gate={{ minPassAt1: 1 }} onBack={jest.fn()} />)
+  expect(await screen.findByText("gate.inconclusive")).toBeVisible()
+  expect(screen.getByRole("alert")).toHaveTextContent(/no case produced a verdict/)
+  expect(screen.getByText("ragMap")).toBeVisible()
+  expect(screen.getByText("abstention")).toBeVisible()
+  expect(screen.getByText(/judgeUsage/)).toBeVisible()
+  expect(table().getByText("output-2")).toBeInTheDocument()
+})
+
+it("uses case ids for edited inputs and explains later scoring errors", async () => {
+  const { getVersion } = await import("@/lib/db/eval-dataset-versions")
+  ;(getVersion as jest.Mock).mockResolvedValueOnce({ caseDigests: { c1: "before-edit" } })
+  const scores = {
+    judge: { status: "errored", error: "Judge request cancelled", value: 0, passed: false },
+  }
+  ;(useEvalRunCaseResults as jest.Mock).mockReturnValue([
+    {
+      id: "r1::c1",
+      caseId: "c1",
+      runId: "r1",
+      scores: {},
+      verdict: "pass",
+      passAt1: true,
+      attempts: [
+        { repetition: 1, scores: {}, verdict: "pass", costUsd: 0, latencyMs: 1 },
+        { repetition: 2, scores, verdict: "ungraded", costUsd: 0, latencyMs: 1 },
+      ],
+    },
+  ])
+  render(<RunDetail runId="r1" onBack={jest.fn()} />)
+  await screen.findByRole("table")
+  expect(table().queryByText("first prompt")).not.toBeInTheDocument()
+  fireEvent.click(table().getByRole("button", { name: "c1" }))
+  expect(table().getByText(/Judge request cancelled/)).toBeInTheDocument()
 })

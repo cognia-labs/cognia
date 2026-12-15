@@ -15,11 +15,24 @@ import type { EvalDatasetVersion } from "@/types/eval/version"
 import type { EvalRunConfig, TargetSpec, CaseSubset } from "@/types/eval/run-config"
 import type { SaveCaseResultInput } from "@/lib/db/eval-run-cases"
 import { runDatasetEval } from "./index"
-import { repetitionVerdict, SCORING_VERSION } from "@cognia/eval-core"
-import { selectScorers } from "@cognia/eval-core"
-import type { EvalTarget } from "@cognia/eval-core"
+import { gateTextForModel } from "@cognia/redact"
+import {
+  repetitionVerdict,
+  SCORING_VERSION,
+  selectScorers,
+  type EvalTarget,
+} from "@cognia/eval-core"
+
+function reportError(message: string) {
+  const result = gateTextForModel(message)
+  return result.ok ? result.text.slice(0, 500) : undefined
+}
 
 export interface RunConfiguredDeps {
+  judgeModel?: string
+  freezeDataset?(
+    id: string
+  ): Promise<{ dataset: EvalDataset; cases: EvalCase[]; version: EvalDatasetVersion }>
   loadDataset(id: string): Promise<EvalDataset | undefined>
   loadCases(datasetId: string): Promise<EvalCase[]>
   snapshot(datasetId: string): Promise<EvalDatasetVersion>
@@ -57,19 +70,30 @@ export function filterCases(cases: EvalCase[], subset?: CaseSubset): EvalCase[] 
   })
 }
 
+export async function loadRunDataset(datasetId: string, deps: RunConfiguredDeps) {
+  if (deps.freezeDataset) return deps.freezeDataset(datasetId)
+  const dataset = await deps.loadDataset(datasetId)
+  if (!dataset) throw new Error(`runConfiguredEval: dataset "${datasetId}" not found`)
+  const version = await deps.snapshot(datasetId)
+  return { dataset, version, cases: await deps.loadCases(datasetId) }
+}
+
 export async function runConfiguredEval(
   datasetId: string,
   config: EvalRunConfig,
   deps: RunConfiguredDeps,
   signal?: AbortSignal
 ): Promise<EvalReport[]> {
-  const dataset = await deps.loadDataset(datasetId)
-  if (!dataset) throw new Error(`runConfiguredEval: dataset "${datasetId}" not found`)
-  const version = await deps.snapshot(datasetId)
-  const allCases = await deps.loadCases(datasetId)
+  const { dataset, version, cases: allCases } = await loadRunDataset(datasetId, deps)
+  if (!config.targets.length) throw new Error("Evaluation requires at least one target")
   const cases = filterCases(allCases, config.subset)
+  const unsupported = config.targets.find(
+    (spec) => spec.kind === "workflow" || spec.kind === "team"
+  )
+  if (unsupported && cases.some((row) => row.contentParts?.some((part) => part.type === "asset")))
+    throw new Error(`${unsupported.kind} evaluation does not support asset content`)
   const k = Math.max(1, Math.floor(config.k || 1))
-  const scorers = selectScorers(deps.allScorers, config.scorerIds)
+  const scorers = config.collectOnly ? [] : selectScorers(deps.allScorers, config.scorerIds)
 
   const reports: EvalReport[] = []
   for (const spec of config.targets) {
@@ -84,7 +108,11 @@ export async function runConfiguredEval(
       ...(spec.kind === "prompt-slot"
         ? { targetId: spec.promptId, targetVersionId: spec.templateDigest }
         : {}),
-      scorerIds: config.scorerIds,
+      scorerIds: scorers.map((scorer) => scorer.id),
+      ...(config.collectOnly ? { collectOnly: true } : {}),
+      ...(deps.judgeModel && scorers.some((s) => s.requiresLlm)
+        ? { judgeModel: deps.judgeModel }
+        : {}),
       k,
       ...(config.subset ? { subset: config.subset } : {}),
     }
@@ -122,36 +150,52 @@ export async function runConfiguredEval(
       k,
       ...(signal ? { signal } : {}),
       onCaseComplete: async (result) => {
-        const rep0 = result.repetitions[0]
-        if (!rep0) return
-        const scores: SaveCaseResultInput["scores"] = {}
-        for (const s of rep0.scores) {
-          scores[s.scorerId] = {
-            value: s.value,
-            passed: s.passed,
-            status: s.status,
-            ...(s.reasoning ? { reasoning: s.reasoning } : {}),
-          }
-        }
-        // Reuse the report's verdict — this row and the run header MUST agree.
-        // They used to disagree (`scores.every(s => s.passed)` here counted
-        // not-applicable scores as failures), so the header read 100% while
-        // every row below it read FAIL.
-        const verdict = repetitionVerdict(rep0)
         const cap = deps.maxStoredOutputChars ?? DEFAULT_STORED_OUTPUT_CHARS
-        const raw = rep0.sample.output
-        const truncated = cap > 0 && raw.length > cap
+        const attempts = result.repetitions.map((rep, index) => {
+          const { sample } = rep
+          const scores: SaveCaseResultInput["scores"] = {}
+          for (const s of rep.scores)
+            scores[s.scorerId] = {
+              value: s.value,
+              passed: s.passed,
+              status: s.status,
+              ...(s.status === "errored" && s.error ? { error: reportError(s.error) } : {}),
+              ...(s.reasoning ? { reasoning: s.reasoning } : {}),
+            }
+          return {
+            repetition: index + 1,
+            verdict: repetitionVerdict(rep),
+            scores,
+            latencyMs: sample.latencyMs,
+            traceCollectionMs: sample.traceCollectionMs,
+            costUsd: sample.costUsd,
+            usage: sample.usage,
+            executionStatus: sample.executionStatus,
+            metricAvailability: sample.metricAvailability,
+            ...(sample.error ? { sampleError: reportError(sample.error) } : {}),
+            ...(cap > 0 && sample.output
+              ? {
+                  output: sample.output.slice(0, cap),
+                  ...(sample.output.length > cap ? { outputTruncated: true } : {}),
+                }
+              : {}),
+          }
+        })
+        const first = attempts[0]
+        if (!first) return
         await deps.saveCaseResult({
           runId,
           caseId: result.caseId,
-          scores,
-          verdict,
-          passAt1: verdict === "pass",
-          ...(cap > 0 && raw.length > 0 ? { output: truncated ? raw.slice(0, cap) : raw } : {}),
-          ...(truncated ? { outputTruncated: true } : {}),
-          ...(rep0.sample.error ? { sampleError: rep0.sample.error } : {}),
-          ...(rep0.sample.executionProfile
-            ? { executionProfile: rep0.sample.executionProfile }
+          caseDigest: version.caseDigests?.[result.caseId],
+          attempts,
+          verdict: first.verdict,
+          passAt1: first.verdict === "pass",
+          scores: first.scores,
+          ...(first.output ? { output: first.output } : {}),
+          ...(first.outputTruncated ? { outputTruncated: true } : {}),
+          ...(first.sampleError ? { sampleError: first.sampleError } : {}),
+          ...(result.repetitions[0].sample.executionProfile
+            ? { executionProfile: result.repetitions[0].sample.executionProfile }
             : {}),
         })
       },

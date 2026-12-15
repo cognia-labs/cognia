@@ -42,6 +42,7 @@ export interface EvalOrchestratorRepository<T = unknown> {
   getExperiment(
     id: string
   ): Promise<{ state: EvalExperimentState; hardCap: number; concurrencyLimit?: number } | undefined>
+  getTask(id: string): Promise<EvalTask | undefined>
   listTasks(experimentId: string): Promise<Array<EvalTask & { providerId?: string }>>
   setExperimentState(
     id: string,
@@ -204,93 +205,128 @@ export class DurableEvalOrchestrator<T = unknown> {
     await this.repository.setExperimentState(experimentId, "running")
 
     while (!this.interrupted && !this.cancelled.has(experimentId)) {
-      const experiment = await this.repository.getExperiment(experimentId)
-      if (!experiment) throw new Error(`Evaluation experiment ${experimentId} not found`)
-      if (
-        this.interrupted ||
-        this.cancelled.has(experimentId) ||
-        experiment.state === "paused" ||
-        experiment.state === "cancelled"
-      )
-        return
-
       const tasks = await this.repository.listTasks(experimentId)
-      if (this.interrupted || this.cancelled.has(experimentId)) return
-      const unfinished = tasks.filter((task) => !TERMINAL_TASK_STATES.has(task.state))
-      if (!unfinished.length) {
-        if (
-          tasks.length > 0 &&
-          tasks.every((task) => task.state === "completed") &&
-          (await this.repository.prepareNextStage?.(experimentId))
-        ) {
-          continue
-        }
-        const terminalState: EvalExperimentState = tasks.some((task) => task.state === "failed")
-          ? "failed"
-          : tasks.some((task) => task.state === "interrupted")
-            ? "interrupted"
-            : tasks.some((task) => task.state === "cancelled")
-              ? "cancelled"
-              : "completed"
-        if (this.interrupted || this.cancelled.has(experimentId)) return
-        await this.repository.setExperimentState(experimentId, terminalState)
-        return
-      }
-
-      const now = this.options.now()
-      const ready = unfinished
-        .filter((task) => task.state === "queued" && (task.nextAttemptAt ?? 0) <= now)
-        .sort((left, right) => (left.scheduleOrder ?? 0) - (right.scheduleOrder ?? 0))
-      if (!ready.length) {
-        const nextAttempt = Math.min(
-          ...unfinished
-            .filter((task) => task.state === "queued" && task.nextAttemptAt !== undefined)
-            .map((task) => task.nextAttemptAt as number)
-        )
-        if (!Number.isFinite(nextAttempt)) {
-          await this.repository.setExperimentState(experimentId, "interrupted", {
-            pauseReason: "recovery",
-          })
-          return
-        }
-        await this.options.sleep(Math.max(0, nextAttempt - now))
+      if (!(await this.runStage(experimentId, tasks))) return
+      if (
+        tasks.length &&
+        tasks.every((task) => task.state === "completed") &&
+        (await this.repository.prepareNextStage?.(experimentId))
+      )
         continue
-      }
-
-      const providerCounts = new Map<string, number>()
-      const runtimeTargets = new Set<string>()
-      const batch: Array<EvalTask & { providerId?: string }> = []
-      for (const task of ready) {
-        if (
-          batch.length >=
-          Math.min(
-            this.options.maxConcurrentTasks,
-            experiment.concurrencyLimit ?? Number.POSITIVE_INFINITY
-          )
-        )
-          break
-        if (task.concurrencyKey && runtimeTargets.has(task.concurrencyKey)) continue
-        const providerId = task.providerId ?? "unknown"
-        const limit = Math.max(1, this.options.providerConcurrency[providerId] ?? 2)
-        const count = providerCounts.get(providerId) ?? 0
-        if (count >= limit) continue
-        const reserved = await this.repository.reserveTask(
-          task.id,
-          Math.max(0, task.estimatedWorstCaseCost ?? task.reservedCost)
-        )
-        if (!reserved) continue
-        task.reservedCost = Math.max(task.reservedCost, task.estimatedWorstCaseCost ?? 0)
-        batch.push(task)
-        providerCounts.set(providerId, count + 1)
-        if (task.concurrencyKey) runtimeTargets.add(task.concurrencyKey)
-      }
-
+      const terminalState: EvalExperimentState = tasks.some((task) => task.state === "failed")
+        ? "failed"
+        : tasks.some((task) => task.state === "interrupted")
+          ? "interrupted"
+          : tasks.some((task) => task.state === "cancelled")
+            ? "cancelled"
+            : "completed"
       if (this.interrupted || this.cancelled.has(experimentId)) return
-      if (!batch.length) {
-        await this.repository.setExperimentState(experimentId, "paused", { pauseReason: "budget" })
-        return
+      await this.repository.setExperimentState(experimentId, terminalState)
+      return
+    }
+  }
+
+  /** Read the durable plan once per stage. Only a settled task can reenter the retry queue. */
+  private async runStage(
+    experimentId: string,
+    tasks: Array<EvalTask & { providerId?: string }>
+  ): Promise<boolean> {
+    type Task = (typeof tasks)[number]
+    const pending = new Set(
+      tasks
+        .filter((task) => !TERMINAL_TASK_STATES.has(task.state))
+        .sort((a, b) => (a.scheduleOrder ?? 0) - (b.scheduleOrder ?? 0))
+    )
+    const active = new Map<Task, Promise<{ task: Task } | { error: unknown }>>()
+    const providers = new Map<string, number>()
+    const targets = new Set<string>()
+    const judgingCases = new Set<string>()
+    try {
+      while (!this.interrupted && !this.cancelled.has(experimentId)) {
+        const experiment = await this.repository.getExperiment(experimentId)
+        if (!experiment) throw new Error(`Evaluation experiment ${experimentId} not found`)
+        if (
+          this.interrupted ||
+          this.cancelled.has(experimentId) ||
+          experiment.state === "paused" ||
+          experiment.state === "cancelled"
+        )
+          return false
+        if (!pending.size && !active.size) return true
+        const now = this.options.now()
+        const slots = Math.min(
+          this.options.maxConcurrentTasks,
+          experiment.concurrencyLimit ?? Infinity
+        )
+        let nextAttempt = Infinity
+        let denied = false
+        const ready: Task[] = []
+        for (const task of pending) {
+          if (active.size + ready.length >= slots) break
+          if (task.state !== "queued") continue
+          if ((task.nextAttemptAt ?? 0) > now) {
+            nextAttempt = Math.min(nextAttempt, task.nextAttemptAt!)
+            continue
+          }
+          const provider = task.providerId ?? "unknown"
+          const count = providers.get(provider) ?? 0
+          if (
+            count >= Math.max(1, this.options.providerConcurrency[provider] ?? 2) ||
+            (task.concurrencyKey && targets.has(task.concurrencyKey)) ||
+            (task.pairedJudging && judgingCases.has(task.caseId))
+          )
+            continue
+          const amount = Math.max(0, task.estimatedWorstCaseCost ?? task.reservedCost)
+          const reserved = await this.repository.reserveTask(task.id, amount)
+          if (this.interrupted || this.cancelled.has(experimentId)) return false
+          if (!reserved) {
+            denied = true
+            continue
+          }
+          pending.delete(task)
+          task.reservedCost = Math.max(task.reservedCost, amount)
+          providers.set(provider, count + 1)
+          if (task.concurrencyKey) targets.add(task.concurrencyKey)
+          if (task.pairedJudging) judgingCases.add(task.caseId)
+          ready.push(task)
+        }
+        for (const task of ready) {
+          active.set(
+            task,
+            this.dispatch(task).then(
+              () => ({ task }),
+              (error) => ({ error })
+            )
+          )
+        }
+        if (active.size) {
+          const settled = await Promise.race(active.values())
+          if ("error" in settled) throw settled.error
+          const { task } = settled
+          active.delete(task)
+          if (this.interrupted || this.cancelled.has(experimentId)) return false
+          const provider = task.providerId ?? "unknown"
+          providers.set(provider, providers.get(provider)! - 1)
+          if (task.concurrencyKey) targets.delete(task.concurrencyKey)
+          if (task.pairedJudging) judgingCases.delete(task.caseId)
+          const updated = await this.repository.getTask(task.id)
+          if (!updated) throw new Error(`Evaluation task ${task.id} not found`)
+          Object.assign(task, updated)
+          if (!TERMINAL_TASK_STATES.has(task.state)) pending.add(task)
+        } else if (Number.isFinite(nextAttempt)) {
+          await this.options.sleep(nextAttempt - now)
+        } else {
+          await this.repository.setExperimentState(
+            experimentId,
+            denied ? "paused" : "interrupted",
+            { pauseReason: denied ? "budget" : "recovery" }
+          )
+          return false
+        }
       }
-      await Promise.all(batch.map((task) => this.dispatch(task)))
+      return false
+    } finally {
+      await Promise.all(active.values())
     }
   }
 

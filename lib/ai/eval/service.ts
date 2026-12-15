@@ -11,7 +11,12 @@ import type { EvalCase, EvalDataset, EvalReport } from "@/types/eval/eval"
 import type { EvalRunConfig } from "@/types/eval/run-config"
 import type { GateResult } from "@/types/eval/gate"
 import { evaluateGate } from "@cognia/eval-core"
-import { filterCases, runConfiguredEval, type RunConfiguredDeps } from "./run-config"
+import {
+  loadRunDataset,
+  filterCases,
+  runConfiguredEval,
+  type RunConfiguredDeps,
+} from "./run-config"
 import { buildConfiguredRunDeps } from "./browser-deps"
 import { loadEvalAppSettings } from "./runtime-context"
 import { resolveEvalSettings } from "./settings"
@@ -113,12 +118,14 @@ export async function personalEvalCaseForRun(
       )
     }
   } else {
+    // Independent cases have no run ancestry. Explicit personal marks still apply.
+    if (evalCase.source !== "real-trace" && !metadata.personalMarks.length) return evalCase
+    const prepare =
+      evalCase.source === "real-trace" ? preparePersonalDerivedHistory : preparePersonalHistory
     probes.push(
-      await preparePersonalDerivedHistory(
-        undefined,
-        [{ id: evalCase.id, text: evalCase.input, metadata }],
-        { executionRunId }
-      )
+      await prepare(undefined, [{ id: evalCase.id, text: evalCase.input, metadata }], {
+        executionRunId,
+      })
     )
   }
   const denied = probes.find((result) => result.withheldMessageIds.length > 0)
@@ -157,44 +164,65 @@ export async function runEvalService(input: RunEvalServiceInput): Promise<RunEva
     deterministicOnly = wired.deterministicOnly
   }
 
-  const dataset = await deps.loadDataset(input.datasetId)
-  if (!dataset) throw new Error(`runEvalService: dataset "${input.datasetId}" not found`)
-
-  const loadCases = deps.loadCases.bind(deps)
-  const rawCases = filterCases(await loadCases(input.datasetId), input.config.subset)
-  const originals = new Map(rawCases.map((row) => [row.id, row]))
-  const visibleCases = await Promise.all(
-    rawCases.map((row) => personalEvalCaseForRun(row, input.executionRunId))
-  )
+  const { dataset, cases, version } = await loadRunDataset(input.datasetId, deps)
+  const visibleCases = filterCases(cases, input.config.subset)
+  const authorized = async (row: EvalCase) => {
+    const projected = await personalEvalCaseForRun(row, input.executionRunId)
+    if (projected !== row) throw new Error("Evaluation source is unavailable")
+    return row
+  }
+  // Do not reserve or contact any target if admission already failed.
+  for (const row of visibleCases) {
+    if (
+      row.sourceTraceId ||
+      row.source === "real-trace" ||
+      row.metadata?.personalMarks ||
+      "personalMarks" in row
+    )
+      await authorized(row)
+  }
   const caseCount = visibleCases.length
   const total = caseCount * Math.max(1, input.config.targets.length)
   let done = 0
   let passing = 0
   let ungraded = 0
   const baseSave = deps.saveCaseResult.bind(deps)
+  // A prompt-slot target emits only a fresh model answer to this authorized case.
+  const directOutputs = new WeakSet<object>()
+  // All scorers for one answer run concurrently. Re-read trace admission once
+  // for that answer, never reuse it across repetitions or targets.
+  const scoringChecks = new WeakMap<object, Promise<EvalCase>>()
   const progressDeps: RunConfiguredDeps = {
     ...deps,
-    loadCases: async () => visibleCases,
+    freezeDataset: async () => ({ dataset, version, cases: visibleCases }),
     buildTarget: (spec) => {
       const target = deps.buildTarget(spec)
       return {
         ...target,
-        run: async (row, signal) =>
-          target.run(
-            await personalEvalCaseForRun(originals.get(row.id) ?? row, input.executionRunId),
-            signal
-          ),
+        run: async (row, signal) => {
+          const output = await target.run(await authorized(row), signal)
+          scoringChecks.delete(output)
+          if (spec.kind === "prompt-slot") directOutputs.add(output)
+          else directOutputs.delete(output)
+          return output
+        },
       }
     },
     allScorers: deps.allScorers.map((scorer) => ({
       ...scorer,
-      score: async (sample, row) =>
-        scorer.score(
-          scorer.requiresLlm
-            ? await personalEvalSampleForRun(sample, input.executionRunId)
-            : sample,
-          await personalEvalCaseForRun(originals.get(row.id) ?? row, input.executionRunId)
-        ),
+      score: async (sample, row, signal) => {
+        let check = scoringChecks.get(sample)
+        if (!check) {
+          check = authorized(row)
+          scoringChecks.set(sample, check)
+        }
+        await check
+        if (scorer.requiresLlm && !directOutputs.has(sample)) {
+          const projected = await personalEvalSampleForRun(sample, input.executionRunId)
+          if (projected !== sample) throw new Error("Evaluation output is unavailable to the judge")
+        }
+        return scorer.score(sample, row, signal)
+      },
     })),
     saveCaseResult: async (row) => {
       await baseSave(row)
@@ -205,12 +233,7 @@ export async function runEvalService(input: RunEvalServiceInput): Promise<RunEva
     },
   }
 
-  const reports = await runConfiguredEval(
-    input.datasetId,
-    { ...input.config, subset: { caseIds: visibleCases.map((row) => row.id) } },
-    progressDeps,
-    input.signal
-  )
+  const reports = await runConfiguredEval(input.datasetId, input.config, progressDeps, input.signal)
 
   if (!dataset.gate) return { reports, deterministicOnly }
   const gates: Record<string, GateResult> = {}

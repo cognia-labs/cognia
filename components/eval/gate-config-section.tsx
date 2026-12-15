@@ -47,16 +47,21 @@ export interface GateConfigSectionProps {
 
 export function GateConfigSection({ datasetId, gate }: GateConfigSectionProps) {
   const t = useTranslations("eval.gate")
-  const [draft, setDraft] = useState<Record<FieldKey, string>>(() => initialDraft(gate))
+  const [changes, setChanges] = useState<Partial<Record<FieldKey, string>>>({})
+  const draft = { ...initialDraft(gate), ...changes }
   const [saved, setSaved] = useState(false)
 
   const handleSave = async () => {
-    const next: GateThresholds = {}
+    const next: GateThresholds = { ...gate }
     for (const f of FIELDS) {
       const raw = draft[f.key].trim()
-      if (!raw) continue
+      if (changes[f.key] === undefined) continue
+      if (!raw) {
+        delete next[f.key]
+        continue
+      }
       const num = Number(raw)
-      if (!Number.isFinite(num)) continue
+      if (!Number.isFinite(num) || num < f.min || ("max" in f && num > f.max)) return
       next[f.key] = num
     }
     await updateDataset(datasetId, {
@@ -68,12 +73,29 @@ export function GateConfigSection({ datasetId, gate }: GateConfigSectionProps) {
   return (
     <div className="flex flex-col gap-3" data-testid="gate-config-section">
       <p className="text-muted-foreground text-xs">{t("hint")}</p>
+      {gate?.requiredScorerIds?.length ? (
+        <p className="text-xs">
+          {t("required")}: {gate.requiredScorerIds.join(", ")}
+        </p>
+      ) : null}
+      {typeof gate?.minScorerPassRate === "object" && (
+        <ul className="text-xs">
+          {Object.entries(gate.minScorerPassRate).map(([key, value]) => (
+            <li key={key}>
+              {key} ≥ {value}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {FIELDS.map((f) => (
           <label key={f.key} className="flex flex-col gap-1 text-sm">
             <span>{t(`fields.${f.key}`)}</span>
             <Input
               type="number"
+              disabled={
+                f.key === "minScorerPassRate" && typeof gate?.minScorerPassRate === "object"
+              }
               step="0.01"
               min={f.min}
               {...("max" in f ? { max: f.max } : {})}
@@ -81,7 +103,7 @@ export function GateConfigSection({ datasetId, gate }: GateConfigSectionProps) {
               value={draft[f.key]}
               onChange={(e) => {
                 setSaved(false)
-                setDraft((cur) => ({ ...cur, [f.key]: e.target.value }))
+                setChanges((cur) => ({ ...cur, [f.key]: e.target.value }))
               }}
             />
           </label>
