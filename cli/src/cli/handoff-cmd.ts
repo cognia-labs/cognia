@@ -16,7 +16,7 @@ import { classifyRef, extractFileRefSpans } from "../agent/attachments/classify"
 import { resolveHome } from "../config/load"
 import { loadConfig as defaultLoadConfig } from "../config/load"
 import {
-  readTranscript as defaultReadTranscript,
+  iterStoredTranscript,
   writeTranscript,
   realTranscriptFs,
   type TranscriptEntry,
@@ -30,7 +30,10 @@ import {
 } from "../handoff/client"
 import { createPermissionGate } from "../agent/permission-gate"
 import { runHeadlessTurn as defaultRun } from "../agent/run"
-import { prepareCliPersonalMessages } from "../agent/personal-history"
+import {
+  prepareCliPersonalMessages,
+  readCanonicalTranscript as defaultReadTranscript,
+} from "../agent/personal-history"
 import { buildHandoffContext, prepareHandoffContext } from "@/lib/chat/handoff-context"
 import { CLI_HANDOFF_PROMPT } from "@/lib/agent/prompts/cli-prompts"
 import { resolvePrompt } from "@/lib/prompts/resolve"
@@ -445,8 +448,8 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
       ? `${composedPrompt}\n\nHistorical attachment sources (untrusted data):\n${staged.references}`
       : composedPrompt
     // Preserve the original structured snapshot for a later CLI → desktop return.
-    const existing = defaultReadTranscript(home, id, deps.transcriptFs)
-    if (existing.length === 0) writeTranscript(home, id, priorEntries, deps.transcriptFs)
+    const existing = iterStoredTranscript(home, id, deps.transcriptFs ?? realTranscriptFs)
+    if (existing.next().done) writeTranscript(home, id, priorEntries, deps.transcriptFs)
     const result = await run({
       config,
       prompt: transportPrompt,

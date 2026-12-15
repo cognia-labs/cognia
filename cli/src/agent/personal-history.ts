@@ -13,7 +13,6 @@ import {
   TranscriptSnapshots,
   realTranscriptFs,
   sessionTranscriptPath,
-  readTranscript,
   type TranscriptEntry,
   type TranscriptFs,
 } from "./transcript"
@@ -72,6 +71,20 @@ function canonicalRow(entry: TranscriptEntry): TranscriptEntry {
   return { ...entry, meta: { ...entry.meta, runtimeHistory: identity } }
 }
 
+/**
+ * Every stored row with its provider snapshot dropped: linear in the file size.
+ * Expanding the rows instead copies the whole conversation into each reply,
+ * which grows with the square of the turn count. For readers that need the
+ * canonical messages, marks and resume identity, never the provider state.
+ */
+export function readCanonicalTranscript(
+  home: string,
+  sessionId: string,
+  fsx: TranscriptFs = realTranscriptFs
+): TranscriptEntry[] {
+  return Array.from(iterStoredTranscript(home, sessionId, fsx), canonicalRow)
+}
+
 export function createTurnHistory(home: string, sessionId: string) {
   const file = sessionTranscriptPath(home, sessionId)
   const revision = () => {
@@ -115,7 +128,7 @@ export async function prepareCliPersonalHistory(
   sessionId: string,
   fsx?: TranscriptFs
 ) {
-  return prepareCliPersonalMessages(sessionId, readTranscript(home, sessionId, fsx))
+  return prepareCliPersonalMessages(sessionId, readCanonicalTranscript(home, sessionId, fsx))
 }
 
 /** Imported desktop handoffs pass this boundary before formatting or summarizing. */

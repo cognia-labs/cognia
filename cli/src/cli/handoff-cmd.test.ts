@@ -7,7 +7,10 @@ import { buildAttachmentContent } from "../agent/attachments/build"
 import { maybePushHandoff, handoffCommand, resumeCommand, handoffDropPath } from "./handoff-cmd"
 import { parseArgv } from "./args"
 import type { OutputSink } from "./output"
-import type { TranscriptEntry } from "../agent/transcript"
+import os from "node:os"
+import path from "node:path"
+import { appendTranscript, type TranscriptEntry } from "../agent/transcript"
+import { createTurnHistory } from "../agent/personal-history"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../config/schema"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 import { CLI_HANDOFF_PROMPT } from "@/lib/agent/prompts/cli-prompts"
@@ -45,6 +48,46 @@ const TRANSCRIPT: TranscriptEntry[] = [
 ]
 
 describe("maybePushHandoff", () => {
+  it("reads the stored session without expanding its provider snapshots", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "handoff-linear-"))
+    try {
+      const history = createTurnHistory(home, "s1")
+      await history.prepare()
+      const messages: { role: string; content: string }[] = []
+      for (let t = 0; t < 30; t++) {
+        messages.push({ role: "user", content: "q" + t }, { role: "assistant", content: "a" + t })
+        appendTranscript(home, "s1", { role: "user", content: "q" + t }, history.fs)
+        appendTranscript(
+          home,
+          "s1",
+          {
+            role: "assistant",
+            content: "a" + t,
+            meta: {
+              model: "claude-x",
+              runtimeHistory: { runtime: "ai-sdk", version: 1, provider: "demo", messages },
+            },
+          },
+          history.fs
+        )
+      }
+      const pushHandoff = jest.fn().mockResolvedValue({ ok: true, sessionId: "s1" })
+      const ok = await maybePushHandoff("s1", undefined, {
+        out: sink().out,
+        home,
+        detectDesktop: async () => ({ baseUrl: "http://127.0.0.1:1", devToken: "t" }),
+        pushHandoff,
+      })
+      expect(ok).toBe(true)
+      const payload = pushHandoff.mock.calls[0][1]
+      expect(payload.messages).toHaveLength(60)
+      expect(payload.messages.at(-1)).toMatchObject({ role: "assistant", content: "a29" })
+      expect(payload.meta).toEqual({ provider: undefined, model: "claude-x" })
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it("pushes the transcript when a desktop is reachable", async () => {
     const s = sink()
     const pushHandoff = jest.fn().mockResolvedValue({ ok: true, sessionId: "s1" })

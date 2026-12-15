@@ -24,6 +24,7 @@ import {
   captureCliReply,
   createTurnHistory,
   prepareCliPersonalHistory,
+  readCanonicalTranscript,
   rebuildCliPersonalHistory,
 } from "./personal-history"
 import {
@@ -81,6 +82,55 @@ describe("CLI canonical personal history", () => {
       )
     }
   })
+  it("reads canonical rows in linear size, without expanding provider snapshots", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "history-canonical-"))
+    try {
+      const history = createTurnHistory(home, "s")
+      await history.prepare()
+      const messages: { role: string; content: string }[] = []
+      for (let t = 0; t < 120; t++) {
+        const user = { role: "user" as const, content: "question " + t }
+        messages.push(user, { role: "assistant", content: "answer ".repeat(50) + t })
+        appendTranscript(home, "s", user, history.fs)
+        appendTranscript(
+          home,
+          "s",
+          {
+            role: "assistant",
+            content: "answer " + t,
+            meta: {
+              model: "m",
+              runtimeHistory: { runtime: "ai-sdk", version: 1, provider: "demo", messages },
+            },
+          },
+          history.fs
+        )
+      }
+      const stored = Buffer.byteLength(fs.readFileSync(sessionTranscriptPath(home, "s"), "utf8"))
+      const rows = readCanonicalTranscript(home, "s")
+      expect(rows).toHaveLength(240)
+      expect(rows.at(-1)).toMatchObject({ role: "assistant", content: "answer 119" })
+      expect(rows.at(-1)?.meta).toMatchObject({
+        model: "m",
+        runtimeHistory: { runtime: "ai-sdk", provider: "demo" },
+      })
+      for (const row of rows) {
+        const runtime = row.meta?.runtimeHistory as Record<string, unknown> | undefined
+        expect(runtime?.messages).toBeUndefined()
+        expect(runtime?.addedMessages).toBeUndefined()
+      }
+      // The expanded form repeats the conversation on every reply: n² bytes.
+      expect(Buffer.byteLength(JSON.stringify(rows))).toBeLessThan(stored)
+      expect(Buffer.byteLength(JSON.stringify(readTranscript(home, "s")))).toBeGreaterThan(
+        stored * 20
+      )
+      const prepared = await prepareCliPersonalHistory(home, "s")
+      expect(prepared.entries).toEqual(rows)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it("writes growing provider snapshots once, resumes across restarts and rewinds losslessly", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "history-growth-"))
     try {
