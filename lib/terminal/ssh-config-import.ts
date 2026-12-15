@@ -204,16 +204,26 @@ function parseForward(value: string): ParsedForward | null {
 }
 
 function globMatches(pattern: string, target: string): boolean {
-  let regex = "^"
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i]!
-    if (ch === "*") regex += ".*"
-    else if (ch === "?") regex += "."
-    else if ("\\^$.|+()[]{}".includes(ch)) regex += `\\${ch}`
-    else regex += ch
+  // A star consumes as little as possible. Only the latest star can
+  // extend the current match, so adjacent stars never multiply the search.
+  let cursor = 0,
+    index = 0,
+    star = -1,
+    start = 0
+  while (index < target.length) {
+    if (pattern[cursor] === "*") {
+      star = cursor++
+      start = index
+    } else if (pattern[cursor] === "?" || pattern[cursor] === target[index]) {
+      cursor++
+      index++
+    } else if (star >= 0) {
+      cursor = star + 1
+      index = ++start
+    } else return false
   }
-  regex += "$"
-  return new RegExp(regex).test(target)
+  while (pattern[cursor] === "*") cursor++
+  return cursor === pattern.length
 }
 
 /**

@@ -20,6 +20,12 @@ function apply(
 }
 
 describe("parseSshConfig", () => {
+  it("matches repeated stars without compiling an unbounded regular expression", () => {
+    const { entries } = parseSshConfig(
+      "Host " + "*".repeat(20000) + "?d\n User deploy\nHost prod\n HostName node.test"
+    )
+    expect(entries[0]?.user).toBe("deploy")
+  })
   it("reads the directives this app can hold", () => {
     const { entries } = parseSshConfig(`
 Host prod

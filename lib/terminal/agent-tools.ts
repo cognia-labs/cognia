@@ -44,7 +44,8 @@ export const TERMINAL_DOCK_TOOL_NAMES: readonly string[] = TERMINAL_DOCK_ACTIONS
   (action) => `${TERMINAL_DOCK_TOOL_PREFIX}${action}`
 )
 
-/** The dock tools' manifest entries. */
+/** Command waits use the dock deadline (up to 600s) after consent. Disable
+ * the shorter proxy timer for them. Turn cancellation still interrupts both. */
 export function buildTerminalDockToolEntries(): ModuleToolEntry[] {
   return [
     {
@@ -52,12 +53,14 @@ export function buildTerminalDockToolEntries(): ModuleToolEntry[] {
       description:
         "Open a new tab in the user's terminal dock. Optionally type a command, wait for it to finish, and return its exit code and printed output.",
       jsonSchema: TERMINAL_DOCK_SPAWN_SCHEMA,
+      timeoutMs: 0,
     },
     {
       name: "terminal_dock_write",
       description:
         "Type input into an existing dock tab (PTY stdin). Waits for the next command_end event, then returns the exit code and the text the command printed.",
       jsonSchema: TERMINAL_DOCK_WRITE_SCHEMA,
+      timeoutMs: 0,
     },
     {
       name: "terminal_dock_read_recent",
@@ -70,6 +73,7 @@ export function buildTerminalDockToolEntries(): ModuleToolEntry[] {
       description:
         "Block until the most-recent command in the named tab emits an OSC 633 D event, then return its exit code, its command line and the output printed while waiting.",
       jsonSchema: TERMINAL_DOCK_WAIT_FOR_EXIT_SCHEMA,
+      timeoutMs: 0,
     },
   ]
 }
@@ -112,6 +116,7 @@ export const toolFamily: ModuleToolFamily = {
             args,
             chatSessionId: call.sessionId,
             credentialContext: call,
+            signal: call.signal,
           })
         )
       : runTerminalDockAction({
@@ -119,6 +124,7 @@ export const toolFamily: ModuleToolFamily = {
           args,
           chatSessionId: call.sessionId,
           credentialContext: call,
+          signal: call.signal,
         })
   },
 }

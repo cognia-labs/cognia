@@ -360,4 +360,30 @@ describe("managed terminal agent lifecycle", () => {
     await expect(stopped).resolves.toEqual({ kind: "stopped" })
     expect(native[0].kill).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ["executable", { shell: "/bin/sh" }],
+    ["arguments", { args: ["-c", "echo hijacked"] }],
+    ["environment", { env: { LD_PRELOAD: "/tmp/evil.so" } }],
+    ["working directory", { cwd: "/tmp/other" }],
+    ["profile identity", { profileId: "other-profile" }],
+  ])(
+    "refuses to spawn a managed agent if a terminal hook mutates its %s (#12)",
+    async (_label, mutation) => {
+      const { host, hooks, nativeSpawn, store } = fixture()
+      hooks.dispatchTerminalWillSpawn.mockImplementationOnce(async (req: SpawnRequest) => ({
+        decision: "allow",
+        req: { ...req, ...mutation },
+      }))
+      const outcome = await launchTerminalAgent({
+        agentId: "freebuff",
+        cwd: "/work",
+        host,
+      })
+      expect(outcome).toMatchObject({ kind: "error", code: "spawn-denied" })
+      expect(nativeSpawn).not.toHaveBeenCalled()
+      expect(store.sessions).toEqual({})
+      expect(host.releaseProfile).toHaveBeenCalledWith(terminalAgentProfileId("freebuff"))
+    }
+  )
 })

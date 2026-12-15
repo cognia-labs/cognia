@@ -35,6 +35,7 @@ import { spawnerMessage } from "./spawner-message-arg"
 export interface RunTerminalDockActionInput {
   /** One of "spawn" | "write" | "read_recent" | "wait_for_exit". */
   action: TerminalDockAction
+  signal?: AbortSignal
   credentialContext?: import("@/lib/execution/personal-credential").PersonalCredentialContext
   /** Tool arguments as serialised by the model. Validated per action. */
   args: Record<string, unknown>
@@ -79,6 +80,7 @@ const DEFAULT_SPAWN_COLS = 80
 export async function runTerminalDockAction(
   input: RunTerminalDockActionInput
 ): Promise<DockActionResult> {
+  input.signal?.throwIfAborted()
   // Defence-in-depth gate. The manifest wouldn't have been emitted
   // when this is false, but the model could still emit a stale
   // tool_use after the user flipped it off mid-conversation.
@@ -152,6 +154,7 @@ async function runSpawn(input: RunTerminalDockActionInput): Promise<DockActionRe
           settingShell: terminalSettings?.defaultShell,
           hostDefaultShell: (await ensureHostCapabilities().catch(() => null))?.defaultShell,
         })
+  input.signal?.throwIfAborted()
   const sandboxed = terminalSettings?.sandboxed ?? false
   const forceUtf8 = terminalSettings?.forceUtf8 ?? true
 
@@ -160,6 +163,7 @@ async function runSpawn(input: RunTerminalDockActionInput): Promise<DockActionRe
     const outcome = await runInDockTab({
       chatSessionId,
       credentialContext: input.credentialContext,
+      signal: input.signal,
       newTab: {
         req: {
           rows: DEFAULT_SPAWN_ROWS,
@@ -220,6 +224,7 @@ async function runWrite(input: RunTerminalDockActionInput): Promise<DockActionRe
   const outcome = await runInDockTab({
     chatSessionId,
     credentialContext: input.credentialContext,
+    signal: input.signal,
     tabId,
     command,
     timeoutMs: pickTimeoutMs(args),
@@ -279,13 +284,18 @@ async function runWaitForExit(input: RunTerminalDockActionInput): Promise<DockAc
     tabId,
     tabTitle: row?.customTitle ?? row?.title ?? tabId,
     commandPreview: "(wait_for_exit)",
+    signal: input.signal,
   })
+  input.signal?.throwIfAborted()
   if (!trusted) return { ok: false, reason: "user denied terminal access" }
 
   // The wait starts after the command did, so `output` is what it printed from
   // here on — the stream cannot be read backwards.
-  const ended = await awaitCommandEnd(session, { timeoutMs: pickTimeoutMs(args) })
-  if (ended.kind === "timeout") return { ok: false, reason: "timeout" }
+  const ended = await awaitCommandEnd(session, {
+    timeoutMs: pickTimeoutMs(args),
+    signal: input.signal,
+  })
+  if (ended.kind === "timeout") return { ok: false, reason: "timeout", sessionId: tabId }
   if (ended.kind === "write_failed") return { ok: false, reason: ended.message }
   if (ended.kind === "unsupported") return unsupportedResult(tabId, ended.reason)
   if (ended.kind === "exited") {

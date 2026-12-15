@@ -123,8 +123,10 @@ describe("runTerminalDockAction — spawn", () => {
       outputTruncated: false,
     })
 
+    const { signal } = new AbortController()
     const result = await runTerminalDockAction({
       action: "spawn",
+      signal,
       args: { command: "pnpm test", cwd: "/repo", shell: "/bin/bash", timeoutSec: 120 },
       chatSessionId: "chat-99",
     })
@@ -133,6 +135,7 @@ describe("runTerminalDockAction — spawn", () => {
     const call = mockedRunInDock.mock.calls[0][0]
     expect(call.chatSessionId).toBe("chat-99")
     expect(call.command).toBe("pnpm test")
+    expect(call.signal).toBe(signal)
     expect(call.timeoutMs).toBe(120_000)
     expect(call.newTab?.req.shell).toBe("/bin/bash")
     expect(result).toEqual({
@@ -577,7 +580,7 @@ describe("runTerminalDockAction — wait_for_exit", () => {
       await Promise.resolve()
       jest.advanceTimersByTime(5_000)
       const result = await promise
-      expect(result).toEqual({ ok: false, reason: "timeout" })
+      expect(result).toEqual({ ok: false, reason: "timeout", sessionId: "tab" })
       expect(off).toHaveBeenCalled()
     } finally {
       jest.useRealTimers()

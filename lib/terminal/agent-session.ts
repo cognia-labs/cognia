@@ -167,6 +167,7 @@ export function launchTerminalAgent(input: {
         req,
         store: host.getStore(),
         title: agent.name,
+        lockLaunchIdentity: true,
       })
       if (outcome.kind !== "spawned") {
         await release(profileId)
@@ -179,6 +180,19 @@ export function launchTerminalAgent(input: {
       const session = lookup(spawnedId)
       if (row && row.profileId !== profileId) {
         throw new Error("terminal host did not preserve the agent profile identity")
+      }
+      if (session && session.info.shell !== agent.command) {
+        throw new Error("terminal host did not preserve the agent executable identity")
+      }
+      const launchSpec = row?.launchSpec
+      if (
+        launchSpec &&
+        (launchSpec.shell !== agent.command ||
+          (launchSpec.args?.length ?? 0) !== agent.args.length ||
+          (launchSpec.args ?? []).some((arg, idx) => arg !== agent.args[idx]) ||
+          launchSpec.cwd !== cwd)
+      ) {
+        throw new Error("terminal host altered the managed agent launch specification")
       }
       if (!row || !session) {
         if (row?.status === "exited") {

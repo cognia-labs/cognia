@@ -19,6 +19,7 @@ import { useTranslations } from "next-intl"
 import { PauseIcon, PlayIcon } from "lucide-react"
 import "@xterm/xterm/css/xterm.css"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -145,9 +146,9 @@ export function TerminalRecordingPlayer({
         {empty ? (
           <p className="py-8 text-center text-sm text-muted-foreground">{t("player.empty")}</p>
         ) : null}
-        <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-2">
+        <Surface className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-2">
           <div ref={setContainer} data-testid="terminal-recording-player-screen" />
-        </div>
+        </Surface>
         <div className="flex items-center gap-3">
           <Button
             size="sm"

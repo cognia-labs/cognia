@@ -366,6 +366,24 @@ describe("runInDockTab", () => {
     expect(useTerminalStore.getState().sessions["spawned-1"]?.agentTrusted).toBe(true)
   })
 
+  it("prevents a cancelled queued write", async () => {
+    const fake = makeFakeSession("s-1")
+    registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+    useTerminalStore.getState().registerSession(fake.info)
+    await grantTrust("c", "s-1")
+    const controller = new AbortController()
+    const pending = runInDockTab({
+      chatSessionId: "c",
+      tabId: "s-1",
+      command: "test",
+      timeoutMs: 10,
+      signal: controller.signal,
+    })
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(fake.write).not.toHaveBeenCalled()
+  })
+
   it("returns timeout when command_end never fires", async () => {
     const fake = makeFakeSession("s-1")
     registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
@@ -656,4 +674,29 @@ describe("A10 + C02 regressions in runInDockTab", () => {
       useSettingsStore.setState({ settings: prev } as never)
     }
   })
+})
+
+it("cancels a queued command without waiting for the tab lock or releasing its predecessor", async () => {
+  const fake = makeFakeSession("queued")
+  registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+  useTerminalStore.getState().registerSession(fake.info)
+  await grantTrust("c", "queued")
+  const firstController = new AbortController()
+  const queuedController = new AbortController()
+  const start = (command: string, signal: AbortSignal) =>
+    runInDockTab({ chatSessionId: "c", tabId: "queued", command, timeoutMs: 500, signal }).catch(
+      (error) => error
+    )
+  const first = start("first", firstController.signal)
+  const queued = start("second", queuedController.signal)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  queuedController.abort()
+  const result = await Promise.race([
+    queued,
+    new Promise((resolve) => setTimeout(() => resolve("late"), 35)),
+  ])
+  firstController.abort()
+  await first
+  expect(result).toMatchObject({ name: "AbortError" })
+  expect(fake.write).toHaveBeenCalledTimes(1)
 })

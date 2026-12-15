@@ -26,6 +26,7 @@
  */
 
 import { requestAgentTrust } from "./agent-trust"
+import { unlessAborted } from "@/lib/utils/abort"
 import { awaitCommandEnd, unsupportedOutcome } from "./await-command-end"
 import { ensureHostCapabilities } from "./host-capabilities"
 import { getLiveSession } from "./session-registry"
@@ -53,6 +54,7 @@ export interface RunInDockInput {
   command: string
   /** Max wait time for command_end in ms. Default 60_000. */
   timeoutMs?: number
+  signal?: AbortSignal
   /** Default true. When false, unsupported integration sends without waiting. */
   requireCommandEnd?: boolean
 }
@@ -100,6 +102,7 @@ function resolveTimeoutMs(perCallMs: number | undefined): number {
 }
 
 export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutcome> {
+  input.signal?.throwIfAborted()
   let sessionId = input.tabId ?? null
 
   // 1. Spawn if requested.
@@ -147,12 +150,15 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
   // grant — but the broker is the source of truth (so cross-reload state
   // stays consistent). Calling request again is cheap when a grant is
   // already cached.
+  input.signal?.throwIfAborted()
   const trusted = await requestAgentTrust({
+    signal: input.signal,
     chatSessionId: input.chatSessionId,
     tabId: sessionId,
     tabTitle: row.customTitle ?? row.title,
     commandPreview: input.command,
   })
+  input.signal?.throwIfAborted()
   if (!trusted) return { kind: "denied" }
   useTerminalStore.getState().setAgentTrusted(sessionId, true)
 
@@ -164,7 +170,8 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
   if (input.requireCommandEnd === false) {
     const unsupported = unsupportedOutcome(session.info)
     if (unsupported) {
-      return withSessionRunLock(sessionId, async () => {
+      return withSessionRunLock(sessionId, input.signal, async () => {
+        input.signal?.throwIfAborted()
         try {
           if (typeof session.writeConfirmed === "function") {
             await session.writeConfirmed(input.command + "\r")
@@ -181,10 +188,11 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
 
   // A10: serialize programmatic command runs per session so two concurrent
   // callers never interleave writes or claim the same `command_end`.
-  return withSessionRunLock(sessionId, async () => {
+  return withSessionRunLock(sessionId, input.signal, async () => {
     const liveRow = useTerminalStore.getState().sessions[sessionId]
     const ended = await awaitCommandEnd(session, {
       timeoutMs: resolveTimeoutMs(input.timeoutMs),
+      signal: input.signal,
       // A10: when another command is already running in this tab, wait for a
       // fresh `command_start` before accepting `command_end`.
       requireCommandStart: liveRow?.status === "running",
@@ -216,7 +224,11 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
 
 const sessionRunChains = new Map<string, Promise<unknown>>()
 
-async function withSessionRunLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+async function withSessionRunLock<T>(
+  sessionId: string,
+  signal: AbortSignal | undefined,
+  task: () => Promise<T>
+): Promise<T> {
   const previous = sessionRunChains.get(sessionId) ?? Promise.resolve()
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
@@ -224,14 +236,17 @@ async function withSessionRunLock<T>(sessionId: string, task: () => Promise<T>):
   })
   const tail = previous.then(() => gate)
   sessionRunChains.set(sessionId, tail)
-  await previous
+  // A cancelled waiter can leave immediately, but the next caller must
+  // still wait for the command that currently owns the tab.
+  void tail.then(() => {
+    if (sessionRunChains.get(sessionId) === tail) sessionRunChains.delete(sessionId)
+  })
   try {
+    await unlessAborted(previous, signal)
+    signal?.throwIfAborted()
     return await task()
   } finally {
     release()
-    if (sessionRunChains.get(sessionId) === tail) {
-      sessionRunChains.delete(sessionId)
-    }
   }
 }
 

@@ -62,6 +62,7 @@ export function unsupportedOutcome(
 
 export interface AwaitCommandEndOptions {
   timeoutMs: number
+  signal?: AbortSignal
   /**
    * Runs after every listener is attached, so a write it performs cannot
    * produce output or a `command_end` the wait misses. Returning a rejected
@@ -80,9 +81,10 @@ export function awaitCommandEnd(
   session: Pick<BaseTerminalSession, "info" | "tapData" | "onIntegration" | "onExit" | "onInfo">,
   options: AwaitCommandEndOptions
 ): Promise<CommandEndOutcome> {
+  if (options.signal?.aborted) return Promise.reject(options.signal.reason)
   const unsupported = unsupportedOutcome(session.info)
   if (unsupported) return Promise.resolve(unsupported)
-  return new Promise<CommandEndOutcome>((resolve) => {
+  return new Promise<CommandEndOutcome>((resolve, reject) => {
     const decoder = new TextDecoder()
     let raw = ""
     let truncated = false
@@ -94,7 +96,7 @@ export function awaitCommandEnd(
     const initialShellGeneration = session.info.shellGeneration
 
     const cleanups: Array<() => void> = []
-    const finish = (outcome: CommandEndOutcome) => {
+    const finish = (outcome: CommandEndOutcome | "aborted") => {
       if (settled) return
       settled = true
       clearTimeout(timeoutTimer)
@@ -106,7 +108,8 @@ export function awaitCommandEnd(
           /* listener already gone */
         }
       }
-      resolve(outcome)
+      if (outcome === "aborted") reject(options.signal?.reason)
+      else resolve(outcome)
     }
     const finishEnded = () => {
       if (!ended) return
@@ -174,6 +177,13 @@ export function awaitCommandEnd(
         else finish({ kind: "exited" })
       })
     )
+
+    if (options.signal) {
+      const abort = () => finish("aborted")
+      options.signal.addEventListener("abort", abort, { once: true })
+      cleanups.push(() => options.signal?.removeEventListener("abort", abort))
+      if (options.signal.aborted) return abort()
+    }
 
     if (options.start) {
       // A synchronous snapshot from inside start must also be reported as sent.

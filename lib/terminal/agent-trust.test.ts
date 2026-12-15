@@ -31,6 +31,28 @@ describe("agent-trust", () => {
     expect(events[0].permission).toBe("terminal:write")
   })
 
+  it("withdraws trust prompts when the tool stops", async () => {
+    let requestId = ""
+    const broker = new PluginConsentBroker({
+      emit: (event) => {
+        requestId = event.requestId
+      },
+    })
+    const controller = new AbortController()
+    const pending = requestAgentTrust({
+      chatSessionId: "c",
+      tabId: "t",
+      tabTitle: "x",
+      commandPreview: "test",
+      broker,
+      signal: controller.signal,
+    })
+    controller.abort()
+    broker.respond(requestId, { allow: true, persist: true })
+    await expect(pending).resolves.toBe(false)
+    expect(isAgentTrusted("c", "t", broker)).toBe(false)
+  })
+
   it("resolves true when the user grants + persists", async () => {
     let requestId = ""
     const broker = new PluginConsentBroker({

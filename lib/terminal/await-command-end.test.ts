@@ -60,6 +60,19 @@ afterEach(() => {
 })
 
 describe("awaitCommandEnd", () => {
+  it("keeps a 600s wait past 120s and detaches on cancellation", async () => {
+    jest.useFakeTimers()
+    const session = fakeSession()
+    const controller = new AbortController()
+    const pending = awaitCommandEnd(session, { timeoutMs: 600_000, signal: controller.signal })
+    jest.advanceTimersByTime(120_001)
+    expect(jest.getTimerCount()).toBe(1)
+    controller.abort()
+    jest.advanceTimersByTime(600_000)
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
   it.each([
     { commandStatus: false, degradedReason: null },
     { commandStatus: false, degradedReason: "shell_integration_unsupported:unknown" },

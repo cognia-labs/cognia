@@ -39,6 +39,7 @@ export interface RequestAgentTrustInput {
   commandPreview: string
   /** Optional broker override for tests. */
   broker?: PluginConsentBroker
+  signal?: AbortSignal
 }
 
 /**
@@ -49,11 +50,14 @@ export interface RequestAgentTrustInput {
  */
 export async function requestAgentTrust(input: RequestAgentTrustInput): Promise<boolean> {
   const broker = input.broker ?? getPluginConsentBroker()
-  return broker.request({
-    pluginId: agentTrustPluginId(input.chatSessionId, input.tabId),
-    permission: TRUST_PERMISSION,
-    reason: `Agent will run in "${input.tabTitle}": ${truncatePreview(input.commandPreview)}`,
-  })
+  return broker.request(
+    {
+      pluginId: agentTrustPluginId(input.chatSessionId, input.tabId),
+      permission: TRUST_PERMISSION,
+      reason: `Agent will run in "${input.tabTitle}": ${truncatePreview(input.commandPreview)}`,
+    },
+    { signal: input.signal }
+  )
 }
 
 /** Read-only check — true when the user has already granted trust for this scope. */

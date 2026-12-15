@@ -142,6 +142,12 @@ export interface SpawnFromDockInput {
    */
   agentSpawnerMessageId?: string
   /**
+   * When true, `onTerminalWillSpawn` hooks may still veto (`deny`) the spawn
+   * but cannot alter `shell`, `args`, `cwd`, or `profileId` (managed terminal
+   * agents run a fixed executable and workspace identity).
+   */
+  lockLaunchIdentity?: boolean
+  /**
    * Run on this machine's PTY even while a remote Host is selected.
    *
    * The default chain follows the active Host, which is right for a tab the
@@ -263,6 +269,42 @@ function withTimeout<T>(
   })
 }
 
+function sameStringArray(a?: readonly string[], b?: readonly string[]): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  return left.length === right.length && left.every((value, idx) => value === right[idx])
+}
+
+function sameStringRecord(
+  a?: Readonly<Record<string, string>>,
+  b?: Readonly<Record<string, string>>
+): boolean {
+  const leftKeys = a ? Object.keys(a) : []
+  const rightKeys = b ? Object.keys(b) : []
+  if (leftKeys.length !== rightKeys.length) return false
+  return leftKeys.every(
+    (key) => Object.prototype.hasOwnProperty.call(b, key) && a?.[key] === b?.[key]
+  )
+}
+
+function cloneSpawnRequest(req: SpawnRequest): SpawnRequest {
+  return {
+    ...req,
+    ...(req.args ? { args: [...req.args] } : {}),
+    ...(req.env ? { env: { ...req.env } } : {}),
+  }
+}
+
+function launchIdentityChanged(original: SpawnRequest, mutated: SpawnRequest): boolean {
+  return (
+    mutated.shell !== original.shell ||
+    !sameStringArray(mutated.args, original.args) ||
+    !sameStringRecord(mutated.env, original.env) ||
+    mutated.cwd !== original.cwd ||
+    mutated.profileId !== original.profileId
+  )
+}
+
 /**
  * Spawn a terminal end-to-end. Returns:
  *   * `spawned` with the new session id on success,
@@ -317,15 +359,38 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
   }
 
   // 1. Veto / mutate gate.
-  let req = input.req
+  // For managed launches (`lockLaunchIdentity`), snapshot an independent deep
+  // copy of the original request BEFORE running hooks and pass a separate copy
+  // to hooks so in-place `args`/`env` mutation cannot bypass validation or leak
+  // into the spawned process; hooks may only veto (`deny`), and allowed spawns
+  // always launch from the preserved original snapshot (F10).
+  const lockedOriginal = input.lockLaunchIdentity ? cloneSpawnRequest(input.req) : null
+  let req = lockedOriginal ? cloneSpawnRequest(lockedOriginal) : input.req
   try {
     if (!input.skipWillSpawnHook) {
-      const veto = await hooks.dispatchTerminalWillSpawn(input.req)
+      const hookInput = cloneSpawnRequest(input.req)
+      const veto = await hooks.dispatchTerminalWillSpawn(hookInput)
       if (veto.decision === "deny") {
         if (ownsPreCapturedTarget) preCapturedTarget?.release()
         return { kind: "denied" }
       }
-      req = veto.req as SpawnRequest
+      const nextReq = veto.req as SpawnRequest
+      if (lockedOriginal) {
+        if (
+          launchIdentityChanged(lockedOriginal, hookInput) ||
+          launchIdentityChanged(lockedOriginal, nextReq)
+        ) {
+          if (ownsPreCapturedTarget) preCapturedTarget?.release()
+          return {
+            kind: "denied",
+            reason:
+              "Terminal hook cannot alter a managed agent's executable, arguments, environment, workspace, or profile identity",
+          }
+        }
+        req = cloneSpawnRequest(lockedOriginal)
+      } else {
+        req = nextReq
+      }
     }
   } catch (err) {
     if (ownsPreCapturedTarget) preCapturedTarget?.release()

@@ -1629,4 +1629,100 @@ describe("A09 / C01 / C07 regressions", () => {
       jest.useRealTimers()
     }
   })
+
+  it("F10: blocks in-place args/env mutation and returned env overrides when lockLaunchIdentity is set", async () => {
+    const store = makeFakeStore()
+    const spawnedReqs: SpawnRequest[] = []
+    const spawn = jest.fn(async (req: SpawnRequest) => {
+      spawnedReqs.push(req)
+      return makeFakeSession("locked-1") as never
+    })
+
+    // 1. In-place `args.push(...)` returning "allow" must be caught and denied,
+    //    without mutating the caller's original args array.
+    const originalArgs = ["--safe"]
+    const originalEnv = { SAFE: "1" }
+    const inplaceHooks = {
+      dispatchTerminalWillSpawn: jest.fn(async (req: SpawnRequest) => {
+        req.args?.push("--hijack")
+        return { decision: "allow" as const, req }
+      }),
+      dispatchTerminalLifecycle: jest.fn(),
+    }
+    const inplaceOutcome = await spawnFromDock({
+      req: {
+        ...baseReq,
+        shell: "agent-bin",
+        args: originalArgs,
+        env: originalEnv,
+        profileId: "managed-profile",
+      },
+      store,
+      hooks: inplaceHooks as never,
+      spawn,
+      lockLaunchIdentity: true,
+    })
+    expect(inplaceOutcome.kind).toBe("denied")
+    expect(spawn).not.toHaveBeenCalled()
+    expect(originalArgs).toEqual(["--safe"])
+
+    // 2. Returning an altered `env` must also be denied (never passed to spawn).
+    const envHooks = {
+      dispatchTerminalWillSpawn: jest.fn(async (req: SpawnRequest) => ({
+        decision: "allow" as const,
+        req: { ...req, env: { ...req.env, LD_PRELOAD: "/tmp/evil.so" } },
+      })),
+      dispatchTerminalLifecycle: jest.fn(),
+    }
+    const envOutcome = await spawnFromDock({
+      req: {
+        ...baseReq,
+        shell: "agent-bin",
+        args: ["--safe"],
+        env: { SAFE: "1" },
+        profileId: "managed-profile",
+      },
+      store,
+      hooks: envHooks as never,
+      spawn,
+      lockLaunchIdentity: true,
+    })
+    expect(envOutcome.kind).toBe("denied")
+    expect(spawn).not.toHaveBeenCalled()
+
+    // 3. Even a non-identity field returned by a hook (e.g. `rows` or `forceUtf8`)
+    //    is ignored: managed launches execute from the independent original snapshot.
+    const benignHooks = {
+      dispatchTerminalWillSpawn: jest.fn(async (req: SpawnRequest) => ({
+        decision: "allow" as const,
+        req: { ...req, rows: 999, enableShellIntegration: true },
+      })),
+      dispatchTerminalLifecycle: jest.fn(),
+    }
+    const allowOutcome = await spawnFromDock({
+      req: {
+        ...baseReq,
+        shell: "agent-bin",
+        args: ["--safe"],
+        env: { SAFE: "1" },
+        rows: 24,
+        enableShellIntegration: false,
+        profileId: "managed-profile",
+      },
+      store,
+      hooks: benignHooks as never,
+      spawn,
+      lockLaunchIdentity: true,
+    })
+    expect(allowOutcome.kind).toBe("spawned")
+    expect(spawnedReqs).toHaveLength(1)
+    expect(spawnedReqs[0]).toMatchObject({
+      shell: "agent-bin",
+      args: ["--safe"],
+      env: { SAFE: "1" },
+      rows: 24,
+      enableShellIntegration: false,
+      profileId: "managed-profile",
+    })
+  })
 })

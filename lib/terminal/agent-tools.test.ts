@@ -49,6 +49,7 @@ describe("terminal dock tool entries", () => {
       "terminal_dock_wait_for_exit",
     ])
     for (const entry of entries) {
+      expect(entry.timeoutMs).toBe(entry.name === "terminal_dock_read_recent" ? undefined : 0)
       expect(entry.description.length).toBeGreaterThan(20)
       expect(entry.jsonSchema).toMatchObject({ type: "object", additionalProperties: false })
     }
@@ -95,6 +96,12 @@ describe("the terminal tool family's surface", () => {
 })
 
 describe("the terminal tool family's run", () => {
+  it("forwards call cancellation to command waits", async () => {
+    const { signal } = new AbortController()
+    await toolFamily.run("terminal_dock_wait_for_exit", { tabId: "tab" }, { ...call, signal })
+    expect(runTerminalDockAction).toHaveBeenCalledWith(expect.objectContaining({ signal }))
+  })
+
   it.each(["terminal_dock_spawn", "terminal_dock_write"])(
     "passes the sent, do-not-retry reason unchanged to the model for %s",
     async (name) => {
