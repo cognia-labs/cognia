@@ -1300,12 +1300,12 @@ export function registerLinkedEditingRangeProvider(req: LinkedEditingRangeProvid
         { ...documentPayload(token, model), position: monacoPositionToVscode(position) },
         cancellation
       )
-      return result
-        ? {
-            ranges: result.ranges.map(vscodeRangeToMonaco),
-            ...(result.wordPattern ? { wordPattern: new RegExp(result.wordPattern) } : {}),
-          }
-        : null
+      if (!result) return null
+      const wordPattern = result.wordPattern ? tryPattern(result.wordPattern) : undefined
+      return {
+        ranges: result.ranges.map(vscodeRangeToMonaco),
+        ...(wordPattern ? { wordPattern } : {}),
+      }
     },
   }))
 }
@@ -1612,13 +1612,27 @@ export function setEditorOptions(req: {
   return true
 }
 
+function tryPattern(pattern: string, flags = ""): RegExp | undefined {
+  try {
+    return new RegExp(pattern, flags)
+  } catch {
+    return undefined
+  }
+}
+class InvalidLanguagePattern extends Error {}
+
 /** `{$regexp, flags}` (how a `RegExp` crosses JSON) back into a `RegExp`. */
 export function reviveRegExps(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(reviveRegExps)
   if (typeof value === "object" && value !== null) {
     const record = value as Record<string, unknown>
     if (typeof record.$regexp === "string") {
-      return new RegExp(record.$regexp, typeof record.flags === "string" ? record.flags : "")
+      const pattern = tryPattern(
+        record.$regexp,
+        typeof record.flags === "string" ? record.flags : ""
+      )
+      if (!pattern) throw new InvalidLanguagePattern("Invalid language pattern")
+      return pattern
     }
     return Object.fromEntries(
       Object.entries(record).map(([key, entry]) => [key, reviveRegExps(entry)])
@@ -1639,11 +1653,15 @@ export function setLanguageConfiguration(req: {
 }): void {
   assertConfigured()
   if (!monacoApi!.setLanguageConfiguration) return
+  let config: unknown
+  try {
+    config = reviveRegExps(req.configuration)
+  } catch (error) {
+    if (error instanceof InvalidLanguagePattern) return
+    throw error
+  }
+  const disposable = monacoApi!.setLanguageConfiguration(req.language, config)
   disposeLanguageConfiguration(req.handle)
-  const disposable = monacoApi!.setLanguageConfiguration(
-    req.language,
-    reviveRegExps(req.configuration)
-  )
   languageConfigurations.set(req.handle, { extensionId: req.extensionId, disposable })
 }
 

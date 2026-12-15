@@ -151,18 +151,52 @@ export async function preflightItems(
 export function resolveBatchDependencies(
   preflights: readonly MigrationPreflight[]
 ): MigrationPreflight[] {
-  const ready = new Set(
-    preflights
-      .filter((preflight) => preflight.ready)
-      .map((preflight) => `${preflight.item.kind}:${preflight.item.id}`)
-  )
-  return preflights.map((preflight) => {
-    const blockers = preflight.blockers.filter(
-      (blocker) =>
-        blocker.kind !== "depends-on" || !ready.has(`${blocker.item.kind}:${blocker.item.id}`)
-    )
-    return blockers.length === preflight.blockers.length
-      ? preflight
-      : { ...preflight, blockers, ready: blockers.length === 0 }
+  const indexByKey = new Map<string, number>()
+  preflights.forEach((preflight, index) => {
+    indexByKey.set(`${preflight.item.kind}:${preflight.item.id}`, index)
   })
+  // Iterate to a fixed point so transitive same-batch chains (A -> B -> C)
+  // resolve cleanly while enforcing that every dependency precedes its dependent (W05).
+  let current = preflights.map((preflight) => ({
+    ...preflight,
+    blockers: [...preflight.blockers],
+    ...(preflight.batchDependencies ? { batchDependencies: [...preflight.batchDependencies] } : {}),
+  }))
+  for (;;) {
+    const ready = new Set(
+      current
+        .filter((preflight) => preflight.ready)
+        .map((preflight) => `${preflight.item.kind}:${preflight.item.id}`)
+    )
+    let changed = false
+    current = current.map((preflight, itemIndex) => {
+      const seen = new Set(
+        (preflight.batchDependencies ?? []).map((dep) => `${dep.kind}:${dep.id}`)
+      )
+      const resolvedDeps: MigrationItemRef[] = [...(preflight.batchDependencies ?? [])]
+      const blockers = preflight.blockers.filter((blocker) => {
+        if (blocker.kind !== "depends-on") return true
+        const depKey = `${blocker.item.kind}:${blocker.item.id}`
+        const depIndex = indexByKey.get(depKey)
+        if (ready.has(depKey) && depIndex !== undefined && depIndex < itemIndex) {
+          if (!seen.has(depKey)) {
+            seen.add(depKey)
+            resolvedDeps.push(blocker.item)
+          }
+          return false
+        }
+        return true
+      })
+      if (blockers.length === preflight.blockers.length) return preflight
+      changed = true
+      return {
+        ...preflight,
+        blockers,
+        ready: blockers.length === 0,
+        ...(resolvedDeps.length > 0 ? { batchDependencies: resolvedDeps } : {}),
+      }
+    })
+    if (!changed) break
+  }
+  return current
 }

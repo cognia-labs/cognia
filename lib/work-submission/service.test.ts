@@ -1,11 +1,11 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { webcrypto } from "node:crypto"
 
 import { WORK_SUBMISSION_CONTRACT_VERSION } from "@cognia/agent-config-types/work-submission"
 import type { WorkSubmissionIntentV1 } from "@cognia/agent-config-types/work-submission"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { listExecutionRunEvents } from "@/lib/db/execution-runs"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import {
@@ -72,10 +72,8 @@ function acceptInput(
 }
 
 describe("acceptWorkSubmission", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("inherits a Host-captured parent atomically without recording requester defaults", async () => {
     const { recordedRunMetadata } = await import("@/lib/execution/acting-authority")
@@ -380,9 +378,9 @@ describe("workInputDigest", () => {
 })
 
 describe("bindWorkExecutionContext", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptWorkSubmission(acceptInput(), deps)
   })
 
@@ -468,9 +466,9 @@ describe("executionContextDigest", () => {
 })
 
 describe("markWorkSubmissionStarted", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptWorkSubmission(acceptInput(), deps)
   })
 
@@ -511,9 +509,9 @@ describe("markWorkSubmissionStarted", () => {
 })
 
 describe("settleWorkSubmission", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptWorkSubmission(acceptInput(), deps)
   })
 
@@ -664,9 +662,9 @@ describe("settleWorkSubmission", () => {
 })
 
 describe("settleWorkSubmissionWithoutTranscript", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptWorkSubmission(acceptInput(), deps)
   })
 
@@ -730,10 +728,8 @@ describe("settling a turn that held staged uploads (ADR-0253 G25)", () => {
     return { uploadId: init.uploadId, ref: committed.ref }
   }
 
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it.each([
     [

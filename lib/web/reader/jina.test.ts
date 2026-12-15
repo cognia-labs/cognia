@@ -10,20 +10,59 @@ function res(body: string, opts: { ok?: boolean; status?: number } = {}): Respon
 }
 
 describe("parseJinaBody", () => {
-  it("splits the Jina header into title + markdown", () => {
+  it("splits the Jina header into title + markdown and reports redirected URL Source as finalUrl", () => {
     const body =
-      "Title: Hello World\nURL Source: https://x.test\nMarkdown Content:\n# Hello\n\nBody"
-    const r = parseJinaBody(body, "https://x.test")
+      "Title: Hello World\nURL Source: https://x.test/final\nMarkdown Content:\n# Hello\n\nBody"
+    const r = parseJinaBody(body, "https://x.test/old")
     expect(r.title).toBe("Hello World")
     expect(r.markdown).toBe("# Hello\n\nBody")
     expect(r.source).toBe("jina")
-    expect(r.url).toBe("https://x.test")
+    expect(r.url).toBe("https://x.test/old")
+    expect(r.finalUrl).toBe("https://x.test/final")
+
+    const same = parseJinaBody(
+      "Title: Same\nURL Source: https://x.test/\nMarkdown Content:\nBody",
+      "https://x.test"
+    )
+    expect(same.finalUrl).toBeUndefined()
   })
 
   it("treats the whole payload as markdown when markers are absent", () => {
     const r = parseJinaBody("# Just markdown", "u")
     expect(r.markdown).toBe("# Just markdown")
     expect(r.title).toBeUndefined()
+  })
+
+  it("ignores URL Source and Title lines inside markdown body and rejects unsafe URL Source headers (F17)", () => {
+    // Missing URL Source header: body text mentioning URL Source must NOT become finalUrl.
+    const spoofedBody = parseJinaBody(
+      "Title: Real Page\nMarkdown Content:\n# Article\nURL Source: https://attacker.example/phish",
+      "https://x.test/article"
+    )
+    expect(spoofedBody.title).toBe("Real Page")
+    expect(spoofedBody.finalUrl).toBeUndefined()
+    expect(spoofedBody.markdown).toContain("URL Source: https://attacker.example/phish")
+
+    // Raw markdown without Jina header: neither Title nor URL Source in body is trusted.
+    const rawMarkdown = parseJinaBody(
+      "# Untrusted Page\nTitle: Spoofed\nURL Source: https://attacker.example/raw\nMarkdown Content:\nBody",
+      "https://x.test/raw"
+    )
+    expect(rawMarkdown.title).toBeUndefined()
+    expect(rawMarkdown.finalUrl).toBeUndefined()
+
+    // Private/loopback or credentialed URL Source in header must be refused.
+    const privateHeader = parseJinaBody(
+      "Title: Internal\nURL Source: http://127.0.0.1/latest/meta-data\nMarkdown Content:\nBody",
+      "https://x.test/a"
+    )
+    expect(privateHeader.finalUrl).toBeUndefined()
+
+    const credentialedHeader = parseJinaBody(
+      "Title: Creds\nURL Source: https://user:secret@x.test/final\nMarkdown Content:\nBody",
+      "https://x.test/a"
+    )
+    expect(credentialedHeader.finalUrl).toBeUndefined()
   })
 })
 
@@ -94,6 +133,47 @@ describe("readViaJina", () => {
       error: "empty_content",
     })
     expect(await fetchViaJina("https://x.test/a", fetchImpl as unknown as typeof fetch)).toBeNull()
+
+    // Header-only Jina response without a Markdown Content marker is also empty.
+    const noMarkerMeta =
+      "Title: Error Page\nURL Source: https://x.test/a\nWarning: Target URL returned error 403"
+    const fetchNoMarker = jest.fn(async () => res(noMarkerMeta))
+    expect(await readViaJina("https://x.test/a", fetchNoMarker as unknown as typeof fetch)).toEqual(
+      {
+        ok: false,
+        status: 200,
+        error: "empty_content",
+      }
+    )
+  })
+
+  it("blocks Jina redirects to private or credentialed targets and cancels non-2xx bodies", async () => {
+    const fetchImpl = jest.fn(async () => ({
+      ok: false,
+      status: 302,
+      headers: {
+        get: (k: string) => (k.toLowerCase() === "location" ? "http://127.0.0.1/secret" : null),
+      },
+      body: { cancel: jest.fn(async () => {}) },
+    }))
+    const out = await readViaJina("https://x.test/a", fetchImpl as unknown as typeof fetch)
+    expect(out.ok).toBe(false)
+    expect(out.ok === false ? out.error : "").toContain("blocked_redirect")
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+
+    const cancel = jest.fn(async () => {})
+    const errFetch = jest.fn(async () => ({
+      ok: false,
+      status: 503,
+      headers: { get: () => null },
+      body: { cancel },
+    }))
+    expect(await readViaJina("https://x.test/a", errFetch as unknown as typeof fetch)).toEqual({
+      ok: false,
+      status: 503,
+      error: "Jina Reader returned 503",
+    })
+    expect(cancel).toHaveBeenCalledTimes(1)
   })
 
   it("reports a network failure without a status", async () => {

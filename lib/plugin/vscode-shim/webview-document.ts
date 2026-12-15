@@ -171,10 +171,10 @@ class Inliner {
         continue
       }
       const resource = await this.load(url)
-      result = result.replace(
-        match,
-        resource ? await this.css(decoder.decode(resource.bytes), url, depth + 1) : ""
-      )
+      const imported = resource
+        ? await this.css(decoder.decode(resource.bytes), url, depth + 1)
+        : ""
+      result = result.replace(match, () => imported)
     }
     const urlPattern = /url\(\s*(["']?)([^"')]+)\1\s*\)/gi
     const replacements = new Map<string, string>()
@@ -242,7 +242,7 @@ export async function prepareWebviewDocument(
 
   const scripts: WebviewScript[] = []
   for (const element of [...doc.querySelectorAll("script")]) {
-    const type = (element.getAttribute("type") ?? "").trim().toLowerCase()
+    const type = (element.getAttribute("type") ?? "").split(";", 1)[0].trim().toLowerCase()
     // Data blocks (`application/json`, templates) stay for the page's scripts to read.
     if (!JAVASCRIPT_TYPES.has(type)) continue
     element.remove()
@@ -301,8 +301,9 @@ export async function prepareWebviewDocument(
       if (value === null) continue
       const url = resolveUrl(value, base)
       if (!isWebviewResource(url)) continue
-      const inlined = await inliner.dataUrlFor(url)
-      if (inlined) element.setAttribute(attribute, inlined)
+      const resource = url.split("#", 1)[0]
+      const inlined = await inliner.dataUrlFor(resource)
+      if (inlined) element.setAttribute(attribute, inlined + url.slice(resource.length))
     }
   }
   for (const element of doc.querySelectorAll("img[srcset], source[srcset]")) {

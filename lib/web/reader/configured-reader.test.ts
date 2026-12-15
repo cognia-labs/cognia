@@ -1291,4 +1291,202 @@ describe("2026-11-30 adversarial audit fixes", () => {
       )
     ).toMatchObject({ ok: false, reason: "snapshot-changed" })
   })
+
+  it("#2/#21 does not misreport trailing-slash URL normalization as a redirect", async () => {
+    const { deps } = host(
+      () => Object.assign(res(ARTICLE), { url: "https://site.example/" }) as Response,
+      { transportManualRedirects: false }
+    )
+    const out = (await readWithPolicy({ url: "https://site.example" }, deps)) as Record<
+      string,
+      unknown
+    >
+    expect(out.ok).toBe(true)
+    expect(out.url).toBe("https://site.example")
+    expect(out).not.toHaveProperty("finalUrl")
+  })
+
+  it("#2 blocks platform scraper caption redirects to private addresses", async () => {
+    const player = {
+      videoDetails: { title: "Talk", shortDescription: "desc" },
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [{ baseUrl: "https://captions.example/hop", languageCode: "en" }],
+        },
+      },
+    }
+    const watchHtml = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(player)};</script></html>`
+    const { deps, fetchImpl } = host((url) =>
+      url.includes("captions.example")
+        ? redirectTo("http://169.254.169.254/latest/meta-data/", 302)
+        : res(watchHtml)
+    )
+    const out = await readWithPolicy(
+      { url: "https://www.youtube.com/watch?v=hop123", reader: "platform" },
+      deps
+    )
+    expect(out).toMatchObject({ ok: false, code: "blocked", reason: "blocked-target" })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
+  it("#10 ignores navbar Sign-in links and article slugs when classifying short public articles", async () => {
+    const htmlWithNavbar = [
+      "<html><body>",
+      '<header><nav><a href="/login">Sign in</a><button>Subscribe</button></nav></header>',
+      '<article><h1>Open Access</h1><p>We removed our paywall. See <a href="/blog/paywall-economics">our note</a>.</p></article>',
+      "</body></html>",
+    ].join("")
+    const { deps } = host(() => res(htmlWithNavbar))
+    const out = await readWithPolicy({ url: "https://blog.example/open-access" }, deps)
+    expect(out).toMatchObject({ ok: true })
+    expect(String((out as { text?: string }).text)).toContain("removed our paywall")
+
+    const cliDocWithNavbar = [
+      "<html><body>",
+      '<header><a href="/signin">Sign in</a></header>',
+      "<article><p>To authenticate the CLI, please sign in with cognia auth login.</p></article>",
+      "</body></html>",
+    ].join("")
+    const cliHost = host(() => res(cliDocWithNavbar))
+    expect(await readWithPolicy({ url: "https://docs.example/auth" }, cliHost.deps)).toMatchObject({
+      ok: true,
+    })
+  })
+
+  it("#16 falls back when a platform reader receives a >8 KiB Cloudflare 403 challenge page", async () => {
+    const big403 = `<html><title>Just a moment...</title>${" ".repeat(12_000)}</html>`
+    const { deps } = host(
+      (url) =>
+        url.startsWith("https://r.jina.ai/")
+          ? res("Title: Video\nMarkdown Content:\nRecovered via Jina", {
+              contentType: "text/plain",
+            })
+          : res(big403, { status: 403 }),
+      { policy: policy({ enable: ["platform", "jina"], externalFallback: true }) }
+    )
+    const out = await readWithPolicy({ url: "https://www.youtube.com/watch?v=cf403" }, deps)
+    expect(out).toMatchObject({ ok: true, reader: "jina", text: "Recovered via Jina" })
+  })
+
+  it("#23 warns snapshot-unverified on non-cacheable raw paging without snapshotId", async () => {
+    const { deps } = host(() => res("ABCDEF", { contentType: "text/plain" }))
+    const out = (await readWithPolicy(
+      { url: "https://site.example/raw.txt", format: "raw", offset: 3, maxBytes: 3 },
+      deps
+    )) as { ok: boolean; body: string; warnings?: string[] }
+    expect(out.ok).toBe(true)
+    expect(out.body).toBe("DEF")
+    expect(out.warnings?.some((w) => w.startsWith("snapshot-unverified"))).toBe(true)
+  })
+
+  it("#10 stays linear-time (no ReDoS), matches bare /login CTAs, strips nested chrome/footer/script, and catches article paywall stubs", async () => {
+    // ReDoS regression: 60 space-separated SVG paths inside a button must run in milliseconds.
+    const manyPaths = "<path d='M0 0'/> ".repeat(60)
+    const svgHtml = `<html><body><article><p>Public paywall discussion.</p><button><svg>${manyPaths}</svg><span>Menu</span></button></article></body></html>`
+    const t0 = Date.now()
+    const svgOut = await readWithPolicy(
+      { url: "https://site.example/svg" },
+      host(() => res(svgHtml)).deps
+    )
+    expect(Date.now() - t0).toBeLessThan(200)
+    expect(svgOut).toMatchObject({ ok: true })
+
+    // Nested header + footer newsletter form must not false-positive on a public short article.
+    const nestedChrome = [
+      "<html><body>",
+      '<header><header class="top">Site</header><a href="/login">Sign in</a></header>',
+      "<article><p>We removed our paywall today.</p></article>",
+      '<footer><form action="/subscribe"><input type="email"/></form></footer>',
+      "</body></html>",
+    ].join("")
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/open2" },
+        host(() => res(nestedChrome)).deps
+      )
+    ).toMatchObject({ ok: true })
+
+    // Empty JS SPA with paywall/password tokens inside <script> must stay thin and fall back to Jina.
+    const spaShell =
+      '<html><body><div id="root"></div><script>const hasPaywall=false;const t="<input type=\\"password\\">";</script></body></html>'
+    const spaHost = host(
+      (url) =>
+        url.startsWith("https://r.jina.ai/")
+          ? res(
+              "Title: SPA\nURL Source: https://spa.example/rendered\nMarkdown Content:\nRendered SPA content",
+              {
+                contentType: "text/plain",
+              }
+            )
+          : res(spaShell),
+      { policy: policy({ enable: ["direct", "jina"], externalFallback: true }) }
+    )
+    expect(await readWithPolicy({ url: "https://spa.example/" }, spaHost.deps)).toMatchObject({
+      ok: true,
+      reader: "jina",
+      url: "https://spa.example/rendered",
+      text: "Rendered SPA content",
+    })
+
+    // Bare href="/login" with non-literal CTA text + article paywall stub with /subscribe both trigger auth-required.
+    const bareLoginHref =
+      '<html><body><p>Members only content</p><a href="/login">Continue with Google</a></body></html>'
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/bare-login" },
+        host(() => res(bareLoginHref)).deps
+      )
+    ).toMatchObject({ ok: false, reason: "auth-required" })
+
+    const articlePaywallStub =
+      '<html><body><article><h1>Analysis</h1><p>This article is for members only. Subscription required.</p><a href="/subscribe">Unlock article</a></article></body></html>'
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/article-wall" },
+        host(() => res(articlePaywallStub)).deps
+      )
+    ).toMatchObject({ ok: false, reason: "auth-required" })
+  })
+
+  it("#2 strips custom credential headers cross-origin and blocks credentialed redirect targets", async () => {
+    const seenHeaders: Array<Record<string, string> | undefined> = []
+    const { deps } = host((url, init) => {
+      seenHeaders.push(init?.headers as Record<string, string> | undefined)
+      return url.includes("origin.example")
+        ? redirectTo("https://other.example/final", 302)
+        : res("done", { contentType: "text/plain" })
+    })
+    const out = await readWithPolicy(
+      {
+        url: "https://origin.example/start",
+        headers: {
+          "X-Api-Key": "secret",
+          "X-Auth-Token": "tok",
+          Referer: "https://origin.example/secret?token=1",
+          Accept: "text/plain",
+        },
+      },
+      deps
+    )
+    expect(out).toMatchObject({ ok: true, url: "https://other.example/final" })
+    expect(seenHeaders[1]).toEqual({ Accept: "text/plain" })
+
+    const credRedirect = host(() => redirectTo("https://user:pass@other.example/final", 302))
+    expect(
+      await readWithPolicy({ url: "https://origin.example/start" }, credRedirect.deps)
+    ).toMatchObject({ ok: false, code: "blocked", reason: "blocked-target" })
+  })
+
+  it("#14 races a hung summarizer against caller abort/timeout instead of hanging", async () => {
+    const controller = new AbortController()
+    const hungSummarize = jest.fn(() => new Promise<string>(() => {}))
+    const { deps } = host(() => res(ARTICLE), {
+      signal: controller.signal,
+      policy: policy({ distillation: "required" }),
+      summarize: hungSummarize,
+    })
+    const pending = readWithPolicy({ url: "https://site.example/a", prompt: "facts" }, deps)
+    setTimeout(() => controller.abort(), 15)
+    expect(await pending).toMatchObject({ ok: false, reason: "cancelled" })
+  })
 })

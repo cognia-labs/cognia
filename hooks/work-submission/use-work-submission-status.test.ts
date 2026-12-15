@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { WorkSubmissionRow } from "@/lib/db/work-submissions"
 
 import { useWorkSubmissionStatus, workSubmissionUiState } from "./use-work-submission-status"
@@ -74,10 +74,8 @@ describe("workSubmissionUiState", () => {
 })
 
 describe("useWorkSubmissionStatus", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  }, 30_000)
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb, 30_000)
 
   it("is idle for a session with no submissions", async () => {
     const { result } = renderHook(() => useWorkSubmissionStatus("session-1"))

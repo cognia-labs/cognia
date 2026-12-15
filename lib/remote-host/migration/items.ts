@@ -25,7 +25,7 @@ import {
 } from "@/lib/platform/host-feature-manifest"
 import { canTransferProject, transferredProject } from "@/lib/workspace/project-transfer"
 import type { Project } from "@/types"
-import type { ItemMigrationCompanion } from "@/lib/db/item-migrations"
+import type { ItemMigrationCompanion, TakeBackTaskSnapshot } from "@/lib/db/item-migrations"
 import { runsHere } from "@/lib/placement/ownership"
 import { getTaskTypeHostSupport } from "@/lib/scheduler/host-support"
 import { getDb } from "@/lib/db/schema"
@@ -538,6 +538,8 @@ function isoOrUndefined(value: Date | undefined): string | undefined {
   return value ? new Date(value).toISOString() : undefined
 }
 
+type ScheduledTaskRunStats = TakeBackTaskSnapshot["runStats"]
+
 /** A task as `scheduled_task_import` takes it: dates as strings, this machine's fields left behind. */
 export function portableScheduledTask(task: ScheduledTask, status: ScheduledTaskStatus) {
   const {
@@ -545,7 +547,6 @@ export function portableScheduledTask(task: ScheduledTask, status: ScheduledTask
     promotion: _promotion,
     provenance: _provenance,
     nextRunAt: _nextRunAt,
-    lastRunAt: _lastRunAt,
     lastTerminalAt: _lastTerminalAt,
     ...rest
   } = task
@@ -556,6 +557,7 @@ export function portableScheduledTask(task: ScheduledTask, status: ScheduledTask
       ...task.trigger,
       ...(task.trigger.runAt ? { runAt: isoOrUndefined(task.trigger.runAt) } : {}),
     },
+    ...(task.lastRunAt ? { lastRunAt: isoOrUndefined(task.lastRunAt) } : {}),
     ...(task.endAt ? { endAt: isoOrUndefined(task.endAt) } : {}),
     createdAt: new Date(task.createdAt).toISOString(),
     updatedAt: new Date(task.updatedAt).toISOString(),
@@ -728,9 +730,7 @@ export async function remoteStatus(
   transport: Pick<Transport, "call">
 ): Promise<string | null> {
   if (kind === "scheduled-task") {
-    const task = await transport.call<ScheduledTask | null>("scheduled_task_get", {
-      taskId: remoteItemId,
-    })
+    const task = await remoteTask(remoteItemId, transport)
     return task ? task.status : null
   }
   if (kind === "bot-installation") {
@@ -748,6 +748,36 @@ export async function remoteStatus(
   const row = delta?.rows?.find((candidate) => candidate.id === remoteItemId)
   if (!row) return null
   return row.enabled === true ? "enabled" : "disabled"
+}
+
+function remoteTask(remoteItemId: string, transport: Pick<Transport, "call">) {
+  return transport.call<ScheduledTask | null>("scheduled_task_get", { taskId: remoteItemId })
+}
+
+/** Read status and counts together. Only an explicit null means the host no longer has it. */
+export async function remoteTaskSnapshot(
+  remoteItemId: string,
+  transport: Pick<Transport, "call">
+): Promise<TakeBackTaskSnapshot | null> {
+  const task = await remoteTask(remoteItemId, transport)
+  if (task === null) return null
+  const lastRunAt = task?.lastRunAt == null ? undefined : new Date(task.lastRunAt)
+  if (
+    !task ||
+    typeof task.status !== "string" ||
+    ![task.runCount, task.successCount, task.failureCount].every(
+      (count) => Number.isSafeInteger(count) && count >= 0
+    ) ||
+    (lastRunAt && Number.isNaN(lastRunAt.getTime()))
+  ) {
+    throw new Error(`invalid_task_ledger: missing or invalid run statistics for ${remoteItemId}`)
+  }
+  const { runCount, successCount, failureCount } = task
+  return {
+    id: remoteItemId,
+    status: task.status,
+    runStats: { runCount, successCount, failureCount, ...(lastRunAt ? { lastRunAt } : {}) },
+  }
 }
 
 /** Start the host's copy, when it was running here. */
@@ -788,11 +818,22 @@ export async function armOnHost(
 export async function removeFromHost(
   kind: OwnedItemKind,
   remoteItemId: string,
-  context: Omit<TransferContext, "sourceLabel">
+  context: Omit<TransferContext, "sourceLabel"> & { expectedRunStats?: ScheduledTaskRunStats }
 ): Promise<void> {
   if (kind === "scheduled-task") {
+    const stats = context.expectedRunStats
     await context.transport.call("scheduled_task_delete", {
       taskId: remoteItemId,
+      confirmStop: true,
+      ...(stats
+        ? {
+            expectedRunStats: {
+              runCount: stats.runCount,
+              successCount: stats.successCount,
+              failureCount: stats.failureCount,
+            },
+          }
+        : {}),
       adminLease: context.adminLease,
     })
     return
@@ -819,12 +860,16 @@ export async function setLocalOwner(
   kind: OwnedItemKind,
   id: string,
   owner: ItemOwner | undefined,
-  status?: string
+  status?: string,
+  runStats?: ScheduledTaskRunStats,
+  takeBackOperationId?: string
 ): Promise<void> {
   if (kind === "scheduled-task") {
     const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
     const updated = await getTaskScheduler().setTaskOwner(id, owner, {
       ...(status ? { status: taskStatusFrom(status) } : {}),
+      ...(runStats ? { runStats } : {}),
+      ...(takeBackOperationId ? { takeBackOperationId } : {}),
     })
     if (!updated) throw new Error(`item_missing: scheduled task ${id} is gone from this machine`)
     return
@@ -880,12 +925,19 @@ export async function createCompanionOnHost(
 export async function setCompanionOwner(
   companion: ItemMigrationCompanion,
   owner: ItemOwner | undefined,
-  status?: string
+  status?: string,
+  runStats?: ScheduledTaskRunStats,
+  takeBackOperationId?: string
 ): Promise<void> {
   const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-  await getTaskScheduler().setTaskOwner(companion.id, owner, {
+  const updated = await getTaskScheduler().setTaskOwner(companion.id, owner, {
     ...(status ? { status: taskStatusFrom(status) } : {}),
+    ...(runStats ? { runStats } : {}),
+    ...(takeBackOperationId ? { takeBackOperationId } : {}),
   })
+  if (runStats && !updated) {
+    throw new Error(`item_missing: cannot restore run counts for scheduled task ${companion.id}`)
+  }
 }
 
 /** Start the host's copy of a companion that was running here. */
@@ -903,9 +955,13 @@ export async function removeCompanionFromHost(
   companion: ItemMigrationCompanion,
   context: Omit<TransferContext, "sourceLabel">
 ): Promise<string | null> {
-  const status = await remoteStatus("scheduled-task", companion.id, context.transport)
-  if (status !== null) await removeFromHost("scheduled-task", companion.id, context)
-  return status
+  const snapshot = await remoteTaskSnapshot(companion.id, context.transport)
+  if (!snapshot) return null
+  await removeFromHost("scheduled-task", companion.id, {
+    ...context,
+    expectedRunStats: snapshot.runStats,
+  })
+  return snapshot.status
 }
 
 function taskStatusFrom(status: string): ScheduledTaskStatus {

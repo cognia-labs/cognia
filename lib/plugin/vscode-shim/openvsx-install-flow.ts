@@ -320,7 +320,7 @@ function withCommitLock<T>(task: () => Promise<T>): Promise<T> {
 export async function commitGraph(
   graph: StagedGraph,
   deps: OpenVsxInstallFlowDeps = {}
-): Promise<PluginRow[]> {
+): Promise<Array<PluginRow & { activationError?: string }>> {
   const commit = deps.commit ?? commitVscodeExtension
 
   return withCommitLock(async () => {
@@ -329,7 +329,9 @@ export async function commitGraph(
       for (const item of graph.staged) {
         created.push(await commit(item.prepared, { viaCogpack: deps.viaCogpack }))
       }
-      return created.map((done) => done.row)
+      return created.map(({ row, activationError }) =>
+        activationError === undefined ? row : { ...row, activationError }
+      )
     } catch (error) {
       await rollback(created)
       // Anything not yet committed still has a temp file to clean up.
@@ -366,6 +368,9 @@ async function rollback(created: VscodeExtensionCommit[]): Promise<void> {
 type MarketplaceClientSeam = RunMarketplaceInstallOpts["client"]
 
 export interface OpenVsxInstallClient extends MarketplaceClientSeam {
+  installPlugin: (
+    ...args: Parameters<MarketplaceClientSeam["installPlugin"]>
+  ) => ReturnType<typeof commitGraph>
   /** Drop the staged graph and its temp files. For "user cancelled" paths. */
   discard: () => Promise<void>
 }

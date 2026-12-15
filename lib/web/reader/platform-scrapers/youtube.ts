@@ -12,6 +12,7 @@ import { RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
 import { evaluateFetchTarget } from "@/lib/web/fetch-guard"
 import {
   readBoundedPlatformText,
+  sameNormalizedUrl,
   type PlatformReadOutcome,
   type ReaderFetch,
   type ReaderResult,
@@ -120,7 +121,8 @@ export async function readYouTube(
   url: string,
   fetchImpl: ReaderFetch,
   signal?: AbortSignal,
-  byteCeiling: number = RESPONSE_BYTE_CEILING
+  byteCeiling: number = RESPONSE_BYTE_CEILING,
+  options: { transportManualRedirects?: boolean } = {}
 ): Promise<PlatformReadOutcome> {
   const id = extractVideoId(url)
   if (!id) {
@@ -139,6 +141,7 @@ export async function readYouTube(
       headers: { "Accept-Language": "en-US,en;q=0.9" },
       signal,
       byteCeiling,
+      transportManualRedirects: options.transportManualRedirects,
       statusSource: "origin",
       label: "YouTube",
     }
@@ -189,11 +192,12 @@ export async function readYouTube(
     const cap = await readBoundedPlatformText(track.baseUrl, fetchImpl, {
       signal,
       byteCeiling: remainingBudget,
+      transportManualRedirects: options.transportManualRedirects,
       statusSource: "origin",
       label: "YouTube captions",
     })
     if (!cap.ok) {
-      if (cap.reason === "too-large") return cap
+      if (cap.reason === "too-large" || cap.reason === "blocked") return cap
       // Missing/unavailable captions degrade to title + description.
     } else {
       transcript = parseTimedText(cap.text)
@@ -219,11 +223,20 @@ export async function readYouTube(
     }
   }
 
+  // Only report `finalUrl` when YouTube actually redirected (or when the caller
+  // passed a short/embed/shorts URL), without leaking our synthetic `&hl=en`.
+  const canonicalWatchUrl = `https://www.youtube.com/watch?v=${id}`
+  const reportedFinalUrl = watch.finalUrl
+    ? watch.finalUrl
+    : !sameNormalizedUrl(canonicalWatchUrl, url)
+      ? canonicalWatchUrl
+      : undefined
+
   return {
     ok: true,
     status: watch.status,
     statusSource: "origin",
-    ...(watch.finalUrl ? { finalUrl: watch.finalUrl } : {}),
+    ...(reportedFinalUrl ? { finalUrl: reportedFinalUrl } : {}),
     result: {
       markdown,
       ...(title ? { title } : {}),

@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import type { RunEvent } from "@/types/execution/run"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { createExecutionRun, runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
 import type { WorkSubmissionRow } from "@/lib/db/work-submissions"
 import { CanonicalLogCorruptionError } from "@/lib/ai/agent/recovery/canonical-log"
@@ -207,9 +206,9 @@ describe("planWorkSubmissionRecovery", () => {
   })
 
   describe("against the real journal (no injected deps)", () => {
+    const restoreDb = setupDbTestFixture({ seeded: false })
     beforeEach(async () => {
-      await getDb().delete()
-      __resetDbForTesting()
+      await restoreDb()
       await createExecutionRun({
         id: "run-1",
         kind: "agent-turn",

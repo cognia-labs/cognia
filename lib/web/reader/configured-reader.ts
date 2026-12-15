@@ -77,6 +77,7 @@ import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 import { platformReaderFor, readPlatform } from "./dispatch"
 import { readViaJina } from "./jina"
+import { isCredentialedUrl, sameNormalizedUrl, stripCrossOriginHeaders } from "./types"
 import { classifyVendorStatus, readWithVendor } from "./vendor-readers"
 import {
   boundedDetail,
@@ -246,22 +247,96 @@ const AUTH_GATE_PHRASES =
 /** Weak topical words that also occur in normal articles discussing paywalls. */
 const WEAK_PAYWALL_MARKERS = /(paywall|members only|subscription required|subscriber[- ]only)/i
 
-/** Structural login/paywall HTML cues (password inputs, auth forms, login/subscribe CTAs). */
-const AUTH_STRUCTURE_MARKERS =
-  /(<input\b[^>]*\btype\s*=\s*["']?password["']?|<form\b[^>]*\b(?:login|log-in|signin|sign-in|auth|subscribe|paywall)\b|<a\b[^>]*\bhref\s*=\s*["'][^"']*\b(?:login|log-in|signin|sign-in|subscribe|paywall)\b|<(?:a|button)\b[^>]*>(?:\s*<[^>]+>\s*)*(?:sign[ -]?in|log[ -]?in|subscribe|登录|立即登录|订阅)(?:\s*<[^>]+>\s*)*<\/(?:a|button)>)/i
+/** Strong structural login/paywall HTML forms (password inputs or auth forms). */
+const AUTH_FORM_MARKERS =
+  /(<input\b[^>]*\btype\s*=\s*["']?password["']?|<form\b[^>]*\b(?:login|log-in|signin|sign-in|auth|subscribe|paywall)\b)/i
+
+/**
+ * Auth/subscribe CTA links or buttons outside site-wide navigation chrome.
+ * Uses linear-time `\s*(?:<[^>]+>\s*)*` (never `(?:\s*<[^>]+>\s*)*`, which
+ * exhibits exponential ReDoS backtracking on space-separated nested tags) and
+ * terminates href segments at `/`, `?`, `#`, or the closing quote so bare
+ * `/login` and `/subscribe` links match while `/blog/paywall-economics` does not.
+ */
+const MAIN_AUTH_CTA_MARKERS =
+  /(<a\b[^>]*\bhref\s*=\s*["'][^"']*\/(?:login|log-in|signin|sign-in|subscribe|paywall)(?=[/?#"'])[^"']*["']|<(?:a|button)\b[^>]*>\s*(?:<[^>]+>\s*)*(?:sign[ -]?in|log[ -]?in|subscribe|登录|立即登录|订阅)\s*(?:<[^>]+>\s*)*<\/(?:a|button)>)/i
+
+const CHROME_TAGS = new Set(["script", "style", "noscript", "header", "nav", "footer", "aside"])
+const RAW_TEXT_TAGS = new Set(["script", "style", "noscript"])
+
+/**
+ * Linear-time, nesting-aware removal of site-wide chrome and non-content tags
+ * (`script`, `style`, `noscript`, `header`, `nav`, `footer`, `aside`), so
+ * navbar "Sign in" links, footer newsletter forms, nested headers, and
+ * `<script>` templates cannot mimic a login/paywall gate.
+ */
+function stripChromeHtml(html: string): string {
+  const tagRe = /<(\/?)([a-z][a-z0-9-]*)\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi
+  const stack: string[] = []
+  let out = ""
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = tagRe.exec(html)) !== null) {
+    const isClose = match[1] === "/"
+    const tag = match[2].toLowerCase()
+    const raw = match[0]
+    if (!CHROME_TAGS.has(tag)) continue
+    if (!isClose) {
+      if (raw.endsWith("/>")) continue
+      if (stack.length === 0) out += html.slice(lastIndex, match.index)
+      if (RAW_TEXT_TAGS.has(tag)) {
+        // HTML5 raw-text elements end at the first matching `</tag>` regardless
+        // of quotes or `<header>` substrings inside JS/CSS content.
+        const closeRe = new RegExp(`<\\/${tag}\\s*>`, "gi")
+        closeRe.lastIndex = tagRe.lastIndex
+        const closeMatch = closeRe.exec(html)
+        if (!closeMatch) {
+          return stack.length === 0 ? `${out} ` : out
+        }
+        tagRe.lastIndex = closeRe.lastIndex
+        if (stack.length === 0) {
+          out += " "
+          lastIndex = tagRe.lastIndex
+        }
+        continue
+      }
+      stack.push(tag)
+    } else {
+      const idx = stack.lastIndexOf(tag)
+      if (idx >= 0) {
+        stack.length = idx
+        if (stack.length === 0) {
+          out += " "
+          lastIndex = tagRe.lastIndex
+        }
+      }
+    }
+  }
+  if (stack.length === 0) out += html.slice(lastIndex)
+  return out
+}
+
+function hasAuthWallStructure(rawHtml: string): boolean {
+  const mainHtml = stripChromeHtml(rawHtml)
+  return AUTH_FORM_MARKERS.test(mainHtml) || MAIN_AUTH_CTA_MARKERS.test(mainHtml)
+}
 
 function isAuthWallPage(text: string, rawHtml: string): boolean {
-  if (text.length >= MIN_LOCAL_EXTRACT) return false
-  const hasAuthStructure = AUTH_STRUCTURE_MARKERS.test(rawHtml)
-  const hasArticleTag = /<article\b/i.test(rawHtml)
+  if (!text || text.length >= MIN_LOCAL_EXTRACT) return false
+  const mainHtml = stripChromeHtml(rawHtml)
+  const hasAuthForm = AUTH_FORM_MARKERS.test(mainHtml)
+  const hasMainAuthCta = MAIN_AUTH_CTA_MARKERS.test(mainHtml)
+  const hasArticleTag = /<article\b/i.test(mainHtml)
   if (AUTH_GATE_PHRASES.test(text)) {
-    // Either paired with a real auth form/CTA, or a bare gate stub with no article prose.
-    return hasAuthStructure || (!hasArticleTag && text.length <= 80)
+    // Either paired with a real auth form/main-body CTA, or a bare gate stub with no article prose.
+    return hasAuthForm || hasMainAuthCta || (!hasArticleTag && text.length <= 80)
   }
-  // Topical words like "paywall" or "members only" need structural gate evidence
-  // so short public articles discussing paywalls are never misclassified.
-  if (WEAK_PAYWALL_MARKERS.test(text || rawHtml)) {
-    return hasAuthStructure
+  // Topical words like "paywall" or "members only" need an actual auth form or a
+  // non-chrome main-body gate CTA (header/nav/footer/script are already stripped),
+  // so short public articles discussing paywalls are never misclassified while
+  // real paywall stubs inside `<article>` with an inline Subscribe/Sign-in CTA are caught.
+  if (WEAK_PAYWALL_MARKERS.test(text)) {
+    return hasAuthForm || hasMainAuthCta
   }
   return false
 }
@@ -328,7 +403,7 @@ function classifyOriginStatus(status: number, body: string): ReadFailureClass | 
     if (
       status === 403 &&
       (AUTH_GATE_PHRASES.test(body) ||
-        (WEAK_PAYWALL_MARKERS.test(body) && AUTH_STRUCTURE_MARKERS.test(body)))
+        (WEAK_PAYWALL_MARKERS.test(body) && hasAuthWallStructure(body)))
     ) {
       return "auth-required"
     }
@@ -476,7 +551,9 @@ function shapeWindow(
     ...(extras.extraWarnings ?? []),
     ...(extras.cacheBypass ? [extras.cacheBypass] : []),
   ]
-  const redirected = Boolean(rep.finalUrl && rep.requestedUrl && rep.finalUrl !== rep.requestedUrl)
+  const redirected = Boolean(
+    rep.finalUrl && rep.requestedUrl && !sameNormalizedUrl(rep.finalUrl, rep.requestedUrl)
+  )
   return {
     ok: rep.ok,
     status: rep.status,
@@ -913,7 +990,8 @@ async function runRead(
       question,
       originFailure?.status,
       scopeChanged,
-      scopeChangedResult
+      scopeChangedResult,
+      cancelledResult
     )
   } else if (terminal || originFailure?.http) {
     rep = finishTerminal((terminal ?? originFailure!.http)!, resolved, policy.distillation)
@@ -955,7 +1033,7 @@ async function runRead(
     }
   }
   const extraWarnings: string[] = []
-  if (isPagedContinuation && cacheable && !expectedSnapshot) {
+  if (isPagedContinuation && !expectedSnapshot) {
     extraWarnings.push(
       "snapshot-unverified: cache missed while paging with offset; pass snapshotId or re-read from offset 0 to verify continuity"
     )
@@ -1000,11 +1078,17 @@ async function runStage(
           }
           break
         }
-        const scraped = await readPlatform(resolved.url, fetchImpl, attempt.signal, byteCeiling)
+        const scraped = await readPlatform(resolved.url, fetchImpl, attempt.signal, byteCeiling, {
+          transportManualRedirects: deps.transportManualRedirects,
+        })
         if (!scraped.ok) {
           let failure: ReadFailureClass
           if (scraped.reason === "too-large") {
             failure = "too-large"
+          } else if (scraped.reason === "blocked") {
+            failure = "blocked"
+          } else if (scraped.reason === "unsupported-content") {
+            failure = "unsupported-content"
           } else if (scraped.reason === "timeout") {
             failure = "attempt-timeout"
           } else if (scraped.reason === "network") {
@@ -1061,7 +1145,9 @@ async function runStage(
         break
       }
       case "jina": {
-        const jina = await readViaJina(resolved.url, fetchImpl, attempt.signal, byteCeiling)
+        const jina = await readViaJina(resolved.url, fetchImpl, attempt.signal, byteCeiling, {
+          transportManualRedirects: deps.transportManualRedirects,
+        })
         if (!jina.ok) {
           outcome = {
             kind: "failure",
@@ -1069,13 +1155,17 @@ async function runStage(
             failure:
               jina.error === "too_large"
                 ? "too-large"
-                : jina.error === "timeout"
-                  ? "attempt-timeout"
-                  : jina.status === 429
-                    ? "vendor-rate-limit"
-                    : jina.error === "empty_content"
-                      ? "thin"
-                      : "vendor-error",
+                : jina.error.startsWith("blocked_redirect")
+                  ? "blocked"
+                  : jina.error === "unsupported_content"
+                    ? "unsupported-content"
+                    : jina.error === "timeout"
+                      ? "attempt-timeout"
+                      : jina.status === 429
+                        ? "vendor-rate-limit"
+                        : jina.error === "empty_content"
+                          ? "thin"
+                          : "vendor-error",
             detail: boundedDetail(jina.error),
             ...(jina.status !== undefined
               ? { status: jina.status, statusSource: "reader-service" as const }
@@ -1100,6 +1190,7 @@ async function runStage(
           source: "jina",
           text: jina.result.markdown,
           ...(jina.result.title ? { title: jina.result.title } : {}),
+          ...(jina.result.finalUrl ? { finalUrl: jina.result.finalUrl } : {}),
           contentType: "text/markdown",
           status: jina.status,
           statusSource: "reader-service",
@@ -1237,7 +1328,7 @@ async function fetchDirectGuarded(
     }
     const location = res.status >= 300 && res.status < 400 ? res.headers?.get?.("location") : null
     if (!location) {
-      if (res.url && res.url !== url) {
+      if (res.url && !sameNormalizedUrl(res.url, url)) {
         if (deps.transportManualRedirects === false && deps.allowPrivateHosts !== true) {
           await res.body?.cancel?.().catch(() => {})
           return blockedRedirect(
@@ -1260,16 +1351,16 @@ async function fetchDirectGuarded(
     } catch {
       return blockedRedirect("redirect to an invalid URL")
     }
+    if (isCredentialedUrl(next)) {
+      return blockedRedirect("redirect to a credentialed URL")
+    }
     if (!redirectAllowed(next.toString(), deps)) {
       return blockedRedirect(`redirected to a blocked target: ${next.toString()}`)
     }
-    // Credentials the caller addressed to one origin never follow to another.
+    // Credentials, API-key headers, Host and Referer addressed to one origin
+    // never follow a redirect to another origin.
     if (next.origin !== new URL(url).origin) {
-      hopHeaders = Object.fromEntries(
-        Object.entries(hopHeaders).filter(
-          ([name]) => !/^(authorization|cookie|proxy-authorization)$/i.test(name)
-        )
-      )
+      hopHeaders = stripCrossOriginHeaders(hopHeaders)
     }
     // Fetch Standard §4.4 (HTTP-redirect fetch):
     // - 301 / 302 rewrite POST → GET (HEAD and other methods stay as-is)
@@ -1283,7 +1374,10 @@ async function fetchDirectGuarded(
       body = undefined
       hopHeaders = Object.fromEntries(
         Object.entries(hopHeaders).filter(
-          ([name]) => !/^(content-length|content-type)$/i.test(name)
+          ([name]) =>
+            !/^(content-length|content-type|content-encoding|content-language|content-location|transfer-encoding)$/i.test(
+              name
+            )
         )
       )
     }
@@ -1631,10 +1725,12 @@ async function finishContent(
   question: string | undefined,
   originStatus: number | undefined,
   scopeChanged: () => boolean,
-  scopeChangedResult: () => ReaderFailureResult
+  scopeChangedResult: () => ReaderFailureResult,
+  cancelledResult: () => ReaderFailureResult
 ): Promise<ReadRepresentation | ReaderFailureResult> {
   const mode = deps.policy.distillation
-  const effectiveUrl = content.finalUrl ?? resolved.url
+  const redirected = Boolean(content.finalUrl && !sameNormalizedUrl(content.finalUrl, resolved.url))
+  const effectiveUrl = redirected ? content.finalUrl! : resolved.url
   const base: ReadRepresentation = {
     ok: true,
     status: content.status,
@@ -1645,7 +1741,7 @@ async function finishContent(
       : {}),
     url: effectiveUrl,
     requestedUrl: resolved.url,
-    ...(effectiveUrl !== resolved.url ? { finalUrl: effectiveUrl } : {}),
+    ...(redirected ? { finalUrl: effectiveUrl } : {}),
     contentType: content.contentType,
     ...(content.encoding ? { encoding: content.encoding } : {}),
     reader: content.reader,
@@ -1655,7 +1751,17 @@ async function finishContent(
   }
   const text = content.text.trim()
   if (!question) return { ...base, text, ...(mode === "off" ? {} : { distilled: false }) }
-  return distill(base, text, question, mode, deps, signal, scopeChanged, scopeChangedResult)
+  return distill(
+    base,
+    text,
+    question,
+    mode,
+    deps,
+    signal,
+    scopeChanged,
+    scopeChangedResult,
+    cancelledResult
+  )
 }
 
 async function distill(
@@ -1666,7 +1772,8 @@ async function distill(
   deps: ReaderHostDeps,
   signal: AbortSignal,
   scopeChanged: () => boolean,
-  scopeChangedResult: () => ReaderFailureResult
+  scopeChangedResult: () => ReaderFailureResult,
+  cancelledResult: () => ReaderFailureResult
 ): Promise<ReadRepresentation | ReaderFailureResult> {
   const required = mode === "required"
   if (!text) return { ...base, text, distilled: false }
@@ -1687,18 +1794,29 @@ async function distill(
     }
   }
   try {
-    let focused: string
-    let coverage: DistillationCoverage | undefined
-    if (deps.summarize.distillWithCoverage) {
-      const result = await deps.summarize.distillWithCoverage(text, question, signal)
-      focused = (result.text ?? "").trim()
-      coverage = result.coverage
-    } else {
-      focused = ((await deps.summarize(text, question, signal)) ?? "").trim()
+    const summarizePromise: Promise<{ text: string; coverage?: DistillationCoverage }> = deps
+      .summarize.distillWithCoverage
+      ? deps.summarize.distillWithCoverage(text, question, signal)
+      : deps.summarize(text, question, signal).then((out) => ({ text: out }))
+    // Suppress unhandled rejections if the signal fires before a hung model settles.
+    summarizePromise.catch(() => {})
+    let onSignalAbort: (() => void) | undefined
+    const signalAborted = new Promise<never>((_resolve, reject) => {
+      onSignalAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"))
+      if (signal.aborted) onSignalAbort()
+      else signal.addEventListener("abort", onSignalAbort, { once: true })
+    })
+    let result: { text: string; coverage?: DistillationCoverage }
+    try {
+      result = await Promise.race([summarizePromise, signalAborted])
+    } finally {
+      if (onSignalAbort) signal.removeEventListener("abort", onSignalAbort)
     }
+    const focused = (result.text ?? "").trim()
+    const coverage = result.coverage
     if (scopeChanged()) return scopeChangedResult()
     if (signal.aborted) {
-      return fail("execution-failed", "cancelled", "web_fetch was cancelled")
+      return cancelledResult()
     }
     if (focused) {
       return {
@@ -1718,7 +1836,7 @@ async function distill(
     return { ...base, text, distilled: false, warnings: ["distillation-failed: empty extraction"] }
   } catch (error) {
     if (scopeChanged()) return scopeChangedResult()
-    if (signal.aborted) return fail("execution-failed", "cancelled", "web_fetch was cancelled")
+    if (signal.aborted) return cancelledResult()
     if (required) {
       return fail(
         "execution-failed",
@@ -1744,11 +1862,12 @@ function finishTerminal(
   if (outcome.kind === "failure") {
     return failureToResult(outcome, [outcome.reader])
   }
-  const effectiveUrl = outcome.finalUrl ?? resolved.url
+  const redirected = Boolean(outcome.finalUrl && !sameNormalizedUrl(outcome.finalUrl, resolved.url))
+  const effectiveUrl = redirected ? outcome.finalUrl! : resolved.url
   const urlFields = {
     url: effectiveUrl,
     requestedUrl: resolved.url,
-    ...(effectiveUrl !== resolved.url ? { finalUrl: effectiveUrl } : {}),
+    ...(redirected ? { finalUrl: effectiveUrl } : {}),
   }
   if (outcome.kind === "binary") {
     if (mode === "required") {

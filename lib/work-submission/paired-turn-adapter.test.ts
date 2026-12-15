@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   closeSession: jest.fn(async () => {}),
@@ -8,7 +8,7 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
 }))
 import { webcrypto } from "node:crypto"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { getWorkSubmission } from "@/lib/db/work-submissions"
 import {
   clearActiveRuntimeTargetContext,
@@ -55,9 +55,9 @@ function request(overrides: Record<string, unknown> = {}): Record<string, unknow
   }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   heartbeat.mockClear()
   setActiveRuntimeTargetContext("account-1", "target-1")
   await getDb().sessions.put({

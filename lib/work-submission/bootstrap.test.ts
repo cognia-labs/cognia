@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 import { startHeadlessWorkOutbox, startRendererWorkOutbox } from "./bootstrap"
 
@@ -15,10 +15,10 @@ jest.mock("./terminal-events", () => ({
 }))
 
 describe("work outbox bootstrap", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    jest.useFakeTimers()
+    await restoreDb()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     stopTerminalEvents.mockClear()
   }, 30_000)
 

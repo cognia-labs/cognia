@@ -165,3 +165,19 @@ it("knows a webview resource URI when it sees one", () => {
   expect(isWebviewResource(undefined)).toBe(false)
   expect(bytesToBase64(new Uint8Array(70_000).fill(65))).toBe(btoa("A".repeat(70_000)))
 })
+
+it("keeps sprite fragments, imported dollars and script MIME parameters", async () => {
+  const css = '.x{content:"$&$$"}'
+  const read = files({
+    [R("/i.svg")]: ["image/svg+xml", "icons"],
+    [R("/x.css")]: ["text/css", css],
+  })
+  const html = `<style>@import "${R("/x.css")}";</style><svg><use href="${R("/i.svg")}#arrow"/></svg><script type="text/javascript;charset=utf-8">run()</script>`
+  const { doc, prepared } = await prepare(html, read)
+  expect(doc.querySelector("use")?.getAttribute("href")).toBe(
+    `data:image/svg+xml;base64,${base64("icons")}#arrow`
+  )
+  expect(doc.head.textContent).toContain(css)
+  expect(prepared.scripts).toEqual([expect.objectContaining({ code: "run()" })])
+  expect((await prepare(html, read, false)).doc.querySelector("script[type]")).toBeNull()
+})

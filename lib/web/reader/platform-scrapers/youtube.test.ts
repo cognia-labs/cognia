@@ -157,6 +157,22 @@ describe("scrapeYouTube", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
+  it("does not report synthetic &hl=en as a redirect on normal watch URLs, while canonicalizing youtu.be", async () => {
+    const fetchImpl = jest.fn(
+      async (url: string) => Object.assign(res(watchHtml), { url }) as unknown as Response
+    )
+    const watchOut = await readYouTube(
+      "https://www.youtube.com/watch?v=abc",
+      fetchImpl as unknown as typeof fetch
+    )
+    expect(watchOut.ok).toBe(true)
+    if (watchOut.ok) expect(watchOut.finalUrl).toBeUndefined()
+
+    const shortOut = await readYouTube("https://youtu.be/abc", fetchImpl as unknown as typeof fetch)
+    expect(shortOut.ok).toBe(true)
+    if (shortOut.ok) expect(shortOut.finalUrl).toBe("https://www.youtube.com/watch?v=abc")
+  })
+
   it("returns null when the URL has no video id", async () => {
     const fetchImpl = jest.fn(async () => res(watchHtml))
     expect(

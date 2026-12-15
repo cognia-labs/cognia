@@ -69,7 +69,8 @@ export async function readX(
   url: string,
   fetchImpl: ReaderFetch,
   signal?: AbortSignal,
-  byteCeiling: number = RESPONSE_BYTE_CEILING
+  byteCeiling: number = RESPONSE_BYTE_CEILING,
+  options: { transportManualRedirects?: boolean } = {}
 ): Promise<PlatformReadOutcome> {
   const id = extractTweetId(url)
   if (!id) {
@@ -84,6 +85,7 @@ export async function readX(
     headers: { Accept: "application/json" },
     signal,
     byteCeiling,
+    transportManualRedirects: options.transportManualRedirects,
     statusSource: "reader-service",
     label: "FxTwitter",
   })

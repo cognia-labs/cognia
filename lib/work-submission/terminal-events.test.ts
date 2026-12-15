@@ -717,12 +717,12 @@ it("frees a member's queued tool-less turns when the sidecar exits", async () =>
 })
 
 it("persists marked assistant and tool-bearing output on the headless HostState event path", async () => {
-  const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+  const { createRecreatedDbTestFixture } = await import("@/lib/db/test-fixture")
   const { getDb } = await import("@/lib/db/schema")
   const { startToolExecutionRun, bindToolCallRun, LOCAL_PERSON_RUN } =
     await import("@/lib/execution/acting-authority")
   const { admitPersonalCredential } = await import("@/lib/execution/personal-credential")
-  const fixture = createDbTestFixture()
+  const fixture = createRecreatedDbTestFixture()
   await fixture.initialize()
   let stop = () => {}
   try {

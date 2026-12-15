@@ -506,6 +506,19 @@ describe("getPlugin memoisation", () => {
 // =============================================================================
 
 describe("commitGraph", () => {
+  it("reports a committed dependency whose runtime did not resume", async () => {
+    const deps = stagingDeps(["b.dep", "a.root"])
+    deps.commit.mockResolvedValueOnce({
+      ...deps.committed("b.dep"),
+      activationError: "not trusted",
+    })
+    const graph = await stageGraph(plan(["b.dep", "a.root"]), deps)
+    expect(await commitGraph(graph, deps)).toMatchObject([
+      { id: "b.dep", activationError: "not trusted" },
+      { id: "a.root" },
+    ])
+    expect(deps.revert).not.toHaveBeenCalled()
+  })
   it("dep_failure_rolls_back_entire_graph", async () => {
     // The root's own commit fails after both dependencies are already on disk.
     // Leaving them behind would strand two extensions the user never chose to

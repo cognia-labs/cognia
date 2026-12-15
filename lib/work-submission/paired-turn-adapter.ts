@@ -346,7 +346,7 @@ export async function admitPairedChatTurn(
     bindToolCallRun(sessionId, runId, runId, options.execution?.identity?.attemptId, {
       builtinRuntime: true,
     })
-    const { prepareTranscriptRuntimeSend } = await import("@/hooks/chat/agent-chat-send-options")
+    const { prepareTranscriptRuntimeSend } = await import("@/lib/chat/transcript/runtime-send")
     const { withTranscriptRuntimeLock } = await import("@/lib/chat/transcript/revision-events")
     const prepared = await withTranscriptRuntimeLock(sessionId, async () => {
       if (externalRoute) {

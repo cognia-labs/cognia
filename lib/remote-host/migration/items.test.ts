@@ -1,6 +1,8 @@
 /** @jest-environment jsdom */
 
 import "fake-indexeddb/auto"
+import { readFileSync } from "node:fs"
+import Ajv from "ajv/dist/2020"
 
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
@@ -231,8 +233,10 @@ describe("portableScheduledTask", () => {
       trigger: { type: "once", runAt: "2030-01-01T09:00:00.000Z" },
       endAt: "2031-01-01T00:00:00.000Z",
       createdAt: "2029-01-01T00:00:00.000Z",
+      lastRunAt: "2029-01-01T09:00:00.000Z",
+      runCount: 3,
     })
-    for (const field of ["promotion", "owner", "provenance", "nextRunAt", "lastRunAt"]) {
+    for (const field of ["promotion", "owner", "provenance", "nextRunAt"]) {
       expect(portable).not.toHaveProperty(field)
     }
   })
@@ -402,6 +406,27 @@ describe("armOnHost", () => {
 })
 
 describe("removeFromHost and remoteStatus", () => {
+  it("sends only the journaled counters in a valid device-plane deletion request", async () => {
+    const call = fakeTransport()
+    const expectedRunStats = { runCount: 3, successCount: 2, failureCount: 1 }
+    await removeFromHost("scheduled-task", "task-1", {
+      ...context(call),
+      expectedRunStats: { ...expectedRunStats, lastRunAt: new Date() },
+    })
+    expect(call).toHaveBeenCalledWith("scheduled_task_delete", {
+      taskId: "task-1",
+      adminLease: "lease",
+      confirmStop: true,
+      expectedRunStats,
+    })
+    const [command, payload] = call.mock.calls[0]!
+    const device = JSON.parse(
+      readFileSync("crates/cognia-headless-contract/assets/device-plane-overrides.json", "utf8")
+    )
+    const validate = new Ajv({ strict: false }).compile(device.commands[command].inputSchema)
+    expect(validate(payload)).toBe(true)
+  })
+
   it("removes each kind through its own command", async () => {
     const call = fakeTransport()
     const ctx = { transport: { call } as never, adminLease: "lease", operationId: OP }
@@ -413,7 +438,11 @@ describe("removeFromHost and remoteStatus", () => {
       "bot_installation_mutate",
       "adapter_instance_mutate",
     ])
-    expect(call.mock.calls[0]![1]).toEqual({ taskId: "task-1", adminLease: "lease" })
+    expect(call.mock.calls[0]![1]).toEqual({
+      taskId: "task-1",
+      confirmStop: true,
+      adminLease: "lease",
+    })
     expect(call.mock.calls[1]![1]).toMatchObject({
       operation: "uninstall",
       installationId: "boti_x",
@@ -651,6 +680,26 @@ describe("checkItem", () => {
 })
 
 describe("setLocalOwner", () => {
+  it("passes the take-back identity to the primary and companion scheduler writes", async () => {
+    const runStats = { runCount: 3, successCount: 2, failureCount: 1 }
+    const companion = {
+      kind: "scheduled-task" as const,
+      id: "d1",
+      label: "D",
+      localStatus: "active",
+    }
+    await setLocalOwner("scheduled-task", "task-1", undefined, "active", undefined, OP)
+    await setCompanionOwner(companion, undefined, undefined, runStats, OP)
+    expect(mockSetTaskOwner).toHaveBeenCalledWith("task-1", undefined, {
+      status: "active",
+      takeBackOperationId: OP,
+    })
+    expect(mockSetTaskOwner).toHaveBeenCalledWith("d1", undefined, {
+      runStats,
+      takeBackOperationId: OP,
+    })
+  })
+
   it("writes a task's owner through the scheduler, with the status to restore", async () => {
     await setLocalOwner("scheduled-task", "task-1", undefined, "active")
     expect(mockSetTaskOwner).toHaveBeenCalledWith("task-1", undefined, { status: "active" })
@@ -715,7 +764,8 @@ describe("a connector's chat schedules", () => {
     mockGetTask.mockImplementation(async (id) => (id === "d1" ? digest("d1") : undefined))
     const call = fakeTransport({
       scheduled_task_import: () => ({ imported: 1 }),
-      scheduled_task_get: (args) => (args.taskId === "d1" ? { status: "paused" } : null),
+      scheduled_task_get: (args) =>
+        args.taskId === "d1" ? task({ id: "d1", status: "paused" }) : null,
     })
     const companion = {
       kind: "scheduled-task" as const,
@@ -734,6 +784,12 @@ describe("a connector's chat schedules", () => {
 
     await setCompanionOwner(companion, undefined, "paused")
     expect(mockSetTaskOwner).toHaveBeenCalledWith("d1", undefined, { status: "paused" })
+    const runStats = { runCount: 6, successCount: 5, failureCount: 1 }
+    await setCompanionOwner(companion, undefined, "paused", runStats)
+    expect(mockSetTaskOwner).toHaveBeenLastCalledWith("d1", undefined, {
+      status: "paused",
+      runStats,
+    })
 
     call.mockClear()
     await armCompanionOnHost(companion, context(call))
@@ -747,6 +803,12 @@ describe("a connector's chat schedules", () => {
     expect(await removeCompanionFromHost(companion, context(call))).toBe("paused")
     expect(await removeCompanionFromHost({ ...companion, id: "d9" }, context(call))).toBeNull()
     expect(call.mock.calls.filter(([name]) => name === "scheduled_task_delete")).toHaveLength(1)
+    expect(call).toHaveBeenCalledWith(
+      "scheduled_task_delete",
+      expect.objectContaining({
+        expectedRunStats: { runCount: 3, successCount: 3, failureCount: 0 },
+      })
+    )
   })
 })
 

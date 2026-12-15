@@ -21,11 +21,13 @@ export async function readWeChat(
   url: string,
   fetchImpl: ReaderFetch,
   signal?: AbortSignal,
-  byteCeiling: number = RESPONSE_BYTE_CEILING
+  byteCeiling: number = RESPONSE_BYTE_CEILING,
+  options: { transportManualRedirects?: boolean } = {}
 ): Promise<PlatformReadOutcome> {
   const page = await readBoundedPlatformText(url, fetchImpl, {
     signal,
     byteCeiling,
+    transportManualRedirects: options.transportManualRedirects,
     statusSource: "origin",
     label: "WeChat",
   })

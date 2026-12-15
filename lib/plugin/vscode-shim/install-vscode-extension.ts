@@ -136,6 +136,8 @@ export class VscodeExtensionsUnavailableError extends Error {
 /** One committed extension, and the way to take it back. */
 export interface VscodeExtensionCommit {
   row: PluginRow
+  /** The package committed, but restoring its previous runtime state failed. */
+  activationError?: string
   /**
    * Undo this commit: a fresh install is removed (row first, then the
    * directory), a replaced one gets its previous package, row, store entry,
@@ -324,16 +326,18 @@ export async function commitVscodeExtension(
       throw error
     }
 
+    let activationError: string | undefined
     try {
       await restoreRuntimeState(manager, id, resume, "vscode-install")
     } catch (error) {
       // The new package is installed and recorded; only its restart failed.
       // Report it without calling the install a failure.
+      activationError = messageOf(error)
       dispatchPluginError({
         pluginId: id,
         pluginName: adapted.manifest.name,
         stage: "activation",
-        message: messageOf(error),
+        message: activationError,
         severity: "warning",
         recoverable: true,
       })
@@ -341,6 +345,7 @@ export async function commitVscodeExtension(
 
     return {
       row,
+      activationError,
       revert: () => revertCommit(manager, id, row.path, replaced, resume),
     }
   } finally {
@@ -450,7 +455,7 @@ export function vscodeInstallOrigin(
 export async function installVscodeExtensionFromBytes(input: {
   bytes: Uint8Array
   source: VsCodeExtensionBlock["source"]
-}): Promise<{ row: PluginRow; prepared: PreparedVscodeExtension }> {
+}): Promise<{ row: PluginRow; prepared: PreparedVscodeExtension; activationError?: string }> {
   const prepared = await prepareVscodeExtension(input.bytes, input.source)
   if (prepared.adapted.warnings.length > 0) {
     loggers.plugin.warn("VS Code manifest adapted with warnings", {
@@ -458,8 +463,8 @@ export async function installVscodeExtensionFromBytes(input: {
       warnings: prepared.adapted.warnings,
     })
   }
-  const { row } = await commitVscodeExtension(prepared)
-  return { row, prepared }
+  const { row, activationError } = await commitVscodeExtension(prepared)
+  return { row, prepared, activationError }
 }
 
 /**

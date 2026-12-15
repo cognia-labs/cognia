@@ -122,6 +122,8 @@ export interface MigrationPreflight {
   notes: MigrationNote[]
   /** Plugins the host needs before this item can run there, with the version this machine has. */
   plugins: { pluginId: string; version: string }[]
+  /** Items earlier in this same batch whose successful migration cleared `depends-on` blockers. */
+  batchDependencies?: MigrationItemRef[]
   checkedAt: number
 }
 

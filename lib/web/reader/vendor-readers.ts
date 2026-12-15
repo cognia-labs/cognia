@@ -128,7 +128,7 @@ export async function readWithVendor(
             outcome.error.error
           )
         }
-        return content(reader, outcome.markdown, outcome.title)
+        return content(reader, outcome.markdown, outcome.title, outcome.finalUrl)
       }
     }
   } catch (error) {
@@ -140,13 +140,19 @@ export async function readWithVendor(
   }
 }
 
-function content(reader: CredentialedWebReaderId, text: string, title?: string): StageOutcome {
+function content(
+  reader: CredentialedWebReaderId,
+  text: string,
+  title?: string,
+  finalUrl?: string
+): StageOutcome {
   return {
     kind: "content",
     reader,
     source: reader,
     text,
     ...(title ? { title } : {}),
+    ...(finalUrl ? { finalUrl } : {}),
     contentType: "text/markdown",
     status: 200,
     statusSource: "reader-service",

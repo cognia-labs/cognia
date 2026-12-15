@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { webcrypto } from "node:crypto"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { getWorkSubmission } from "@/lib/db/work-submissions"
 
 import { acceptWorkSubmission, bindWorkExecutionContext } from "./service"
@@ -82,10 +82,11 @@ async function seedReplayableSubmission(
   return (await getWorkSubmission("submission-1"))!
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
+
 describe("stored chat dispatch", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+  beforeEach(() => {
     mockSendPrompt.mockReset().mockResolvedValue(undefined)
     mockAbortRouterFusionSend.mockClear()
   }, 30_000)
@@ -354,8 +355,6 @@ describe("stored chat dispatch", () => {
 })
 
 it("parks stale frozen transcript replay instead of dispatching current history", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   const row = await seedReplayableSubmission({ transcriptInvalidationId: "generation-1" })
   mockSendPrompt.mockRejectedValueOnce(
     new TranscriptRuntimeRecoveryError("frozen_transcript_generation_mismatch")

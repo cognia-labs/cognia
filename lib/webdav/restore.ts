@@ -97,6 +97,14 @@ export async function restoreFromWebDav(opts: RestoreOptions): Promise<RestoreFr
   return result
 }
 
+function parseBackupJson(raw: string, message: string): unknown {
+  try {
+    return JSON.parse(raw)
+  } catch {
+    throw new Error(message)
+  }
+}
+
 /** Shared trust boundary for WebDAV and contributed destinations. */
 export async function restoreBackupCiphertext(
   raw: string,
@@ -104,13 +112,15 @@ export async function restoreBackupCiphertext(
   assertActive: () => void = () => undefined
 ): Promise<RestoreFromWebDavResult> {
   assertActive()
-  const parsed = JSON.parse(raw)
+  const parsed = parseBackupJson(raw, "Remote snapshot is not an encrypted backup.")
   if (!isEncryptedEnvelope(parsed)) {
     throw new Error("Remote snapshot is not an encrypted backup.")
   }
   const plaintext = await decryptBackupPackage(parsed, opts.passphrase)
   assertActive()
-  const pkg = await migrateEnvelope(JSON.parse(plaintext))
+  const pkg = await migrateEnvelope(
+    parseBackupJson(plaintext, "Decrypted backup is not valid JSON.")
+  )
   assertActive()
 
   opts.onImportStart?.()

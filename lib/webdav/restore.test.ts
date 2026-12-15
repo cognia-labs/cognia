@@ -163,3 +163,11 @@ it("shares decrypt, validation and import for contributed ciphertext, and checks
   ).rejects.toMatchObject({ name: "AbortError" })
   expect(applyMock).not.toHaveBeenCalled()
 })
+
+it("reports invalid remote and decrypted JSON before import", async () => {
+  const options = { passphrase: "p", mergeStrategy: "skip" as const }
+  await expect(restoreBackupCiphertext("bad", options)).rejects.toThrow("Remote snapshot")
+  decryptMock.mockResolvedValueOnce("bad")
+  await expect(restoreBackupCiphertext("{}", options)).rejects.toThrow("Decrypted backup")
+  expect(applyMock).not.toHaveBeenCalled()
+})

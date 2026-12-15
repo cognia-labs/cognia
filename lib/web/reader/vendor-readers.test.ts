@@ -64,6 +64,19 @@ describe("readWithVendor", () => {
       statusSource: "reader-service",
       extraction: "markdown",
     })
+
+    // TinyFish returns finalUrl after redirects; preserve it so #21 stays truthful.
+    fetchWithTinyFish.mockResolvedValueOnce({
+      ok: true,
+      title: "Moved",
+      markdown: "# moved",
+      finalUrl: "https://a.example/final",
+    })
+    expect(await readWithVendor("tinyfish", "https://a.example/old", "k", opts())).toMatchObject({
+      kind: "content",
+      reader: "tinyfish",
+      finalUrl: "https://a.example/final",
+    })
   })
 
   it("never treats a per-URL failure as empty success", async () => {

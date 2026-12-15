@@ -1,11 +1,11 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { webcrypto } from "node:crypto"
 
 import { WORK_SUBMISSION_CONTRACT_VERSION } from "@cognia/agent-config-types/work-submission"
 import type { WorkSubmissionIntentV1 } from "@cognia/agent-config-types/work-submission"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
 import { getWorkSubmission, type WorkSubmissionRow } from "@/lib/db/work-submissions"
 
@@ -116,9 +116,9 @@ describe("backoffForAttempt", () => {
 })
 
 describe("runWorkOutboxPass", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     heartbeatDeps = undefined
     startHeartbeatMock.mockClear()
     stopHeartbeatMock.mockClear()
@@ -542,10 +542,10 @@ describe("runWorkOutboxPass", () => {
 })
 
 describe("startWorkOutboxRunner", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    jest.useFakeTimers()
+    await restoreDb()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   }, 30_000)
 
   afterEach(() => {
@@ -614,10 +614,8 @@ describe("startWorkOutboxRunner", () => {
 
 describe("boot replay gate (ADR-0260 §4)", () => {
   const HELD = { allowed: false, reason: "safeBoot" as const }
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  }, 30_000)
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb, 30_000)
   afterEach(() => __resetTopicsForTesting())
 
   // Seeded at NOW, before this test process started: left over.

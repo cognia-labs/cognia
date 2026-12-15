@@ -44,18 +44,21 @@ export async function readPlatform(
   url: string,
   fetchImpl: ReaderFetch,
   signal?: AbortSignal,
-  byteCeiling: number = RESPONSE_BYTE_CEILING
+  byteCeiling: number = RESPONSE_BYTE_CEILING,
+  options: { transportManualRedirects?: boolean } = {}
 ): Promise<PlatformReadOutcome> {
   const host = safeHostname(url)
   if (!host) {
     return { ok: false, reason: "unsupported-site", error: "invalid URL" }
   }
-  if (isHost(host, "mp.weixin.qq.com")) return readWeChat(url, fetchImpl, signal, byteCeiling)
+  if (isHost(host, "mp.weixin.qq.com")) {
+    return readWeChat(url, fetchImpl, signal, byteCeiling, options)
+  }
   if (isHost(host, "x.com") || isHost(host, "twitter.com")) {
-    return readX(url, fetchImpl, signal, byteCeiling)
+    return readX(url, fetchImpl, signal, byteCeiling, options)
   }
   if (isHost(host, "youtube.com") || isHost(host, "youtu.be")) {
-    return readYouTube(url, fetchImpl, signal, byteCeiling)
+    return readYouTube(url, fetchImpl, signal, byteCeiling, options)
   }
   return { ok: false, reason: "unsupported-site", error: "no platform reader handles this host" }
 }

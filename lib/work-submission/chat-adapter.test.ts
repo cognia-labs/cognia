@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { webcrypto } from "node:crypto"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
@@ -90,10 +90,8 @@ describe("acceptChatTurn", () => {
     expect(await claimChatTurnForDispatch(turn.runId, NOW, deps())).toBe("claimed")
     expect(await getDb().workSubmissions.where("runId").equals(turn.runId).count()).toBe(1)
   })
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  }, 30_000)
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb, 30_000)
 
   it("accepts the turn and records the submission", async () => {
     const receipt = await acceptChatTurn(turn, deps())
@@ -335,9 +333,9 @@ describe("acceptChatTurn", () => {
 })
 
 describe("bindChatTurnContext", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptChatTurn(turn, deps())
   }, 30_000)
 
@@ -395,9 +393,9 @@ describe("bindChatTurnContext", () => {
 })
 
 describe("settleChatTurn", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptChatTurn(turn, deps())
   }, 30_000)
 
@@ -508,9 +506,9 @@ describe("settleChatTurn", () => {
 })
 
 describe("markChatTurnStarted", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptChatTurn(turn, deps())
   }, 30_000)
 
@@ -524,9 +522,9 @@ describe("markChatTurnStarted", () => {
 })
 
 describe("claimChatTurnForDispatch", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptChatTurn(turn, deps())
   }, 30_000)
 

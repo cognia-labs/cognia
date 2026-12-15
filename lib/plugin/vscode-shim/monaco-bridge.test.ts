@@ -825,6 +825,17 @@ describe("language configuration and language changes", () => {
     })
   })
 
+  it("keeps the installed config on malformed regexp replacement", () => {
+    const { languageConfigurations } = setup()
+    const config = { extensionId: "ext.a", handle: "keep", language: "go", configuration: {} }
+    setLanguageConfiguration(config)
+    expect(() =>
+      setLanguageConfiguration({ ...config, configuration: { wordPattern: { $regexp: "[" } } })
+    ).not.toThrow()
+    expect(languageConfigurations[0].dispose).not.toHaveBeenCalled()
+    expect(languageConfigurations).toHaveLength(1)
+    disposeLanguageConfiguration("keep")
+  })
   it("applies a configuration, replaces it under the same handle, and disposes it", () => {
     const { languageConfigurations } = setup()
     setLanguageConfiguration({

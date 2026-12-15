@@ -559,6 +559,7 @@ describe("commit transaction (PL03, PL04, PL05)", () => {
 
     await expect(commitVscodeExtension(prepared)).resolves.toMatchObject({
       row: expect.objectContaining({ id: "cognia.hello" }),
+      activationError: "not trusted",
     })
     expect(dispatchPluginError).toHaveBeenCalledWith(
       expect.objectContaining({

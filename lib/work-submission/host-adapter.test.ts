@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { webcrypto } from "node:crypto"
 
 import {
@@ -7,7 +7,7 @@ import {
   type HostStateAction,
 } from "@cognia/agent-config-types/host-state"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   getWorkSubmission,
   getWorkSubmissionBundle,
@@ -102,10 +102,8 @@ describe("id helpers", () => {
 })
 
 describe("acceptHostStateChatTurn", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  }, 30_000)
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb, 30_000)
 
   it.each([true, false])(
     "captures the Host thread parent (retained: %s), ignoring client provenance",
@@ -308,9 +306,9 @@ describe("acceptHostStateChatTurn", () => {
 })
 
 describe("HostState live handoff", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptHostStateChatTurn(action(), deps())
   }, 30_000)
 
@@ -344,8 +342,7 @@ describe("HostState live handoff", () => {
   }, 30_000)
 
   it("adr-0253 g25 freezes the turn's staged uploads by ref and verified hash", async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     const ref = await stagePng("session-1", "a/b\\shot.png")
     const receipt = await acceptHostStateChatTurn(
       action({
@@ -389,9 +386,9 @@ describe("HostState live handoff", () => {
 describe("HostState redrive of an earlier attempt", () => {
   const LATER = NOW + WORK_SUBMISSION_LEASE_TTL_MS + 1
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptHostStateChatTurn(action(), deps())
     // A previous Host claimed and handed the turn off, then died.
     expect(await claimHostStateChatTurnForDispatch("action-1", NOW, deps())).toBe("claimed")
@@ -489,9 +486,9 @@ describe("HostState redrive of an earlier attempt", () => {
 })
 
 describe("after a Host restart (ADR-0253 §7)", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await acceptHostStateChatTurn(action(), deps())
     // The previous Host claimed the turn, handed it off and restarted.
     expect(await claimHostStateChatTurnForDispatch("action-1", NOW, deps())).toBe("claimed")
