@@ -103,6 +103,7 @@ each decided again inside the store's lock or transaction.
 | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `DELETE W/members/me` (`?successorUserId=`)                                           | `leave_workspace → leave_workspace`                                                 | any seat holder whose grant reaches `W`                                       | 404 no seat; 409 `last_maintainer` (no other org-member maintainer, no successor); 409 `successor_ineligible`                  |
 | `GET /v1/orgs/{org_id}/members`                                                       | `list_org_roster → org_roster, owned_session_counts, list_ownerless_sessions`       | org owner or admin with an org-wide grant                                     | 403 anybody else, a workspace-scoped grant included                                                                            |
+| `PUT /v1/orgs/{org_id}/members/{user_id}/pause`                                       | `put_member_pause → set_org_member_paused`                                          | org owner for admins and members, admin for members                           | 400 blank reason, 403 self or owner, 404 no organization member, 409 `directory_paused`                                        |
 | `PUT W/members/{user_id}/expiry`                                                      | `set_workspace_seat_expiry → set_workspace_seat_expiry`                             | `workspace.members.manage`; a maintainer's seat only by an org owner or admin | 400 past or beyond 366 days; 403; 404 no seat                                                                                  |
 | seat-expiry sweeper (every 60 s)                                                      | `seat_expiry::sweep_lapsed_seats → lapsed_seats, expire_workspace_seat`             | the server                                                                    | a seat renewed before its removal is kept (end re-checked under the lock)                                                      |
 | `POST /v1/invitations/accept`, `POST /v1/orgs/{org_id}/invitations/accept` (targeted) | `check_invitation_recipient → LogtoManagement::get_user_primary_email`              | the invitation's recipient only                                               | 409 `recipient_mismatch` before the token is spent                                                                             |
@@ -110,3 +111,107 @@ each decided again inside the store's lock or transaction.
 | `PATCH W` (`name`, `state`, `reason`)                                                 | `change_shared_workspace → change_workspace` (`apply_workspace_change`)             | org owner or admin with an org-wide grant (re-checked on the locked org row)  | 400 nothing to change or blank reason; 403; 404; 409 `workspace_archived` / `workspace_retired` (rename), `invalid_transition` |
 | any write into a workspace that is not `active`                                       | `workspace_refusal` (memory), `pg_workspace_writable` (`FOR SHARE`), admission      | everybody                                                                     | 409 `workspace_archived` / `workspace_retired`; seat removal, leave, sweepers and `ContractOnly` recovery are not refused      |
 | workspace purge sweeper (every 300 s)                                                 | `workspace_purge::sweep_retired_workspaces → purgeable_workspaces, purge_workspace` | the server                                                                    | a workspace restored before its purge is kept (state and `purge_after` re-checked under the row lock)                          |
+
+### Temporary member leave
+
+The people view requests `GET /v1/orgs/{org_id}/members?pausedOnly=true` to
+filter before pagination. A paused row includes `pausedAt` in milliseconds
+and its retained seats. A directory suspension also sets `pausedByDirectory`.
+Only the directory can restore a member it has deactivated.
+
+Send `{"paused":true,"reason":"Leave"}` to the pause route and set `paused`
+to `false` to resume. Repeating the same decision preserves its timestamp
+and adds no duplicate audit record. Pausing withdraws the person's standing
+in this organization. The existing Host stream carries `offboarded` to stop
+current work. The audit records `org.member.paused`. Authorship, organization
+role and workspace seats remain, and seat expiry continues. Shared chat
+memberships end, conversations pass to eligible owners or await handover, and
+outstanding invitations issued by the person are canceled.
+
+Resuming publishes `role_changed` and records `org.member.resumed`. Their
+retained role and unexpired seats become effective again. Chat memberships
+require a new invitation, and transferred conversations keep their new
+owners. Removing the person from the organization clears the retained seats.
+Migration 0030 uses a PostgreSQL 15+ security-invoker view for workspace
+seats so the existing row policies apply to the calling role.
+
+### Rosters and expiry notices
+
+Directory rows with `rosterBatch: true` support `POST /v1/orgs/{org}/workspace-rosters`
+with a JSON array of 1–20 workspace IDs. The response maps each readable ID
+to a roster, including empty rosters. A missing key removes that projection.
+A failed request leaves its rows intact. Only callers with full organization
+management scope see organization roles in the batch. The app publishes
+the open workspace first and uses individual reads with older deployments.
+
+Migration 0031 adds the notification kind, preferences and delivery receipts.
+`GET` and `PUT /v1/orgs/{org}/notifications/seat-reminders` read and replace
+the caller's preference for the organization. Send `{"days":14}` to change the
+default of 7 days. The other choices are 1 and 30. The server checks every
+five minutes. Seat holders and people who can renew that specific seat each
+receive one inbox entry per end date in their own window. Reconnecting
+clients skip obsolete entries while advancing the cursor. The renewal page
+checks the workspace, holder, end date and current authority before opening.
+
+For delivery while all clients are asleep, set `COLLAB_SEAT_PUSH_URL` to the
+deployment's HTTPS push gateway. The POST carries `orgId`, `recipientUserId`,
+`notificationId`, `kind` and `expiresAt`. The gateway must resolve subscriptions,
+honor user preferences and deduplicate on the notification ID in
+`Idempotency-Key`. A 2xx acknowledges delivery. Timeouts and other responses
+leave the same pending ID for the next sweep while the seat is still due
+and the notice unread. The inbox works without a gateway.
+
+### Enterprise provisioning
+
+Use PostgreSQL 15 or newer and apply migrations through 0032 with the
+migration role before enabling the connector. Keep the existing tenant
+table grants for the application role on the new tables. Deploy the
+notification changes together to every server before sending reminders.
+The earlier 0026 migration on older binaries only accepts the old kinds.
+
+`COLLAB_SCIM_DIRECTORIES` is an optional JSON object keyed by Cognia
+organization ID. Each entry requires these fields.
+
+| Field         | Meaning                                                                                |
+| ------------- | -------------------------------------------------------------------------------------- |
+| `actorUserId` | Active owner or admin responsible for this connector and its audit trail.              |
+| `tokenSha256` | Lowercase hex SHA-256 digest of this organization's dedicated bearer credential.       |
+| `groups`      | Group external ID to workspace ID to role, e.g. `{"group-42":{"project-1":"viewer"}}`. |
+
+Point the upstream provisioning client at
+`/v1/orgs/{org}/scim/v2` over HTTPS. The organization must already be linked
+to its Logto organization. Configure User `externalId` to match the immutable
+subject used for sign-in, and supply `userName`. Group `externalId` must be
+stable across renames. Group members use the Cognia IDs returned by Users.
+The connector manages local standing. The upstream provider owns identity
+creation and authentication.
+
+The supported [SCIM resources](https://www.rfc-editor.org/rfc/rfc7643.html)
+and [protocol operations](https://www.rfc-editor.org/rfc/rfc7644.html) form
+a subset. Use `ServiceProviderConfig`, `Users` and `Groups`, individual
+GET/POST/PUT/PATCH/DELETE operations, equality filters on `id`, `externalId`,
+`displayName` or `userName`, and `startIndex` / `count` pages of up to 200.
+User PATCH covers name, display name and active status. Group PATCH covers
+display name and membership, including removal by member ID. There is no
+bulk endpoint, password management, sort or ETag support.
+
+- Each update commits the directory revision and affected standing together.
+  Replay the same input after a lost acknowledgement. After a revision
+  conflict, fetch the latest resource before retrying.
+- Overlapping groups give the strongest mapped seat. Manual and temporary
+  seats require explicit resolution before a group can take ownership.
+  Owners, admins and the connector actor are protected from directory edits.
+- Setting `active` to false pauses membership. The directory owns resumption.
+  A manual pause must be resolved in People. Deleting a user offboards them,
+  removing even manual seats and group links. A later join needs fresh seat
+  assignments. Prior authorship and completed chat handovers remain intact.
+- A new group starts with the configured mapping. Existing groups keep
+  their last applied mapping until reconciliation. For a configuration
+  change, preview in People or GET `/v1/orgs/{org}/directory/reconciliation`
+  and POST the returned `plan` field. An outdated plan requires a fresh
+  preview. The connector can also GET `Reconcile` for drift and explicitly
+  POST `Reconcile` to converge to current configuration.
+- Reconciliation compares managed entries with Cognia standing. A change
+  the upstream never sent still requires a retry or resync from the provider.
+  The store serializes directory writes per organization. Measure the full
+  reconciliation cost with the target directory before a large rollout.

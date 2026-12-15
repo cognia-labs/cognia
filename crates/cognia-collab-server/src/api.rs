@@ -75,6 +75,8 @@ pub struct AppState {
     /// read fresher and grants nothing new.
     pub feed_enabled: bool,
     /// Per-recipient notification rows (ADR-0207).
+    pub directories: Arc<crate::scim::Directories>,
+    pub reminder_relay: Option<crate::seat_reminders::Relay>,
     pub notification_store: Arc<dyn crate::notifications::NotificationStore>,
     /// Each org's file-sharing policy (ADR-0222).
     pub file_sharing_store: Arc<dyn crate::file_sharing::FileSharingPolicyStore>,
@@ -156,6 +158,8 @@ impl AppState {
             canvas_enabled: true,
             feed_hub: Arc::new(crate::feed::FeedHub::default()),
             feed_enabled: true,
+            directories: Arc::default(),
+            reminder_relay: None,
             notification_store: Arc::new(crate::notifications::InMemoryNotificationStore::new()),
             file_sharing_store: Arc::new(crate::file_sharing::InMemoryFileSharingPolicyStore::new()),
             session_files_store,
@@ -274,6 +278,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let routes = Router::new()
         .route("/health", get(health))
+        .route("/readyz", get(ready))
         .route("/v1/orgs/{org_id}/capabilities", get(crate::capabilities_api::capabilities))
         .route("/v1/orgs/{org_id}/ownership-transfer", axum::routing::post(transfer_org_ownership))
         .route("/internal/shared-chat-metrics", get(shared_chat_metrics))
@@ -320,7 +325,12 @@ pub fn router(state: AppState) -> Router {
             "/v1/orgs/{org_id}/invitations/{invitation_id}",
             get(get_invitation).delete(revoke_invitation),
         )
+        .route("/v1/orgs/{org_id}/workspace-rosters", axum::routing::post(workspace_rosters))
         .route("/v1/orgs/{org_id}/members", get(list_org_roster))
+        .route(
+            "/v1/orgs/{org_id}/members/{user_id}/pause",
+            axum::routing::put(put_member_pause),
+        )
         .route(
             "/v1/orgs/{org_id}/members/{user_id}",
             patch(patch_org_member).delete(delete_org_member),
@@ -338,6 +348,7 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/orgs/{org_id}/workspaces/{workspace_id}/members/{user_id}",
             axum::routing::post(set_workspace_member)
+                .put(set_workspace_member)
                 .patch(set_workspace_member)
                 .delete(delete_workspace_member),
         )
@@ -372,6 +383,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/orgs/{org_id}/runs", get(list_runs).post(create_run))
         .route("/v1/orgs/{org_id}/runs/{run_id}", patch(patch_run))
         .merge(crate::notifications::routes())
+        .merge(crate::seat_reminders::routes())
+        .merge(crate::scim::routes())
         .merge(crate::file_sharing::routes());
     let routes = if state.shared_chat_enabled {
         // A shared conversation's live files ride on shared chat (ADR-0222 §6).
@@ -409,6 +422,19 @@ struct HealthResponse {
     rls: crate::store::RlsStatus,
     collab_protocol_version: u32,
     features: Vec<&'static str>,
+}
+
+async fn ready(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(2), state.store.ready()).await;
+    let status = if matches!(ready, Ok(Ok(()))) {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(serde_json::json!({ "ready": status.is_success() })),
+    )
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -870,6 +896,8 @@ impl From<ArtifactError> for Failure {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListIssuesParams {
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
     pub workspace_id: Option<String>,
     pub issue_project_id: Option<String>,
     pub assignee_id: Option<String>,
@@ -973,6 +1001,8 @@ pub struct AppendEventBody {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListPlansParams {
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
     pub workspace_id: Option<String>,
     pub status: Option<PlanStatus>,
 }
@@ -1034,6 +1064,8 @@ pub struct PatchPlanBody {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListRunsParams {
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
     pub workspace_id: Option<String>,
     pub issue_id: Option<String>,
     pub plan_id: Option<String>,
@@ -1782,14 +1814,14 @@ async fn verify_subject(state: &AppState, headers: &HeaderMap) -> Result<Subject
     })
 }
 
-fn sha256_hex(value: &str) -> String {
+pub(crate) fn sha256_hex(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 /// Constant-time comparison of two hex digests. Both sides are digests of a
 /// fixed width, so a length mismatch is a malformed configuration, not a
 /// timing channel worth hiding.
-fn constant_time_eq(left: &str, right: &str) -> bool {
+pub(crate) fn constant_time_eq(left: &str, right: &str) -> bool {
     let (left, right) = (left.as_bytes(), right.as_bytes());
     left.len() == right.len() && bool::from(left.ct_eq(right))
 }
@@ -2340,7 +2372,7 @@ async fn transfer_org_ownership(
 /// The workspaces `user_id` holds a seat in, for fanning out a standing change.
 /// Read after the write committed, so a lookup failure must not turn a done
 /// write into an error: it degrades to the org-level frame alone.
-async fn seats_of(state: &AppState, org_id: &str, user_id: &str) -> Vec<String> {
+pub(crate) async fn seats_of(state: &AppState, org_id: &str, user_id: &str) -> Vec<String> {
     match state.store.list_workspace_memberships(org_id, user_id).await {
         Ok(rows) => rows.into_iter().map(|row| row.workspace_id).collect(),
         Err(error) => {
@@ -2356,7 +2388,7 @@ async fn seats_of(state: &AppState, org_id: &str, user_id: &str) -> Vec<String> 
 /// org-level frame reaches the subject and the org's managers; one frame per
 /// seat reaches that workspace's other readers, who would otherwise wait for
 /// a poll the live feed has switched off (F16).
-fn publish_standing_change(state: &AppState, org_id: &str, user_id: &str, seats: &[String]) {
+pub(crate) fn publish_standing_change(state: &AppState, org_id: &str, user_id: &str, seats: &[String]) {
     crate::feed::publish(state, org_id, crate::feed::FeedFrame::membership(user_id, None));
     let seats: std::collections::BTreeSet<&str> = seats.iter().map(String::as_str).collect();
     for workspace_id in seats {
@@ -2364,7 +2396,7 @@ fn publish_standing_change(state: &AppState, org_id: &str, user_id: &str, seats:
     }
 }
 
-fn revoke_org_standing_tickets(state: &AppState, org_id: &str, user_id: &str, affected: Vec<String>) {
+pub(crate) fn revoke_org_standing_tickets(state: &AppState, org_id: &str, user_id: &str, affected: Vec<String>) {
     state.canvas_hub.revoke_user_tickets(org_id, None, user_id);
     for session_id in affected { state.chat_hub.revoke_user_tickets(&session_id, user_id); }
 }
@@ -2391,6 +2423,15 @@ struct OrgRosterResponse {
     truncated: bool,
 }
 
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct OrgRosterParams {
+    after: String,
+    q: String,
+    #[serde(rename = "pausedOnly")]
+    paused_only: bool,
+}
+
 /// F04: the org's people in one place, for its owners and admins only: each
 /// person's org role (absent for a guest), every workspace seat, and the
 /// shared conversations they own, plus the conversations already waiting for
@@ -2399,10 +2440,11 @@ struct OrgRosterResponse {
 async fn list_org_roster(
     State(state): State<AppState>,
     Path(org_id): Path<String>,
+    Query(params): Query<OrgRosterParams>,
     headers: HeaderMap,
 ) -> Result<Json<OrgRosterResponse>, Failure> {
     authorize_org_management(&state, &org_id, &headers).await?;
-    let mut people = state.store.org_roster(&org_id, MAX_ORG_ROSTER + 1).await?;
+    let mut people = state.store.org_roster(&org_id, &params.after, params.q.trim(), params.paused_only, MAX_ORG_ROSTER + 1).await?;
     let truncated = people.len() > MAX_ORG_ROSTER;
     people.truncate(MAX_ORG_ROSTER);
     let (owned, pending_handovers) = if state.shared_chat_enabled {
@@ -2421,6 +2463,43 @@ async fn list_org_roster(
         })
         .collect();
     Ok(Json(OrgRosterResponse { people, pending_handovers, truncated }))
+}
+
+#[derive(Debug, Deserialize)]
+struct MemberPauseBody {
+    paused: bool,
+    reason: String,
+}
+
+async fn put_member_pause(
+    State(state): State<AppState>,
+    Path((org_id, user_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<MemberPauseBody>,
+) -> Result<StatusCode, Failure> {
+    if body.reason.trim().is_empty() {
+        return Err(Failure::BadRequest("reason must not be blank".into()));
+    }
+    let (claims, _) = authorize_org_management(&state, &org_id, &headers).await?;
+    let context = authorization_context(&claims, &headers, body.reason, (state.now)());
+    change_member_pause(&state, &org_id, &user_id, body.paused, context).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn change_member_pause(
+    state: &AppState, org_id: &str, user_id: &str, paused: bool, context: AuthorizationContext,
+) -> Result<(), StoreError> {
+    // A paused member has no visible seats. Read on the active side of the
+    // transition so that each affected workspace can refresh its roster.
+    let mut seats = if paused { seats_of(state, org_id, user_id).await } else { Vec::new() };
+    let affected = state.store.set_org_member_paused(org_id, user_id, paused, context).await?;
+    if paused {
+        revoke_org_standing_tickets(state, org_id, user_id, affected);
+    } else {
+        seats = seats_of(state, org_id, user_id).await;
+    }
+    publish_standing_change(state, org_id, user_id, &seats);
+    Ok(())
 }
 
 async fn patch_org_member(
@@ -2478,6 +2557,7 @@ async fn delete_org_member(
 
 async fn set_workspace_member(
     State(state): State<AppState>,
+    method: axum::http::Method,
     Path((org_id, workspace_id, user_id)): Path<(String, String, String)>,
     headers: HeaderMap,
     Json(body): Json<SetWorkspaceMemberBody>,
@@ -2488,7 +2568,11 @@ async fn set_workspace_member(
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     authorize_workspace_member_mutation(&state, &claims, &workspace_id, &user_id, Some(body.role))
         .await?;
-    let context = authorization_context(&claims, &headers, body.reason, (state.now)());
+    let mut context = authorization_context(&claims, &headers, body.reason, (state.now)());
+    // Only roster enrollment (PUT) creates a seat without replacing an existing one.
+    if method == axum::http::Method::PUT {
+        context.source["createOnly"] = serde_json::Value::Bool(true);
+    }
     let affected = state
         .store
         .set_workspace_member(&org_id, &workspace_id, &user_id, body.role, context)
@@ -2965,6 +3049,7 @@ struct ListWorkspacesParams {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkspaceListItem {
+    roster_batch: bool,
     #[serde(flatten)]
     workspace: Workspace,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3018,6 +3103,7 @@ async fn list_workspaces_inner(
             workspaces
                 .into_iter()
                 .map(|workspace| WorkspaceListItem {
+                    roster_batch: true,
                     workspace,
                     workspace_role: None,
                     team_files_feature_state: None,
@@ -3059,6 +3145,7 @@ async fn list_workspaces_inner(
                 client_contract,
             );
             WorkspaceListItem {
+                roster_batch: true,
                 workspace,
                 workspace_role: role,
                 team_files_feature_state: Some(decision.state),
@@ -3066,6 +3153,34 @@ async fn list_workspaces_inner(
         })
         .collect();
     Ok((items, true))
+}
+
+/// Only IDs inside the current grant and live workspace scope are returned.
+/// A missing key is a revoked workspace. An empty array is a readable roster.
+async fn workspace_rosters(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    headers: HeaderMap,
+    Json(mut ids): Json<Vec<String>>,
+) -> Result<Response, Failure> {
+    if ids.is_empty() || ids.len() > 20 {
+        return Err(Failure::BadRequest("expected 1 to 20 workspace ids".into()));
+    }
+    let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
+    let scope = readable_scope(state.store.as_ref(), &claims).await?;
+    let managers = matches!(scope, WorkspaceScope::All);
+    if let WorkspaceScope::Only(allowed) = scope {
+        ids.retain(|id| allowed.contains(id));
+    }
+    let mut rosters = state.store.workspace_rosters(&org_id, &ids).await?;
+    if !managers {
+        for member in rosters.values_mut().flatten() {
+            member.org_role = None;
+        }
+    }
+    Ok(crate::capabilities_api::no_store(
+        Json(rosters).into_response(),
+    ))
 }
 
 /// Everyone in one workspace.
@@ -3079,19 +3194,66 @@ async fn list_workspace_members(
     headers: HeaderMap,
 ) -> Result<Json<Vec<WorkspaceMember>>, Failure> {
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
-    authorize_workspace(
+    let caller = authorize_workspace(
         state.store.as_ref(),
         &claims,
         &workspace_id,
         WorkspaceCapability::Read,
     )
     .await?;
-    Ok(Json(
-        state
-            .store
-            .list_workspace_members(&org_id, &workspace_id)
-            .await?,
-    ))
+    let mut members = state.store.list_workspace_members(&org_id, &workspace_id).await?;
+    // Only the org management view needs each member's precise standing.
+    if claims.workspace_id.is_some()
+        || caller.access.via != cognia_tenant_auth::membership::WorkspaceAccessVia::OrgAdmin
+    {
+        for member in &mut members {
+            member.org_role = None;
+        }
+    }
+    Ok(Json(members))
+}
+
+/// Clients that omit pagination keep the original array wire format.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Listing<T> {
+    All(Vec<T>),
+    Page {
+        items: Vec<T>,
+        #[serde(rename = "nextCursor", skip_serializing_if = "Option::is_none")]
+        next_cursor: Option<String>,
+    },
+}
+
+fn list_cursor(cursor: Option<String>) -> Result<Option<(f64, i64, String)>, Failure> {
+    cursor
+        .map(|raw| {
+            let (order, time, id): (u64, i64, String) = URL_SAFE_NO_PAD
+                .decode(raw)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .ok_or_else(|| Failure::BadRequest("invalid cursor".into()))?;
+            Ok((f64::from_bits(order), time, id))
+        })
+        .transpose()
+}
+
+fn listing<T>(
+    mut items: Vec<T>,
+    limit: Option<usize>,
+    key: impl Fn(&T) -> (u64, i64, &str),
+) -> Json<Listing<T>> {
+    let Some(limit) = limit else {
+        return Json(Listing::All(items));
+    };
+    let next_cursor = if items.len() > limit {
+        items.truncate(limit);
+        let bytes = serde_json::to_vec(&key(&items[limit - 1])).expect("scalar list cursor");
+        Some(URL_SAFE_NO_PAD.encode(bytes))
+    } else {
+        None
+    };
+    Json(Listing::Page { items, next_cursor })
 }
 
 async fn list_issues(
@@ -3099,11 +3261,11 @@ async fn list_issues(
     Path(org_id): Path<String>,
     Query(params): Query<ListIssuesParams>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Issue>>, Failure> {
+) -> Result<Json<Listing<Issue>>, Failure> {
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     let workspace_scope = listing_scope(&state, &claims, params.workspace_id.as_deref()).await?;
-
-    let issues = state
+    let limit = params.limit.map(|n| n.clamp(1, 500));
+    let items = state
         .store
         .list_issues(
             &org_id,
@@ -3112,10 +3274,14 @@ async fn list_issues(
                 issue_project_id: params.issue_project_id,
                 assignee_id: params.assignee_id,
                 workspace_scope,
+                after: list_cursor(params.cursor)?,
+                limit: limit.map(|n| (n + 1) as i64),
             },
         )
         .await?;
-    Ok(Json(issues))
+    Ok(listing(items, limit, |row| {
+        (row.board_order.to_bits(), row.updated_at, row.id.as_str())
+    }))
 }
 
 async fn create_issue(
@@ -3404,22 +3570,26 @@ async fn list_plans(
     Path(org_id): Path<String>,
     Query(params): Query<ListPlansParams>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Plan>>, Failure> {
+) -> Result<Json<Listing<Plan>>, Failure> {
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     let workspace_scope = listing_scope(&state, &claims, params.workspace_id.as_deref()).await?;
-    Ok(Json(
-        state
-            .store
-            .list_plans(
-                &org_id,
-                PlanQuery {
-                    workspace_id: params.workspace_id,
-                    status: params.status,
-                    workspace_scope,
-                },
-            )
-            .await?,
-    ))
+    let limit = params.limit.map(|n| n.clamp(1, 500));
+    let items = state
+        .store
+        .list_plans(
+            &org_id,
+            PlanQuery {
+                workspace_id: params.workspace_id,
+                status: params.status,
+                workspace_scope,
+                after: list_cursor(params.cursor)?,
+                limit: limit.map(|n| (n + 1) as i64),
+            },
+        )
+        .await?;
+    Ok(listing(items, limit, |row| {
+        (0, row.updated_at, row.id.as_str())
+    }))
 }
 
 async fn get_plan(
@@ -3579,24 +3749,28 @@ async fn list_runs(
     Path(org_id): Path<String>,
     Query(params): Query<ListRunsParams>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Run>>, Failure> {
+) -> Result<Json<Listing<Run>>, Failure> {
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     let workspace_scope = listing_scope(&state, &claims, params.workspace_id.as_deref()).await?;
-    Ok(Json(
-        state
-            .store
-            .list_runs(
-                &org_id,
-                RunQuery {
-                    workspace_id: params.workspace_id,
-                    issue_id: params.issue_id,
-                    plan_id: params.plan_id,
-                    active_only: params.active,
-                    workspace_scope,
-                },
-            )
-            .await?,
-    ))
+    let limit = params.limit.map(|n| n.clamp(1, 500));
+    let items = state
+        .store
+        .list_runs(
+            &org_id,
+            RunQuery {
+                workspace_id: params.workspace_id,
+                issue_id: params.issue_id,
+                plan_id: params.plan_id,
+                active_only: params.active,
+                workspace_scope,
+                after: list_cursor(params.cursor)?,
+                limit: limit.map(|n| (n + 1) as i64),
+            },
+        )
+        .await?;
+    Ok(listing(items, limit, |row| {
+        (0, row.started_at, row.id.as_str())
+    }))
 }
 
 async fn create_run(
@@ -4161,6 +4335,26 @@ mod tests {
         issue["id"].as_str().unwrap().to_owned()
     }
 
+    #[tokio::test]
+    async fn batched_rosters_return_only_current_workspace_rows() {
+        let store = seeded();
+        store.add_workspace(ORG, "proj-1", "One");
+        store.add_workspace(ORG, "proj-2", "Two");
+        let (status, data) = call(
+            app(store),
+            json_post(
+                &format!("/v1/orgs/{ORG}/workspace-rosters"),
+                &token_for(&ada()),
+                serde_json::json!(["proj-1", "proj-2"]),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(data["proj-1"][0]["userId"], ada().as_str());
+        assert!(data["proj-1"][0].get("orgRole").is_none());
+        assert!(data.get("proj-2").is_none());
+    }
+
     /// A roster with names, and the raw fact a guest is derived from.
     #[tokio::test]
     async fn a_workspace_roster_carries_names_and_org_membership() {
@@ -4191,6 +4385,7 @@ mod tests {
             .unwrap();
         assert_eq!(ada_row["displayName"], "Ada");
         assert_eq!(ada_row["orgMember"], true);
+        assert!(ada_row.get("orgRole").is_none());
         let cleo_row = members
             .iter()
             .find(|row| row["userId"] == cleo.as_str())
@@ -4341,6 +4536,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn readiness_queries_the_application_store() {
+        let (status, _) = call(app(InMemoryStore::new()), get("/readyz", "")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn health_needs_no_credentials() {
         let response = app(InMemoryStore::new())
             .oneshot(
@@ -4375,6 +4576,38 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn paginated_issues_have_a_stable_tie_breaker() {
+        let router = app(seeded());
+        let path = format!("/v1/orgs/{ORG}/issues");
+        let auth = token_for(&ada());
+        for title in ["first", "second"] {
+            let (status, _) = call(
+                router.clone(),
+                post(
+                    &path,
+                    &auth,
+                    serde_json::json!({
+                        "workspaceId": "proj-1", "issueProjectId": "cont-1", "title": title,
+                    }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+        let (_, all) = call(router.clone(), get(&path, &auth)).await;
+        let (_, first) = call(router.clone(), get(&format!("{path}?limit=1"), &auth)).await;
+        assert_eq!(first["items"][0], all[0]);
+        let cursor = first["nextCursor"].as_str().unwrap();
+        let (_, last) = call(
+            router,
+            get(&format!("{path}?limit=1&cursor={cursor}"), &auth),
+        )
+        .await;
+        assert_eq!(last["items"][0], all[1]);
+        assert!(last["nextCursor"].is_null());
     }
 
     #[tokio::test]
@@ -5316,6 +5549,29 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+
+    #[tokio::test]
+    async fn roster_assignment_adds_only_missing_org_member_seats() {
+        let store = InMemoryStore::new();
+        store.add_user(ada().as_str(), "Ada");
+        store.add_user(bob().as_str(), "Bob");
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        let path = format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", bob().as_str());
+        let assignment = || request_with_body(
+            "PUT",
+            &path,
+            &token_for(&ada()),
+            serde_json::json!({"role":"member","reason":"team enrollment"}),
+        );
+        assert_eq!(call(app(store.clone()), assignment()).await.0, StatusCode::NOT_FOUND);
+        store.add_org_member(ORG, bob().as_str(), OrgRole::Member);
+        assert_eq!(call(app(store.clone()), assignment()).await.0, StatusCode::NO_CONTENT);
+        store.add_workspace_member(ORG, "proj-1", bob().as_str(), WorkspaceRole::Viewer);
+        assert_eq!(call(app(store.clone()), assignment()).await.0, StatusCode::CONFLICT);
+        let seat = store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap();
+        assert_eq!(seat.workspace_role, Some(WorkspaceRole::Viewer));
     }
 
     #[tokio::test]
@@ -7530,6 +7786,115 @@ mod tests {
     // ── F04: the org roster ─────────────────────────────────────────────────
 
     #[tokio::test]
+    async fn member_pause_keeps_the_roster_and_restores_only_live_seats() {
+        let store = maintained();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        store.add_org_member(ORG, bob().as_str(), OrgRole::Admin);
+        store.add_workspace(ORG, "proj-2", "Venus");
+        store.add_workspace_member_until(ORG, "proj-2", bob().as_str(), WorkspaceRole::Viewer, 2_000);
+        let router = app(store.clone());
+        let change = |actor: UserId, target: UserId, paused: bool| request_with_body(
+            "PUT", &format!("/v1/orgs/{ORG}/members/{target}/pause"), &token_for(&actor),
+            serde_json::json!({ "paused": paused, "reason": "temporary leave" }),
+        );
+        let read = |actor: UserId, tail: &str| get(&format!("/v1/orgs/{ORG}/{tail}"), &token_for(&actor));
+        for _ in 0..2 {
+            let (status, body) = call(router.clone(), change(ada(), bob(), true)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        }
+        let (_, roster) = call(router.clone(), read(ada(), "members")).await;
+        let person = &roster["people"][1];
+        assert_eq!(person["orgRole"], "admin");
+        assert_eq!(person["pausedAt"], 1_000);
+        let (_, paused) = call(router.clone(), read(ada(), "members?pausedOnly=true&q=Venus")).await;
+        assert_eq!(paused["people"], serde_json::json!([person]));
+        assert_eq!(person["seats"].as_array().unwrap().len(), 2);
+        let (_, mine) = call(router.clone(), read(bob(), "memberships/me")).await;
+        assert_eq!(mine["workspaces"], serde_json::json!([]));
+        assert!(mine["orgRole"].is_null());
+        assert_eq!(call(router.clone(), read(bob(), "members")).await.0, StatusCode::FORBIDDEN);
+        let (_, people) = call(router.clone(), read(ada(), "workspaces/proj-1/members")).await;
+        assert_eq!(people.as_array().unwrap().len(), 1);
+        store.set_now(2_000);
+        assert_eq!(call(router.clone(), change(ada(), bob(), false)).await.0, StatusCode::NO_CONTENT);
+        let (_, mine) = call(router, read(bob(), "memberships/me")).await;
+        assert_eq!(mine["orgRole"], "admin");
+        assert_eq!(mine["workspaces"].as_array().unwrap().len(), 1);
+        assert_eq!(mine["workspaces"][0]["workspaceId"], "proj-1");
+        let audit = store.list_authorization_audit(ORG, 10).await.unwrap();
+        assert_eq!(audit.len(), 2);
+        assert!(audit.iter().any(|e| e.action == "org.member.paused"));
+        assert!(audit.iter().any(|e| e.action == "org.member.resumed"));
+    }
+
+    #[tokio::test]
+    async fn member_pause_from_the_directory_is_resumed_at_its_source() {
+        let store = maintained();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        let router = app(store.clone());
+        let change = |paused: bool| request_with_body(
+            "PUT", &format!("/v1/orgs/{ORG}/members/{}/pause", bob()), &token_for(&ada()),
+            serde_json::json!({ "paused": paused, "reason": "temporary leave" }),
+        );
+        use crate::store::directory::DirectoryStore;
+        store.link_org_to_logto(ORG, LOGTO_ORG);
+        let doc = serde_json::from_value(serde_json::json!({
+            "users": { (bob().as_str()): {
+                "external":"b","display":"Bob","name":"Bob","active":false,"seats":{}
+            } }
+        })).unwrap();
+        let actor = AuthorizationContext {
+            actor_user_id: ada().to_string(), reason: "leave".into(), request_id: "leave".into(),
+            grant_id: None, source: serde_json::json!({}), now: 1000,
+        };
+        store.apply_directory(ORG, LOGTO_ORG, &Default::default(), &doc, &actor, false, false).await.unwrap();
+        let (_, roster) = call(router.clone(), get(&format!("/v1/orgs/{ORG}/members?pausedOnly=true"), &token_for(&ada()))).await;
+        assert_eq!(roster["people"][0]["pausedByDirectory"], true);
+        let (status, body) = call(router, change(false)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["reason"], "directory_paused");
+    }
+
+    #[tokio::test]
+    async fn member_pause_follows_org_role_rules_and_protects_all_owners() {
+        let store = maintained();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        store.add_org_member(ORG, bob().as_str(), OrgRole::Admin);
+        let router = app(store.clone());
+        let change = |actor: UserId, target: UserId| request_with_body(
+            "PUT", &format!("/v1/orgs/{ORG}/members/{target}/pause"), &token_for(&actor),
+            serde_json::json!({ "paused": true, "reason": "leave" }),
+        );
+        for (actor, target) in [(ada(), ada()), (bob(), bob()), (bob(), ada()), (cat(), bob())] {
+            assert_eq!(call(router.clone(), change(actor, target)).await.0, StatusCode::FORBIDDEN);
+        }
+        assert_eq!(call(router.clone(), change(bob(), cat())).await.0, StatusCode::NO_CONTENT);
+        store.add_org_member(ORG, bob().as_str(), OrgRole::Owner);
+        assert_eq!(call(router.clone(), change(ada(), bob())).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(router, change(ada(), UserId::parse("usr_dddddddddddddddddddddddd").unwrap())).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn roster_pages_filter_before_cutting_and_preserve_other_seats() {
+        let store = maintained();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Admin);
+        store.add_workspace(ORG, "proj-2", "Venus");
+        store.add_workspace_member(ORG, "proj-2", bob().as_str(), WorkspaceRole::Viewer);
+        let api = app(store);
+        let read = |tail: &str| get(&format!("/v1/orgs/{ORG}/{tail}"), &token_for(&ada()));
+        let (_, body) = call(api.clone(), read("workspaces/proj-1/members")).await;
+        let manager = body.as_array().unwrap().iter().find(|p| p["userId"] == ada().as_str()).unwrap();
+        assert_eq!(manager["orgRole"], "admin");
+        let (_, body) = call(api.clone(), read(&format!("members?after={}&q=VeNuS", ada().as_str()))).await;
+        let people = body["people"].as_array().unwrap();
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0]["userId"], bob().as_str());
+        assert_eq!(people[0]["seats"].as_array().unwrap().len(), 2);
+        let (_, body) = call(api, read(&format!("members?after={}&q=Bob", bob().as_str()))).await;
+        assert_eq!(body["people"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
     async fn an_org_admin_reads_every_person_with_every_seat_and_their_owned_conversations() {
         let dan = UserId::parse("usr_dddddddddddddddddddddddd").unwrap();
         let store = maintained();
@@ -7895,11 +8260,26 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _) = call(
-            router_now,
+            router_now.clone(),
             get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&bob())),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+
+        // People uses a create-only PUT. It can fill an expired seat, never an active one.
+        store.add_org_member(ORG, bob().as_str(), OrgRole::Member);
+        store.add_workspace_member_until(ORG, "proj-1", bob().as_str(), WorkspaceRole::Viewer, 3_000);
+        let assign = || request_with_body(
+            "PUT",
+            &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", bob().as_str()),
+            &token_for(&ada()),
+            serde_json::json!({ "role": "member", "reason": "assign from People" }),
+        );
+        let (status, response) = call(router_now.clone(), assign()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+        assert_eq!(store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Member));
+        assert!(!call(router_now, assign()).await.0.is_success());
     }
 
     #[tokio::test]

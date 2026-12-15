@@ -643,6 +643,40 @@ fn settings_conflict(current: &TeamFileSettingsRow) -> StoreError {
     }))
 }
 
+// Both input streams are ordered by (trashed_at, id) descending and fetched
+// with one extra row. A single cursor covers the merged page.
+fn trash_page(
+    mut items: Vec<TeamFileEntry>,
+    mut folders: Vec<TeamFileFolder>,
+    limit: usize,
+) -> TrashPage {
+    let mut keys: Vec<_> = items
+        .iter()
+        .map(|e| (e.trashed_at.unwrap(), e.id.as_str()))
+        .chain(
+            folders
+                .iter()
+                .map(|f| (f.trashed_at.unwrap(), f.id.as_str())),
+        )
+        .collect();
+    let next_cursor = if keys.len() > limit {
+        keys.sort_unstable_by(|a, b| b.cmp(a));
+        let (at, id) = keys[limit - 1];
+        let count = items.partition_point(|e| (e.trashed_at.unwrap(), e.id.as_str()) >= (at, id));
+        let cursor = format!("{at}:{id}");
+        items.truncate(count);
+        folders.truncate(limit - count);
+        Some(cursor)
+    } else {
+        None
+    };
+    TrashPage {
+        items,
+        folders,
+        next_cursor,
+    }
+}
+
 fn page<T>(
     mut items: Vec<T>,
     limit: usize,
@@ -1235,10 +1269,7 @@ fn verify_commit_auth_memory(
     live_entry_id: Option<&str>,
     now: i64,
 ) -> Result<i64, StoreError> {
-    let org_role = tables
-        .org_memberships
-        .get(&(org_id.to_owned(), auth.actor_user_id.clone()))
-        .copied();
+    let org_role = tables.active_org_role(org_id, &auth.actor_user_id);
     let ws_role = tables.active_workspace_role(org_id, workspace_id, &auth.actor_user_id, now);
     let access = resolve_workspace_access(org_role, ws_role);
     if access.is_none() && org_role.is_none() {
@@ -1431,23 +1462,22 @@ impl TeamFileStore for InMemoryTeamFileStore {
             .take(limit + 1)
             .map(|row| files.assemble(row))
             .collect::<Result<Vec<_>, _>>()?;
-        let (items, next_cursor) = page(items, limit, |entry| {
-            format!("{}:{}", entry.trashed_at.unwrap_or_default(), entry.id)
-        });
         let mut folders: Vec<TeamFileFolder> = files
             .folders
             .values()
             .filter(|f| {
-                f.org_id == org_id && f.workspace_id == workspace_id && f.trashed_at.is_some()
+                f.org_id == org_id
+                    && f.workspace_id == workspace_id
+                    && f.trashed_at.is_some_and(|at| {
+                        cursor
+                            .as_ref()
+                            .is_none_or(|(time, id)| (at, &f.id) < (*time, id))
+                    })
             })
             .cloned()
             .collect();
         folders.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at).then(b.id.cmp(&a.id)));
-        Ok(TrashPage {
-            items,
-            folders,
-            next_cursor,
-        })
+        Ok(trash_page(items, folders, limit))
     }
 
     async fn check_admission(
@@ -3374,7 +3404,7 @@ impl PgStore {
     ) -> Result<i64, StoreError> {
         let org_role = tx
             .query_opt(
-                "SELECT role FROM org_memberships WHERE org_id = $1 AND user_id = $2",
+                "SELECT role FROM org_memberships WHERE org_id = $1 AND user_id = $2 AND paused_at IS NULL",
                 &[&org, &auth.actor_user_id],
             )
             .await
@@ -3386,7 +3416,7 @@ impl PgStore {
             .transpose()?;
         let ws_role = tx
             .query_opt(
-                "SELECT role FROM workspace_memberships WHERE org_id = $1 AND workspace_id = $2 AND user_id = $3 AND (expires_at IS NULL OR expires_at > $4)",
+                "SELECT role FROM unpaused_workspace_memberships WHERE org_id = $1 AND workspace_id = $2 AND user_id = $3 AND (expires_at IS NULL OR expires_at > $4)",
                 &[&org, &ws, &auth.actor_user_id, &now],
             )
             .await
@@ -3522,7 +3552,9 @@ impl TeamFileStore for PgStore {
             .map_or_else(String::new, |prefix| format!("{}/", prefix.key));
 
         // Load persistent direct child folders for enrichment and empty-folder visibility (F09/F11b).
-        let folder_map: HashMap<String, TeamFileFolder> = if !query.recursive {
+        let folder_map: HashMap<String, TeamFileFolder> = if !query.recursive
+            && query.view == TeamFileView::All
+        {
             let parent_id: Option<String> = match &query.prefix {
                 Some(prefix) => tx
                     .query_opt(
@@ -3541,10 +3573,12 @@ impl TeamFileStore for PgStore {
                         &format!(
                             "SELECT {} FROM team_file_folders \
                              WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
-                               AND parent_folder_id IS NULL",
+                               AND parent_folder_id IS NULL \
+                               AND ($3::text IS NULL OR path_key COLLATE \"C\" > $3::text) \
+                             ORDER BY path_key COLLATE \"C\" LIMIT $4",
                             team_files_acl::FOLDER_COLUMNS
                         ),
-                        &[&query.org_id, &query.workspace_id],
+                        &[&query.org_id, &query.workspace_id, &cursor_key, &limit],
                     )
                     .await
                     .map_err(db)?,
@@ -3553,10 +3587,12 @@ impl TeamFileStore for PgStore {
                         &format!(
                             "SELECT {} FROM team_file_folders \
                              WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
-                               AND parent_folder_id = $3",
+                               AND parent_folder_id = $3 \
+                               AND ($4::text IS NULL OR path_key COLLATE \"C\" > $4::text) \
+                             ORDER BY path_key COLLATE \"C\" LIMIT $5",
                             team_files_acl::FOLDER_COLUMNS
                         ),
-                        &[&query.org_id, &query.workspace_id, pid],
+                        &[&query.org_id, &query.workspace_id, pid, &cursor_key, &limit],
                     )
                     .await
                     .map_err(db)?,
@@ -3571,30 +3607,6 @@ impl TeamFileStore for PgStore {
                 .collect()
         } else {
             HashMap::new()
-        };
-
-        let parse_items = |rows: &[Row]| -> Result<Vec<TeamFileListItem>, StoreError> {
-            rows.iter()
-                .map(|row| {
-                    if !query.recursive && row.get::<_, bool>("is_folder") {
-                        let name: String = row.get("child_name");
-                        let path: String = row.get("child_path");
-                        let key = path_key(&path);
-                        let meta = folder_map.get(&key);
-                        Ok(TeamFileListItem::Folder {
-                            name: meta.map(|f| f.name.clone()).unwrap_or(name),
-                            path: meta.map(|f| f.path.clone()).unwrap_or(path),
-                            id: meta.map(|f| f.id.clone()),
-                            parent_folder_id: meta.and_then(|f| f.parent_folder_id.clone()),
-                            revision: meta.map(|f| f.revision),
-                            restricted: meta.is_some_and(|f| f.restricted),
-                            can_access: None,
-                        })
-                    } else {
-                        entry_from_row(row).map(|entry| TeamFileListItem::File(Box::new(entry)))
-                    }
-                })
-                .collect()
         };
 
         let rows = if query.recursive {
@@ -3701,10 +3713,10 @@ impl TeamFileStore for PgStore {
             .map_err(db)?
         };
 
-        let mut changed_before_cursor = Vec::new();
+        let mut reconciled_rows = Vec::new();
         if let Some(cursor) = &query.cursor {
             if snapshot_seq > cursor.snapshot_seq {
-                let reconciled_rows = if query.recursive {
+                reconciled_rows = if query.recursive {
                     tx.query(
                         &format!(
                             "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
@@ -3766,9 +3778,61 @@ impl TeamFileStore for PgStore {
                     .await
                     .map_err(db)?
                 };
-                changed_before_cursor = parse_items(&reconciled_rows)?;
             }
         }
+
+        // Load metadata for exactly these two windows. The direct-folder
+        // window already carries its own metadata, including for empty folders.
+        let mut keys = HashSet::new();
+        for row in rows.iter().chain(&reconciled_rows) {
+            let folder = !query.recursive && row.get::<_, bool>("is_folder");
+            let key: String = row.get(if folder { "child_key" } else { "e_path_key" });
+            if query.actor.is_some() {
+                keys.extend(ancestor_keys(&key));
+            }
+            if folder && !folder_map.contains_key(&key) {
+                keys.insert(key);
+            }
+        }
+        if let Some(prefix) = &query.prefix {
+            if query.actor.is_some() && !folder_map.is_empty() {
+                keys.extend(ancestor_keys(&prefix.key));
+                keys.insert(prefix.key.clone());
+            }
+        }
+        let ancestors = self
+            .pg_folders_for_keys(
+                &tx,
+                &query.org_id,
+                &query.workspace_id,
+                &keys.into_iter().collect::<Vec<_>>(),
+            )
+            .await?;
+        let parse_items = |rows: &[Row]| -> Result<Vec<TeamFileListItem>, StoreError> {
+            rows.iter()
+                .map(|row| {
+                    if !query.recursive && row.get::<_, bool>("is_folder") {
+                        let name: String = row.get("child_name");
+                        let path: String = row.get("child_path");
+                        let key = path_key(&path);
+                        let meta = folder_map.get(&key).or_else(|| ancestors.get(&key));
+                        Ok(TeamFileListItem::Folder {
+                            name: meta.map(|f| f.name.clone()).unwrap_or(name),
+                            path: meta.map(|f| f.path.clone()).unwrap_or(path),
+                            id: meta.map(|f| f.id.clone()),
+                            parent_folder_id: meta.and_then(|f| f.parent_folder_id.clone()),
+                            revision: meta.map(|f| f.revision),
+                            restricted: meta.is_some_and(|f| f.restricted),
+                            can_access: None,
+                        })
+                    } else {
+                        entry_from_row(row).map(|entry| TeamFileListItem::File(Box::new(entry)))
+                    }
+                })
+                .collect()
+        };
+
+        let mut changed_before_cursor = parse_items(&reconciled_rows)?;
 
         // Merge any empty persistent direct child folders (All view, non-recursive).
         let mut merged_map: BTreeMap<String, TeamFileListItem> = BTreeMap::new();
@@ -3792,132 +3856,66 @@ impl TeamFileStore for PgStore {
             }
         }
 
-        // Apply ACL filtering & `can_access` annotation inside the same snapshot tx (F11b).
-        let mut items: Vec<TeamFileListItem> = Vec::with_capacity(merged_map.len());
-        for (_, item) in merged_map {
-            if let Some(actor) = &query.actor {
-                match item {
-                    TeamFileListItem::File(entry) => {
-                        let level = self
-                            .pg_effective_access_in_tx(
-                                &tx,
-                                &query.org_id,
-                                &query.workspace_id,
-                                &entry.path_key,
-                                Some(&entry.id),
-                                false,
-                                actor,
-                            )
-                            .await?;
-                        if level.can_read() {
-                            items.push(TeamFileListItem::File(entry));
-                        }
-                    }
-                    TeamFileListItem::Folder {
-                        name,
-                        path,
-                        id,
-                        parent_folder_id,
-                        revision,
-                        restricted,
-                        ..
-                    } => {
-                        let level = self
-                            .pg_effective_access_in_tx(
-                                &tx,
-                                &query.org_id,
-                                &query.workspace_id,
-                                &path_key(&path),
-                                None,
-                                true,
-                                actor,
-                            )
-                            .await?;
-                        let can_access = level.can_read();
-                        if !can_access && actor.workspace_capability.is_none() {
-                            continue;
-                        }
-                        items.push(TeamFileListItem::Folder {
-                            name,
-                            path,
-                            id,
-                            parent_folder_id,
-                            revision,
-                            restricted,
-                            can_access: Some(can_access),
-                        });
-                    }
+        // Limit candidates, not just visible rows. A filtered page still
+        // advances over the scanned keys so later windows remain reachable.
+        let more = merged_map.len() > query.limit;
+        let mut items: Vec<_> = merged_map.into_values().take(query.limit).collect();
+        let next_cursor = if more {
+            items.last().map(|item| {
+                ListCursor {
+                    snapshot_seq: cursor_seq,
+                    key: item.sort_key(),
                 }
-            } else {
-                items.push(item);
-            }
-        }
+                .encode()
+            })
+        } else {
+            None
+        };
         if let Some(actor) = &query.actor {
-            let mut filtered_changed = Vec::with_capacity(changed_before_cursor.len());
-            for item in changed_before_cursor {
+            let grants = self
+                .pg_active_grants_for_user(
+                    &tx,
+                    &query.org_id,
+                    &query.workspace_id,
+                    &actor.user_id,
+                    actor.now,
+                )
+                .await?;
+            let grant_refs: Vec<_> = grants.iter().collect();
+            let visible = |item: &mut TeamFileListItem| {
+                let key = item.sort_key();
+                let mut chain: Vec<_> = ancestor_keys(&key)
+                    .iter()
+                    .filter_map(|path| ancestors.get(path))
+                    .collect();
                 match item {
-                    TeamFileListItem::File(entry) => {
-                        if self
-                            .pg_effective_access_in_tx(
-                                &tx,
-                                &query.org_id,
-                                &query.workspace_id,
-                                &entry.path_key,
-                                Some(&entry.id),
-                                false,
-                                actor,
-                            )
-                            .await?
-                            .can_read()
-                        {
-                            filtered_changed.push(TeamFileListItem::File(entry));
+                    TeamFileListItem::File(entry) => crate::team_files::resolve_effective_access(
+                        actor,
+                        &chain,
+                        Some(&entry.id),
+                        &grant_refs,
+                    )
+                    .can_read(),
+                    TeamFileListItem::Folder { can_access, .. } => {
+                        if let Some(folder) = folder_map.get(&key).or_else(|| ancestors.get(&key)) {
+                            chain.push(folder);
                         }
-                    }
-                    TeamFileListItem::Folder {
-                        name,
-                        path,
-                        id,
-                        parent_folder_id,
-                        revision,
-                        restricted,
-                        ..
-                    } => {
-                        let can_access = self
-                            .pg_effective_access_in_tx(
-                                &tx,
-                                &query.org_id,
-                                &query.workspace_id,
-                                &path_key(&path),
-                                None,
-                                true,
-                                actor,
-                            )
-                            .await?
-                            .can_read();
-                        if can_access || actor.workspace_capability.is_some() {
-                            filtered_changed.push(TeamFileListItem::Folder {
-                                name,
-                                path,
-                                id,
-                                parent_folder_id,
-                                revision,
-                                restricted,
-                                can_access: Some(can_access),
-                            });
-                        }
+                        let allowed = crate::team_files::resolve_effective_access(
+                            actor,
+                            &chain,
+                            None,
+                            &grant_refs,
+                        )
+                        .can_read();
+                        *can_access = Some(allowed);
+                        allowed || actor.workspace_capability.is_some()
                     }
                 }
-            }
-            changed_before_cursor = filtered_changed;
+            };
+            items.retain_mut(visible);
+            changed_before_cursor.retain_mut(visible);
         }
         tx.commit().await.map_err(db)?;
-        let (items, next_cursor) = page(items, query.limit, |item| {
-            ListCursor {
-                snapshot_seq: cursor_seq,
-                key: item.sort_key(),
-            }
-            .encode()
-        });
         Ok(TeamFileListPage {
             items,
             next_cursor,
@@ -4106,10 +4104,11 @@ impl TeamFileStore for PgStore {
                 &format!(
                     "SELECT {} FROM team_file_folders \
                      WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NOT NULL \
-                     ORDER BY trashed_at DESC, id COLLATE \"C\" DESC",
+                       AND ($3::bigint IS NULL OR trashed_at < $3 OR (trashed_at = $3 AND id COLLATE \"C\" < $4::text COLLATE \"C\")) \
+                     ORDER BY trashed_at DESC, id COLLATE \"C\" DESC LIMIT $5",
                     team_files_acl::FOLDER_COLUMNS
                 ),
-                &[&org_id, &workspace_id],
+                &[&org_id, &workspace_id, &at, &id, &((limit + 1) as i64)],
             )
             .await
             .map_err(db)?;
@@ -4118,18 +4117,11 @@ impl TeamFileStore for PgStore {
             .iter()
             .map(entry_from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        let (items, next_cursor) = page(items, limit, |entry| {
-            format!("{}:{}", entry.trashed_at.unwrap_or_default(), entry.id)
-        });
         let folders = folder_rows
             .iter()
             .map(team_files_acl::folder_from_row)
             .collect();
-        Ok(TrashPage {
-            items,
-            folders,
-            next_cursor,
-        })
+        Ok(trash_page(items, folders, limit))
     }
 
     async fn check_admission(
@@ -5531,7 +5523,7 @@ impl TeamFileStore for PgStore {
         let tx = self.scoped(&mut client, org_id).await?;
         tx.execute(
             "UPDATE team_file_tokens SET last_used_at = $3 WHERE org_id = $1 AND id = $2 \
-             AND (last_used_at IS NULL OR last_used_at < $3 - $4)",
+             AND (last_used_at IS NULL OR last_used_at < $3::bigint - $4::bigint)",
             &[&org_id, &token_id, &now, &TOKEN_TOUCH_INTERVAL_MS],
         )
         .await
@@ -6065,6 +6057,38 @@ mod tests {
             StoreError::Conflict(body) => body["reason"].as_str().unwrap_or_default().to_owned(),
             other => panic!("expected a conflict, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn trashed_folders_share_the_file_page_budget_and_cursor() {
+        let f = Fixture::new();
+        let committed = f
+            .put("Docs/file", b"x", Precondition::MustNotExist, 1)
+            .await
+            .unwrap();
+        f.files
+            .trash_entry(ORG, WS, &committed.entry.id, None, USER, 10)
+            .await
+            .unwrap();
+        {
+            let mut tables = f.store.tables.write();
+            tables
+                .team_files
+                .folders
+                .values_mut()
+                .next()
+                .unwrap()
+                .trashed_at = Some(11);
+        }
+        let first = f.files.trash(ORG, WS, None, 1).await.unwrap();
+        assert_eq!(first.folders.len(), 1);
+        assert!(first.items.is_empty());
+        let key = (11, first.folders[0].id.clone());
+        assert_eq!(first.next_cursor, Some(format!("11:{}", key.1)));
+        let last = f.files.trash(ORG, WS, Some(key), 1).await.unwrap();
+        assert_eq!(last.items[0].id, committed.entry.id);
+        assert!(last.folders.is_empty());
+        assert!(last.next_cursor.is_none());
     }
 
     #[tokio::test]

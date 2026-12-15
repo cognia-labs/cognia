@@ -23,6 +23,12 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser)]
 #[command(name = "cognia-collab-server", about = "Cognia collaboration plane", subcommand_negates_reqs = true)]
 struct Args {
+    /// Per-organization SCIM integration and workspace mappings, in JSON.
+    #[arg(long, env = "COLLAB_SCIM_DIRECTORIES")]
+    scim_directories: Option<String>,
+    /// Optional deployment push gateway, accepting an idempotent reminder reference.
+    #[arg(long, env = "COLLAB_SEAT_PUSH_URL")]
+    seat_push_url: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
     #[arg(long, env = "COLLAB_BIND", default_value = "0.0.0.0:8080")]
@@ -423,7 +429,7 @@ async fn main() -> anyhow::Result<()> {
         owner_role_name: args.logto_owner_role,
         member_role_name: args.logto_member_role,
     };
-    let state = AppState::new(store.clone(), signer, Arc::new(oidc))
+    let mut state = AppState::new(store.clone(), signer, Arc::new(oidc))
         .with_canvas_store(store.clone())
         .with_notification_store(store.clone())
         .with_file_sharing_store(store.clone())
@@ -442,6 +448,13 @@ async fn main() -> anyhow::Result<()> {
         .with_internal_service_credential(service_hashes);
 
     // F06: seats past their end go, as a removal would take them.
+    state.directories = Arc::new(cognia_collab_server::scim::configure(args.scim_directories.as_deref())?);
+    state.reminder_relay = args
+        .seat_push_url
+        .as_deref()
+        .map(cognia_collab_server::seat_reminders::Relay::new)
+        .transpose()?;
+    let _reminders = cognia_collab_server::seat_reminders::spawn(state.clone());
     let _seat_expiry = cognia_collab_server::seat_expiry::spawn_seat_expiry_sweeper(state.clone());
     // F01: retired shared workspaces are purged once their grace passes.
     let _workspace_purge = cognia_collab_server::workspace_purge::spawn_workspace_purge_sweeper(state.clone());

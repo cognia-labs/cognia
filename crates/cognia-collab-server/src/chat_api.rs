@@ -1528,13 +1528,6 @@ async fn list_events(
     Query(query): Query<EventQuery>,
 ) -> Result<Json<Vec<SessionEvent>>, ChatFailure> {
     visible(&state, &headers, &org_id, &session_id, SessionAction::Read).await?;
-    let redacted = state
-        .chat_store
-        .redacted_message_ids(&org_id, &session_id)
-        .await
-        .map_err(ChatFailure::Store)?
-        .into_iter()
-        .collect();
     let events = state
         .chat_store
         .list_session_events(
@@ -1545,6 +1538,30 @@ async fn list_events(
         )
         .await
         .map_err(ChatFailure::Store)?;
+    let targets: Vec<_> = events
+        .iter()
+        .flat_map(|event| {
+            ["messageId", "targetMessageId"]
+                .into_iter()
+                .filter_map(move |field| {
+                    event
+                        .payload
+                        .get(field)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+        })
+        .collect();
+    if targets.is_empty() {
+        return Ok(Json(events));
+    }
+    let redacted = state
+        .chat_store
+        .find_redactions(&org_id, &session_id, Some(&targets))
+        .await
+        .map_err(ChatFailure::Store)?
+        .into_iter()
+        .collect();
     Ok(Json(project_redacted_events(events, &redacted)))
 }
 
@@ -1985,10 +2002,17 @@ async fn list_break_glass_events(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnerlessSessionsQuery {
+    workspace_id: Option<String>,
+}
+
 /// Org owners and admins find sessions nobody owns (plan §7, F4). The list
 /// carries metadata only: reclaiming, not listing, is what grants content.
 async fn list_ownerless_sessions(
     State(state): State<AppState>,
+    Query(query): Query<OwnerlessSessionsQuery>,
     Path(org_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat_store::OwnerlessSession>>, ChatFailure> {
@@ -2005,7 +2029,7 @@ async fn list_ownerless_sessions(
     Ok(Json(
         state
             .chat_store
-            .list_ownerless_sessions(&org_id)
+            .ownerless_sessions_in(&org_id, query.workspace_id.as_deref())
             .await
             .map_err(ChatFailure::Store)?,
     ))
@@ -5077,6 +5101,13 @@ mod tests {
                 .body(Body::from(body.to_string())).unwrap()
         };
         let list = format!("/v1/orgs/{NOTICE_ORG}/ownerless-chat-sessions");
+        for (workspace, count) in [("workspace", 1), ("other", 0)] {
+            let path = format!("{list}?workspaceId={workspace}");
+            let response = app.clone().oneshot(send("GET", path, CY, serde_json::Value::Null)).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let items: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+            assert_eq!(items.len(), count);
+        }
         let reclaim = format!("/v1/orgs/{NOTICE_ORG}/chat-sessions/session/ownership/reclaim");
 
         let response = app.clone().oneshot(send("GET", list.clone(), BOB, serde_json::Value::Null)).await.unwrap();
@@ -5541,7 +5572,7 @@ mod tests {
             headers,
             Query(EventQuery {
                 after_sequence: 0,
-                limit: None,
+                limit: Some(1),
             }),
         )
         .await

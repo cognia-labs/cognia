@@ -4448,20 +4448,29 @@ mod tests {
             (status, body["trashed"].as_u64()),
             (StatusCode::OK, Some(2))
         );
-        let (_, trash) = f.call("GET", "/trash?limit=2", &member, Value::Null).await;
-        let cursor = trash["nextCursor"].as_str().unwrap().to_owned();
-        let (_, rest) = f
-            .call(
-                "GET",
-                &format!("/trash?limit=2&cursor={cursor}"),
-                &member,
-                Value::Null,
-            )
-            .await;
-        assert_eq!(
-            trash["items"].as_array().unwrap().len() + rest["items"].as_array().unwrap().len(),
-            3
-        );
+        let mut url = "/trash?limit=2".to_string();
+        let mut files = std::collections::HashSet::new();
+        let mut folders = std::collections::HashSet::new();
+        loop {
+            let (_, trash) = f.call("GET", &url, &member, Value::Null).await;
+            let entries = trash["items"].as_array().unwrap();
+            let dirs = trash["folders"]
+                .as_array()
+                .map_or(&[][..], |rows| rows.as_slice());
+            assert!(entries.len() + dirs.len() <= 2);
+            for entry in entries {
+                assert!(files.insert(entry["path"].as_str().unwrap().to_owned()));
+            }
+            for dir in dirs {
+                assert!(folders.insert(dir["path"].as_str().unwrap().to_owned()));
+            }
+            let Some(cursor) = trash["nextCursor"].as_str() else {
+                break;
+            };
+            url = format!("/trash?limit=2&cursor={cursor}");
+        }
+        assert_eq!(files.len(), 3);
+        assert_eq!(folders.len(), 2);
     }
 
     #[tokio::test]

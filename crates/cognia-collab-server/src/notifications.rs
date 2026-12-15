@@ -62,6 +62,8 @@ pub const MAX_MENTIONS: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NotificationKind {
+    #[serde(rename = "workspace.seat_expiring")]
+    SeatExpiring,
     #[serde(rename = "issue.assigned")]
     IssueAssigned,
     #[serde(rename = "issue.mentioned")]
@@ -79,6 +81,7 @@ pub enum NotificationKind {
 impl NotificationKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::SeatExpiring => "workspace.seat_expiring",
             Self::IssueAssigned => "issue.assigned",
             Self::IssueMentioned => "issue.mentioned",
             Self::ChatApprovalRequested => "chat.approval_requested",
@@ -89,6 +92,7 @@ impl NotificationKind {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
+            "workspace.seat_expiring" => Some(Self::SeatExpiring),
             "issue.assigned" => Some(Self::IssueAssigned),
             "issue.mentioned" => Some(Self::IssueMentioned),
             "chat.approval_requested" => Some(Self::ChatApprovalRequested),
@@ -223,6 +227,7 @@ struct Tables {
     /// `(org, recipient) -> rows in seq order`.
     rows: HashMap<(String, String), Vec<CollabNotification>>,
     cursors: HashMap<(String, String), i64>,
+    last_read_at: HashMap<(String, String), i64>,
 }
 
 #[derive(Default)]
@@ -328,10 +333,12 @@ impl NotificationStore for InMemoryNotificationStore {
         now: i64,
     ) -> Result<u64, StoreError> {
         let mut tables = self.tables.write();
-        let Some(rows) = tables
-            .rows
-            .get_mut(&(org_id.to_owned(), recipient_user_id.to_owned()))
-        else {
+        let key = (org_id.to_owned(), recipient_user_id.to_owned());
+        let now = tables
+            .last_read_at
+            .get(&key)
+            .map_or(now, |last| now.max(last + 1));
+        let Some(rows) = tables.rows.get_mut(&key) else {
             return Ok(0);
         };
         let mut marked = 0;
@@ -344,6 +351,9 @@ impl NotificationStore for InMemoryNotificationStore {
                 row.read_at = Some(now);
                 marked += 1;
             }
+        }
+        if marked > 0 {
+            tables.last_read_at.insert(key, now);
         }
         Ok(marked)
     }
@@ -538,6 +548,24 @@ impl NotificationStore for PgStore {
     ) -> Result<u64, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
+        // Updating the recipient row orders publication by commit. Bootstrap
+        // from the existing index once for recipients predating this column.
+        let Some(row) = tx
+            .query_opt(
+                "UPDATE collab_notification_cursors SET last_read_at = GREATEST( \
+               $3::bigint, COALESCE(last_read_at, ( \
+                 SELECT MAX(read_at) FROM collab_notifications \
+                 WHERE org_id = $1 AND recipient_user_id = $2 AND read_at IS NOT NULL \
+               )) + 1) \
+             WHERE org_id = $1 AND recipient_user_id = $2 RETURNING last_read_at",
+                &[&org_id, &recipient_user_id, &now],
+            )
+            .await
+            .map_err(db)?
+        else {
+            return Ok(0);
+        };
+        let now: i64 = row.get(0);
         let marked = match selector {
             ReadSelector::Ids(ids) => tx
                 .execute(
@@ -558,6 +586,10 @@ impl NotificationStore for PgStore {
                 .await
                 .map_err(db)?,
         };
+        if marked == 0 {
+            tx.rollback().await.map_err(db)?;
+            return Ok(0);
+        }
         tx.commit().await.map_err(db)?;
         Ok(marked)
     }
@@ -805,6 +837,13 @@ async fn list_notifications(
         (WorkspaceScope::Only(ids), Some(workspace)) => ids.iter().any(|id| id == workspace),
     });
 
+    // Advance past obsolete entries as well. Renewed or departed seats
+    // must not produce an offline notification on the next connection.
+    if rows.iter().any(|r| r.kind == NotificationKind::SeatExpiring) {
+        let current = state.store.seat_reminders(&org_id, Some(reader), (state.now)()).await?;
+        let keys: BTreeSet<_> = current.into_iter().map(|r| r.key()).collect();
+        rows.retain(|r| r.kind != NotificationKind::SeatExpiring || keys.contains(&r.dedupe_key));
+    }
     let after = ReadCursor {
         at: params.read_at,
         seq: params.read_seq,
@@ -938,6 +977,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_read_of_an_older_notification_advances_the_consumed_cursor() {
+        let store = InMemoryNotificationStore::new();
+        for key in ["k1", "k2"] {
+            store.record(new("usr_a", key, 1)).await.unwrap();
+        }
+        let read = |id: &str| ReadSelector::Ids(vec![format!("ntf_{id}")]);
+        store
+            .mark_read("org_1", "usr_a", &read("k2"), 11)
+            .await
+            .unwrap();
+        let first = store
+            .list_reads("org_1", "usr_a", ReadCursor::default(), 2)
+            .await
+            .unwrap();
+        let cursor = ReadCursor {
+            at: first[0].read_at,
+            seq: first[0].seq,
+        };
+        store
+            .mark_read("org_1", "usr_a", &read("k1"), 10)
+            .await
+            .unwrap();
+        let next = store.list_reads("org_1", "usr_a", cursor, 2).await.unwrap();
+        assert_eq!(next.iter().map(|r| r.seq).collect::<Vec<_>>(), [1]);
+    }
+
+    #[tokio::test]
     async fn reads_are_idempotent_and_pulled_by_read_cursor() {
         let store = InMemoryNotificationStore::new();
         for key in ["k1", "k2", "k3"] {
@@ -969,7 +1035,7 @@ mod tests {
             0
         );
 
-        // Three rows share one instant; a page of two must not lose the third.
+        // Three rows were marked at the same wall time; a page of two must not lose the third.
         let first = store
             .list_reads("org_1", "usr_a", ReadCursor::default(), 2)
             .await

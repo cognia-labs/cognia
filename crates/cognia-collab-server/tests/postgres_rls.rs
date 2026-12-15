@@ -51,6 +51,134 @@ impl TestDatabase {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance"]
+async fn single_connection_search_and_directory_listing_reach_the_last_page() {
+    use cognia_collab_server::{
+        store::{IssueQuery, PlanQuery, RunQuery},
+        team_files::{ListCursor, TeamFileActorContext, TeamFileView},
+        team_files_acl::SearchOrgQuery,
+        team_files_store::{ListQuery, TeamFileStore},
+    };
+    use cognia_tenant_auth::WorkspaceCapability;
+    use std::{collections::HashMap, time::Duration};
+
+    let database = TestDatabase::create().await;
+    let store = PgStore::connect_admin(&database.url, 1).await.unwrap();
+    let scope = bootstrap("search");
+    store.bootstrap_operator(&scope).await.unwrap();
+    let (client, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let task = tokio::spawn(connection);
+    client
+        .execute(
+            "INSERT INTO team_file_folders
+         (id, org_id, workspace_id, name, path, path_key, created_at, updated_at)
+         SELECT label, $1, $2, label, label, label, 1, 1 FROM
+           (SELECT 'folder' || lpad(i::text, 3, '0') AS label FROM generate_series(1,101) i) rows",
+            &[&scope.org_id, &scope.workspace_id],
+        )
+        .await
+        .unwrap();
+    drop(client);
+    task.await.unwrap().unwrap();
+    let mut search = SearchOrgQuery {
+        org_id: scope.org_id.clone(),
+        query: "folder".into(),
+        actor_user_id: scope.user_id.clone(),
+        workspace_caps: HashMap::from([(
+            scope.workspace_id.clone(),
+            (scope.workspace_name.clone(), WorkspaceCapability::Read),
+        )]),
+        workspace_names: HashMap::new(),
+        now: 2,
+        cursor: None,
+        limit: 50,
+    };
+    let mut list = ListQuery {
+        org_id: scope.org_id.clone(),
+        workspace_id: scope.workspace_id.clone(),
+        prefix: None,
+        recursive: false,
+        folders_only: false,
+        view: TeamFileView::All,
+        user_id: scope.user_id.clone(),
+        actor: Some(TeamFileActorContext {
+            user_id: scope.user_id.clone(),
+            workspace_capability: Some(WorkspaceCapability::Read),
+            token_scope: None,
+            now: 2,
+        }),
+        cursor: None,
+        since_seq: None,
+        limit: 50,
+    };
+    let mut paths = Vec::new();
+    for expected in [50, 50, 1] {
+        let page = tokio::time::timeout(Duration::from_secs(5), store.search_org(search.clone()))
+            .await
+            .expect("org search must release the only connection")
+            .unwrap();
+        assert_eq!(page.items.len(), expected);
+        paths.extend(
+            page.items
+                .into_iter()
+                .map(|hit| hit.folder.unwrap().path_key),
+        );
+        search.cursor = page.next_cursor;
+        let directory = TeamFileStore::list(&store, list.clone()).await.unwrap();
+        assert_eq!(directory.items.len(), expected);
+        list.cursor = directory
+            .next_cursor
+            .as_deref()
+            .map(|raw| ListCursor::parse(raw).unwrap());
+    }
+    assert!(search.cursor.is_none() && list.cursor.is_none());
+    assert_eq!(
+        paths,
+        (1..=101)
+            .map(|i| format!("folder{i:03}"))
+            .collect::<Vec<_>>()
+    );
+    // Exercise the database parameter types of all three keyset queries.
+    let after = Some((1.0, 1, "last".to_owned()));
+    let limit = Some(2);
+    store
+        .list_issues(
+            &scope.org_id,
+            IssueQuery {
+                after: after.clone(),
+                limit,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .list_plans(
+            &scope.org_id,
+            PlanQuery {
+                after: after.clone(),
+                limit,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .list_runs(
+            &scope.org_id,
+            RunQuery {
+                after,
+                limit,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    drop(store);
+    database.cleanup().await;
+}
+
 #[test]
 fn isolated_database_url_preserves_each_roles_connection_options() {
     for url in [
@@ -3413,6 +3541,83 @@ async fn shared_live_http_checks_postgres_ownership_admission_and_never_inserts(
 
 #[tokio::test]
 #[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
+async fn member_pause_preserves_history_and_the_role_until_resume_or_offboarding() {
+    use cognia_collab_server::{chat_store::ChatStore, store::SubjectRef, standing::StandingChangeKind};
+    use cognia_tenant_auth::{OrgRole, WorkspaceRole};
+
+    let (database, admin, owner, member, _) = standing_fixture().await;
+    let app_url = TestDatabase::url_for(&std::env::var("COLLAB_RLS_APP_DATABASE_URL").unwrap(), &database.name);
+    let app = PgStore::connect_with_options(&app_url, 2, PgConnectOptions {
+        migration_database_url: Some(&database.url),
+        ..PgConnectOptions::default()
+    }).await.unwrap();
+    let org = &owner.org_id;
+    let workspace = &owner.workspace_id;
+    let target = &member.user_id;
+    let subject = SubjectRef {
+        provider: member.identity_provider.clone(), tenant: None, subject: member.identity_subject.clone(),
+    };
+    let context = || standing_context(&owner.user_id);
+    let change = |paused| app.set_org_member_paused(org, target, paused, context());
+    let before = app.standing_changes_after(0, 500).await.unwrap().head;
+    assert_eq!(app.list_account_memberships(&subject).await.unwrap().len(), 1);
+    assert_eq!(change(true).await.unwrap(), ["standing_session"]);
+    assert!(change(true).await.unwrap().is_empty());
+    assert!(app.list_account_memberships(&subject).await.unwrap().is_empty());
+    assert!(app.list_workspace_memberships(org, target).await.unwrap().is_empty());
+    assert!(!app.human_is_workspace_member(org, workspace, target).await.unwrap());
+    let standing = app.membership(org, target, Some(workspace)).await.unwrap();
+    assert_eq!((standing.org_role, standing.workspace_role), (None, None));
+    assert!(!app.list_workspace_members(org, workspace).await.unwrap().iter().any(|p| &p.user_id == target));
+    let paused = app.org_roster(org, "", "", true, 1).await.unwrap();
+    assert_eq!(paused.len(), 1);
+    assert_eq!(paused[0].user_id, *target);
+    assert_eq!(paused[0].paused_at, Some(10));
+    assert_eq!(paused[0].seats[0].role, WorkspaceRole::Maintainer);
+    assert_eq!(paused[0].org_role, Some(OrgRole::Member));
+    assert!(app.transfer_org_ownership(org, target, OrgRole::Member, context()).await.is_err());
+    assert!(app.set_org_member(org, target, OrgRole::Admin, context()).await.is_err());
+    change(false).await.unwrap();
+    let standing = app.membership(org, target, Some(workspace)).await.unwrap();
+    assert_eq!((standing.org_role, standing.workspace_role), (Some(OrgRole::Member), Some(WorkspaceRole::Maintainer)));
+    assert_eq!(app.list_account_memberships(&subject).await.unwrap()[0].workspace_count, 1);
+    assert!(app.visible_session(org, "standing_session", target).await.unwrap().is_none());
+    let changes = app.standing_changes_after(before, 500).await.unwrap();
+    assert_eq!(changes.rows.into_iter().map(|row| row.kind).collect::<Vec<_>>(),
+        [StandingChangeKind::Offboarded, StandingChangeKind::RoleChanged]);
+    // A create-only batch can re-enroll a seat precisely at its deadline.
+    app.set_workspace_seat_expiry(org, workspace, target, Some(20), context()).await.unwrap();
+    let enroll = |now| {
+        let mut ctx = context();
+        ctx.now = now;
+        ctx.source["createOnly"] = serde_json::json!(true);
+        app.set_workspace_member(org, workspace, target, WorkspaceRole::Member, ctx)
+    };
+    assert!(matches!(enroll(19).await, Err(StoreError::Refused("seat_already_exists"))));
+    enroll(20).await.unwrap();
+    assert_eq!(app.membership(org, target, Some(workspace)).await.unwrap().workspace_role, Some(WorkspaceRole::Member));
+    assert!(matches!(enroll(21).await, Err(StoreError::Refused("seat_already_exists"))));
+    change(true).await.unwrap();
+    app.offboard_org_member(org, target, context()).await.unwrap();
+    assert!(change(false).await.is_err());
+    assert!(app.org_roster(org, "", "", true, 1).await.unwrap().is_empty());
+
+    // Re-enrollment by the directory preserves the user id. A local resume
+    // cannot contradict an employee marked inactive by the directory.
+    use cognia_collab_server::store::{directory::DirectoryStore, StoreError};
+    let doc = serde_json::from_value(serde_json::json!({
+        "users": { (target): { "external": member.identity_subject, "display": member.user_name,
+            "name": member.user_name, "active": false, "seats": {} } }
+    })).unwrap();
+    app.apply_directory(org, &owner.logto_organization_id, &Default::default(), &doc, &context(), false, false).await.unwrap();
+    assert!(app.org_roster(org, "", "", true, 1).await.unwrap()[0].paused_by_directory);
+    assert!(matches!(change(false).await, Err(StoreError::Refused("directory_paused"))));
+    drop((app, admin));
+    database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
 async fn adr0253_standing_changes_and_suspension_hold_under_rls() {
     use cognia_collab_server::standing::{OrgSuspensionChange, StandingChangeKind};
     use cognia_collab_server::store::StoreError;
@@ -4600,6 +4805,8 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
         .await
         .unwrap();
     let token_id = issued["token"]["id"].as_str().unwrap();
+    let tokens = store.tokens(&owner.org_id, &owner.workspace_id, Some(&member)).await.unwrap();
+    assert!(tokens.iter().any(|row| row.id == token_id && row.last_used_at.is_some()));
     assert_eq!(
         http.call(
             "DELETE",
@@ -4689,7 +4896,7 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
         1
     );
 
-    // A purge refuses a pinned entry; old trash is swept unless pinned.
+    // A live entry must first be trashed, even when it also has a pin.
     let (status, body) = http
         .call(
             "DELETE",
@@ -4700,7 +4907,7 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
         .await;
     assert_eq!(
         (status, body["reason"].as_str()),
-        (StatusCode::CONFLICT, Some("pinned")),
+        (StatusCode::CONFLICT, Some("not_trashed")),
         "{body}"
     );
     for id in [&entry_id, &retry_entry] {
@@ -4714,6 +4921,20 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
+    // Once trashed, the pin still blocks permanent deletion.
+    let (status, body) = http
+        .call(
+            "DELETE",
+            &format!("/entries/{entry_id}"),
+            &owner_auth,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, body["reason"].as_str()),
+        (StatusCode::CONFLICT, Some("pinned")),
+        "{body}"
+    );
     let (_, trash) = http
         .call("GET", "/trash?limit=1", &member_auth, Value::Null)
         .await;

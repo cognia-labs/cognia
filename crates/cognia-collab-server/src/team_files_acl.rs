@@ -187,6 +187,14 @@ fn parent_key_of(key: &str) -> Option<&str> {
     key.rsplit_once('/').map(|(parent, _)| parent)
 }
 
+// Each resource kind and workspace occupies one range of the global cursor.
+fn search_start(prefix: &str, cursor: Option<&str>) -> Option<String> {
+    match cursor {
+        Some(cursor) if cursor >= prefix => cursor.strip_prefix(prefix).map(str::to_owned),
+        _ => Some(String::new()),
+    }
+}
+
 fn search_match_field(name: &str, path: &str, needle_lower: &str) -> Option<&'static str> {
     if name.to_lowercase().contains(needle_lower) {
         Some("name")
@@ -1445,8 +1453,8 @@ pub(crate) fn mem_search_org(
                 query: query.query.clone(),
                 folder_id: None,
                 actor,
-                cursor: None,
-                limit: query.limit + 100,
+                cursor: query.cursor.clone(),
+                limit: query.limit + 1,
             },
         )?;
         for hit in sub.items {
@@ -1701,6 +1709,36 @@ impl PgStore {
             }
         }
         Ok(parent_id)
+    }
+
+    pub(crate) async fn pg_folders_for_keys(
+        &self,
+        tx: &Transaction<'_>,
+        org_id: &str,
+        workspace_id: &str,
+        keys: &[String],
+    ) -> Result<HashMap<String, TeamFileFolder>, StoreError> {
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = tx
+            .query(
+                &format!(
+                    "SELECT {FOLDER_COLUMNS} FROM team_file_folders \
+                 WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
+                   AND path_key = ANY($3)"
+                ),
+                &[&org_id, &workspace_id, &keys],
+            )
+            .await
+            .map_err(db)?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let folder = folder_from_row(row);
+                (folder.path_key.clone(), folder)
+            })
+            .collect())
     }
 
     pub(crate) async fn pg_folder_chain_for_key(
@@ -3077,124 +3115,175 @@ impl PgStore {
             .replace('%', "\\%")
             .replace('_', "\\_");
         let pattern = format!("%{escaped_needle}%");
-        let fetch_limit = ((query.limit + 1) * 4).min(1000) as i64;
-
-        let folder_rows = tx
-            .query(
-                &format!(
-                    "SELECT {FOLDER_COLUMNS} FROM team_file_folders \
-                     WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
-                       AND path_key LIKE $3 ESCAPE '\\' \
-                       AND ($4::text IS NULL OR path_key LIKE $4) \
-                     ORDER BY path_key COLLATE \"C\" LIMIT $5"
-                ),
-                &[
-                    &query.org_id,
-                    &query.workspace_id,
-                    &pattern,
-                    &scope_prefix,
-                    &fetch_limit,
-                ],
+        let fetch_limit = (query.limit + 1) as i64;
+        let grants = self
+            .pg_active_grants_for_user(
+                &tx,
+                &query.org_id,
+                &query.workspace_id,
+                &query.actor.user_id,
+                query.actor.now,
             )
-            .await
-            .map_err(db)?;
-
-        let entry_rows = tx
-            .query(
-                &format!(
-                    "SELECT {}, {} FROM {} \
-                     WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL \
-                       AND e.path_key LIKE $3 ESCAPE '\\' \
-                       AND ($4::text IS NULL OR e.path_key LIKE $4) \
-                     ORDER BY e.path_key COLLATE \"C\" LIMIT $5",
-                    crate::team_files_store::PG_ENTRY_COLS,
-                    crate::team_files_store::PG_VERSION_COLS,
-                    crate::team_files_store::PG_FROM_ENTRY
-                ),
-                &[
-                    &query.org_id,
-                    &query.workspace_id,
-                    &pattern,
-                    &scope_prefix,
-                    &fetch_limit,
-                ],
-            )
-            .await
-            .map_err(db)?;
-
-        let mut hits: Vec<(String, TeamFileSearchHit)> = Vec::new();
-        for row in folder_rows {
-            let folder = folder_from_row(&row);
-            let level = self
-                .pg_effective_access_in_tx(
-                    &tx,
-                    &query.org_id,
-                    &query.workspace_id,
-                    &folder.path_key,
-                    None,
-                    true,
-                    &query.actor,
-                )
-                .await?;
-            if !level.can_read() {
-                continue;
+            .await?;
+        let grant_refs: Vec<_> = grants.iter().collect();
+        let mut hits = Vec::new();
+        // Cursor order is entry, then folder. Advance by the last candidate
+        // even when every row in a batch was filtered by the actor's grants.
+        let prefix = format!("e:{}:", query.workspace_id);
+        if let Some(mut after) = search_start(&prefix, query.cursor.as_deref()) {
+            while hits.len() <= query.limit {
+                let rows = tx
+                    .query(
+                        &format!(
+                            "SELECT {}, {} FROM {} \
+                             WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL \
+                               AND e.path_key LIKE $3 ESCAPE '\\' \
+                               AND ($4::text IS NULL OR e.path_key LIKE $4) \
+                               AND e.path_key COLLATE \"C\" > $6::text COLLATE \"C\" \
+                             ORDER BY e.path_key COLLATE \"C\" LIMIT $5",
+                            crate::team_files_store::PG_ENTRY_COLS,
+                            crate::team_files_store::PG_VERSION_COLS,
+                            crate::team_files_store::PG_FROM_ENTRY
+                        ),
+                        &[
+                            &query.org_id,
+                            &query.workspace_id,
+                            &pattern,
+                            &scope_prefix,
+                            &fetch_limit,
+                            &after,
+                        ],
+                    )
+                    .await
+                    .map_err(db)?;
+                let exhausted = rows.len() < fetch_limit as usize;
+                let ancestor_paths: HashSet<_> = rows
+                    .iter()
+                    .flat_map(|row| ancestor_keys(row.get("e_path_key")))
+                    .collect();
+                let ancestors = self
+                    .pg_folders_for_keys(
+                        &tx,
+                        &query.org_id,
+                        &query.workspace_id,
+                        &ancestor_paths.into_iter().collect::<Vec<_>>(),
+                    )
+                    .await?;
+                for row in rows {
+                    let entry = crate::team_files_store::pg_entry_from_row(&row)?;
+                    after = entry.path_key.clone();
+                    let chain: Vec<_> = ancestor_keys(&after)
+                        .iter()
+                        .filter_map(|key| ancestors.get(key))
+                        .collect();
+                    let level = resolve_effective_access(
+                        &query.actor,
+                        &chain,
+                        Some(&entry.id),
+                        &grant_refs,
+                    );
+                    if !level.can_read() {
+                        continue;
+                    }
+                    let match_field =
+                        search_match_field(&entry.name, &entry.path, &needle).unwrap_or("path");
+                    let key = format!("e:{}:{}", query.workspace_id, entry.path_key);
+                    hits.push((
+                        key,
+                        TeamFileSearchHit {
+                            workspace_id: query.workspace_id.clone(),
+                            workspace_name: query.workspace_name.clone(),
+                            kind: TeamFileResourceKind::Entry,
+                            entry: Some(Box::new(entry)),
+                            folder: None,
+                            match_field,
+                        },
+                    ));
+                    if hits.len() > query.limit {
+                        break;
+                    }
+                }
+                if exhausted {
+                    break;
+                }
             }
-            let match_field =
-                search_match_field(&folder.name, &folder.path, &needle).unwrap_or("path");
-            let key = format!("f:{}:{}", query.workspace_id, folder.path_key);
-            hits.push((
-                key,
-                TeamFileSearchHit {
-                    workspace_id: query.workspace_id.clone(),
-                    workspace_name: query.workspace_name.clone(),
-                    kind: TeamFileResourceKind::Folder,
-                    entry: None,
-                    folder: Some(folder),
-                    match_field,
-                },
-            ));
         }
-        for row in entry_rows {
-            let entry = crate::team_files_store::pg_entry_from_row(&row)?;
-            let level = self
-                .pg_effective_access_in_tx(
-                    &tx,
-                    &query.org_id,
-                    &query.workspace_id,
-                    &entry.path_key,
-                    Some(&entry.id),
-                    false,
-                    &query.actor,
-                )
-                .await?;
-            if !level.can_read() {
-                continue;
+        let prefix = format!("f:{}:", query.workspace_id);
+        if let Some(mut after) = search_start(&prefix, query.cursor.as_deref()) {
+            while hits.len() <= query.limit {
+                let rows = tx
+                    .query(
+                        &format!(
+                            "SELECT {FOLDER_COLUMNS} FROM team_file_folders \
+                             WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
+                               AND path_key LIKE $3 ESCAPE '\\' \
+                               AND ($4::text IS NULL OR path_key LIKE $4) \
+                               AND path_key COLLATE \"C\" > $6::text COLLATE \"C\" \
+                             ORDER BY path_key COLLATE \"C\" LIMIT $5"
+                        ),
+                        &[
+                            &query.org_id,
+                            &query.workspace_id,
+                            &pattern,
+                            &scope_prefix,
+                            &fetch_limit,
+                            &after,
+                        ],
+                    )
+                    .await
+                    .map_err(db)?;
+                let exhausted = rows.len() < fetch_limit as usize;
+                let ancestor_paths: HashSet<_> = rows
+                    .iter()
+                    .flat_map(|row| ancestor_keys(row.get("path_key")))
+                    .collect();
+                let ancestors = self
+                    .pg_folders_for_keys(
+                        &tx,
+                        &query.org_id,
+                        &query.workspace_id,
+                        &ancestor_paths.into_iter().collect::<Vec<_>>(),
+                    )
+                    .await?;
+                for row in rows {
+                    let folder = folder_from_row(&row);
+                    after = folder.path_key.clone();
+                    let mut chain: Vec<_> = ancestor_keys(&after)
+                        .iter()
+                        .filter_map(|key| ancestors.get(key))
+                        .collect();
+                    chain.push(&folder);
+                    let level = resolve_effective_access(&query.actor, &chain, None, &grant_refs);
+                    if !level.can_read() {
+                        continue;
+                    }
+                    let match_field =
+                        search_match_field(&folder.name, &folder.path, &needle).unwrap_or("path");
+                    let key = format!("f:{}:{}", query.workspace_id, folder.path_key);
+                    hits.push((
+                        key,
+                        TeamFileSearchHit {
+                            workspace_id: query.workspace_id.clone(),
+                            workspace_name: query.workspace_name.clone(),
+                            kind: TeamFileResourceKind::Folder,
+                            entry: None,
+                            folder: Some(folder),
+                            match_field,
+                        },
+                    ));
+                    if hits.len() > query.limit {
+                        break;
+                    }
+                }
+                if exhausted {
+                    break;
+                }
             }
-            let match_field =
-                search_match_field(&entry.name, &entry.path, &needle).unwrap_or("path");
-            let key = format!("e:{}:{}", query.workspace_id, entry.path_key);
-            hits.push((
-                key,
-                TeamFileSearchHit {
-                    workspace_id: query.workspace_id.clone(),
-                    workspace_name: query.workspace_name.clone(),
-                    kind: TeamFileResourceKind::Entry,
-                    entry: Some(Box::new(entry)),
-                    folder: None,
-                    match_field,
-                },
-            ));
         }
         tx.commit().await.map_err(db)?;
-        hits.sort_by(|a, b| a.0.cmp(&b.0));
-        let filtered: Vec<(String, TeamFileSearchHit)> = hits
-            .into_iter()
-            .filter(|(k, _)| query.cursor.as_deref().is_none_or(|c| k.as_str() > c))
-            .take(query.limit + 1)
-            .collect();
-        let has_more = filtered.len() > query.limit;
-        let slice: Vec<(String, TeamFileSearchHit)> =
-            filtered.into_iter().take(query.limit).collect();
+        let has_more = hits.len() > query.limit;
+        hits.truncate(query.limit);
+        let slice = hits;
         let next_cursor = if has_more {
             slice.last().map(|(k, _)| k.clone())
         } else {
@@ -3232,6 +3321,7 @@ impl PgStore {
             .map(|r| r.get("workspace_id"))
             .collect();
         tx.commit().await.map_err(db)?;
+        drop(client); // Each workspace search borrows from this same pool.
 
         let mut ws_set: HashSet<String> = query.workspace_caps.keys().cloned().collect();
         ws_set.extend(granted_ws);
@@ -3260,8 +3350,8 @@ impl PgStore {
                     query: query.query.clone(),
                     folder_id: None,
                     actor,
-                    cursor: None,
-                    limit: query.limit + 50,
+                    cursor: query.cursor.clone(),
+                    limit: query.limit + 1,
                 })
                 .await?;
             for hit in sub.items {
@@ -3412,6 +3502,18 @@ pub(crate) fn parent_path_key(key: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_search_starts_in_the_global_cursor_range() {
+        let cursor = Some("e:ws_2:notes/file");
+        assert_eq!(search_start("e:ws_1:", cursor), None);
+        assert_eq!(
+            search_start("e:ws_2:", cursor).as_deref(),
+            Some("notes/file")
+        );
+        assert_eq!(search_start("e:ws_3:", cursor).as_deref(), Some(""));
+        assert_eq!(search_start("f:ws_1:", cursor).as_deref(), Some(""));
+    }
 
     #[test]
     fn org_search_continues_past_the_initial_candidate_window() {

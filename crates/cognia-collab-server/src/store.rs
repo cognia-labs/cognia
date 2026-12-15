@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use cognia_tenant_auth::rls::SET_TENANT_SQL;
+pub mod directory;
 use cognia_tenant_auth::{OrgRole, WorkspaceRole};
 use deadpool_postgres::{ManagerConfig, Pool, RecyclingMethod};
 use parking_lot::RwLock;
@@ -400,6 +401,8 @@ pub struct WorkspaceMember {
     /// Whether this person also belongs to the org that owns the workspace.
     /// The raw fact; `personStandingFrom` on the client turns it into a word.
     pub org_member: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_role: Option<OrgRole>,
     /// When the seat ends (F06); absent for a seat without an end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
@@ -414,6 +417,11 @@ pub struct OrgRosterPerson {
     pub display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub org_role: Option<OrgRole>,
+    /// Paused members retain their role and seats in the management roster.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused_by_directory: bool,
     pub seats: Vec<OrgRosterSeat>,
 }
 
@@ -1071,6 +1079,8 @@ pub struct IssueQuery {
     /// caller who traverses the whole org may ask for; the route decides that,
     /// and passing `Some(vec![])` legitimately yields nothing.
     pub workspace_scope: Option<Vec<String>>,
+    pub after: Option<(f64, i64, String)>,
+    pub limit: Option<i64>,
 }
 
 // ── Plans and Runs (Batch 7c) ────────────────────────────────────────────────
@@ -1129,6 +1139,8 @@ pub struct PlanQuery {
     pub status: Option<PlanStatus>,
     /// Restrict to these workspaces, exactly as [`IssueQuery::workspace_scope`].
     pub workspace_scope: Option<Vec<String>>,
+    pub after: Option<(f64, i64, String)>,
+    pub limit: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1166,6 +1178,8 @@ pub struct RunQuery {
     /// Only `queued`/`running`, for the "N agents working" question.
     pub active_only: bool,
     pub workspace_scope: Option<Vec<String>>,
+    pub after: Option<(f64, i64, String)>,
+    pub limit: Option<i64>,
 }
 
 // ── Progress rules ───────────────────────────────────────────────────────────
@@ -1239,7 +1253,12 @@ pub fn ended_at_for(terminal: bool, previous: Option<i64>, now: i64) -> Option<i
 }
 
 #[async_trait]
-pub trait Store: Send + Sync {
+pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory::DirectoryStore {
+    /// A memory store has no external dependency to probe.
+    async fn ready(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     async fn feature_policy(&self, key: FeatureKey) -> Result<Option<FeaturePolicy>, StoreError>;
     async fn feature_policies(&self) -> Result<Vec<FeaturePolicy>, StoreError>;
     async fn apply_feature_policy(
@@ -1337,6 +1356,19 @@ pub trait Store: Send + Sync {
         workspace_id: &str,
     ) -> Result<Vec<WorkspaceMember>, StoreError>;
 
+    /// At most one page of seats. The caller has already scoped the IDs.
+    async fn workspace_rosters(
+        &self,
+        org: &str,
+        workspaces: &[String],
+    ) -> Result<HashMap<String, Vec<WorkspaceMember>>, StoreError> {
+        let mut rows = HashMap::new();
+        for id in workspaces {
+            rows.insert(id.clone(), self.list_workspace_members(org, id).await?);
+        }
+        Ok(rows)
+    }
+
     /// Every member of `org_id` with their name, ordered by id, at most
     /// `limit` of them. A Host lists them to account for people who have not
     /// used it yet.
@@ -1348,7 +1380,7 @@ pub trait Store: Send + Sync {
 
     /// Everyone who holds standing in the org (members and guests), each
     /// with every seat, ordered by user id; at most `limit` people (F04).
-    async fn org_roster(&self, org_id: &str, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError>;
+    async fn org_roster(&self, org_id: &str, after: &str, query: &str, paused_only: bool, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError>;
 
     /// Human assignees must be real users recruited into the target workspace.
     async fn human_is_workspace_member(
@@ -1456,6 +1488,12 @@ pub trait Store: Send + Sync {
         user_id: &str,
         role: OrgRole,
         context: AuthorizationContext,
+    ) -> Result<Vec<String>, StoreError>;
+
+    /// Temporarily withdraw a person's standing. Resume keeps the original
+    /// seat deadlines and never takes back work already handed on.
+    async fn set_org_member_paused(
+        &self, org_id: &str, user_id: &str, paused: bool, context: AuthorizationContext,
     ) -> Result<Vec<String>, StoreError>;
 
     /// Atomically promote the target, step down the actor, and audit the transfer.
@@ -1705,6 +1743,7 @@ struct BootstrapCredentialRow {
 
 #[derive(Default)]
 pub(crate) struct Tables {
+    pub(crate) directories: HashMap<String,crate::scim::Directory>,
     pub(crate) feature_policies: HashMap<FeatureKey, FeaturePolicy>,
     pub(crate) canvas: HashMap<String, crate::canvas_store::MemoryDocument>,
     feature_policy_replays: HashMap<String, FeaturePolicyReplay>,
@@ -1713,6 +1752,7 @@ pub(crate) struct Tables {
     pub(crate) objects: crate::object_layer::MemoryObjectTables,
     pub(crate) team_files: crate::team_files_store::MemoryTeamFiles,
     pub(crate) org_memberships: HashMap<(String, String), OrgRole>,
+    paused_members: HashMap<(String, String), i64>,
     /// `org_id -> display name`, for the account membership listing.
     org_names: HashMap<String, String>,
     provisioning: HashMap<String, ProvisioningOperation>,
@@ -1732,6 +1772,8 @@ pub(crate) struct Tables {
     /// F06: the end of each seat that has one, keyed like
     /// `workspace_memberships`. A seat created anew clears its entry, so an
     /// entry left by a removed seat never reaches a later one.
+    pub(crate) reminder_days: HashMap<(String,String), i32>,
+    pub(crate) reminder_acks: HashMap<(String,String,String), i64>,
     pub(crate) seat_expiry: HashMap<(String, String, String), i64>,
     invitations: HashMap<String, (String, Invitation)>,
     pub(crate) authorization_audit: Vec<AuthorizationAuditEvent>,
@@ -1768,6 +1810,24 @@ pub(crate) fn wall_clock_ms() -> i64 {
 }
 
 impl Tables {
+    fn directory_paused(&self, org_id: &str, user_id: &str) -> bool {
+        self.directories.get(org_id)
+            .and_then(|d| d.users.get(user_id))
+            .is_some_and(|u| !u.active)
+    }
+
+    pub(crate) fn member_paused(&self, org_id: &str, user_id: &str) -> bool {
+        self.paused_members.contains_key(&(org_id.into(), user_id.into()))
+    }
+
+    pub(crate) fn active_org_role(&self, org_id: &str, user_id: &str) -> Option<OrgRole> {
+        let key = (org_id.to_owned(), user_id.to_owned());
+        if self.paused_members.contains_key(&key) {
+            return None;
+        }
+        self.org_memberships.get(&key).copied()
+    }
+
     pub(crate) fn is_seat_expired(&self, key: &(String, String, String), now: i64) -> bool {
         self.seat_expiry.get(key).is_some_and(|at| *at <= now)
     }
@@ -1780,7 +1840,7 @@ impl Tables {
         now: i64,
     ) -> Option<WorkspaceRole> {
         let key = (org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned());
-        if self.is_seat_expired(&key, now) {
+        if self.is_seat_expired(&key, now) || self.member_paused(org_id, user_id) {
             return None;
         }
         self.workspace_memberships.get(&key).copied()
@@ -1929,12 +1989,49 @@ async fn pg_lock_org_memberships(
 ) -> Result<Vec<tokio_postgres::Row>, StoreError> {
     crate::chat_store::pg_lock_invite_standing(transaction, org_id, true).await?;
     transaction.query(
-        "SELECT user_id, role FROM org_memberships WHERE org_id=$1 AND (role='owner' OR user_id=ANY($2)) ORDER BY user_id FOR UPDATE",
+        "SELECT user_id, role, paused_at FROM org_memberships WHERE org_id=$1 AND (role='owner' OR user_id=ANY($2)) ORDER BY user_id FOR UPDATE",
         &[&org_id, &participants],
     ).await.map_err(|error| StoreError::Database(error.to_string()))
 }
 
+pub(crate) async fn pg_member_paused(
+    transaction: &tokio_postgres::Transaction<'_>, org_id: &str, user_id: &str,
+) -> Result<bool, StoreError> {
+    transaction.query_opt(
+        "SELECT 1 FROM org_memberships WHERE org_id=$1 AND user_id=$2 AND paused_at IS NOT NULL",
+        &[&org_id, &user_id],
+    ).await.map(|row| row.is_some()).map_err(|e| StoreError::Database(e.to_string()))
+}
+
+async fn pg_withdraw_org_standing(
+    transaction: &deadpool_postgres::Transaction<'_>, org_id: &str, user_id: &str, context: &AuthorizationContext,
+) -> Result<Vec<String>, StoreError> {
+    transaction
+        .execute(
+            "UPDATE organization_invitations SET revoked_at = $3, revoked_by = $4 \
+             WHERE org_id = $1 AND created_by = $2 AND redeemed_at IS NULL AND revoked_at IS NULL",
+            &[&org_id, &user_id, &context.now, &context.actor_user_id],
+        )
+        .await
+        .map_err(|error| StoreError::Database(error.to_string()))?;
+    crate::standing::pg_record(transaction, org_id, Some(user_id), None, crate::standing::StandingChangeKind::Offboarded, context.now).await?;
+    let affected = crate::chat_store::pg_cleanup_standing(transaction, org_id, None, user_id, true, context).await?;
+    transaction.execute("UPDATE chat_session_invites SET status='revoked' WHERE org_id=$1 AND status='pending' AND (target_user_id=$2 OR created_by_user_id=$2)", &[&org_id, &user_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+    Ok(affected)
+}
+
+fn locked_member_paused(rows: &[tokio_postgres::Row], user_id: &str) -> bool {
+    rows.iter().any(|row| row.get::<_, &str>("user_id") == user_id && row.get::<_, Option<i64>>("paused_at").is_some())
+}
+
 fn locked_org_role(rows: &[tokio_postgres::Row], user_id: &str) -> Result<Option<OrgRole>, StoreError> {
+    if locked_member_paused(rows, user_id) {
+        return Err(StoreError::Refused("member_paused"));
+    }
+    retained_org_role(rows, user_id)
+}
+
+fn retained_org_role(rows: &[tokio_postgres::Row], user_id: &str) -> Result<Option<OrgRole>, StoreError> {
     rows.iter().find(|row| row.get::<_, String>("user_id") == user_id)
         .map(|row| OrgRole::parse(&row.get::<_, String>("role")).map_err(|e| StoreError::Corrupt(e.to_string()))).transpose()
 }
@@ -1951,6 +2048,9 @@ async fn pg_authorize_workspace_mutation(
     // Take the standing barrier, sorted org locks, then sorted workspace locks
     // for BOTH participants. Every membership mutation follows this order.
     let org_rows = pg_lock_org_memberships(transaction, org_id, &[actor, target]).await?;
+    if requested.is_some() && locked_member_paused(&org_rows, target) {
+        return Err(StoreError::Refused("member_paused"));
+    }
     let participants = [actor, target];
     let rows = transaction.query(
         "SELECT user_id, role, expires_at FROM workspace_memberships WHERE org_id=$1 AND workspace_id=$2 AND user_id=ANY($3) ORDER BY user_id FOR UPDATE",
@@ -2146,7 +2246,7 @@ fn memory_authorize_invitation(
     actor: &str,
     now: i64,
 ) -> Result<(), StoreError> {
-    let actor_org = tables.org_memberships.get(&(invitation.org_id.clone(), actor.to_owned())).copied();
+    let actor_org = tables.active_org_role(&invitation.org_id, actor);
     let actor_workspace = match &invitation.workspace_id {
         Some(workspace_id) => {
             if !tables.workspaces.contains_key(&(invitation.org_id.clone(), workspace_id.clone())) {
@@ -2229,6 +2329,46 @@ fn membership_audit_event(
     }
 }
 
+/// Pausing and offboarding both end current work. The Host stream describes
+/// effective standing, while the audit distinguishes these two decisions.
+fn withdraw_org_standing(
+    tables: &mut Tables, org_id: &str, user_id: &str, context: &AuthorizationContext,
+) -> Vec<String> {
+    for (_, invitation) in tables.invitations.values_mut() {
+        if invitation.org_id == org_id
+            && invitation.created_by == user_id
+            && invitation.redeemed_at.is_none()
+            && invitation.revoked_at.is_none()
+        {
+            invitation.revoked_at = Some(context.now);
+        }
+    }
+    crate::chat_store::memory_revoke_offboarded_invites(tables, org_id, user_id);
+    tables.standing.record(org_id, Some(user_id), None, crate::standing::StandingChangeKind::Offboarded, context.now);
+    crate::chat_store::memory_cleanup_standing(tables, org_id, None, user_id, true, context)
+}
+
+fn authorize_member_pause(
+    actor: Option<OrgRole>, target: Option<OrgRole>, is_self: bool,
+) -> Result<OrgRole, StoreError> {
+    let role = target.ok_or(StoreError::NotFound)?;
+    if is_self || role == OrgRole::Owner {
+        return Err(StoreError::Forbidden);
+    }
+    authorize_org_role_mutation(actor, Some(role), None)?;
+    Ok(role)
+}
+
+fn pause_event(
+    org_id: &str, user_id: &str, role: OrgRole, paused: bool, context: AuthorizationContext,
+) -> AuthorizationAuditEvent {
+    membership_audit_event(
+        org_id, None, user_id,
+        if paused { "org.member.paused" } else { "org.member.resumed" },
+        Some(role.as_str().into()), Some(role.as_str().into()), context,
+    )
+}
+
 #[async_trait]
 impl Store for InMemoryStore {
     async fn feature_policy(&self, key: FeatureKey) -> Result<Option<FeaturePolicy>, StoreError> {
@@ -2283,10 +2423,7 @@ impl Store for InMemoryStore {
         let tables = self.tables.read();
         if tables.standing.suspended(org_id) { return Err(StoreError::OrgSuspended); }
         Ok(Membership {
-            org_role: tables
-                .org_memberships
-                .get(&(org_id.to_owned(), user_id.to_owned()))
-                .copied(),
+            org_role: tables.active_org_role(org_id, user_id),
             // F06: an expired seat loses standing immediately on read, without
             // waiting for the background sweeper's next pass.
             workspace_role: workspace_id
@@ -2351,6 +2488,9 @@ impl Store for InMemoryStore {
     ) -> Result<Vec<WorkspaceMembershipRow>, StoreError> {
         let now = self.now_ms();
         let tables = self.tables.read();
+        if tables.member_paused(org_id, user_id) {
+            return Ok(Vec::new());
+        }
         let mut workspaces: Vec<WorkspaceMembershipRow> = tables
             .workspace_memberships
             .iter()
@@ -2397,15 +2537,19 @@ impl Store for InMemoryStore {
         let mut rows: Vec<WorkspaceMember> = tables
             .workspace_memberships
             .iter()
-            .filter(|((org, workspace, _), _)| workspace == workspace_id && org == org_id)
-            .map(|(key, role)| WorkspaceMember {
-                user_id: key.2.clone(),
-                display_name: tables.users.get(&key.2).cloned().unwrap_or_default(),
-                role: *role,
-                org_member: tables
-                    .org_memberships
-                    .contains_key(&(org_id.to_owned(), key.2.clone())),
-                expires_at: tables.seat_expiry.get(key).copied(),
+            .filter(|((org, workspace, user), _)| {
+                workspace == workspace_id && org == org_id && !tables.member_paused(org, user)
+            })
+            .map(|(key, role)| {
+                let org_role = tables.org_memberships.get(&(org_id.to_owned(), key.2.clone())).copied();
+                WorkspaceMember {
+                    user_id: key.2.clone(),
+                    display_name: tables.users.get(&key.2).cloned().unwrap_or_default(),
+                    role: *role,
+                    org_member: org_role.is_some(),
+                    org_role,
+                    expires_at: tables.seat_expiry.get(key).copied(),
+                }
             })
             .collect();
         rows.sort_by(|left, right| left.user_id.cmp(&right.user_id));
@@ -2432,13 +2576,15 @@ impl Store for InMemoryStore {
         Ok(rows)
     }
 
-    async fn org_roster(&self, org_id: &str, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError> {
+    async fn org_roster(&self, org_id: &str, after: &str, query: &str, paused_only: bool, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError> {
         let tables = self.tables.read();
         let mut people: std::collections::BTreeMap<String, OrgRosterPerson> = std::collections::BTreeMap::new();
         let person = |user: &str| OrgRosterPerson {
             user_id: user.to_owned(),
             display_name: tables.users.get(user).cloned().unwrap_or_default(),
             org_role: tables.org_memberships.get(&(org_id.to_owned(), user.to_owned())).copied(),
+            paused_at: tables.paused_members.get(&(org_id.into(), user.into())).copied(),
+            paused_by_directory: tables.directory_paused(org_id, user),
             seats: Vec::new(),
         };
         for (org, user) in tables.org_memberships.keys() {
@@ -2461,7 +2607,13 @@ impl Store for InMemoryStore {
                 expires_at,
             });
         }
-        Ok(people.into_values().take(limit).map(|mut person| {
+        let needle = query.to_lowercase();
+        Ok(people.into_values().filter(|person| {
+            (!paused_only || person.paused_at.is_some()) && person.user_id.as_str() > after && (needle.is_empty()
+                || person.user_id.to_lowercase().contains(&needle)
+                || person.display_name.to_lowercase().contains(&needle)
+                || person.seats.iter().any(|seat| seat.workspace_name.to_lowercase().contains(&needle)))
+        }).take(limit).map(|mut person| {
             person.seats.sort_by(|left, right| left.workspace_id.cmp(&right.workspace_id));
             person
         }).collect())
@@ -2640,6 +2792,9 @@ impl Store for InMemoryStore {
             .get(&identity_key)
             .cloned()
             .unwrap_or_else(|| format!("usr_{}", uuid::Uuid::new_v4().simple()));
+        if tables.member_paused(&input.org_id, &user_id) {
+            return Err(StoreError::Refused("member_paused"));
+        }
         tables
             .users
             .entry(user_id.clone())
@@ -2729,6 +2884,7 @@ impl Store for InMemoryStore {
                 Some(wanted) => tenant == wanted,
             };
             if provider != &subject.provider || subject_value != &subject.subject || !tenant_matches
+                || tables.member_paused(org_id, user_id)
             {
                 continue;
             }
@@ -2918,8 +3074,11 @@ impl Store for InMemoryStore {
             return Err(StoreError::NotFound);
         }
         let key = (org_id.to_owned(), user_id.to_owned());
+        if tables.paused_members.contains_key(&key) {
+            return Err(StoreError::Refused("member_paused"));
+        }
         let old = tables.org_memberships.get(&key).copied();
-        let actor = tables.org_memberships.get(&(org_id.to_owned(), context.actor_user_id.clone())).copied();
+        let actor = tables.active_org_role(org_id, &context.actor_user_id);
         authorize_org_role_mutation(actor, old, Some(role))?;
         if old == Some(OrgRole::Owner) && role != OrgRole::Owner {
             ensure_another_owner(&tables.org_memberships, org_id, user_id)?;
@@ -2943,6 +3102,34 @@ impl Store for InMemoryStore {
         Ok(affected)
     }
 
+    async fn set_org_member_paused(
+        &self, org_id: &str, user_id: &str, paused: bool, context: AuthorizationContext,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut tables = self.tables.write();
+        let key = (org_id.to_owned(), user_id.to_owned());
+        let role = authorize_member_pause(
+            tables.active_org_role(org_id, &context.actor_user_id),
+            tables.org_memberships.get(&key).copied(),
+            context.actor_user_id == user_id,
+        )?;
+        if paused == tables.paused_members.contains_key(&key) {
+            return Ok(Vec::new());
+        }
+        if !paused && tables.directory_paused(org_id, user_id) {
+            return Err(StoreError::Refused("directory_paused"));
+        }
+        let affected = if paused {
+            tables.paused_members.insert(key, context.now);
+            withdraw_org_standing(&mut tables, org_id, user_id, &context)
+        } else {
+            tables.paused_members.remove(&key);
+            tables.standing.record(org_id, Some(user_id), None, crate::standing::StandingChangeKind::RoleChanged, context.now);
+            Vec::new()
+        };
+        tables.authorization_audit.push(pause_event(org_id, user_id, role, paused, context));
+        Ok(affected)
+    }
+
     async fn transfer_org_ownership(
         &self, org_id: &str, to_user_id: &str, previous_owner_role: OrgRole,
         context: AuthorizationContext,
@@ -2956,7 +3143,7 @@ impl Store for InMemoryStore {
             return Err(StoreError::OwnershipConflict);
         }
         let target_key = (org_id.to_owned(), to_user_id.to_owned());
-        let old = tables.org_memberships.get(&target_key).copied().ok_or(StoreError::NotFound)?;
+        let old = tables.active_org_role(org_id, to_user_id).ok_or(StoreError::NotFound)?;
         if old == OrgRole::Owner { return Err(StoreError::OwnershipConflict); }
         tables.org_memberships.insert(target_key, OrgRole::Owner);
         tables.org_memberships.insert((org_id.into(), actor.clone()), previous_owner_role);
@@ -2986,7 +3173,7 @@ impl Store for InMemoryStore {
             .get(&key)
             .copied()
             .ok_or(StoreError::NotFound)?;
-        let actor = tables.org_memberships.get(&(org_id.to_owned(), context.actor_user_id.clone())).copied();
+        let actor = tables.active_org_role(org_id, &context.actor_user_id);
         authorize_org_role_mutation(actor, Some(old), None)?;
         // HTTP authorization records its target snapshot. Direct store callers
         // may omit it, retaining the existing offboarding API behavior.
@@ -2997,22 +3184,12 @@ impl Store for InMemoryStore {
         if old == OrgRole::Owner {
             ensure_another_owner(&tables.org_memberships, org_id, user_id)?;
         }
+        tables.paused_members.remove(&key);
         tables.org_memberships.remove(&key);
         tables
             .workspace_memberships
             .retain(|(org, _, user), _| !(org == org_id && user == user_id));
-        for (_, invitation) in tables.invitations.values_mut() {
-            if invitation.org_id == org_id
-                && invitation.created_by == user_id
-                && invitation.redeemed_at.is_none()
-                && invitation.revoked_at.is_none()
-            {
-                invitation.revoked_at = Some(context.now);
-            }
-        }
-        crate::chat_store::memory_revoke_offboarded_invites(&mut tables, org_id, user_id);
-        tables.standing.record(org_id, Some(user_id), None, crate::standing::StandingChangeKind::Offboarded, context.now);
-        let affected = crate::chat_store::memory_cleanup_standing(&mut tables, org_id, None, user_id, true, &context);
+        let affected = withdraw_org_standing(&mut tables, org_id, user_id, &context);
         tables.authorization_audit.push(membership_audit_event(
             org_id,
             None,
@@ -3041,10 +3218,22 @@ impl Store for InMemoryStore {
         {
             return Err(StoreError::NotFound);
         }
-        let actor_org = tables.org_memberships.get(&(org_id.to_owned(), context.actor_user_id.clone())).copied();
+        let actor_org = tables.active_org_role(org_id, &context.actor_user_id);
         let actor_workspace = tables.active_workspace_role(org_id, workspace_id, &context.actor_user_id, context.now);
+        if tables.member_paused(org_id, user_id) {
+            return Err(StoreError::Refused("member_paused"));
+        }
         let target_workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned())).copied();
         authorize_workspace_role_mutation(actor_org, actor_workspace, target_workspace, Some(role))?;
+        let old = tables.active_workspace_role(org_id, workspace_id, user_id, context.now);
+        if context.source["createOnly"] == true {
+            if !tables.org_memberships.contains_key(&(org_id.to_owned(), user_id.to_owned())) {
+                return Err(StoreError::NotFound);
+            }
+            if old.is_some() {
+                return Err(StoreError::Refused("seat_already_exists"));
+            }
+        }
         // F01: seats are granted and changed only in an active workspace;
         // removing one (or leaving) stays possible in any state.
         workspace_refusal(&tables.workspaces, org_id, workspace_id)?;
@@ -3056,7 +3245,6 @@ impl Store for InMemoryStore {
         // F06: if the target row has already lapsed (waiting for the sweeper),
         // re-granting it clears the stale expiry instead of leaving the seat
         // immediately rejected and slated for deletion.
-        let old = tables.active_workspace_role(org_id, workspace_id, user_id, context.now);
         tables.workspace_memberships.insert(key.clone(), role);
         if old.is_none() {
             tables.seat_expiry.remove(&key);
@@ -3088,7 +3276,7 @@ impl Store for InMemoryStore {
         context: AuthorizationContext,
     ) -> Result<Vec<String>, StoreError> {
         let mut tables = self.tables.write();
-        let actor_org = tables.org_memberships.get(&(org_id.to_owned(), context.actor_user_id.clone())).copied();
+        let actor_org = tables.active_org_role(org_id, &context.actor_user_id);
         let actor_workspace = tables.active_workspace_role(org_id, workspace_id, &context.actor_user_id, context.now);
         let target_workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned())).copied();
         authorize_workspace_role_mutation(actor_org, actor_workspace, target_workspace, None)?;
@@ -3124,10 +3312,7 @@ impl Store for InMemoryStore {
         context: AuthorizationContext,
     ) -> Result<Workspace, StoreError> {
         let mut tables = self.tables.write();
-        let actor = tables
-            .org_memberships
-            .get(&(org_id.to_owned(), context.actor_user_id.clone()))
-            .copied();
+        let actor = tables.active_org_role(org_id, &context.actor_user_id);
         authorize_workspace_lifecycle(actor)?;
         let key = (org_id.to_owned(), workspace_id.to_owned());
         if tables.workspaces.contains_key(&key) {
@@ -3159,10 +3344,7 @@ impl Store for InMemoryStore {
         context: AuthorizationContext,
     ) -> Result<Workspace, StoreError> {
         let mut tables = self.tables.write();
-        let actor = tables
-            .org_memberships
-            .get(&(org_id.to_owned(), context.actor_user_id.clone()))
-            .copied();
+        let actor = tables.active_org_role(org_id, &context.actor_user_id);
         authorize_workspace_lifecycle(actor)?;
         let key = (org_id.to_owned(), workspace_id.to_owned());
         let current = tables.workspaces.get(&key).cloned().ok_or(StoreError::NotFound)?;
@@ -3241,7 +3423,7 @@ impl Store for InMemoryStore {
     ) -> Result<(), StoreError> {
         let mut tables = self.tables.write();
         let key = (org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned());
-        let actor_org = tables.org_memberships.get(&(org_id.to_owned(), context.actor_user_id.clone())).copied();
+        let actor_org = tables.active_org_role(org_id, &context.actor_user_id);
         let actor_workspace = tables.active_workspace_role(org_id, workspace_id, &context.actor_user_id, context.now);
         let seat = tables.workspace_memberships.get(&key).copied();
         authorize_workspace_role_mutation(actor_org, actor_workspace, seat, seat)?;
@@ -3305,7 +3487,7 @@ impl Store for InMemoryStore {
             Some(successor) if successor == user_id => return Err(StoreError::Refused("successor_ineligible")),
             Some(successor) => Some((
                 successor,
-                tables.org_memberships.get(&(org_id.to_owned(), successor.to_owned())).copied(),
+                tables.active_org_role(org_id, successor),
                 tables.active_workspace_role(org_id, workspace_id, successor, context.now),
             )),
             None => None,
@@ -3316,7 +3498,7 @@ impl Store for InMemoryStore {
                 && key.2 != user_id
                 && **role == WorkspaceRole::Maintainer
                 && !tables.is_seat_expired(key, context.now)
-                && tables.org_memberships.contains_key(&(org_id.to_owned(), key.2.clone()))
+                && tables.active_org_role(org_id, &key.2).is_some()
         }).count();
         plan_workspace_leave(seat, other_managing_maintainers, successor.map(|(_, org, ws)| (org, ws)))?;
         tables.workspace_memberships.remove(&seat_key(user_id));
@@ -3419,7 +3601,18 @@ impl Store for InMemoryStore {
                 .partial_cmp(&b.board_order)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
         });
+        if let Some((order, time, id)) = &query.after {
+            rows.retain(|row| {
+                row.board_order > *order
+                    || (row.board_order == *order
+                        && (row.updated_at < *time || (row.updated_at == *time && row.id > *id)))
+            });
+        }
+        if let Some(limit) = query.limit {
+            rows.truncate(limit as usize);
+        }
         Ok(rows)
     }
 
@@ -3603,6 +3796,12 @@ impl Store for InMemoryStore {
                 .cmp(&a.updated_at)
                 .then_with(|| a.id.cmp(&b.id))
         });
+        if let Some((_, time, id)) = &query.after {
+            rows.retain(|row| row.updated_at < *time || (row.updated_at == *time && row.id > *id));
+        }
+        if let Some(limit) = query.limit {
+            rows.truncate(limit as usize);
+        }
         Ok(rows)
     }
 
@@ -3774,6 +3973,12 @@ impl Store for InMemoryStore {
                 .cmp(&a.started_at)
                 .then_with(|| a.id.cmp(&b.id))
         });
+        if let Some((_, time, id)) = &query.after {
+            rows.retain(|row| row.started_at < *time || (row.started_at == *time && row.id > *id));
+        }
+        if let Some(limit) = query.limit {
+            rows.truncate(limit as usize);
+        }
         Ok(rows)
     }
 
@@ -4166,11 +4371,22 @@ impl PgStore {
                 "../migrations/0025_team_file_folders_and_grants.sql"
             ))
             .await?;
-        transaction
-            .batch_execute(include_str!(
-                "../migrations/0026_permission_audit_fixes.sql"
-            ))
-            .await?;
+        // The migrator replays files at boot. 0026 narrows the notification
+        // kind check, which would reject rows written since 0031.
+        if !transaction
+            .query_one(
+                "SELECT to_regclass('seat_reminder_preferences') IS NOT NULL",
+                &[],
+            )
+            .await?
+            .get::<_, bool>(0)
+        {
+            transaction
+                .batch_execute(include_str!(
+                    "../migrations/0026_permission_audit_fixes.sql"
+                ))
+                .await?;
+        }
         transaction
             .batch_execute(include_str!(
                 "../migrations/0027_targeted_invitations_and_seat_expiry.sql"
@@ -4180,6 +4396,18 @@ impl PgStore {
             .batch_execute(include_str!(
                 "../migrations/0028_shared_workspace_lifecycle.sql"
             ))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0029_collab_read_cursors.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0030_member_pause.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0031_seat_reminders.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0032_directory.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
@@ -4858,6 +5086,15 @@ pub(crate) async fn insert_authorization_audit(
 
 #[async_trait]
 impl Store for PgStore {
+    async fn ready(&self) -> Result<(), StoreError> {
+        self.client()
+            .await?
+            .query_one("SELECT 1", &[])
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(())
+    }
+
     async fn feature_policy(&self, key: FeatureKey) -> Result<Option<FeaturePolicy>, StoreError> {
         Self::feature_policy_in(&**self.client().await?, key).await
     }
@@ -4926,7 +5163,7 @@ impl Store for PgStore {
 
         let org_row = transaction
             .query_opt(
-                "SELECT role FROM org_memberships WHERE org_id = $1 AND user_id = $2",
+                "SELECT role FROM org_memberships WHERE org_id = $1 AND user_id = $2 AND paused_at IS NULL",
                 &[&org_id, &user_id],
             )
             .await
@@ -4942,7 +5179,7 @@ impl Store for PgStore {
         let workspace_role = match workspace_id {
             Some(workspace) => transaction
                 .query_opt(
-                    "SELECT role FROM workspace_memberships \
+                    "SELECT role FROM unpaused_workspace_memberships \
                      WHERE org_id = $1 AND workspace_id = $2 AND user_id = $3 \
                        AND (expires_at IS NULL OR expires_at > $4)",
                     &[&org_id, &workspace, &user_id, &now],
@@ -5135,7 +5372,7 @@ impl Store for PgStore {
         let now = wall_clock_ms();
         let rows = transaction
             .query(
-                "SELECT workspace_id, role, expires_at FROM workspace_memberships \
+                "SELECT workspace_id, role, expires_at FROM unpaused_workspace_memberships \
                  WHERE org_id = $1 AND user_id = $2 \
                    AND (expires_at IS NULL OR expires_at > $3) \
                  ORDER BY workspace_id",
@@ -5184,6 +5421,18 @@ impl Store for PgStore {
         org_id: &str,
         workspace_id: &str,
     ) -> Result<Vec<WorkspaceMember>, StoreError> {
+        Ok(self
+            .workspace_rosters(org_id, &[workspace_id.to_owned()])
+            .await?
+            .remove(workspace_id)
+            .unwrap_or_default())
+    }
+
+    async fn workspace_rosters(
+        &self,
+        org_id: &str,
+        workspaces: &[String],
+    ) -> Result<HashMap<String, Vec<WorkspaceMember>>, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
         // One statement rather than a roster read plus a membership probe per
@@ -5191,31 +5440,43 @@ impl Store for PgStore {
         // for it N times is how a ten-person workspace becomes eleven queries.
         let rows = transaction
             .query(
-                "SELECT w.user_id, u.display_name, w.role, w.expires_at, \
-                        (o.user_id IS NOT NULL) AS org_member \
-                 FROM workspace_memberships w \
+                "SELECT w.workspace_id,w.user_id, u.display_name, w.role, w.expires_at, \
+                        (o.user_id IS NOT NULL) AS org_member, o.role AS org_role \
+                 FROM unpaused_workspace_memberships w \
                  JOIN users u ON u.id = w.user_id \
                  LEFT JOIN org_memberships o \
                    ON o.user_id = w.user_id AND o.org_id = w.org_id \
-                 WHERE w.org_id = $1 AND w.workspace_id = $2 \
+                 WHERE w.org_id = $1 AND w.workspace_id = ANY($2) \
                  ORDER BY u.display_name, w.user_id",
-                &[&org_id, &workspace_id],
+                &[&org_id, &workspaces],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
-        rows.iter()
-            .map(|row| {
-                let raw: String = row.get("role");
-                Ok(WorkspaceMember {
+        let mut result: HashMap<String, Vec<WorkspaceMember>> = workspaces
+            .iter()
+            .map(|id| (id.clone(), Vec::new()))
+            .collect();
+        for row in &rows {
+            let raw: String = row.get("role");
+            result
+                .entry(row.get("workspace_id"))
+                .or_default()
+                .push(WorkspaceMember {
                     user_id: row.get("user_id"),
                     display_name: row.get("display_name"),
                     role: WorkspaceRole::parse(&raw)
                         .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                     org_member: row.get("org_member"),
+                    org_role: row
+                        .get::<_, Option<String>>("org_role")
+                        .as_deref()
+                        .map(OrgRole::parse)
+                        .transpose()
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                     expires_at: row.get("expires_at"),
-                })
-            })
-            .collect()
+                });
+        }
+        Ok(result)
     }
 
     async fn org_member_names(
@@ -5247,19 +5508,32 @@ impl Store for PgStore {
             .collect())
     }
 
-    async fn org_roster(&self, org_id: &str, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError> {
+    async fn org_roster(&self, org_id: &str, after: &str, query: &str, paused_only: bool, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         // People first, cut to the page, then every seat each of them holds.
         let rows = transaction
             .query(
-                "WITH people AS ( \
-                   SELECT user_id FROM org_memberships WHERE org_id = $1 \
-                   UNION SELECT user_id FROM workspace_memberships WHERE org_id = $1 \
-                   ORDER BY user_id LIMIT $2 \
+                "WITH candidates AS ( \
+                   SELECT user_id FROM org_memberships WHERE org_id = $1 AND user_id > $3 \
+                     AND (NOT $5::boolean OR paused_at IS NOT NULL) \
+                   UNION SELECT user_id FROM workspace_memberships WHERE org_id = $1 AND user_id > $3 AND NOT $5 \
+                 ), people AS ( \
+                   SELECT c.user_id FROM candidates c JOIN users u ON u.id = c.user_id \
+                   WHERE $4::text = '' OR strpos(lower(c.user_id), lower($4)) > 0 \
+                   OR strpos(lower(u.display_name), lower($4)) > 0 OR EXISTS ( \
+                     SELECT 1 FROM workspace_memberships ms \
+                     JOIN workspaces ws ON ws.org_id = ms.org_id AND ws.id = ms.workspace_id \
+                     WHERE ms.org_id = $1 AND ms.user_id = c.user_id \
+                       AND strpos(lower(ws.name), lower($4)) > 0) \
+                   ORDER BY c.user_id LIMIT $2 \
                  ) \
-                 SELECT p.user_id, u.display_name, o.role AS org_role, \
+                 SELECT p.user_id, u.display_name, o.role AS org_role, o.paused_at, \
+                        o.paused_at IS NOT NULL AND EXISTS ( \
+                            SELECT 1 FROM collab_directories d WHERE d.org_id=$1 \
+                            AND d.resources->'users'->p.user_id->>'active'='false' \
+                        ) AS paused_by_directory, \
                         m.workspace_id, w.name AS workspace_name, m.role AS workspace_role, \
                         m.expires_at AS seat_expires_at \
                  FROM people p \
@@ -5268,7 +5542,7 @@ impl Store for PgStore {
                  LEFT JOIN workspace_memberships m ON m.org_id = $1 AND m.user_id = p.user_id \
                  LEFT JOIN workspaces w ON w.org_id = $1 AND w.id = m.workspace_id \
                  ORDER BY p.user_id, m.workspace_id",
-                &[&org_id, &limit],
+                &[&org_id, &limit, &after, &query, &paused_only],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
@@ -5278,7 +5552,11 @@ impl Store for PgStore {
             if people.last().is_none_or(|person| person.user_id != user_id) {
                 let org_role = row.get::<_, Option<String>>("org_role").map(|role| OrgRole::parse(&role))
                     .transpose().map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                people.push(OrgRosterPerson { user_id, display_name: row.get("display_name"), org_role, seats: Vec::new() });
+                people.push(OrgRosterPerson {
+                    user_id, display_name: row.get("display_name"), org_role,
+                    paused_at: row.get("paused_at"),
+                    paused_by_directory: row.get("paused_by_directory"), seats: Vec::new(),
+                });
             }
             if let Some(workspace_id) = row.get::<_, Option<String>>("workspace_id") {
                 let role = WorkspaceRole::parse(&row.get::<_, String>("workspace_role"))
@@ -5306,7 +5584,7 @@ impl Store for PgStore {
         let now = wall_clock_ms();
         transaction
             .query_opt(
-                "SELECT 1 FROM workspace_memberships w \
+                "SELECT 1 FROM unpaused_workspace_memberships w \
                  JOIN users u ON u.id = w.user_id \
                  WHERE w.org_id = $1 AND w.workspace_id = $2 AND w.user_id = $3 \
                    AND (w.expires_at IS NULL OR w.expires_at > $4)",
@@ -5501,6 +5779,7 @@ impl Store for PgStore {
     ) -> Result<AcceptedInvitation, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, &input.org_id).await?;
+        crate::chat_store::pg_lock_invite_standing(&transaction, &input.org_id, false).await?;
         // F21: the final word on suspension is in the redeeming transaction.
         let suspended: bool = transaction
             .query_one("SELECT EXISTS (SELECT 1 FROM org_suspensions WHERE org_id = $1)", &[&input.org_id])
@@ -5544,6 +5823,9 @@ impl Store for PgStore {
         let user_id = existing
             .map(|row| row.get("user_id"))
             .unwrap_or_else(|| format!("usr_{}", uuid::Uuid::new_v4().simple()));
+        if pg_member_paused(&transaction, &input.org_id, &user_id).await? {
+            return Err(StoreError::Refused("member_paused"));
+        }
         transaction
             .execute(
                 "INSERT INTO users (id, display_name, created_at, updated_at) \
@@ -5707,10 +5989,10 @@ impl Store for PgStore {
                 "WITH me AS (SELECT unnest(account_subject_user_ids()) AS user_id), \
                       standing AS ( \
                         SELECT m.org_id, m.user_id, m.role AS org_role \
-                          FROM org_memberships m JOIN me ON me.user_id = m.user_id \
+                          FROM org_memberships m JOIN me ON me.user_id = m.user_id WHERE m.paused_at IS NULL \
                         UNION \
                         SELECT w.org_id, w.user_id, NULL::text AS org_role \
-                          FROM workspace_memberships w JOIN me ON me.user_id = w.user_id \
+                          FROM unpaused_workspace_memberships w JOIN me ON me.user_id = w.user_id \
                          WHERE w.expires_at IS NULL OR w.expires_at > $1 \
                       ) \
                  SELECT s.org_id, o.display_name, o.logto_organization_id, s.user_id, \
@@ -6054,6 +6336,43 @@ impl Store for PgStore {
         Ok(affected)
     }
 
+    async fn set_org_member_paused(
+        &self, org_id: &str, user_id: &str, paused: bool, context: AuthorizationContext,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        let rows = pg_lock_org_memberships(&transaction, org_id, &[&context.actor_user_id, user_id]).await?;
+        let role = authorize_member_pause(
+            locked_org_role(&rows, &context.actor_user_id)?,
+            retained_org_role(&rows, user_id)?,
+            context.actor_user_id == user_id,
+        )?;
+        if paused == locked_member_paused(&rows, user_id) {
+            return Ok(Vec::new());
+        }
+        // The same standing barrier serializes directory and people edits.
+        // Read its committed state without taking a second, reversed row lock.
+        if !paused && transaction.query_opt(
+            "SELECT 1 FROM collab_directories WHERE org_id=$1 AND resources->'users'->($2::text)->>'active'='false'",
+            &[&org_id, &user_id],
+        ).await.map_err(|e| StoreError::Database(e.to_string()))?.is_some() {
+            return Err(StoreError::Refused("directory_paused"));
+        }
+        transaction.execute(
+            "UPDATE org_memberships SET paused_at=$3, updated_at=$4 WHERE org_id=$1 AND user_id=$2",
+            &[&org_id, &user_id, &paused.then_some(context.now), &context.now],
+        ).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        let affected = if paused {
+            pg_withdraw_org_standing(&transaction, org_id, user_id, &context).await?
+        } else {
+            crate::standing::pg_record(&transaction, org_id, Some(user_id), None, crate::standing::StandingChangeKind::RoleChanged, context.now).await?;
+            Vec::new()
+        };
+        insert_authorization_audit(&transaction, &pause_event(org_id, user_id, role, paused, context)).await?;
+        transaction.commit().await.map_err(|e| StoreError::Database(e.to_string()))?;
+        Ok(affected)
+    }
+
     async fn transfer_org_ownership(
         &self, org_id: &str, to_user_id: &str, previous_owner_role: OrgRole,
         context: AuthorizationContext,
@@ -6065,6 +6384,9 @@ impl Store for PgStore {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
         let rows = pg_lock_org_memberships(&transaction, org_id, &[&actor, to_user_id]).await?;
+        if locked_member_paused(&rows, to_user_id) {
+            return Err(StoreError::Refused("member_paused"));
+        }
         let role = |user: &str| rows.iter().find(|r| r.get::<_, String>("user_id") == user).map(|r| r.get::<_, String>("role"));
         if role(&actor).as_deref() != Some("owner") { return Err(StoreError::OwnershipConflict); }
         let old = role(to_user_id).ok_or(StoreError::NotFound)?;
@@ -6095,7 +6417,7 @@ impl Store for PgStore {
         let transaction = self.scoped(&mut client, org_id).await?;
         let owner_rows = pg_lock_org_memberships(&transaction, org_id, &[&context.actor_user_id, user_id]).await?;
         let actor = locked_org_role(&owner_rows, &context.actor_user_id)?;
-        let target = locked_org_role(&owner_rows, user_id)?;
+        let target = retained_org_role(&owner_rows, user_id)?;
         authorize_org_role_mutation(actor, target, None)?;
         let old = target.ok_or(StoreError::NotFound)?.as_str().to_owned();
         if context.source.get("expectedTargetOrgRole").and_then(serde_json::Value::as_str)
@@ -6119,17 +6441,7 @@ impl Store for PgStore {
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
-        transaction
-            .execute(
-                "UPDATE organization_invitations SET revoked_at = $3, revoked_by = $4 \
-                 WHERE org_id = $1 AND created_by = $2 AND redeemed_at IS NULL AND revoked_at IS NULL",
-                &[&org_id, &user_id, &context.now, &context.actor_user_id],
-            )
-            .await
-            .map_err(|error| StoreError::Database(error.to_string()))?;
-        crate::standing::pg_record(&transaction, org_id, Some(user_id), None, crate::standing::StandingChangeKind::Offboarded, context.now).await?;
-        let affected = crate::chat_store::pg_cleanup_standing(&transaction, org_id, None, user_id, true, &context).await?;
-        transaction.execute("UPDATE chat_session_invites SET status='revoked' WHERE org_id=$1 AND status='pending' AND (target_user_id=$2 OR created_by_user_id=$2)", &[&org_id, &user_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        let affected = pg_withdraw_org_standing(&transaction, org_id, user_id, &context).await?;
         let event = membership_audit_event(
             org_id,
             None,
@@ -6162,8 +6474,16 @@ impl Store for PgStore {
             .map(|seat| seat.role.as_str().to_owned());
         // F01: seats are granted and changed only in an active workspace.
         pg_workspace_writable(&transaction, org_id, workspace_id).await?;
+        // The membership locks above keep the org seat stable until commit.
+        let create_only = context.source["createOnly"] == true;
+        if create_only && transaction.query_opt(
+            "SELECT 1 FROM org_memberships WHERE org_id = $1 AND user_id = $2",
+            &[&org_id, &user_id],
+        ).await.map_err(|error| StoreError::Database(error.to_string()))?.is_none() {
+            return Err(StoreError::NotFound);
+        }
         // F06: re-granting an expired-but-unswept seat clears the stale expiry.
-        transaction
+        let changed = transaction
             .execute(
                 "INSERT INTO workspace_memberships \
                    (org_id, workspace_id, user_id, role, created_at, updated_at) \
@@ -6175,17 +6495,22 @@ impl Store for PgStore {
                          WHEN workspace_memberships.expires_at IS NOT NULL \
                               AND workspace_memberships.expires_at <= $5 THEN NULL \
                          ELSE workspace_memberships.expires_at \
-                       END",
+                       END \
+                 WHERE NOT $6::boolean OR workspace_memberships.expires_at <= $5",
                 &[
                     &org_id,
                     &workspace_id,
                     &user_id,
                     &role.as_str(),
                     &context.now,
+                    &create_only,
                 ],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
+        if changed == 0 {
+            return Err(StoreError::Refused("seat_already_exists"));
+        }
         let lowered = old.as_deref().and_then(|old| WorkspaceRole::parse(old).ok()).is_some_and(|old| old.capability().permits(role.capability()) && old != role);
         if lowered {
             crate::standing::pg_record(&transaction, org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now).await?;
@@ -6582,6 +6907,9 @@ impl Store for PgStore {
         // once serialise here, so neither sees the other as the one who stays.
         let participants: Vec<&str> = std::iter::once(user_id).chain(successor_user_id).collect();
         let org_rows = pg_lock_org_memberships(&transaction, org_id, &participants).await?;
+        if locked_member_paused(&org_rows, user_id) {
+            return Err(StoreError::NotFound);
+        }
         let seats = transaction.query(
             "SELECT user_id, role, expires_at FROM workspace_memberships \
              WHERE org_id=$1 AND workspace_id=$2 AND (role='maintainer' OR user_id=ANY($3)) \
@@ -6608,7 +6936,7 @@ impl Store for PgStore {
             .collect();
         let other_managing_maintainers: i64 = if other_maintainers.is_empty() { 0 } else {
             transaction.query_one(
-                "SELECT count(*) FROM org_memberships WHERE org_id=$1 AND user_id=ANY($2)",
+                "SELECT count(*) FROM org_memberships WHERE org_id=$1 AND user_id=ANY($2) AND paused_at IS NULL",
                 &[&org_id, &other_maintainers],
             ).await.map_err(|error| StoreError::Database(error.to_string()))?.get(0)
         };
@@ -6752,7 +7080,8 @@ impl Store for PgStore {
                        AND ($3::text IS NULL OR issue_project_id = $3) \
                        AND ($4::text IS NULL OR assignee_id = $4) \
                        AND ($5::text[] IS NULL OR workspace_id = ANY($5)) \
-                     ORDER BY board_order ASC, updated_at DESC"
+                       AND ($6::float8 IS NULL OR board_order > $6 OR (board_order = $6 AND (updated_at < $7 OR (updated_at = $7 AND id COLLATE \"C\" > $8::text)))) \
+                     ORDER BY board_order ASC, updated_at DESC, id COLLATE \"C\" ASC LIMIT $9"
                 ),
                 &[
                     &org_id,
@@ -6760,6 +7089,10 @@ impl Store for PgStore {
                     &query.issue_project_id,
                     &query.assignee_id,
                     &query.workspace_scope,
+                    &query.after.as_ref().map(|key| key.0),
+                    &query.after.as_ref().map(|key| key.1),
+                    &query.after.as_ref().map(|key| key.2.as_str()),
+                    &query.limit,
                 ],
             )
             .await
@@ -7037,13 +7370,17 @@ impl Store for PgStore {
                        AND ($2::text IS NULL OR workspace_id = $2) \
                        AND ($3::text IS NULL OR status = $3) \
                        AND ($4::text[] IS NULL OR workspace_id = ANY($4)) \
-                     ORDER BY updated_at DESC, id ASC"
+                       AND ($5::bigint IS NULL OR updated_at < $5 OR (updated_at = $5 AND id COLLATE \"C\" > $6::text)) \
+                     ORDER BY updated_at DESC, id COLLATE \"C\" ASC LIMIT $7"
                 ),
                 &[
                     &org_id,
                     &query.workspace_id,
                     &query.status.map(PlanStatus::as_str),
                     &query.workspace_scope,
+                    &query.after.as_ref().map(|key| key.1),
+                    &query.after.as_ref().map(|key| key.2.as_str()),
+                    &query.limit,
                 ],
             )
             .await
@@ -7288,7 +7625,8 @@ impl Store for PgStore {
                        AND ($4::text IS NULL OR plan_id = $4) \
                        AND ($5::text[] IS NULL OR workspace_id = ANY($5)) \
                        AND (NOT $6::bool OR status IN ('queued', 'running')) \
-                     ORDER BY started_at DESC, id ASC"
+                       AND ($7::bigint IS NULL OR started_at < $7 OR (started_at = $7 AND id COLLATE \"C\" > $8::text)) \
+                     ORDER BY started_at DESC, id COLLATE \"C\" ASC LIMIT $9"
                 ),
                 &[
                     &org_id,
@@ -7297,16 +7635,41 @@ impl Store for PgStore {
                     &query.plan_id,
                     &query.workspace_scope,
                     &query.active_only,
+                    &query.after.as_ref().map(|key| key.1),
+                    &query.after.as_ref().map(|key| key.2.as_str()),
+                    &query.limit,
                 ],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
 
+        let ids: Vec<String> = rows.iter().map(|row| row.get("id")).collect();
+        let mut artifacts: HashMap<String, Vec<RunArtifact>> = HashMap::new();
+        if !ids.is_empty() {
+            for row in transaction
+                .query(
+                    "SELECT run_id, label, href FROM run_artifacts \
+                 WHERE org_id = $1 AND run_id = ANY($2) ORDER BY run_id, id",
+                    &[&org_id, &ids],
+                )
+                .await
+                .map_err(|error| StoreError::Database(error.to_string()))?
+            {
+                artifacts
+                    .entry(row.get("run_id"))
+                    .or_default()
+                    .push(RunArtifact {
+                        label: row.get("label"),
+                        href: row.get("href"),
+                    });
+            }
+        }
         let mut runs = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let id: String = row.get("id");
-            let artifacts = read_run_artifacts(&transaction, org_id, &id).await?;
-            runs.push(run_from_row(row, artifacts)?);
+        for (row, id) in rows.iter().zip(ids) {
+            runs.push(run_from_row(
+                row,
+                artifacts.remove(&id).unwrap_or_default(),
+            )?);
         }
         Ok(runs)
     }
