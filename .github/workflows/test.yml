@@ -156,7 +156,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-jest-timings-${{ hashFiles('pnpm-lock.yaml', 'jest.config.ts', 'scripts/test/jest-timing-sequencer.cjs') }}-
       - name: Test incremental planner
-        run: node --test scripts/ci/change-plan.test.mjs scripts/test/coverage-changed.test.mjs scripts/test/jest-config.test.mjs scripts/test/jest-timing-sequencer.test.mjs scripts/test/cli-bundle.test.mjs scripts/test/release-rust-cache.test.mjs scripts/ci/workflow-contract.test.mjs
+        run: |
+          python3 -B scripts/ci/report/test_footprint.py
+          node --test scripts/ci/change-plan.test.mjs scripts/test/coverage-changed.test.mjs scripts/test/jest-config.test.mjs scripts/test/jest-timing-sequencer.test.mjs scripts/test/cli-bundle.test.mjs scripts/test/release-rust-cache.test.mjs scripts/ci/workflow-contract.test.mjs
       - name: Freeze exact test plan
         id: plan
         run: |
@@ -534,7 +536,9 @@ jobs:
       # serves local runs, but CI must gate against the branch the PR actually
       # targets.
       - name: Enforce 90% coverage on changed files
-        run: node scripts/test/coverage-changed.mjs --base "origin/${{ github.base_ref }}" --strict --coverage-map coverage/coverage-final.json
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node scripts/test/coverage-changed.mjs --base "origin/$BASE_REF" --strict --coverage-map coverage/coverage-final.json
 
   # ADR-0090's compatibility contract is executable, not documentary. Keep it
   # in a dedicated job because it builds and launches the real headless server
@@ -703,10 +707,36 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
       - name: Build and sync the Android shell
+        # Compile the test bridge only in this non-distributed CI debug build.
+        env:
+          NEXT_PUBLIC_E2E: "1"
+          NEXT_PUBLIC_GIT_COMMIT: ${{ github.sha }}
         run: pnpm mobile:sync:android
       - name: Compile the Android debug application
         working-directory: mobile/android
         run: ./gradlew assembleDebug
+      # Keep the exact mobile export produced by the sync step. The general
+      # Playwright shards exercise a different, shared web/desktop export.
+      - name: Install mobile browser dependencies
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Verify navigation and sharing in the mobile export
+        env:
+          PLAYWRIGHT_STATIC: "1"
+        run: >-
+          pnpm exec playwright test --project=mobile-pixel-7 --workers=1 --reporter=list
+          tests/e2e/mobile/shell-navigation.spec.ts tests/e2e/mobile/share-target.spec.ts
+      - name: Enforce the long conversation budget on the mobile export
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          PLAYWRIGHT_STATIC: "1"
+          PLAYWRIGHT_PERF_CACHE: "1"
+          CHAT_PERF_BENCH: "1"
+          CHAT_PERF_SHELL: mobile
+          CHAT_PERF_TIER: adr0127-long
+          CHAT_PERF_GATE: "1"
+        run: >-
+          pnpm exec playwright test --project=mobile-pixel-7 --workers=1 --retries=0
+          --reporter=list tests/e2e/mobile/chat-render-perf.spec.ts
 
   mobile-ios-build:
     needs: jest-plan
@@ -978,7 +1008,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
 
+      - name: Check public entry points and frontend performance contracts
+        run: |
+          pnpm audit:public-entry
+          pnpm test:perf-gate
+          pnpm test --runInBand --runTestsByPath hooks/chat/use-chat-history-search.test.tsx
+          node --test scripts/build/share-pages-worker.test.mjs scripts/build/sw-precache-policy.test.mjs scripts/build/build-status-site.test.mjs scripts/ci/report/bundle.test.mjs scripts/ci/report/frontend-journeys.test.mjs
+
       - name: Build Next.js application
+        env:
+          NEXT_PUBLIC_GIT_COMMIT: ${{ github.sha }}
         run: pnpm build
 
       - name: Verify the Tauri frontend artifact
@@ -999,13 +1038,6 @@ jobs:
           name: bundle-size
           path: bundle-size.json
           retention-days: 30
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: nextjs-build
-          path: out/
-          retention-days: 7
 
   build-e2e:
     needs: jest-plan
@@ -1064,6 +1096,8 @@ jobs:
       # (window.__cognia* seed/reset bridges every spec depends on) is
       # compiled into the export — it is dead-code-eliminated otherwise.
       - name: Build Next.js static export (E2E)
+        env:
+          NEXT_PUBLIC_GIT_COMMIT: ${{ github.sha }}
         run: pnpm test:e2e:build
 
       - name: Write E2E build stamp
@@ -1209,6 +1243,37 @@ jobs:
           name: e2e-shard-meta-${{ matrix.project }}-${{ matrix.shard }}
           path: .cache/ci/e2e-shard-meta/
           retention-days: 7
+          overwrite: true
+
+      - name: Measure static frontend journeys
+        if: >-
+          matrix.shard == 1 &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        env:
+          CI: "true"
+          PLAYWRIGHT_STATIC: "1"
+          PLAYWRIGHT_PERF_CACHE: "1"
+          PLAYWRIGHT_JSON_OUTPUT_NAME: .cache/ci/frontend-perf-results.json
+          CHAT_PERF_BENCH: "1"
+          CHAT_PERF_SHELL: ${{ matrix.project == 'chromium' && 'web' || 'mobile' }}
+        run: |
+          mkdir -p .cache/ci/frontend-perf
+          pnpm exec playwright test --workers=1 --retries=0 --reporter=list,json \
+            --project=${{ matrix.project }} ${{ matrix.project == 'chromium' && '--project=web-chat-perf' || '' }} \
+            --grep '@perf|@critical' \
+            tests/e2e/share/public-share-view.spec.ts tests/e2e/mobile/chat-render-perf.spec.ts \
+            tests/e2e/mobile/remote-session-control.spec.ts
+          node scripts/ci/report/frontend-journeys.mjs "$PLAYWRIGHT_JSON_OUTPUT_NAME" ${{ matrix.project }} "$GITHUB_SHA" \
+            > .cache/ci/frontend-perf/measurements.json
+      - name: Upload frontend journey measurements
+        if: >-
+          always() && matrix.shard == 1 &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-perf-${{ matrix.project }}
+          path: .cache/ci/frontend-perf/
+          retention-days: 14
           overwrite: true
 
   # The extension lives in its own organization repository. Host-facing changes
@@ -1604,7 +1669,7 @@ jobs:
     name: Rust Tests (Windows)
     runs-on: windows-latest
     timeout-minutes: 90
-    needs: [jest-plan, build]
+    needs: jest-plan
 
     permissions:
       contents: read
@@ -1624,14 +1689,6 @@ jobs:
           # root target/, not src-tauri/target/.
           workspaces: ". -> target"
           cache-on-failure: true
-      # `tauri::generate_context!()` only needs ../out at compile time. Reuse
-      # the already-gated Linux build instead of installing Node and rebuilding
-      # the entire frontend on Windows.
-      - name: Download Next.js static export
-        uses: actions/download-artifact@v8
-        with:
-          name: nextjs-build
-          path: out/
       - name: Run Rust tests
         working-directory: src-tauri
         run: cargo test --locked
@@ -1704,10 +1761,8 @@ jobs:
           workspaces: ". -> target"
           cache-on-failure: true
       # Every workspace member EXCEPT `cognia-next` (the src-tauri crate),
-      # which is covered by `cargo-test-windows` above — its
-      # `tauri::generate_context!()` needs the Next.js static export to exist
-      # at compile time, so it cannot run without first paying for `pnpm
-      # build`. Sidecar checkout tests require its standalone dependencies,
+      # which is covered by `cargo-test-windows` above.
+      # Sidecar checkout tests require its standalone dependencies,
       # installed above without building or installing the frontend workspace.
       #
       # This job replaced a `-p cognia-cli`-only step. Testing one package

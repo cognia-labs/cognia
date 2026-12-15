@@ -28,7 +28,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline-gzip, candidate-gzip, candidate-zstd]
+        # The archived Dockerfile requires the retired signaling-server checkout.
+        # Hold the actual build fixed and compare registry cache policies.
+        variant: [min-gzip, candidate-gzip, candidate-zstd]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,26 +70,12 @@ jobs:
           if [[ "$VARIANT" == candidate-zstd ]]; then compression=zstd; fi
           echo "compression=$compression" >> "$GITHUB_OUTPUT"
           dockerfile="$RUNNER_TEMP/Dockerfile.server-benchmark"
-          if [[ "$VARIANT" == baseline-gzip ]]; then
-            git show 97ac8dd09025043cdc01f7a376579ef9dbc98a17:Dockerfile.cognia-server > "$dockerfile"
-            # Equivalent diagnostic/tool-version changes in both arms.
-            python3 - "$dockerfile" <<'PY'
-          import pathlib, sys
-          path = pathlib.Path(sys.argv[1])
-          source = path.read_text().replace('pkg-config libssl-dev', 'time pkg-config libssl-dev')
-          source = source.replace('cargo install cargo-chef --locked', 'cargo install cargo-chef --version 0.1.78 --locked')
-          source = source.replace('cargo chef cook --release', '/usr/bin/time -v cargo chef cook --timings --release')
-          source = source.replace('cargo build --release', '/usr/bin/time -v cargo build --timings --release')
-          source += '\nFROM scratch AS build-timings\nCOPY --from=builder /work/target/cargo-timings/ /\n'
-          path.write_text(source)
-          PY
-          else
-            cp deploy/docker/Dockerfile.cognia-server "$dockerfile"
-          fi
+          cp deploy/docker/Dockerfile.cognia-server "$dockerfile"
           echo "file=$dockerfile" >> "$GITHUB_OUTPUT"
           if [[ -n "$CACHE_RUN" ]]; then
-            # Same harmless source change in every arm, on a fresh runner.
-            printf '\n// Source-only CI build benchmark.\n' >> src-tauri/src/bin/cognia-server.rs
+            # All arms receive identical bytes, distinct from every prior warm run and retry.
+            test -f crates/cognia-server/src/main.rs
+            printf '\n// Source-only CI build benchmark %s/%s.\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> crates/cognia-server/src/main.rs
           fi
           mkdir -p "$RUNNER_TEMP/server-benchmark"
           cp "$dockerfile" "$RUNNER_TEMP/server-benchmark/Dockerfile"
@@ -95,9 +83,6 @@ jobs:
           free -h > "$RUNNER_TEMP/server-benchmark/memory-before.txt"
           df -h > "$RUNNER_TEMP/server-benchmark/disk-before.txt"
 
-      # The current Dockerfile takes first-party plugins only as the pinned
-      # release's verified set (the build context excludes plugins/); the
-      # baseline arm ignores it.
       - name: Fetch the plugin artifact set
         if: inputs.smoke_image_run == ''
         id: plugins
@@ -126,7 +111,7 @@ jobs:
           push: true
           tags: ${{ steps.bench.outputs.image }}-full
           cache-from: ${{ inputs.cache_run != '' && format('type=registry,ref={0}', steps.bench.outputs.cache_from) || '' }}
-          cache-to: type=registry,ref=${{ steps.bench.outputs.cache }}-${{ github.run_id }},mode=max,compression=${{ steps.bench.outputs.compression }}${{ steps.bench.outputs.compression == 'zstd' && ',compression-level=3' || '' }}
+          cache-to: type=registry,ref=${{ steps.bench.outputs.cache }}-${{ github.run_id }},mode=${{ matrix.variant == 'min-gzip' && 'min' || 'max' }},compression=${{ steps.bench.outputs.compression }}${{ steps.bench.outputs.compression == 'zstd' && ',compression-level=3' || '' }}
 
       - name: Build slim image using the same builder
         if: inputs.smoke_image_run == ''
@@ -150,6 +135,20 @@ jobs:
           target: build-timings
           cache-from: type=registry,ref=${{ steps.bench.outputs.cache }}-${{ github.run_id }}
           outputs: type=local,dest=${{ runner.temp }}/server-benchmark/cargo-timings
+
+      - name: Verify warm server compilation and record rebuilt units
+        if: inputs.smoke_image_run == '' && inputs.cache_run != ''
+        run: |
+          python3 - "$RUNNER_TEMP/server-benchmark" <<'PYTHON'
+          import json, pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          report = root / "cargo-timings/server-build.html"
+          data = re.search(r"const UNIT_DATA = (.*?);\n", report.read_text(), re.S)
+          units = [{key: entry[key] for key in ("name", "version", "target")} for entry in json.loads(data.group(1))]
+          (root / "compiled-units.json").write_text(json.dumps(units, indent=2))
+          if not any(unit["name"] == "cognia-server" and '"bin"' in unit["target"] for unit in units):
+              raise SystemExit("warm timings contain no compiled cognia-server binary")
+          PYTHON
 
       - name: Record disk use and release the benchmark builder
         if: inputs.smoke_image_run == ''

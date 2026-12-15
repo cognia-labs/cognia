@@ -111,7 +111,7 @@ env:
 
 permissions:
   contents: read
-  packages: write
+  packages: read
 
 jobs:
   # Lowercase owner once — GHCR requires lowercase repository paths.
@@ -162,12 +162,16 @@ jobs:
   fast-images:
     name: ${{ matrix.name }}
     needs: vars
+    if: github.event_name != 'pull_request'
+    permissions:
+      packages: write
+      contents: read
     runs-on: ubuntu-latest
-    strategy:
+    strategy: &fast_images_strategy
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.vars.outputs.fast-images) }}
-    steps:
+    steps: &fast_images_steps
       - uses: actions/checkout@v7
 
       - name: Check context exists
@@ -309,13 +313,17 @@ jobs:
   runner-image:
     name: cognia-runner (${{ matrix.variant }}, amd64)
     needs: vars
+    if: github.event_name != 'pull_request'
+    permissions:
+      packages: write
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy:
+    strategy: &runner_image_strategy
       fail-fast: false
       matrix:
         variant: [full, codex]
-    steps:
+    steps: &runner_image_steps
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -389,9 +397,13 @@ jobs:
   managed-desktop-image:
     name: cognia-managed-desktop (amd64)
     needs: vars
+    if: github.event_name != 'pull_request'
+    permissions:
+      packages: write
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    steps:
+    steps: &managed_desktop_image_steps
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
@@ -476,9 +488,13 @@ jobs:
   agent-bundle:
     name: cognia-agent-bundle (${{ matrix.variant }}, ${{ matrix.arch }})
     needs: vars
+    if: github.event_name != 'pull_request'
+    permissions:
+      packages: write
+      contents: read
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
-    strategy:
+    strategy: &agent_bundle_strategy
       fail-fast: false
       matrix:
         variant: [full, codex]
@@ -490,7 +506,7 @@ jobs:
           - arch: arm64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
-    steps:
+    steps: &agent_bundle_steps
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
@@ -581,6 +597,9 @@ jobs:
           retention-days: 1
 
   agent-bundle-manifest:
+    permissions:
+      packages: write
+      contents: read
     name: cognia-agent-bundle (${{ matrix.variant }}, publish manifest)
     needs: [vars, agent-bundle]
     if: needs.vars.outputs.should_push == 'true'
@@ -676,6 +695,9 @@ jobs:
   # matrix jobs compiled the whole Rust graph twice on two runners and raced
   # on the one registry cache ref.
   cognia-server-image:
+    permissions:
+      packages: write
+      contents: read
     name: cognia-server (full + slim)
     needs: vars
     if: github.event_name != 'pull_request'
@@ -787,6 +809,7 @@ jobs:
           context: .
           file: deploy/docker/Dockerfile.cognia-server
           target: build-timings
+          build-args: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT != '' && format('COGNIA_UPDATE_TRUST_ROOT={0}', secrets.COGNIA_UPDATE_TRUST_ROOT) || '' }}
           outputs: type=local,dest=${{ runner.temp }}/server-cargo-timings
 
       - name: Upload server Cargo timings
@@ -816,9 +839,17 @@ jobs:
               exit 1
             fi
             printf '%s\n' "$digest" > "$RUNNER_TEMP/cognia-server-digest/$variant.txt"
+            python3 scripts/ci/report/footprint.py image "server-$variant-linux-amd64" "$IMAGE@$digest"
             echo "cognia-server ($variant, amd64): \`$IMAGE@$digest\`" >> "$GITHUB_STEP_SUMMARY"
           done
 
+      - uses: actions/upload-artifact@v7
+        if: needs.vars.outputs.should_push == 'true'
+        with:
+          name: footprint-server-linux-amd64
+          path: ${{ runner.temp }}/footprints/
+          if-no-files-found: error
+          retention-days: 90
       - name: Upload the full digest
         if: needs.vars.outputs.should_push == 'true'
         uses: actions/upload-artifact@v7
@@ -832,3 +863,37 @@ jobs:
         with:
           name: cognia-server-digest-slim
           path: ${{ runner.temp }}/cognia-server-digest/slim.txt
+
+  fast-images-check:
+    name: ${{ matrix.name }}
+    needs: vars
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy: *fast_images_strategy
+    steps: *fast_images_steps
+
+  runner-image-check:
+    name: cognia-runner (${{ matrix.variant }}, amd64)
+    needs: vars
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy: *runner_image_strategy
+    steps: *runner_image_steps
+
+  managed-desktop-image-check:
+    name: cognia-managed-desktop (amd64)
+    needs: vars
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps: *managed_desktop_image_steps
+
+  agent-bundle-check:
+    name: cognia-agent-bundle (${{ matrix.variant }}, ${{ matrix.arch }})
+    needs: vars
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy: *agent_bundle_strategy
+    steps: *agent_bundle_steps

@@ -78,10 +78,10 @@ jobs:
       COMPOSE_FILE: docker-compose.yml:docker-compose.web-headless-e2e.yml
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       # The raw Buildx CLI needs Actions' cache runtime variables exported;
       # docker/build-push-action normally supplies these for its own builds.
-      - uses: crazy-max/ghaction-github-runtime@v3
+      - uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3
       - name: Checkout the pinned cognia-services
         uses: ./.github/actions/checkout-cognia-services
       - name: Build service images

@@ -1,0 +1,74 @@
+name: Compare build footprints
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: Compare two release runs or calibrate Web and Compose on one commit
+        type: choice
+        options: [calibrate, compare]
+        required: true
+      current:
+        description: Current run ID (plain Web for calibration)
+        type: string
+        required: true
+      other:
+        description: Baseline run ID (Compose for calibration)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  calibrate:
+    if: inputs.kind == 'calibrate'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundle-size
+          path: web
+          run-id: ${{ inputs.current }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundle-size-web-image
+          path: compose
+          run-id: ${{ inputs.other }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - run: node scripts/ci/report/bundle.mjs --calibrate web/bundle-size.json compose/bundle-size-web-image.json > budgets.candidate.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-budget-candidate
+          path: budgets.candidate.json
+          if-no-files-found: error
+          retention-days: 30
+
+  compare:
+    if: inputs.kind == 'compare'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: footprint-*
+          path: current
+          run-id: ${{ inputs.current }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: footprint-*
+          path: baseline
+          run-id: ${{ inputs.other }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - run: python3 scripts/ci/report/footprint.py compare current baseline >> "$GITHUB_STEP_SUMMARY"

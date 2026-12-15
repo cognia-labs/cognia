@@ -23,14 +23,13 @@ name: CI Report
 
 on:
   workflow_run:
-    workflows: ["CI/CD Pipeline", "Storybook"]
+    workflows: ["CI/CD Pipeline", "Storybook", "Nightly"]
     types: [completed]
 
 permissions:
   contents: read
   actions: read
   pull-requests: write
-  checks: write
 
 concurrency:
   # Key by head repository + head SHA rather than pull_requests[0].number, which
@@ -40,6 +39,47 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  frontend-journeys:
+    name: Compare static frontend journeys
+    if: >-
+      github.event.workflow_run.name == 'Nightly' ||
+      (github.event.workflow_run.name == 'CI/CD Pipeline' && github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          STARTED: ${{ github.event.workflow_run.created_at }}
+        run: |
+          id=$(gh run list --workflow nightly.yml --branch "$BRANCH" --created "<$STARTED" \
+            --status completed --limit 10 --json databaseId,conclusion \
+            --jq '[.[] | select(.conclusion != "cancelled")][0].databaseId // empty')
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: frontend-perf-*
+          path: current
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        if: steps.baseline.outputs.id != ''
+        with:
+          pattern: frontend-perf-*
+          path: baseline
+          run-id: ${{ steps.baseline.outputs.id }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - run: node scripts/ci/report/frontend-journeys.mjs --compare current baseline "${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_STEP_SUMMARY"
+
   report:
     name: Publish CI Report
     if: github.event.workflow_run.name == 'CI/CD Pipeline'
@@ -199,7 +239,7 @@ jobs:
 
   playground-index:
     name: Aggregate Journey Playground Index
-    if: always() && vars.PLAYGROUND_AGGREGATE_ENABLED != 'false'
+    if: always() && github.event.workflow_run.name != 'Nightly' && vars.PLAYGROUND_AGGREGATE_ENABLED != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -221,6 +261,13 @@ jobs:
           cache-dependency-path: |
             pnpm-lock.yaml
             sidecar/pnpm-lock.yaml
+
+      - name: Cache standalone npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-node26-npm-${{ hashFiles('sidecar/vscode-ext-host/package-lock.json', 'sidecar/webclone/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --prefer-offline

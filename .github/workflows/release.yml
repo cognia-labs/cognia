@@ -61,7 +61,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -73,7 +73,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0"
       - name: Cache standalone npm downloads
@@ -130,6 +130,8 @@ jobs:
           ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
       - name: Preserve release crash mapping
         run: cp mobile/android/app/build/outputs/mapping/release/mapping.txt dist/mobile/android-mapping.txt
+      - name: Measure signed APK
+        run: python3 scripts/ci/report/footprint.py archive android-apk dist/mobile/*.apk
       - name: Generate localized Google Play store release notes
         run: node scripts/release/release-notes.mjs render-store-notes --version "$GITHUB_REF_NAME" --out-dir dist/mobile/store-notes
       - uses: actions/upload-artifact@v7
@@ -138,6 +140,12 @@ jobs:
           path: dist/mobile/
           if-no-files-found: error
           retention-days: 30
+      - uses: actions/upload-artifact@v7
+        with:
+          name: footprint-android-apk
+          path: ${{ runner.temp }}/footprints/
+          if-no-files-found: error
+          retention-days: 90
       - name: Remove temporary signing material
         if: always()
         env:
@@ -160,7 +168,7 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=16384
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -193,10 +201,8 @@ jobs:
         env:
           NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
         run: |
-          pnpm mobile:prepare
-          node scripts/build/with-plugin-artifacts.mjs -- next build --webpack
+          pnpm mobile:sync:ios
           node scripts/ci/require-update-trust-root.mjs verify-export out --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
-          pnpm --filter mobile run sync:ios
       - name: Validate iOS distribution signing
         id: ios-signing
         run: node mobile/scripts/ios-release.mjs preflight
@@ -204,6 +210,7 @@ jobs:
           IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_SHARE_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_SHARE_PROVISION_PROFILE_BASE64 }}
           IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
           IOS_SIGNING_CERT_SHA256: ${{ secrets.IOS_SIGNING_CERT_SHA256 }}
       - name: Archive and verify iOS release
@@ -213,6 +220,16 @@ jobs:
           IOS_SIGNING_DIRECTORY: ${{ steps.ios-signing.outputs.signing_directory }}
       - name: Generate localized App Store release notes
         run: node scripts/release/release-notes.mjs render-store-notes --version "$GITHUB_REF_NAME" --out-dir dist/ios/store-notes
+      - name: Measure signed IPA
+        env:
+          IPA: ${{ steps.ios-package.outputs.ipa_path }}
+        run: python3 scripts/ci/report/footprint.py archive ios-ipa "$IPA"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: footprint-ios-ipa
+          path: ${{ runner.temp }}/footprints/
+          if-no-files-found: error
+          retention-days: 90
       - name: Preserve verified iOS artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -221,7 +238,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Upload verified IPA to App Store Connect
-        uses: apple-actions/upload-testflight-build@v5
+        uses: apple-actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5
         with:
           app-path: ${{ steps.ios-package.outputs.ipa_path }}
           issuer-id: ${{ vars.APPSTORE_ISSUER_ID }}
@@ -294,7 +311,7 @@ jobs:
       # on the default branch; releases only restore that trusted dependency cache.
       # A new compiler pin or cache miss falls back to the normal Cargo build.
       - name: Restore release native helper dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         continue-on-error: true
         with:
           shared-key: agent-host-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}
@@ -303,7 +320,7 @@ jobs:
           cache-workspace-crates: false
           cache-on-failure: false
           save-if: false
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -312,7 +329,7 @@ jobs:
             pnpm-lock.yaml
             sidecar/pnpm-lock.yaml
           registry-url: https://registry.npmjs.org
-      - uses: oven-sh/setup-bun@v2.2.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.0
       - id: release
@@ -344,7 +361,7 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - if: matrix.target == 'darwin-arm64'
-        uses: apple-actions/import-codesign-certs@v7
+        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7
         with:
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -440,7 +457,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends
           pkg-config libssl-dev libpipewire-0.3-dev libgbm-dev libegl-dev
           libwayland-dev libxkbcommon-dev libclang-dev binutils xz-utils
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -466,7 +483,7 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - if: runner.os == 'macOS'
-        uses: apple-actions/import-codesign-certs@v7
+        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7
         with:
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -510,6 +527,7 @@ jobs:
           mkdir -p "$smoke/data"
           tar -xzf "dist/host/$name.tar.gz" -C "$smoke"
           root="$smoke/$name"
+          python3 scripts/ci/report/footprint.py host "host-${{ matrix.target }}" "dist/host/$name.tar.gz" "$root"
           export COGNIA_DATA_DIR="$smoke/data"
           export COGNIA_BRAIN_ENTRY="$root/brain/cli.mjs"
           export COGNIA_SIDECAR_SCRIPT="$root/brain/sidecar/claude-host.mjs"
@@ -531,6 +549,12 @@ jobs:
           cat "$smoke/serve.log"
           kill "$pid" 2>/dev/null || true
           exit 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: footprint-host-${{ matrix.target }}
+          path: ${{ runner.temp }}/footprints/
+          if-no-files-found: error
+          retention-days: 90
       - name: Attach the host archive to the release
         shell: bash
         env:
@@ -555,7 +579,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -603,7 +627,7 @@ jobs:
       # provenance, integrity, and smoke failures remain blocking failures.
       - name: Install fallback Bun compiler
         if: steps.release.outputs.publish == 'true' && steps.host-artifact.outputs.id == ''
-        uses: oven-sh/setup-bun@v2.2.0
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.0
       - name: Install fallback Rust toolchain
@@ -611,7 +635,7 @@ jobs:
         run: rustup show active-toolchain
       - name: Restore fallback native helper dependencies
         if: steps.release.outputs.publish == 'true' && steps.host-artifact.outputs.id == ''
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         continue-on-error: true
         with:
           shared-key: agent-host-release-v1-${{ runner.os }}-${{ runner.arch }}-linux-x64
@@ -677,7 +701,7 @@ jobs:
       - if: runner.os == 'Linux'
         name: Install OpenSSL build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: plugin-cli-release-v1-${{ matrix.triple }}
           workspaces: ". -> target"
@@ -715,13 +739,29 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
       - name: Download all plugin CLI archives
         uses: actions/download-artifact@v8
         with:
           pattern: plugin-cli-*
           path: dist/plugin-cli
           merge-multiple: true
-      - name: Assemble checksums.txt and upload to GitHub Release
+      - name: Assemble plugin CLI checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat dist/plugin-cli/*.sha256 | tr -d '\r' | LC_ALL=C sort -k2 > dist/plugin-cli/checksums.txt
+      - name: Sign and verify plugin CLI archives
+        env:
+          COGNIA_PLUGIN_CLI_PUBLIC_KEY: ${{ vars.COGNIA_PLUGIN_CLI_PUBLIC_KEY }}
+          COGNIA_PLUGIN_CLI_SIGNING_KEY: ${{ secrets.COGNIA_PLUGIN_CLI_SIGNING_KEY }}
+        run: node scripts/release/plugin-cli-signing.mjs sign dist/plugin-cli
+      - name: Upload verified plugin CLI assets to the draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -729,11 +769,16 @@ jobs:
         run: |
           set -euo pipefail
           cd dist/plugin-cli
-          tr -d '\r' < <(cat *.sha256) | LC_ALL=C sort -k2 > checksums.txt
-          sha256sum -c checksums.txt
-          gh release upload "$GITHUB_REF_NAME" cognia-*.tar.gz checksums.txt --repo "$GH_REPO" --clobber
+          if [[ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft')" != "true" ]]; then
+            echo "::error::Plugin CLI publication requires a draft release."
+            exit 1
+          fi
+          shopt -s nullglob
+          signatures=(cognia-*.tar.gz.sig)
+          gh release upload "$GITHUB_REF_NAME" cognia-*.tar.gz checksums.txt "${signatures[@]}" --repo "$GH_REPO" --clobber
           {
             echo "### Plugin CLI assets (\`cognia\`)"
+            echo "Detached Ed25519 signatures uploaded: ${#signatures[@]}"
             echo '```'
             cat checksums.txt
             echo '```'
@@ -750,7 +795,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -807,7 +852,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -826,9 +871,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          COGNIA_PLUGIN_CLI_PUBLIC_KEY: ${{ vars.COGNIA_PLUGIN_CLI_PUBLIC_KEY }}
         run: |
           gh release view "$GITHUB_REF_NAME" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/draft-release.json"
           gh release download "$GITHUB_REF_NAME" --pattern "latest.json" --output "$RUNNER_TEMP/latest.json" --clobber
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/plugin-cli" \
+            --pattern "checksums.txt" --pattern "cognia-aarch64-*.tar.gz*" --pattern "cognia-x86_64-*.tar.gz*"
           node scripts/ci/release-publish-gate.mjs verify-draft \
             --release-json "$RUNNER_TEMP/draft-release.json" \
             --manifest "$RUNNER_TEMP/latest.json" \
@@ -836,7 +884,7 @@ jobs:
             --require-android \
             --require-cli \
             --require-hosts \
-            --require-plugin-cli
+            --require-plugin-cli --plugin-cli-dir "$RUNNER_TEMP/plugin-cli"
       - name: Publish verified release with curated notes and safe latest pointer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

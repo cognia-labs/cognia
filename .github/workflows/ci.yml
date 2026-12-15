@@ -16,8 +16,8 @@ name: CI/CD Pipeline
 # Tauri BUNDLING is deliberately not here: the 4-platform cargo release matrix
 # is the single largest wall-clock item in the repo and it is not what breaks
 # on a normal change. Affected PRs and full runs still compile the Tauri crate:
-# `cargo-test-windows` reuses the static-export artifact and runs `cargo test`
-# inside src-tauri, which is a full compile of the desktop app.
+# `cargo-test-windows` runs `cargo test` inside src-tauri with the development
+# URL. Only packaging and Tauri E2E need an exported frontend.
 #
 # Workflow structure:
 # ├── quality.yml     - gate groups, derived from scripts/gates/check-all.mjs
