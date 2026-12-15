@@ -213,7 +213,10 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
         return JSON.parse(raw) as T
       } catch (error) {
         if (durable || error instanceof PluginStorageAccountError) throw error
-        logger.warn(`Failed to read storage key: ${key}`)
+        logger.warn(`Failed to read plugin storage key "${key}"; returning undefined.`, {
+          key,
+          error: error instanceof Error ? error.message : String(error),
+        })
         return undefined
       }
     },

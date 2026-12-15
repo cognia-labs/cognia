@@ -23,6 +23,9 @@ import {
   isMemberOnPartition,
   updateRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 export interface PersonAgentsDeps {
   /** The paired Host's `host_feature_manifest` answer. */
@@ -72,7 +75,7 @@ export async function refreshPersonAgents(deps: PersonAgentsDeps = {}): Promise<
   try {
     manifest = parseHostFeatureManifest(await (deps.readManifest ?? defaultReadManifest)())
   } catch (error) {
-    console.warn("[person-agents] host_feature_manifest read failed", error)
+    chatLog.warn("[person-agents] host_feature_manifest read failed", { error })
     setRefreshFailed(true)
     return
   }

@@ -7,7 +7,7 @@
 
 import { compileSafePattern, REGEX_INPUT_CAP } from "@/lib/utils/safe-pattern"
 import { useState, useEffect, useRef, useMemo } from "react"
-import { IndexedDBTransport, getRegisteredModules } from "@cognia/logging"
+import { IndexedDBTransport, getRegisteredModules, getTransport } from "@cognia/logging"
 import type {
   StructuredLogEntry,
   LogLevel,
@@ -28,7 +28,12 @@ const DEFAULT_OPTIONS: LogStreamOptions = {
 
 export function buildSearchText(log: StructuredLogEntry): string {
   let text = `${log.message}\n${log.module}`
+  if (log.code) text += `\n${log.code}`
   if (log.traceId) text += `\n${log.traceId}`
+  if (log.sessionId) text += `\n${log.sessionId}`
+  if (log.requestId) text += `\n${log.requestId}`
+  if (log.tags && log.tags.length > 0) text += `\n${log.tags.join(" ")}`
+  if (log.stack) text += `\n${log.stack}`
   if (log.data) {
     for (const [key, value] of Object.entries(log.data)) {
       if (typeof value === "string") {
@@ -105,7 +110,7 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
   const filterKey = `${opts.level}|${opts.module}|${opts.traceId}|${opts.searchQuery}|${opts.useRegex}|${opts.tags?.join(",")}`
 
   useEffect(() => {
-    transportRef.current = sharedTransport
+    transportRef.current = resolveActiveIndexedDBTransport()
     return () => {
       transportRef.current = null
     }
@@ -123,7 +128,13 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
   const fetchLogs = useMemo(() => {
     return async () => {
       const currentOpts = optsRef.current
-      if (!transportRef.current) return
+      const activeTransport = transportRef.current ?? resolveActiveIndexedDBTransport()
+      transportRef.current = activeTransport
+      if (!activeTransport) {
+        setIsLoading(false)
+        initialFetchDone.current = true
+        return
+      }
 
       try {
         if (!initialFetchDone.current) {
@@ -149,7 +160,7 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
           filter.since = new Date(lastFetchedTimestamp.current)
         }
 
-        let fetchedLogs = await transportRef.current.getLogs(filter)
+        let fetchedLogs = await activeTransport.getLogs(filter)
 
         // The window is measured on what the store handed back, before the
         // search below narrows it: a full fetch that hit the limit, or an
@@ -276,10 +287,12 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
   // list with "failed to load logs" while the caller toasted "cleared".
   const clearLogs = useMemo(() => {
     return async () => {
-      if (!transportRef.current) {
+      const activeTransport = transportRef.current ?? resolveActiveIndexedDBTransport()
+      transportRef.current = activeTransport
+      if (!activeTransport) {
         throw new Error("Log store unavailable")
       }
-      await transportRef.current.clear()
+      await activeTransport.clear()
       setLogs([])
       lastFetchedTimestamp.current = null
       scannedCountRef.current = 0
@@ -350,21 +363,25 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
   }
 }
 
-let sharedTransportInstance: IndexedDBTransport | null = null
-function getSharedTransport(): IndexedDBTransport {
-  if (!sharedTransportInstance) {
-    sharedTransportInstance = new IndexedDBTransport()
+/**
+ * Resolve the single app-managed IndexedDB transport registered by
+ * `bootstrapLogger()`. Creating a second `new IndexedDBTransport()` at import
+ * time leaked timers/BroadcastChannel and ran `cleanup()` with hardcoded
+ * `7d / 10,000` defaults, silently deleting logs when the user configured
+ * higher retention in Settings.
+ */
+function resolveActiveIndexedDBTransport(): IndexedDBTransport | null {
+  if (typeof window === "undefined") {
+    return null
   }
-  return sharedTransportInstance
+  return getTransport<IndexedDBTransport>("indexeddb") ?? null
 }
-const sharedTransport =
-  typeof window !== "undefined" ? getSharedTransport() : (null as unknown as IndexedDBTransport)
 
 export function useLogModules(): string[] {
   const [modules, setModules] = useState<string[]>(() => getRegisteredModules())
 
   useEffect(() => {
-    const transport = sharedTransport
+    const transport = resolveActiveIndexedDBTransport()
     const runtimeModules = getRegisteredModules()
 
     if (!transport) return

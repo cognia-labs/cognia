@@ -1,4 +1,12 @@
 import type { ObservabilityEventV1 } from "./observability-event"
+import { isSensitiveLogKey } from "./redaction"
+import {
+  AWS_ACCESS_KEY_PATTERN,
+  PEM_PRIVATE_KEY_BLOCK_PATTERN,
+  PEM_PRIVATE_KEY_HEADER_PATTERN,
+  PROVIDER_SECRET_PATTERN,
+  RAW_JWT_PATTERN,
+} from "./redaction-patterns"
 
 export interface ClientPrivacyManifest {
   version: string
@@ -69,16 +77,17 @@ const CREDENTIAL_PATTERNS: ReadonlyArray<{
   kind: HighConfidenceCredentialKind
   pattern: RegExp
 }> = [
-  { kind: "aws-access-key", pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
-  {
-    kind: "jwt",
-    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-  },
-  { kind: "private-key", pattern: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g },
-  { kind: "provider-secret", pattern: /\b(?:sk|rk)-[A-Za-z0-9_-]{24,}\b/g },
+  { kind: "aws-access-key", pattern: new RegExp(AWS_ACCESS_KEY_PATTERN, "g") },
+  { kind: "jwt", pattern: new RegExp(RAW_JWT_PATTERN, "g") },
+  { kind: "private-key", pattern: new RegExp(PEM_PRIVATE_KEY_HEADER_PATTERN, "g") },
+  { kind: "provider-secret", pattern: new RegExp(PROVIDER_SECRET_PATTERN, "g") },
 ]
 
 const TEXT_REDACTIONS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
+  { pattern: new RegExp(PEM_PRIVATE_KEY_BLOCK_PATTERN, "g"), replacement: "[REDACTED]" },
+  { pattern: new RegExp(AWS_ACCESS_KEY_PATTERN, "g"), replacement: "[REDACTED]" },
+  { pattern: new RegExp(RAW_JWT_PATTERN, "g"), replacement: "[REDACTED]" },
+  { pattern: new RegExp(PROVIDER_SECRET_PATTERN, "g"), replacement: "[REDACTED]" },
   { pattern: /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, replacement: "[REDACTED]" },
   {
     pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
@@ -90,6 +99,8 @@ const TEXT_REDACTIONS: ReadonlyArray<{ pattern: RegExp; replacement: string }> =
   },
 ]
 
+const MAX_PRIVACY_DEPTH = 16
+
 function normalizeKey(key: string): string {
   return key.replace(/[-_\s]/g, "").toLowerCase()
 }
@@ -98,9 +109,13 @@ function keySet(keys: readonly string[]): Set<string> {
   return new Set(keys.map(normalizeKey))
 }
 
-function redactText(value: string): string {
+function redactText(value: string, replacement: string): string {
   return TEXT_REDACTIONS.reduce(
-    (current, rule) => current.replace(rule.pattern, rule.replacement),
+    (current, rule) =>
+      current.replace(
+        rule.pattern,
+        rule.replacement === "[REDACTED]" ? replacement : rule.replacement
+      ),
     value
   )
 }
@@ -110,8 +125,11 @@ function sanitizeValue(
   path: string,
   allowContent: boolean,
   blockedKeys: ReadonlySet<string>,
-  secretKeys: ReadonlySet<string>,
+  secretKeyList: readonly string[],
   removedFields: Set<string>,
+  replacement: string,
+  seen: WeakSet<object>,
+  depth: number,
   keyHint?: string
 ): unknown {
   const normalizedKey = keyHint ? normalizeKey(keyHint) : undefined
@@ -120,39 +138,60 @@ function sanitizeValue(
     return undefined
   }
 
-  if (normalizedKey && secretKeys.has(normalizedKey)) {
-    return CLIENT_PRIVACY_MANIFEST_V1.replacement
+  if (keyHint && isSensitiveLogKey(keyHint, secretKeyList)) {
+    return replacement
   }
 
   if (typeof value === "string") {
-    return redactText(value)
+    return redactText(value, replacement)
   }
   if (value === null || value === undefined || typeof value !== "object") {
     return value
   }
-  if (Array.isArray(value)) {
-    return value.map((item, index) =>
-      sanitizeValue(item, `${path}[${index}]`, allowContent, blockedKeys, secretKeys, removedFields)
-    )
+  if (depth >= MAX_PRIVACY_DEPTH || seen.has(value as object)) {
+    return replacement
   }
-
-  const result: Record<string, unknown> = {}
-  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-    const nestedPath = `${path}.${key}`
-    const sanitized = sanitizeValue(
-      nested,
-      nestedPath,
-      allowContent,
-      blockedKeys,
-      secretKeys,
-      removedFields,
-      key
-    )
-    if (sanitized !== undefined) {
-      result[key] = sanitized
+  seen.add(value as object)
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item, index) =>
+        sanitizeValue(
+          item,
+          `${path}[${index}]`,
+          allowContent,
+          blockedKeys,
+          secretKeyList,
+          removedFields,
+          replacement,
+          seen,
+          depth + 1
+        )
+      )
     }
+
+    const result: Record<string, unknown> = {}
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      const nestedPath = `${path}.${key}`
+      const sanitized = sanitizeValue(
+        nested,
+        nestedPath,
+        allowContent,
+        blockedKeys,
+        secretKeyList,
+        removedFields,
+        replacement,
+        seen,
+        depth + 1,
+        key
+      )
+      if (sanitized !== undefined) {
+        result[key] = sanitized
+      }
+    }
+    return result
+  } finally {
+    seen.delete(value as object)
   }
-  return result
 }
 
 function isDebugSessionActive(session: LocalDebugCaptureSession | undefined, now: Date): boolean {
@@ -190,8 +229,11 @@ export function applyObservabilityPrivacy(
     "payload",
     allowContent,
     keySet(manifest.blockedContentKeys),
-    keySet(manifest.secretKeys),
-    removedFields
+    manifest.secretKeys,
+    removedFields,
+    manifest.replacement,
+    new WeakSet<object>(),
+    0
   ) as ObservabilityEventV1["payload"]
 
   return {

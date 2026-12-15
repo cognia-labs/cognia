@@ -57,6 +57,9 @@ import {
 } from "./chat-runs"
 import { sealChatRoute, selectChatDeployment } from "./route-chat-turn"
 import { tenantLimitFor, type TenantLimit } from "./tenant-budget"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export const ROUTER_FUSION_GRANT_SCOPE = "router-fusion-grant"
 
@@ -77,7 +80,7 @@ function faultDuringTurn(
   )
   const bypass = { code: fault.code, justTripped: record.justTripped }
   noteFusionTurnBypass(sessionId, bypass)
-  console.warn("[router-fusion] chat turn continues unledgered", fault)
+  routerFusionLog.warn("chat turn continues unledgered", { error: fault })
   return bypass
 }
 

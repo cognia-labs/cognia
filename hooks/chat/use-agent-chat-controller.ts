@@ -148,6 +148,9 @@ import {
   runRegenerate,
   runResumeInterrupted,
 } from "./agent-chat-edit-regenerate"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /** The send pipeline reads the live settings through this, not the store. */
 const readAppSettings = () => useSettingsStore.getState().settings
@@ -542,7 +545,7 @@ export function useAgentChat() {
         },
         onPersist: (sid, msgs, options) =>
           void persistStreamingMessages(sid, msgs, options).catch((err) =>
-            console.error("debounced persistStreamingMessages failed", err)
+            chatLog.error("debounced persistStreamingMessages failed", err)
           ),
         persistDelayMs: PERSIST_DEBOUNCE_MS,
       })
@@ -588,7 +591,7 @@ export function useAgentChat() {
     return () => {
       for (const sessionId of toolHosts.keys()) {
         void releaseExternalToolHost(sessionId).catch((error) =>
-          console.error("external tool host close failed", error)
+          chatLog.error("external tool host close failed", error)
         )
       }
       for (const controller of gatewayControllers.values()) controller.abort()
@@ -657,7 +660,7 @@ export function useAgentChat() {
           }
         })
         .catch((err) => {
-          console.error("listen claude events failed", err)
+          chatLog.error("listen claude events failed", err)
           if (!cancelled) retryTimer = setTimeout(subscribe, 1_000)
         })
     }

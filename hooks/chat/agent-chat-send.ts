@@ -323,6 +323,9 @@ import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
 import { type UIMessage } from "ai"
 import { type useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /**
  * Sessions whose live shared send already warned about embedded references.
@@ -1049,7 +1052,7 @@ export async function runChatSend(
             content: followUpText,
             ...(sharedHasAttachments ? { hasAttachments: true } : {}),
           }).catch((error) => {
-            console.warn("shared follow-up steer failed", error)
+            chatLog.warn("shared follow-up steer failed", { error })
             return "none" as const
           })
         : ("none" as const)
@@ -1074,7 +1077,7 @@ export async function runChatSend(
   // legs (scheduler / connector / workflow / team) included — not just the
   // renderer's streaming panels.
   if (getExecutionBroker().isAtCapacity("ai-turn", sessionId)) {
-    console.warn("send blocked: concurrent stream cap reached", { sessionId })
+    chatLog.warn("send blocked: concurrent stream cap reached", { sessionId })
     return rejectSend("concurrent_stream_cap_reached")
   }
 
@@ -1181,7 +1184,7 @@ export async function runChatSend(
         try {
           await supersedePendingApprovals(sessionId, { getExecutionHandle })
         } catch (err) {
-          console.warn("approval supersede failed", err)
+          chatLog.warn("approval supersede failed", { error: err })
         }
       }
 
@@ -1367,7 +1370,7 @@ export async function runChatSend(
               )
               return true
             }
-            console.warn("live steer unavailable; queueing instead", err)
+            chatLog.warn("live steer unavailable; queueing instead", { error: err })
           }
         }
       } else {
@@ -1398,7 +1401,7 @@ export async function runChatSend(
           }
           throw new Error(`steer ${outcome.status}`)
         } catch (err) {
-          console.warn("live steer failed; queueing instead", err)
+          chatLog.warn("live steer failed; queueing instead", { error: err })
         }
       }
 
@@ -1862,7 +1865,7 @@ export async function runChatSend(
     // function's local lane. Bind only the aside so later turns and live
     // steering can find its own session without borrowing its parent's.
     void chooseSessionRuntimeRef(sessionId, turnLane).catch((error: unknown) =>
-      console.warn("aside lane write failed", error)
+      chatLog.warn("aside lane write failed", { error })
     )
   }
   const asideToolCeiling =
@@ -1934,7 +1937,7 @@ export async function runChatSend(
     getExecutionBroker().isAtCapacity("ai-turn", sessionId, sendOptions.provider) &&
     !getExecutionBroker().isAtCapacity("ai-turn", sessionId)
   ) {
-    console.warn("send blocked: provider concurrency cap reached", {
+    chatLog.warn("send blocked: provider concurrency cap reached", {
       sessionId,
       provider: sendOptions.provider,
     })
@@ -2734,7 +2737,7 @@ export async function runChatSend(
         const marked = markTurnAdmission(current, turnMessage, queuedMeta)
         store.getState().replaceSessionMessages(sessionId, marked)
         queuedTurnWrite = persistMessages(sessionId, marked).catch((error: unknown) =>
-          console.warn("queued turn persist failed", error)
+          chatLog.warn("queued turn persist failed", { error })
         )
       },
     })
@@ -2751,13 +2754,13 @@ export async function runChatSend(
       store.getState().replaceSessionMessages(sessionId, withdrawn)
       await persistMessages(sessionId, withdrawn, {
         deleteIds: skipAppend ? [] : [userMsg.id],
-      }).catch((error: unknown) => console.warn("withdrawn turn persist failed", error))
+      }).catch((error: unknown) => chatLog.warn("withdrawn turn persist failed", { error }))
       // Follow-ups typed while it waited were queued behind it; with it
       // gone they are the next turn.
       drainSteerVia(sessionId, ownedContinuationRef)
       return rejectSend("chat_turn_withdrawn")
     }
-    console.warn("chat lease acquire failed; sending without admission", leaseErr)
+    chatLog.warn("chat lease acquire failed; sending without admission", { error: leaseErr })
   }
   if (queuedTurnWrite) {
     // Admitted. Settle the queued write first so it cannot land after the
@@ -2782,7 +2785,7 @@ export async function runChatSend(
   const chatRunId = store.getState().sessions[sessionId]?.runId ?? previousRunId
   if (session?.attachedChild) {
     void markAttachedSessionRunning(sessionId).catch((error) =>
-      console.warn("attached session start state failed", error)
+      chatLog.warn("attached session start state failed", { error })
     )
   }
   chatTurnPerformance.begin(sessionId, submittedAt, {
@@ -3093,7 +3096,7 @@ export async function runChatSend(
         if (decision.shouldDelegate) delegation = decision
       }
     } catch (err) {
-      console.error("delegation routing failed", err)
+      chatLog.error("delegation routing failed", err)
     }
   }
   // One ref for the turn: the lane the composer picked, or the local agent a
@@ -3161,7 +3164,7 @@ export async function runChatSend(
           ...(Object.keys(redacted.map).length > 0 ? { redactionMap: redacted.map } : {}),
         }
       } catch (err) {
-        console.error("delegation prompt redaction failed after video downgrade", err)
+        chatLog.error("delegation prompt redaction failed after video downgrade", err)
         return rejectSend("delegation_redaction_failed")
       }
       // Rebuild the user bubble from unredacted `displayContent` (never from
@@ -3417,7 +3420,7 @@ export async function runChatSend(
             : { writeTranscript: () => commitMessageDelta(sessionId, { upserts: [userMsg] }) }),
         }).catch((error) => {
           // Never block a send on the ledger: the legacy path still runs.
-          console.error("acceptChatTurn failed", error)
+          chatLog.error("acceptChatTurn failed", error)
           return null
         })
   if (durableReceipt) callOptions?.backgroundDelivery?.onAccepted()
@@ -3478,7 +3481,7 @@ export async function runChatSend(
     if (marked === current) return
     store.getState().replaceSessionMessages(sessionId, marked)
     await persistMessages(sessionId, marked).catch((error: unknown) =>
-      console.warn("failed turn persist failed", error)
+      chatLog.warn("failed turn persist failed", { error })
     )
   }
   const refuseTurn = async (input: {
@@ -3575,7 +3578,7 @@ export async function runChatSend(
         chatSubmissionId(executionRunId),
         "live-chat",
         {
-          onError: (error) => console.error("work submission lease renewal failed", error),
+          onError: (error) => chatLog.error("work submission lease renewal failed", error),
           onLeaseLost: () => {
             durableLeaseLost = true
             abortStaleLocalRuntime()
@@ -3648,7 +3651,7 @@ export async function runChatSend(
         endStoppedCheckout()
         return true
       }
-      console.error("managed workspace bundle acquisition failed", error)
+      chatLog.error("managed workspace bundle acquisition failed", error)
       return await refuseTurn({
         errorCode: "workspace_bundle_unavailable",
         diagnostic: createDiagnostic("workspaceBundleFailed", {
@@ -3971,7 +3974,7 @@ export async function runChatSend(
               })
             : null
     } catch (error) {
-      console.error("workspace turn lease failed", error)
+      chatLog.error("workspace turn lease failed", error)
       // This turn never got a working copy, so its refusal must not settle
       // the one the session already holds — which, when the refusal is
       // `isWorkspaceBusyRefusal`, is precisely the live turn that caused it.
@@ -4060,7 +4063,7 @@ export async function runChatSend(
           : bindExecutionRun(executionContext, taskLease.run.runId)
         const active = transitionManagedWorktree(bound, "active", Date.now())
         void updateSession(sessionId, { executionContext: active }).catch((error) =>
-          console.error("persist execution context failed", error)
+          chatLog.error("persist execution context failed", error)
         )
       }
     }
@@ -4255,10 +4258,10 @@ export async function runChatSend(
       )
       .then((armed) => {
         if (!armed.armed) {
-          console.warn("verified-fresh-agent follow-up not armed", armed.reason)
+          chatLog.warn("verified-fresh-agent follow-up not armed", { reason: armed.reason })
         }
       })
-      .catch((error) => console.warn("verified-fresh-agent arm failed", error))
+      .catch((error) => chatLog.warn("verified-fresh-agent arm failed", { error }))
   }
 
   const recordStartedMode = turnModeUsageRecorder(sendOptions, skipAppend)
@@ -4676,7 +4679,7 @@ export async function runChatSend(
         })
       await asideDispatch
         ?.dispatched()
-        .catch((error) => console.error("Failed to acknowledge aside parent context", error))
+        .catch((error) => chatLog.error("Failed to acknowledge aside parent context", error))
     })
     // The host owns the turn now; its `session_ended` seals the run.
     routerFusionAwaitingDispatch = false
@@ -4692,7 +4695,7 @@ export async function runChatSend(
     // that gate alone. Fire-and-forget; failure just leaves the seed to be
     // (harmlessly) re-injected next turn.
     if (session?.branchSeed) {
-      void clearBranchSeed(sessionId).catch((err) => console.error("clearBranchSeed failed", err))
+      void clearBranchSeed(sessionId).catch((err) => chatLog.error("clearBranchSeed failed", err))
       // Freeze-on-continue (ADR-0062): the user is now continuing an
       // imported session, so Cognia takes ownership — the fs-watch
       // re-import guard must stop mirroring source-side edits. This is the
@@ -4700,7 +4703,7 @@ export async function runChatSend(
       // `branchSeed`, consumed once here).
       if (sessionId.startsWith("import:") && session.importOwnership !== "native-bound") {
         void freezeImportedSession(sessionId).catch((err) =>
-          console.error("freezeImportedSession failed", err)
+          chatLog.error("freezeImportedSession failed", err)
         )
       }
     }

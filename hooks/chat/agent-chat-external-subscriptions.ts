@@ -8,6 +8,9 @@ import { useChatStore } from "@/stores/chat"
 
 import type { AgentChatSendContext } from "./agent-chat-send"
 import { createExternalIdleEventConsumer } from "./agent-chat-turn-helpers"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 export type ExternalIdleSubscriptionContext = Pick<
   AgentChatSendContext,
@@ -52,7 +55,7 @@ export function subscribeExternalIdleEvents({
               manager.setSessionHostFacts(hosted.agentId, id, null)
               void hosted.host
                 .pause()
-                .catch((error) => console.warn("External tool host pause failed", error))
+                .catch((error) => chatLog.warn("External tool host pause failed", { error }))
             }
           }
         }
@@ -79,7 +82,7 @@ export function subscribeExternalIdleEvents({
               if (!disposed) await consume(event)
             })
             .catch((error) => {
-              console.error("External background event failed", error)
+              chatLog.error("External background event failed", error)
               useChatStore
                 .getState()
                 .setSessionError(id, error instanceof Error ? error.message : String(error))
@@ -138,7 +141,7 @@ export function subscribeExternalIdleEvents({
             unsubscribe()
             void consume
               .dispose()
-              .catch((error) => console.warn("External background cleanup failed", error))
+              .catch((error) => chatLog.warn("External background cleanup failed", { error }))
           },
         })
       }

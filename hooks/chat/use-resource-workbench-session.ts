@@ -17,6 +17,9 @@ import { getContextResourceKey, type ContextResource } from "@/types/context-wor
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import { useSessionAsideIdentity } from "./use-session-aside-identity"
 import { useChatStore } from "@/stores/chat"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 export function useResourceWorkbenchSession(
   resource: ContextResource,
@@ -73,7 +76,7 @@ export function useResourceWorkbenchSession(
             toast.error(t("openError"))
           }
         }
-        console.error("Failed to ensure resource workbench session", error)
+        chatLog.error("Failed to ensure resource workbench session", error)
       })
     return () => {
       cancelled = true

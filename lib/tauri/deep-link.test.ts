@@ -83,7 +83,11 @@ describe("lib/tauri/deep-link", () => {
       setTauri(true)
       mockedGetCurrent.mockRejectedValue(new Error("dl boom"))
       await expect(getLaunchDeepLink()).resolves.toBeNull()
-      expect(warnSpy).toHaveBeenCalledWith("getLaunchDeepLink failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("getLaunchDeepLink failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
   })
 })

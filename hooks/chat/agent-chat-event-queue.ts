@@ -16,6 +16,9 @@ import type {
   SDKPartialAssistantMessage,
 } from "@cognia/agent-config-types"
 import { type UIMessage } from "ai"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 // Only a queued, not-yet-started reduction may absorb adjacent deltas.
 // The promise is already scoped to the controller and the session. A tool,
@@ -194,7 +197,7 @@ export function enqueueAgentChatEvent(
       }
     })
     .catch((err) => {
-      console.error("handleEvent failed", err)
+      chatLog.error("handleEvent failed", err)
     })
   if (burst) waiting.set(tail, burst)
   queues.set(key, tail)

@@ -39,6 +39,9 @@ import { RouterFusionRefusalError } from "./faults"
 import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
 import { runOrdinaryWithFallback } from "./guard"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 /**
  * Usage semantics of the AI SDK's normalized `LanguageModelUsage` (v6/v7):
@@ -157,7 +160,7 @@ async function bookOutcome(book: () => Promise<void>): Promise<void> {
   try {
     await book()
   } catch (error) {
-    console.error("[router-fusion] a utility call could not be booked", error)
+    routerFusionLog.error("a utility call could not be booked", error)
   }
 }
 

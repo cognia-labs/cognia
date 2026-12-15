@@ -2,6 +2,9 @@
 
 import { onOpenUrl, getCurrent } from "@tauri-apps/plugin-deep-link"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 export type DeepLinkHandler = (urls: string[]) => void
 
@@ -25,7 +28,7 @@ export async function getLaunchDeepLink(): Promise<string[] | null> {
   try {
     return (await getCurrent()) ?? null
   } catch (err) {
-    console.warn("getLaunchDeepLink failed", err)
+    tauriLog.warn("getLaunchDeepLink failed", { error: err })
     return null
   }
 }

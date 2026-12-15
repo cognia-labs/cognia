@@ -46,6 +46,9 @@ import {
   SendIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { loggers } from "@cognia/logging"
+
+const shareTargetLog = loggers.ui.child("share-target")
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -462,7 +465,9 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
         await finishFileShare(session, files.unreadable)
       } catch (err) {
         toast.error(fileShareError(err))
-        console.warn("share-target: adding the share to a draft failed", err)
+        shareTargetLog.warn("Adding shared files to draft failed.", {
+          error: err instanceof Error ? err.message : String(err),
+        })
       } finally {
         setBusyId(null)
       }
@@ -477,7 +482,9 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
       router.replace(mode === "saved" ? `/?session=${encodeURIComponent(session.id)}` : "/")
     } catch (err) {
       toast.error(isScopeChange(err) ? t("scopeChanged") : t("queueFailed"))
-      console.warn("share-target: delivery failed", err)
+      shareTargetLog.warn("Share delivery failed.", {
+        error: err instanceof Error ? err.message : String(err),
+      })
     } finally {
       setBusyId(null)
     }
@@ -518,7 +525,9 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
             ? t("scopeChanged")
             : t("createSessionFailed")
       )
-      console.warn("share-target: createSession failed", err)
+      shareTargetLog.warn("Creating session for shared item failed.", {
+        error: err instanceof Error ? err.message : String(err),
+      })
     } finally {
       setBusyId(null)
     }
@@ -544,7 +553,9 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
       router.replace(`/?session=${encodeURIComponent(session.id)}`)
     } catch (err) {
       toast.error(isScopeChange(err) ? t("scopeChanged") : t("createSessionFailed"))
-      console.warn("share-target: setDraft failed", err)
+      shareTargetLog.warn("Saving shared draft failed.", {
+        error: err instanceof Error ? err.message : String(err),
+      })
     } finally {
       setBusyId(null)
     }

@@ -195,6 +195,13 @@ export {
 
 // Context exports
 export { logContext, generateTraceId } from "./context"
+export {
+  isSensitiveLogKey,
+  redactLogText,
+  redactLogValue,
+  redactStructuredLogEntry,
+  sanitizeUrlForLog,
+} from "./redaction"
 
 export {
   createLogRuntimeContext,

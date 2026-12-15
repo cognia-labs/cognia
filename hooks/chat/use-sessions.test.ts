@@ -453,7 +453,8 @@ describe("useSessions", () => {
       { id: "solo", kind: "direct", updatedAt: 3 },
     ])
     expect(warn).toHaveBeenCalledWith(
-      "useSessions: live query emitted duplicate session rows",
+      expect.stringContaining("useSessions: live query emitted duplicate session rows"),
+      expect.anything(),
       expect.objectContaining({ ids: ["dup"], crossWorkspace: false })
     )
     warn.mockRestore()
@@ -1642,7 +1643,11 @@ describe("encrypted list projection mode", () => {
     expect(result.current.activeSessionState).toBe("pending")
     expect(result.current.paneSessions).toEqual([])
     await expect(queries.at(-2)!()).resolves.toBeUndefined()
-    expect(warning).toHaveBeenCalledWith("resolve active session failed", expect.any(Error))
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringContaining("resolve active session failed"),
+      expect.anything(),
+      expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+    )
     warning.mockRestore()
   })
 

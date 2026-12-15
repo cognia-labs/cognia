@@ -1,4 +1,4 @@
-use crate::logging::platform::{self, PlatformLoggingStatus};
+use crate::logging::platform::{self, sanitize_error_message, PlatformLoggingStatus};
 use chrono::Utc;
 use once_cell::sync::Lazy;
 use serde::Serialize;
@@ -8,7 +8,6 @@ use std::sync::Mutex;
 use tauri_plugin_log::{Target, TargetKind};
 
 pub use super::log_dir;
-use super::APP_LOG_DIR_NAME;
 const LOG_FILE_NAME: &str = "cognia";
 const READY_TARGETS_FULL: [&str; 3] = ["stdout", "folder", "webview"];
 const READY_TARGETS_FALLBACK: [&str; 2] = ["stdout", "webview"];
@@ -65,6 +64,7 @@ pub struct NativeLoggingBootstrapPlan {
     pub mode: NativeLoggingBootstrapMode,
     pub health: NativeLoggingHealth,
     pub active_targets: Vec<String>,
+    pub log_dir: Option<PathBuf>,
     pub fallback_reason: Option<NativeLoggingFallbackReason>,
     pub platform_logging: PlatformLoggingStatus,
     pub checked_at: String,
@@ -76,9 +76,20 @@ impl NativeLoggingBootstrapPlan {
             .iter()
             .filter_map(|target| match target.as_str() {
                 "stdout" => Some(Target::new(TargetKind::Stdout)),
-                "folder" => Some(Target::new(TargetKind::LogDir {
-                    file_name: Some(LOG_FILE_NAME.to_string()),
-                })),
+                // Write `cognia.log` into the exact shared directory that
+                // `log_dir()`, `tracing_setup`, `logs_query`, `cognia-cli`, and
+                // `prune_rotated_logs` use (`<data_local_dir>/Cognia/logs`).
+                // `TargetKind::LogDir` would diverge to `app_log_dir()`
+                // (`com.cognia.desktop`) on every OS.
+                "folder" => match self.log_dir.clone().or_else(log_dir) {
+                    Some(path) => Some(Target::new(TargetKind::Folder {
+                        path,
+                        file_name: Some(LOG_FILE_NAME.to_string()),
+                    })),
+                    None => Some(Target::new(TargetKind::LogDir {
+                        file_name: Some(LOG_FILE_NAME.to_string()),
+                    })),
+                },
                 "webview" => Some(Target::new(TargetKind::Webview)),
                 _ => None,
             })
@@ -126,9 +137,7 @@ fn set_native_logging_readiness(next: NativeLoggingReadiness) {
 }
 
 fn prepare_persistent_log_target() -> Result<PathBuf, String> {
-    let local_data =
-        dirs::data_local_dir().ok_or_else(|| "unable_to_resolve_local_data_dir".to_string())?;
-    let log_dir = local_data.join(APP_LOG_DIR_NAME).join("logs");
+    let log_dir = log_dir().ok_or_else(|| "unable_to_resolve_local_data_dir".to_string())?;
     create_dir_all(&log_dir).map_err(|error| {
         format!(
             "unable_to_prepare_log_dir:{}",
@@ -169,6 +178,7 @@ where
             mode: NativeLoggingBootstrapMode::Disabled,
             health: NativeLoggingHealth::Inactive,
             active_targets: Vec::new(),
+            log_dir: None,
             fallback_reason: None,
             platform_logging,
             checked_at,
@@ -176,13 +186,14 @@ where
     }
 
     match prepare_persistent_target() {
-        Ok(_) => NativeLoggingBootstrapPlan {
+        Ok(dir) => NativeLoggingBootstrapPlan {
             mode: NativeLoggingBootstrapMode::Full,
             health: NativeLoggingHealth::Healthy,
             active_targets: READY_TARGETS_FULL
                 .iter()
                 .map(|target| target.to_string())
                 .collect(),
+            log_dir: Some(dir),
             fallback_reason: None,
             platform_logging,
             checked_at,
@@ -194,6 +205,7 @@ where
                 .iter()
                 .map(|target| target.to_string())
                 .collect(),
+            log_dir: None,
             fallback_reason: Some(NativeLoggingFallbackReason {
                 code: "persistent_target_unavailable".to_string(),
                 message: sanitize_error_message(message),
@@ -202,17 +214,6 @@ where
             checked_at,
         },
     }
-}
-
-#[allow(dead_code)]
-fn sanitize_error_message(value: String) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(256)
-        .collect()
 }
 
 #[cfg(test)]
@@ -253,6 +254,7 @@ mod tests {
         assert_eq!(plan.mode, NativeLoggingBootstrapMode::Full);
         assert_eq!(plan.health, NativeLoggingHealth::Healthy);
         assert_eq!(plan.active_targets, expected_targets(&READY_TARGETS_FULL));
+        assert_eq!(plan.log_dir, Some(PathBuf::from("C:/logs/Cognia")));
         assert!(plan.fallback_reason.is_none());
         assert_eq!(plan.targets().len(), READY_TARGETS_FULL.len());
     }
@@ -282,6 +284,7 @@ mod tests {
             mode: NativeLoggingBootstrapMode::Fallback,
             health: NativeLoggingHealth::Degraded,
             active_targets: vec!["stdout".to_string(), "webview".to_string()],
+            log_dir: None,
             fallback_reason: Some(NativeLoggingFallbackReason {
                 code: "persistent_target_unavailable".to_string(),
                 message: "disk denied".to_string(),

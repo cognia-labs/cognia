@@ -432,11 +432,11 @@ export function startBackupScheduler(opts: BackupSchedulerLoopOptions): () => vo
     try {
       await loadPersistedSyncPassphrase()
       await runScheduledBackupOnce(opts)
+      if (stopped) return
+      await notifyIfRemoteNewer({ title: opts.messages.newerTitle, body: opts.messages.newerBody })
     } catch (error) {
       opts.log?.("warn", error instanceof Error ? error.message : String(error))
     }
-    if (stopped) return
-    await notifyIfRemoteNewer({ title: opts.messages.newerTitle, body: opts.messages.newerBody })
   }
 
   void tick()

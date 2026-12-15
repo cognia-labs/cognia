@@ -133,9 +133,58 @@ static PATH: LazyLock<Regex> = LazyLock::new(|| {
 /// Public so other native artifacts that are not V1 events (the crash
 /// report, its user description) redact on exactly the same terms.
 pub fn redact_text(value: &str) -> String {
-    let stage = BEARER.replace_all(value, "[REDACTED]");
+    redact_text_with_replacement(value, CLIENT_PRIVACY_MANIFEST_V1.replacement)
+}
+
+pub fn redact_text_with_replacement(value: &str, replacement: &str) -> String {
+    let stage = redact_high_confidence_credentials_with_replacement(value, replacement);
+    let stage = BEARER.replace_all(&stage, replacement);
     let stage = EMAIL.replace_all(&stage, "[REDACTED_EMAIL]");
     PATH.replace_all(&stage, "[REDACTED_PATH]").into_owned()
+}
+
+/// Redact a serialized JSONL log line without letting an unterminated PEM
+/// private-key block consume the closing JSON delimiters or trailing newline.
+pub fn redact_json_line(line: &str) -> String {
+    let has_newline = line.ends_with('\n');
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed) {
+        fn scrub_json(val: &mut Value) {
+            match val {
+                Value::String(text) => *text = redact_text(text),
+                Value::Array(items) => {
+                    for item in items {
+                        scrub_json(item);
+                    }
+                }
+                Value::Object(map) => {
+                    for (k, v) in map.iter_mut() {
+                        if matches_secret_key_raw(
+                            k,
+                            &key_set(CLIENT_PRIVACY_MANIFEST_V1.secret_keys),
+                        ) {
+                            *v = Value::String(CLIENT_PRIVACY_MANIFEST_V1.replacement.to_string());
+                        } else {
+                            scrub_json(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        scrub_json(&mut parsed);
+        if let Ok(mut out) = serde_json::to_string(&parsed) {
+            if has_newline {
+                out.push('\n');
+            }
+            return out;
+        }
+    }
+    let mut out = redact_text(trimmed);
+    if has_newline {
+        out.push('\n');
+    }
+    out
 }
 
 fn normalize_key(key: &str) -> String {
@@ -145,8 +194,92 @@ fn normalize_key(key: &str) -> String {
         .collect()
 }
 
+fn split_key_words(key: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = key.trim().chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if ch.is_ascii_uppercase() && !current.is_empty() {
+            let prev = chars[idx - 1];
+            let next_is_lower = chars.get(idx + 1).is_some_and(|c| c.is_ascii_lowercase());
+            if prev.is_ascii_lowercase()
+                || prev.is_ascii_digit()
+                || (prev.is_ascii_uppercase() && next_is_lower)
+            {
+                words.push(std::mem::take(&mut current));
+            }
+        }
+        current.push(ch.to_ascii_lowercase());
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
 fn key_set(keys: &[&str]) -> BTreeSet<String> {
     keys.iter().map(|key| normalize_key(key)).collect()
+}
+
+fn matches_secret_key_raw(raw_key: &str, secrets: &BTreeSet<String>) -> bool {
+    let normalized = normalize_key(raw_key);
+    if secrets.contains(&normalized) {
+        return true;
+    }
+    let words = split_key_words(raw_key);
+    let (Some(first), Some(last)) = (
+        words.first().map(String::as_str),
+        words.last().map(String::as_str),
+    ) else {
+        return false;
+    };
+    const META_PREFIXES: &[&str] = &["include", "has", "is", "use", "allow", "require"];
+    const META_SUFFIXES: &[&str] = &[
+        "configured",
+        "present",
+        "enabled",
+        "count",
+        "counts",
+        "limit",
+        "limits",
+        "budget",
+        "usage",
+        "used",
+        "strategy",
+        "mode",
+        "status",
+        "state",
+        "source",
+        "length",
+        "hint",
+        "name",
+    ];
+    // Whole-word prefix/suffix checks prevent `userToken` (`use`) or
+    // `hashedPassword` (`has`) or `issuerToken` (`is`) from bypassing redaction.
+    if META_PREFIXES.contains(&first) || META_SUFFIXES.contains(&last) {
+        return false;
+    }
+    const SECRET_SUFFIXES: &[&str] = &[
+        "apikey",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "privatekey",
+        "cookie",
+        "authorization",
+        "bearer",
+    ];
+    SECRET_SUFFIXES.iter().any(|s| normalized.ends_with(s))
+        || words
+            .iter()
+            .any(|w| matches!(w.as_str(), "password" | "passwd" | "secret"))
 }
 
 struct SanitizeContext<'a> {
@@ -170,13 +303,16 @@ fn sanitize_value(
             ctx.removed.insert(path.to_string());
             return None;
         }
-        if ctx.secrets.contains(&normalized) {
+        if matches_secret_key_raw(hint, &ctx.secrets) {
             return Some(Value::String(ctx.replacement.to_string()));
         }
     }
 
     match value {
-        Value::String(text) => Some(Value::String(redact_text(text))),
+        Value::String(text) => Some(Value::String(redact_text_with_replacement(
+            text,
+            ctx.replacement,
+        ))),
         Value::Array(items) => {
             let sanitized = items
                 .iter()
@@ -316,7 +452,13 @@ static PRIVATE_KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
 /// not a credential to send. A PEM key is replaced through its END marker (or
 /// the end of the text), never just its header.
 pub fn redact_high_confidence_credentials(input: &str) -> String {
-    let replacement = CLIENT_PRIVACY_MANIFEST_V1.replacement;
+    redact_high_confidence_credentials_with_replacement(
+        input,
+        CLIENT_PRIVACY_MANIFEST_V1.replacement,
+    )
+}
+
+fn redact_high_confidence_credentials_with_replacement(input: &str, replacement: &str) -> String {
     let stage = PRIVATE_KEY_BLOCK.replace_all(input, replacement);
     let stage = AWS_KEY.replace_all(&stage, replacement);
     let stage = JWT.replace_all(&stage, replacement);
@@ -643,5 +785,37 @@ mod tests {
             apply_observability_privacy(&event, &PrivacyApplicationOptions::default(), now());
         assert_eq!(result.validate(), Ok(()));
         assert_eq!(result.payload.message, "Contact [REDACTED_EMAIL]");
+    }
+
+    #[test]
+    fn word_boundary_meta_prefix_still_redacts_user_token_and_hashed_password() {
+        let mut event = base_event();
+        let mut data = Map::new();
+        data.insert("userToken".into(), Value::from("tok-1"));
+        data.insert("userPassword".into(), Value::from("pw-1"));
+        data.insert("hashedPassword".into(), Value::from("hash-1"));
+        data.insert("issuerToken".into(), Value::from("iss-1"));
+        data.insert("maxTokens".into(), Value::from(4096));
+        data.insert("includeApiKey".into(), Value::from(false));
+        event.payload = ObservabilityPayload::message("m").with_data(data);
+
+        let result =
+            apply_observability_privacy(&event, &PrivacyApplicationOptions::default(), now());
+        let data = result.payload.data.unwrap();
+        assert_eq!(data["userToken"], Value::from("[REDACTED]"));
+        assert_eq!(data["userPassword"], Value::from("[REDACTED]"));
+        assert_eq!(data["hashedPassword"], Value::from("[REDACTED]"));
+        assert_eq!(data["issuerToken"], Value::from("[REDACTED]"));
+        assert_eq!(data["maxTokens"], Value::from(4096));
+        assert_eq!(data["includeApiKey"], Value::from(false));
+    }
+
+    #[test]
+    fn redact_json_line_keeps_valid_json_and_newline_for_unterminated_pem_keys() {
+        let line = "{\"timestamp\":\"2026-08-01T00:00:00Z\",\"level\":\"ERROR\",\"target\":\"sec\",\"fields\":{\"message\":\"key -----BEGIN RSA PRIVATE KEY-----\\nMIIE truncated\"}}\n";
+        let scrubbed = redact_json_line(line);
+        assert!(scrubbed.ends_with('\n'));
+        let parsed: Value = serde_json::from_str(scrubbed.trim()).expect("must stay valid JSON");
+        assert_eq!(parsed["fields"]["message"], "key [REDACTED]");
     }
 }

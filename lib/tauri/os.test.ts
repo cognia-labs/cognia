@@ -83,7 +83,11 @@ describe("lib/tauri/os", () => {
         throw new Error("plat boom")
       })
       await expect(getOsInfo()).resolves.toBeNull()
-      expect(warnSpy).toHaveBeenCalledWith("getOsInfo failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("getOsInfo failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
 
     it("logs and returns null when hostname rejects", async () => {

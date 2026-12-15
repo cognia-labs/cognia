@@ -26,6 +26,9 @@ import { decideNextAttempt } from "@/lib/queue/retry-policy"
 
 import type { FusionDB } from "./fusion-db"
 import type { FusionOutboxKind, FusionOutboxRow } from "./types"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export type OutboxApplyResult = "applied" | "skipped"
 
@@ -214,7 +217,7 @@ async function drainOnce(
       // effect stays pending so its own account still gets it (appliers are
       // idempotent per database), and the drain stops.
       if (options.targetMatches?.() === false) {
-        console.warn("[router-fusion] account changed while an outbox effect was applied", {
+        routerFusionLog.warn("account changed while an outbox effect was applied", {
           effectId: row.effectId,
           runId: row.runId,
           kind: row.kind,
@@ -258,7 +261,7 @@ async function drainOnce(
         // later messages now apply without it. Name them: the transcript has
         // a gap where this one was, and these are the turns that follow it.
         const proceeding = await laterSessionMessages(db, row)
-        console.warn("[router-fusion] outbox effect dead-lettered", {
+        routerFusionLog.warn("outbox effect dead-lettered", {
           effectId: row.effectId,
           runId: row.runId,
           kind: row.kind,
@@ -287,7 +290,7 @@ async function drainOnce(
           // A cancelled timer may already be queued when a later drain replaces it.
           if (wakes.get(db) !== wake) return
           void drainFusionOutbox(db, appliers, options).catch((error) => {
-            console.warn("[router-fusion] outbox wake failed", error)
+            routerFusionLog.warn("outbox wake failed", { error })
           })
         }
       ),

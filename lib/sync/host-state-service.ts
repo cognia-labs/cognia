@@ -113,6 +113,8 @@ import {
   type HostTurnOutcome,
 } from "./host-turn-observer"
 
+const hostStateLog = loggers.sync.child("host-state")
+
 export const HOST_STATE_ACTION_TOPIC = "host-state://action"
 export const MAX_HOST_STATE_SNAPSHOT_BYTES = 512 * 1024
 export const MAX_HOST_STATE_ACTION_BATCH = 50
@@ -347,7 +349,7 @@ async function resolveBranchTurnPrompt(
     }
   }
   if (unavailable.length > 0)
-    loggers.sync.warn("[host-state] branched turn could not resend every file", {
+    hostStateLog.warn("branched turn could not resend every file", {
       sessionId,
       messageId,
       unavailable: unavailable.length,
@@ -832,7 +834,7 @@ export function createAgentRpcHostStateDispatcher(
               }
             }
             void deferred.then(started, failed).catch((error) =>
-              loggers.sync.warn("[host-state] queued turn did not settle cleanly", {
+              hostStateLog.warn("queued turn did not settle cleanly", {
                 actionId: action.actionId,
                 error: error instanceof Error ? error.message : String(error),
               })
@@ -1326,14 +1328,14 @@ export async function installHostStateSync(options: {
     if (stopped) return
     ready = false
     buffered.length = 0
-    loggers.sync.warn("[host-state] applying a broadcast event failed; re-snapshotting", {
+    hostStateLog.warn("applying a broadcast event failed; re-snapshotting", {
       error: error instanceof Error ? error.message : String(error),
     })
     try {
       await resyncNow()
     } catch (resyncError) {
       ready = false
-      loggers.sync.warn("[host-state] recovery snapshot failed; awaiting the next resync", {
+      hostStateLog.warn("recovery snapshot failed; awaiting the next resync", {
         error: resyncError instanceof Error ? resyncError.message : String(resyncError),
       })
     }
@@ -1387,7 +1389,7 @@ export async function installHostStateSync(options: {
         })
         .catch((error: unknown) => {
           // The last answer stands; the Host still refuses what it refuses.
-          loggers.sync.warn("[host-state] status re-read after resync failed", {
+          hostStateLog.warn("status re-read after resync failed", {
             error: error instanceof Error ? error.message : String(error),
           })
         })
@@ -1449,7 +1451,7 @@ export async function installHostStateSyncForTarget(options: {
     )
       return
     void hydrateOpenSessions().catch((error) => {
-      loggers.sync.warn("[host-state] open session hydration failed", { error: String(error) })
+      hostStateLog.warn("open session hydration failed", { error: String(error) })
     })
   })
   try {
@@ -1998,14 +2000,14 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
           // agent starting (ADR-0253 §7).
           if (unsettled.restarted.length > 0) {
             restartWork = finishRestartedTurns(unsettled.restarted).catch((error) =>
-              loggers.sync.error("[host-state] finishing turns a Host restart interrupted failed", {
+              hostStateLog.error("finishing turns a Host restart interrupted failed", {
                 error: error instanceof Error ? error.message : String(error),
               })
             )
           }
         } catch (error) {
           recovery = "degraded"
-          loggers.sync.error("[host-state] recovery failed; serving degraded", {
+          hostStateLog.error("recovery failed; serving degraded", {
             hostId: options.hostId,
             hostGeneration: acquired.hostGeneration,
             error: error instanceof Error ? error.message : String(error),
@@ -2217,7 +2219,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         try {
           await processRow(row)
         } catch (error) {
-          loggers.sync.warn("[host-state] committed action left for the sweep", {
+          hostStateLog.warn("committed action left for the sweep", {
             actionId: action.actionId,
             error: error instanceof Error ? error.message : String(error),
           })
@@ -2317,7 +2319,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         const sessionId = envelope.sessionId
         setTimeout(() => {
           void titleAfterFirstTurn(sessionId).catch((error) => {
-            loggers.sync.warn("[host-state] model title not written", {
+            hostStateLog.warn("model title not written", {
               sessionId,
               error: error instanceof Error ? error.message : String(error),
             })
@@ -2386,7 +2388,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     try {
       if (row) await processRow(row)
     } catch (error) {
-      loggers.sync.warn("[host-state] model title left for the sweep", {
+      hostStateLog.warn("model title left for the sweep", {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
       })
@@ -2436,7 +2438,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     try {
       if (row) await processRow(row)
     } catch (error) {
-      loggers.sync.warn("[host-state] first-message title left for the sweep", {
+      hostStateLog.warn("first-message title left for the sweep", {
         actionId: action.actionId,
         error: error instanceof Error ? error.message : String(error),
       })
@@ -2479,7 +2481,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       // A lock taken after validation, or a teardown the cascade refused. The
       // rows are intact (the cascade is one transaction), so say so.
       const locked = error instanceof SessionHandoffLockedError
-      loggers.sync.warn("[host-state] session delete refused", {
+      hostStateLog.warn("session delete refused", {
         sessionId: action.sessionId,
         error: error instanceof Error ? error.message : String(error),
       })
@@ -2525,7 +2527,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         code: "host_state_project_write_failed",
         message: "The Host could not change the workspace.",
       }
-      loggers.sync.warn("[host-state] workspace intent refused", {
+      hostStateLog.warn("workspace intent refused", {
         kind: action.action.kind,
         projectId: action.action.projectId,
         code: rejection.code,
@@ -2561,7 +2563,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
               ? { code: error.code, message: "The session's workspace is being removed." }
               : null
       if (!rejection) throw error
-      loggers.sync.warn("[host-state] session move refused at commit", {
+      hostStateLog.warn("session move refused at commit", {
         sessionId: action.sessionId,
         code: rejection.code,
       })
@@ -2597,7 +2599,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     try {
       await relink(sessionId, previousProjectId, projectId)
     } catch (error) {
-      loggers.sync.warn("[host-state] workspace roster relink failed", {
+      hostStateLog.warn("workspace roster relink failed", {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
       })
@@ -2625,7 +2627,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         if (beforeBroadcast === "pending") broadcast += 1
       } catch (error) {
         failedRows += 1
-        loggers.sync.error("[host-state] redrive of one action failed", {
+        hostStateLog.error("redrive of one action failed", {
           actionId: row.actionId,
           hostGeneration: row.hostGeneration,
           error: error instanceof Error ? error.message : String(error),
@@ -2653,7 +2655,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         })
         if (due.length > 0) await redrive(due, { startup: false })
       } catch (error) {
-        loggers.sync.warn("[host-state] sweep failed", {
+        hostStateLog.warn("sweep failed", {
           error: error instanceof Error ? error.message : String(error),
         })
       } finally {
@@ -2783,7 +2785,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       TERMINAL_DISPATCH_ERRORS.includes(errorCode) ||
       scope === "never" ||
       attempts >= HOST_STATE_DISPATCH_MAX_ATTEMPTS
-    loggers.sync.warn("[host-state] runtime dispatch failed", {
+    hostStateLog.warn("runtime dispatch failed", {
       actionId: row.actionId,
       kind: row.action?.action.kind,
       attempts,
@@ -2912,7 +2914,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         if (interrupted) restarted.push(interrupted)
       } catch (error) {
         failed += 1
-        loggers.sync.error("[host-state] settling an orphaned turn failed", {
+        hostStateLog.error("settling an orphaned turn failed", {
           channel,
           error: error instanceof Error ? error.message : String(error),
         })
@@ -3051,7 +3053,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     const restart = options.hostRestart
     if (!restart) return
     const resume = await restart.resumeEnabled().catch((error) => {
-      loggers.sync.warn("[host-state] resumeAfterRestart unreadable; ending interrupted turns", {
+      hostStateLog.warn("resumeAfterRestart unreadable; ending interrupted turns", {
         error: error instanceof Error ? error.message : String(error),
       })
       return false
@@ -3060,7 +3062,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       try {
         await finishRestartedChannel(restart, channel, resume)
       } catch (error) {
-        loggers.sync.error("[host-state] finishing an interrupted conversation failed", {
+        hostStateLog.error("finishing an interrupted conversation failed", {
           channel: channel.channel,
           error: error instanceof Error ? error.message : String(error),
         })
@@ -3160,7 +3162,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         // One resend per restart generation.
         `host-restart-resend\u001f${options.hostId}\u001f${generation}\u001f${message.actionId}`
       )
-      loggers.sync.warn("[host-state] a turn interrupted by a Host restart was not sent again", {
+      hostStateLog.warn("a turn interrupted by a Host restart was not sent again", {
         actionId: message.actionId,
         error: error instanceof Error ? error.message : String(error),
       })
@@ -3704,7 +3706,7 @@ async function forbiddenReceipt(
 ): Promise<HostStateActionReceipt> {
   const meta = await getHostStateMeta()
   const capability = hostStateIntentCapability(action.action)
-  loggers.sync.warn("[host-state] refusing an action the device is not granted", {
+  hostStateLog.warn("refusing an action the device is not granted", {
     deviceId: caller.deviceId,
     intent: action.action.kind,
     capability,
@@ -3786,7 +3788,7 @@ async function attachmentRefReceipt(
   ref: string
 ): Promise<HostStateActionReceipt> {
   const meta = await getHostStateMeta()
-  loggers.sync.warn("[host-state] refusing a message whose attachment ref does not resolve", {
+  hostStateLog.warn("refusing a message whose attachment ref does not resolve", {
     deviceId: caller.deviceId,
     ref,
   })
@@ -3813,7 +3815,7 @@ async function notControllerReceipt(
   caller: HostStateSubmitCaller
 ): Promise<HostStateActionReceipt> {
   const meta = await getHostStateMeta()
-  loggers.sync.warn("[host-state] refusing a live-only intent from a non-controller", {
+  hostStateLog.warn("refusing a live-only intent from a non-controller", {
     deviceId: caller.deviceId,
     intent: action.action.kind,
   })

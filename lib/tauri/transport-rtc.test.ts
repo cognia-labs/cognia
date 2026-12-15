@@ -309,8 +309,10 @@ describe("TransportRtc", () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(warn).toHaveBeenCalledWith(
-      "TransportRtc: failed to queue local ICE candidate",
-      sig.sendError
+      expect.stringContaining("TransportRtc: failed to queue local ICE candidate"),
+      expect.objectContaining({
+        error: expect.objectContaining({ message: sig.sendError.message }),
+      })
     )
     warn.mockRestore()
   })
@@ -3161,7 +3163,7 @@ describe("TransportRtc data-channel liveness and orphaned ICE restarts", () => {
     ])
     expect(pcs[1].offerOptions.every((options) => options?.iceRestart !== true)).toBe(true)
     expect(warn).toHaveBeenCalledWith(
-      "TransportRtc: Host has no peer to ICE-restart; renegotiating"
+      expect.stringContaining("TransportRtc: Host has no peer to ICE-restart; renegotiating")
     )
     warn.mockRestore()
     rtc.close()

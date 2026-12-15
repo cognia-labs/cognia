@@ -79,6 +79,53 @@ function nowMs(): number {
 }
 
 /**
+ * Parse one stack frame line across V8/Chromium (`at fn (file:line:col)` /
+ * `at file:line:col`) and WebKit/Safari/WKWebView/Firefox (`fn@file:line:col`
+ * / `@file:line:col`).
+ */
+function parseStackFrame(
+  line: string
+): { file: string; line: number; function?: string } | undefined {
+  const trimmed = line.trim()
+  if (!trimmed) return undefined
+
+  // V8 / Node / Chromium: `at fn (file:line:col)`
+  const v8Named = trimmed.match(/^at\s+(.+?)\s+\((.+?):(\d+):\d+\)$/)
+  if (v8Named) {
+    return {
+      function: v8Named[1],
+      file: v8Named[2],
+      line: Number.parseInt(v8Named[3], 10),
+    }
+  }
+
+  // V8 / Node / Chromium anonymous frame: `at file:line:col`
+  const v8Anon = trimmed.match(/^at\s+(.+?):(\d+):\d+$/)
+  if (v8Anon) {
+    return {
+      file: v8Anon[1],
+      line: Number.parseInt(v8Anon[2], 10),
+    }
+  }
+
+  // Safari / WKWebView / Firefox: `fn@file:line:col` or `@file:line:col`
+  const webkit = trimmed.match(/^(.*?)@(.+?):(\d+):\d+$/)
+  if (webkit) {
+    const fn = webkit[1].trim()
+    return {
+      ...(fn ? { function: fn } : {}),
+      file: webkit[2],
+      line: Number.parseInt(webkit[3], 10),
+    }
+  }
+
+  return undefined
+}
+
+const INTERNAL_LOGGER_FRAME_RE =
+  /(?:getSourceLocation|CoreLogger\.(?:log|trace|debug|info|warn|error|fatal|span|spanAsync))/
+
+/**
  * Get source location (dev only).
  */
 function getSourceLocation(): { file?: string; line?: number; function?: string } | undefined {
@@ -89,21 +136,22 @@ function getSourceLocation(): { file?: string; line?: number; function?: string 
   try {
     const err = new Error()
     const stack = err.stack?.split("\n")
-    if (!stack || stack.length < 5) {
+    if (!stack || stack.length < 2) {
       return undefined
     }
 
-    const callerLine = stack[5]
-    const match = callerLine.match(/at\s+(.+?)\s+\((.+?):(\d+):\d+\)/)
-    if (!match) {
-      return undefined
+    for (let i = 1; i < stack.length; i++) {
+      const frame = parseStackFrame(stack[i])
+      if (!frame) continue
+      if (frame.function && INTERNAL_LOGGER_FRAME_RE.test(frame.function)) {
+        continue
+      }
+      if (frame.file.replace(/\\/g, "/").includes("packages/logging/src/core")) {
+        continue
+      }
+      return frame
     }
-
-    return {
-      function: match[1],
-      file: match[2],
-      line: Number.parseInt(match[3], 10),
-    }
+    return undefined
   } catch {
     return undefined
   }
@@ -177,7 +225,11 @@ function syncBuiltinTransports(): void {
   }
 }
 
-function normalizeUnknown(value: unknown, depth = 0): unknown {
+function normalizeUnknown(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>()
+): unknown {
   if (value === null || value === undefined) {
     return value
   }
@@ -196,10 +248,36 @@ function normalizeUnknown(value: unknown, depth = 0): unknown {
   }
 
   if (value instanceof Error) {
-    return {
-      name: value.name,
-      message: value.message,
-      stack: value.stack,
+    if (seen.has(value)) {
+      return "[Circular]"
+    }
+    seen.add(value)
+    try {
+      const errObj: Record<string, unknown> = {
+        name: value.name,
+        message: value.message,
+        stack: value.stack,
+      }
+      const maybeCode = (value as Error & { code?: unknown }).code
+      if (maybeCode !== undefined) {
+        errObj.code = normalizeUnknown(maybeCode, depth + 1, seen)
+      }
+      const maybeCause = (value as Error & { cause?: unknown }).cause
+      if (maybeCause !== undefined && depth < 10) {
+        errObj.cause = normalizeUnknown(maybeCause, depth + 1, seen)
+      }
+      // Preserve enumerable domain properties on Error subclasses (e.g. `reason`,
+      // `status`, `retryable`, `digest`) so typed errors do not lose context.
+      if (depth < 10) {
+        for (const [key, extra] of Object.entries(value as unknown as Record<string, unknown>)) {
+          if (!(key in errObj)) {
+            errObj[key] = normalizeUnknown(extra, depth + 1, seen)
+          }
+        }
+      }
+      return errObj
+    } finally {
+      seen.delete(value)
     }
   }
 
@@ -207,16 +285,24 @@ function normalizeUnknown(value: unknown, depth = 0): unknown {
     return "[MaxDepthReached]"
   }
 
-  if (Array.isArray(value)) {
-    return value.map((item) => normalizeUnknown(item, depth + 1))
-  }
-
   if (typeof value === "object") {
-    const out: Record<string, unknown> = {}
-    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = normalizeUnknown(nested, depth + 1)
+    if (seen.has(value)) {
+      return "[Circular]"
     }
-    return out
+    seen.add(value)
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => normalizeUnknown(item, depth + 1, seen))
+      }
+
+      const out: Record<string, unknown> = {}
+      for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+        out[key] = normalizeUnknown(nested, depth + 1, seen)
+      }
+      return out
+    } finally {
+      seen.delete(value)
+    }
   }
 
   return String(value)
@@ -324,6 +410,25 @@ function extractStructuredMetadata(data?: Record<string, unknown>): {
   }
 }
 
+function reportTransportFailure(
+  transportName: string,
+  entry: StructuredLogEntry,
+  error: unknown
+): void {
+  emitLoggerDiagnostic({
+    code: "logger.transport.failed",
+    message: `Transport ${transportName} failed to handle log entry.`,
+    level: "error",
+    data: {
+      transport: transportName,
+      error: error instanceof Error ? error.message : String(error),
+      failedLogModule: entry.module,
+      failedLogLevel: entry.level,
+    },
+    skipTransports: [transportName],
+  })
+}
+
 function dispatchEntry(
   entry: StructuredLogEntry,
   options?: { skipTransports?: ReadonlySet<string> }
@@ -336,20 +441,14 @@ function dispatchEntry(
       continue
     }
     try {
-      void transport.log(entry)
+      const result = transport.log(entry)
+      if (result && typeof (result as PromiseLike<void>).then === "function") {
+        void (result as Promise<void>).catch((error) => {
+          reportTransportFailure(transport.name, entry, error)
+        })
+      }
     } catch (error) {
-      emitLoggerDiagnostic({
-        code: "logger.transport.failed",
-        message: `Transport ${transport.name} failed to handle log entry.`,
-        level: "error",
-        data: {
-          transport: transport.name,
-          error: error instanceof Error ? error.message : String(error),
-          failedLogModule: entry.module,
-          failedLogLevel: entry.level,
-        },
-        skipTransports: [transport.name],
-      })
+      reportTransportFailure(transport.name, entry, error)
     }
   }
 }
@@ -446,9 +545,19 @@ class CoreLogger implements Logger {
         spanId,
         parentSpanId: this.operationContext.spanId,
       })
-      const result = fn(scoped)
-      scoped.debug(name, { phase: "end", durationMs: nowMs() - start })
-      return result
+      let failed = false
+      try {
+        return fn(scoped)
+      } catch (error) {
+        failed = true
+        throw error
+      } finally {
+        scoped.debug(name, {
+          phase: "end",
+          durationMs: nowMs() - start,
+          ...(failed ? { failed: true } : {}),
+        })
+      }
     })
   }
 
@@ -461,9 +570,19 @@ class CoreLogger implements Logger {
       spanId: generateSpanId(),
       parentSpanId: this.operationContext.spanId,
     })
-    const result = await fn(scoped)
-    scoped.debug(name, { phase: "end", durationMs: nowMs() - start })
-    return result
+    let failed = false
+    try {
+      return await fn(scoped)
+    } catch (error) {
+      failed = true
+      throw error
+    } finally {
+      scoped.debug(name, {
+        phase: "end",
+        durationMs: nowMs() - start,
+        ...(failed ? { failed: true } : {}),
+      })
+    }
   }
 
   withContext(context: Record<string, unknown>): Logger {
@@ -575,39 +694,97 @@ class CoreLogger implements Logger {
     this.log("warn", message, data)
   }
 
+  private extractErrorFields(error: Error): Record<string, unknown> {
+    const fields: Record<string, unknown> = {
+      errorName: error.name,
+      errorMessage: error.message,
+    }
+    const maybeCode = (error as Error & { code?: unknown }).code
+    if (maybeCode !== undefined) {
+      fields.errorCode = maybeCode
+    }
+    const maybeCause = (error as Error & { cause?: unknown }).cause
+    if (maybeCause !== undefined) {
+      fields.errorCause = maybeCause
+    }
+    for (const [key, extra] of Object.entries(error as unknown as Record<string, unknown>)) {
+      if (key !== "name" && key !== "message" && key !== "stack" && !(key in fields)) {
+        fields[key] = extra
+      }
+    }
+    return fields
+  }
+
+  private normalizeErrorArgs(
+    error?: Error | unknown,
+    data?: Record<string, unknown>
+  ): { err?: Error; errorData?: Record<string, unknown> } {
+    if (error instanceof Error) {
+      return {
+        err: error,
+        errorData: {
+          ...this.extractErrorFields(error),
+          ...data,
+        },
+      }
+    }
+
+    // Many call sites (and 2-arg adapters such as `AgentLogger`) invoke
+    // `logger.error("msg", { sessionId, error })` passing a plain context
+    // object as the 2nd argument. Wrapping that object under `{ error: ... }`
+    // buried structured metadata (`sessionId`, `traceId`, `code`), broke
+    // promotion, and dropped nested `Error` stacks. Promote the plain object
+    // to top-level `data` and extract any embedded `Error` at `error`/`err`.
+    const proto =
+      error !== null && typeof error === "object" ? Object.getPrototypeOf(error) : undefined
+    if (
+      data === undefined &&
+      error !== null &&
+      typeof error === "object" &&
+      !Array.isArray(error) &&
+      !(error instanceof Date) &&
+      (proto === Object.prototype || proto === null)
+    ) {
+      const record = { ...(error as Record<string, unknown>) }
+      let extracted: Error | undefined
+      if (record.error instanceof Error) {
+        extracted = record.error
+        delete record.error
+      } else if (record.err instanceof Error) {
+        extracted = record.err
+        delete record.err
+      }
+      if (extracted) {
+        return {
+          err: extracted,
+          errorData: {
+            ...this.extractErrorFields(extracted),
+            ...record,
+          },
+        }
+      }
+      return { errorData: record }
+    }
+
+    if (error !== undefined) {
+      return {
+        errorData: {
+          error,
+          ...data,
+        },
+      }
+    }
+
+    return { errorData: data }
+  }
+
   error(message: string, error?: Error | unknown, data?: Record<string, unknown>): void {
-    const err = error instanceof Error ? error : undefined
-    const errorData =
-      error instanceof Error
-        ? {
-            errorName: error.name,
-            errorMessage: error.message,
-            ...data,
-          }
-        : error !== undefined
-          ? {
-              error,
-              ...data,
-            }
-          : data
+    const { err, errorData } = this.normalizeErrorArgs(error, data)
     this.log("error", message, errorData, err)
   }
 
   fatal(message: string, error?: Error | unknown, data?: Record<string, unknown>): void {
-    const err = error instanceof Error ? error : undefined
-    const errorData =
-      error instanceof Error
-        ? {
-            errorName: error.name,
-            errorMessage: error.message,
-            ...data,
-          }
-        : error !== undefined
-          ? {
-              error,
-              ...data,
-            }
-          : data
+    const { err, errorData } = this.normalizeErrorArgs(error, data)
     this.log("fatal", message, errorData, err)
   }
 }

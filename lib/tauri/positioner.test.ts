@@ -65,7 +65,11 @@ describe("lib/tauri/positioner", () => {
     setTauri(true)
     mockedMoveWindow.mockRejectedValue(new Error("display gone"))
     await expect(moveWindowToPosition(Position.TrayCenter)).resolves.toBe(false)
-    expect(warnSpy).toHaveBeenCalledWith("moveWindowToPosition failed", expect.any(Error))
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("moveWindowToPosition failed"),
+      expect.anything(),
+      expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+    )
   })
 
   it("re-exports the Position enum from the plugin", () => {

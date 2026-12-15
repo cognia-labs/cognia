@@ -21,6 +21,9 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export async function currentRouterFusionGateSettings(): Promise<AppSettings | null> {
   const { useSettingsStore } = await import("@/stores/settings/settings-store")
@@ -30,7 +33,7 @@ export async function currentRouterFusionGateSettings(): Promise<AppSettings | n
     const { getSettings } = await import("@/lib/db/settings")
     return await getSettings()
   } catch (error) {
-    console.warn("[router-fusion] settings unreadable; treating every surface as off", error)
+    routerFusionLog.warn("settings unreadable; treating every surface as off", { error })
     return null
   }
 }

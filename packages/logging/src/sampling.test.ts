@@ -19,10 +19,12 @@ describe("samplingRate", () => {
 })
 
 describe("logSampler.shouldLog", () => {
-  it("always logs error and fatal regardless of rate", () => {
+  it("always logs warn, error, and fatal regardless of rate", () => {
     configureSampling({ test: { rate: 0 } })
+    expect(logSampler.shouldLog("test", "warn")).toBe(true)
     expect(logSampler.shouldLog("test", "error")).toBe(true)
     expect(logSampler.shouldLog("test", "fatal")).toBe(true)
+    expect(logSampler.shouldLog("network:signaling", "warn")).toBe(true)
   })
 
   it("respects rate=1.0 (always log) for non-error levels", () => {
@@ -47,6 +49,8 @@ describe("logSampler.shouldLog", () => {
     expect(logSampler.shouldLog("module.exact", "info")).toBe(true)
     // Prefix match: module.other → falls back to "module" (rate 0)
     expect(logSampler.shouldLog("module.other", "info")).toBe(false)
+    // Sibling name without separator boundary must NOT match
+    expect(logSampler.shouldLog("moduleX", "info")).toBe(true)
   })
 
   it("falls back to default when no rule matches", () => {

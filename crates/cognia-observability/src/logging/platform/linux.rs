@@ -30,7 +30,7 @@ pub(crate) fn probe_logger() -> PlatformLoggerProbe {
         facility: Facility::LOG_USER,
         hostname: None,
         process: "cognia".to_string(),
-        pid: 0,
+        pid: std::process::id(),
     };
 
     match syslog::unix(formatter) {
@@ -57,15 +57,14 @@ impl PlatformLogger for LinuxPlatformLogger {
     ) -> Result<(), String> {
         match &self.backend {
             LinuxBackend::Journald => {
-                let fields = vec![
+                let mut fields = vec![
                     ("SYSLOG_IDENTIFIER".to_string(), "cognia".to_string()),
                     ("MODULE".to_string(), sanitize_target(target)),
                     ("TARGET".to_string(), sanitize_target(target)),
-                    (
-                        "PAYLOAD".to_string(),
-                        append_structured_payload(message, data),
-                    ),
                 ];
+                if let Some(payload) = data.filter(|value| !value.is_empty()) {
+                    fields.push(("PAYLOAD".to_string(), payload.to_string()));
+                }
                 journal_send(
                     map_journald_priority(level),
                     message,

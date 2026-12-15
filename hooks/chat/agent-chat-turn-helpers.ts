@@ -50,6 +50,9 @@ import { type ContextRef } from "@/lib/chat/mentions/types"
 import { type DesktopElementPin } from "@/lib/chat/desktop-element-selection"
 import { type TurnRoute } from "@/lib/chat/turn-route/types"
 import { type PlanStepTurn } from "@/lib/agent/plan/turn-driver"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /** Plugins receive only the user-authored block following the attachment manifest. */
 /** Reissued turns can reuse only the context captured for their own user row. */
@@ -670,7 +673,7 @@ export function createExternalIdleEventConsumer(
         ...(projectId ? { projectId } : {}),
         durationMs: event.durationMs,
         at: Date.now(),
-      }).catch((error) => console.warn("recordExternalAgentUsage failed", error))
+      }).catch((error) => chatLog.warn("recordExternalAgentUsage failed", { error }))
     }
     run = undefined
     registry.release(chatSessionId)

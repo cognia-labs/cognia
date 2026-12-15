@@ -2161,7 +2161,11 @@ describe("useAgentChat — actions", () => {
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", "legacy", expect.any(Object), {
       transcriptRuntime: "prepared",
     })
-    expect(consoleError).toHaveBeenCalledWith("acceptChatTurn failed", expect.any(Error))
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining("acceptChatTurn failed"),
+      expect.anything(),
+      expect.objectContaining({ errorMessage: "ledger unavailable" })
+    )
     consoleError.mockRestore()
   })
 
@@ -7729,7 +7733,11 @@ describe("useAgentChat — actions", () => {
     await flush()
 
     expect(registerInteractiveWorkSubmissionEventsMock).not.toHaveBeenCalled()
-    expect(consoleError).toHaveBeenCalledWith("listen claude events failed", listenError)
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining("listen claude events failed"),
+      expect.anything(),
+      expect.objectContaining({ errorMessage: listenError.message })
+    )
     await new Promise((resolve) => setTimeout(resolve, 1_050))
     await flush()
     expect(onClaudeMessageMock).toHaveBeenCalledTimes(2)

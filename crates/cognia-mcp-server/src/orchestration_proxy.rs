@@ -115,7 +115,10 @@ impl OrchestrationProxy {
                     let (stream, peer_addr) = match listener.accept().await {
                         Ok(pair) => pair,
                         Err(err) => {
-                            eprintln!("[orchestration_proxy] accept failed: {err}");
+                            log::warn!(
+                                target: "mcp_server::orchestration_proxy",
+                                "accept failed: {err}"
+                            );
                             continue;
                         }
                     };
@@ -129,7 +132,10 @@ impl OrchestrationProxy {
                             serve_connection(stream, expected, rate_limiter, pending, sink, peer_ip)
                                 .await
                         {
-                            eprintln!("[orchestration_proxy] connection error: {err}");
+                            log::warn!(
+                                target: "mcp_server::orchestration_proxy",
+                                "connection error: {err}"
+                            );
                         }
                     });
                 }
@@ -239,8 +245,9 @@ async fn serve_connection(
             )
             .await?;
             if just_locked {
-                eprintln!(
-                    "[orchestration_proxy] peer {peer_ip} hit bad-token threshold; closing connection",
+                log::warn!(
+                    target: "mcp_server::orchestration_proxy",
+                    "peer {peer_ip} hit bad-token threshold; closing connection",
                 );
                 return Ok(());
             }
@@ -255,7 +262,10 @@ async fn serve_connection(
         tokio::spawn(async move {
             let resp = dispatch(req, &pending, &sink).await;
             if let Err(err) = write_response(&writer, &resp).await {
-                eprintln!("[orchestration_proxy] write failed: {err}");
+                log::warn!(
+                    target: "mcp_server::orchestration_proxy",
+                    "write failed: {err}"
+                );
             }
         });
     }
@@ -519,13 +529,18 @@ mod tests {
     async fn plugin_tool_invoke_cannot_reach_the_browser_plugin() {
         let pending: PendingMap = ParkingMutex::new(HashMap::new());
         let mut request = req("b1", "plugin_tool_invoke");
-        request.args = json!({ "pluginId": "cognia-browser-tools", "toolName": "browser_navigate" });
+        request.args =
+            json!({ "pluginId": "cognia-browser-tools", "toolName": "browser_navigate" });
         let resp = dispatch_with_emit(request, &pending, Duration::from_secs(1), |_ev| {
             panic!("a refused command must never reach the renderer")
         })
         .await;
         assert!(!resp.ok);
-        assert!(resp.error.as_deref().unwrap_or_default().contains("browser_*"));
+        assert!(resp
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("browser_*"));
         assert!(pending.lock().is_empty());
     }
 

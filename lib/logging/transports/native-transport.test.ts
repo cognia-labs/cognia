@@ -73,8 +73,7 @@ describe("NativeTransport in Tauri runtime", () => {
     await t.close()
   })
 
-  it("normalizes data + tags + runtime + origin into the forwarded payload", async () => {
-    // NativeTransport imported statically
+  it("normalizes data + tags + runtime + origin + structured metadata into the forwarded payload", async () => {
     const t = new NativeTransport({ batchSize: 1, flushInterval: 60_000 })
     t.log(
       makeEntry({
@@ -83,7 +82,11 @@ describe("NativeTransport in Tauri runtime", () => {
         source: { file: "a.ts" },
         tags: ["a"],
         runtime: "tauri",
-        origin: "tauri",
+        origin: "frontend",
+        code: "sync.retry",
+        workflowId: "wf-1",
+        stepId: "step-2",
+        durationMs: 42,
       })
     )
     await Promise.resolve()
@@ -97,8 +100,30 @@ describe("NativeTransport in Tauri runtime", () => {
       source: { file: "a.ts" },
       tags: ["a"],
       runtime: "tauri",
-      origin: "tauri",
+      origin: "frontend",
+      code: "sync.retry",
+      workflowId: "wf-1",
+      stepId: "step-2",
+      durationMs: 42,
     })
+    await t.close()
+  })
+
+  it("skips tauri-origin entries to avoid echoing Rust log://log events back to OSLog", async () => {
+    const t = new NativeTransport({ batchSize: 1, flushInterval: 60_000 })
+    t.log(makeEntry({ level: "error", origin: "tauri", message: "from rust" }))
+    await Promise.resolve()
+    expect(mockForward).not.toHaveBeenCalled()
+    expect(t.getPendingCount()).toBe(0)
+    await t.close()
+  })
+
+  it("flushes immediately on error and fatal entries even before batchSize is reached", async () => {
+    const t = new NativeTransport({ batchSize: 50, flushInterval: 60_000 })
+    t.log(makeEntry({ level: "error", message: "urgent failure" }))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(mockForward).toHaveBeenCalledTimes(1)
     await t.close()
   })
 

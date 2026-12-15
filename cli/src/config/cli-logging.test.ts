@@ -57,6 +57,20 @@ describe("formatCliLogLine", () => {
     expect(formatCliLogLine(entry({ module: "", data: {} }))).toBe("[INFO] hello")
   })
 
+  it("includes code, traceId prefix, and stack trace when present", () => {
+    const out = formatCliLogLine(
+      entry({
+        level: "error",
+        code: "db.flush_failed",
+        traceId: "1234567890abcdef",
+        stack: "Error: boom\n    at flush (db.ts:10)",
+      })
+    )
+    expect(out).toBe(
+      "[ERROR] [plugin:manager] [db.flush_failed] [12345678] hello\nError: boom\n    at flush (db.ts:10)"
+    )
+  })
+
   it("survives unserialisable data", () => {
     const cyclic: Record<string, unknown> = {}
     cyclic.self = cyclic
@@ -130,6 +144,34 @@ describe("configureCliLogging", () => {
     expect(after).toContain("console")
     expect(after).not.toContain(CLI_LOG_TRANSPORT)
     expect(getLoggerConfig().enableConsole).toBe(true)
+  })
+
+  it("lowers CoreLogger minLevel for --verbose and COGNIA_LOG_LEVEL=trace even when core starts at info, and restores it", () => {
+    initLogger({ minLevel: "info", enableConsole: true })
+    const lines: string[] = []
+    const restoreVerbose = configureCliLogging({
+      surface: "headless",
+      verbose: true,
+      env: {},
+      sink: (l) => lines.push(l),
+    })
+    expect(getLoggerConfig().minLevel).toBe("debug")
+    createLogger("cli").debug("verbose diagnostic")
+    expect(lines).toEqual(["[DEBUG] [cli] verbose diagnostic"])
+    restoreVerbose()
+    expect(getLoggerConfig().minLevel).toBe("info")
+
+    lines.length = 0
+    const restoreTrace = configureCliLogging({
+      surface: "headless",
+      env: { COGNIA_LOG_LEVEL: "trace" },
+      sink: (l) => lines.push(l),
+    })
+    expect(getLoggerConfig().minLevel).toBe("trace")
+    createLogger("cli").trace("trace diagnostic")
+    expect(lines).toEqual(["[TRACE] [cli] trace diagnostic"])
+    restoreTrace()
+    expect(getLoggerConfig().minLevel).toBe("info")
   })
 
   it("shows info and debug lines under --verbose", () => {

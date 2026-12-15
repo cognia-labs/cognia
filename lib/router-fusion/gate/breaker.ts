@@ -13,6 +13,9 @@
  */
 
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export interface SurfaceTripState {
   trippedAt: number
@@ -56,7 +59,7 @@ function publish(event: BreakerEvent): void {
     } catch (error) {
       // A broken listener (e.g. a failed settings write) must not turn a
       // fallback into a crash of the very send it is protecting.
-      console.error("[router-fusion] breaker listener failed", error)
+      routerFusionLog.error("breaker listener failed", error)
     }
   }
 }

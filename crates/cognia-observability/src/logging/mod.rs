@@ -39,7 +39,7 @@ use tauri_plugin_log::{Builder as LogBuilder, RotationStrategy};
 /// can't be prepared, and to `Disabled` if `should_register` is false.
 #[cfg(feature = "desktop-host")]
 pub fn bootstrap(app: &App) -> Result<(), Box<dyn std::error::Error>> {
-    let plan = native_bootstrap::plan_native_logging_bootstrap(true);
+    let mut plan = native_bootstrap::plan_native_logging_bootstrap(true);
 
     // `LogBuilder::default()` already seeds `[Stdout, LogDir(None)]`. Using
     // `.target(...)` would append, producing duplicate stdout/file writes —
@@ -48,7 +48,10 @@ pub fn bootstrap(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let targets = plan
         .targets()
         .into_iter()
-        .chain(std::iter::once(platform::dispatch_target()));
+        .chain(std::iter::once(platform::dispatch_target()))
+        .chain(std::iter::once(
+            tracing_setup::structured_log_dispatch_target(),
+        ));
     // Cap the live `cognia.log` and let the plugin rotate. KeepAll preserves
     // every rotated file (the plugin can't "keep N"); the startup
     // `prune_rotated_logs` sweep supplies the missing count cap so the
@@ -66,9 +69,17 @@ pub fn bootstrap(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         .targets(targets);
 
     if let Err(error) = app.handle().plugin(builder.build()) {
-        log::warn!("native_logging: failed to install tauri-plugin-log: {error}");
-        // Even if the plugin install fails, keep the recorded readiness
-        // state so the frontend can surface the degraded status.
+        // The `log` crate has no installed backend when `tauri-plugin-log`
+        // fails to register, so write to stderr AND downgrade readiness so the
+        // UI never reports Healthy/Full for a failed plugin install.
+        eprintln!("native_logging: failed to install tauri-plugin-log: {error}");
+        plan.mode = native_bootstrap::NativeLoggingBootstrapMode::Fallback;
+        plan.health = native_bootstrap::NativeLoggingHealth::Degraded;
+        plan.active_targets.clear();
+        plan.fallback_reason = Some(native_bootstrap::NativeLoggingFallbackReason {
+            code: "plugin_install_failed".to_string(),
+            message: platform::sanitize_error_message(error.to_string()),
+        });
     }
 
     native_bootstrap::apply_native_logging_bootstrap(&plan);

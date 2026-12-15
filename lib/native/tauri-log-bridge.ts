@@ -4,7 +4,7 @@
  * Bridges Rust backend logs to the frontend unified logging system.
  */
 
-import { createLogRuntimeContext, logContext, loggers, type LogLevel } from "@cognia/logging"
+import { createLogRuntimeContext, loggers, type LogLevel } from "@cognia/logging"
 import { isTauri } from "@/lib/tauri"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { updateNativeLoggingReadiness } from "./native-logging-readiness"
@@ -76,20 +76,88 @@ function parseTarget(target: string): string {
   return target.replace(/^app_lib::/, "").replace(/::/g, ":")
 }
 
+/**
+ * `tauri-plugin-log` v2 serializes `RecordPayload.level` via `serde_repr` as
+ * numeric `1..=5` (`Trace=1, Debug=2, Info=3, Warn=4, Error=5`), NOT strings.
+ */
+const NUMERIC_TAURI_LOG_LEVELS: Record<number, string> = {
+  1: "TRACE",
+  2: "DEBUG",
+  3: "INFO",
+  4: "WARN",
+  5: "ERROR",
+}
+
+function readLevel(raw: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = raw[key]
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim()
+    }
+    if (typeof value === "number" && Number.isInteger(value) && value in NUMERIC_TAURI_LOG_LEVELS) {
+      return NUMERIC_TAURI_LOG_LEVELS[value]
+    }
+  }
+  return undefined
+}
+
+/**
+ * Extract structured `[YYYY-MM-DD][HH:MM:SS][target][LEVEL] message` (desktop)
+ * or `[target] message` (mobile) written by `tauri-plugin-log`'s default
+ * formatter when the wire payload carries no explicit `target` field.
+ */
+function parseFormattedTauriMessage(rawMessage: string): {
+  timestamp?: string
+  target?: string
+  level?: string
+  message: string
+} | null {
+  const desktop = rawMessage.match(
+    /^\[(\d{4}-\d{2}-\d{2})\]\[(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]\[([^\]]+)\]\[(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\]\s*([\s\S]*)$/i
+  )
+  if (desktop) {
+    return {
+      timestamp: `${desktop[1]}T${desktop[2]}Z`,
+      target: desktop[3].trim(),
+      level: desktop[4].toUpperCase(),
+      message: desktop[5] || rawMessage,
+    }
+  }
+  const altDesktop = rawMessage.match(
+    /^\[(\d{4}-\d{2}-\d{2})\]\[(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]\[(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\]\[([^\]]+)\]\s*([\s\S]*)$/i
+  )
+  if (altDesktop) {
+    return {
+      timestamp: `${altDesktop[1]}T${altDesktop[2]}Z`,
+      level: altDesktop[3].toUpperCase(),
+      target: altDesktop[4].trim(),
+      message: altDesktop[5] || rawMessage,
+    }
+  }
+  return null
+}
+
 function normalizeEvent(payload: unknown): TauriLogEvent | null {
   if (!payload || typeof payload !== "object") {
     return null
   }
 
   const raw = payload as Record<string, unknown>
-  const level = readString(raw, ["level", "lvl", "severity"]) || "INFO"
-  const target = readString(raw, ["target", "module", "modulePath", "logger"]) || "tauri"
-  const message =
+  const explicitLevel = readLevel(raw, ["level", "lvl", "severity"])
+  const explicitTarget = readString(raw, ["target", "module", "modulePath", "logger"])
+  const rawMessage =
     readString(raw, ["message", "msg", "body"]) ||
     readString(raw, ["error", "reason"]) ||
     "[tauri log]"
+  const parsed = !explicitTarget ? parseFormattedTauriMessage(rawMessage) : null
+
+  const level = explicitLevel || parsed?.level || "INFO"
+  const target = explicitTarget || parsed?.target || "tauri"
+  const message = parsed?.message || rawMessage
   const timestamp =
-    readString(raw, ["timestamp", "time", "ts", "createdAt"]) || new Date().toISOString()
+    readString(raw, ["timestamp", "time", "ts", "createdAt"]) ||
+    parsed?.timestamp ||
+    new Date().toISOString()
   const traceId = readString(raw, [
     "traceId",
     "trace_id",
@@ -119,13 +187,13 @@ function routeLog(event: TauriLogEvent): void {
     target: event.target,
     tauriTimestamp: event.timestamp,
     tags: ["native", "tauri"],
+    ...(event.traceId ? { traceId: event.traceId } : {}),
     ...(event.data || {}),
   })
 
-  if (event.traceId) {
-    logContext.setTraceId(event.traceId)
-  }
-
+  // Pass `traceId` via structured `logData` (promoted by CoreLogger) instead of
+  // mutating and clearing global `logContext`, which would wipe an active
+  // frontend turn's trace correlation.
   const logger = loggers.native.child(moduleName)
   switch (logLevel) {
     case "trace":
@@ -146,10 +214,6 @@ function routeLog(event: TauriLogEvent): void {
     case "fatal":
       logger.fatal(event.message, undefined, logData)
       break
-  }
-
-  if (event.traceId) {
-    logContext.clearTraceId()
   }
 }
 
@@ -205,7 +269,7 @@ export async function initTauriLogBridge(): Promise<void> {
       "Tauri log bridge initialized",
       createLogRuntimeContext({
         runtime: "tauri",
-        origin: "tauri",
+        origin: "frontend",
         tags: ["native", "tauri"],
       })
     )
@@ -225,7 +289,7 @@ export async function initTauriLogBridge(): Promise<void> {
       error as Error,
       createLogRuntimeContext({
         runtime: "tauri",
-        origin: "tauri",
+        origin: "frontend",
         tags: ["native", "tauri"],
       })
     )

@@ -10,6 +10,9 @@ import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 import { cancelRouterFusionTurn } from "@/lib/router-fusion/gate/chat-events"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /** What the steer controls read from the chat controller (`useAgentChat`). */
 export interface AgentChatSteerControlContext {
@@ -75,7 +78,7 @@ export async function interruptChatTurnAndSteer(
     await abortRunningTurn(sessionId, hostStateAbortQueued)
     await cancelRouterFusionTurn(sessionId)
   } catch (err) {
-    console.error("interrupt(steer) failed", err)
+    chatLog.error("interrupt(steer) failed", err)
     steerArmed.delete(sessionId)
     store
       .getState()

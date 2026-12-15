@@ -83,11 +83,23 @@ class LogSampler {
       return this.config[module]
     }
 
-    // Check prefix match
-    for (const key of Object.keys(this.config)) {
-      if (module.startsWith(key)) {
-        return this.config[key]
+    // Check prefix match on hierarchy boundaries (`:`, `.`, `-`) so sibling
+    // module names like `renderer` / `stateless` do not false-match `render` / `state`.
+    let bestLen = 0
+    let bestConfig: SamplingConfig | undefined
+    for (const [key, cfg] of Object.entries(this.config)) {
+      if (key === "default" || key.length <= bestLen) continue
+      if (
+        module.startsWith(`${key}:`) ||
+        module.startsWith(`${key}.`) ||
+        module.startsWith(`${key}-`)
+      ) {
+        bestLen = key.length
+        bestConfig = cfg
       }
+    }
+    if (bestConfig) {
+      return bestConfig
     }
 
     return this.config["default"] || { rate: 1.0 }
@@ -97,8 +109,9 @@ class LogSampler {
    * Check if a log should be sampled (included)
    */
   shouldLog(module: string, level: LogLevel, _message?: string): boolean {
-    // Always log errors and above
-    if (level === "error" || level === "fatal") {
+    // Always log warnings, errors, and fatals (ADR-0102 protected severities):
+    // sampling only thins low-severity trace/debug/info chatter.
+    if (level === "warn" || level === "error" || level === "fatal") {
       return true
     }
 

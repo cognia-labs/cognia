@@ -67,6 +67,9 @@ import {
   resolveRunActingIdentity,
   type LocalPersonRun,
 } from "@/lib/execution/acting-authority"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 export {
   assertPersonalContextReaders,
@@ -390,7 +393,7 @@ export async function buildSendOptions(
       })
       if (pin.pin) await updateSession(session.id, { sandboxTier: pin.tier })
     } catch (err) {
-      console.warn("buildSendOptions: sandbox tier pin failed", err)
+      chatLog.warn("buildSendOptions: sandbox tier pin failed", { error: err })
     }
   }
 

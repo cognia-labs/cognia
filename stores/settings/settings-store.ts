@@ -1,4 +1,5 @@
 "use client"
+import { loggers } from "@cognia/logging"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 
 import {
@@ -118,6 +119,8 @@ import {
   computeEnabledProviderIds,
   seedDefaultMappingsIfNeeded,
 } from "@/lib/routing/seed-default-mappings"
+
+const settingsLog = loggers.store.child("settings")
 
 function discoveryIdentity(row: Partial<UserProviderSettings> | undefined): string {
   return JSON.stringify({
@@ -610,7 +613,7 @@ async function syncApiKeyToTauri(key: string | null | undefined) {
   try {
     await setApiKey(key && key.trim() ? key : null)
   } catch (err) {
-    console.warn("setApiKey failed", err)
+    settingsLog.warn("Saving API key failed; check OS keychain access.", { error: err })
   }
 }
 
@@ -637,7 +640,7 @@ function scheduleAnthropicSidecarRestart(apiKey: string | null, baseURL: string 
   anthropicEnvRestartTimer = setTimeout(() => {
     anthropicEnvRestartTimer = null
     restartSidecar().catch((err) => {
-      console.warn("restartSidecar failed", err)
+      settingsLog.warn("Restarting sidecar after settings change failed.", { error: err })
       reportSidecarRestartFailure(err)
     })
   }, ANTHROPIC_ENV_RESTART_DEBOUNCE_MS)
@@ -994,7 +997,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
             await syncProviderProfilesFromSettings(s)
           } catch (err) {
             // A re-derivable projection; the next provider save retries it.
-            console.warn("providerProfiles.sync failed", err)
+            settingsLog.warn("Syncing provider profiles failed.", { error: err })
           }
         }
         // Push the API key to the Rust process on first load. The user expects
@@ -1017,7 +1020,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           // adopt the current port without blocking boot.
           void maybeAutoDetectProxy()
         } catch (err) {
-          console.warn("networkProxy.applyToRust failed", err)
+          settingsLog.warn("Applying network proxy settings to Rust host failed.", { error: err })
           // Outgoing requests are now blocked rather than silently bypassing
           // the policy. Surface the failure so the user can repair settings.
           reportProxyFailure(err)
@@ -1027,7 +1030,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         // session on defaults without telling anyone is how a user loses an
         // afternoon wondering where their provider went. Record the failure so
         // `SettingsLoadFailedBanner` can say so and offer a retry.
-        console.error("settings.load failed", err)
+        settingsLog.error("Loading persisted settings failed.", err)
         set({
           settings: { ...DEFAULTS, ...readBootLocalePreference() },
           loaded: true,
@@ -1056,7 +1059,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         set({ settings })
       } catch (err) {
         if (err instanceof SettingsDatabaseChangedError) return
-        console.warn("settings.refresh failed", err)
+        settingsLog.warn("Refreshing settings from storage failed.", { error: err })
       }
     },
 
@@ -1097,7 +1100,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           const { applyProxyToRust } = await import("@/stores/network-proxy")
           await applyProxyToRust(next.networkProxy)
         } catch (err) {
-          console.warn("networkProxy.applyToRust failed", err)
+          settingsLog.warn("Applying network proxy settings to Rust host failed.", { error: err })
           reportProxyFailure(err)
         }
       }
@@ -1328,7 +1331,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         try {
           await restartSidecar()
         } catch (err) {
-          console.warn("restartSidecar failed", err)
+          settingsLog.warn("Restarting sidecar after settings update failed.", { error: err })
           reportSidecarRestartFailure(err)
         }
       }
@@ -1527,7 +1530,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       set({ settings: { ...cur, searchUsageStats: updatedStats } })
       // Background persist; don't block the caller.
       void saveSettings({ searchUsageStats: updatedStats }).catch((err) =>
-        console.warn("incrementSearchUsage persist failed", err)
+        settingsLog.warn("Persisting search usage increment failed.", { error: err })
       )
     },
 
@@ -1600,7 +1603,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const updated = [...list, newTheme]
       set({ settings: { ...(cur ?? DEFAULTS), customThemes: updated } })
       void saveSettings({ customThemes: updated }).catch((err) =>
-        console.warn("createCustomTheme persist failed", err)
+        settingsLog.warn("Persisting new custom theme failed.", { error: err })
       )
       return id
     },
@@ -1614,7 +1617,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       next[idx] = { ...next[idx], ...updates, id: next[idx].id }
       set({ settings: { ...(cur ?? DEFAULTS), customThemes: next } })
       void saveSettings({ customThemes: next }).catch((err) =>
-        console.warn("updateCustomTheme persist failed", err)
+        settingsLog.warn("Persisting updated custom theme failed.", { error: err })
       )
     },
 
@@ -1638,7 +1641,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           ...patch,
         },
       })
-      void saveSettings(patch).catch((err) => console.warn("deleteCustomTheme persist failed", err))
+      void saveSettings(patch).catch((err) =>
+        settingsLog.warn("Persisting custom theme deletion failed.", { error: err })
+      )
     },
 
     setActiveCustomTheme: (id) => {
@@ -1648,7 +1653,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const patch = { activeCustomThemeId: id, activePluginThemeId: null }
       set({ settings: { ...(cur ?? DEFAULTS), ...patch } })
       void saveSettings(patch).catch((err) =>
-        console.warn("setActiveCustomTheme persist failed", err)
+        settingsLog.warn("Persisting active custom theme failed.", { error: err })
       )
     },
 
@@ -1658,7 +1663,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const patch = { activePluginThemeId: id, activeCustomThemeId: null }
       set({ settings: { ...(cur ?? DEFAULTS), ...patch } })
       void saveSettings(patch).catch((err) =>
-        console.warn("setActivePluginTheme persist failed", err)
+        settingsLog.warn("Persisting active plugin theme failed.", { error: err })
       )
       emitSystemBusEvent(SystemEvents.THEME_CHANGED, { activePluginThemeId: id })
     },
@@ -1800,7 +1805,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
             // identical config edit doesn't schedule a second debounced restart.
             markAnthropicEnvApplied(apiKey, baseURL)
           } catch (err) {
-            console.warn("setProviderEnv/restartSidecar failed", err)
+            settingsLog.warn("Updating provider environment or restarting sidecar failed.", {
+              error: err,
+            })
           }
         }
       }),
@@ -1845,7 +1852,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
             await setProviderEnv(apiKey, baseURL)
             scheduleAnthropicSidecarRestart(apiKey, baseURL)
           } catch (err) {
-            console.warn("setProviderEnv failed", err)
+            settingsLog.warn("Updating provider environment failed.", { error: err })
           }
         }
       }),
@@ -1871,7 +1878,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
             await setProviderEnv(config?.apiKey ?? null, nextEndpoint)
             scheduleAnthropicSidecarRestart(config?.apiKey ?? null, nextEndpoint)
           } catch (error) {
-            console.warn("setProviderEnv failed", error)
+            settingsLog.warn("Updating provider environment failed.", { error })
           }
         }
       })

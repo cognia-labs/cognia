@@ -2,6 +2,7 @@ import {
   DEFAULT_UNIFIED_CONFIG,
   LEVEL_PRIORITY,
   type LogLevel,
+  type LoggerRedactionConfig,
   type StructuredLogEntry,
   type CrashDiagnosticsSnapshot,
   type CrashLogItem,
@@ -12,6 +13,7 @@ import {
   type CrashDiagnosticsSummaryCode,
 } from "@/types/logging"
 import { downloadFile } from "@/lib/files/download"
+import { redactLogText, redactLogValue, redactStructuredLogEntry } from "@cognia/logging/redaction"
 import {
   CRASH_LOG_KEY_HINTS,
   CRASH_LOG_TEXT_REDACTION_PATTERNS,
@@ -32,16 +34,18 @@ export type {
 } from "@/types/logging"
 
 const SOURCE_ORDER: CrashLogSource[] = ["recent", "persisted", "diagnostic"]
-const SAFE_REPLACEMENT = DEFAULT_UNIFIED_CONFIG.redaction.replacement
-const SAFE_KEY_HINTS = CRASH_LOG_KEY_HINTS.map((key) => key.replaceAll("_", ""))
-function sensitiveField(key: string) {
-  const normalized = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
-  const words = normalized.split(/[^a-z0-9]+/)
-  const compact = words.join("")
-  return SAFE_KEY_HINTS.some(
-    (hint) =>
-      words.includes(hint) || compact === hint || (compact.endsWith(hint) && hint !== "file")
-  )
+
+/**
+ * Shared redaction config for crash-log export bundles. Reuses `@cognia/logging`'s
+ * compiled-pattern cache, word-boundary key matcher, and cycle/depth guards
+ * instead of maintaining a parallel regex/walker implementation.
+ */
+const CRASH_LOG_REDACTION_CONFIG: LoggerRedactionConfig = {
+  enabled: true,
+  replacement: DEFAULT_UNIFIED_CONFIG.redaction.replacement,
+  redactKeys: [...CRASH_LOG_KEY_HINTS],
+  redactPatterns: [...CRASH_LOG_TEXT_REDACTION_PATTERNS],
+  maxDepth: 16,
 }
 
 function mergeSources(current: CrashLogSource[], incoming: CrashLogSource): CrashLogSource[] {
@@ -156,54 +160,15 @@ function shouldAddDiagnosticsItem(
 }
 
 function sanitizeText(value: string): string {
-  return CRASH_LOG_TEXT_REDACTION_PATTERNS.reduce((current, pattern) => {
-    try {
-      return current.replace(new RegExp(pattern, "gi"), SAFE_REPLACEMENT)
-    } catch {
-      return current
-    }
-  }, value)
+  return redactLogText(value, CRASH_LOG_REDACTION_CONFIG)
 }
 
-function sanitizeValue(value: unknown, keyHint?: string): unknown {
-  if (keyHint && sensitiveField(keyHint)) {
-    return SAFE_REPLACEMENT
-  }
-
-  if (value === null || value === undefined) {
-    return value
-  }
-
-  if (typeof value === "string") {
-    return sanitizeText(value)
-  }
-
-  if (typeof value === "number" || typeof value === "boolean") {
-    return value
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValue(item))
-  }
-
-  if (typeof value === "object") {
-    const sanitized: Record<string, unknown> = {}
-    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-      sanitized[key] = sanitizeValue(nested, key)
-    }
-    return sanitized
-  }
-
-  return value
+function sanitizeValue(value: unknown): unknown {
+  return redactLogValue(value, CRASH_LOG_REDACTION_CONFIG)
 }
 
 function sanitizeLogEntry(logEntry: StructuredLogEntry): StructuredLogEntry {
-  return {
-    ...logEntry,
-    message: sanitizeText(logEntry.message),
-    stack: logEntry.stack ? sanitizeText(logEntry.stack) : logEntry.stack,
-    data: logEntry.data ? (sanitizeValue(logEntry.data) as Record<string, unknown>) : logEntry.data,
-  }
+  return redactStructuredLogEntry(logEntry, CRASH_LOG_REDACTION_CONFIG)
 }
 
 function sanitizeCrashLogItem(item: CrashLogItem): CrashLogItem {
@@ -449,16 +414,18 @@ export async function exportCrashLogBundleNow(
   if (opts.triggerError) {
     const nowIso = new Date().toISOString()
     const message = opts.triggerError.message || opts.triggerError.name || "Route boundary error"
-    recordRecentErrorLog({
-      id: `crash-trigger:${opts.triggerError.digest ?? nowIso}`,
-      timestamp: nowIso,
-      level: "error",
-      module: opts.subsystem ?? "app",
-      message,
-      stack: opts.triggerError.stack,
-      origin: "frontend",
-      data: opts.triggerError.digest ? { digest: opts.triggerError.digest } : undefined,
-    })
+    recordRecentErrorLog(
+      sanitizeLogEntry({
+        id: `crash-trigger:${opts.triggerError.digest ?? nowIso}`,
+        timestamp: nowIso,
+        level: "error",
+        module: opts.subsystem ?? "app",
+        message,
+        stack: opts.triggerError.stack,
+        origin: "frontend",
+        data: opts.triggerError.digest ? { digest: opts.triggerError.digest } : undefined,
+      })
+    )
   }
 
   const recentErrors = getRecentErrorLogs()

@@ -2,6 +2,9 @@
 
 import { LazyStore } from "@tauri-apps/plugin-store"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 /**
  * Single shared store file for app-level preferences that don't fit in
@@ -27,7 +30,7 @@ export async function getPref<T = unknown>(key: string): Promise<T | null> {
     const value = await store.get<T>(key)
     return value ?? null
   } catch (err) {
-    console.warn(`store.get(${key}) failed`, err)
+    tauriLog.warn(`store.get(${key}) failed`, { error: err })
     return null
   }
 }
@@ -39,7 +42,7 @@ export async function setPref<T>(key: string, value: T): Promise<void> {
   try {
     await store.set(key, value)
   } catch (err) {
-    console.warn(`store.set(${key}) failed`, err)
+    tauriLog.warn(`store.set(${key}) failed`, { error: err })
   }
 }
 
@@ -49,7 +52,7 @@ export async function deletePref(key: string): Promise<void> {
   try {
     await store.delete(key)
   } catch (err) {
-    console.warn(`store.delete(${key}) failed`, err)
+    tauriLog.warn(`store.delete(${key}) failed`, { error: err })
   }
 }
 
@@ -60,6 +63,6 @@ export async function flushPrefs(): Promise<void> {
   try {
     await store.save()
   } catch (err) {
-    console.warn("store.save failed", err)
+    tauriLog.warn("store.save failed", { error: err })
   }
 }

@@ -114,7 +114,11 @@ describe("lib/tauri/store", () => {
       const store = lazyStoreInstances[0]
       store.getMock.mockRejectedValueOnce(new Error("get boom"))
       await expect(getPref("k")).resolves.toBeNull()
-      expect(warnSpy).toHaveBeenCalledWith("store.get(k) failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("store.get(k) failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
 
     it("setPref calls store.set", async () => {
@@ -132,7 +136,11 @@ describe("lib/tauri/store", () => {
       const store = lazyStoreInstances[0]
       store.setMock.mockRejectedValueOnce(new Error("set boom"))
       await expect(setPref("k", 2)).resolves.toBeUndefined()
-      expect(warnSpy).toHaveBeenCalledWith("store.set(k) failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("store.set(k) failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
 
     it("deletePref calls store.delete", async () => {
@@ -150,7 +158,11 @@ describe("lib/tauri/store", () => {
       const store = lazyStoreInstances[0]
       store.deleteMock.mockRejectedValueOnce(new Error("del boom"))
       await expect(deletePref("k")).resolves.toBeUndefined()
-      expect(warnSpy).toHaveBeenCalledWith("store.delete(k) failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("store.delete(k) failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
 
     it("flushPrefs calls store.save", async () => {
@@ -168,7 +180,11 @@ describe("lib/tauri/store", () => {
       const store = lazyStoreInstances[0]
       store.saveMock.mockRejectedValueOnce(new Error("save boom"))
       await expect(flushPrefs()).resolves.toBeUndefined()
-      expect(warnSpy).toHaveBeenCalledWith("store.save failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("store.save failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
 
     it("instantiates exactly one shared LazyStore (cached) per module load", async () => {

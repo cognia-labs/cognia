@@ -9,6 +9,9 @@ import {
 } from "@tauri-apps/plugin-clipboard-manager"
 import { isTauri } from "@/lib/tauri"
 import { readText as capReadText, writeText as capWriteText } from "@/lib/capacitor/clipboard"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 /**
  * Read the system clipboard as text. Routes Tauri → desktop plugin, Capacitor
@@ -21,7 +24,7 @@ export async function readClipboardText(): Promise<string | null> {
     try {
       return await readTextNative()
     } catch (err) {
-      console.warn("readClipboardText failed", err)
+      tauriLog.warn("readClipboardText failed", { error: err })
       return null
     }
   }
@@ -68,7 +71,7 @@ export async function readClipboardImage(): Promise<Uint8Array | null> {
     const img = await readImageNative()
     return new Uint8Array(await img.rgba())
   } catch (err) {
-    console.warn("readClipboardImage failed", err)
+    tauriLog.warn("readClipboardImage failed", { error: err })
     return null
   }
 }

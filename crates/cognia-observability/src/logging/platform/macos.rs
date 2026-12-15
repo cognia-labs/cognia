@@ -6,7 +6,11 @@ use oslog::{Level, OsLog};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-const SUBSYSTEM: &str = "com.cognia.app";
+const SUBSYSTEM: &str = "com.cognia.desktop";
+/// Cap cached `OsLog` handles so dynamic targets (e.g. per-plugin or per-run
+/// categories) cannot grow the process-global map without bound.
+const MAX_CACHED_CATEGORIES: usize = 128;
+const FALLBACK_CATEGORY: &str = "default";
 
 pub(crate) struct MacOsPlatformLogger {
     logs: Mutex<HashMap<String, OsLog>>,
@@ -34,9 +38,14 @@ impl PlatformLogger for MacOsPlatformLogger {
             .logs
             .lock()
             .map_err(|_| "platform_logging_lock_poisoned".to_string())?;
+        let key = if logs.contains_key(&category) || logs.len() < MAX_CACHED_CATEGORIES {
+            category
+        } else {
+            FALLBACK_CATEGORY.to_string()
+        };
         let entry = logs
-            .entry(category.clone())
-            .or_insert_with(|| OsLog::new(SUBSYSTEM, &category));
+            .entry(key.clone())
+            .or_insert_with(|| OsLog::new(SUBSYSTEM, &key));
         entry.with_level(map_level(level), &append_structured_payload(message, data));
         Ok(())
     }
@@ -62,11 +71,22 @@ fn map_level(level: PlatformLogLevel) -> Level {
 
 #[cfg(test)]
 mod tests {
-    use super::probe_logger;
+    use super::*;
 
     #[test]
-    fn macos_platform_logger_reports_os_log_backend() {
+    fn macos_platform_logger_reports_os_log_backend_and_bounds_category_cache() {
         let probe = probe_logger();
         assert_eq!(probe.logger.name(), "os_log");
+        assert_eq!(SUBSYSTEM, "com.cognia.desktop");
+        let logger = MacOsPlatformLogger {
+            logs: Mutex::new(HashMap::new()),
+        };
+        for i in 0..(MAX_CACHED_CATEGORIES + 20) {
+            logger
+                .log(PlatformLogLevel::Info, &format!("plugin_{i}"), "hi", None)
+                .unwrap();
+        }
+        let cached = logger.logs.lock().unwrap().len();
+        assert!(cached <= MAX_CACHED_CATEGORIES + 1);
     }
 }

@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/tauri"
 import { redactText, PII_PLACEHOLDER_SOURCE } from "@cognia/redact"
+import { isSensitiveLogKey, redactLogText } from "@cognia/logging/redaction"
+import { DEFAULT_UNIFIED_CONFIG } from "@cognia/logging"
 import {
   DEFAULT_REDACTION_KEYS,
-  DEFAULT_REDACTION_PATTERNS,
   DEFAULT_REDACTION_REPLACEMENT,
 } from "@cognia/logging/redaction-patterns"
 
@@ -21,57 +22,57 @@ import {
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
-const SENSITIVE_CONFIG_KEYS = new Set(DEFAULT_REDACTION_KEYS.map((key) => normalizeKey(key)))
-
+const MAX_CONFIG_DEPTH = 16
 const FULL_PLACEHOLDER = new RegExp("^" + PII_PLACEHOLDER_SOURCE + "$")
 
-function normalizeKey(key: string): string {
-  return key
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_")
-}
-
 function shouldRedactKey(key: string): boolean {
-  const normalized = normalizeKey(key)
-  return [...SENSITIVE_CONFIG_KEYS].some(
-    (candidate) => normalized === candidate || normalized.includes(candidate)
-  )
+  return isSensitiveLogKey(key, DEFAULT_REDACTION_KEYS)
 }
 
 function redactSharedPatterns(value: string): string {
-  return DEFAULT_REDACTION_PATTERNS.reduce((current, pattern) => {
-    try {
-      return current.replace(new RegExp(pattern, "gi"), DEFAULT_REDACTION_REPLACEMENT)
-    } catch {
-      return current
-    }
-  }, value)
+  return redactLogText(value, DEFAULT_UNIFIED_CONFIG.redaction)
 }
 
-/** Deep-redact every string value in a JSON-shaped config object. */
-export function redactConfig(value: unknown, keyHint?: string): Json {
+function redactConfigInner(
+  value: unknown,
+  seen: WeakSet<object>,
+  depth: number,
+  keyHint?: string
+): Json {
   if (typeof value === "string") {
     const redacted = redactSharedPatterns(redactText(value).redacted)
     if (keyHint && shouldRedactKey(keyHint) && !FULL_PLACEHOLDER.test(redacted))
       return DEFAULT_REDACTION_REPLACEMENT
     return redacted
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactConfig(item, keyHint))
-  }
   if (value && typeof value === "object") {
-    const out: { [key: string]: Json } = {}
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = redactConfig(val, key)
+    if (depth >= MAX_CONFIG_DEPTH || seen.has(value)) {
+      return DEFAULT_REDACTION_REPLACEMENT
     }
-    return out
+    seen.add(value)
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => redactConfigInner(item, seen, depth + 1, keyHint))
+      }
+      const out: { [key: string]: Json } = {}
+      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        out[key] = redactConfigInner(val, seen, depth + 1, key)
+      }
+      return out
+    } finally {
+      seen.delete(value)
+    }
   }
   if (typeof value === "number" || typeof value === "boolean" || value === null) {
     return value
   }
   // Drop anything non-serializable (functions, symbols, undefined).
   return null
+}
+
+/** Deep-redact every string value in a JSON-shaped config object. */
+export function redactConfig(value: unknown, keyHint?: string): Json {
+  return redactConfigInner(value, new WeakSet<object>(), 0, keyHint)
 }
 
 /** Push a redacted config snapshot. No-op off the desktop runtime. */

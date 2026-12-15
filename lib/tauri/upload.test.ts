@@ -82,7 +82,11 @@ describe("lib/tauri/upload", () => {
       setTauri(true)
       mockedUpload.mockRejectedValue(new Error("boom"))
       await expect(uploadFile("https://example.com/u", "/tmp/x")).resolves.toBeNull()
-      expect(warnSpy).toHaveBeenCalledWith("uploadFile failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("uploadFile failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
   })
 
@@ -117,7 +121,11 @@ describe("lib/tauri/upload", () => {
       setTauri(true)
       mockedDownload.mockRejectedValue(new Error("nope"))
       await expect(downloadFile("https://example.com/u", "/tmp/x")).resolves.toBe(false)
-      expect(warnSpy).toHaveBeenCalledWith("downloadFile failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("downloadFile failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
   })
 })

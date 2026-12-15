@@ -19,6 +19,9 @@ import { currentFusionStore } from "../chat/store-provider"
 import { accountDatabaseAppliers } from "../db/outbox-appliers"
 import type { FusionRunRow } from "../db/types"
 import { executeFusionRun } from "./orchestrator-host"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 /** Runs this process is driving; a second start of the same run joins nothing. */
 const driving = new Set<string>()
@@ -37,7 +40,7 @@ export function driveRun(runId: string, appSettings: () => AppSettings | undefin
     { runId }
   )
     .catch((error: unknown) => {
-      console.error(`[router-fusion] run ${runId} could not be executed`, error)
+      routerFusionLog.error(`run ${runId} could not be executed`, error)
     })
     .finally(() => driving.delete(runId))
 }

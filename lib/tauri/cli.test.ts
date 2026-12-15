@@ -109,6 +109,10 @@ describe("lib/tauri/cli", () => {
     mockedGetMatches.mockRejectedValue(new Error("nope"))
     const result = await getLaunchCli()
     expect(result).toEqual({ workspacePath: null, newChat: false })
-    expect(warnSpy).toHaveBeenCalledWith("getLaunchCli failed", expect.any(Error))
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("getLaunchCli failed"),
+      expect.anything(),
+      expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+    )
   })
 })

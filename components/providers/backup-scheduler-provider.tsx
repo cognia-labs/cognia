@@ -5,6 +5,7 @@
 import { useEffect } from "react"
 import { useTranslations } from "next-intl"
 
+import { createLogger } from "@cognia/logging"
 import { isTauri } from "@/lib/tauri"
 import { getDeviceId } from "@/lib/device/device-identity"
 import {
@@ -79,11 +80,15 @@ export function BackupSchedulerProvider({ children }: { children: React.ReactNod
       newerBody: t("newerBody"),
     }
     activeMessages = messages
+    const backupLog = createLogger("data:backup-scheduler")
     const stop = startBackupScheduler({
       filesystem: tauriBackupFilesystem(),
       messages,
       deviceId: getDeviceId,
-      log: (_level, message) => console.warn("scheduled backup tick failed", message),
+      log: (_level, message) =>
+        backupLog.warn("Scheduled backup check failed; will retry on the next interval.", {
+          reason: message,
+        }),
     })
     return () => {
       stop()

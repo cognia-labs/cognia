@@ -29,6 +29,9 @@ import {
   fusionTurnSessions,
   noteFusionTurnBypass,
 } from "./turn-registry"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export type RouterFusionSidecarFrame =
   CallReserveRequestEvent | CallAttemptResultEvent | LedgerBypassedEvent
@@ -52,7 +55,7 @@ function hostFault(sessionId: string, error: unknown, io: ChatEventsIo): void {
   const code = fault?.code ?? "internal"
   const record = recordFusionFault("chat", code, breakerThresholdOf(io.settings?.()), Date.now())
   noteFusionTurnBypass(sessionId, { code, justTripped: record.justTripped })
-  console.warn("[router-fusion] chat event handled without the ledger", error)
+  routerFusionLog.warn("chat event handled without the ledger", { error })
 }
 
 export async function handleRouterFusionSidecarFrame(

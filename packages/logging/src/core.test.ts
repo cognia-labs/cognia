@@ -525,3 +525,103 @@ it("S2 keeps rejected callback provenance when an unrelated logger reports the e
   expect(memory.entries[0].hostEgressSource).toEqual({ version: 1, runIds: ["producer"] })
   configureLogFailureSource(() => undefined)
 })
+
+describe("CoreLogger resilience & error argument ergonomics", () => {
+  it("promotes structured metadata and extracts embedded Error when error() receives a 2-arg plain object", async () => {
+    const core = await import("./core")
+    const memory = makeMemoryTransport()
+    core.initLogger({ enableConsole: false, minLevel: "trace", includeStackTrace: true }, [memory])
+    const log = core.createLogger("chat-branch")
+    const boom = new Error("branch failed")
+    log.error("Branch creation failed", {
+      sessionId: "sess-99",
+      code: "chat.branch.failed",
+      error: boom,
+    })
+
+    const entry = memory.entries[0]
+    expect(entry.sessionId).toBe("sess-99")
+    expect(entry.code).toBe("chat.branch.failed")
+    expect(entry.stack).toContain("branch failed")
+    expect(entry.data).toMatchObject({ errorName: "Error", errorMessage: "branch failed" })
+  })
+
+  it("preserves Error.cause and Error.code and breaks circular objects during normalization", async () => {
+    const core = await import("./core")
+    const memory = makeMemoryTransport()
+    core.initLogger({ enableConsole: false, minLevel: "trace" }, [memory])
+    const rootCause = new Error("disk full") as Error & { code?: string }
+    rootCause.code = "ENOSPC"
+    const outer = new Error("save failed", { cause: rootCause }) as Error & { code?: string }
+    outer.code = "E_SAVE"
+    const cyclic: Record<string, unknown> = { ok: 1 }
+    cyclic.self = cyclic
+
+    core.createLogger("db").warn("write issue", { outer, cyclic })
+    const entry = memory.entries[0]
+    expect(entry.data?.outer).toMatchObject({
+      code: "E_SAVE",
+      cause: expect.objectContaining({ message: "disk full", code: "ENOSPC" }),
+    })
+    expect((entry.data?.cyclic as Record<string, unknown>).self).toBe("[Circular]")
+
+    // Shared (non-cyclic) DAG references and direct error() Error.code/cause must survive too.
+    const shared = { tag: "reused" }
+    core.createLogger("db").error("direct failure", outer, { a: shared, b: shared })
+    const direct = memory.entries[1]
+    expect(direct.data).toMatchObject({
+      errorCode: "E_SAVE",
+      errorCause: expect.objectContaining({ message: "disk full", code: "ENOSPC" }),
+      a: { tag: "reused" },
+      b: { tag: "reused" },
+    })
+  })
+
+  it("emits span end with failed=true when span or spanAsync throws", async () => {
+    const core = await import("./core")
+    const memory = makeMemoryTransport()
+    core.initLogger({ enableConsole: false, minLevel: "trace" }, [memory])
+    const log = core.createLogger("work")
+
+    expect(() =>
+      log.span("sync-op", () => {
+        throw new Error("sync boom")
+      })
+    ).toThrow("sync boom")
+    expect(memory.entries.at(-1)).toMatchObject({
+      message: "sync-op",
+      phase: "end",
+      data: { failed: true },
+    })
+
+    await expect(
+      log.spanAsync("async-op", async () => {
+        throw new Error("async boom")
+      })
+    ).rejects.toThrow("async boom")
+    expect(memory.entries.at(-1)).toMatchObject({
+      message: "async-op",
+      phase: "end",
+      data: { failed: true },
+    })
+  })
+
+  it("captures rejected Promises from async transport.log() as diagnostics", async () => {
+    const core = await import("./core")
+    const memory = makeMemoryTransport()
+    const failingAsync: Transport = {
+      name: "async-fail",
+      log: () => Promise.reject(new Error("async sink exploded")),
+    }
+    core.initLogger({ enableConsole: false, minLevel: "trace" }, [memory, failingAsync])
+    core.createLogger("app").info("trigger")
+    await new Promise((r) => setTimeout(r, 10))
+
+    const diag = memory.entries.find((e) => e.code === "logger.transport.failed")
+    expect(diag).toBeDefined()
+    expect(diag?.data).toMatchObject({
+      transport: "async-fail",
+      error: "async sink exploded",
+    })
+  })
+})

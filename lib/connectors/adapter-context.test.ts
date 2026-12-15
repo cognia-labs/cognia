@@ -262,7 +262,7 @@ describe("buildAdapterContext", () => {
     })
   })
 
-  it("logger writes prefixed messages to console", () => {
+  it("logger routes adapter messages through the unified structured logger under connectors:<id>", () => {
     const bus = makeBus()
     const ctx = buildAdapterContext({
       adapterId: "lark-9",
@@ -277,10 +277,11 @@ describe("buildAdapterContext", () => {
     ctx.logger.info("i")
     ctx.logger.warn("w", { x: "y" })
     ctx.logger.error("e")
-    expect(debug).toHaveBeenCalledWith("[adapter:lark-9]", "d", { a: 1 })
-    expect(info).toHaveBeenCalledWith("[adapter:lark-9]", "i", {})
-    expect(warn).toHaveBeenCalledWith("[adapter:lark-9]", "w", { x: "y" })
-    expect(error).toHaveBeenCalledWith("[adapter:lark-9]", "e", {})
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toContain("[connectors:lark-9]")
+    expect(warn.mock.calls[0].at(-1)).toMatchObject({ x: "y" })
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(String(error.mock.calls[0][0])).toContain("[connectors:lark-9]")
     debug.mockRestore()
     info.mockRestore()
     warn.mockRestore()

@@ -77,6 +77,21 @@ describe("LogDetailPanel — header & metadata", () => {
     // The level badge reads in the user's language, like the level tabs.
     expect(screen.getByText("Warning")).toBeInTheDocument()
     expect(screen.getByText("primary log message")).toBeInTheDocument()
+    // Unclassified generic messages should not render a generic "unknown" diagnostic card.
+    expect(screen.queryByTestId("log-detail-diagnostic")).not.toBeInTheDocument()
+  })
+
+  it("renders actionable DiagnosticCard remediation guidance for classified error logs", () => {
+    renderPanel({
+      log: makeLog({
+        level: "error",
+        module: "ai",
+        message: "401 Unauthorized: invalid API key provided",
+      }),
+    })
+    const card = screen.getByTestId("log-detail-diagnostic")
+    expect(card).toBeInTheDocument()
+    expect(screen.getByTestId("diagnostic-action-open-settings")).toBeInTheDocument()
   })
 
   it("fires onClose", () => {

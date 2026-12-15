@@ -177,6 +177,7 @@ jest.mock("@tauri-apps/plugin-dialog", () => ({
 const openPathAsWorkspaceMock = jest.fn()
 jest.mock("@/lib/workspace/open-folder", () => ({
   openPathAsWorkspace: (...a: unknown[]) => openPathAsWorkspaceMock(...a),
+  openPathAsWorkspaceWhenLoaded: (...a: unknown[]) => openPathAsWorkspaceMock(...a),
 }))
 
 const openExternalMock = jest.fn().mockResolvedValue(undefined)
@@ -479,10 +480,16 @@ describe("useTauriEvents", () => {
       expect(openPathAsWorkspaceMock).toHaveBeenCalledWith("/work")
     })
 
-    it("unknown deep link surfaces a localized toast", async () => {
+    it("unknown deep link surfaces a localized toast without leaking query-string credentials", async () => {
       await fireDeepLinks(["cognia://nope"])
       expect(toastMessage).toHaveBeenCalledWith("deepLinkUnknown", {
         description: "cognia://nope",
+      })
+
+      toastMessage.mockClear()
+      await fireDeepLinks(["cognia://unknown-auth?code=secret-code&token=tok-123#frag"])
+      expect(toastMessage).toHaveBeenCalledWith("deepLinkUnknown", {
+        description: "cognia://unknown-auth",
       })
     })
 

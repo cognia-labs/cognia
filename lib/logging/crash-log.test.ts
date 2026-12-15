@@ -348,6 +348,35 @@ describe("buildCrashLogExportBundle", () => {
     expect(data.url).toBe("[REDACTED]")
     expect(data.user).toBe("alice") // 'user' is not in SAFE_KEY_HINTS
   })
+
+  it("redacts emails and high-confidence credentials and breaks cyclic data without throwing", () => {
+    const cyclic: Record<string, unknown> = {
+      note: "contact alice@example.com with sk-abcdefghijklmnopqrstuvwxyz0123",
+    }
+    cyclic.self = cyclic
+    const items = buildCrashLogItems({
+      recentErrors: [
+        makeEntry("with-cycle", "error", {
+          message: "failed for bob@example.org",
+          data: cyclic,
+        }),
+      ],
+      persistedLogs: [],
+      diagnostics: null,
+    })
+    const bundle = buildCrashLogExportBundle({
+      items,
+      diagnostics: null,
+      exportedAt: "2026-04-29T00:00:00.000Z",
+      filters: { source: "all", level: "all", search: "" },
+    })
+    const exported = bundle.items[0]
+    expect(exported.title).not.toContain("bob@example.org")
+    const data = exported.logEntry?.data as Record<string, unknown>
+    expect(String(data.note)).not.toContain("alice@example.com")
+    expect(String(data.note)).not.toContain("sk-abcdefghijklmnopqrstuvwxyz0123")
+    expect(data.self).toBe("[REDACTED]")
+  })
 })
 
 describe("serializeCrashLogBundle", () => {

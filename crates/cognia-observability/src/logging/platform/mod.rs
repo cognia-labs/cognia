@@ -197,10 +197,16 @@ pub fn set_platform_logging_config(update: PlatformLoggingConfigUpdate) -> Platf
 }
 
 pub fn forward_entries(entries: &[PlatformLogEntry]) -> Result<(), String> {
+    let mut last_error: Option<String> = None;
     for entry in entries {
-        forward_entry(entry)?;
+        if let Err(error) = forward_entry(entry) {
+            last_error = Some(error);
+        }
     }
-    Ok(())
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 pub fn dispatch_target() -> Target {
@@ -213,13 +219,14 @@ pub fn dispatch_target() -> Target {
 
 fn forward_record(record: &log::Record<'_>) -> Result<(), String> {
     let level = PlatformLogLevel::from_log_level(record.level());
-    let message = format!("{}", record.args());
+    let message = crate::privacy::redact_text(&format!("{}", record.args()));
     dispatch(level, record.target(), &message, None)
 }
 
 fn forward_entry(entry: &PlatformLogEntry) -> Result<(), String> {
     let data = serialize_entry_context(entry);
-    dispatch(entry.level, &entry.module, &entry.message, data.as_deref())
+    let message = crate::privacy::redact_text(&entry.message);
+    dispatch(entry.level, &entry.module, &message, data.as_deref())
 }
 
 fn dispatch(
@@ -228,17 +235,19 @@ fn dispatch(
     message: &str,
     data: Option<&str>,
 ) -> Result<(), String> {
-    let state = PLATFORM_LOGGING_STATE
-        .lock()
-        .map_err(|_| "platform_logging_lock_poisoned".to_string())?;
-    if !state.logger.is_available()
-        || !state.config.enabled
-        || !state.config.min_level.allows(level)
-    {
-        return Ok(());
-    }
-    state
-        .logger
+    let logger = {
+        let state = PLATFORM_LOGGING_STATE
+            .lock()
+            .map_err(|_| "platform_logging_lock_poisoned".to_string())?;
+        if !state.logger.is_available()
+            || !state.config.enabled
+            || !state.config.min_level.allows(level)
+        {
+            return Ok(());
+        }
+        Arc::clone(&state.logger)
+    };
+    logger
         .log(level, target, message, data)
         .map_err(sanitize_error_message)
 }

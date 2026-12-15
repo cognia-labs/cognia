@@ -764,8 +764,11 @@ describe("installCompanionSignalingController — resilience", () => {
     await new Promise((r) => setTimeout(r, 10))
 
     expect(warn).toHaveBeenCalledWith(
-      "mobile-signaling-controller: provisioner re-push failed",
-      expect.any(Error)
+      expect.stringContaining("mobile-signaling-controller: provisioner re-push failed"),
+      expect.anything(),
+      expect.objectContaining({
+        error: expect.objectContaining({ message: "negotiation exploded" }),
+      })
     )
     warn.mockRestore()
     uninstall()
@@ -818,8 +821,11 @@ describe("installCompanionSignalingController — resilience", () => {
     await new Promise((r) => setTimeout(r, 10))
 
     expect(warn).toHaveBeenCalledWith(
-      "mobile-signaling-controller: applySettings failed",
-      expect.any(Error)
+      expect.stringContaining("mobile-signaling-controller: applySettings failed"),
+      expect.anything(),
+      expect.objectContaining({
+        error: expect.objectContaining({ message: "negotiation exploded" }),
+      })
     )
     warn.mockRestore()
     uninstall()
@@ -1171,8 +1177,9 @@ describe("installCompanionSignalingController — channel failover", () => {
     tx.emitConnectionState("connected")
     await new Promise((r) => setTimeout(r, 0))
     expect(warn).toHaveBeenCalledWith(
-      "mobile-signaling-controller: endpoint refresh failed",
-      expect.any(Error)
+      expect.stringContaining("mobile-signaling-controller: endpoint refresh failed"),
+      expect.anything(),
+      expect.objectContaining({ error: expect.objectContaining({ message: "nope" }) })
     )
     warn.mockRestore()
     uninstall()

@@ -64,6 +64,19 @@ describe("NativeLogViewer", () => {
     expect(screen.getByText("Error")).toBeInTheDocument()
   })
 
+  it("renders structured entry.fields when present", () => {
+    const state = makeState()
+    ;(state.result as { entries: Array<Record<string, unknown>> }).entries[0].fields = {
+      attempt: 3,
+      trace_id: "abc123",
+    }
+    useNativeLogQueryMock.mockReturnValue(state)
+    render(<NativeLogViewer />)
+    expect(screen.getByTestId("native-log-entry-fields")).toHaveTextContent(
+      '{"attempt":3,"trace_id":"abc123"}'
+    )
+  })
+
   it("lets the toolbar controls take the full width on a phone", () => {
     render(<NativeLogViewer />)
     for (const combo of screen.getAllByRole("combobox")) {

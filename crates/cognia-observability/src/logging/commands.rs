@@ -16,22 +16,24 @@ pub async fn native_logging_get_readiness(
     Ok(native_bootstrap::get_native_logging_readiness())
 }
 
+fn resolve_command_log_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    if let Some(dir) = crate::logging::log_dir() {
+        return Ok(dir);
+    }
+    app.path()
+        .app_log_dir()
+        .map_err(|error| command_error("failed_to_resolve_log_directory", error))
+}
+
 #[tauri::command]
 pub async fn native_logging_get_log_directory(app: tauri::AppHandle) -> Result<String, String> {
-    let log_dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|error| command_error("failed_to_resolve_log_directory", error))?;
-
+    let log_dir = resolve_command_log_dir(&app)?;
     Ok(log_dir.to_string_lossy().to_string())
 }
 
 #[tauri::command]
 pub async fn native_logging_open_log_directory(app: tauri::AppHandle) -> Result<(), String> {
-    let log_dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|error| command_error("failed_to_resolve_log_directory", error))?;
+    let log_dir = resolve_command_log_dir(&app)?;
 
     if !log_dir.exists() {
         return Err("log_directory_missing".to_string());

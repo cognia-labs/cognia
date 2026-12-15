@@ -167,10 +167,9 @@ fn apply_code_sandbox_env(
     sidecar_root: &Path,
 ) -> crate::code_sandbox::CodeSandboxCapability {
     use crate::code_sandbox::{
-        code_sandbox_backend, code_sandbox_precheck, code_sandbox_scope,
-        code_sandbox_scratch_dir, encode_launcher, render_code_sandbox_launcher,
-        CodeSandboxCapability, CodeSandboxUnavailable, CODE_MODE_KILL_ENV,
-        CODE_SANDBOX_LAUNCHER_ENV,
+        code_sandbox_backend, code_sandbox_precheck, code_sandbox_scope, code_sandbox_scratch_dir,
+        encode_launcher, render_code_sandbox_launcher, CodeSandboxCapability,
+        CodeSandboxUnavailable, CODE_MODE_KILL_ENV, CODE_SANDBOX_LAUNCHER_ENV,
     };
 
     // The child inherits the app's environment; a launcher a previous host
@@ -567,7 +566,10 @@ impl SidecarState {
         } else {
             log::warn!(
                 "sidecar refused telemetry revision {revision:?}: {}",
-                frame.get("error").and_then(Value::as_str).unwrap_or("unknown")
+                frame
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
             );
         }
     }
@@ -1234,7 +1236,7 @@ async fn spawn_with_runtime(
             let stderr_task = tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
-                    log::warn!("[sidecar.stderr] {line}");
+                    relay_sidecar_stderr_line(&line);
                 }
             });
             let readiness = tokio::time::timeout(ready_timeout, async {
@@ -1447,7 +1449,7 @@ async fn spawn_with_runtime(
         tokio::spawn(async move {
             let mut reader = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = reader.next_line().await {
-                log::warn!("[sidecar.stderr] {line}");
+                relay_sidecar_stderr_line(&line);
             }
         });
     }
@@ -1798,7 +1800,9 @@ pub async fn retire_idle_sidecar_for_proxy(
         state.note_intentional_stop().await;
         stdin.take();
     }
-    log::info!("sidecar: stopping the idle process so the next request carries the new proxy policy");
+    log::info!(
+        "sidecar: stopping the idle process so the next request carries the new proxy policy"
+    );
     reap_sidecar_child(&state).await?;
     Ok(ProxyReplacement::Stopped)
 }
@@ -1994,15 +1998,21 @@ mod tests {
     async fn code_capability_follows_the_live_generation_and_ends_with_it() {
         use crate::code_sandbox::{CodeSandboxCapability, CodeSandboxUnavailable};
         let state = SidecarState::new();
-        let live = CodeSandboxCapability::unavailable(CodeSandboxUnavailable::Killed)
-            .with_generation(7);
+        let live =
+            CodeSandboxCapability::unavailable(CodeSandboxUnavailable::Killed).with_generation(7);
         state.inner.lock().await.code_sandbox = Some(live.clone());
         assert_eq!(state.code_sandbox_capability().await, live);
 
         state.note_exit(Instant::now()).await;
         let after = state.code_sandbox_capability().await;
-        assert_eq!(after.generation, None, "a dead generation must not be reported");
-        assert_eq!(after, crate::code_sandbox::predicted_code_sandbox_capability());
+        assert_eq!(
+            after.generation, None,
+            "a dead generation must not be reported"
+        );
+        assert_eq!(
+            after,
+            crate::code_sandbox::predicted_code_sandbox_capability()
+        );
     }
 
     #[cfg(unix)]
@@ -2892,7 +2902,10 @@ mod tests {
         assert!(host
             .held_while_resolving
             .load(std::sync::atomic::Ordering::SeqCst));
-        assert!(state.telemetry_lock.try_lock().is_ok(), "released afterwards");
+        assert!(
+            state.telemetry_lock.try_lock().is_ok(),
+            "released afterwards"
+        );
     }
 
     #[test]
@@ -2924,15 +2937,23 @@ mod tests {
 
     #[test]
     fn the_child_inherits_no_telemetry_variable_that_could_override_the_message() {
-        let inherited = ["OTEL_SDK_DISABLED", "OTEL_TRACES_EXPORTER", "PATH", "HOME", "OTELX"]
-            .into_iter()
-            .map(std::ffi::OsString::from);
+        let inherited = [
+            "OTEL_SDK_DISABLED",
+            "OTEL_TRACES_EXPORTER",
+            "PATH",
+            "HOME",
+            "OTELX",
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from);
         let removed = inherited_telemetry_env(inherited);
         assert!(removed.contains(&"OTEL_SDK_DISABLED".to_string()));
         assert!(removed.contains(&"OTEL_TRACES_EXPORTER".to_string()));
         assert!(removed.contains(&"LANGFUSE_SECRET_KEY".to_string()));
         assert!(removed.contains(&"COGNIA_POSTHOG_DESTINATIONS_JSON".to_string()));
-        assert!(!removed.iter().any(|name| name == "PATH" || name == "HOME" || name == "OTELX"));
+        assert!(!removed
+            .iter()
+            .any(|name| name == "PATH" || name == "HOME" || name == "OTELX"));
     }
 
     #[tokio::test]
@@ -3053,7 +3074,10 @@ mod tests {
             retire_idle_sidecar_for_proxy(state.clone()).await.unwrap(),
             ProxyReplacement::Busy
         );
-        assert!(state.inner.lock().await.child.is_some(), "a running turn is not cut off");
+        assert!(
+            state.inner.lock().await.child.is_some(),
+            "a running turn is not cut off"
+        );
 
         // The turn settles; the session stays open (its hold remains until
         // disposal) but nothing is in flight any more.
@@ -3065,8 +3089,14 @@ mod tests {
         );
         let inner = state.inner.lock().await;
         assert!(inner.child.is_none());
-        assert!(inner.proxy_owner.is_none(), "the stopped owner leaves the ledger");
-        assert!(inner.intentional_stop, "the retirement is not charged as a crash");
+        assert!(
+            inner.proxy_owner.is_none(),
+            "the stopped owner leaves the ledger"
+        );
+        assert!(
+            inner.intentional_stop,
+            "the retirement is not charged as a crash"
+        );
         drop(inner);
         state.cancel_active_run(run);
     }
@@ -3265,4 +3295,103 @@ mod tests {
         state.stdin.lock().await.take();
         child.wait().await.unwrap();
     }
+
+    #[test]
+    fn scrub_sidecar_stderr_redacts_bearer_case_insensitively_and_provider_keys() {
+        assert_eq!(
+            scrub_sidecar_stderr("auth header bearer tok_secret_123 failed"),
+            "auth header bearer [REDACTED] failed"
+        );
+        assert_eq!(
+            scrub_sidecar_stderr("key sk-abcdefghijklmnopqrstuvwxyz0123 rejected"),
+            "key [REDACTED] rejected"
+        );
+    }
+}
+
+fn has_negative_error_phrase(lower: &str) -> bool {
+    lower.contains("0 error")
+        || lower.contains("no error")
+        || lower.contains("without error")
+        || lower.contains("0 warning")
+        || lower.contains("no warning")
+}
+
+/// Relay one stderr line from the Node/Bun sidecar with appropriate log
+/// severity (verbose/debug chatter stays at `debug`, warnings at `warn`,
+/// errors at `error`, ordinary diagnostics at `info`) and basic credential
+/// scrubbing instead of elevating every line to `log::warn!`.
+fn relay_sidecar_stderr_line(line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let scrubbed = scrub_sidecar_stderr(trimmed);
+    let lower = scrubbed.to_ascii_lowercase();
+    if lower.starts_with("[sidecar:verbose]") || lower.contains("[debug]") {
+        log::debug!(target: "sidecar::stderr", "{scrubbed}");
+    } else if !has_negative_error_phrase(&lower)
+        && (lower.contains("error")
+            || lower.contains("fatal")
+            || lower.contains("uncaught")
+            || lower.contains("exception")
+            || lower.contains("panic"))
+    {
+        log::error!(target: "sidecar::stderr", "{scrubbed}");
+    } else if !has_negative_error_phrase(&lower)
+        && (lower.contains("warn") || lower.contains("deprecated"))
+    {
+        log::warn!(target: "sidecar::stderr", "{scrubbed}");
+    } else {
+        log::info!(target: "sidecar::stderr", "{scrubbed}");
+    }
+}
+
+fn scrub_auth_scheme(input: &str, scheme: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    let len = scheme.len();
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(idx) = lower.find(&scheme_lower) else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..idx]);
+        out.push_str(&rest[idx..idx + len]);
+        out.push_str("[REDACTED]");
+        let after = &rest[idx + len..];
+        let token_len = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
+            .unwrap_or(after.len());
+        rest = &after[token_len..];
+    }
+}
+
+fn scrub_prefixed_keys(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(idx) = rest.find("sk-").or_else(|| rest.find("rk-")) {
+        let candidate = &rest[idx..];
+        let token_len = candidate
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(candidate.len());
+        if token_len >= 27 {
+            out.push_str(&rest[..idx]);
+            out.push_str("[REDACTED]");
+            rest = &rest[idx + token_len..];
+        } else {
+            out.push_str(&rest[..idx + 3]);
+            rest = &rest[idx + 3..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn scrub_sidecar_stderr(line: &str) -> String {
+    let stage = scrub_auth_scheme(line, "Bearer ");
+    let stage = scrub_auth_scheme(&stage, "Basic ");
+    scrub_prefixed_keys(&stage)
 }

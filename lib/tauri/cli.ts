@@ -2,6 +2,9 @@
 
 import { getMatches } from "@tauri-apps/plugin-cli"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 export interface ParsedCli {
   workspacePath: string | null
@@ -24,7 +27,7 @@ export async function getLaunchCli(): Promise<ParsedCli> {
       newChat: newArg === true,
     }
   } catch (err) {
-    console.warn("getLaunchCli failed", err)
+    tauriLog.warn("getLaunchCli failed", { error: err })
     return { workspacePath: null, newChat: false }
   }
 }

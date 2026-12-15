@@ -29,6 +29,9 @@ import {
   RouterFusionUnavailableError,
   toInfrastructureFault,
 } from "./faults"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export interface BypassNotice {
   surface: RouterFusionSurface
@@ -80,7 +83,7 @@ export async function runOrdinaryWithFallback<T>(input: OrdinaryGuardInput<T>): 
         consecutiveFaults: record.consecutiveFaults,
       })
     } catch (noticeError) {
-      console.error("[router-fusion] bypass notice failed", noticeError)
+      routerFusionLog.error("bypass notice failed", noticeError)
     }
     return input.original()
   }

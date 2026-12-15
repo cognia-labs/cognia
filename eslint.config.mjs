@@ -218,6 +218,27 @@ const eslintConfig = defineConfig([
       "@typescript-eslint/no-require-imports": "off",
     },
   },
+  // Guardrail for migrated runtime modules: route logs through `@cognia/logging`
+  // so entries receive redaction, module attribution, per-module levels, and
+  // `/logs` visibility instead of bypassing via raw `console.*`.
+  {
+    files: [
+      "lib/router-fusion/**/*.{ts,tsx}",
+      "lib/signaling/**/*.{ts,tsx}",
+      "lib/tauri/**/*.{ts,tsx}",
+      "hooks/chat/**/*.{ts,tsx}",
+      "stores/settings/settings-store.ts",
+      "lib/connectors/adapter-context.ts",
+      "lib/terminal/base-session.ts",
+      "app/(app)/share-target/page.tsx",
+      "components/providers/backup-scheduler-provider.tsx",
+      "packages/web-search/src/proxy-search-fetch.ts",
+    ],
+    ignores: ["**/*.test.{ts,tsx}", "**/*.spec.{ts,tsx}", "**/*.stories.{ts,tsx}"],
+    rules: {
+      "no-console": "error",
+    },
+  },
 ])
 
 export default eslintConfig

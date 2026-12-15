@@ -2,6 +2,9 @@
 
 import { upload as uploadNative, download as downloadNative } from "@tauri-apps/plugin-upload"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 // `@tauri-apps/plugin-upload@2.4.0` keeps both `ProgressPayload` and
 // `ProgressHandler` internal — mirror their shape here so callers can name
@@ -41,7 +44,7 @@ export async function uploadFile(
   try {
     return await uploadNative(url, filePath, options.onProgress, normalizeHeaders(options.headers))
   } catch (err) {
-    console.warn("uploadFile failed", err)
+    tauriLog.warn("uploadFile failed", { error: err })
     return null
   }
 }
@@ -60,7 +63,7 @@ export async function downloadFile(
     await downloadNative(url, filePath, options.onProgress, normalizeHeaders(options.headers))
     return true
   } catch (err) {
-    console.warn("downloadFile failed", err)
+    tauriLog.warn("downloadFile failed", { error: err })
     return false
   }
 }

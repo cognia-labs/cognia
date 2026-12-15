@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import KSCrash
 import MetricKit
+import os
 import UIKit
 
 private enum CogniaCrashError: Error {
@@ -228,6 +229,84 @@ private final class CogniaCrashStore {
         }
     }
 
+    private static let blockedContentKeys: Set<String> = [
+        "prompt",
+        "prompts",
+        "messages",
+        "messagecontent",
+        "input",
+        "output",
+        "toolinput",
+        "tooloutput",
+        "filebody",
+        "filecontent",
+        "requestbody",
+        "responsebody",
+    ]
+
+    private static let nonSecretMetaPrefixes: Set<String> = [
+        "include", "has", "is", "use", "allow", "require",
+    ]
+    private static let nonSecretMetaSuffixes: Set<String> = [
+        "configured", "present", "enabled", "count", "counts", "limit", "limits",
+        "budget", "usage", "used", "strategy", "mode", "status", "state",
+        "source", "length", "hint", "name",
+    ]
+    private static let secretKeySuffixRegex = try? NSRegularExpression(
+        pattern: "(apikey|token|secret|password|passwd|privatekey|cookie|authorization|bearer)$"
+    )
+    private static let camelBoundaryRegex = try? NSRegularExpression(pattern: "([a-z0-9])([A-Z])")
+    private static let compiledRedactionRules: [(NSRegularExpression, String)] = {
+        let rawRules: [(String, String)] = [
+            ("(?s)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?(?:-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|$)", "[REDACTED_CREDENTIAL]"),
+            ("\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b", "[REDACTED_CREDENTIAL]"),
+            ("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b", "[REDACTED_CREDENTIAL]"),
+            ("\\b(?:sk|rk)-[A-Za-z0-9_-]{24,}\\b", "[REDACTED_CREDENTIAL]"),
+            ("(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/-]+=*", "[REDACTED_AUTHORIZATION]"),
+            ("(?i)(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}(?![A-Z0-9._%+-])", "[REDACTED_EMAIL]"),
+            ("(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|password|passwd|secret|private[_-]?key)\\b\\s*[:=]\\s*[^\\s,;\\\"']+", "$1=[REDACTED_CREDENTIAL]"),
+            ("/(Users|home)/[^/\\s]+/", "/$1/[REDACTED_USER]/"),
+        ]
+        return rawRules.compactMap { pattern, template in
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return (regex, template)
+        }
+    }()
+
+    private func normalizeKey(_ key: String) -> String {
+        key.lowercased().replacingOccurrences(of: "[-_\\s]", with: "", options: .regularExpression)
+    }
+
+    private func splitKeyWords(_ key: String) -> [String] {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let split: String
+        if let regex = Self.camelBoundaryRegex {
+            let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+            split = regex.stringByReplacingMatches(in: trimmed, range: range, withTemplate: "$1_$2")
+        } else {
+            split = trimmed
+        }
+        return split.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+    }
+
+    private func isCredentialKey(_ key: String) -> Bool {
+        let words = splitKeyWords(key)
+        guard let first = words.first, let last = words.last else { return false }
+        // Whole-word prefix/suffix checks ensure `userToken`, `userPassword`,
+        // `hashedPassword`, and `issuerToken` are always redacted.
+        if Self.nonSecretMetaPrefixes.contains(first) || Self.nonSecretMetaSuffixes.contains(last) {
+            return false
+        }
+        let normalized = normalizeKey(key)
+        if let regex = Self.secretKeySuffixRegex {
+            let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
+            if regex.firstMatch(in: normalized, range: range) != nil {
+                return true
+            }
+        }
+        return words.contains { $0 == "password" || $0 == "passwd" || $0 == "secret" }
+    }
+
     private func redactJSONObject(_ payload: Any) throws -> Any {
         // Traverse decoded values so JSON escaping cannot hide a home path or
         // cause a replacement to consume part of an escaped quote.
@@ -235,11 +314,10 @@ private final class CogniaCrashStore {
             if let fields = value as? [String: Any] {
                 var result: [String: Any] = [:]
                 for (key, item) in fields {
-                    let sensitive = key.range(
-                        of: "(?i)^(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization)$",
-                        options: .regularExpression
-                    ) != nil
-                    result[redact(key)] = sensitive ? "[REDACTED_CREDENTIAL]" : scrub(item)
+                    if Self.blockedContentKeys.contains(normalizeKey(key)) {
+                        continue
+                    }
+                    result[redact(key)] = isCredentialKey(key) ? "[REDACTED_CREDENTIAL]" : scrub(item)
                 }
                 return result
             }
@@ -252,22 +330,16 @@ private final class CogniaCrashStore {
     }
 
     private func redact(_ value: String) -> String {
-        let rules: [(String, String)] = [
-            ("(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/-]+=*", "[REDACTED_AUTHORIZATION]"),
-            ("(?i)(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}(?![A-Z0-9._%+-])", "[REDACTED_EMAIL]"),
-            ("(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\\b\\s*[:=]\\s*[^\\s,;\\\"']+", "$1=[REDACTED_CREDENTIAL]"),
-            ("/(Users|home)/[^/\\s]+/", "/$1/[REDACTED_USER]/"),
-        ]
-        return rules.reduce(value) { result, rule in
-            guard let expression = try? NSRegularExpression(pattern: rule.0) else { return result }
+        return Self.compiledRedactionRules.reduce(value) { result, rule in
             let range = NSRange(result.startIndex..<result.endIndex, in: result)
-            return expression.stringByReplacingMatches(in: result, range: range, withTemplate: rule.1)
+            return rule.0.stringByReplacingMatches(in: result, range: range, withTemplate: rule.1)
         }
     }
 }
 
 final class CogniaCrashCollector: NSObject, MXMetricManagerSubscriber {
     static let shared = CogniaCrashCollector()
+    private static let logger = Logger(subsystem: "com.cognia.mobile", category: "crash-diagnostics")
 
     private(set) var kscrashHealthy = false
     private var installed = false
@@ -288,6 +360,7 @@ final class CogniaCrashCollector: NSObject, MXMetricManagerSubscriber {
             migrateKSCrashReports()
         } catch {
             kscrashHealthy = false
+            Self.logger.error("KSCrash install failed; native iOS crash capture disabled: \(error.localizedDescription, privacy: .public)")
         }
 
         MXMetricManager.shared.add(self)

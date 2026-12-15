@@ -135,7 +135,7 @@ describe("a refusal that never owned a working copy", () => {
   })
 
   function leaseFailureBody(): string {
-    const start = SOURCE.indexOf('console.error("workspace turn lease failed"')
+    const start = SOURCE.indexOf('chatLog.error("workspace turn lease failed"')
     expect(start).toBeGreaterThan(-1)
     return SOURCE.slice(start, SOURCE.indexOf("const taskLease = bundleTurnLease", start))
   }

@@ -13,6 +13,9 @@
 
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 const HEX_PATTERN = /^#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/
 
@@ -40,14 +43,14 @@ export async function setWindowBackgroundColor(
 ): Promise<boolean> {
   if (!isTauri()) return false
   if (!HEX_PATTERN.test(hex)) {
-    console.warn("setWindowBackgroundColor: rejected invalid hex", hex)
+    tauriLog.warn("setWindowBackgroundColor: rejected invalid hex", { hex })
     return false
   }
   try {
     await invoke("set_window_background_color", theme ? { hex, ...theme } : { hex })
     return true
   } catch (err) {
-    console.warn("setWindowBackgroundColor failed", err)
+    tauriLog.warn("setWindowBackgroundColor failed", { error: err })
     return false
   }
 }

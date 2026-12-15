@@ -65,6 +65,22 @@ describe("redactConfig", () => {
     expect(out.missing).toBeNull()
     expect(out.fn).toBeNull()
   })
+
+  it("redacts camelCase privateKey, preserves non-secret diagnostic keys, and guards against circular objects", () => {
+    const cyclic: Record<string, unknown> = {
+      privateKey: "raw-key-value",
+      maxTokens: 2048,
+      teamSessionId: "team-42",
+      includeApiKey: true,
+    }
+    cyclic.self = cyclic
+    const out = redactConfig(cyclic) as Record<string, unknown>
+    expect(out.privateKey).toBe("[REDACTED]")
+    expect(out.maxTokens).toBe(2048)
+    expect(out.teamSessionId).toBe("team-42")
+    expect(out.includeApiKey).toBe(true)
+    expect(out.self).toBe("[REDACTED]")
+  })
 })
 
 describe("pushCrashContext", () => {

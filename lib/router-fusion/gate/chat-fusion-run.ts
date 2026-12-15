@@ -24,6 +24,9 @@ import {
 } from "./feature-gate"
 import { runExplicitFusion, trippedSurfaceError } from "./guard"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export type RouterFusionChatRunOutcome = Awaited<
   ReturnType<RouterFusionHost["startChatFusionTurn"]>
@@ -116,7 +119,7 @@ export async function cancelRouterFusionChatRun(
       breakerThresholdOf(io.settings),
       Date.now()
     )
-    console.warn("[router-fusion] chat fusion turn could not be cancelled", error)
+    routerFusionLog.warn("chat fusion turn could not be cancelled", { error })
   }
 }
 

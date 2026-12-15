@@ -64,6 +64,9 @@ import {
 } from "./delegate-tool-policy"
 import type { SsrfAuditEntry, WebEvidence } from "./web-evidence"
 import type { WorkspaceReader, WorkspaceReadResult } from "./workspace-read"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export const PANEL_READ_POLICY = "panel-read-1"
 export const PANEL_VERIFY_POLICY = "panel-verify-1"
@@ -598,11 +601,13 @@ export function createHostToolRuntime(
       }
       await store.db.fusionToolOperations.put(row)
       if (outcome.audit && outcome.audit.length > 0) {
-        console.warn(
-          `[router-fusion] refused a ${intent.name} request of run ${runId} to a non-public address`,
-          outcome.audit
-            .map((entry) => `${entry.host} (${entry.reason}, hop ${entry.hop})`)
-            .join(", ")
+        routerFusionLog.warn(
+          `refused a ${intent.name} request of run ${runId} to a non-public address`,
+          {
+            audit: outcome.audit
+              .map((entry) => `${entry.host} (${entry.reason}, hop ${entry.hop})`)
+              .join(", "),
+          }
         )
       }
       return {

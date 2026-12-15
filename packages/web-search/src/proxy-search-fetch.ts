@@ -28,25 +28,47 @@ export async function searchFetch(input: RequestInfo | URL, init?: RequestInit):
 }
 
 /**
+ * Strip query strings, fragments, and embedded credentials from a URL before it
+ * enters any log sink. Search providers like Google (`?key=...`), SerpAPI
+ * (`?api_key=...`), and SearchAPI pass both API keys and private user search
+ * queries in the query string.
+ */
+export function sanitizeSearchUrlForLog(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.origin && parsed.origin !== "null") {
+      return `${parsed.origin}${parsed.pathname}`
+    }
+  } catch {
+    // Fall through to delimiter strip for non-standard/relative URLs.
+  }
+  const cut = trimmed.search(/[?#]/)
+  const withoutQuery = cut >= 0 ? trimmed.slice(0, cut) : trimmed
+  return withoutQuery.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, "$1")
+}
+
+/**
  * Create a fetch function for a specific search provider with logging.
  */
 export function createSearchProviderFetch(providerName: string) {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const startTime = Date.now()
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const safeUrl = sanitizeSearchUrlForLog(rawUrl)
 
     try {
       const response = await searchFetch(input, init)
       const duration = Date.now() - startTime
 
       if (process.env.NODE_ENV === "development") {
-        log.debug(`${providerName} ${response.status} ${url} (${duration}ms)`)
+        log.debug(`${providerName} ${response.status} ${safeUrl} (${duration}ms)`)
       }
 
       return response
     } catch (error) {
       const duration = Date.now() - startTime
-      log.error(`${providerName} failed ${url} (${duration}ms)`, error)
+      log.error(`${providerName} failed ${safeUrl} (${duration}ms)`, error)
       throw error
     }
   }

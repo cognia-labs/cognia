@@ -29,6 +29,9 @@ import { prepareOwnerHistory } from "@/lib/execution/personal-visibility"
 import { isChatTurnQueued } from "@/lib/execution/chat-lease"
 import { sessionStatusOf } from "@/lib/chat/steer-runtime"
 import { stopChatTurn } from "./chat-control-bridge"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 // Moved to a dependency-light module so a Host's brain can read a transcript
 // without loading the chat view; re-exported for the callers that import here.
@@ -196,7 +199,7 @@ export function runUtilityModelTasks(sessionId: string, messages: UIMessage[]): 
         }
       }
     } catch (err) {
-      console.warn("utility-model tasks failed", err)
+      chatLog.warn("utility-model tasks failed", { error: err })
     }
   })()
 }

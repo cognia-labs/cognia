@@ -284,9 +284,14 @@ export class ConsoleTransport implements Transport {
         consoleMethod(`${prefix} ${message}`, ...extra)
     }
 
-    // Output stack trace separately
+    // Output stack trace separately — error/fatal stacks use `console.error`
+    // so they remain visible in DevTools when Verbose/Debug is filtered out.
     if (stack) {
-      consoleApi.debug(stack)
+      const stackMethod =
+        level === "error" || level === "fatal"
+          ? getOriginalConsoleMethod(consoleApi, "error")
+          : getOriginalConsoleMethod(consoleApi, "debug")
+      stackMethod(stack)
     }
   }
 

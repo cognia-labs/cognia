@@ -2,19 +2,186 @@ import type { LoggerRedactionConfig, StructuredLogEntry } from "./types"
 
 const compiledPatternCache = new WeakMap<LoggerRedactionConfig, RegExp[]>()
 
-function normalizeKey(key: string): string {
+const NON_SECRET_METADATA_PREFIXES = new Set([
+  "include",
+  "has",
+  "is",
+  "use",
+  "allow",
+  "require",
+  "enable",
+  "show",
+  "hide",
+])
+
+const NON_SECRET_METADATA_SUFFIXES = new Set([
+  "configured",
+  "present",
+  "enabled",
+  "disabled",
+  "count",
+  "counts",
+  "limit",
+  "limits",
+  "budget",
+  "usage",
+  "used",
+  "rate",
+  "price",
+  "cost",
+  "strategy",
+  "mode",
+  "status",
+  "state",
+  "source",
+  "length",
+  "size",
+  "hint",
+  "type",
+  "name",
+  "names",
+  "title",
+  "dir",
+  "path",
+  "window",
+])
+
+const SESSION_NON_SECRET_NEIGHBORS = new Set([
+  "id",
+  "ids",
+  "count",
+  "counts",
+  "mode",
+  "state",
+  "status",
+  "name",
+  "type",
+  "title",
+  "dir",
+  "path",
+  "label",
+  "index",
+  "list",
+  "active",
+  "parent",
+  "child",
+  "team",
+  "sdk",
+  "coordinator",
+  "terminal",
+  "browser",
+  "target",
+  "source",
+])
+
+function splitKeyWords(key: string): string[] {
   return key
     .trim()
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
     .toLowerCase()
-    .replace(/[\s-]+/g, "_")
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+}
+
+function hasConsecutiveWords(haystack: string[], needle: string[]): boolean {
+  if (needle.length === 0 || needle.length > haystack.length) return false
+  for (let i = 0; i <= haystack.length - needle.length; i++) {
+    let ok = true
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) {
+        ok = false
+        break
+      }
+    }
+    if (ok) return true
+  }
+  return false
+}
+
+/**
+ * Determine whether a structured field name carries secret material rather than
+ * operational metadata.
+ *
+ * Splits camelCase, snake_case, and kebab-case into word tokens so `privateKey`
+ * matches `private_key` while non-secret diagnostic fields (`maxTokens`,
+ * `llmTokens`, `teamSessionId`, `sessionIds`, `sessionCount`, `includeApiKey`,
+ * `apiKeyRotationStrategy`, `includeSessions`) are preserved.
+ */
+export function isSensitiveLogKey(key: string, redactKeys: readonly string[]): boolean {
+  const words = splitKeyWords(key)
+  if (words.length === 0) return false
+  const compact = words.join("")
+  const first = words[0]
+  const last = words[words.length - 1]
+
+  for (const candidate of redactKeys) {
+    const targetWords = splitKeyWords(candidate)
+    if (targetWords.length === 0) continue
+    const targetCompact = targetWords.join("")
+
+    // Exact canonical match always redacts (e.g. `session`, `token`, `apiKey`, `privateKey`).
+    if (compact === targetCompact) {
+      return true
+    }
+
+    // Special-case `session`: only redact exact `session` (above) or explicit
+    // session-credential composites; do not wipe `sessionId`, `teamSessionId`,
+    // `sessionIds`, `sessionCount`, `includeSessions`, etc.
+    if (targetCompact === "session") {
+      continue
+    }
+
+    // Special-case `token`: ignore plural `tokens` (LLM token counts like
+    // `maxTokens`, `llmTokens`, `promptTokens`) and metadata suffixes
+    // (`tokenCount`, `tokenLimit`, `tokenBudget`, `tokenUsage`).
+    if (targetCompact === "token") {
+      if (!words.includes("token")) continue
+      if (NON_SECRET_METADATA_PREFIXES.has(first) || NON_SECRET_METADATA_SUFFIXES.has(last)) {
+        continue
+      }
+      return true
+    }
+
+    // Multi-word or specific secret keys (e.g. `api_key`/`apikey`, `private_key`,
+    // `client_secret`, `password`, `secret`, `cookie`, `authorization`, `bearer`):
+    // match on word-sequence or long compact suffix/substring (>= 6 chars so
+    // short hints like `file`/`url` cannot false-match `profile`/`curl`), while
+    // preserving boolean/enum metadata (`includeApiKey`, `apiKeyConfigured`,
+    // `apiKeyRotationStrategy`).
+    const matchesSequence =
+      hasConsecutiveWords(words, targetWords) ||
+      (targetWords.length === 1 && words.includes(targetWords[0])) ||
+      (targetCompact.length >= 6 &&
+        (compact.endsWith(targetCompact) || compact.includes(targetCompact)))
+
+    if (!matchesSequence) continue
+
+    if (
+      (targetCompact === "apikey" ||
+        targetCompact === "secret" ||
+        targetCompact === "clientsecret") &&
+      (NON_SECRET_METADATA_PREFIXES.has(first) || NON_SECRET_METADATA_SUFFIXES.has(last))
+    ) {
+      continue
+    }
+
+    // Guard any compound key that only mentions `session` alongside non-secret neighbors
+    if (
+      words.includes("session") &&
+      words.every((w) => w === "session" || SESSION_NON_SECRET_NEIGHBORS.has(w))
+    ) {
+      continue
+    }
+
+    return true
+  }
+
+  return false
 }
 
 function shouldRedactKey(key: string, config: LoggerRedactionConfig): boolean {
-  const normalized = normalizeKey(key)
-  return config.redactKeys.some((candidate) => {
-    const target = normalizeKey(candidate)
-    return normalized === target || normalized.includes(target)
-  })
+  return isSensitiveLogKey(key, config.redactKeys)
 }
 
 function buildPatterns(config: LoggerRedactionConfig): RegExp[] {
@@ -37,7 +204,19 @@ function buildPatterns(config: LoggerRedactionConfig): RegExp[] {
 }
 
 function redactText(value: string, config: LoggerRedactionConfig, patterns: RegExp[]): string {
-  return patterns.reduce((current, pattern) => current.replace(pattern, config.replacement), value)
+  return patterns.reduce((current, pattern) => {
+    // Preserve leading delimiter capture group (e.g. `?key=` or `https://`) when present.
+    return current.replace(pattern, (...args: unknown[]) => {
+      const group1 = typeof args[1] === "string" ? args[1] : ""
+      if (
+        group1 &&
+        (group1.startsWith("?") || group1.startsWith("&") || /^https?:\/\/$/i.test(group1))
+      ) {
+        return `${group1}${config.replacement}`
+      }
+      return config.replacement
+    })
+  }, value)
 }
 
 function redactValue(
@@ -75,11 +254,9 @@ function redactValue(
   }
 
   if (depth >= config.maxDepth) {
-    return value
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => redactValue(item, config, patterns, depth + 1, seen))
+    // Fail closed: an object deeper than the traversal limit must never pass
+    // through unredacted, or nested secrets bypass redaction completely.
+    return config.replacement
   }
 
   if (typeof value === "object") {
@@ -87,15 +264,35 @@ function redactValue(
       return config.replacement
     }
     seen.add(value as object)
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => redactValue(item, config, patterns, depth + 1, seen))
+      }
 
-    const out: Record<string, unknown> = {}
-    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = redactValue(nested, config, patterns, depth + 1, seen, key)
+      const out: Record<string, unknown> = {}
+      for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+        out[key] = redactValue(nested, config, patterns, depth + 1, seen, key)
+      }
+      return out
+    } finally {
+      seen.delete(value as object)
     }
-    return out
   }
 
   return value
+}
+
+/**
+ * Strip query strings, fragments, and embedded userinfo from a URL or custom
+ * scheme deep link before logging or displaying it so OAuth `code`/`token`/
+ * `state` or API keys never leak.
+ */
+export function sanitizeUrlForLog(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ""
+  const cut = trimmed.search(/[?#]/)
+  const withoutQuery = cut >= 0 ? trimmed.slice(0, cut) : trimmed
+  return withoutQuery.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, "$1")
 }
 
 /** Apply the logger's text patterns to one string (no-op when redaction is off). */

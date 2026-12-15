@@ -20,6 +20,9 @@ import {
   isSecretStoreReadiness,
   type SecretStoreReadiness,
 } from "@/lib/credentials/secret-store-readiness"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 /**
  * Typed IPC for diagnostics-first safe mode (ADR-0102 §4).
@@ -69,7 +72,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
     // A failed recovery call must never be the thing that stops the app from
     // booting. Report `null` — the caller treats that as "safe mode is not
     // available", which is the truthful answer when the controller is down.
-    console.warn(`[recovery] ${command} failed`, error)
+    tauriLog.warn(`${command} failed`, { error })
     return null
   }
 }
@@ -180,11 +183,11 @@ export async function beginStartupBoot(): Promise<StartupDecision | null> {
   try {
     answer = await invoke<unknown>(RECOVERY_STARTUP_BEGIN_COMMAND)
   } catch (error) {
-    console.warn(`[recovery] ${RECOVERY_STARTUP_BEGIN_COMMAND} failed`, error)
+    tauriLog.warn(`${RECOVERY_STARTUP_BEGIN_COMMAND} failed`, { error })
     return holdEverything()
   }
   if (isStartupDecision(answer)) return answer
-  console.warn(`[recovery] ${RECOVERY_STARTUP_BEGIN_COMMAND} answered an unknown shape`)
+  tauriLog.warn(`${RECOVERY_STARTUP_BEGIN_COMMAND} answered an unknown shape`)
   return holdEverything()
 }
 

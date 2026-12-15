@@ -91,7 +91,16 @@ export function installDesktopNetworkRuntime(
   if (installed) return
   installed = true
 
-  deps.setWebSearchAdapters({ proxyFetch: deps.proxyFetch })
+  const searchLog = loggers.search
+  deps.setWebSearchAdapters({
+    proxyFetch: deps.proxyFetch,
+    logger: {
+      debug: (message, data) => searchLog.debug(message, data),
+      info: (message, data) => searchLog.info(message, data),
+      warn: (message, data) => searchLog.warn(message, data),
+      error: (message, error, data) => searchLog.error(message, error, data),
+    },
+  })
   deps.setRagAdapters({
     logger: {
       debug: (message, data) => log.debug(message, data),

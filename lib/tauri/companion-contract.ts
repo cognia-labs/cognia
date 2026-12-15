@@ -17,6 +17,9 @@
  */
 
 import { COMPANION_CONTRACT_VERSION } from "./command-descriptors"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 export type HostContractVerdict =
   | { state: "unknown" }
@@ -149,7 +152,7 @@ export function recordHostBrain(deviceId: string, value: unknown): HostBrainRefu
       try {
         listener(deviceId, refusal)
       } catch (error) {
-        console.warn("companion-contract: brain listener threw", error)
+        tauriLog.warn("companion-contract: brain listener threw", { error })
       }
     }
   }
@@ -210,7 +213,7 @@ export function recordHostContract(
       try {
         listener(deviceId, verdict)
       } catch (error) {
-        console.warn("companion-contract: listener threw", error)
+        tauriLog.warn("companion-contract: listener threw", { error })
       }
     }
   }

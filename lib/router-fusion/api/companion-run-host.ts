@@ -79,6 +79,9 @@ import {
   type RunSnapshotRead,
 } from "./run-api"
 import { runApiDeps, type RunTranscriptMode } from "./run-api-host"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 /** The modes a companion may ask for explicitly: fusion work, never a direct turn. */
 export const COMPANION_RUN_MODES = ["cascade", "panel"] as const
@@ -367,7 +370,7 @@ async function appendCompanionMessage(
       ] as never,
     })
   } catch (error) {
-    console.warn("[router-fusion] a companion run's message could not be appended", error)
+    routerFusionLog.warn("a companion run's message could not be appended", { error })
   }
 }
 

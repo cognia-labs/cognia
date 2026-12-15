@@ -7,7 +7,15 @@
  */
 
 jest.mock("./index", () => ({
-  loggers: { app: { error: jest.fn(), fatal: jest.fn(), warn: jest.fn() } },
+  loggers: {
+    app: {
+      debug: jest.fn(),
+      info: jest.fn(),
+      error: jest.fn(),
+      fatal: jest.fn(),
+      warn: jest.fn(),
+    },
+  },
 }))
 jest.mock("./sampling", () => ({
   logSampler: { checkDedupe: jest.fn(() => ({ shouldLog: true })) },
@@ -22,6 +30,8 @@ import { loggers } from "./index"
 import { logSampler } from "./sampling"
 
 const appLogger = loggers.app as unknown as {
+  debug: jest.Mock
+  info: jest.Mock
   error: jest.Mock
   fatal: jest.Mock
   warn: jest.Mock
@@ -60,6 +70,8 @@ class FakeTarget {
 
 beforeEach(() => {
   resetGlobalErrorHandlersForTest()
+  appLogger.debug.mockReset()
+  appLogger.info.mockReset()
   appLogger.error.mockReset()
   appLogger.fatal.mockReset()
   appLogger.warn.mockReset()
@@ -118,7 +130,8 @@ describe("installGlobalErrorHandlers", () => {
     expect(stopImmediatePropagation).toHaveBeenCalledTimes(1)
     expect(appLogger.error).not.toHaveBeenCalled()
     expect(appLogger.fatal).not.toHaveBeenCalled()
-    expect(appLogger.warn).toHaveBeenCalledTimes(1)
+    expect(appLogger.debug).toHaveBeenCalledTimes(1)
+    expect(appLogger.warn).not.toHaveBeenCalled()
   })
 
   it("still reports a real NotAllowedError with an unrelated message", () => {
@@ -136,31 +149,34 @@ describe("installGlobalErrorHandlers", () => {
     expect(appLogger.warn).not.toHaveBeenCalled()
   })
 
-  it("downgrades resource-load failures to warn", () => {
+  it("downgrades resource-load failures to warn and strips query-string secrets from the URL", () => {
     const target = new FakeTarget()
     installGlobalErrorHandlers({ target })
 
-    const imgTarget = { tagName: "IMG", src: "https://x/y.png" }
+    const imgTarget = { tagName: "IMG", src: "https://x/y.png?token=secret-123&sig=abc#frag" }
     target.fire("error", { target: imgTarget })
 
     expect(appLogger.warn).toHaveBeenCalledTimes(1)
     expect(appLogger.fatal).not.toHaveBeenCalled()
     const [message] = appLogger.warn.mock.calls[0]
     expect(message).toContain("img")
+    expect(message).toContain("https://x/y.png")
+    expect(message).not.toContain("secret-123")
   })
 
   it.each([
     "ResizeObserver loop completed with undelivered notifications.",
     "ResizeObserver loop limit exceeded",
-  ])("downgrades the benign browser error %p to warn", (message) => {
+  ])("downgrades the benign browser error %p to debug", (message) => {
     const target = new FakeTarget()
     installGlobalErrorHandlers({ target })
 
     target.fire("error", { message, target })
 
     expect(appLogger.fatal).not.toHaveBeenCalled()
-    expect(appLogger.warn).toHaveBeenCalledTimes(1)
-    expect(appLogger.warn.mock.calls[0][0]).toContain("ResizeObserver")
+    expect(appLogger.warn).not.toHaveBeenCalled()
+    expect(appLogger.debug).toHaveBeenCalledTimes(1)
+    expect(appLogger.debug.mock.calls[0][0]).toContain("ResizeObserver")
   })
 
   it("still reports a real error whose message merely mentions ResizeObserver", () => {
@@ -367,5 +383,27 @@ describe('opaque cross-origin "Script error." folding', () => {
     expect(appLogger.fatal).toHaveBeenCalledTimes(2)
     expect(appLogger.error).not.toHaveBeenCalled()
     cleanup()
+  })
+})
+
+describe("installGlobalErrorHandlers — reference counting", () => {
+  it("keeps listeners active until the last overlapping installer disposes", () => {
+    const target = new FakeTarget()
+    const disposeA = installGlobalErrorHandlers({ target })
+    const disposeB = installGlobalErrorHandlers({ target })
+    // Listeners attached only once across overlapping installs.
+    expect(target.added).toHaveLength(2)
+
+    // Unmounting A (the first installer) must NOT remove listeners while B is active.
+    disposeA()
+    disposeA() // double-dispose is idempotent
+    expect(target.removed).toHaveLength(0)
+
+    target.fire("error", { error: new Error("still captured"), message: "still captured", target })
+    expect(appLogger.fatal).toHaveBeenCalledTimes(1)
+
+    // Only when B also disposes are the listeners torn down.
+    disposeB()
+    expect(target.removed).toHaveLength(2)
   })
 })

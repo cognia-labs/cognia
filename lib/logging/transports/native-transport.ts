@@ -1,8 +1,9 @@
-import type {
-  LogLevel,
-  StructuredLogEntry,
-  Transport,
-  TransportHealthSnapshot,
+import {
+  LEVEL_PRIORITY,
+  type LogLevel,
+  type StructuredLogEntry,
+  type Transport,
+  type TransportHealthSnapshot,
 } from "@/types/logging"
 import {
   forwardPlatformLoggingEntries,
@@ -27,15 +28,6 @@ const DEFAULT_OPTIONS: Required<NativeTransportOptions> = {
   batchSize: 10,
   flushInterval: 2000,
   maxQueueSize: 1000,
-}
-
-const LEVEL_PRIORITY: Record<LogLevel, number> = {
-  trace: 0,
-  debug: 1,
-  info: 2,
-  warn: 3,
-  error: 4,
-  fatal: 5,
 }
 
 export class NativeTransport implements Transport {
@@ -72,13 +64,25 @@ export class NativeTransport implements Transport {
       return
     }
 
+    // Skip native-origin entries echoed back through `log://log` so Rust
+    // warn/error records are not written to OSLog/EventLog/journald twice.
+    if (entry.origin === "tauri") {
+      return
+    }
+
     this.buffer.push(entry)
     this.enforceQueueBound()
     this.updateHealth({
       queueDepth: this.buffer.length,
     })
 
-    if (this.buffer.length >= this.options.batchSize) {
+    // Flush error/fatal immediately per ADR-0102 durability rules so terminal
+    // errors survive a crash or window close before the batch timer fires.
+    if (
+      this.buffer.length >= this.options.batchSize ||
+      entry.level === "error" ||
+      entry.level === "fatal"
+    ) {
       void this.flush()
     }
   }
@@ -203,6 +207,27 @@ function normalizeEntryData(entry: StructuredLogEntry): Record<string, unknown> 
   }
   if (entry.origin) {
     data.origin = entry.origin
+  }
+  if (entry.code) {
+    data.code = entry.code
+  }
+  if (entry.workflowId) {
+    data.workflowId = entry.workflowId
+  }
+  if (entry.stepId) {
+    data.stepId = entry.stepId
+  }
+  if (entry.eventId) {
+    data.eventId = entry.eventId
+  }
+  if (entry.phase) {
+    data.phase = entry.phase
+  }
+  if (entry.attempt !== undefined) {
+    data.attempt = entry.attempt
+  }
+  if (entry.durationMs !== undefined) {
+    data.durationMs = entry.durationMs
   }
 
   return Object.keys(data).length > 0 ? data : undefined

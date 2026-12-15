@@ -19,6 +19,9 @@ import {
   subscribeBreaker,
   type SurfaceTripState,
 } from "./breaker"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export type PersistedTrips = Partial<Record<RouterFusionSurface, SurfaceTripState>>
 
@@ -47,7 +50,7 @@ export function startBreakerPersistence(deps: BreakerPersistenceDeps): () => voi
   const enqueue = (change: (trips: PersistedTrips) => PersistedTrips) => {
     writes = writes
       .then(() => deps.writeTrips(change({ ...(deps.readTrips() ?? {}) })))
-      .catch((error) => console.error("[router-fusion] could not persist the breaker state", error))
+      .catch((error) => routerFusionLog.error("could not persist the breaker state", error))
   }
   return subscribeBreaker((event) => {
     if (event.type === "tripped") {

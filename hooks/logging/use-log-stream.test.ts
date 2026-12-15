@@ -11,15 +11,26 @@ const onLogsUpdatedMock = jest.fn(
       undefined
 )
 
+const constructedCount = jest.fn()
+const fakeTransportInstance = {
+  getLogs: (filter: unknown) => getLogsMock(filter),
+  clear: () => clearMock(),
+  getStats: jest.fn(async () => ({ byModule: { foo: 1 } })),
+}
+
 jest.mock("@cognia/logging", () => {
   class FakeIndexedDBTransport {
     static onLogsUpdated = (...args: unknown[]) => onLogsUpdatedMock(...args)
+    constructor() {
+      constructedCount()
+    }
     getLogs = (filter: unknown) => getLogsMock(filter)
     clear = () => clearMock()
     getStats = jest.fn(async () => ({ byModule: { foo: 1 } }))
   }
   return {
     IndexedDBTransport: FakeIndexedDBTransport,
+    getTransport: (name: string) => (name === "indexeddb" ? fakeTransportInstance : undefined),
     getRegisteredModules: () => ["alpha", "beta"],
   }
 })
@@ -55,6 +66,13 @@ const sampleEntry = (
 })
 
 describe("useLogStream", () => {
+  it("reuses the registered IndexedDB transport instead of constructing a duplicate instance at import", async () => {
+    getLogsMock.mockResolvedValueOnce([sampleEntry()])
+    const { result } = renderHook(() => useLogStream())
+    await waitFor(() => expect(result.current.logs).toHaveLength(1))
+    expect(constructedCount).not.toHaveBeenCalled()
+  })
+
   it("loads the initial logs", async () => {
     getLogsMock.mockResolvedValueOnce([sampleEntry()])
     const { result } = renderHook(() => useLogStream())

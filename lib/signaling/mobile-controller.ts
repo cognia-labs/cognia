@@ -52,6 +52,9 @@ import {
 } from "@/lib/credentials/turn-provisioning-cache"
 import { DEFAULT_SIGNALING_URL, DEFAULT_STUN_SERVERS } from "@/lib/signaling/types"
 import type { AppSettings } from "@cognia/agent-config-types"
+import { loggers } from "@cognia/logging"
+
+const signalingLog = loggers.network.child("signaling")
 
 /**
  * Minimum spacing between two automatic WebRTC re-upgrade attempts driven by
@@ -244,7 +247,9 @@ export function installCompanionSignalingController(
         onRefresh: (iceServers) => {
           if (generation !== providerGeneration || !lastSettings) return
           void applyCurrentSettings(lastSettings, iceServers).catch((err) => {
-            console.warn("mobile-signaling-controller: provisioner re-push failed", err)
+            signalingLog.warn("mobile-signaling-controller: provisioner re-push failed", {
+              error: err,
+            })
           })
         },
       })
@@ -382,7 +387,7 @@ export function installCompanionSignalingController(
   const runEndpointRefresh = (): void => {
     if (disposed) return
     void refreshEndpoints({ isCurrent: () => !disposed }).catch((err) => {
-      console.warn("mobile-signaling-controller: endpoint refresh failed", err)
+      signalingLog.warn("mobile-signaling-controller: endpoint refresh failed", { error: err })
     })
   }
   const detachConnectionState = tx.onConnectionStateChange((state) => {
@@ -403,11 +408,11 @@ export function installCompanionSignalingController(
       if (disposed) return
       manageProvisioner(settings)
       void applyCurrentSettings(settings, provisioner?.current() ?? []).catch((err) => {
-        console.warn("mobile-signaling-controller: applySettings failed", err)
+        signalingLog.warn("mobile-signaling-controller: applySettings failed", { error: err })
       })
     },
     error: (err) => {
-      console.warn("mobile-signaling-controller: settings query error", err)
+      signalingLog.warn("mobile-signaling-controller: settings query error", { error: err })
     },
   })
 
@@ -434,7 +439,7 @@ export function installCompanionSignalingController(
       manageProvisioner(settings)
       await applyCurrentSettings(settings, provisioner?.current() ?? [])
     } catch (err) {
-      console.warn("mobile-signaling-controller: re-upgrade failed", err)
+      signalingLog.warn("mobile-signaling-controller: re-upgrade failed", { error: err })
     }
   }
 

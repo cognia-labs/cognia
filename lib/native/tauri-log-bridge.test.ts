@@ -118,10 +118,39 @@ describe("initTauriLogBridge", () => {
       },
     })
 
-    expect(setTraceIdMock).toHaveBeenCalledWith("trace-1")
-    expect(clearTraceIdMock).toHaveBeenCalled()
+    expect(setTraceIdMock).not.toHaveBeenCalled()
+    expect(clearTraceIdMock).not.toHaveBeenCalled()
     expect(childMock).toHaveBeenCalledWith("module:sub")
-    expect(nativeChildLoggerStub.info).toHaveBeenCalledWith("hello", expect.any(Object))
+    expect(nativeChildLoggerStub.info).toHaveBeenCalledWith(
+      "hello",
+      expect.objectContaining({ traceId: "trace-1", key: "val" })
+    )
+  })
+
+  it("decodes real tauri-plugin-log numeric levels (1..5) and embedded desktop target", () => {
+    forwardTauriLog({
+      level: 4,
+      message: "[2026-07-11][01:00:00][app_lib::startup][WARN] disk space low",
+    })
+    expect(childMock).toHaveBeenCalledWith("startup")
+    expect(nativeChildLoggerStub.warn).toHaveBeenCalledWith(
+      "disk space low",
+      expect.objectContaining({
+        target: "app_lib::startup",
+        tauriTimestamp: "2026-07-11T01:00:00Z",
+      })
+    )
+
+    forwardTauriLog({
+      level: 5,
+      message: "[2026-07-11][01:05:00][cognia_sidecar::supervisor][ERROR] sidecar exited",
+    })
+    expect(childMock).toHaveBeenCalledWith("cognia_sidecar:supervisor")
+    expect(nativeChildLoggerStub.error).toHaveBeenCalledWith(
+      "sidecar exited",
+      undefined,
+      expect.objectContaining({ target: "cognia_sidecar::supervisor" })
+    )
   })
 
   it("is idempotent — does not re-register on repeat calls", async () => {

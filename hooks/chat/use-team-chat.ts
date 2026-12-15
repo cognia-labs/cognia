@@ -61,6 +61,9 @@ import { isCompanionShell } from "@/lib/chat/room/shell"
 import { isTauri } from "@/lib/tauri"
 import { isCapacitor } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /** Options for a team send. `sessionId` targets a background pane (defaults
  * to the active session). See `RoomSendOptions` for the rest. */
@@ -148,7 +151,7 @@ export function useTeamChat() {
         else unlisten = u
       })
       .catch((err) => {
-        console.error("listen team events failed", err)
+        chatLog.error("listen team events failed", err)
       })
 
     return () => {
@@ -275,7 +278,7 @@ export function useTeamChat() {
         // After it the user's turn is in the room, and the runner has already
         // put the failure on the room as a diagnostic.
         if (!accepted) throw err
-        console.error("team turn failed after admission", err)
+        chatLog.error("team turn failed after admission", err)
       }
       return accepted
     },
@@ -324,12 +327,12 @@ export function useTeamChat() {
           .then((count) => {
             if (count > 0) toast.info(tSteer("restoredOnStop", { count }))
           })
-          .catch((error) => console.error("steer put-back on stop failed", error))
+          .catch((error) => chatLog.error("steer put-back on stop failed", error))
       }
       if (engine.projector) {
         engine.projector.markStopped(sessionId)
         putBack()
-        await stopRoomTurn(sessionId).catch((err) => console.error("room_stop failed", err))
+        await stopRoomTurn(sessionId).catch((err) => chatLog.error("room_stop failed", err))
         return
       }
       const stopping = engine.runner.stop(sessionId)
@@ -347,7 +350,7 @@ export function useTeamChat() {
       if (engine.projector) {
         const queued = useChatStore.getState().sessions[sessionId]?.steerQueue ?? []
         if (queued.length === 0) return
-        await stopRoomTurn(sessionId).catch((err) => console.error("room_stop failed", err))
+        await stopRoomTurn(sessionId).catch((err) => chatLog.error("room_stop failed", err))
         drainSteerInto(sessionId)
         return
       }

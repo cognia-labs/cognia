@@ -19,7 +19,10 @@
  *     connection closes (clean exit or transport failure).
  */
 
+import { loggers } from "@cognia/logging"
 import type { TerminalErrorCode } from "./protocol"
+
+const terminalLog = loggers.shell.child("terminal")
 import type {
   IntegrationEvent,
   SessionInfo,
@@ -145,6 +148,28 @@ export abstract class BaseTerminalSession {
     return new TextDecoder().decode(bytes)
   }
 
+  private readonly listenerErrorRate = new Map<string, { lastAt: number; suppressed: number }>()
+
+  /**
+   * Rate-limited structured warning for throwing terminal listeners so a
+   * faulty data/integration listener cannot flood logs on every PTY chunk.
+   */
+  protected logListenerError(kind: string, err: unknown): void {
+    const now = Date.now()
+    const state = this.listenerErrorRate.get(kind)
+    if (state && now - state.lastAt < 1000) {
+      state.suppressed += 1
+      return
+    }
+    const suppressed = state?.suppressed ?? 0
+    this.listenerErrorRate.set(kind, { lastAt: now, suppressed: 0 })
+    terminalLog.warn(`Terminal ${kind} threw.`, {
+      terminalId: this.info.id,
+      error: err instanceof Error ? err.message : String(err),
+      ...(suppressed > 0 ? { suppressedCount: suppressed } : {}),
+    })
+  }
+
   // ── Subscriber API ────────────────────────────────────────────────
 
   onData(listener: DataListener): () => void {
@@ -163,7 +188,7 @@ export abstract class BaseTerminalSession {
         try {
           listener(chunk)
         } catch (err) {
-          console.warn(`terminal-session(${this.info.id}): data listener threw on replay:`, err)
+          this.logListenerError("data listener (replay)", err)
         }
       }
     }
@@ -228,7 +253,7 @@ export abstract class BaseTerminalSession {
       try {
         listener(gap)
       } catch (err) {
-        console.warn(`terminal-session(${this.info.id}): replay-gap listener threw on replay:`, err)
+        this.logListenerError("replay-gap listener (replay)", err)
       }
     }
     return () => {
@@ -304,7 +329,7 @@ export abstract class BaseTerminalSession {
       try {
         tap(bytes)
       } catch (err) {
-        console.warn(`terminal-session(${this.info.id}): data tap threw:`, err)
+        this.logListenerError("data tap", err)
       }
     }
     if (this.dataListeners.size === 0) {
@@ -315,7 +340,7 @@ export abstract class BaseTerminalSession {
       try {
         listener(bytes)
       } catch (err) {
-        console.warn(`terminal-session(${this.info.id}): data listener threw:`, err)
+        this.logListenerError("data listener", err)
       }
     }
   }
@@ -369,7 +394,7 @@ export abstract class BaseTerminalSession {
       try {
         listener(event)
       } catch (err) {
-        console.warn(`terminal-session(${this.info.id}): integration listener threw:`, err)
+        this.logListenerError("integration listener", err)
       }
     }
   }
@@ -380,7 +405,7 @@ export abstract class BaseTerminalSession {
       try {
         listener(state)
       } catch (err) {
-        console.warn(`terminal-session(${this.info.id}): control listener threw:`, err)
+        this.logListenerError("control listener", err)
       }
     }
   }
@@ -419,7 +444,7 @@ export abstract class BaseTerminalSession {
       try {
         listener(this.info)
       } catch (err) {
-        console.warn(`terminal-session(${this.info.id}): info listener threw:`, err)
+        this.logListenerError("info listener", err)
       }
     }
   }
@@ -433,7 +458,7 @@ export abstract class BaseTerminalSession {
       try {
         listener(gap)
       } catch (err) {
-        console.warn(`terminal-session(${this.info.id}): replay-gap listener threw:`, err)
+        this.logListenerError("replay-gap listener", err)
       }
     }
   }
@@ -453,7 +478,7 @@ export abstract class BaseTerminalSession {
       try {
         listener(code)
       } catch (err) {
-        console.warn(`terminal-session(${this.info.id}): exit listener threw:`, err)
+        this.logListenerError("exit listener", err)
       }
     }
     this.exitListeners.clear()

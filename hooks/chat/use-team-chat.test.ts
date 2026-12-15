@@ -2306,7 +2306,11 @@ describe("useTeamChat — error path branches", () => {
     await flush()
     await new Promise<void>((r) => setTimeout(r, 10))
 
-    expect(spy).toHaveBeenCalledWith("listen team events failed", expect.any(Error))
+    expect(spy).toHaveBeenCalledWith(
+      expect.stringContaining("listen team events failed"),
+      expect.anything(),
+      expect.objectContaining({ errorName: "Error" })
+    )
     spy.mockRestore()
   })
 

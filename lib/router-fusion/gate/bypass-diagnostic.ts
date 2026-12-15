@@ -25,6 +25,9 @@ import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switche
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
 
 import type { RouterFusionInfrastructureError } from "./faults"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export type BypassTranslator = (key: string, values?: Record<string, unknown>) => string
 
@@ -78,8 +81,8 @@ export function createLedgerBypassReporter(
       counts.set(bypass.surface, count)
       if (announced.has(bypass.surface)) {
         // Already on screen for this session: count it, log it, stay quiet.
-        console.warn(
-          `[router-fusion] ${bypass.featureId} called on the original path, unledgered ` +
+        routerFusionLog.warn(
+          `${bypass.featureId} called on the original path, unledgered ` +
             `(${bypass.fault.code}; ${count} on ${bypass.surface} this session)`
         )
         return
@@ -129,6 +132,6 @@ const sessionReporter = createLedgerBypassReporter()
  */
 export function reportLedgerBypass(bypass: LedgerBypass): void {
   void sessionReporter.report(bypass).catch((error: unknown) => {
-    console.error("[router-fusion] the unledgered-call notice could not be raised", error)
+    routerFusionLog.error("the unledgered-call notice could not be raised", error)
   })
 }

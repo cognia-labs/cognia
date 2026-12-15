@@ -142,18 +142,24 @@ struct Cli {
 enum CliCommand {
     /// Manage organization model credentials through the running Host.
     OrgCredentials {
-        #[command(subcommand)] command: org_admin::CredentialsCommand,
-        #[arg(long, global = true)] port: Option<u16>,
+        #[command(subcommand)]
+        command: org_admin::CredentialsCommand,
+        #[arg(long, global = true)]
+        port: Option<u16>,
     },
     /// Inspect member monthly usage and manage organization token caps.
     OrgUsage {
-        #[command(subcommand)] command: org_admin::OrgUsageCommand,
-        #[arg(long, global = true)] port: Option<u16>,
+        #[command(subcommand)]
+        command: org_admin::OrgUsageCommand,
+        #[arg(long, global = true)]
+        port: Option<u16>,
     },
     /// Manage the organization's bundled-agent allowlist.
     OrgAgents {
-        #[command(subcommand)] command: org_admin::AgentsCommand,
-        #[arg(long, global = true)] port: Option<u16>,
+        #[command(subcommand)]
+        command: org_admin::AgentsCommand,
+        #[arg(long, global = true)]
+        port: Option<u16>,
     },
     /// Inspect or irreversibly purge person data through the running Host.
     Persons {
@@ -392,7 +398,12 @@ enum CliCommand {
 #[derive(Debug, Subcommand)]
 enum PersonsCommand {
     List,
-    Purge { #[arg(long)] org: String, #[arg(long)] user: String },
+    Purge {
+        #[arg(long)]
+        org: String,
+        #[arg(long)]
+        user: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -706,19 +717,39 @@ fn spawn_headless_push_triggers(shared: cognia_companion::SharedState) {
             if let Some(account) = frame.partition_account_id.as_deref() {
                 // A partition event is never a Host broadcast: it wakes only
                 // the person's own devices, whatever its destination says.
-                if !cognia_companion::push::is_partition_account_id(account) { continue; }
+                if !cognia_companion::push::is_partition_account_id(account) {
+                    continue;
+                }
                 let registry = shared.push_tokens.for_account(account);
                 let devices = cognia_companion::person_partition::push_devices(&frame, &registry);
-                if devices.is_empty() { continue; }
+                if devices.is_empty() {
+                    continue;
+                }
                 let data = frame.payload.as_object().cloned().unwrap_or_default();
                 let payload = cognia_companion::push::PushPayload {
-                    title: Some("cognia".into()), body: Some(cognia_companion::push_triggers::push_body_for_channel(channel, &data)),
+                    title: Some("cognia".into()),
+                    body: Some(cognia_companion::push_triggers::push_body_for_channel(
+                        channel, &data,
+                    )),
                     data: cognia_companion::push_triggers::push_data_for_channel(channel, &data),
                 };
-                for provider in [cognia_companion::push::PushProvider::Fcm, cognia_companion::push::PushProvider::Apns, cognia_companion::push::PushProvider::Hms] {
-                    if let Some(dispatcher) = cognia_companion::push_dispatchers().for_provider(provider) {
-                        registry.broadcast_to_offline_targets(provider, &payload, dispatcher.as_ref(), Some(&devices),
-                            &cognia_companion::device_lifecycle::LifecyclePushEligibility).await;
+                for provider in [
+                    cognia_companion::push::PushProvider::Fcm,
+                    cognia_companion::push::PushProvider::Apns,
+                    cognia_companion::push::PushProvider::Hms,
+                ] {
+                    if let Some(dispatcher) =
+                        cognia_companion::push_dispatchers().for_provider(provider)
+                    {
+                        registry
+                            .broadcast_to_offline_targets(
+                                provider,
+                                &payload,
+                                dispatcher.as_ref(),
+                                Some(&devices),
+                                &cognia_companion::device_lifecycle::LifecyclePushEligibility,
+                            )
+                            .await;
                     }
                 }
                 continue;
@@ -1253,43 +1284,82 @@ impl log::Log for StderrLogger {
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
             let time = chrono::Local::now().format("%H:%M:%S%.3f").to_string();
+            let raw_message = cognia_observability::redact_text(&record.args().to_string());
+            let target = record.target();
+            let rendered = if target.is_empty() || raw_message.starts_with('[') {
+                raw_message
+            } else {
+                format!("[{target}] {raw_message}")
+            };
             eprintln!(
                 "{}",
                 format_log_line(
                     &time,
                     record.level(),
-                    &record.args().to_string(),
+                    &rendered,
                     *STDERR_COLOR.get().unwrap_or(&false),
                 )
             );
+            // Mirror `log::*` records into `cognia-structured.log` under the
+            // shared per-target level filter + rotation + redaction writer.
+            cognia_observability::logging::tracing_setup::record_log_record(record);
         }
     }
 
     fn flush(&self) {}
 }
 
-fn init_logger() {
+/// Resolve the server log level across the canonical `COGNIA_LOG_LEVEL` and
+/// legacy `COGNIA_LOG` / `RUST_LOG` environment variables (case-insensitive).
+fn resolve_server_log_level(
+    var: impl Fn(&str) -> Option<String>,
+) -> (log::LevelFilter, Option<String>) {
+    for name in ["COGNIA_LOG_LEVEL", "COGNIA_LOG", "RUST_LOG"] {
+        let Some(raw) = var(name) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        return match trimmed.to_ascii_lowercase().as_str() {
+            "off" => (log::LevelFilter::Off, None),
+            "error" | "fatal" => (log::LevelFilter::Error, None),
+            "warn" | "warning" => (log::LevelFilter::Warn, None),
+            "info" => (log::LevelFilter::Info, None),
+            "debug" => (log::LevelFilter::Debug, None),
+            "trace" => (log::LevelFilter::Trace, None),
+            _ => (
+                log::LevelFilter::Info,
+                Some(format!(
+                    "Unrecognized {name}={trimmed:?}; falling back to 'info'. Valid values: off, error, warn, info, debug, trace."
+                )),
+            ),
+        };
+    }
+    (log::LevelFilter::Info, None)
+}
+
+fn init_logger() -> log::LevelFilter {
     use std::io::IsTerminal;
 
     let _ = STDERR_COLOR.set(color_enabled(
         |name| std::env::var(name).ok(),
         std::io::stderr().is_terminal(),
     ));
-    let level = match std::env::var("COGNIA_LOG").as_deref() {
-        Ok("error") => log::LevelFilter::Error,
-        Ok("warn") => log::LevelFilter::Warn,
-        Ok("debug") => log::LevelFilter::Debug,
-        Ok("trace") => log::LevelFilter::Trace,
-        _ => log::LevelFilter::Info,
-    };
+    let (level, warning) = resolve_server_log_level(|name| std::env::var(name).ok());
     if log::set_logger(&STDERR_LOGGER).is_ok() {
         log::set_max_level(level);
     }
+    if let Some(warning) = warning {
+        eprintln!("[cognia-server] {warning}");
+    }
+    level
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    init_logger();
+    let configured_level = init_logger();
     // Installed once, before any TLS connector is built: `reqwest` resolves the
     // process-wide provider at `Client` construction — and
     // `init_structured_tracing` builds one (the OTLP exporter under
@@ -1299,6 +1369,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "a rustls crypto provider was already installed")?;
     if !cognia_observability::logging::tracing_setup::init() {
         log::warn!("headless structured tracing subscriber was not installed");
+    } else if let Some(level_name) = match configured_level {
+        log::LevelFilter::Trace => Some("trace"),
+        log::LevelFilter::Debug => Some("debug"),
+        log::LevelFilter::Info => Some("info"),
+        log::LevelFilter::Warn => Some("warn"),
+        log::LevelFilter::Error => Some("error"),
+        log::LevelFilter::Off => None,
+    } {
+        let _ = cognia_observability::logging::tracing_setup::set_levels(
+            Vec::new(),
+            Some(level_name.to_string()),
+        );
     }
     // Headless deployments do not consume desktop Dexie settings. The policy
     // comes from the container's HTTPS_PROXY / NO_PROXY, the way every other
@@ -2417,17 +2499,28 @@ async fn run_persons(command: PersonsCommand, port: u16) -> Result<(), Box<dyn s
     let (token, _) = cognia_companion::jwt::issue_service_jwt(&signing_secret, &tenant)?;
     // Match pairing's authenticated loopback client: the signing secret
     // establishes Host identity; bypass the deployment's public proxy.
-    let client = reqwest::Client::builder().danger_accept_invalid_certs(true).no_proxy()
-        .timeout(std::time::Duration::from_secs(120)).build()?;
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()?;
     let base = format!("https://127.0.0.1:{port}/internal/persons");
     let response = match command {
         PersonsCommand::List => client.get(base).bearer_auth(token).send().await?,
-        PersonsCommand::Purge { org, user } => client.post(format!("{base}/purge")).bearer_auth(token)
-            .json(&serde_json::json!({ "org": org, "user": user })).send().await?,
+        PersonsCommand::Purge { org, user } => {
+            client
+                .post(format!("{base}/purge"))
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "org": org, "user": user }))
+                .send()
+                .await?
+        }
     };
     let status = response.status();
     let body: serde_json::Value = response.json().await?;
-    if !status.is_success() { return Err(format!("persons: {status}: {body}").into()); }
+    if !status.is_success() {
+        return Err(format!("persons: {status}: {body}").into());
+    }
     println!("{}", serde_json::to_string_pretty(&body)?);
     Ok(())
 }
@@ -2705,7 +2798,10 @@ fn boot_host_update(
             // before outcome persistence failed, exit so the service manager
             // boots the rolled-back version instead of serving the broken one
             // (matches `supervise_trial` in cognia-companion, HU-15).
-            if let Some(target) = current.as_deref().filter(|v| *v != install.version.as_str()) {
+            if let Some(target) = current
+                .as_deref()
+                .filter(|v| *v != install.version.as_str())
+            {
                 return Err(format!(
                     "host update: boot recovery failed after repointing current to {target} ({error}); restarting into it"
                 ));
@@ -2782,7 +2878,9 @@ fn configured_exec_backend(
 ) -> Result<Arc<dyn cognia_external_agent::exec_backend::ExecBackend>, String> {
     if execution == cognia_sandbox_pool::boot::ExecutionSetting::Disabled {
         // No process manager or runtime configuration exists on this path.
-        Ok(Arc::new(cognia_external_agent::exec_backend::DisabledExecBackend))
+        Ok(Arc::new(
+            cognia_external_agent::exec_backend::DisabledExecBackend,
+        ))
     } else {
         exec_backend_from_env(
             deployment_id,
@@ -2814,9 +2912,12 @@ async fn run_serve(
     let execution_setting = match std::env::var("COGNIA_EXECUTION") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => return Err("COGNIA_EXECUTION must be enabled or disabled (invalid Unicode)".into()),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("COGNIA_EXECUTION must be enabled or disabled (invalid Unicode)".into())
+        }
     };
-    let execution = cognia_sandbox_pool::boot::ExecutionSetting::parse(execution_setting.as_deref())?;
+    let execution =
+        cognia_sandbox_pool::boot::ExecutionSetting::parse(execution_setting.as_deref())?;
     let host_install = detect_host_install();
     let host_update_trial = boot_host_update(&host_install)?;
     let (restart_for_update, mut restart_requested) = tokio::sync::watch::channel(false);
@@ -3002,14 +3103,13 @@ async fn run_serve(
         .map_err(|e| format!("deployment id: {e}"))?;
     log::info!("deployment id: {deployment_id}");
     let release_dir = resolve_managed_desktop_release_dir();
-    if let Err(error) =
-        cognia_companion_rpc::managed_desktops::install(
-            &data_dir,
-            Some(release_dir.as_path()),
-            &deployment_id,
-            Some(managed_desktop_events(Arc::clone(&shared.event_bus))),
-        )
-        .await
+    if let Err(error) = cognia_companion_rpc::managed_desktops::install(
+        &data_dir,
+        Some(release_dir.as_path()),
+        &deployment_id,
+        Some(managed_desktop_events(Arc::clone(&shared.event_bus))),
+    )
+    .await
     {
         log::warn!("managed desktops unavailable: {}", error.code);
     }
@@ -3020,11 +3120,15 @@ async fn run_serve(
     // enable it and cannot get a sandbox is refused here rather than served by
     // the legacy runner it asked to stop using.
     let pool = cognia_sandbox_pool::boot::install_for_deployment(
-        exec, &data_dir, &deployment_id,
-        cognia_companion::deployment::deployment_mode() == cognia_companion::deployment::DeploymentMode::MultiTenant,
+        exec,
+        &data_dir,
+        &deployment_id,
+        cognia_companion::deployment::deployment_mode()
+            == cognia_companion::deployment::DeploymentMode::MultiTenant,
         execution_setting.as_deref(),
-    ).await
-        .map_err(|e| format!("sandbox pool: {e}"))?;
+    )
+    .await
+    .map_err(|e| format!("sandbox pool: {e}"))?;
     let exec = pool.backend;
     cognia_companion_rpc::managed_desktop_results::install_task_cleanup_backend(exec.clone());
     // The companion API serves the catalog, the approvals and the driver
@@ -3407,7 +3511,9 @@ async fn run_serve(
                 tls_material.fingerprint_sha256.clone(),
                 Some(tls_material.cert_pem_path.clone()),
             );
-            if cognia_companion::deployment::deployment_mode() == cognia_companion::deployment::DeploymentMode::MultiTenant {
+            if cognia_companion::deployment::deployment_mode()
+                == cognia_companion::deployment::DeploymentMode::MultiTenant
+            {
                 match cognia_server::persons::Fleet::new(config.clone(), Arc::clone(&shared)) {
                     Ok(fleet) => {
                         cognia_companion::person_partition::install(Some(fleet.clone()));
@@ -3417,7 +3523,9 @@ async fn run_serve(
                         fleet.resume_interrupted_purges();
                         person_fleet = Some(fleet);
                     }
-                    Err(error) => log::error!("person-brain fleet unavailable; Host data remains refused: {error}"),
+                    Err(error) => log::error!(
+                        "person-brain fleet unavailable; Host data remains refused: {error}"
+                    ),
                 }
                 // ADR-0253 §2–§3: re-check everyone this Host acts for every
                 // 30 seconds, and follow the plane's standing changes.
@@ -3576,7 +3684,9 @@ async fn run_serve(
                 })
                 .await;
             if browser_drained.is_err() {
-                log::warn!("companion browser listener drain exceeded 30 seconds; forcing shutdown");
+                log::warn!(
+                    "companion browser listener drain exceeded 30 seconds; forcing shutdown"
+                );
             }
         }
         let mut terminated = handle.terminated.clone();
@@ -3597,20 +3707,49 @@ async fn run_serve(
 mod tests {
     #[test]
     fn p6d_person_workspace_quota_is_validated_before_runtime_installation() {
-        assert!(cognia_external_agent::person_workspace::person_workspace_max_bytes_from(Some("invalid")).is_err());
+        assert!(
+            cognia_external_agent::person_workspace::person_workspace_max_bytes_from(Some(
+                "invalid"
+            ))
+            .is_err()
+        );
         let source = include_str!("main.rs");
         let serve = &source[source.find("async fn run_serve(").unwrap()..];
-        assert!(serve.find("person_workspace_max_bytes()?").unwrap() < serve.find("install_for_deployment").unwrap());
+        assert!(
+            serve.find("person_workspace_max_bytes()?").unwrap()
+                < serve.find("install_for_deployment").unwrap()
+        );
     }
 
     #[test]
     fn p5_persons_cli_has_explicit_identity_and_port_selection() {
         use super::PersonsCommand;
         let list = Cli::try_parse_from(["cognia-server", "persons", "list"]).unwrap();
-        assert!(matches!(list.command, CliCommand::Persons { command: PersonsCommand::List, .. }));
-        let purge = Cli::try_parse_from(["cognia-server", "persons", "--port", "27891", "purge", "--org", "org_a", "--user", "usr_a"]).unwrap();
-        assert!(matches!(purge.command, CliCommand::Persons { command: PersonsCommand::Purge { org, user }, port: Some(27891) } if org == "org_a" && user == "usr_a"));
-        assert!(Cli::try_parse_from(["cognia-server", "persons", "purge", "--org", "org_a"]).is_err());
+        assert!(matches!(
+            list.command,
+            CliCommand::Persons {
+                command: PersonsCommand::List,
+                ..
+            }
+        ));
+        let purge = Cli::try_parse_from([
+            "cognia-server",
+            "persons",
+            "--port",
+            "27891",
+            "purge",
+            "--org",
+            "org_a",
+            "--user",
+            "usr_a",
+        ])
+        .unwrap();
+        assert!(
+            matches!(purge.command, CliCommand::Persons { command: PersonsCommand::Purge { org, user }, port: Some(27891) } if org == "org_a" && user == "usr_a")
+        );
+        assert!(
+            Cli::try_parse_from(["cognia-server", "persons", "purge", "--org", "org_a"]).is_err()
+        );
     }
 
     #[test]
@@ -3635,13 +3774,20 @@ mod tests {
 
     #[tokio::test]
     async fn control_plane_boot_selects_a_refusing_backend_without_runtime_configuration() {
-        let backend = super::configured_exec_backend(cognia_sandbox_pool::boot::ExecutionSetting::Disabled, "control-plane").unwrap();
+        let backend = super::configured_exec_backend(
+            cognia_sandbox_pool::boot::ExecutionSetting::Disabled,
+            "control-plane",
+        )
+        .unwrap();
         assert_eq!(backend.kind(), "disabled");
         assert!(backend.list().await.is_empty());
         assert!(backend.status("unknown").await.is_none());
         assert!(backend.reap_orphans().await.unwrap().is_empty());
         backend.kill_all().await.unwrap();
-        assert_eq!(backend.send("unknown", "run").await.unwrap_err(), "execution_isolation_unavailable");
+        assert_eq!(
+            backend.send("unknown", "run").await.unwrap_err(),
+            "execution_isolation_unavailable"
+        );
     }
 
     #[test]
@@ -3712,6 +3858,26 @@ mod tests {
             env_of(&[("NO_COLOR", "1"), ("FORCE_COLOR", "1")]),
             true
         ));
+    }
+
+    #[test]
+    fn resolve_server_log_level_supports_unified_env_vars_case_insensitively_and_warns_on_invalid()
+    {
+        assert_eq!(
+            resolve_server_log_level(env_of(&[("COGNIA_LOG_LEVEL", "WARN")])),
+            (log::LevelFilter::Warn, None)
+        );
+        assert_eq!(
+            resolve_server_log_level(env_of(&[("COGNIA_LOG", "DEBUG")])),
+            (log::LevelFilter::Debug, None)
+        );
+        assert_eq!(
+            resolve_server_log_level(env_of(&[("RUST_LOG", "off")])),
+            (log::LevelFilter::Off, None)
+        );
+        let (lvl, warn) = resolve_server_log_level(env_of(&[("COGNIA_LOG_LEVEL", "loud")]));
+        assert_eq!(lvl, log::LevelFilter::Info);
+        assert!(warn.unwrap().contains("Valid values:"));
     }
 
     #[test]
@@ -4915,7 +5081,11 @@ mod tests {
         // directory so `point_current_at("1.4.0")` succeeds while `finish()`
         // fails to persist the outcome (HU-15).
         home.begin_switch("1.5.0", 1_000, 1, Vec::new()).unwrap();
-        let outcome_path = tmp.path().join("data").join("install").join("last-update.json");
+        let outcome_path = tmp
+            .path()
+            .join("data")
+            .join("install")
+            .join("last-update.json");
         std::fs::create_dir_all(&outcome_path).unwrap();
 
         let install = HostInstall {
@@ -4954,7 +5124,8 @@ mod tests {
             },
         )
         .unwrap();
-        home.begin_switch("1.5.0", 1_000, 60_000, Vec::new()).unwrap();
+        home.begin_switch("1.5.0", 1_000, 60_000, Vec::new())
+            .unwrap();
         // Remove both the previous version and the `current` symlink so
         // `current_version()` resolves to `None` and repointing fails.
         std::fs::remove_dir_all(home.version_dir("1.4.0")).unwrap();

@@ -73,6 +73,9 @@ import {
   type BeginLedgeredUtilityCallInput,
   type UtilityGrant,
 } from "../gate/utility-ledger"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 /** Stable feature id of the classification call, on its utility run and its request hash. */
 export const CLASSIFIER_FEATURE_ID = "router-fusion-classifier"
@@ -430,7 +433,7 @@ export function createRouteClassifier(
     } catch (error) {
       // No account database to key by: classify without a cache rather than
       // share one across accounts.
-      console.warn("[router-fusion] classifier cache unavailable", error)
+      routerFusionLog.warn("classifier cache unavailable", { error })
     }
     const common = {
       cache,

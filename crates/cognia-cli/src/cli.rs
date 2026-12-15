@@ -543,6 +543,13 @@ pub(crate) enum OutputFormat {
     Ndjson,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum LogFileKind {
+    #[default]
+    Structured,
+    Plain,
+}
+
 #[derive(Subcommand, Debug)]
 pub(crate) enum LogsCommand {
     /// Print the newest matching records; optionally keep following the file.
@@ -551,6 +558,8 @@ pub(crate) enum LogsCommand {
         follow: bool,
         #[arg(long, default_value_t = 100)]
         limit: usize,
+        #[arg(long, value_enum, default_value_t = LogFileKind::Structured)]
+        file: LogFileKind,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
         #[arg(long)]
@@ -568,6 +577,8 @@ pub(crate) enum LogsCommand {
         since_ms: Option<i64>,
         #[arg(long, default_value_t = 200)]
         limit: usize,
+        #[arg(long, value_enum, default_value_t = LogFileKind::Structured)]
+        file: LogFileKind,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
         #[arg(long)]
@@ -586,6 +597,8 @@ pub(crate) enum LogsCommand {
         out: PathBuf,
         #[arg(long, default_value_t = 50_000)]
         limit: usize,
+        #[arg(long, value_enum, default_value_t = LogFileKind::Structured)]
+        file: LogFileKind,
         #[arg(long)]
         log_dir: Option<PathBuf>,
         #[arg(long)]

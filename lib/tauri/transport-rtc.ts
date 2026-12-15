@@ -73,6 +73,9 @@ import {
   type RtcIceBody,
   type RtcOfferBody,
 } from "@/lib/signaling/types"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -906,7 +909,7 @@ export class TransportRtc {
         try {
           await this.handleSignalingEnvelope(envelope)
         } catch (err) {
-          console.warn("TransportRtc: signaling envelope handler threw", err)
+          tauriLog.warn("TransportRtc: signaling envelope handler threw", { error: err })
         }
       })
 
@@ -943,7 +946,7 @@ export class TransportRtc {
           // times out on its own and the carrier stays up; failing the whole
           // transport here would turn one throttled frame into a reconnect
           // storm across the DataChannel too.
-          console.warn(`TransportRtc: signaling error while open: ${code} ${message}`)
+          tauriLog.warn(`TransportRtc: signaling error while open: ${code} ${message}`)
           return
         }
         // Every server error code emitted during a relay — frame_too_large,
@@ -1122,7 +1125,7 @@ export class TransportRtc {
    * The next P2P attempt is scheduled on the reconnect backoff.
    */
   private abandonP2p(err: Error): void {
-    console.warn("TransportRtc: P2P unavailable, staying on the relay", err.message)
+    tauriLog.warn("TransportRtc: P2P unavailable, staying on the relay", { error: err.message })
     this.cancelIceRestart()
     this.cancelRecoveryTimers()
     if (this.negotiationTimer) {
@@ -1197,7 +1200,7 @@ export class TransportRtc {
       try {
         l(this.state)
       } catch (error) {
-        console.warn("TransportRtc: state listener threw", error)
+        tauriLog.warn("TransportRtc: state listener threw", { error })
       }
     }
   }
@@ -1364,7 +1367,7 @@ export class TransportRtc {
 
     void this.connect().catch((err) => {
       // Surface via state transitions; nothing else to do here.
-      console.warn("TransportRtc.reconnectNow: connect rejected", err)
+      tauriLog.warn("TransportRtc.reconnectNow: connect rejected", { error: err })
     })
     return "started"
   }
@@ -1687,7 +1690,7 @@ export class TransportRtc {
     try {
       report = await this.pc.getStats()
     } catch (err) {
-      console.warn("TransportRtc.getSelectedCandidateKind: getStats failed", err)
+      tauriLog.warn("TransportRtc.getSelectedCandidateKind: getStats failed", { error: err })
       return "unknown"
     }
     let selectedPair:
@@ -1833,7 +1836,7 @@ export class TransportRtc {
       if (this.pc !== pc || !event.candidate || !this.signaling) return
       const body: RtcIceBody = { candidate: event.candidate.toJSON() }
       void this.signaling.send("rtc:ice", body).catch((error) => {
-        console.warn("TransportRtc: failed to queue local ICE candidate", error)
+        tauriLog.warn("TransportRtc: failed to queue local ICE candidate", { error })
       })
     }
     pc.oniceconnectionstatechange = () => {
@@ -1946,7 +1949,7 @@ export class TransportRtc {
           await pc.addIceCandidate(body.candidate)
         } catch (err) {
           // Late candidates after ICE is complete throw; non-fatal.
-          console.warn("TransportRtc: addIceCandidate failed", err)
+          tauriLog.warn("TransportRtc: addIceCandidate failed", { error: err })
         }
         break
       }
@@ -1956,7 +1959,7 @@ export class TransportRtc {
           // The Host no longer has the peer connection this side tried to
           // ICE-restart (its `peer-left` teardown ran while we kept ours).
           // Nothing on this pc can be resumed: negotiate a new one.
-          console.warn("TransportRtc: Host has no peer to ICE-restart; renegotiating")
+          tauriLog.warn("TransportRtc: Host has no peer to ICE-restart; renegotiating")
           this.cancelIceRestart()
           if (this.state === "open") {
             this.handleMidSessionDisconnect()
@@ -1974,7 +1977,7 @@ export class TransportRtc {
       }
       case "rtc:offer":
         // We initiate offers; desktop should never re-offer for now.
-        console.warn("TransportRtc: unexpected rtc:offer from peer")
+        tauriLog.warn("TransportRtc: unexpected rtc:offer from peer")
         break
     }
   }
@@ -1988,7 +1991,7 @@ export class TransportRtc {
       try {
         await pc.addIceCandidate(entry.candidate)
       } catch (err) {
-        console.warn("TransportRtc: queued addIceCandidate failed", err)
+        tauriLog.warn("TransportRtc: queued addIceCandidate failed", { error: err })
       }
     }
   }
@@ -2019,7 +2022,7 @@ export class TransportRtc {
       try {
         bytes = base64UrlToBytes(body.b64)
       } catch {
-        console.warn("TransportRtc: dropped undecodable relay binary frame")
+        tauriLog.warn("TransportRtc: dropped undecodable relay binary frame")
         return
       }
       const copy = new ArrayBuffer(bytes.byteLength)
@@ -2049,7 +2052,7 @@ export class TransportRtc {
               })
             : signaling.sendBinaryData("binary", new Uint8Array(frame))
         void sendPromise.catch((error) => {
-          console.warn("TransportRtc: relay binary frame send failed", error)
+          tauriLog.warn("TransportRtc: relay binary frame send failed", { error })
         })
       } else {
         const body: DataBody =
@@ -2057,7 +2060,7 @@ export class TransportRtc {
             ? { text: frame }
             : { b64: bytesToBase64Url(new Uint8Array(frame)) }
         void signaling.send("data", body).catch((error) => {
-          console.warn("TransportRtc: relay frame send failed", error)
+          tauriLog.warn("TransportRtc: relay frame send failed", { error })
         })
       }
     }
@@ -2400,7 +2403,7 @@ export class TransportRtc {
    * retry P2P, or tear down and renegotiate.
    */
   private handleDeadDataChannel(dc: RTCDataChannel): void {
-    console.warn("TransportRtc: the Host stopped answering on the data channel; recovering")
+    tauriLog.warn("TransportRtc: the Host stopped answering on the data channel; recovering")
     this.stopLiveness()
     const lost = new RtcCarrierError("TransportRtc: the Host stopped answering on the data channel")
     for (const [id, pending] of this.pending) {
@@ -2453,7 +2456,7 @@ export class TransportRtc {
       const body: RtcOfferBody = { sdp: offer.sdp ?? "", iceRestart: true }
       await this.signaling.send("rtc:offer", body)
     } catch (err) {
-      console.warn("TransportRtc: ICE restart failed to start", err)
+      tauriLog.warn("TransportRtc: ICE restart failed to start", { error: err })
       this.cancelIceRestart()
       if (this.state === "open") this.handleMidSessionDisconnect()
     }
@@ -2552,7 +2555,7 @@ export class TransportRtc {
       this.reconnectTimer = null
       if (this.state !== "reconnecting") return
       void this.connect().catch((err) => {
-        console.warn("TransportRtc: scheduled reconnect rejected", err)
+        tauriLog.warn("TransportRtc: scheduled reconnect rejected", { error: err })
       })
     }, jitteredDelay)
   }
@@ -2574,7 +2577,7 @@ export class TransportRtc {
       if (reassembled.messageId) {
         this.sendRawFrame(encodeRtcChunkCancel(reassembled.messageId, "invalid_utf8"))
       }
-      console.warn("TransportRtc: dropped invalid/non-JSON DC frame")
+      tauriLog.warn("TransportRtc: dropped invalid/non-JSON DC frame")
       return
     }
     if (reassembled.messageId) {
@@ -2753,7 +2756,7 @@ export class TransportRtc {
             try {
               handler({ type: "resync_required", domains })
             } catch (error) {
-              console.warn("TransportRtc: resync handler threw", error)
+              tauriLog.warn("TransportRtc: resync handler threw", { error })
             }
           }
         }
@@ -2817,7 +2820,7 @@ export class TransportRtc {
         try {
           handler(ev.payload)
         } catch (error) {
-          console.warn("TransportRtc: event handler threw", error)
+          tauriLog.warn("TransportRtc: event handler threw", { error })
         }
       }
     }
@@ -2924,7 +2927,7 @@ export class TransportRtc {
       try {
         l(next)
       } catch (err) {
-        console.warn("TransportRtc: state listener threw", err)
+        tauriLog.warn("TransportRtc: state listener threw", { error: err })
       }
     }
   }

@@ -421,4 +421,41 @@ describe("IndexedDBTransport write failures", () => {
     })
     await transport.close()
   })
+
+  it("flushes error and fatal entries immediately even before bufferSize is reached", async () => {
+    const transport = new IndexedDBTransport({ bufferSize: 50, flushInterval: 60_000 })
+    await awaitInit(transport)
+    transport.log(makeEntry("err-1", "error", { code: "sync.failed", stack: "Error: boom" }))
+    await new Promise((r) => setTimeout(r, 20))
+    const byCode = await transport.getLogs({ search: "sync.failed" })
+    expect(byCode.map((e) => e.id)).toEqual(["err-1"])
+    const byStack = await transport.getLogs({ search: "boom" })
+    expect(byStack.map((e) => e.id)).toEqual(["err-1"])
+    await transport.close()
+  })
+
+  it("reports degraded health without unhandled rejection when IndexedDB fails to open", async () => {
+    const originalOpen = globalThis.indexedDB.open.bind(globalThis.indexedDB)
+    const errSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+    jest.spyOn(globalThis.indexedDB, "open").mockImplementationOnce(() => {
+      const req = {
+        error: new DOMException("blocked", "SecurityError"),
+        onerror: null as null | (() => void),
+        onsuccess: null as null | (() => void),
+        onupgradeneeded: null as null | (() => void),
+      }
+      queueMicrotask(() => req.onerror?.())
+      return req as unknown as IDBOpenDBRequest
+    })
+    const transport = new IndexedDBTransport({ bufferSize: 10, flushInterval: 60_000 })
+    try {
+      await new Promise((r) => setTimeout(r, 20))
+      expect(transport.getHealth().status).toBe("degraded")
+      expect(transport.getHealth().lastError).toContain("blocked")
+    } finally {
+      errSpy.mockRestore()
+      ;(globalThis.indexedDB as { open: typeof originalOpen }).open = originalOpen
+      await transport.close()
+    }
+  })
 })

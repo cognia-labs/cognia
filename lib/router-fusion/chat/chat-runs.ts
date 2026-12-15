@@ -37,6 +37,9 @@ import type { FusionLedgerStore } from "../db/ledger-store"
 import { drainFusionOutbox, type OutboxAppliers } from "../db/outbox"
 import type { FusionRunRow } from "../db/types"
 import { RouterFusionInfrastructureError, toInfrastructureFault } from "../gate/faults"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export const CHAT_RUN_LEASE_MS = 60_000
 
@@ -335,7 +338,7 @@ export async function recoverStaleFusionRuns(deps: ChatRunDeps): Promise<number>
   // (or whose drain failed) left effects pending that no later seal of that
   // run will ever carry across. Replay is idempotent by effect id.
   await drainFusionOutbox(store.db, deps.appliers, store.outboxContext()).catch((error) => {
-    console.warn("[router-fusion] outbox replay during recovery failed", error)
+    routerFusionLog.warn("outbox replay during recovery failed", { error })
   })
   return recovered
 }

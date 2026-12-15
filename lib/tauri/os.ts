@@ -11,6 +11,9 @@ import {
 } from "@tauri-apps/plugin-os"
 import { isMacOs, isLinuxOs } from "@/lib/platform/os"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 export interface OsInfo {
   platform: string
@@ -40,7 +43,7 @@ export async function getOsInfo(): Promise<OsInfo | null> {
     ])
     return { platform, osType, family, arch, version, hostname, locale }
   } catch (err) {
-    console.warn("getOsInfo failed", err)
+    tauriLog.warn("getOsInfo failed", { error: err })
     return null
   }
 }

@@ -286,8 +286,9 @@ it("handles parent-gone rejection and clears a previously displayed session", as
     rerender({ windowId: "b" })
     await waitFor(() =>
       expect(log).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ code: "aside_parent_gone" })
+        expect.stringContaining("Failed to ensure resource workbench session"),
+        expect.anything(),
+        expect.objectContaining({ errorName: expect.any(String) })
       )
     )
     expect(result.current).toBeNull()

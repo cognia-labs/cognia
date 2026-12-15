@@ -2888,9 +2888,10 @@ export class PluginManager {
         this.compatibilityRuntime.pythonVersion = runtime.version
       }
     } catch (error) {
-      // Pass a string: a bare Error renders as "{}" in the console
-      // transport's data slot, hiding the actual failure.
-      loggers.manager.error("Failed to initialize Python runtime:", String(error))
+      loggers.manager.error(
+        "Failed to initialize Python runtime; continuing without Python plugin support. Verify Python installation in Settings → Plugins.",
+        error
+      )
       // Continue without Python support
     }
   }
@@ -6567,8 +6568,9 @@ export class PluginManager {
       const verifier = getPluginSignatureVerifier()
       const config = verifier.getConfig()
       if (!config.requireSignatures) {
-        loggers.manager.debug(
-          `Signature verification skipped for ${pluginId} (backend unavailable)`
+        loggers.manager.warn(
+          `Signature verification skipped for ${pluginId}: verification backend unavailable; allowing load because requireSignatures is disabled.`,
+          { pluginId, error: error instanceof Error ? error.message : String(error) }
         )
         return true
       }

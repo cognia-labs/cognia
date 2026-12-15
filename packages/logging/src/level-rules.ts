@@ -1,10 +1,10 @@
 /**
  * Per-module log-level resolution.
  *
- * A module name is a `:`-separated hierarchy (e.g. `network:lark:handshake`,
- * produced by `logger.child(...)`). A rule set maps a module prefix to a minimum
- * level; the most specific (longest) matching prefix wins, otherwise the global
- * minimum level applies.
+ * Supports `:`, `.`, and `-` hierarchy separators (`network:lark:handshake`,
+ * `settings.search.provider`, `chat-branch`, `files.allowed-roots-sync`).
+ * A rule set maps a module prefix to a minimum level; the most specific
+ * (longest) matching prefix wins, otherwise the global minimum level applies.
  *
  * Resolution is memoized per module name. The cache auto-invalidates when either
  * the rules object reference or the global fallback changes, so callers normally
@@ -13,7 +13,9 @@
  */
 import type { LogLevel } from "./types"
 
-const HIERARCHY_SEPARATOR = ":"
+function isHierarchySeparator(ch: string): boolean {
+  return ch === ":" || ch === "." || ch === "-"
+}
 
 let cachedRules: Record<string, LogLevel> | null = null
 let cachedGlobal: LogLevel | null = null
@@ -55,13 +57,23 @@ function computeMinLevel(
   rules: Record<string, LogLevel>,
   globalMinLevel: LogLevel
 ): LogLevel {
-  const segments = module.split(HIERARCHY_SEPARATOR)
-  // Walk from the most specific prefix to the least specific.
-  for (let end = segments.length; end > 0; end--) {
-    const prefix = segments.slice(0, end).join(HIERARCHY_SEPARATOR)
-    if (prefix.trim().length === 0) {
-      continue
-    }
+  const trimmed = module.trim()
+  if (trimmed.length === 0) {
+    return globalMinLevel
+  }
+
+  const exact = rules[trimmed]
+  if (exact !== undefined) {
+    return exact
+  }
+
+  // Walk hierarchy boundaries (`:`, `.`, `-`) from right to left so the
+  // longest matching prefix wins while sibling names (`net` vs `network`)
+  // never false-match.
+  for (let i = trimmed.length - 1; i > 0; i--) {
+    if (!isHierarchySeparator(trimmed[i])) continue
+    const prefix = trimmed.slice(0, i).trim()
+    if (prefix.length === 0) continue
     const level = rules[prefix]
     if (level !== undefined) {
       return level

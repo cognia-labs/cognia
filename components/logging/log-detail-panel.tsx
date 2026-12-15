@@ -73,6 +73,71 @@ import { formatCost } from "@cognia/agent-trace/cost-formatter"
 import type { AgentTraceEventType } from "@/types/agent/agent-trace"
 import type { StructuredLogEntry } from "@cognia/logging"
 import { LEVEL_THEME } from "@cognia/logging/level-theme"
+import type { CogniaDiagnostic, DiagnosticSource } from "@cognia/diagnostics"
+import { DiagnosticCard } from "@/components/error/diagnostic-card"
+import type { DiagnosticActionHandlers } from "@/components/error/diagnostic-actions"
+import { buildDefaultDiagnosticHandlers } from "@/hooks/diagnostics/use-default-diagnostic-handlers"
+import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
+import { exportCrashLogBundleNow } from "@/lib/logging/crash-log"
+
+function inferDiagnosticSource(moduleName: string): DiagnosticSource {
+  const head = moduleName.split(/[:.-]/)[0]?.toLowerCase() ?? ""
+  switch (head) {
+    case "chat":
+      return "chat"
+    case "plugin":
+    case "plugins":
+      return "plugin"
+    case "workflow":
+    case "workflows":
+      return "workflow"
+    case "scheduler":
+      return "scheduler"
+    case "connectors":
+    case "connector":
+      return "connector"
+    case "native":
+    case "tauri":
+      return "tauri"
+    case "store":
+    case "db":
+    case "storage":
+      return "storage"
+    case "settings":
+      return "settings"
+    case "ai":
+    case "provider":
+      return "provider"
+    case "execution":
+      return "execution"
+    default:
+      return "unknown"
+  }
+}
+
+function deriveLogDiagnostic(log: StructuredLogEntry): CogniaDiagnostic | null {
+  if (log.level !== "warn" && log.level !== "error" && log.level !== "fatal") {
+    return null
+  }
+  const errorMessage =
+    typeof log.data?.errorMessage === "string" && log.data.errorMessage.trim().length > 0
+      ? `${log.message}\n${log.data.errorMessage}`
+      : log.message
+  // Never synthesize `new Error(...)` here: its manufactured stack frame inside
+  // `deriveLogDiagnostic` would fool the stack-trace parser into classifying
+  // ordinary messages as server/runtime crashes.
+  const input = log.code
+    ? { code: log.code, message: errorMessage, retryable: false }
+    : log.stack
+      ? `${errorMessage}\n${log.stack}`
+      : errorMessage
+  const diag = toDiagnostic(input, {
+    source: inferDiagnosticSource(log.module),
+  })
+  // Only show the remediation card when the entry classified to a concrete
+  // actionable diagnostic code — never show a generic "Unknown error" card.
+  return diag.code === "unknown" ? null : diag
+}
 
 export interface LogDetailPanelProps {
   log: StructuredLogEntry
@@ -519,12 +584,35 @@ export function LogDetailPanel({
 
   const hasPivots = Boolean(onFocusTrace || onFocusSession || onOpenTrace)
 
+  const diagnostic = useMemo(() => deriveLogDiagnostic(log), [log])
+
+  const diagnosticHandlers = useMemo<DiagnosticActionHandlers>(
+    () =>
+      buildDefaultDiagnosticHandlers(
+        diagnostic,
+        {
+          // Already on `/logs`; omit the redundant view-logs button below.
+          navigate: () => {},
+          exportCrashLog: () => exportCrashLogBundleNow({ subsystem: log.module }),
+        },
+        {
+          "view-logs": undefined,
+        }
+      ),
+    [diagnostic, log.module]
+  )
+
   const body = (
     // Its own width, not the viewport's, decides the metadata columns: this
     // body renders in a docked pane that can be a third of a wide window, in
     // a phone sheet, and embedded in the Errors detail. `sm:` (a 640px
     // VIEWPORT) put two columns into a 300px pane.
     <div className={cn("@container/log-detail space-y-4", embedded ? "min-w-0" : "p-4")}>
+      {diagnostic && (
+        <div data-testid="log-detail-diagnostic">
+          <DiagnosticCard diagnostic={diagnostic} handlers={diagnosticHandlers} />
+        </div>
+      )}
       {!embedded && (
         <>
           {/* Message */}

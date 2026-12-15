@@ -182,6 +182,8 @@ import { closeOpenToolParts, hasOpenToolParts } from "@/lib/chat/phantom-run"
 import { toolCallExecutionRunId, toolCallEgressRunId } from "@/lib/execution/acting-authority"
 import { contextSourcesOf } from "@/lib/ai/agent/execution/contributions/context-sources"
 
+const chatLog = loggers.chat
+
 async function settleChatTranscript(
   sessionId: string,
   terminalMessages: UIMessage[] | undefined,
@@ -394,7 +396,7 @@ export async function tryAutoModeDecision(
       return true
     }
   } catch (err) {
-    console.error("auto-mode evaluation failed", err)
+    chatLog.error("auto-mode evaluation failed", err)
   }
   return false
 }
@@ -448,7 +450,7 @@ function denyTimedOutApproval(approval: PendingApproval, ownerSessionId: string)
         .getState()
         .markApprovalInterrupted(approval.requestId, approval.sessionId, "approval timed out")
     })
-    .catch((error) => console.error("approval backstop deny failed", error))
+    .catch((error) => chatLog.error("approval backstop deny failed", error))
 }
 
 /**
@@ -693,7 +695,7 @@ export async function handleEvent(
             : {}),
         })
       } catch (err) {
-        console.error("recordSidecarConversation failed", err)
+        chatLog.error("recordSidecarConversation failed", err)
         return
       }
       if (!isCurrentEvent()) return
@@ -1033,7 +1035,7 @@ export async function handleEvent(
             settings: () => useSettingsStore.getState().settings,
           })
         )
-        .catch((err) => console.error("outbound shadow record failed", err))
+        .catch((err) => chatLog.error("outbound shadow record failed", err))
       return
     }
     case "permission_request": {
@@ -1101,7 +1103,7 @@ export async function handleEvent(
               { authority: "policy-deny" }
             )
           } catch (err) {
-            console.error("plugin pre-tool deny failed", err)
+            chatLog.error("plugin pre-tool deny failed", err)
           }
           return
         }
@@ -1125,7 +1127,7 @@ export async function handleEvent(
               }
             )
           } catch (err) {
-            console.error("plugin pre-tool modify failed", err)
+            chatLog.error("plugin pre-tool modify failed", err)
           }
           return
         }
@@ -1164,7 +1166,7 @@ export async function handleEvent(
             }
           )
         } catch (err) {
-          console.error("auto-approve failed", err)
+          chatLog.error("auto-approve failed", err)
         }
         return
       }
@@ -1188,7 +1190,7 @@ export async function handleEvent(
               { authority: "system" }
             )
           } catch (err) {
-            console.error("subagent auto-deny failed", err)
+            chatLog.error("subagent auto-deny failed", err)
           }
           return
         }
@@ -1249,7 +1251,7 @@ export async function handleEvent(
                 undefined,
                 undefined,
                 { authority: "timeout" }
-              ).catch((err) => console.error("remote backstop deny failed", err))
+              ).catch((err) => chatLog.error("remote backstop deny failed", err))
             },
             evt.toolUseID ? { toolUseId: evt.toolUseID } : {}
           )
@@ -1275,7 +1277,7 @@ export async function handleEvent(
             { authority: "system" }
           )
         } catch (err) {
-          console.error("non-open deny failed", err)
+          chatLog.error("non-open deny failed", err)
         }
         return
       }
@@ -1336,7 +1338,7 @@ export async function handleEvent(
             .remoteExecutionContext
         )
       } catch (err) {
-        console.error("tool result decision failed", err)
+        chatLog.error("tool result decision failed", err)
       }
       return
     }
@@ -1578,7 +1580,7 @@ export async function handleEvent(
           // create_plan / update_plan commit through plugin_tool_exec. These
           // replayable snapshots can arrive before execution or after failure.
         } catch (err) {
-          console.warn("plan capture failed", err)
+          chatLog.warn("plan capture failed", { error: err })
         }
       }
 
@@ -1903,7 +1905,7 @@ export async function handleEvent(
                 }
               : {}),
           }).catch((err) => {
-            console.warn("recordResultUsage failed", err)
+            chatLog.warn("recordResultUsage failed", { error: err })
           })
         }
         // Finalise the agent-trace span we opened in `send`. The spanId is
@@ -2162,7 +2164,7 @@ export async function handleEvent(
             void completeAttachedSession(sessionId, {
               summary,
               messageId: finalAssistant?.id,
-            }).catch((error) => console.warn("attached session completion state failed", error))
+            }).catch((error) => chatLog.warn("attached session completion state failed", { error }))
           }
         }
 
@@ -2390,7 +2392,7 @@ export async function handleEvent(
               // aborted | stale | no_loop → no-op; a pause/stop owns the next step.
             }
           } catch (err) {
-            console.warn("loop turn-driver failed", err)
+            chatLog.warn("loop turn-driver failed", { error: err })
           }
           try {
             const goal = await getGoalRuntime().getActiveGoalForSession(sessionId)
@@ -2501,7 +2503,7 @@ export async function handleEvent(
               }
             }
           } catch (err) {
-            console.warn("goal turn-driver failed", err)
+            chatLog.warn("goal turn-driver failed", { error: err })
           }
 
           // ── ADR-0045: drive an in-session plan forward ────────────────────

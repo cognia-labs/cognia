@@ -99,7 +99,7 @@ impl AutomationProxy {
                 let (stream, peer_addr) = match listener.accept().await {
                     Ok(pair) => pair,
                     Err(err) => {
-                        eprintln!("[automation_proxy] accept failed: {err}");
+                        log::warn!(target: "mcp_server::automation_proxy", "accept failed: {err}");
                         continue;
                     }
                 };
@@ -119,7 +119,10 @@ impl AutomationProxy {
                     )
                     .await
                     {
-                        eprintln!("[automation_proxy] connection error: {err}");
+                        log::warn!(
+                            target: "mcp_server::automation_proxy",
+                            "connection error: {err}"
+                        );
                     }
                 });
             }
@@ -221,8 +224,9 @@ async fn serve_connection(
             };
             write_response(&writer, &resp).await?;
             if just_locked {
-                eprintln!(
-                    "[automation_proxy] peer {peer_ip} hit bad-token threshold; closing connection",
+                log::warn!(
+                    target: "mcp_server::automation_proxy",
+                    "peer {peer_ip} hit bad-token threshold; closing connection",
                 );
                 return Ok(());
             }
@@ -237,7 +241,7 @@ async fn serve_connection(
         tokio::spawn(async move {
             let resp = dispatch(req, &handle, &enforcement).await;
             if let Err(err) = write_response(&writer, &resp).await {
-                eprintln!("[automation_proxy] write failed: {err}");
+                log::warn!(target: "mcp_server::automation_proxy", "write failed: {err}");
             }
         });
     }

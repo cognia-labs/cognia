@@ -14,6 +14,9 @@ import { isTauri } from "@/lib/tauri"
 import { OVERLAY_CHROME_H } from "@/lib/pet/overlay-geometry"
 import type { PetPositionSpace } from "@/types/pet"
 import { safeUnlisten } from "./safe-unlisten"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 // Every screen coordinate below is in DESKTOP UNITS: points on macOS,
 // physical pixels on Windows and Linux (Rust `desktop_space`). Logical (CSS)
@@ -42,7 +45,7 @@ export async function openPetWindow(opts: PetWindowOpts): Promise<boolean> {
     await invoke("open_pet_window", { opts: { ...opts, topInset: OVERLAY_CHROME_H } })
     return true
   } catch (err) {
-    console.warn("openPetWindow failed", err)
+    tauriLog.warn("openPetWindow failed", { error: err })
     return false
   }
 }
@@ -54,7 +57,7 @@ export async function closePetWindow(): Promise<boolean> {
     await invoke("close_pet_window")
     return true
   } catch (err) {
-    console.warn("closePetWindow failed", err)
+    tauriLog.warn("closePetWindow failed", { error: err })
     return false
   }
 }
@@ -66,7 +69,7 @@ export async function destroyPetWindow(): Promise<boolean> {
     await invoke("destroy_pet_window")
     return true
   } catch (err) {
-    console.warn("destroyPetWindow failed", err)
+    tauriLog.warn("destroyPetWindow failed", { error: err })
     return false
   }
 }
@@ -78,7 +81,7 @@ export async function setPetClickThrough(ignore: boolean): Promise<boolean> {
     await invoke("pet_window_set_ignore_cursor_events", { ignore })
     return true
   } catch (err) {
-    console.warn("setPetClickThrough failed", err)
+    tauriLog.warn("setPetClickThrough failed", { error: err })
     return false
   }
 }
@@ -90,7 +93,7 @@ export async function setPetWindowPosition(x: number, y: number): Promise<boolea
     await invoke("pet_window_set_position", { x, y })
     return true
   } catch (err) {
-    console.warn("setPetWindowPosition failed", err)
+    tauriLog.warn("setPetWindowPosition failed", { error: err })
     return false
   }
 }
@@ -107,7 +110,7 @@ export async function setPetWindowSize(width: number, height: number): Promise<b
     await invoke("pet_window_set_size", { width, height, topInset: OVERLAY_CHROME_H })
     return true
   } catch (err) {
-    console.warn("setPetWindowSize failed", err)
+    tauriLog.warn("setPetWindowSize failed", { error: err })
     return false
   }
 }
@@ -118,7 +121,7 @@ export async function getPetWindowPosition(): Promise<{ x: number; y: number } |
   try {
     return await invoke<{ x: number; y: number }>("pet_window_get_position")
   } catch (err) {
-    console.warn("getPetWindowPosition failed", err)
+    tauriLog.warn("getPetWindowPosition failed", { error: err })
     return null
   }
 }
@@ -129,7 +132,7 @@ export async function getPetCursorPosition(): Promise<{ x: number; y: number } |
   try {
     return await invoke<{ x: number; y: number }>("pet_window_get_cursor_position")
   } catch (err) {
-    console.warn("getPetCursorPosition failed", err)
+    tauriLog.warn("getPetCursorPosition failed", { error: err })
     return null
   }
 }
@@ -158,7 +161,7 @@ export async function getPetWorkArea(): Promise<PetWorkArea | null> {
       topInset: OVERLAY_CHROME_H,
     })
   } catch (err) {
-    console.warn("getPetWorkArea failed", err)
+    tauriLog.warn("getPetWorkArea failed", { error: err })
     return null
   }
 }
@@ -184,7 +187,7 @@ export async function getPetSurfaces(): Promise<PetSurface[]> {
     const res = await invoke<{ surfaces: PetSurface[] } | null>("pet_window_get_surfaces")
     return res?.surfaces ?? []
   } catch (err) {
-    console.warn("getPetSurfaces failed", err)
+    tauriLog.warn("getPetSurfaces failed", { error: err })
     return []
   }
 }
@@ -198,7 +201,7 @@ export async function isPetWindowOpen(): Promise<boolean> {
   try {
     return await invoke<boolean>("is_pet_window_open")
   } catch (err) {
-    console.warn("isPetWindowOpen failed", err)
+    tauriLog.warn("isPetWindowOpen failed", { error: err })
     return false
   }
 }
@@ -235,7 +238,7 @@ export async function openPetPopup(opts: PetPopupOpts): Promise<boolean> {
     await invoke("open_pet_popup", { opts })
     return true
   } catch (err) {
-    console.warn("openPetPopup failed", err)
+    tauriLog.warn("openPetPopup failed", { error: err })
     return false
   }
 }
@@ -247,7 +250,7 @@ export async function closePetPopup(): Promise<boolean> {
     await invoke("close_pet_popup")
     return true
   } catch (err) {
-    console.warn("closePetPopup failed", err)
+    tauriLog.warn("closePetPopup failed", { error: err })
     return false
   }
 }
@@ -263,7 +266,7 @@ export async function resizePetPopup(width: number, height: number): Promise<boo
     await invoke("pet_popup_resize", { width, height })
     return true
   } catch (err) {
-    console.warn("resizePetPopup failed", err)
+    tauriLog.warn("resizePetPopup failed", { error: err })
     return false
   }
 }
@@ -293,7 +296,7 @@ function subscribe(event: string, handler: (payload: unknown) => void): Disposer
       if (disposed) safeUnlisten(off)
       else unlisten = off
     })
-    .catch((err) => console.warn(`subscribe(${event}) failed`, err))
+    .catch((err) => tauriLog.warn(`subscribe(${event}) failed`, { error: err }))
   return () => {
     disposed = true
     safeUnlisten(unlisten)

@@ -21,6 +21,9 @@
 import { useEffect, useState } from "react"
 import { getDb } from "@/lib/db/schema"
 import type { ChatSession } from "@cognia/agent-config-types"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 export interface UseWorkflowEditorSessionResult {
   /** Stable id for the pinned ChatSession (`workflow:${workflowId}`). */
@@ -146,7 +149,7 @@ export function useWorkflowEditorSession(
       setLoading(false)
     })().catch((err) => {
       if (cancelled) return
-      console.error("useWorkflowEditorSession: failed to pin session", err)
+      chatLog.error("useWorkflowEditorSession: failed to pin session", err)
       setLoading(false)
     })
     return () => {

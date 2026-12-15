@@ -27,6 +27,9 @@ import { useChatStore } from "@/stores/chat"
 import { answerPermission } from "./permission-answer-span"
 import type { PendingApproval } from "@cognia/agent-config-types"
 import type { AcpPermissionResponse } from "@/types/agent/external-agent"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /**
  * `interruptReason` value the decision surfaces translate into the
@@ -208,7 +211,7 @@ export async function supersedePendingApprovals(
     } catch (error) {
       // Honest failure: the waiter may still be alive, so the entry stays
       // pending and answerable rather than showing a denial that never ran.
-      console.warn("approval supersede failed", {
+      chatLog.warn("approval supersede failed", {
         sessionId,
         requestId: approval.requestId,
         error,

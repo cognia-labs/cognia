@@ -45,6 +45,9 @@ import {
   type PeerSnapshot,
   type ServerFrame,
 } from "./types"
+import { loggers } from "@cognia/logging"
+
+const signalingLog = loggers.network.child("signaling")
 
 const CONNECT_DEADLINE_MS = 8_000
 const SUBSCRIBE_DEADLINE_MS = 5_000
@@ -1105,7 +1108,7 @@ export class SignalingClient {
       try {
         listener(payload)
       } catch (error) {
-        console.warn(`signaling: listener for ${event} threw`, error)
+        signalingLog.warn(`signaling: listener for ${event} threw`, { error })
       }
     }
   }

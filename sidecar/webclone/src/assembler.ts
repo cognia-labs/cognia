@@ -16,6 +16,22 @@ import type { FetcherAdapter } from "./adapters/fetcher-adapter.js"
 import { HttpFetcherAdapter } from "./adapters/http-fetcher-adapter.js"
 import { setSsrfPolicy, assertFetchTargetAllowed } from "./ssrf-guard.js"
 
+/** Strip query strings, fragments, and embedded credentials before logging a URL. */
+function sanitizeLogUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.origin && parsed.origin !== "null") {
+      return `${parsed.origin}${parsed.pathname}`
+    }
+  } catch {
+    // Fall through to delimiter strip.
+  }
+  const cut = trimmed.search(/[?#]/)
+  const withoutQuery = cut >= 0 ? trimmed.slice(0, cut) : trimmed
+  return withoutQuery.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, "$1")
+}
+
 async function fetchHtml(
   url: string,
   timeout: number,
@@ -25,7 +41,7 @@ async function fetchHtml(
   try {
     const result = await adapter.fetch(url, { timeout, maxSize })
     if (!result.ok) {
-      process.stdout.write(`Warning: Origin returned HTTP ${result.status} for HTML page\n`)
+      process.stderr.write(`Warning: Origin returned HTTP ${result.status} for HTML page\n`)
       if (result.status >= 400 && (result.isHtmlLike || isHtmlLike(result.buffer))) {
         return result.buffer.toString("utf8")
       }
@@ -34,7 +50,7 @@ async function fetchHtml(
     return result.buffer.toString("utf8")
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Unknown error"
-    process.stdout.write(`Warning: Failed to fetch HTML: ${message}\n`)
+    process.stderr.write(`Warning: Failed to fetch HTML: ${message}\n`)
     return null
   }
 }
@@ -185,7 +201,7 @@ async function snapshotInternal(
 ): Promise<SnapshotResult> {
   const timestamp = new Date().toISOString()
 
-  process.stdout.write(`Fetching HTML from ${options.url}...\n`)
+  process.stdout.write(`Fetching HTML from ${sanitizeLogUrl(options.url)}...\n`)
   const html = await fetchHtml(options.url, options.timeout, options.maxFileSize, adapter)
   if (!html) {
     throw new Error("Failed to retrieve page content")
@@ -236,7 +252,7 @@ async function snapshotInternal(
         return { url: ref.url, ok: false }
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : "Unknown error"
-        process.stdout.write(`  CSS fetch skipped: ${ref.url} — ${message}\n`)
+        process.stderr.write(`  CSS fetch skipped: ${sanitizeLogUrl(ref.url)} — ${message}\n`)
         return { url: ref.url, ok: false }
       }
     })
@@ -266,7 +282,7 @@ async function snapshotInternal(
   const assets = await downloadAllAssets(allRefs, options, (asset, index, total) => {
     const icon = asset.status === "fetched" ? "✓" : "✗"
     process.stdout.write(
-      `  ${icon} [${index}/${total}] ${asset.originUrl}${asset.error ? ` (${asset.error})` : ` (${fmt(asset.size)})`}\n`
+      `  ${icon} [${index}/${total}] ${sanitizeLogUrl(asset.originUrl)}${asset.error ? ` (${asset.error})` : ` (${fmt(asset.size)})`}\n`
     )
   })
 
@@ -280,9 +296,9 @@ async function snapshotInternal(
   // Post-download integrity validation
   const validationFailures = postDownloadValidation(assets)
   if (validationFailures.length > 0) {
-    process.stdout.write(`\nIntegrity validation warnings:\n`)
+    process.stderr.write(`\nIntegrity validation warnings:\n`)
     for (const failure of validationFailures) {
-      process.stdout.write(`  ⚠ ${failure.url}: ${failure.error}\n`)
+      process.stderr.write(`  ⚠ ${sanitizeLogUrl(failure.url)}: ${failure.error}\n`)
     }
   }
 
@@ -330,12 +346,12 @@ async function snapshotInternal(
     const degradations = formatDegradationSummary(budget)
 
     if (degradations.length > 0) {
-      process.stdout.write(`⚠ Memory budget: ${degradations.join(", ")} — results may be partial\n`)
+      process.stderr.write(`⚠ Memory budget: ${degradations.join(", ")} — results may be partial\n`)
     }
 
     // If the HTML is marked as skip, the entire component extraction is skipped.
     if (budget.htmlStrategy === "skip") {
-      process.stdout.write(
+      process.stderr.write(
         `⚠ HTML too large (${(html.length / 1024 / 1024).toFixed(1)}MB), skipping component extraction\n`
       )
     } else {
@@ -423,7 +439,7 @@ export async function convertLocalSnapshot(
   const degradations = formatDegradationSummary(budget)
 
   if (degradations.length > 0) {
-    process.stdout.write(`⚠ Memory budget: ${degradations.join(", ")} — results may be partial\n`)
+    process.stderr.write(`⚠ Memory budget: ${degradations.join(", ")} — results may be partial\n`)
   }
 
   if (budget.htmlStrategy === "skip") {

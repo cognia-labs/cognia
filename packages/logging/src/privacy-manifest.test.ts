@@ -96,4 +96,68 @@ describe("client privacy manifest", () => {
     ])
     expect(JSON.stringify(result)).not.toContain("1234567890abcdefghijklmnop")
   })
+
+  it("redacts high-confidence credentials, honors custom replacement, handles compound secret keys, and breaks cycles", () => {
+    const cyclic: Record<string, unknown> = {
+      openaiApiKey: "secret-key",
+      xApiKey: "secret-x",
+      maxTokens: 4096,
+      includeApiKey: false,
+      note: "leaked sk-abcdefghijklmnopqrstuvwxyz0123 and AKIAIOSFODNN7EXAMPLE",
+    }
+    cyclic.self = cyclic
+
+    const sanitized = applyObservabilityPrivacy(
+      {
+        ...event,
+        payload: {
+          message:
+            "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+          data: cyclic,
+        },
+      },
+      {
+        manifest: {
+          ...CLIENT_PRIVACY_MANIFEST_V1,
+          replacement: "[CUSTOM_MASK]",
+        },
+      }
+    )
+
+    expect(sanitized.payload.message).toBe("jwt [CUSTOM_MASK]")
+    expect(sanitized.payload.data).toEqual({
+      openaiApiKey: "[CUSTOM_MASK]",
+      xApiKey: "[CUSTOM_MASK]",
+      maxTokens: 4096,
+      includeApiKey: false,
+      note: "leaked [CUSTOM_MASK] and [CUSTOM_MASK]",
+      self: "[CUSTOM_MASK]",
+    })
+  })
+
+  it("redacts userToken/userPassword/hashedPassword/issuerToken and preserves non-cyclic shared objects", () => {
+    const shared = { ok: true }
+    const sanitized = applyObservabilityPrivacy({
+      ...event,
+      payload: {
+        message: "ok",
+        data: {
+          userToken: "u-tok",
+          userPassword: "u-pw",
+          hashedPassword: "h-pw",
+          issuerToken: "i-tok",
+          a: shared,
+          b: shared,
+        },
+      },
+    })
+    expect(sanitized.payload.data).toEqual({
+      userToken: "[REDACTED]",
+      userPassword: "[REDACTED]",
+      hashedPassword: "[REDACTED]",
+      issuerToken: "[REDACTED]",
+      a: { ok: true },
+      b: { ok: true },
+    })
+  })
 })

@@ -2,6 +2,9 @@
 
 import { moveWindow, Position } from "@tauri-apps/plugin-positioner"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 export { Position }
 
@@ -16,7 +19,7 @@ export async function moveWindowToPosition(position: Position): Promise<boolean>
     await moveWindow(position)
     return true
   } catch (err) {
-    console.warn("moveWindowToPosition failed", err)
+    tauriLog.warn("moveWindowToPosition failed", { error: err })
     return false
   }
 }

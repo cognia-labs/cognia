@@ -11,6 +11,9 @@
 
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 /** Window labels allowed to request a native pet-panel reveal. */
 export type PetRevealTarget = "pet" | "pet-popup"
@@ -32,7 +35,7 @@ export async function revealPetWindow(
     await invoke("reveal_pet_window", { focus, targetLabel })
     return true
   } catch (err) {
-    console.warn("revealPetWindow failed", err)
+    tauriLog.warn("revealPetWindow failed", { error: err })
     return false
   }
 }
@@ -48,7 +51,7 @@ export async function revealIslandWindow(focus = false): Promise<boolean> {
     await invoke("reveal_island_window", { focus })
     return true
   } catch (err) {
-    console.warn("revealIslandWindow failed", err)
+    tauriLog.warn("revealIslandWindow failed", { error: err })
     return false
   }
 }
@@ -61,7 +64,7 @@ export async function showMainWindow(options?: { checked: true }): Promise<boole
     else await invoke("show_main_window")
     return true
   } catch (err) {
-    console.warn("showMainWindow failed", err)
+    tauriLog.warn("showMainWindow failed", { error: err })
     return false
   }
 }

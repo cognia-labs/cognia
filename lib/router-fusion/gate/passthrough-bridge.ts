@@ -24,6 +24,9 @@ import type { RoleCallErrorClass } from "@cognia/router-fusion"
 import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
 import { runOrdinaryWithFallback } from "./guard"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 /** The commands Rust sends, mirroring `passthrough_ledger::command` in the gateway crate. */
 export const ROUTER_FUSION_PASSTHROUGH_COMMANDS = [
@@ -104,10 +107,9 @@ export async function dispatchRouterFusionPassthroughCommand(
           }
     },
     onBypass: (notice) => {
-      console.warn(
-        `[router-fusion] gateway passthrough went unledgered: ${notice.fault.code}`,
-        notice.fault.message
-      )
+      routerFusionLog.warn(`gateway passthrough went unledgered: ${notice.fault.code}`, {
+        error: notice.fault.message,
+      })
     },
     original: async () => ({ status: "bypassed", code: "ledger_unavailable" }),
   })
@@ -127,9 +129,9 @@ async function settle(
       return { status: "ledgered", sealed: settled.sealed }
     },
     onBypass: (notice) => {
-      console.warn(
-        `[router-fusion] gateway passthrough settle was not applied; its reservation stays held: ${notice.fault.code}`,
-        notice.fault.message
+      routerFusionLog.warn(
+        `gateway passthrough settle was not applied; its reservation stays held: ${notice.fault.code}`,
+        { error: notice.fault.message }
       )
     },
     original: async () => ({ status: "bypassed", code: "ledger_unavailable" }),

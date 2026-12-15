@@ -8,6 +8,9 @@ import {
   type Options,
 } from "@tauri-apps/plugin-notification"
 import { isTauri } from "@/lib/tauri"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 /** Check the current OS grant without surfacing a permission prompt. */
 export async function checkNotificationPermission(): Promise<"granted" | "denied" | "default"> {
@@ -19,7 +22,7 @@ export async function checkNotificationPermission(): Promise<"granted" | "denied
     }
     return "default"
   } catch (err) {
-    console.warn("checkNotificationPermission failed", err)
+    tauriLog.warn("checkNotificationPermission failed", { error: err })
     return "default"
   }
 }
@@ -37,7 +40,7 @@ export async function ensureNotificationPermission(): Promise<"granted" | "denie
     const result = await requestPermission()
     return result
   } catch (err) {
-    console.warn("ensureNotificationPermission failed", err)
+    tauriLog.warn("ensureNotificationPermission failed", { error: err })
     return "default"
   }
 }
@@ -52,7 +55,7 @@ export async function notify(opts: Options | string): Promise<void> {
   try {
     await Promise.resolve(sendNative(opts))
   } catch (err) {
-    console.warn("notify failed", err)
+    tauriLog.warn("notify failed", { error: err })
     throw err
   }
 }
@@ -85,7 +88,7 @@ export async function onNotificationAction(
       else void listener?.unregister?.()
     }
   } catch (err) {
-    console.warn("onNotificationAction failed", err)
+    tauriLog.warn("onNotificationAction failed", { error: err })
     return null
   }
 }

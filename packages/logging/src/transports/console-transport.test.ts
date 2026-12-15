@@ -169,6 +169,13 @@ describe("ConsoleTransport formatting", () => {
     expect(spies.debug).toHaveBeenCalledWith("Error: boom\n  at ...")
   })
 
+  it("logs error and fatal stack traces via console.error so DevTools shows them by default", () => {
+    const t = new ConsoleTransport()
+    t.log(makeEntry({ level: "error", stack: "Error: boom\n  at ..." }))
+    expect(spies.error).toHaveBeenCalledWith("Error: boom\n  at ...")
+    expect(spies.debug).not.toHaveBeenCalled()
+  })
+
   it("passes data argument with %c color format to error level", () => {
     const t = new ConsoleTransport({ useColors: true })
     t.log(makeEntry({ level: "error", data: { code: 500 } }))

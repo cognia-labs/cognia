@@ -126,6 +126,9 @@ import { type SessionExecutionContext } from "@/types/execution-context"
 import { type RoutingDecision } from "@/lib/ai/agent/external/delegation-router"
 import { type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { type RendererToolHost } from "@/lib/ai/agent/external/session/renderer-tool-host"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /** A renderer tool host lent to an external agent's session (ADR-0217). */
 export interface ExternalToolHostEntry {
@@ -605,7 +608,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     )
     store.getState().replaceSessionMessages(sessionId, failedList)
     await persistMessages(sessionId, failedList).catch((persistError: unknown) =>
-      console.warn("failed external turn persist failed", persistError)
+      chatLog.warn("failed external turn persist failed", { error: persistError })
     )
     store.getState().setSessionDiagnostic(sessionId, diagnostic)
     store.getState().setSessionStatus(sessionId, "idle")
@@ -665,7 +668,9 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       replyToUserId: userId,
       updateOnlyIds: [userId],
       upserts: marked.filter((row) => row.id === userId || row.id === assistantId),
-    }).catch((error: unknown) => console.warn("Unconfirmed Host turn could not be saved", error))
+    }).catch((error: unknown) =>
+      chatLog.warn("Unconfirmed Host turn could not be saved", { error })
+    )
   }
   let unregisterPairedStop: (() => void) | undefined
   let externalTurnCompleted = false
@@ -966,7 +971,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
               await getExternalAgentManager()
                 .deleteSession(stale.agentId, stale.nativeId)
                 .catch((error: unknown) =>
-                  console.warn("Retired gateway task cleanup failed", error)
+                  chatLog.warn("Retired gateway task cleanup failed", { error })
                 )
             }
           })()
@@ -1073,7 +1078,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
             }
           })
           .catch((error: unknown) => {
-            console.warn("[external-agent] native call gate failed", error)
+            chatLog.warn("[external-agent] native call gate failed", { error })
             store.getState().pushApproval(approval)
           })
         return
@@ -1328,7 +1333,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         } catch (error) {
           // An older Codex, a thread it no longer has: hand the kept turns
           // over as text, as before.
-          console.warn("[external-agent] Codex rewind fell back to a hand-over", error)
+          chatLog.warn("[external-agent] Codex rewind fell back to a hand-over", { error })
         }
       }
       // A new thread on a conversation with nothing before this turn.
@@ -1977,16 +1982,16 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         ...(runProjectId ? { projectId: runProjectId } : {}),
         durationMs: result.duration,
         at: completedAt,
-      }).catch((error) => console.warn("recordExternalAgentUsage failed", error))
+      }).catch((error) => chatLog.warn("recordExternalAgentUsage failed", { error }))
     }
     chatTurnPerformance.endFinalPersistence(sessionId)
     if (session?.branchSeed) {
       void clearBranchSeed(sessionId).catch((error) =>
-        console.error("clearBranchSeed failed", error)
+        chatLog.error("clearBranchSeed failed", error)
       )
       if (sessionId.startsWith("import:") && session.importOwnership !== "native-bound") {
         void freezeImportedSession(sessionId).catch((error) =>
-          console.error("freezeImportedSession failed", error)
+          chatLog.error("freezeImportedSession failed", error)
         )
       }
     }
@@ -2081,7 +2086,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
           if (manager.getAgent(extAgentId)) manager.setSessionHostFacts(extAgentId, sessionId, null)
           await hosted.host
             .pause()
-            .catch((error) => console.error("external tool host pause failed", error))
+            .catch((error) => chatLog.error("external tool host pause failed", error))
         }
       }
       unregisterPairedStop?.()
@@ -2151,7 +2156,7 @@ export async function resolveHostThreadSystemPrompt(
     const record = await getRemoteHostConfig(configId)
     return record ? threadSystemPromptFor(record.config, prompt, threadMode) : prompt
   } catch (error) {
-    console.warn("[external-agent] host configuration unreadable; thread prompt sent as given", {
+    chatLog.warn("[external-agent] host configuration unreadable; thread prompt sent as given", {
       configId,
       error: error instanceof Error ? error.message : String(error),
     })

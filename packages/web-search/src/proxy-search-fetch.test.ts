@@ -82,13 +82,35 @@ describe("proxy-search-fetch", () => {
       })
     })
 
-    it("logs error and rethrows on failure", async () => {
+    it("logs error and rethrows on failure without leaking query-string API keys or search queries", async () => {
       const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
       fetchMock.mockRejectedValueOnce(new Error("network down"))
-      const fn = createSearchProviderFetch("Test")
-      await expect(fn("https://example.com")).rejects.toThrow("network down")
+      const fn = createSearchProviderFetch("Google")
+      await expect(
+        fn(
+          "https://www.googleapis.com/customsearch/v1?key=AIzaSecretKey123456&q=private+query#frag"
+        )
+      ).rejects.toThrow("network down")
       expect(errorSpy).toHaveBeenCalled()
+      const logged = errorSpy.mock.calls.map((args) => args.join(" ")).join("\n")
+      expect(logged).toContain("https://www.googleapis.com/customsearch/v1")
+      expect(logged).not.toContain("AIzaSecretKey123456")
+      expect(logged).not.toContain("private+query")
       errorSpy.mockRestore()
+    })
+
+    it("routes logs through the host-installed structured logger when configured", async () => {
+      const hostError = jest.fn()
+      setWebSearchRuntimeAdapters({ logger: { error: hostError } })
+      fetchMock.mockRejectedValueOnce(new Error("timeout"))
+      const fn = createSearchProviderFetch("SerpAPI")
+      await expect(
+        fn("https://serpapi.com/search?api_key=serp-secret-999&q=secret")
+      ).rejects.toThrow("timeout")
+      expect(hostError).toHaveBeenCalledTimes(1)
+      expect(hostError.mock.calls[0][0]).toContain("https://serpapi.com/search")
+      expect(hostError.mock.calls[0][0]).not.toContain("serp-secret-999")
+      expect(hostError.mock.calls[0][0]).not.toContain("secret")
     })
 
     it("handles URL object input", async () => {

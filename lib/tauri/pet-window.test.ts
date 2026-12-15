@@ -268,8 +268,9 @@ describe("lib/tauri/pet-window — native event subscriptions", () => {
     await flush()
 
     expect(warnSpy).toHaveBeenCalledWith(
-      "subscribe(pet://suspend) failed",
-      expect.objectContaining({ message: "listen boom" })
+      expect.stringContaining("subscribe(pet://suspend) failed"),
+      expect.anything(),
+      expect.objectContaining({ error: expect.objectContaining({ message: "listen boom" }) })
     )
     expect(() => dispose()).not.toThrow()
   })

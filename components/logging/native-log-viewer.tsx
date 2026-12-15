@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/empty"
 import { cn } from "@/lib/utils"
 import { LEVEL_THEME } from "@cognia/logging/level-theme"
+import { truncateForLog } from "@cognia/logging/truncate"
 import type { LogLevel } from "@/types/logging"
 import { useNativeLogQuery } from "@/hooks/logging/use-native-log-query"
 import type { NativeLogQueryEntry } from "@/lib/native/native-logging"
@@ -267,7 +268,17 @@ export function NativeLogViewer({ className }: NativeLogViewerProps) {
                   {entry.target}
                 </span>
               ) : null}
-              <span className="min-w-0 whitespace-pre-wrap break-words">{entry.message}</span>
+              <div className="min-w-0 flex-1">
+                <span className="whitespace-pre-wrap break-words">{entry.message}</span>
+                {entry.fields && Object.keys(entry.fields).length > 0 ? (
+                  <div
+                    data-testid="native-log-entry-fields"
+                    className="mt-0.5 break-all text-[11px] text-muted-foreground"
+                  >
+                    {truncateForLog(JSON.stringify(entry.fields), 512)}
+                  </div>
+                ) : null}
+              </div>
             </li>
           ))}
         </ul>

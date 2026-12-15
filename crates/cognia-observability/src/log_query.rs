@@ -66,6 +66,18 @@ pub struct NativeLogFileInfo {
 }
 
 pub fn query_log_dir(dir: &Path, query: &NativeLogQuery) -> Result<NativeLogQueryResult, String> {
+    query_log_dir_with_bounds(dir, query, MAX_LIMIT, MAX_SCAN_BYTES)
+}
+
+/// Query a log directory with explicit caller-supplied `max_limit` and
+/// `max_scan_bytes` bounds (used by interactive queries with the default
+/// 1,000 / 4 MiB caps and by CLI export with higher offline caps).
+pub fn query_log_dir_with_bounds(
+    dir: &Path,
+    query: &NativeLogQuery,
+    max_limit: usize,
+    max_scan_bytes: u64,
+) -> Result<NativeLogQueryResult, String> {
     let path = log_file_path(query.file, dir);
     if !path.exists() {
         return Ok(NativeLogQueryResult {
@@ -76,9 +88,12 @@ pub fn query_log_dir(dir: &Path, query: &NativeLogQuery) -> Result<NativeLogQuer
             path: path.to_string_lossy().into_owned(),
         });
     }
-    let (text, file_size, scanned_bytes) =
-        read_tail(&path).map_err(|error| format!("log_read_failed:{error}"))?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let (text, file_size, scanned_bytes) = read_tail_bounded(&path, max_scan_bytes)
+        .map_err(|error| format!("log_read_failed:{error}"))?;
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_LIMIT)
+        .clamp(1, max_limit.max(1));
     let entries = text
         .lines()
         .rev()
@@ -132,10 +147,10 @@ fn log_file_path(file: NativeLogFile, dir: &Path) -> PathBuf {
     })
 }
 
-fn read_tail(path: &Path) -> std::io::Result<(String, u64, u64)> {
+fn read_tail_bounded(path: &Path, max_scan_bytes: u64) -> std::io::Result<(String, u64, u64)> {
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
-    let scanned_bytes = file_size.min(MAX_SCAN_BYTES);
+    let scanned_bytes = file_size.min(max_scan_bytes);
     file.seek(SeekFrom::End(-(scanned_bytes as i64)))?;
     let mut bytes = Vec::with_capacity(scanned_bytes as usize);
     file.read_to_end(&mut bytes)?;
@@ -164,14 +179,27 @@ fn parse_structured_line(line: &str) -> Option<NativeLogEntry> {
     let object = value.as_object()?;
     let timestamp = object.get("timestamp")?.as_str()?.to_owned();
     let fields = object.get("fields").and_then(Value::as_object);
-    let extra_fields = fields.and_then(|fields| {
-        let extras = fields
-            .iter()
-            .filter(|(key, _)| key.as_str() != "message")
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect::<serde_json::Map<_, _>>();
-        (!extras.is_empty()).then_some(Value::Object(extras))
-    });
+    let mut extras = fields
+        .map(|fields| {
+            fields
+                .iter()
+                .filter(|(key, _)| key.as_str() != "message")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<serde_json::Map<_, _>>()
+        })
+        .unwrap_or_default();
+    // Preserve tracing span attributes (e.g. trace_id, request_id) instead of
+    // discarding them from the queried entry.
+    for span_key in ["span", "spans"] {
+        if let Some(span_val) = object.get(span_key) {
+            if !span_val.is_null() {
+                extras
+                    .entry(span_key.to_string())
+                    .or_insert_with(|| span_val.clone());
+            }
+        }
+    }
+    let extra_fields = (!extras.is_empty()).then_some(Value::Object(extras));
     Some(NativeLogEntry {
         epoch_ms: parse_epoch_ms(&timestamp),
         timestamp,
@@ -204,15 +232,27 @@ fn parse_plain_line(line: &str) -> Option<NativeLogEntry> {
             "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL"
         )
     })?;
-    let timestamp = groups[..level_index].join(" ").trim().to_owned();
+    // Support both tauri-plugin-log's real desktop format:
+    //   `[YYYY-MM-DD][HH:MM:SS][target][LEVEL] message`  (level_index == 3, target == groups[2])
+    // and the alternate format:
+    //   `[YYYY-MM-DD][HH:MM:SS][LEVEL][target] message`  (level_index == 2, target == groups[3])
+    let (timestamp, target) = if level_index >= 3 && groups.get(level_index + 1).is_none() {
+        let ts = groups[..level_index - 1].join(" ").trim().to_owned();
+        let tgt = groups[level_index - 1].trim().to_owned();
+        (ts, tgt)
+    } else {
+        let ts = groups[..level_index].join(" ").trim().to_owned();
+        let tgt = groups
+            .get(level_index + 1)
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default();
+        (ts, tgt)
+    };
     Some(NativeLogEntry {
         epoch_ms: parse_epoch_ms(&timestamp),
         timestamp,
         level: groups[level_index].trim().to_ascii_lowercase(),
-        target: groups
-            .get(level_index + 1)
-            .map(|value| value.trim().to_owned())
-            .unwrap_or_default(),
+        target,
         message: rest.to_owned(),
         fields: None,
     })
@@ -237,14 +277,25 @@ fn entry_passes(entry: &NativeLogEntry, query: &NativeLogQuery) -> bool {
     }
     if query.contains.as_deref().is_some_and(|needle| {
         let needle = needle.trim().to_lowercase();
-        !needle.is_empty() && !entry.message.to_lowercase().contains(&needle)
+        if needle.is_empty() {
+            return false;
+        }
+        let in_message = entry.message.to_lowercase().contains(&needle);
+        let in_target = entry.target.to_lowercase().contains(&needle);
+        let in_fields = entry
+            .fields
+            .as_ref()
+            .is_some_and(|f| f.to_string().to_lowercase().contains(&needle));
+        !in_message && !in_target && !in_fields
     }) {
         return false;
     }
-    query
-        .since_ms
-        .zip(entry.epoch_ms)
-        .is_none_or(|(since, occurred)| occurred >= since)
+    // Fail closed when a time lower-bound was requested: entries without a
+    // parseable timestamp cannot satisfy `occurred >= since`.
+    if let Some(since) = query.since_ms {
+        return entry.epoch_ms.is_some_and(|occurred| occurred >= since);
+    }
+    true
 }
 
 fn level_rank(level: &str) -> u8 {
@@ -327,6 +378,56 @@ mod tests {
         assert_eq!(result.entries[0].target, "boot");
         assert_eq!(result.entries[0].message, "ready");
         assert_eq!(list_log_dir(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn parses_real_tauri_plugin_log_target_before_level_and_enforces_since_ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = [
+            "[2026-07-11][01:00:00][app_lib::startup][WARN] disk space low",
+            "[2026-07-11][01:05:00][cognia_sidecar::supervisor][ERROR] sidecar exited",
+            "[unparseable-time][app_lib::boot][ERROR] legacy line",
+        ]
+        .join("\n");
+        std::fs::write(dir.path().join(PLAIN_LOG_FILE), lines).unwrap();
+
+        let since_ms = parse_epoch_ms("2026-07-11 01:02:00").unwrap();
+        let result = query_log_dir(
+            dir.path(),
+            &NativeLogQuery {
+                file: NativeLogFile::Plain,
+                since_ms: Some(since_ms),
+                target: Some("cognia_sidecar".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Must exclude both the older line and the unparseable-timestamp line (fail closed).
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0].target, "cognia_sidecar::supervisor");
+        assert_eq!(result.entries[0].level, "error");
+        assert_eq!(result.entries[0].message, "sidecar exited");
+        assert!(result.entries[0].epoch_ms.is_some());
+    }
+
+    #[test]
+    fn structured_query_preserves_spans_and_searches_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = r#"{"timestamp":"2026-07-11T01:00:00Z","level":"WARN","target":"network","fields":{"message":"retrying","attempt":3},"span":{"trace_id":"abc123"}}"#;
+        std::fs::write(dir.path().join(STRUCTURED_LOG_FILE), line).unwrap();
+
+        let result = query_log_dir(
+            dir.path(),
+            &NativeLogQuery {
+                contains: Some("abc123".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.entries.len(), 1);
+        let fields = result.entries[0].fields.as_ref().expect("fields present");
+        assert_eq!(fields["span"]["trace_id"], "abc123");
     }
 
     #[test]

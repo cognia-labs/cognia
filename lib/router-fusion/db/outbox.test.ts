@@ -187,13 +187,16 @@ describe("drainFusionOutbox", () => {
     }
     expect(apply).toHaveBeenCalledTimes(MAX_ATTEMPTS)
     expect(FUSION_OUTBOX_RETRY_POLICY).toEqual(policy)
-    expect(warn).toHaveBeenCalledWith("[router-fusion] outbox effect dead-lettered", {
-      effectId: "poison",
-      runId: "run-1",
-      kind: "usage_row",
-      attempts: MAX_ATTEMPTS,
-      lastError: error.message,
-    })
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("[router-fusion] outbox effect dead-lettered"),
+      {
+        effectId: "poison",
+        runId: "run-1",
+        kind: "usage_row",
+        attempts: MAX_ATTEMPTS,
+        lastError: error.message,
+      }
+    )
     expect((await drainFusionOutbox(db, appliers, options)).failed).toBe(0)
   })
 
@@ -328,7 +331,7 @@ describe("drainFusionOutbox", () => {
     await drainFusionOutbox(db, appliers, options)
     expect((await db.fusionOutbox.get("input"))?.status).toBe("deadletter")
     expect(warn).toHaveBeenCalledWith(
-      "[router-fusion] outbox effect dead-lettered",
+      expect.stringContaining("[router-fusion] outbox effect dead-lettered"),
       expect.objectContaining({
         effectId: "input",
         sessionMessagesProceedingWithoutIt: ["answer"],
@@ -429,7 +432,10 @@ describe("drainFusionOutbox", () => {
     clock += 1
     wakes[0].fire()
     await observed
-    expect(warn).toHaveBeenCalledWith("[router-fusion] outbox wake failed", error)
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("[router-fusion] outbox wake failed"),
+      expect.objectContaining({ error: expect.objectContaining({ message: error.message }) })
+    )
   })
 
   it.each(["future_kind", "toString"])(
@@ -639,7 +645,7 @@ describe("drainFusionOutbox", () => {
     expect(await db.fusionOutbox.get("second")).toMatchObject({ status: "pending", attempts: 0 })
     expect(wakes).toEqual([])
     expect(warn).toHaveBeenCalledWith(
-      "[router-fusion] account changed while an outbox effect was applied",
+      expect.stringContaining("[router-fusion] account changed while an outbox effect was applied"),
       expect.objectContaining({ effectId: "first" })
     )
   })

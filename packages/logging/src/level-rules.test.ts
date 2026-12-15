@@ -79,4 +79,19 @@ describe("resolveMinLevel", () => {
     clearLevelRuleCache()
     expect(resolveMinLevel("network", rules, "info")).toBe("trace")
   })
+
+  it("matches dot-separated and hyphen-separated module hierarchies by longest prefix", () => {
+    const rules: Record<string, LogLevel> = {
+      settings: "warn",
+      "settings.search": "debug",
+      chat: "trace",
+      files: "debug",
+    }
+    expect(resolveMinLevel("settings.search.provider", rules, "info")).toBe("debug")
+    expect(resolveMinLevel("settings.hooks.builtin", rules, "info")).toBe("warn")
+    expect(resolveMinLevel("chat-branch", rules, "info")).toBe("trace")
+    expect(resolveMinLevel("files.allowed-roots-sync", rules, "info")).toBe("debug")
+    // Sibling prefix must still NOT match
+    expect(resolveMinLevel("settingsX", rules, "info")).toBe("info")
+  })
 })

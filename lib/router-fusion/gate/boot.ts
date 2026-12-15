@@ -29,6 +29,9 @@ import { toInfrastructureFault } from "./faults"
 import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
 import { BATCH_RESULT_WINDOW_MS } from "./utility-ledger"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 type FusionRetentionReport = Awaited<ReturnType<RouterFusionHost["pruneFusionDatabase"]>>
 
@@ -56,7 +59,7 @@ export async function recoverRouterFusionRuns(
     for (const surface of live) {
       recordFusionFault(surface, fault?.code ?? "internal", breakerThresholdOf(settings), now)
     }
-    console.warn("[router-fusion] boot recovery could not run", error)
+    routerFusionLog.warn("boot recovery could not run", { error })
   }
   try {
     const host = await loadHost()
@@ -96,11 +99,11 @@ export async function pruneRouterFusionData(
     try {
       await host.collectRoutingSamplesBeforeRetention(store, at, host.ARTIFACT_CONTENT_TTL_MS)
     } catch (error) {
-      console.warn("[router-fusion] routing sample collection could not run", error)
+      routerFusionLog.warn("routing sample collection could not run", { error })
     }
     return await host.pruneFusionDatabase(store.db, at)
   } catch (error) {
-    console.warn("[router-fusion] retention sweep could not run", error)
+    routerFusionLog.warn("retention sweep could not run", { error })
     return null
   }
 }
@@ -142,7 +145,7 @@ export function startRouterFusionRetention(
       .then((settings) => (stopped ? null : pruneRouterFusionData(settings, deps.loadHost)))
       .catch((error: unknown) => {
         // An unreadable settings row is a skipped tick, never a crashed schedule.
-        console.warn("[router-fusion] retention could not read its settings", error)
+        routerFusionLog.warn("retention could not read its settings", { error })
       })
       .finally(() => {
         running = false

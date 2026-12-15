@@ -64,6 +64,9 @@ import { isWanBlocked, isWanDormant } from "@/lib/signaling/wan-dormancy"
 import { getWanWakeOverrides, subscribeWanWakeOverrides } from "@/lib/signaling/wan-wake-overrides"
 import type { RoomDescriptor } from "@/lib/signaling/crypto"
 import type { AppSettings } from "@cognia/agent-config-types"
+import { loggers } from "@cognia/logging"
+
+const signalingLog = loggers.network.child("signaling")
 
 interface DeviceRegistration {
   deviceId: string
@@ -175,7 +178,7 @@ export function installDesktopSignalingController(
         }),
       })
       .catch((err) => {
-        console.warn("companion_signaling_sync_devices failed", err)
+        signalingLog.warn("companion_signaling_sync_devices failed", { error: err })
       })
   }
 
@@ -189,13 +192,15 @@ export function installDesktopSignalingController(
   void readPairedDevices()
     .then(acceptRows)
     .catch((err) => {
-      console.warn("desktop-signaling-controller: initial paired-device read failed", err)
+      signalingLog.warn("desktop-signaling-controller: initial paired-device read failed", {
+        error: err,
+      })
     })
 
   const devicesSub: Subscription = Dexie.liveQuery(() => readPairedDevices()).subscribe({
     next: acceptRows,
     error: (err) => {
-      console.warn("desktop-signaling-controller: pairedDevices query error", err)
+      signalingLog.warn("desktop-signaling-controller: pairedDevices query error", { error: err })
     },
   })
 
@@ -290,7 +295,9 @@ export function installDesktopSignalingController(
           )
           const configureGeneration = ++configurationGeneration
           void pushConfigure(lastSettings, iceServers, configureGeneration).catch((err) => {
-            console.warn("desktop-signaling-controller: provisioner re-push failed", err)
+            signalingLog.warn("desktop-signaling-controller: provisioner re-push failed", {
+              error: err,
+            })
           })
         },
       })
@@ -312,7 +319,9 @@ export function installDesktopSignalingController(
     try {
       await pushConfigure(lastSettings, iceServers, configureGeneration)
     } catch (err) {
-      console.warn("desktop-signaling-controller: manual renewal re-push failed", err)
+      signalingLog.warn("desktop-signaling-controller: manual renewal re-push failed", {
+        error: err,
+      })
     }
   }
   activeManualTurnRenewalHandler = handleManualTurnRenewal
@@ -321,7 +330,7 @@ export function installDesktopSignalingController(
     manageProvisioner(settings)
     const generation = ++configurationGeneration
     void pushConfigure(settings, currentProviderServers(), generation).catch((err) => {
-      console.warn("companion_signaling_configure failed", err)
+      signalingLog.warn("companion_signaling_configure failed", { error: err })
     })
   }
 
@@ -330,7 +339,9 @@ export function installDesktopSignalingController(
   void readSettings()
     .then(handleSettings)
     .catch((err) => {
-      console.warn("desktop-signaling-controller: initial settings read failed", err)
+      signalingLog.warn("desktop-signaling-controller: initial settings read failed", {
+        error: err,
+      })
     })
 
   const settingsSub: Subscription = Dexie.liveQuery(() => readSettings()).subscribe({
@@ -338,7 +349,7 @@ export function installDesktopSignalingController(
       handleSettings(settings)
     },
     error: (err) => {
-      console.warn("desktop-signaling-controller: settings query error", err)
+      signalingLog.warn("desktop-signaling-controller: settings query error", { error: err })
     },
   })
 

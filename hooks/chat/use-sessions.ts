@@ -65,6 +65,9 @@ import {
 } from "@/lib/sync/session-history"
 import { enqueueHostStateIntentIfAvailable } from "@/lib/db/mobile-outbound-queue"
 import { renameSession } from "@/lib/chat/session-title-writes"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /**
  * How far the active session id has been resolved to a row.
@@ -230,7 +233,7 @@ export function useSessions({
       const seen = new Set<string>()
       const repeated = new Set<string>()
       for (const row of exposed) (seen.has(row.id) ? repeated : seen).add(row.id)
-      console.warn("useSessions: live query emitted duplicate session rows", {
+      chatLog.warn("useSessions: live query emitted duplicate session rows", {
         ids: Array.from(repeated),
         crossWorkspace,
       })
@@ -282,7 +285,7 @@ export function useSessions({
     } catch (error) {
       // A failed lookup is not evidence of deletion. Retain only a snapshot
       // for this exact workspace and pane selection; otherwise stay pending.
-      console.warn("resolve active session failed", error)
+      chatLog.warn("resolve active session failed", { error })
       return sharedPanesRef.current?.key === paneQueryKey ? sharedPanesRef.current : undefined
     }
   }, [listOnly, paneQueryKey, paneCacheScope, paneIds])
@@ -361,7 +364,7 @@ export function useSessions({
       .catch((err) => {
         // A failed read is not evidence of absence — stay pending rather than
         // let a transient Dexie error redirect the user somewhere else.
-        console.warn("resolve active session failed", err)
+        chatLog.warn("resolve active session failed", { error: err })
       })
     return () => {
       cancelled = true
@@ -664,7 +667,7 @@ export function useSessions({
               if (stale()) return
               msgs = await recoverVerificationCards(sessionId, msgs)
             } catch (error) {
-              console.warn("recovering verification cards failed", error)
+              chatLog.warn("recovering verification cards failed", { error })
             }
             if (stale()) return
             if (liveMessagesChanged()) {
@@ -680,7 +683,7 @@ export function useSessions({
               repaired.changed.map((m) => m.id),
               { trailingMayBeLive: busy }
             ).catch((error: unknown) =>
-              console.warn("closing interrupted tool calls failed", error)
+              chatLog.warn("closing interrupted tool calls failed", { error })
             )
           }
           publishMessages(repaired.messages)
@@ -689,7 +692,7 @@ export function useSessions({
           // A transient Dexie read failure must not leave the conversation
           // silently blank (it reads as "history lost"). Surface it so the chat
           // pane can show an error + retry; don't overwrite the store with [].
-          console.error("listMessages failed", err)
+          chatLog.error("listMessages failed", err)
           if (!stale()) {
             clearHistoryPreview(sessionId, "failed")
             const errCode =

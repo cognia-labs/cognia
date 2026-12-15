@@ -3,6 +3,7 @@
  * Persists logs to IndexedDB with async batching and automatic cleanup
  */
 
+import { getOriginalConsoleMethod } from "../console-bridge-state"
 import type { StructuredLogEntry, Transport, LogFilter, LogStats, LogLevel } from "../types"
 import { LEVEL_PRIORITY } from "../types"
 import {
@@ -79,7 +80,9 @@ export class IndexedDBTransport implements Transport {
 
   constructor(options?: IndexedDBTransportOptions) {
     this.options = { ...DEFAULT_OPTIONS, ...options }
-    this.initPromise = this.init()
+    // Attach a rejection handler so a broken/restricted IndexedDB store never
+    // produces an unhandled Promise rejection before the first read awaits it.
+    this.initPromise = this.init().catch(() => undefined)
     if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
       try {
         this.broadcastChannel = new BroadcastChannel(BROADCAST_CHANNEL_NAME)
@@ -101,7 +104,10 @@ export class IndexedDBTransport implements Transport {
       const request = indexedDB.open(DB_NAME, DB_VERSION)
 
       request.onerror = () => {
-        consoleApi.error("Failed to open log database:", request.error)
+        const message = request.error?.message ?? String(request.error ?? "IndexedDB open failed")
+        this.lastFailureAt = new Date().toISOString()
+        this.lastError = message
+        getOriginalConsoleMethod(consoleApi, "error")("Failed to open log database:", request.error)
         reject(request.error)
       }
 
@@ -185,8 +191,12 @@ export class IndexedDBTransport implements Transport {
     }
     this.buffer.push(entry)
 
-    if (this.buffer.length >= (this.options.bufferSize || 50)) {
-      this.flush()
+    if (
+      this.buffer.length >= (this.options.bufferSize || 50) ||
+      entry.level === "error" ||
+      entry.level === "fatal"
+    ) {
+      void this.flush()
     }
   }
 
@@ -254,7 +264,7 @@ export class IndexedDBTransport implements Transport {
         }
       }
     } catch (error) {
-      consoleApi.error("Failed to flush logs:", error)
+      getOriginalConsoleMethod(consoleApi, "error")("Failed to flush logs:", error)
       this.consecutiveFailures += 1
       this.lastFailureAt = new Date().toISOString()
       this.lastError = error instanceof Error ? error.message : String(error)
@@ -347,7 +357,7 @@ export class IndexedDBTransport implements Transport {
         }
       }
     } catch (error) {
-      consoleApi.error("Failed to cleanup logs:", error)
+      getOriginalConsoleMethod(consoleApi, "error")("Failed to cleanup logs:", error)
     }
   }
 
@@ -439,7 +449,12 @@ export class IndexedDBTransport implements Transport {
 
     if (filter.search) {
       const searchLower = filter.search.toLowerCase()
-      if (!entry.message.toLowerCase().includes(searchLower)) {
+      const matchesMessage = entry.message.toLowerCase().includes(searchLower)
+      const matchesModule = entry.module.toLowerCase().includes(searchLower)
+      const matchesCode = Boolean(entry.code?.toLowerCase().includes(searchLower))
+      const matchesTrace = Boolean(entry.traceId?.toLowerCase().includes(searchLower))
+      const matchesStack = Boolean(entry.stack?.toLowerCase().includes(searchLower))
+      if (!matchesMessage && !matchesModule && !matchesCode && !matchesTrace && !matchesStack) {
         return false
       }
     }

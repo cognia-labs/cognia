@@ -188,7 +188,7 @@ describe("dispatchRouterFusionPassthroughCommand", () => {
     expect(getBreakerSnapshot("gatewayPassthroughLedger").consecutiveFaults).toBe(1)
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("reservation stays held"),
-      "the transaction aborted"
+      expect.objectContaining({ error: "the transaction aborted" })
     )
     warn.mockRestore()
   })

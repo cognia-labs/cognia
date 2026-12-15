@@ -131,17 +131,67 @@ describe("redactStructuredLogEntry", () => {
     })
   })
 
-  it("stops descending past maxDepth without throwing", () => {
+  it("fails closed past maxDepth by replacing deeply nested objects with replacement", () => {
     const config: LoggerRedactionConfig = { ...REDACTION, maxDepth: 1 }
     const entry = makeEntry({
       data: {
-        level1: { password: "should-not-redact-here", n: 1 },
+        level1: { password: "should-not-leak-past-max-depth", n: 1 },
       },
     })
     const out = redactStructuredLogEntry(entry, config) as StructuredLogEntry
-    // depth-1 stops descent into level1; the inner object is preserved as-is.
+    // depth-1 fails closed rather than passing unredacted nested objects through.
     expect(out.data).toEqual({
-      level1: { password: "should-not-redact-here", n: 1 },
+      level1: REPLACEMENT,
+    })
+  })
+
+  it("redacts camelCase privateKey and high-confidence credential patterns while preserving non-secret diagnostic keys", () => {
+    const out = redactStructuredLogEntry(
+      makeEntry({
+        message:
+          "key=AIzaSySecret12345?key=secretval123&q=hi sk-proj-abcdefghijklmnopqrstuvwxyz0123 AKIAIOSFODNN7EXAMPLE eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk https://alice:s3cr3t@example.com/repo",
+        data: {
+          privateKey: "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----",
+          openaiApiKey: "my-key",
+          bearerToken: "tok",
+          // Non-secret diagnostic fields that must NOT be over-redacted
+          maxTokens: 4096,
+          llmTokens: 1200,
+          promptTokens: 800,
+          teamSessionId: "team-1",
+          sessionIds: ["s-1", "s-2"],
+          sdkSessionId: "sdk-1",
+          parentSessionId: "parent-1",
+          coordinatorSessionId: "coord-1",
+          sessionCount: 3,
+          includeSessions: true,
+          includeApiKey: false,
+          apiKeyRotationStrategy: "round-robin",
+        },
+      }),
+      REDACTION
+    )
+    expect(out.message).not.toContain("secretval123")
+    expect(out.message).not.toContain("sk-proj-abcdefghijklmnopqrstuvwxyz0123")
+    expect(out.message).not.toContain("AKIAIOSFODNN7EXAMPLE")
+    expect(out.message).not.toContain("eyJhbGciOiJIUzI1NiJ9")
+    expect(out.message).not.toContain("alice:s3cr3t")
+    expect(out.data).toEqual({
+      privateKey: REPLACEMENT,
+      openaiApiKey: REPLACEMENT,
+      bearerToken: REPLACEMENT,
+      maxTokens: 4096,
+      llmTokens: 1200,
+      promptTokens: 800,
+      teamSessionId: "team-1",
+      sessionIds: ["s-1", "s-2"],
+      sdkSessionId: "sdk-1",
+      parentSessionId: "parent-1",
+      coordinatorSessionId: "coord-1",
+      sessionCount: 3,
+      includeSessions: true,
+      includeApiKey: false,
+      apiKeyRotationStrategy: "round-robin",
     })
   })
 
@@ -156,6 +206,29 @@ describe("redactStructuredLogEntry", () => {
     const data = out.data as { cyclic: { name: string; self: unknown } }
     expect(data.cyclic.name).toBe("alice")
     expect(data.cyclic.self).toBe(REPLACEMENT)
+  })
+
+  it("preserves non-cyclic shared (aliased) objects and guards short keys against substring false positives", () => {
+    const shared = { ok: true, count: 2 }
+    const out = redactStructuredLogEntry(
+      makeEntry({
+        data: {
+          primary: shared,
+          fallback: shared,
+          profile: "default",
+          curl: "enabled",
+          filePath: "/tmp/x",
+        },
+      }),
+      { ...REDACTION, redactKeys: [...REDACTION.redactKeys, "file", "url"] }
+    )
+    expect(out.data).toEqual({
+      primary: { ok: true, count: 2 },
+      fallback: { ok: true, count: 2 },
+      profile: "default",
+      curl: "enabled",
+      filePath: REPLACEMENT,
+    })
   })
 
   it("preserves primitives, dates, and missing data", () => {

@@ -43,6 +43,39 @@ public final class CogniaCrashPolicyTest {
     }
 
     @Test
+    public void alignsWithV1PrivacyManifestForCompoundSecretKeysBlockedContentAndCredentials() throws Exception {
+        JSONObject input = new JSONObject()
+            .put("openaiApiKey", "raw-openai-key")
+            .put("bearerToken", "tok-1")
+            .put("userToken", "user-tok-1")
+            .put("userPassword", "user-pw-1")
+            .put("hashedPassword", "hash-pw-1")
+            .put("issuerToken", "iss-tok-1")
+            .put("privateKey", "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----")
+            .put("sessionCookie", "sid=123")
+            .put("prompt", "private user prompt")
+            .put("toolOutput", "raw tool output")
+            .put("maxTokens", 4096)
+            .put("includeApiKey", false)
+            .put("note", "leaked sk-abcdefghijklmnopqrstuvwxyz0123 and AKIAIOSFODNN7EXAMPLE");
+        JSONObject redacted = new JSONObject(CogniaCrashPolicy.redactPayload(input.toString()).toString());
+        assertEquals("[REDACTED_CREDENTIAL]", redacted.getString("openaiApiKey"));
+        assertEquals("[REDACTED_CREDENTIAL]", redacted.getString("bearerToken"));
+        assertEquals("[REDACTED_CREDENTIAL]", redacted.getString("userToken"));
+        assertEquals("[REDACTED_CREDENTIAL]", redacted.getString("userPassword"));
+        assertEquals("[REDACTED_CREDENTIAL]", redacted.getString("hashedPassword"));
+        assertEquals("[REDACTED_CREDENTIAL]", redacted.getString("issuerToken"));
+        assertEquals("[REDACTED_CREDENTIAL]", redacted.getString("privateKey"));
+        assertEquals("[REDACTED_CREDENTIAL]", redacted.getString("sessionCookie"));
+        assertFalse(redacted.has("prompt"));
+        assertFalse(redacted.has("toolOutput"));
+        assertEquals(4096, redacted.getInt("maxTokens"));
+        assertEquals(false, redacted.getBoolean("includeApiKey"));
+        assertFalse(redacted.getString("note").contains("sk-abcdefghijklmnopqrstuvwxyz0123"));
+        assertFalse(redacted.getString("note").contains("AKIAIOSFODNN7EXAMPLE"));
+    }
+
+    @Test
     public void safeStemRejectsTraversalAndBoundsLength() {
         assertEquals("incident", CogniaCrashPolicy.safeStem(".."));
         assertEquals(".._report", CogniaCrashPolicy.safeStem("../report"));

@@ -17,6 +17,9 @@ import type {
   IslandGeometry,
   PermissionBehavior,
 } from "@/lib/fleet/types"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 const STOPPED: FleetMonitorStatus = { enabled: false, port: null, configPath: null }
 const EMPTY_SNAPSHOT: FleetSnapshot = { sessions: [], generatedAt: 0 }
@@ -27,7 +30,7 @@ export async function fleetMonitorStart(): Promise<FleetMonitorStatus | null> {
   try {
     return await invoke<FleetMonitorStatus>("fleet_monitor_start")
   } catch (err) {
-    console.warn("fleetMonitorStart failed", err)
+    tauriLog.warn("fleetMonitorStart failed", { error: err })
     return null
   }
 }
@@ -42,7 +45,7 @@ export async function fleetMonitorRestore(): Promise<FleetMonitorStatus> {
   try {
     return await invoke<FleetMonitorStatus>("fleet_monitor_restore")
   } catch (err) {
-    console.warn("fleetMonitorRestore failed", err)
+    tauriLog.warn("fleetMonitorRestore failed", { error: err })
     return STOPPED
   }
 }
@@ -53,7 +56,7 @@ export async function fleetMonitorStop(): Promise<FleetMonitorStatus> {
   try {
     return await invoke<FleetMonitorStatus>("fleet_monitor_stop")
   } catch (err) {
-    console.warn("fleetMonitorStop failed", err)
+    tauriLog.warn("fleetMonitorStop failed", { error: err })
     return STOPPED
   }
 }
@@ -63,7 +66,7 @@ export async function fleetMonitorStatus(): Promise<FleetMonitorStatus> {
   try {
     return await invoke<FleetMonitorStatus>("fleet_monitor_status")
   } catch (err) {
-    console.warn("fleetMonitorStatus failed", err)
+    tauriLog.warn("fleetMonitorStatus failed", { error: err })
     return STOPPED
   }
 }
@@ -74,7 +77,7 @@ export async function fleetGetSnapshot(): Promise<FleetSnapshot> {
   try {
     return await invoke<FleetSnapshot>("fleet_get_snapshot")
   } catch (err) {
-    console.warn("fleetGetSnapshot failed", err)
+    tauriLog.warn("fleetGetSnapshot failed", { error: err })
     return EMPTY_SNAPSHOT
   }
 }
@@ -91,7 +94,7 @@ export async function fleetPermissionRespond(
   try {
     return await invoke<boolean>("fleet_permission_respond", { requestId, behavior })
   } catch (err) {
-    console.warn("fleetPermissionRespond failed", err)
+    tauriLog.warn("fleetPermissionRespond failed", { error: err })
     return false
   }
 }
@@ -111,7 +114,7 @@ export async function fleetQuestionRespond(
   try {
     return await invoke<boolean>("fleet_question_respond", { requestId, selections })
   } catch (err) {
-    console.warn("fleetQuestionRespond failed", err)
+    tauriLog.warn("fleetQuestionRespond failed", { error: err })
     return false
   }
 }
@@ -122,7 +125,7 @@ export async function fleetQuestionReject(requestId: string): Promise<boolean> {
   try {
     return await invoke<boolean>("fleet_question_reject", { requestId })
   } catch (err) {
-    console.warn("fleetQuestionReject failed", err)
+    tauriLog.warn("fleetQuestionReject failed", { error: err })
     return false
   }
 }
@@ -169,7 +172,7 @@ export async function fleetCodexStatus(): Promise<CodexIntegrationStatus> {
   try {
     return await invoke<CodexIntegrationStatus>("fleet_codex_status")
   } catch (err) {
-    console.warn("fleetCodexStatus failed", err)
+    tauriLog.warn("fleetCodexStatus failed", { error: err })
     return CODEX_UNAVAILABLE
   }
 }
@@ -228,7 +231,7 @@ export async function fleetCodexHooksStatus(): Promise<CodexHooksStatus> {
   try {
     return await invoke<CodexHooksStatus>("fleet_codex_hooks_status")
   } catch (err) {
-    console.warn("fleetCodexHooksStatus failed", err)
+    tauriLog.warn("fleetCodexHooksStatus failed", { error: err })
     return "unavailable"
   }
 }
@@ -238,7 +241,7 @@ export async function fleetCodexHooksCapabilities(): Promise<CodexHookCapability
   try {
     return await invoke<CodexHookCapabilityReport>("fleet_codex_hooks_capabilities")
   } catch (err) {
-    console.warn("fleetCodexHooksCapabilities failed", err)
+    tauriLog.warn("fleetCodexHooksCapabilities failed", { error: err })
     return CODEX_HOOKS_DEGRADED
   }
 }
@@ -285,7 +288,7 @@ export async function fleetOpencodeOutboxStatus(): Promise<OpencodeOutboxStatus>
   try {
     return await invoke<OpencodeOutboxStatus>("fleet_opencode_outbox_status")
   } catch (err) {
-    console.warn("fleetOpencodeOutboxStatus failed", err)
+    tauriLog.warn("fleetOpencodeOutboxStatus failed", { error: err })
     return OPENCODE_OUTBOX_UNAVAILABLE
   }
 }
@@ -346,7 +349,7 @@ export async function fleetOpencodeInstall(): Promise<OpencodeIntegrationStatus>
     version = probe?.output ?? null
   } catch (err) {
     // No readable version: the host refuses with `opencode-version-unknown`.
-    console.warn("fleetOpencodeInstall version probe failed", err)
+    tauriLog.warn("fleetOpencodeInstall version probe failed", { error: err })
   }
   return invoke<OpencodeIntegrationStatus>("fleet_opencode_install", { version })
 }
@@ -362,7 +365,7 @@ export async function fleetOpencodeStatus(): Promise<OpencodeIntegrationStatus> 
   try {
     return await invoke<OpencodeIntegrationStatus>("fleet_opencode_status")
   } catch (err) {
-    console.warn("fleetOpencodeStatus failed", err)
+    tauriLog.warn("fleetOpencodeStatus failed", { error: err })
     return OPENCODE_UNAVAILABLE
   }
 }
@@ -374,7 +377,7 @@ export async function fleetFocusTerminal(agent: string, sessionId: string): Prom
     await invoke("fleet_focus_terminal", { agent, sessionId })
     return true
   } catch (err) {
-    console.warn("fleetFocusTerminal failed", err)
+    tauriLog.warn("fleetFocusTerminal failed", { error: err })
     return false
   }
 }
@@ -415,7 +418,7 @@ export async function fleetInterruptSession(
     await invoke("fleet_interrupt_session", { agent, sessionId })
     return { ok: true }
   } catch (err) {
-    console.warn("fleetInterruptSession failed", err)
+    tauriLog.warn("fleetInterruptSession failed", { error: err })
     const message = typeof err === "string" ? err : ((err as Error)?.message ?? "")
     const reason = INTERRUPT_REFUSALS.find((code) => message.includes(code))
     return { ok: false, reason: (reason as FleetInterruptRefusal) ?? "unknown" }
@@ -435,7 +438,7 @@ export async function fleetRevealTranscript(path: string | null | undefined): Pr
     await revealInExplorer(path)
     return true
   } catch (err) {
-    console.warn("fleetRevealTranscript failed", err)
+    tauriLog.warn("fleetRevealTranscript failed", { error: err })
     return false
   }
 }
@@ -453,7 +456,7 @@ export async function fleetOpencodeSendMessage(
   try {
     return await invoke<string>("fleet_opencode_send_message", { sessionId, text })
   } catch (err) {
-    console.warn("fleetOpencodeSendMessage failed", err)
+    tauriLog.warn("fleetOpencodeSendMessage failed", { error: err })
     return null
   }
 }
@@ -465,7 +468,7 @@ export async function openIslandWindow(opts?: { width: number; height: number })
     await invoke("open_island_window", { opts: opts ?? null })
     return true
   } catch (err) {
-    console.warn("openIslandWindow failed", err)
+    tauriLog.warn("openIslandWindow failed", { error: err })
     return false
   }
 }
@@ -477,7 +480,7 @@ export async function closeIslandWindow(): Promise<boolean> {
     await invoke("close_island_window")
     return true
   } catch (err) {
-    console.warn("closeIslandWindow failed", err)
+    tauriLog.warn("closeIslandWindow failed", { error: err })
     return false
   }
 }
@@ -487,7 +490,7 @@ export async function isIslandWindowOpen(): Promise<boolean> {
   try {
     return await invoke<boolean>("is_island_window_open")
   } catch (err) {
-    console.warn("isIslandWindowOpen failed", err)
+    tauriLog.warn("isIslandWindowOpen failed", { error: err })
     return false
   }
 }
@@ -517,7 +520,7 @@ export async function islandResize(width: number, height: number): Promise<Islan
   try {
     return normalizeIslandGeometry(await invoke<IslandGeometry>("island_resize", { width, height }))
   } catch (err) {
-    console.warn("islandResize failed", err)
+    tauriLog.warn("islandResize failed", { error: err })
     return EMPTY_ISLAND_GEOMETRY
   }
 }
@@ -536,9 +539,27 @@ export async function islandSetTucked(tucked: boolean): Promise<boolean> {
     await invoke("island_set_tucked", { tucked })
     return true
   } catch (err) {
-    console.warn("islandSetTucked failed", err)
+    tauriLog.warn("islandSetTucked failed", { error: err })
     return false
   }
+}
+
+// Serialize transitions so a slow clear cannot overtake the next draft.
+let replyPendingWrite = Promise.resolve(false)
+
+/** The native idle timer needs only the presence of pending work. */
+export function islandSetReplyPending(pending: boolean): Promise<boolean> {
+  if (!isTauri()) return Promise.resolve(false)
+  replyPendingWrite = replyPendingWrite.then(async () => {
+    try {
+      await invoke("island_set_reply_pending", { pending })
+      return true
+    } catch (err) {
+      tauriLog.warn("islandSetReplyPending failed", { error: err })
+      return false
+    }
+  })
+  return replyPendingWrite
 }
 
 /** One connected monitor, for the island display picker (mirrors Rust `IslandMonitorInfo`). */
@@ -560,7 +581,7 @@ export async function islandListMonitors(): Promise<IslandMonitorInfo[]> {
   try {
     return await invoke<IslandMonitorInfo[]>("island_list_monitors")
   } catch (err) {
-    console.warn("islandListMonitors failed", err)
+    tauriLog.warn("islandListMonitors failed", { error: err })
     return []
   }
 }
@@ -575,7 +596,7 @@ export async function islandSetMonitor(name: string | null): Promise<boolean> {
     await invoke("island_set_monitor", { monitor: name })
     return true
   } catch (err) {
-    console.warn("islandSetMonitor failed", err)
+    tauriLog.warn("islandSetMonitor failed", { error: err })
     return false
   }
 }
@@ -593,7 +614,7 @@ export async function islandGetHideOnFullscreen(): Promise<boolean> {
   try {
     return await invoke<boolean>("island_get_hide_on_fullscreen")
   } catch (err) {
-    console.warn("islandGetHideOnFullscreen failed", err)
+    tauriLog.warn("islandGetHideOnFullscreen failed", { error: err })
     return false
   }
 }
@@ -610,7 +631,7 @@ export async function islandSetHideOnFullscreen(hide: boolean): Promise<boolean>
     await invoke("island_set_hide_on_fullscreen", { hide })
     return true
   } catch (err) {
-    console.warn("islandSetHideOnFullscreen failed", err)
+    tauriLog.warn("islandSetHideOnFullscreen failed", { error: err })
     return false
   }
 }
@@ -625,7 +646,7 @@ export async function islandRestore(): Promise<boolean> {
   try {
     return await invoke<boolean>("island_restore")
   } catch (err) {
-    console.warn("islandRestore failed", err)
+    tauriLog.warn("islandRestore failed", { error: err })
     return false
   }
 }
@@ -675,7 +696,7 @@ export async function islandDebugGeometry(): Promise<IslandDebugGeometry | null>
   try {
     return await invoke<IslandDebugGeometry>("island_debug_geometry")
   } catch (err) {
-    console.warn("islandDebugGeometry failed", err)
+    tauriLog.warn("islandDebugGeometry failed", { error: err })
     return null
   }
 }

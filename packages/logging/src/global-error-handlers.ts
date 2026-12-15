@@ -16,10 +16,12 @@
  */
 
 import { loggers } from "./index"
+import { sanitizeUrlForLog } from "./redaction"
 import { logSampler } from "./sampling"
 import type { LogLevel } from "./types"
 
-let installed = false
+let activeRefCount = 0
+let activeTeardown: (() => void) | null = null
 
 /** Minimal structural surface we need from `window` (also satisfied by test fakes). */
 export interface GlobalErrorTarget {
@@ -35,6 +37,8 @@ export interface InstallGlobalErrorHandlersOptions {
 interface DescribedReason {
   message: string
   error?: Error
+  code?: string
+  stack?: string
 }
 
 /**
@@ -94,14 +98,32 @@ function isBenignBrowserError(message: string): boolean {
   return BENIGN_ERROR_PATTERNS.some((pattern) => pattern.test(message))
 }
 
-function errorLikeFields(reason: unknown): { name: string; message: string } {
+function errorLikeFields(reason: unknown): {
+  name: string
+  message: string
+  code?: string
+  stack?: string
+} {
   if (!reason || typeof reason !== "object") {
     return { name: "", message: typeof reason === "string" ? reason : "" }
   }
-  const candidate = reason as { name?: unknown; message?: unknown }
+  const candidate = reason as {
+    name?: unknown
+    message?: unknown
+    code?: unknown
+    stack?: unknown
+  }
   return {
     name: typeof candidate.name === "string" ? candidate.name : "",
     message: typeof candidate.message === "string" ? candidate.message : "",
+    code:
+      typeof candidate.code === "string" && candidate.code.trim().length > 0
+        ? candidate.code.trim()
+        : undefined,
+    stack:
+      typeof candidate.stack === "string" && candidate.stack.trim().length > 0
+        ? candidate.stack
+        : undefined,
   }
 }
 
@@ -123,11 +145,20 @@ function isBenignPlatformRejection(reason: unknown): boolean {
 /** Normalise an arbitrary rejection reason / thrown value into a message + Error. */
 function describeReason(reason: unknown): DescribedReason {
   if (reason instanceof Error) {
-    return { message: reason.message || reason.name || "Unknown error", error: reason }
+    const code = (reason as Error & { code?: unknown }).code
+    return {
+      message: reason.message || reason.name || "Unknown error",
+      error: reason,
+      code: typeof code === "string" ? code : undefined,
+    }
   }
   const errorLike = errorLikeFields(reason)
   if (errorLike.message || errorLike.name) {
-    return { message: errorLike.message || errorLike.name }
+    return {
+      message: errorLike.message || errorLike.name,
+      code: errorLike.code,
+      stack: errorLike.stack,
+    }
   }
   if (typeof reason === "string") {
     return { message: reason }
@@ -136,14 +167,20 @@ function describeReason(reason: unknown): DescribedReason {
     return { message: String(reason) }
   }
   try {
-    return { message: JSON.stringify(reason) }
+    return { message: JSON.stringify(reason), code: errorLike.code }
   } catch {
-    return { message: String(reason) }
+    return { message: String(reason), code: errorLike.code }
   }
 }
 
 /** Emit through the logger after deduping. Returns false if suppressed. */
-function emit(level: LogLevel, message: string, error: Error | undefined, source: string): boolean {
+function emit(
+  level: LogLevel,
+  message: string,
+  error: Error | undefined,
+  source: string,
+  extra?: { code?: string; stack?: string }
+): boolean {
   const { shouldLog, count } = logSampler.checkDedupe("app", level, message)
   if (!shouldLog) {
     return false
@@ -152,10 +189,20 @@ function emit(level: LogLevel, message: string, error: Error | undefined, source
   if (count && count > 1) {
     data.duplicateCount = count
   }
+  if (extra?.code) {
+    data.code = extra.code
+  }
+  if (extra?.stack && !error) {
+    data.errorStack = extra.stack
+  }
   if (level === "fatal") {
     loggers.app.fatal(message, error, data)
   } else if (level === "error") {
     loggers.app.error(message, error, data)
+  } else if (level === "debug") {
+    loggers.app.debug(message, data)
+  } else if (level === "info") {
+    loggers.app.info(message, data)
   } else {
     loggers.app.warn(message, data)
   }
@@ -163,9 +210,10 @@ function emit(level: LogLevel, message: string, error: Error | undefined, source
 }
 
 /**
- * Install global `error` + `unhandledrejection` handlers. Idempotent and a
- * no-op under SSR (no `window`). Returns a cleanup that removes the listeners
- * and re-arms installation.
+ * Install global `error` + `unhandledrejection` handlers. Reference-counted so
+ * overlapping mounts (e.g. `GlobalErrorCaptureInitializer` above `AccountGate`
+ * plus `LoggerProvider` below it) attach listeners once and only tear them down
+ * when the last active caller unmounts. A no-op under SSR (no `window`).
  */
 export function installGlobalErrorHandlers(
   options: InstallGlobalErrorHandlersOptions = {}
@@ -176,10 +224,24 @@ export function installGlobalErrorHandlers(
   if (!target) {
     return () => {}
   }
-  if (installed) {
-    return () => {}
+
+  let disposed = false
+  const makeDisposer = () => () => {
+    if (disposed) return
+    disposed = true
+    if (activeRefCount > 0) activeRefCount -= 1
+    if (activeRefCount === 0 && activeTeardown) {
+      const teardown = activeTeardown
+      activeTeardown = null
+      teardown()
+    }
   }
-  installed = true
+
+  if (activeRefCount > 0) {
+    activeRefCount += 1
+    return makeDisposer()
+  }
+  activeRefCount = 1
 
   // Opaque "Script error." folding (see `isOpaqueScriptError`). The first
   // occurrence is logged at once and opens a window; occurrences inside it are
@@ -238,10 +300,11 @@ export function installGlobalErrorHandlers(
 
     if (isResourceError) {
       const tag = (resourceTarget as { tagName?: string }).tagName?.toLowerCase() ?? "resource"
-      const url =
+      const url = sanitizeUrlForLog(
         (resourceTarget as { src?: string; href?: string }).src ??
-        (resourceTarget as { href?: string }).href ??
-        ""
+          (resourceTarget as { href?: string }).href ??
+          ""
+      )
       emit("warn", `Resource failed to load: <${tag}> ${url}`.trim(), undefined, "window.onerror")
       return
     }
@@ -253,10 +316,15 @@ export function installGlobalErrorHandlers(
 
     const described = describeReason(errorEvent.error ?? errorEvent.message ?? "Uncaught error")
     if (isBenignBrowserError(described.message)) {
-      emit("warn", `Benign browser error: ${described.message}`, undefined, "window.onerror")
+      // Explicitly benign layout notifications belong at `debug`, not `warn`,
+      // so they do not pollute NativeTransport or crash breadcrumbs.
+      emit("debug", `Benign browser error: ${described.message}`, undefined, "window.onerror")
       return
     }
-    emit("fatal", `Uncaught error: ${described.message}`, described.error, "window.onerror")
+    emit("fatal", `Uncaught error: ${described.message}`, described.error, "window.onerror", {
+      code: described.code,
+      stack: described.stack,
+    })
   }
 
   const onRejection = (event: Event): void => {
@@ -266,7 +334,7 @@ export function installGlobalErrorHandlers(
       rejectionEvent.preventDefault()
       rejectionEvent.stopImmediatePropagation()
       emit(
-        "warn",
+        "debug",
         `Benign platform rejection: ${described.message}`,
         undefined,
         "unhandledrejection"
@@ -277,7 +345,8 @@ export function installGlobalErrorHandlers(
       "error",
       `Unhandled promise rejection: ${described.message}`,
       described.error,
-      "unhandledrejection"
+      "unhandledrejection",
+      { code: described.code, stack: described.stack }
     )
   }
 
@@ -287,7 +356,7 @@ export function installGlobalErrorHandlers(
   // be stopped before framework dev-overlay listeners classify them as crashes.
   target.addEventListener("unhandledrejection", onRejection, true)
 
-  return () => {
+  activeTeardown = () => {
     target.removeEventListener("error", onError, true)
     target.removeEventListener("unhandledrejection", onRejection, true)
     if (opaqueTimer) {
@@ -299,11 +368,13 @@ export function installGlobalErrorHandlers(
       reportOpaque(opaqueSuppressed, Date.now() - opaqueWindowStartedAt)
       opaqueSuppressed = 0
     }
-    installed = false
   }
+
+  return makeDisposer()
 }
 
 /** Test-only: force the next install to re-arm. */
 export function resetGlobalErrorHandlersForTest(): void {
-  installed = false
+  activeRefCount = 0
+  activeTeardown = null
 }

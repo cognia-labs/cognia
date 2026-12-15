@@ -220,7 +220,8 @@ describe("createHostToolRuntime", () => {
     expect(row.audit).toEqual([{ host: "169.254.169.254", reason: "private-host", hop: 0 }])
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("non-public address"),
-      "169.254.169.254 (private-host, hop 0)"
+      expect.anything(),
+      expect.objectContaining({ audit: "169.254.169.254 (private-host, hop 0)" })
     )
     warn.mockRestore()
   })

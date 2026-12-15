@@ -20,6 +20,9 @@ import type { SendOptions } from "@cognia/agent-config-types"
 import { breakerThresholdOf, type RouterFusionGateSettings } from "./feature-gate"
 import { runOrdinaryWithFallback, type BypassNotice } from "./guard"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
+import { createLogger } from "@cognia/logging"
+
+const routerFusionLog = createLogger("router-fusion")
 
 export type RouterFusionSendOutcome =
   { kind: "send"; options: SendOptions } | { kind: "refused"; code: string; reasons?: string[] }
@@ -67,7 +70,9 @@ function guardChatSend(
     fusion,
     onBypass: (bypass) => {
       notice = bypass
-      console.warn(`[router-fusion] ${context} sent on the original path`, bypass.fault)
+      routerFusionLog.warn(`${context} sent on the original path`, {
+        error: bypass.fault,
+      })
     },
     original: async () => ({
       kind: "send",
@@ -169,6 +174,6 @@ export async function abortRouterFusionSend(
     const host = await loadHost()
     await host.abortRouterFusionChatTurn(sessionId, reason)
   } catch (error) {
-    console.warn("[router-fusion] could not release the run of a failed dispatch", error)
+    routerFusionLog.warn("could not release the run of a failed dispatch", { error })
   }
 }

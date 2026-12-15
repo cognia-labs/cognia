@@ -36,6 +36,9 @@ import { createDiagnostic } from "@cognia/diagnostics"
 import { type UIMessage } from "ai"
 import { type useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /** What the session controls (stop, close, compact, model, reset, rewind) read from the chat controller (`useAgentChat`). */
 export interface AgentChatSessionControlContext {
@@ -263,7 +266,7 @@ export async function stopChatTurn(
         .then((count) => {
           if (count > 0) toast.info(tSteer("restoredOnStop", { count }))
         })
-        .catch((error) => console.error("steer put-back on stop failed", error))
+        .catch((error) => chatLog.error("steer put-back on stop failed", error))
     }
     // Sends still sitting unoffered in the outbox are the same: Stop overtook
     // them, so their bubbles come down and their text goes back to the
@@ -277,7 +280,7 @@ export async function stopChatTurn(
       )
       void restoreWithdrawnToComposer(sessionId, withdrawn)
         .then(() => toast.info(tSteer("restoredOnStop", { count: withdrawn.length })))
-        .catch((error) => console.error("unsent message put-back on stop failed", error))
+        .catch((error) => chatLog.error("unsent message put-back on stop failed", error))
     }
 
     // Seal the renderer state before waiting for the IPC acknowledgement.
@@ -337,13 +340,13 @@ export async function stopChatTurn(
       // A cascade or panel run is cancelled and its calls aborted (B3).
       stopFusionChatTurn(sessionId, useSettingsStore.getState().settings, {
         settled: true,
-      }).catch((error) => console.warn("router-fusion chat run stop failed", error)),
+      }).catch((error) => chatLog.warn("router-fusion chat run stop failed", { error })),
     ])
 
     try {
       await (stopDeadline ? Promise.race([abort, stopDeadline]) : abort)
     } catch (err) {
-      console.error("interrupt failed", err)
+      chatLog.error("interrupt failed", err)
       store.getState().setSessionDiagnostic(
         sessionId,
         toDiagnostic(err, {
@@ -401,7 +404,7 @@ export async function closeChatSession(
     else if (handle) await handle.cancel()
     else await closeSession(sessionId)
   } catch (err) {
-    console.error("close session failed", err)
+    chatLog.error("close session failed", err)
   } finally {
     // Tear down this session's pane state: cancel its coalescing, drop its
     // streaming mirror, and remove its store slice / tab.
@@ -411,7 +414,7 @@ export async function closeChatSession(
     executionHandlesRef.current.delete(sessionId)
     executionHandleDirectory.unregister(sessionId, handle)
     await releaseExternalToolHost(sessionId).catch((error) => {
-      console.error("external tool host close failed", error)
+      chatLog.error("external tool host close failed", error)
     })
     useChatStore.getState().closeSession(sessionId)
     clearSessionGrants(sessionId)

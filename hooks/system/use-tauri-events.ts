@@ -26,6 +26,14 @@ import type { TrayActionPayload } from "@/lib/tray/types"
 import { parseCogniaDeeplink } from "@/lib/navigation/cognia-deeplink"
 import { dispatchDesktopDeeplink } from "@/lib/navigation/desktop-deeplink-dispatch"
 import { OPEN_FAILURE_MESSAGE_KEY } from "@/lib/filespace/messages"
+import { loggers, sanitizeUrlForLog } from "@cognia/logging"
+
+/**
+ * Remove query strings, fragments, and embedded userinfo from a deep link
+ * before logging or showing it in a toast so OAuth `code`/`token`/`state`
+ * parameters never leak into logs or screen captures.
+ */
+export const sanitizeDeepLinkForDisplay = sanitizeUrlForLog
 
 function relaySchedulerEvent(
   eventType: "job:exited" | "monitor:fired",
@@ -79,14 +87,18 @@ export function useTauriEvents(): void {
         void dispatchDesktopDeeplink(parseCogniaDeeplink(raw), {
           navigate: (path) => router.push(path),
           onUnknown: (link) => {
-            console.warn("unhandled deep link", link)
-            toast.message(tRef.current("deepLinkUnknown"), { description: link })
+            const safeLink = sanitizeDeepLinkForDisplay(link)
+            loggers.native.warn("Unhandled deep link received; ignoring.", { link: safeLink })
+            toast.message(tRef.current("deepLinkUnknown"), { description: safeLink })
           },
           // The conversation opened; say why the linked file did not.
           onFilesUnresolved: (result) =>
             toast.error(tFilesRef.current(OPEN_FAILURE_MESSAGE_KEY[result])),
         }).catch((error) => {
-          console.warn("deep link failed", raw, error)
+          loggers.native.warn("Deep link dispatch failed.", {
+            link: sanitizeDeepLinkForDisplay(raw),
+            error: error instanceof Error ? error.message : String(error),
+          })
         })
       }
     }

@@ -40,6 +40,9 @@ import {
 } from "@/lib/router-fusion/gate/refusal-diagnostic"
 import { useChatStore } from "@/stores/chat"
 import { useFusionProgressStore } from "@/stores/chat/fusion-progress-store"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 export type FusionChatTurnResult = "completed" | "failed" | "cancelled"
 
@@ -239,7 +242,7 @@ export async function runFusionChatTurn(
       // Durable before the run starts, like the direct path's acceptance. A
       // delta, not a whole-transcript write: that would delete what we do not hold.
       await deps.commitUserMessage(sessionId, input.userMessage).catch((error: unknown) => {
-        console.error("[router-fusion] the chat message could not be saved", error)
+        chatLog.error("[router-fusion] the chat message could not be saved", error)
       })
     }
     let outcome: Awaited<ReturnType<typeof runRouterFusionChatTurn>>
@@ -278,7 +281,7 @@ export async function runFusionChatTurn(
         chat().upsertSessionMessages(sessionId, [shown])
         if (stamped) {
           await deps.commitAnswer(sessionId, shown).catch((error: unknown) => {
-            console.error("[router-fusion] the answer's branch could not be saved", error)
+            chatLog.error("[router-fusion] the answer's branch could not be saved", error)
           })
         }
         return settle("completed", null)

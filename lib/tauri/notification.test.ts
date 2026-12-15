@@ -78,7 +78,11 @@ describe("lib/tauri/notification", () => {
       setTauri(true)
       mockedIsGranted.mockRejectedValue(new Error("perm boom"))
       await expect(ensureNotificationPermission()).resolves.toBe("default")
-      expect(warnSpy).toHaveBeenCalledWith("ensureNotificationPermission failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("ensureNotificationPermission failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
 
     it("logs and returns 'default' when requestPermission throws", async () => {
@@ -115,7 +119,11 @@ describe("lib/tauri/notification", () => {
       setTauri(true)
       mockedIsGranted.mockRejectedValue(new Error("check boom"))
       await expect(checkNotificationPermission()).resolves.toBe("default")
-      expect(warnSpy).toHaveBeenCalledWith("checkNotificationPermission failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("checkNotificationPermission failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
 
     it("surfaces denied when Web Notification.permission reports denied", async () => {
@@ -163,7 +171,11 @@ describe("lib/tauri/notification", () => {
         throw new Error("notif boom")
       })
       await expect(notify("x")).rejects.toThrow("notif boom")
-      expect(warnSpy).toHaveBeenCalledWith("notify failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("notify failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
   })
 

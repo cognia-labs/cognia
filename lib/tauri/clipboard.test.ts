@@ -78,7 +78,11 @@ describe("lib/tauri/clipboard", () => {
       setTauri(true)
       mockedReadText.mockRejectedValue(new Error("fail"))
       await expect(readClipboardText()).resolves.toBeNull()
-      expect(warnSpy).toHaveBeenCalledWith("readClipboardText failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("readClipboardText failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
 
     it("falls back to navigator.clipboard.readText in browser", async () => {
@@ -195,7 +199,11 @@ describe("lib/tauri/clipboard", () => {
       setTauri(true)
       mockedReadImage.mockRejectedValue(new Error("img boom"))
       await expect(readClipboardImage()).resolves.toBeNull()
-      expect(warnSpy).toHaveBeenCalledWith("readClipboardImage failed", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("readClipboardImage failed"),
+        expect.anything(),
+        expect.objectContaining({ error: expect.objectContaining({ name: "Error" }) })
+      )
     })
   })
 

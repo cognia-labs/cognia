@@ -62,8 +62,9 @@ describe("driveRun", () => {
     driveRun("run-b", () => SNAPSHOT)
     await settle()
     expect(error).toHaveBeenCalledWith(
-      "[router-fusion] run run-b could not be executed",
-      expect.any(Error)
+      expect.stringContaining("[router-fusion] run run-b could not be executed"),
+      expect.anything(),
+      expect.objectContaining({ errorName: "Error" })
     )
     expect(isDrivingRun("run-b")).toBe(false)
     error.mockRestore()

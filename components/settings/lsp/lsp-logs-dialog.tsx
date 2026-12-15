@@ -6,7 +6,7 @@
  * Loads on open and on demand via the refresh button. Read-only.
  */
 
-import { useState } from "react"
+import { useEffect } from "react"
 import { useTranslations } from "next-intl"
 import { RotateCcw } from "lucide-react"
 import { useLspStatusStore } from "@/lib/lsp/lsp-status-store"
@@ -28,7 +28,7 @@ export interface LspLogsDialogProps {
 
 const LEVEL_CLASS: Record<string, string> = {
   info: "text-muted-foreground",
-  warn: "text-amber-600 dark:text-amber-400",
+  warn: "text-warning",
   error: "text-destructive",
 }
 
@@ -36,16 +36,12 @@ export function LspLogsDialog({ open, onOpenChange }: LspLogsDialogProps) {
   const t = useTranslations("settings.lspServers.logs")
   const logs = useLspStatusStore((s) => s.logs)
   const loadLogs = useLspStatusStore((s) => s.loadLogs)
-  const [loadedOnce, setLoadedOnce] = useState(false)
 
-  // Load on first open (render-time adjustment, not an effect).
-  if (open && !loadedOnce) {
-    setLoadedOnce(true)
-    void loadLogs()
-  }
-  if (!open && loadedOnce) {
-    setLoadedOnce(false)
-  }
+  useEffect(() => {
+    if (open) {
+      void loadLogs()
+    }
+  }, [open, loadLogs])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

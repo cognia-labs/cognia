@@ -39,6 +39,9 @@ import type { PlanStepTurn } from "@/lib/agent/plan/turn-driver"
 import { useChatStore } from "@/stores/chat"
 import { commitMessageDelta } from "@/lib/db/messages"
 import { renderPlanExitCard } from "./agent-chat-turn-tasks"
+import { loggers } from "@cognia/logging"
+
+const chatLog = loggers.chat
 
 /** Ids the sidecar echoes on every frame of a turn it serves. */
 export interface PlanStepTurnKey {
@@ -182,7 +185,7 @@ export async function driveInSessionPlanAfterTurn(
     // step and the tracker dock reflects the status.
     return false
   } catch (err) {
-    console.warn("plan turn-driver failed", err)
+    chatLog.warn("plan turn-driver failed", { error: err })
     return false
   }
 }
@@ -222,6 +225,6 @@ export async function haltInSessionPlanOnTurnFailure(input: HaltInSessionPlanInp
       capturedGenerationId: step.generationId,
     })
   } catch (err) {
-    console.warn("plan step halt failed", err)
+    chatLog.warn("plan step halt failed", { error: err })
   }
 }

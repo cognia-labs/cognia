@@ -58,6 +58,9 @@ import {
   TransportRtc,
   type TransportRtcOptions,
 } from "./transport-rtc"
+import { loggers } from "@cognia/logging"
+
+const tauriLog = loggers.native.child("tauri")
 
 export type { CompanionConfig } from "./companion-storage"
 
@@ -1426,7 +1429,9 @@ export class CompanionTransport implements Transport {
           // Hard-fail on the data channel → fall back to HTTPS. The data
           // channel teardown is handled by its own state listener; we just
           // proceed below and let the existing path run.
-          console.warn("CompanionTransport: WebRTC RPC failed, falling back to HTTPS", err)
+          tauriLog.warn("CompanionTransport: WebRTC RPC failed, falling back to HTTPS", {
+            error: err,
+          })
         }
       }
 
@@ -1840,7 +1845,7 @@ export class CompanionTransport implements Transport {
       return this.rtcConnecting
     }
     if (!config) {
-      console.warn("CompanionTransport.enableWebRtcTier: companion not paired")
+      tauriLog.warn("CompanionTransport.enableWebRtcTier: companion not paired")
       return
     }
     if (!config.rendezvousId || !config.signalingRoomDescriptor || !config.signalingPrivateKey) {
@@ -1913,7 +1918,7 @@ export class CompanionTransport implements Transport {
         // Promote to rtc-* — recomputeTier will inspect candidate stats.
         void this.recomputeTier()
       } catch (err) {
-        console.warn("CompanionTransport.enableWebRtcTier: connect failed", err)
+        tauriLog.warn("CompanionTransport.enableWebRtcTier: connect failed", { error: err })
         try {
           rtc.close()
         } catch {
@@ -2330,7 +2335,7 @@ export class CompanionTransport implements Transport {
     try {
       handler(this.tierCache)
     } catch (err) {
-      console.warn("CompanionTransport: tier listener threw on seed", err)
+      tauriLog.warn("CompanionTransport: tier listener threw on seed", { error: err })
     }
     return () => {
       this.tierListeners.delete(handler)
@@ -2378,7 +2383,7 @@ export class CompanionTransport implements Transport {
       try {
         l(next)
       } catch (err) {
-        console.warn("CompanionTransport: tier listener threw", err)
+        tauriLog.warn("CompanionTransport: tier listener threw", { error: err })
       }
     }
   }
@@ -3065,7 +3070,7 @@ export class CompanionTransport implements Transport {
         }
       })
       .catch((error) => {
-        console.error("CompanionTransport: authoritative event resync failed", error)
+        tauriLog.error("CompanionTransport: authoritative event resync failed", error)
         this.wsState = "idle"
         // A restarting Host can answer before the previous writer's lease
         // expires. Preserve the old cursor and retry the normal handshake;

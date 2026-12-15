@@ -21,25 +21,40 @@
 
 export type WebSearchFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
+export interface WebSearchLogger {
+  debug(message: string, data?: Record<string, unknown>): void
+  info(message: string, data?: Record<string, unknown>): void
+  warn(message: string, data?: Record<string, unknown>): void
+  error(message: string, error?: Error | unknown, data?: Record<string, unknown>): void
+}
+
 export interface WebSearchRuntimeAdapters {
   /** Proxy-aware fetch every search provider request goes through. */
   proxyFetch?: WebSearchFetch
+  /** Structured logger provided by the host (e.g. `@cognia/logging`). */
+  logger?: Partial<WebSearchLogger>
 }
 
 const defaultProxyFetch: WebSearchFetch = (input, init) => fetch(input, init)
 
-let adapters: Required<WebSearchRuntimeAdapters> = {
+let adapters: { proxyFetch: WebSearchFetch; logger: Partial<WebSearchLogger> } = {
   proxyFetch: defaultProxyFetch,
+  logger: {},
 }
 
 export function setWebSearchRuntimeAdapters(next: WebSearchRuntimeAdapters): void {
   adapters = {
     proxyFetch: next.proxyFetch ?? adapters.proxyFetch,
+    logger: next.logger ? { ...adapters.logger, ...next.logger } : adapters.logger,
   }
 }
 
 export function resetWebSearchRuntimeAdaptersForTesting(): void {
-  adapters = { proxyFetch: defaultProxyFetch }
+  adapters = { proxyFetch: defaultProxyFetch, logger: {} }
+}
+
+export function getWebSearchLogger(): Partial<WebSearchLogger> {
+  return adapters.logger
 }
 
 /**

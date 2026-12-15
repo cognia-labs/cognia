@@ -54,7 +54,19 @@ export function makeLazyLspResolver(
         servers: lspConfig?.servers ?? [],
         installDir: lspConfig?.installDir,
         allowInstall: lspConfig?.autoInstall !== false,
-        logger: { warn: (m) => log("warn", String(m)) },
+        logger: {
+          warn: (m, ctx) => {
+            let suffix = ""
+            if (ctx !== undefined) {
+              try {
+                suffix = ` ${JSON.stringify(ctx)}`
+              } catch {
+                suffix = " [unserializable context]"
+              }
+            }
+            log("warn", `${String(m)}${suffix}`)
+          },
+        },
       })
         .then((resolver) => {
           if (!resolver) lspResolverPromise = null

@@ -276,7 +276,9 @@ export function createPermissionAPI(
           },
           new Error("Headless hosts have no interactive permission surface")
         )
-        logger.info(`Denied permission: ${permission}`)
+        logger.warn(
+          `Denied permission "${permission}" on headless host; grant interactively from a desktop/web client.`
+        )
         return false
       }
 
@@ -295,7 +297,9 @@ export function createPermissionAPI(
         try {
           getPermissionGuard().assertGrantAllowed("user")
         } catch {
-          logger.info(`Denied permission: ${permission}`)
+          logger.warn(
+            `Denied permission "${permission}": user grant disallowed by permission policy.`
+          )
           return false
         }
         // These grants authorize immediate native execution/download, rather
@@ -361,7 +365,7 @@ export function createPermissionAPI(
         }
         logger.info(`Granted permission: ${permission}`)
       } else {
-        logger.info(`Denied permission: ${permission}`)
+        logger.warn(`Denied permission "${permission}" by user decision.`)
       }
       return granted
     },

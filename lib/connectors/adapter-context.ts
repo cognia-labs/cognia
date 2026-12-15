@@ -24,6 +24,7 @@
  *     manually.
  */
 
+import { createLogger as createUnifiedLogger } from "@cognia/logging"
 import type {
   AdapterAttachmentRef,
   AdapterContext,
@@ -63,20 +64,20 @@ export interface BuildAdapterContextInput {
   credentialAccounts?: readonly string[]
 }
 
-function createLogger(adapterId: string): AdapterLogger {
-  const prefix = `[adapter:${adapterId}]`
+function createAdapterLogger(adapterId: string): AdapterLogger {
+  const logger = createUnifiedLogger(`connectors:${adapterId}`)
   return {
     debug(msg, fields) {
-      console.debug(prefix, msg, fields ?? {})
+      logger.debug(msg, fields)
     },
     info(msg, fields) {
-      console.info(prefix, msg, fields ?? {})
+      logger.info(msg, fields)
     },
     warn(msg, fields) {
-      console.warn(prefix, msg, fields ?? {})
+      logger.warn(msg, fields)
     },
     error(msg, fields) {
-      console.error(prefix, msg, fields ?? {})
+      logger.error(msg, undefined, fields)
     },
   }
 }
@@ -161,7 +162,7 @@ export function buildAdapterContext(input: BuildAdapterContextInput): AdapterCon
       publicBaseUrl: async () => publicUrl ?? null,
     },
     secrets: createSecrets(adapterId, credentialAccounts ?? []),
-    logger: createLogger(adapterId),
+    logger: createAdapterLogger(adapterId),
   }
 }
 

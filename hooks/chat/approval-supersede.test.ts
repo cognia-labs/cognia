@@ -222,7 +222,8 @@ describe("supersedePendingApprovals", () => {
       expect(await supersedePendingApprovals("s1")).toBe(0)
       expect(state.sessions.s1.pendingApprovals[0].status).toBe("pending")
       expect(warn).toHaveBeenCalledWith(
-        "approval supersede failed",
+        expect.stringContaining("approval supersede failed"),
+        expect.anything(),
         expect.objectContaining({ error: expect.objectContaining({ reason: "host-unreachable" }) })
       )
       expect(mockRespondToPermission).not.toHaveBeenCalled()
