@@ -1404,7 +1404,10 @@ export class TransportRtc {
         },
         Math.max(
           0,
-          Math.min(transportCommandTimeoutMs(method), (options.deadlineAt ?? Infinity) - Date.now())
+          Math.min(
+            transportCommandTimeoutMs(method, params),
+            (options.deadlineAt ?? Infinity) - Date.now()
+          )
         )
       )
       this.pending.set(id, {

@@ -44,10 +44,14 @@ it.each([
 
 it("keeps concrete transports on the asynchronous, idempotent public contract", async () => {
   const transport: Transport = new WebStubTransport()
-  const call = transport.call("contract_probe", {}, {
-    idempotencyKey: "probe-1",
-    signal: new AbortController().signal,
-  })
+  const call = transport.call(
+    "contract_probe",
+    {},
+    {
+      idempotencyKey: "probe-1",
+      signal: new AbortController().signal,
+    }
+  )
 
   expect(call).toBeInstanceOf(Promise)
   await expect(call).rejects.toThrow("contract_probe")
@@ -88,4 +92,13 @@ describe("W3C traceparent validation and minting (F06)", () => {
       traceparentHeaderValue(`00-4bf92f3577b34da6a3ce929d0e0e4736-${"0".repeat(16)}-01`)
     ).toBeUndefined()
   })
+})
+
+it("allows blocking managed process operations to finish without extending other plugin calls", () => {
+  for (const api of ["shell:read", "shell:wait", "shell:write"]) {
+    expect(transportCommandTimeoutMs("plugin_api_invoke", { request: { api } })).toBe(690_000)
+  }
+  for (const api of ["shell:spawn", "shell:kill", "shell:release", "db:query"]) {
+    expect(transportCommandTimeoutMs("plugin_api_invoke", { request: { api } })).toBe(30_000)
+  }
 })

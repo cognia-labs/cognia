@@ -358,6 +358,34 @@ describe("pinnedFetch", () => {
     ).toBeUndefined()
   })
 
+  it("respects desktop request budgets, duplicate headers and redirect policy", async () => {
+    const url = "https://192.168.1.42:7890/"
+    const reply = {
+      status: 200,
+      headers: [
+        ["x-demo", "one"],
+        ["X-Demo", "two"],
+      ] as [string, string][],
+      bodyBase64: btoa("data"),
+    }
+    const desktopInvoke = jest.fn(async () => reply)
+    const opts = {
+      serverFingerprint: "deadbeef",
+      desktopInvoke,
+      timeoutMs: 90000,
+      maxResponseBytes: 5,
+    }
+    const res = await pinnedFetch(url, opts)
+    expect(res.headers.get("x-demo")).toBe("one, two")
+    expect(desktopInvoke).toHaveBeenCalledWith("companion_pinned_fetch", {
+      request: expect.objectContaining({ timeoutMs: 90000, maxResponseBytes: 5 }),
+    })
+    await expect(pinnedFetch(url, { ...opts, maxResponseBytes: 3 })).rejects.toThrow(/limit/)
+    reply.status = 302
+    await expect(pinnedFetch(url, { ...opts, redirect: "error" })).rejects.toThrow(
+      "Redirect not allowed"
+    )
+  })
   it("routes desktop SPKI-pinned HTTPS requests through companion_pinned_fetch instead of unpinned fetch (G5)", async () => {
     const fetchSpy = jest.fn()
     globalThis.fetch = fetchSpy as unknown as typeof fetch
@@ -523,5 +551,54 @@ describe("pinnedFetch", () => {
     const r = await pinnedFetch("http://localhost:3000/x")
     expect(await r.text()).toBe("hi")
     expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("refuses maxResponseBytes on stock CapacitorHttp unless native bridge attests responseByteLimit (F16)", async () => {
+    const request = jest.fn(async () => ({
+      data: "aGk=",
+      status: 200,
+      headers: { "content-type": "text/plain" },
+      url: "https://example.test",
+    }))
+    ;(globalThis as unknown as { Capacitor?: unknown }).Capacitor = {
+      isNativePlatform: () => true,
+      Plugins: { CapacitorHttp: { request } },
+    }
+    try {
+      await expect(
+        pinnedFetch("https://example.test", { binaryResponse: true, maxResponseBytes: 1024 })
+      ).rejects.toMatchObject({ code: "native_response_byte_limit_unavailable" })
+      expect(request).not.toHaveBeenCalled()
+
+      // When a custom native bridge attests `responseByteLimit: true`, forward the cap natively.
+      const attestedRequest = jest.fn(async () => ({
+        data: "aGk=",
+        status: 200,
+        headers: { "content-type": "text/plain" },
+        url: "https://example.test",
+      }))
+      ;(globalThis as unknown as { Capacitor?: unknown }).Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: {
+          CapacitorHttp: {
+            request: attestedRequest,
+            getSecurityCapabilities: async () => ({ spkiPinning: false, responseByteLimit: true }),
+          },
+        },
+      }
+      const res = await pinnedFetch("https://example.test", {
+        binaryResponse: true,
+        maxResponseBytes: 1024,
+      })
+      expect(res.ok).toBe(true)
+      expect(attestedRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          responseType: "blob",
+          maxResponseBytes: 1024,
+        })
+      )
+    } finally {
+      delete (globalThis as unknown as { Capacitor?: unknown }).Capacitor
+    }
   })
 })

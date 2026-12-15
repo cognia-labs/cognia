@@ -23,7 +23,10 @@ import { isTauri } from "@/lib/tauri"
 /** How often the renderer beats. Comfortably under the Rust 15s timeout. */
 export const HEARTBEAT_INTERVAL_MS = 4000
 
-let started = false
+type HeartbeatWindow = Window & {
+  __cogniaHeartbeatTimer?: number
+  __cogniaWebviewHeartbeat?: () => void
+}
 
 /** Send one heartbeat. Best-effort — a failing IPC must never throw into the app. */
 async function beat(): Promise<void> {
@@ -40,17 +43,17 @@ async function beat(): Promise<void> {
  * that started it. No-op off Tauri or during SSR.
  */
 export function startWebviewHeartbeat(): void {
-  if (started || typeof window === "undefined" || !isTauri()) return
-  started = true
+  if (typeof window === "undefined" || !isTauri()) return
+  const realm = window as HeartbeatWindow
+  if (realm.__cogniaHeartbeatTimer !== undefined) return
   // Expose a native-callable probe hook so the Rust watchdog can wake a
   // timer-throttled hidden Host window and distinguish throttling from a true
   // JS main-thread hang (#8).
-  ;(window as unknown as { __cogniaWebviewHeartbeat?: () => void }).__cogniaWebviewHeartbeat =
-    () => {
-      void beat()
-    }
+  realm.__cogniaWebviewHeartbeat = () => {
+    void beat()
+  }
   void beat()
-  window.setInterval(() => void beat(), HEARTBEAT_INTERVAL_MS)
+  realm.__cogniaHeartbeatTimer = window.setInterval(() => void beat(), HEARTBEAT_INTERVAL_MS)
 }
 
 /**
@@ -70,8 +73,10 @@ export async function takeWhiteScreenRecoveryNotice(): Promise<boolean> {
 
 /** Test-only reset of the module-level start guard. */
 export function __resetWebviewHeartbeatForTests(): void {
-  started = false
   if (typeof window !== "undefined") {
-    delete (window as unknown as { __cogniaWebviewHeartbeat?: () => void }).__cogniaWebviewHeartbeat
+    const realm = window as HeartbeatWindow
+    window.clearInterval(realm.__cogniaHeartbeatTimer)
+    delete realm.__cogniaHeartbeatTimer
+    delete realm.__cogniaWebviewHeartbeat
   }
 }

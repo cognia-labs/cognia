@@ -1325,10 +1325,14 @@ export class CompanionTransport implements Transport {
       return Promise.reject(new CompanionError(contractIncompatibleError(verdict)))
     }
 
-    const timeoutMs = transportCommandTimeoutMs(name)
+    const caller = options?.signal
+    caller?.throwIfAborted()
+    const timeoutMs = transportCommandTimeoutMs(name, args)
     const deadlineAt = Date.now() + timeoutMs
     const controller = new AbortController()
     this.pendingCalls.add(controller)
+    const cancel = () => controller.abort(caller?.reason)
+    caller?.addEventListener("abort", cancel, { once: true })
     const signal = controller.signal
     let timer: ReturnType<typeof setTimeout> | undefined
     const expired = new Promise<never>((_resolve, reject) => {
@@ -1536,6 +1540,7 @@ export class CompanionTransport implements Transport {
         return await Promise.race([executeWithinQuota(), expired])
       } finally {
         clearTimeout(timer)
+        caller?.removeEventListener("abort", cancel)
         this.pendingCalls.delete(controller)
       }
     }
@@ -2482,11 +2487,13 @@ export class CompanionTransport implements Transport {
             headers,
             body,
             signal,
+            timeoutMs: Math.max(1, deadlineAt - Date.now()),
             serverFingerprint: initialConfig.serverFingerprint,
             tunnelBaseUrl: initialConfig.tunnelBaseUrl,
           })
         } catch (err: unknown) {
           settleAttempt(classifyAbort(err))
+          signal.throwIfAborted()
           // Typed issuer refusals retain their identity: the outer routing
           // boundary distinguishes 401/403 from a direct-plane 502/503/504.
           if (err instanceof CompanionApiError) {
@@ -2495,7 +2502,7 @@ export class CompanionTransport implements Transport {
             this.setPlaneHealth({ rpc: refused ? "unauthenticated" : "unavailable" })
             throw err
           }
-          if (isAbortError(err)) {
+          if (isAbortError(err) || isTimeoutError(err)) {
             this.setPlaneHealth({ rpc: "unavailable" })
             lastError = new CompanionError({
               code: "timeout",
@@ -2634,6 +2641,7 @@ export class CompanionTransport implements Transport {
   ): Promise<TransportBinaryResponse> {
     let lastError: CompanionError | null = null
 
+    let authRetryUsed = false
     for (let attempt = 0; attempt <= BINARY_HTTP_BACKOFF_MS.length; attempt++) {
       if (attempt > 0) await sleep(BINARY_HTTP_BACKOFF_MS[attempt - 1])
 
@@ -2645,13 +2653,14 @@ export class CompanionTransport implements Transport {
         response = await pinnedFetch(url, {
           method: "GET",
           binaryResponse: true,
+          timeoutMs: CALL_TIMEOUT_MS,
           headers,
           signal: controller.signal,
           serverFingerprint: initialConfig.serverFingerprint,
           tunnelBaseUrl: initialConfig.tunnelBaseUrl,
         })
       } catch (err: unknown) {
-        if (isAbortError(err)) {
+        if (isAbortError(err) || isTimeoutError(err)) {
           throw new CompanionError({
             code: "timeout",
             message: "session media request timed out",
@@ -2694,6 +2703,12 @@ export class CompanionTransport implements Transport {
         }
       }
 
+      if (response.status === 401 && !authRetryUsed && initialConfig.devicePrivateKeyJwk) {
+        authRetryUsed = true
+        invalidateCompanionAccessToken(initialConfig.deviceId)
+        attempt--
+        continue
+      }
       if (response.status === 401) this.setConnectionState("unauthenticated")
       if (response.status >= 400 && response.status < 500) {
         const body = await safeJson(response)
@@ -3326,6 +3341,10 @@ function retryAfterMsFromErrorMessage(message: string | undefined): number | nul
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return typeof (value as Promise<T>).then === "function"
+}
+
+function isTimeoutError(err: unknown): boolean {
+  return err instanceof Error && err.name === "TimeoutError"
 }
 
 function isAbortError(err: unknown): boolean {

@@ -11,6 +11,7 @@ import {
   getActiveRemoteEndpoint,
   getActiveRemoteTransport,
   isRemoteHostActive,
+  onBeforeRemoteTransportChange,
   retainRemoteTransport,
   setActiveRemoteEndpoint,
   setActiveRemoteTransport,
@@ -387,6 +388,24 @@ describe("active-remote holder", () => {
   })
   afterEach(() => {
     __resetRoutingForTests()
+  })
+
+  it("runs cleanup once on the original route before disposing it", () => {
+    const a = fakeTransport("a")
+    const b = fakeTransport("b")
+    setActiveRemoteTransport(a.transport)
+    const release = jest.fn(() => {
+      expect(getActiveRemoteTransport()).toBe(a.transport)
+      expect(a.destroy).not.toHaveBeenCalled()
+    })
+    const stop = onBeforeRemoteTransportChange(release)
+    setActiveRemoteTransport(a.transport)
+    expect(release).not.toHaveBeenCalled()
+    setActiveRemoteTransport(b.transport)
+    stop()
+    setActiveRemoteTransport(null)
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(a.destroy).toHaveBeenCalledTimes(1)
   })
 
   it("notifies listeners only on real changes", () => {

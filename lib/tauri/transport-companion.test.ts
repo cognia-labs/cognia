@@ -1417,6 +1417,31 @@ describe("managed IDE raw content transport", () => {
 })
 
 describe("readBinary() — session media", () => {
+  it("refreshes the binary request credentials only once after a 401", async () => {
+    await setConfig()
+    transport = new CompanionTransport()
+    fetchSpy.mockResolvedValueOnce(mockResponse({}, 401)).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      arrayBuffer: async () => new TextEncoder().encode("ok").buffer,
+    })
+    const result = await transport.readBinary({
+      kind: "session-media",
+      sessionId: "abc",
+      hash: "a".repeat(64),
+      variant: "thumbnail",
+    })
+    expect(new TextDecoder().decode(result.bytes)).toBe("ok")
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+  it("does not retry a native timeout as a network error", async () => {
+    await setConfig()
+    transport = new CompanionTransport()
+    fetchSpy.mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"))
+    await expect(transport.call("codeserver_status", {})).rejects.toMatchObject({ code: "timeout" })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
   it("fetches authenticated media bytes without JSON or base64 expansion", async () => {
     await setConfig()
     const hash = "a".repeat(64)
@@ -2137,14 +2162,17 @@ describe("call() — timeout", () => {
       return Promise.reject(new DOMException("aborted", "AbortError"))
     })
     transport = new CompanionTransport()
-    await expect(transport.call("session_history_search", { query: "test" }, { signal: caller.signal }))
-      .rejects.toMatchObject({ name: "AbortError" })
+    await expect(
+      transport.call("session_history_search", { query: "test" }, { signal: caller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
     expect(request?.aborted).toBe(true)
+    expect(transport.getPlaneHealth().rpc).not.toBe("unavailable")
   })
 
   it.each([
     ["codeserver_ensure", 300_000],
     ["codeserver_status", 30_000],
+    ["plugin_api_invoke", 690_000],
   ])("keeps %s alive until its finite %i ms deadline", async (command, timeoutMs) => {
     await setConfig()
     jest.useFakeTimers()
@@ -2158,7 +2186,11 @@ describe("call() — timeout", () => {
       })
     })
     transport = new CompanionTransport()
-    const result = transport.call(command, { root: "/host/workspaces/app" }).catch((error) => error)
+    const params =
+      command === "plugin_api_invoke"
+        ? { request: { api: "shell:wait" } }
+        : { root: "/host/workspaces/app" }
+    const result = transport.call(command, params).catch((error) => error)
     try {
       await jest.advanceTimersByTimeAsync(timeoutMs - 1)
       expect(signal?.aborted).toBe(false)
@@ -4768,7 +4800,7 @@ describe("remote binary and catalog refusal boundaries", () => {
     async (status) => {
       await setConfig()
       transport = new CompanionTransport()
-      fetchSpy.mockResolvedValueOnce({
+      fetchSpy.mockResolvedValue({
         ok: false,
         status,
         json: async () => {
@@ -4780,7 +4812,7 @@ describe("remote binary and catalog refusal boundaries", () => {
         message: `HTTP ${status}`,
         retryable: false,
       })
-      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(fetchSpy).toHaveBeenCalledTimes(status === 401 ? 2 : 1)
       expect(transport.getConnectionState()).toBe(status === 401 ? "unauthenticated" : "offline")
     }
   )

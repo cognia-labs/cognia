@@ -122,9 +122,9 @@ export interface RegionPickerRollout extends RegionPickerSwitches {
  * What this desktop offers. Entry points show only when `supported`: the
  * platform has a picker and its switch is on.
  *
- * `platformSupported: false` on Linux and every non-Tauri runtime: the picker
- * is intentionally dormant there (plan D2). Every entry point hides on it, and
- * the Settings switches are not shown, since they could not open anything.
+ * `platformSupported: false` on headless Linux and every non-Tauri runtime
+ * (web, Capacitor, remote host). Every entry point hides on it, and the
+ * Settings switches are not shown, since they could not open anything.
  */
 export interface RegionPickerCapabilities {
   supported: boolean

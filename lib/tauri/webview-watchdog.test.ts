@@ -30,6 +30,13 @@ describe("lib/tauri/webview-watchdog", () => {
     mockedInvoke.mockResolvedValue(undefined)
   })
 
+  it("removes the timer when resetting the realm heartbeat", () => {
+    jest.useFakeTimers()
+    setTauri(true)
+    startWebviewHeartbeat()
+    __resetWebviewHeartbeatForTests()
+    expect(jest.getTimerCount()).toBe(0)
+  })
   afterEach(() => {
     setTauri(false)
   })

@@ -445,6 +445,8 @@ describe("TransportRtc", () => {
   it.each([
     ["datachannel", "codeserver_ensure", 300_000],
     ["relay", "codeserver_ensure", 300_000],
+    ["datachannel", "plugin_api_invoke", 690_000],
+    ["relay", "plugin_api_invoke", 690_000],
     ["datachannel", "codeserver_status", 30_000],
     ["relay", "codeserver_status", 30_000],
   ])("uses the command deadline over %s for %s", async (carrier, command, timeoutMs) => {
@@ -460,7 +462,11 @@ describe("TransportRtc", () => {
     await connect
     jest.useFakeTimers()
     let settled = false
-    const pending = rtc.call(command, { root: "/host/workspaces/app" }).catch((error) => {
+    const params =
+      command === "plugin_api_invoke"
+        ? { request: { api: "shell:read" } }
+        : { root: "/host/workspaces/app" }
+    const pending = rtc.call(command, params).catch((error) => {
       settled = true
       return error
     })

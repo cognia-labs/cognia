@@ -53,6 +53,9 @@ import {
 /** Error code for a pinned request the native HTTP stack cannot enforce. */
 export const NATIVE_SPKI_PINNING_UNAVAILABLE = "native_spki_pinning_unavailable"
 
+/** Error code for a size-capped request the native HTTP stack cannot enforce. */
+export const NATIVE_RESPONSE_BYTE_LIMIT_UNAVAILABLE = "native_response_byte_limit_unavailable"
+
 /**
  * A pinned request was refused before it left the device because the native
  * HTTP transport cannot attest SPKI enforcement. Retrying the same request can
@@ -71,10 +74,52 @@ export class NativePinningUnavailableError extends Error {
 }
 
 /**
+ * A size-bounded request was refused before it left the device because stock
+ * CapacitorHttp buffers and base64-encodes the entire response natively before
+ * JS size limits can run (F16).
+ */
+export class NativeResponseByteLimitUnavailableError extends Error {
+  override name = "NativeResponseByteLimitUnavailableError"
+  readonly code = NATIVE_RESPONSE_BYTE_LIMIT_UNAVAILABLE
+
+  constructor() {
+    super(
+      `${NATIVE_RESPONSE_BYTE_LIMIT_UNAVAILABLE}: the native HTTP transport cannot attest response byte-limit enforcement`
+    )
+  }
+}
+
+/**
  * One attestation per plugin instance: what the native stack can enforce does
  * not change while the process runs, and asking costs a bridge round trip.
  */
-const attestations = new WeakMap<CapacitorHttpPlugin, Promise<boolean>>()
+const attestations = new WeakMap<
+  CapacitorHttpPlugin,
+  Promise<{ spkiPinning: boolean; responseByteLimit: boolean }>
+>()
+
+function readNativeSecurityCapabilities(
+  cap: CapacitorHttpPlugin | null
+): Promise<{ spkiPinning: boolean; responseByteLimit: boolean }> {
+  if (!cap || typeof cap.getSecurityCapabilities !== "function") {
+    return Promise.resolve({ spkiPinning: false, responseByteLimit: false })
+  }
+  const cached = attestations.get(cap)
+  if (cached) return cached
+  const attest = (async () => {
+    try {
+      const capabilities = await cap.getSecurityCapabilities!()
+      return {
+        spkiPinning: capabilities?.spkiPinning === true,
+        responseByteLimit: capabilities?.responseByteLimit === true,
+      }
+    } catch {
+      return { spkiPinning: false, responseByteLimit: false }
+    }
+  })()
+  attestations.set(cap, attest)
+  return attest
+}
 
 /**
  * Whether the native HTTP transport attests SPKI pinning.
@@ -88,19 +133,17 @@ const attestations = new WeakMap<CapacitorHttpPlugin, Promise<boolean>>()
 export function nativeSpkiPinningAttested(
   cap: CapacitorHttpPlugin | null = getCapacitorHttp()
 ): Promise<boolean> {
-  if (!cap || typeof cap.getSecurityCapabilities !== "function") return Promise.resolve(false)
-  const cached = attestations.get(cap)
-  if (cached) return cached
-  const attest = (async () => {
-    try {
-      const capabilities = await cap.getSecurityCapabilities!()
-      return capabilities?.spkiPinning === true
-    } catch {
-      return false
-    }
-  })()
-  attestations.set(cap, attest)
-  return attest
+  return readNativeSecurityCapabilities(cap).then((caps) => caps.spkiPinning)
+}
+
+/**
+ * Whether the native HTTP transport attests streaming response byte-limit
+ * enforcement before buffering/encoding the response payload (F16).
+ */
+export function nativeResponseByteLimitAttested(
+  cap: CapacitorHttpPlugin | null = getCapacitorHttp()
+): Promise<boolean> {
+  return readNativeSecurityCapabilities(cap).then((caps) => caps.responseByteLimit)
 }
 
 /**
@@ -203,9 +246,13 @@ export function pickTrustMode(
 }
 
 export interface PinnedFetchInit extends Omit<RequestInit, "body"> {
+  /** Remaining RPC deadline for the native HTTP hop. */
+  timeoutMs?: number
   body?: BodyInit | null
   /** Ask the native bridge for base64 so raw media bytes survive serialization. */
   binaryResponse?: boolean
+  /** Maximum response bytes the native transport must enforce before buffering. */
+  maxResponseBytes?: number
   /** Pinned SHA-256 SPKI fingerprint (lower-case hex) from the pair payload. */
   serverFingerprint?: string
   /** Host-reported public-CA tunnel origin (ADR-0235) for trust-mode selection. */
@@ -320,19 +367,27 @@ async function desktopPinnedFetch(
           headers,
           ...(serialized.bodyBase64 !== undefined ? { bodyBase64: serialized.bodyBase64 } : {}),
           serverFingerprint,
-          timeoutMs: 30_000,
+          ...(init.maxResponseBytes !== undefined
+            ? { maxResponseBytes: init.maxResponseBytes }
+            : {}),
+          timeoutMs: init.timeoutMs ?? 30_000,
         },
       }),
-    { signal: init.signal, timeoutMs: 30_000 }
+    { signal: init.signal, timeoutMs: init.timeoutMs ?? 30_000 }
   )
-  const headerMap: Record<string, string> = {}
+  if (init.redirect === "error" && [301, 302, 303, 307, 308].includes(resp.status))
+    throw new TypeError("Redirect not allowed")
+  const headerMap: Record<string, string> = Object.create(null)
   for (const [k, v] of resp.headers) {
-    headerMap[k] = v
+    const name = k.toLowerCase()
+    headerMap[name] = headerMap[name] === undefined ? v : headerMap[name] + ", " + v
   }
   const rawBytes =
     resp.status === 204 || resp.status === 304 || method === "HEAD"
       ? new Uint8Array(0)
       : decodeBase64Bytes(resp.bodyBase64)
+  if (init.maxResponseBytes !== undefined && rawBytes.byteLength > init.maxResponseBytes)
+    throw new Error("Response exceeds byte limit")
   return buildResponseLike(
     resp.status,
     headerMap,
@@ -370,13 +425,17 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
     // Web / dev / public-CA tunnel path — strip non-standard options before
     // delegating to platform fetch.
     const {
+      timeoutMs: _timeoutMs,
       serverFingerprint: _unused,
       binaryResponse: _binaryResponse,
+      maxResponseBytes: _maxResponseBytes,
       tunnelBaseUrl: _tunnelBaseUrl,
       desktopInvoke: _desktopInvoke,
       ...standard
     } = init
+    void _timeoutMs
     void _binaryResponse
+    void _maxResponseBytes
     void _unused
     void _tunnelBaseUrl
     void _desktopInvoke
@@ -387,16 +446,26 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
   if (trustMode === "pinned") {
     const attested = await waitForCapacitorResult(() => nativeSpkiPinningAttested(cap), {
       signal: init.signal,
-      timeoutMs: 30_000,
+      timeoutMs: init.timeoutMs ?? 30_000,
     })
     if (!attested) throw new NativePinningUnavailableError()
+  }
+  if (init.maxResponseBytes !== undefined) {
+    const boundedAttested = await waitForCapacitorResult(
+      () => nativeResponseByteLimitAttested(cap),
+      {
+        signal: init.signal,
+        timeoutMs: init.timeoutMs ?? 30_000,
+      }
+    )
+    if (!boundedAttested) throw new NativeResponseByteLimitUnavailableError()
   }
 
   const body = await waitForCapacitorResult(
     () => serializeCapacitorRequestBody(new Request(url, init)),
     {
       signal: init.signal,
-      timeoutMs: 30_000,
+      timeoutMs: init.timeoutMs ?? 30_000,
     }
   )
 
@@ -410,11 +479,12 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
       serverTrustMode: trustMode,
       ...(trustMode === "pinned" ? { serverFingerprint: init.serverFingerprint } : {}),
       ...(disableRedirects ? { disableRedirects: true } : {}),
+      ...(init.maxResponseBytes !== undefined ? { maxResponseBytes: init.maxResponseBytes } : {}),
       responseType: init.binaryResponse ? "blob" : "text",
       connectTimeout: 30_000,
-      readTimeout: 30_000,
+      readTimeout: init.timeoutMs ?? 30_000,
     },
-    { signal: init.signal, timeoutMs: 30_000 }
+    { signal: init.signal, timeoutMs: init.timeoutMs ?? 30_000 }
   )
 
   if (init.redirect === "error" && resp.status >= 300 && resp.status < 400) {
@@ -441,14 +511,20 @@ function buildResponseLike(
   data: unknown,
   url = ""
 ): Response {
-  const text =
-    data === null
-      ? ""
-      : ArrayBuffer.isView(data)
-        ? new TextDecoder().decode(data)
-        : typeof data === "string"
-          ? data
-          : JSON.stringify(data)
+  let cachedText: string | undefined
+  const readText = (): string => {
+    if (cachedText === undefined) {
+      cachedText =
+        data === null
+          ? ""
+          : ArrayBuffer.isView(data)
+            ? new TextDecoder().decode(data)
+            : typeof data === "string"
+              ? data
+              : JSON.stringify(data)
+    }
+    return cachedText
+  }
   let cachedBytes: ArrayBuffer | undefined
   const readBytes = (): ArrayBuffer => {
     if (!cachedBytes) {
@@ -457,11 +533,11 @@ function buildResponseLike(
           ? data
           : ArrayBuffer.isView(data)
             ? (data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer)
-            : new TextEncoder().encode(text).buffer
+            : new TextEncoder().encode(readText()).buffer
     }
     return cachedBytes
   }
-  const lowerHeaders: Record<string, string> = {}
+  const lowerHeaders: Record<string, string> = Object.create(null)
   for (const [k, v] of Object.entries(headers)) {
     lowerHeaders[k.toLowerCase()] = v
   }
@@ -475,8 +551,8 @@ function buildResponseLike(
         return lowerHeaders[name.toLowerCase()] ?? null
       },
     },
-    text: async () => text,
-    json: async () => JSON.parse(text),
+    text: async () => readText(),
+    json: async () => JSON.parse(readText()),
     arrayBuffer: async () => readBytes(),
   }
   return responseLike as unknown as Response

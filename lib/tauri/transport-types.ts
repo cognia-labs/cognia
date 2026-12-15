@@ -10,6 +10,8 @@
  * load time without touching any consumer of the named-export wrappers.
  */
 export interface TransportCallOptions {
+  /** Stop waiting for this RPC and cancel any outstanding HTTP attempt. */
+  signal?: AbortSignal
   /**
    * Stable key owned by a durable queue row. Remote transports must reuse it
    * across retries and channel fallback so the host can deduplicate writes.
@@ -77,7 +79,17 @@ export const HOST_PACKAGE_CHANGE_COMMANDS: ReadonlySet<string> = new Set([
   "plugin_backup_restore",
 ])
 
-export function transportCommandTimeoutMs(command: string): number {
+export function transportCommandTimeoutMs(
+  command: string,
+  params?: Record<string, unknown>
+): number {
+  // A pipe or exit wait can span the full native timeout (600s), trailing
+  // output retention (60s) and one transport round trip. Launch is immediate.
+  if (command === "plugin_api_invoke") {
+    const request = params?.request as { api?: string } | undefined
+    const api = request?.api
+    if (api === "shell:wait" || api === "shell:read" || api === "shell:write") return 690_000
+  }
   // First launch can install the broker (60s) and language pack (120s) before
   // the startup probe (30s). Leave download/proxy-install headroom, bounded so
   // a lost response still settles. Other RPCs retain their normal deadline.

@@ -42,6 +42,13 @@ let activeRemote: Transport | null = null
 
 type ActiveRemoteListener = (remote: Transport | null) => void
 const listeners = new Set<ActiveRemoteListener>()
+const beforeSwitch = new Set<() => void>()
+
+/** Begin releasing Host-bound resources while their original route is still current. */
+export function onBeforeRemoteTransportChange(release: () => void): () => void {
+  beforeSwitch.add(release)
+  return () => beforeSwitch.delete(release)
+}
 type ActiveRemoteEndpointListener = (endpoint: RemoteHostEndpoint | null) => void
 const endpointListeners = new Set<ActiveRemoteEndpointListener>()
 
@@ -101,6 +108,7 @@ export interface RemoteHostEndpoint {
 export function setActiveRemoteTransport(next: Transport | null): void {
   if (activeRemote === next) return
   const previous = activeRemote
+  for (const release of beforeSwitch) release()
   activeRemote = next
   for (const listener of listeners) listener(next)
   // A turn that started on the previous Host still controls its executor
@@ -187,6 +195,7 @@ export function __resetRoutingForTests(): void {
   disposeRemoteTransport(activeRemote)
   activeRemote = null
   activeRemoteEndpoint = null
+  beforeSwitch.clear()
   listeners.clear()
   endpointListeners.clear()
   retainedRemotes.clear()

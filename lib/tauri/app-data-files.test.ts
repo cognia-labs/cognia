@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+
 jest.mock("@tauri-apps/plugin-fs", () => ({
   BaseDirectory: { AppData: 14 },
   mkdir: jest.fn(async () => {}),
@@ -42,6 +44,19 @@ beforeEach(() => {
   remove.mockResolvedValue(undefined)
   rename.mockResolvedValue(undefined)
   exists.mockResolvedValue(true)
+})
+
+it("only scopes renderer access to staging, media and backups", () => {
+  const desktop = JSON.parse(readFileSync("src-tauri/capabilities/desktop.json", "utf8"))
+  const defaults = JSON.parse(readFileSync("src-tauri/capabilities/default.json", "utf8"))
+  expect(defaults.permissions).not.toContain("fs:default")
+  expect(JSON.stringify(desktop)).not.toContain("allow-appdata")
+  const allowed = desktop.permissions.find(
+    (permission: { identifier: string }) => permission.identifier === "fs:scope"
+  ).allow
+  expect(allowed).toContainEqual({ path: "$APPDATA/generated-videos/**" })
+  expect(allowed).not.toContainEqual({ path: "$APPDATA/**" })
+  expect(JSON.stringify(defaults)).not.toContain("cloudflared-tunnel")
 })
 
 describe("writeBlobToAppData", () => {

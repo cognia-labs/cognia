@@ -1,8 +1,8 @@
 /**
  * Files the renderer writes into the app's AppData directory on the desktop.
  *
- * AppData is the one tree the main window may write through
- * `@tauri-apps/plugin-fs` (`fs:allow-appdata-write-recursive` in
+ * The main window may write to specific AppData staging directories through
+ * `@tauri-apps/plugin-fs` (`fs:scope` in
  * `src-tauri/capabilities/desktop.json`), so a feature that has bytes in the
  * webview and needs them as a path on disk (for FFmpeg, or for a later
  * workflow step) stages them here instead of widening the fs scope.

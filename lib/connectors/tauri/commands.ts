@@ -183,6 +183,8 @@ export interface ConnectorMediaUploadRequest {
   sourceUrl?: string
   localPath?: string
   contentType?: string
+  /** Optional lowercase/uppercase hex SHA-256 verified in Rust before HTTP dispatch. */
+  expectedSha256?: string
 }
 
 export interface DiscordUploadFile {
