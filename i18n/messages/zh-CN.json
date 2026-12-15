@@ -12959,6 +12959,7 @@
       "current": "{label} = {key} · 重新绑定：/keybind {action} 后接按键，如 /keybind {action} ctrl+n · 恢复默认：/keybind {action} default",
       "duplicate": "{key} 已绑定到 {names}。",
       "invalid": "无效按键“{spec}”——请使用 ctrl/shift/alt 加单个字母，或两步组合键，如“ctrl+x ctrl+n”",
+      "legacyAlias": "{key} 仅在支持 kitty 键盘协议的终端里可用；其他终端会把它当作 {sentAs} 发送。",
       "listSeparator": "、",
       "pickAnother": "请换一个按键。",
       "pickAnotherOrChange": "请换一个按键，或先用 /keybind {action} 修改那个快捷键。",
@@ -12968,6 +12969,12 @@
       "resetBlocked": "无法将 {label} 恢复为默认的 {key}：{reason}请先用 /keybind {action} 修改那个快捷键。",
       "savedIgnored": "已保存的 {key} 未生效：{reason}",
       "savedIgnoredOther": "已保存的 {key} 未生效：它与另一个已保存的快捷键冲突。",
+      "sentAs": {
+        "backspace": "退格",
+        "enter": "回车",
+        "escape": "Esc",
+        "tab": "Tab"
+      },
       "shadowed": "{key} 已绑定到 {names}，因此 {sequence} 永远无法触发。",
       "shadows": "{key} 是 {names} 的起始键；单独绑定它会让这些快捷键无法触发。",
       "unknownAction": "未知操作“{action}”——可重新绑定：{actions}"
@@ -13297,7 +13304,7 @@
       "noCredential": "未找到 Devin 凭证——请运行 `devin auth login`，或设置 DEVIN_API_KEY。"
     },
     "diffFailed": "无法读取变更：{error}",
-    "editingDiscard": "编辑消息 #{position}/{total} · 发送后将移除后续 {later} 轮对话 · Esc 取消",
+    "editingDiscard": "编辑消息 #{position}/{total} · 将替换它及后续 {later} 轮；发送时可分叉为新会话或截断本会话 · Esc 取消",
     "editingMessage": "编辑消息 #{position}/{total} — ↑/↓ 选择 · Enter 编辑 · Esc 取消",
     "filterCommands": "输入以筛选命令",
     "find": {
@@ -13389,9 +13396,18 @@
       "unconfirmed": "配置已下发，Agent 尚未确认可用性。",
       "unsupported": "当前 Agent 不支持接收此 MCP 配置。"
     },
+    "mention": {
+      "unknownAgent": "未知子代理“{id}”，已忽略。可用 /agents 查看可用子代理。",
+      "unknownSkill": "未知技能“{token}”，已忽略。可用 /skill 查看可用技能。"
+    },
     "moreAbove": "↑ 还有 {count} 项",
     "moreBelow": "↓ 还有 {count} 项",
     "noCommands": "没有匹配的命令",
+    "notify": {
+      "errorTitle": "cognia — 出错",
+      "inputBody": "正在等待批准或回复",
+      "inputTitle": "cognia — 需要你的输入"
+    },
     "permissionModes": {
       "acceptEdits": "自动接受编辑",
       "auto": "自动",
@@ -13493,6 +13509,44 @@
       "toolsDetailed": "{builtin} 内置 · {host} 宿主",
       "topTools": "常用工具",
       "userMcp": "用户 MCP"
+    },
+    "status": {
+      "activity": {
+        "editMany": "编辑 {count} 个文件",
+        "editOne": "编辑 1 个文件",
+        "readMany": "读取 {count} 个文件",
+        "readOne": "读取 1 个文件",
+        "responding": "正在回复…",
+        "searchMany": "搜索 {count} 个模式",
+        "searchOne": "搜索 1 个模式",
+        "separator": "，",
+        "starting": "正在启动…",
+        "terminalMany": "运行 {count} 条命令",
+        "terminalOne": "运行 1 条命令",
+        "thinking": "正在思考…",
+        "usingTool": "使用 {name}",
+        "usingTools": "使用 {count} 个工具",
+        "webMany": "抓取 {count} 个网页",
+        "webOne": "抓取 1 个网页",
+        "working": "正在执行…"
+      },
+      "activityTurn": "第 {turns} 轮",
+      "agentStatsMany": "{count} 次工具调用 · {tokens} tokens",
+      "agentStatsOne": "1 次工具调用 · {tokens} tokens",
+      "agentsHint": "（ctrl+b 管理 · 点击一行查看）",
+      "agentsMore": "还有 {count} 个 — ctrl+b",
+      "agentsRunningMany": "正在运行 {count} 个子代理…",
+      "agentsRunningOne": "正在运行 1 个子代理…",
+      "backgroundInterrupted": "! 后台中断 {count}",
+      "backgroundResultMany": "↩ {count} 个后台结果待送达",
+      "backgroundResultOne": "↩ 1 个后台结果待送达",
+      "backgroundRunning": "⧗ 后台 {count}",
+      "backtrackHint": "再按 esc 编辑上一条消息",
+      "copilot": "⚙ 副驾驶：{name}（/workflow exit 退出）",
+      "detail": "详情",
+      "escCancel": "esc 取消",
+      "escInterrupt": "esc 中断",
+      "waitingApi": "⏳ 正在等待 API 响应"
     },
     "steer": {
       "chip": "💬 排队 ×{count}",
@@ -13641,6 +13695,50 @@
       "title": "## SDK 实时上下文"
     }
   },
+  "cliUiDiagnostics": {
+    "renderer": {
+      "blocks": "区块",
+      "blocksValue": "可见 {visible}/{total} · 缓存命中 {hitRate}%",
+      "capabilities": "能力",
+      "capabilitiesValue": "图形={graphics} · 链接={links} · tty={tty}",
+      "engine": "引擎",
+      "graphicsNone": "无",
+      "latency": "延迟",
+      "latencyValue": "渲染 p95 {render} · 缩放 p95 {resize}",
+      "no": "否",
+      "title": "终端渲染器",
+      "unknownParts": "未知或被拒绝的部件",
+      "yes": "是"
+    },
+    "timing": {
+      "diskReads": "同步读盘",
+      "durationValue": "p50 {p50} · p95 {p95} · 最大 {max}（n={count}）",
+      "frameSize": "帧大小",
+      "frameSizeValue": "p95 {p95} · 最大 {max} · 合计 {total}",
+      "inputEcho": "输入到回显",
+      "inputQueue": "输入队列",
+      "inputQueueValue": "深度 p95 {p95} · 最大 {max} · {unechoed} 个输入 {timeout} 秒内未回显",
+      "keyHandlers": "按键处理",
+      "longTasks": "长任务",
+      "longTasksNone": "无超过 {threshold} 的任务",
+      "longTasksUnmonitored": "未监测",
+      "longTasksValue": "{count} 次超过 {threshold} · 最大 {max}",
+      "markdown": "Markdown 分词",
+      "milliseconds": "{value}ms",
+      "phase": {
+        "diskRead": "同步读盘",
+        "input": "按键处理",
+        "markdown": "Markdown 分词",
+        "other": "其他",
+        "render": "渲染",
+        "terminalWrite": "终端写入"
+      },
+      "phaseCount": "{phase} {count}",
+      "terminalWrite": "终端写入",
+      "title": "输入与输出耗时",
+      "unmeasured": "—"
+    }
+  },
   "cliUiDiff": {
     "all": "全部工作区变更",
     "allPaths": "全部",
@@ -13693,6 +13791,108 @@
     "viewedCount": "已看 {count}",
     "viewerNavigation": "↑/↓ 滚动 · PgUp/PgDn 翻页 · g/G 首尾 · / 搜索 · n/N 下/上一个",
     "workingTitle": "工作区变更"
+  },
+  "cliUiEffects": {
+    "agentMode": "Agent 模式：{mode}",
+    "agentModeNone": "Agent 模式：无（普通对话）",
+    "app": {
+      "backendSwitchedFrom": "已从 {previous} 切换到 {backend}。之前的消息可在 /sessions 中查看。",
+      "backendUnsaved": "后端：{backend}（未能保存到配置）",
+      "connectionCancelled": "已取消连接。",
+      "draftEditorFailed": "无法打开 {editor} 编辑草稿。",
+      "draftFileFailed": "无法创建临时草稿文件：{error}",
+      "fault": "{source}：{error}（详见 ~/.cognia/logs/crash.log）",
+      "installFailed": "无法安装 {name}，请手动运行 `{command}`。",
+      "installFailedExit": "无法安装 {name}（退出码 {code}），请手动运行 `{command}`。",
+      "noClipboardImage": "剪贴板中没有图片",
+      "noModels": "尚未配置模型。可用 `cognia-agent config set model {placeholder}` 设置。",
+      "noThinkingLevels": "{model} 在 {backend} 上不提供思考级别。",
+      "noThinkingLevelsCurrent": "当前模型在 {backend} 上不提供思考级别。",
+      "notConnected": "代理尚未连接。",
+      "planActionFailed": "计划操作失败：{error}",
+      "planSaved": "计划已保存到 {path}",
+      "planUnchanged": "计划未改动。请先查看，再选择下一步。",
+      "settingUnsaved": "设置已更改（未能保存到配置）。",
+      "skillDisabled": "已为本会话停用技能“{id}”。",
+      "skillEnabled": "已为本会话启用技能“{id}”。",
+      "subagentDone": "子代理“{id}”已完成",
+      "subagentFailed": "子代理“{id}”失败",
+      "thinkingLevelsFailed": "无法读取 {backend} 的思考级别。"
+    },
+    "backendFailed": "切换后端失败：{error}",
+    "backendSwitched": "已从 {previous} 切换到 {backend}。之前的消息可在 /sessions 中找到。",
+    "commandGone": "该命令已不在运行。",
+    "dbRestoreFailed": "数据库恢复失败",
+    "editor": "编辑器：{command}",
+    "editorOpenFailed": "无法打开 {editor}，文件：{file}",
+    "editorOpened": "已在 {editor} 中打开 {file}",
+    "flagDisabled": "{key} 已停用。",
+    "flagEnabled": "{key} 已启用。",
+    "goalControlFailed": "目标控制失败：{error}",
+    "goalPaused": "目标已暂停。",
+    "goalStopped": "目标已停止。",
+    "handoffFailed": "交接失败：{error}",
+    "handoffNoDesktop": "未找到正在运行的 Cognia 桌面端，请先打开应用再重试。",
+    "handoffPushed": "已把此会话推送到桌面端。",
+    "keybindBound": "已将 {action} 绑定到 {key}。",
+    "keybindReset": "已将 {action} 恢复为默认按键。",
+    "layout": "布局：{mode}",
+    "loopControlFailed": "循环控制失败：{error}",
+    "loopPaused": "循环已暂停。",
+    "loopStopped": "循环已停止。",
+    "mouse": {
+      "scroll": "鼠标：滚动，滚轮滚动；Shift+拖动选择文本。",
+      "select": "鼠标：选择，拖动选择文本；PgUp/PgDn 滚动。"
+    },
+    "noActiveGoal": "本会话没有进行中的目标运行。",
+    "noActiveLoop": "本会话没有进行中的循环运行。",
+    "noFailedCommand": "没有可分析的失败命令。",
+    "noPausedGoal": "本会话没有已暂停的目标运行。",
+    "noPausedLoop": "本会话没有已暂停的循环运行。",
+    "off": "关闭",
+    "on": "开启",
+    "otherForeground": "另一个前台操作正在运行；请先结束它再继续。",
+    "outputStyle": "输出风格：{style}",
+    "permissionClamped": "{backend} 无法执行 {mode}，实际以 {effective} 运行。",
+    "planRefineFailed": "计划细化失败：{error}",
+    "reloadBusy": "请先完成或停止当前回合再重新加载。",
+    "reloadFailed": "重新加载失败：{error}",
+    "reloadedMany": "已重新加载 hooks、提及缓存和 {count} 个自定义命令。",
+    "reloadedOne": "已重新加载 hooks、提及缓存和 1 个自定义命令。",
+    "renamed": "会话已重命名为「{title}」。",
+    "runChanging": "运行已暂停或正在切换状态。",
+    "runExists": "已有一个前台运行；请先暂停、继续或停止它。",
+    "runFailed": "运行失败：{error}",
+    "runNotPaused": "运行未处于暂停状态。",
+    "runStopping": "运行正在停止。",
+    "runtimeError": "运行时错误：{error}",
+    "sandboxDisabled": "已为本会话停用沙箱。",
+    "sandboxEnabled": "已为本会话启用沙箱。",
+    "sandboxStatus": "沙箱：{state} · 层级：{tier} · 网络：{network}",
+    "selection": {
+      "autoCopy": "选择：自动复制，松开鼠标即复制拖选内容。",
+      "manual": "选择：手动，拖动高亮后用复制选区快捷键复制。",
+      "off": "选择：关闭，交回终端自身的文本选择。"
+    },
+    "theme": "主题：{theme}",
+    "themeApplied": "已应用自定义主题（{slug}）。",
+    "thisBackend": "当前后端",
+    "unsaved": {
+      "agentMode": "Agent 模式已更新（未能保存到配置）。",
+      "backend": "后端：{backend}（未能保存到配置）",
+      "customTheme": "已应用自定义主题（未能保存到配置）。",
+      "editor": "编辑器已更新（未能保存到配置）。",
+      "keybinding": "快捷键已更改（未能保存到配置）。",
+      "layout": "布局已更新（未能保存到配置）。",
+      "mascot": "吉祥物已更新（未能保存到配置）。",
+      "mouse": "鼠标模式已更新（未能保存到配置）。",
+      "outputStyle": "输出风格已更新（未能保存到配置）。",
+      "permissionMode": "权限模式已更新（未能保存到配置）。",
+      "selection": "选择模式已更新（未能保存到配置）。",
+      "setting": "设置已更改（未能保存到配置）。",
+      "statusBar": "状态栏已更新（未能保存到配置）。",
+      "theme": "主题已更新（未能保存到配置）。"
+    }
   },
   "cliUiHooks": {
     "data": {
@@ -13752,11 +13952,52 @@
       "title": "已配置的 Hook（{count}）"
     }
   },
+  "cliUiReplay": {
+    "attachment": {
+      "file": "{name}（{mediaType}）",
+      "image": "{name}（图片）",
+      "imageText": "{name}（图片，OCR 文本）",
+      "inlined": "{name}（已内联）",
+      "pdf": "{name}（PDF）",
+      "pdfText": "{name}（PDF，已提取文本）",
+      "unnamed": "未命名文件"
+    },
+    "attachments": "📎 {list}",
+    "attachmentsNotSaved": "此消息的附件详情未保存，仅显示其文本。",
+    "interrupted": "回合已被用户停止。",
+    "listSeparator": "、",
+    "outputFiles": "📎 此回复生成的文件：{list}",
+    "partsNotShown": "此回复还包含终端无法显示的内容：{types}。",
+    "steps": {
+      "compacted": "此回复的工具步骤在保存前已被压缩，仅显示其文本。",
+      "compactedShort": "步骤已压缩",
+      "elsewhere": "此回复的工具步骤保存在其 {runtime} 会话中，未写入本记录，仅显示其文本。",
+      "elsewhereShort": "步骤不在记录中",
+      "notSaved": "此回复保存时未包含工具步骤，仅显示其文本。",
+      "notSavedShort": "步骤未保存"
+    },
+    "tool": {
+      "denied": "{tool} 被拒绝。",
+      "unfinished": "回合结束前未完成。"
+    }
+  },
   "cliUiRewind": {
     "ambiguous": "检查点 #{seq} 对应本会话不同运行留下的 {count} 个检查点，未执行恢复。",
     "backupsKept": "未恢复路径的备份已保留：等这些文件回到该轮结束时的状态后，可用 /rewind files {seq} 恢复。",
     "busy": "当前轮次仍在运行。请先停止（Esc）再回退。",
     "detached": "检查点 #{seq} 已不在对话中，只能恢复它的文件：/rewind files {seq}。",
+    "editBranch": {
+      "cut": "在当前会话中截断",
+      "cutHint": "从当前对话中删除这些内容",
+      "fork": "分支到新会话",
+      "forkHint": "推荐 · 当前对话保持原样",
+      "keep": "继续编辑",
+      "keepHint": "不做任何改动",
+      "titleLast": "编辑第 {position}/{total} 条消息：将替换该消息及其回复",
+      "titleMany": "编辑第 {position}/{total} 条消息：将替换该消息、其回复及之后的 {later} 轮",
+      "titleOne": "编辑第 {position}/{total} 条消息：将替换该消息、其回复及之后的 1 轮"
+    },
+    "editForked": "编辑内容已在新会话中继续，新会话从该消息之前分出。当前对话保持不变，文件也未改动。",
     "editUnavailable": "这条消息无法在此编辑：它不是本会话已保存对话中的轮次。",
     "edited": "已编辑并从此处重新运行。文件改动已保留，可用 /rewind files 加检查点编号撤销。",
     "empty": "还没有检查点，agent 修改文件时会自动记录。",
@@ -13799,6 +14040,36 @@
       "files": "已将文件回退到 #{seq}：{label}。对话保持不变。"
     },
     "usage": "用法：/rewind {scope} [编号]，不带编号时打开列表。"
+  },
+  "cliUiSessionSearch": {
+    "hit": "{when} · {snippet}",
+    "hits": "{when} · {count} 处 · {snippet}",
+    "messages": "消息",
+    "noMatches": "没有匹配的消息",
+    "picker": {
+      "empty": "没有匹配的会话",
+      "footer": "↑/↓ 移动 · Enter 恢复 · Tab 搜索消息 · Esc 取消",
+      "footerBody": "↑/↓ 移动 · Enter 恢复并定位到匹配 · Tab 搜标题 · Esc 取消",
+      "footerPlain": "↑/↓ 移动 · Enter 恢复 · Esc 取消",
+      "footerSearching": "搜索中 {scanned}/{total} · Tab 搜标题 · Esc 取消",
+      "placeholder": "输入以筛选标题 · Tab 搜索消息",
+      "placeholderBody": "输入说过的内容 · Tab 筛选标题",
+      "placeholderPlain": "输入以筛选会话",
+      "title": "恢复会话",
+      "titleBody": "恢复会话 · 搜索消息",
+      "turn": "{count} 轮",
+      "turns": "{count} 轮"
+    },
+    "searching": "正在搜索消息…",
+    "sidebar": {
+      "findHint": "Enter 打开 · Tab 搜消息 · Esc 取消",
+      "foundHint": "找到 {count} 个 · Enter 打开 · Tab 搜标题 · Esc 取消",
+      "help": "/ 后按 Tab 搜索说过的内容",
+      "hitsMeta": "{when} · {count} 处",
+      "searchingHint": "搜索中 {scanned}/{total} · Tab 搜标题 · Esc 取消",
+      "shortHint": "至少输入 {min} 个字符 · Tab 搜标题 · Esc 取消"
+    },
+    "tooShort": "至少输入 {min} 个字符来搜索消息"
   },
   "cliUiSettings": {
     "confirmRemoveRootBody": "确认将 `{path}` 从额外可读根目录中移除？",

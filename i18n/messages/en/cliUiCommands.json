@@ -64,7 +64,14 @@
     "refused": "{reason} {next}",
     "pickAnother": "Pick another key.",
     "pickAnotherOrChange": "Pick another key, or change that shortcut first with /keybind {action}.",
-    "resetBlocked": "Can't restore {label} to its default {key}: {reason} Change that shortcut first with /keybind {action}."
+    "resetBlocked": "Can't restore {label} to its default {key}: {reason} Change that shortcut first with /keybind {action}.",
+    "legacyAlias": "{key} works only in terminals with the kitty keyboard protocol; other terminals send it as {sentAs}.",
+    "sentAs": {
+      "enter": "Enter",
+      "tab": "Tab",
+      "backspace": "Backspace",
+      "escape": "Esc"
+    }
   },
   "commands": {
     "settings": "open the unified settings panel",

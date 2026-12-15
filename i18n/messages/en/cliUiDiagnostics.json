@@ -1,0 +1,44 @@
+{
+  "renderer": {
+    "title": "Terminal renderer",
+    "engine": "Engine",
+    "blocks": "Blocks",
+    "blocksValue": "{visible}/{total} visible · {hitRate}% cache hits",
+    "latency": "Latency",
+    "latencyValue": "{render} render p95 · {resize} resize p95",
+    "capabilities": "Capabilities",
+    "capabilitiesValue": "graphics={graphics} · links={links} · tty={tty}",
+    "graphicsNone": "none",
+    "yes": "yes",
+    "no": "no",
+    "unknownParts": "Unknown/rejected parts"
+  },
+  "timing": {
+    "title": "Input and output timing",
+    "unmeasured": "—",
+    "milliseconds": "{value}ms",
+    "durationValue": "p50 {p50} · p95 {p95} · max {max} (n={count})",
+    "inputEcho": "Input to echo",
+    "inputQueue": "Input queue",
+    "inputQueueValue": "depth p95 {p95} · max {max} · {unechoed} not echoed within {timeout}s",
+    "keyHandlers": "Key handlers",
+    "markdown": "Markdown",
+    "diskReads": "Disk reads",
+    "terminalWrite": "Terminal write",
+    "frameSize": "Frame size",
+    "frameSizeValue": "p95 {p95} · max {max} · {total} total",
+    "longTasks": "Long tasks",
+    "longTasksValue": "{count} over {threshold} · max {max}",
+    "longTasksNone": "none over {threshold}",
+    "longTasksUnmonitored": "not monitored",
+    "phaseCount": "{phase} {count}",
+    "phase": {
+      "input": "key handlers",
+      "render": "render",
+      "markdown": "markdown",
+      "diskRead": "disk reads",
+      "terminalWrite": "terminal write",
+      "other": "other"
+    }
+  }
+}

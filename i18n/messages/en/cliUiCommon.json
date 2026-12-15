@@ -101,7 +101,7 @@
   "todos": "Todos",
   "todosMore": "+{count} more · {done}/{total} done",
   "editingMessage": "Editing message #{position}/{total} — ↑/↓ choose · Enter to edit · Esc to cancel",
-  "editingDiscard": "Editing message #{position}/{total} · {later} later turn(s) will be discarded on send · Esc to cancel",
+  "editingDiscard": "Editing message #{position}/{total} · replaces it and {later} later turn(s); on send, fork a new session or cut this one · Esc to cancel",
   "copied": "Copied the complete document to the clipboard.",
   "copyFailed": "Couldn't copy the document to the clipboard.",
   "stopping": "stopping",
@@ -318,6 +318,53 @@
     "queued": "💬 Queued — will steer the run at the next turn boundary.",
     "chip": "💬 queued ×{count}",
     "hint": "↑ edit · /queue manage"
+  },
+  "status": {
+    "detail": "detail",
+    "copilot": "⚙ copilot: {name} (/workflow exit)",
+    "backgroundRunning": "⧗ {count} bg",
+    "backgroundInterrupted": "! {count} bg interrupted",
+    "backgroundResultOne": "↩ 1 bg result queued",
+    "backgroundResultMany": "↩ {count} bg results queued",
+    "activityTurn": "turn {turns}",
+    "escCancel": "esc to cancel",
+    "escInterrupt": "esc to interrupt",
+    "waitingApi": "⏳ Waiting for API response",
+    "agentsRunningOne": "Running 1 agent…",
+    "agentsRunningMany": "Running {count} agents…",
+    "agentsHint": "(ctrl+b to manage · click a row to watch)",
+    "agentsMore": "{count} more — ctrl+b",
+    "backtrackHint": "esc again to edit last message",
+    "agentStatsOne": "1 tool use · {tokens} tokens",
+    "agentStatsMany": "{count} tool uses · {tokens} tokens",
+    "activity": {
+      "starting": "Starting…",
+      "thinking": "Thinking…",
+      "responding": "Responding…",
+      "working": "Working…",
+      "searchOne": "searching for 1 pattern",
+      "searchMany": "searching for {count} patterns",
+      "readOne": "reading 1 file",
+      "readMany": "reading {count} files",
+      "editOne": "editing 1 file",
+      "editMany": "editing {count} files",
+      "terminalOne": "running 1 command",
+      "terminalMany": "running {count} commands",
+      "webOne": "fetching 1 page",
+      "webMany": "fetching {count} pages",
+      "usingTool": "using {name}",
+      "usingTools": "using {count} tools",
+      "separator": ", "
+    }
+  },
+  "notify": {
+    "errorTitle": "cognia — error",
+    "inputTitle": "cognia — input needed",
+    "inputBody": "Waiting for approval or response"
+  },
+  "mention": {
+    "unknownSkill": "Unknown skill \"{token}\" — ignored. Try /skill to list available skills.",
+    "unknownAgent": "Unknown agent \"{id}\" — ignored. Try /agents to list available subagents."
   },
   "bash": {
     "backgrounded": "Command moved to background · /bashes to manage",

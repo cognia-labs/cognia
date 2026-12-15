@@ -1,0 +1,44 @@
+{
+  "renderer": {
+    "title": "终端渲染器",
+    "engine": "引擎",
+    "blocks": "区块",
+    "blocksValue": "可见 {visible}/{total} · 缓存命中 {hitRate}%",
+    "latency": "延迟",
+    "latencyValue": "渲染 p95 {render} · 缩放 p95 {resize}",
+    "capabilities": "能力",
+    "capabilitiesValue": "图形={graphics} · 链接={links} · tty={tty}",
+    "graphicsNone": "无",
+    "yes": "是",
+    "no": "否",
+    "unknownParts": "未知或被拒绝的部件"
+  },
+  "timing": {
+    "title": "输入与输出耗时",
+    "unmeasured": "—",
+    "milliseconds": "{value}ms",
+    "durationValue": "p50 {p50} · p95 {p95} · 最大 {max}（n={count}）",
+    "inputEcho": "输入到回显",
+    "inputQueue": "输入队列",
+    "inputQueueValue": "深度 p95 {p95} · 最大 {max} · {unechoed} 个输入 {timeout} 秒内未回显",
+    "keyHandlers": "按键处理",
+    "markdown": "Markdown 分词",
+    "diskReads": "同步读盘",
+    "terminalWrite": "终端写入",
+    "frameSize": "帧大小",
+    "frameSizeValue": "p95 {p95} · 最大 {max} · 合计 {total}",
+    "longTasks": "长任务",
+    "longTasksValue": "{count} 次超过 {threshold} · 最大 {max}",
+    "longTasksNone": "无超过 {threshold} 的任务",
+    "longTasksUnmonitored": "未监测",
+    "phaseCount": "{phase} {count}",
+    "phase": {
+      "input": "按键处理",
+      "render": "渲染",
+      "markdown": "Markdown 分词",
+      "diskRead": "同步读盘",
+      "terminalWrite": "终端写入",
+      "other": "其他"
+    }
+  }
+}

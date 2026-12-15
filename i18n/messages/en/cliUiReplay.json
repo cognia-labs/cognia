@@ -1,0 +1,29 @@
+{
+  "attachment": {
+    "file": "{name} ({mediaType})",
+    "image": "{name} (image)",
+    "imageText": "{name} (image, OCR text)",
+    "inlined": "{name} (inlined)",
+    "pdf": "{name} (PDF)",
+    "pdfText": "{name} (PDF, extracted text)",
+    "unnamed": "unnamed file"
+  },
+  "attachments": "📎 {list}",
+  "attachmentsNotSaved": "Attachment details for this message were not saved; only its text is shown.",
+  "interrupted": "Turn stopped by user.",
+  "listSeparator": ", ",
+  "outputFiles": "📎 Files from this reply: {list}",
+  "partsNotShown": "This reply also held content the terminal cannot show: {types}.",
+  "steps": {
+    "compacted": "This reply's tool steps were compacted away before it was saved; only its text is shown.",
+    "compactedShort": "Steps compacted away",
+    "elsewhere": "This reply's tool steps are kept in its {runtime} session, not in this transcript; only its text is shown.",
+    "elsewhereShort": "Steps not in transcript",
+    "notSaved": "This reply was saved without its tool steps; only its text is shown.",
+    "notSavedShort": "Steps not saved"
+  },
+  "tool": {
+    "denied": "{tool} was denied.",
+    "unfinished": "Did not finish before the turn ended."
+  }
+}

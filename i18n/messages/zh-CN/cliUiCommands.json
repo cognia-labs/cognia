@@ -64,7 +64,14 @@
     "refused": "{reason}{next}",
     "pickAnother": "请换一个按键。",
     "pickAnotherOrChange": "请换一个按键，或先用 /keybind {action} 修改那个快捷键。",
-    "resetBlocked": "无法将 {label} 恢复为默认的 {key}：{reason}请先用 /keybind {action} 修改那个快捷键。"
+    "resetBlocked": "无法将 {label} 恢复为默认的 {key}：{reason}请先用 /keybind {action} 修改那个快捷键。",
+    "legacyAlias": "{key} 仅在支持 kitty 键盘协议的终端里可用；其他终端会把它当作 {sentAs} 发送。",
+    "sentAs": {
+      "enter": "回车",
+      "tab": "Tab",
+      "backspace": "退格",
+      "escape": "Esc"
+    }
   },
   "commands": {
     "settings": "打开统一设置面板",

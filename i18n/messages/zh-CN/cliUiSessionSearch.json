@@ -1,0 +1,30 @@
+{
+  "messages": "消息",
+  "tooShort": "至少输入 {min} 个字符来搜索消息",
+  "searching": "正在搜索消息…",
+  "noMatches": "没有匹配的消息",
+  "hit": "{when} · {snippet}",
+  "hits": "{when} · {count} 处 · {snippet}",
+  "sidebar": {
+    "findHint": "Enter 打开 · Tab 搜消息 · Esc 取消",
+    "shortHint": "至少输入 {min} 个字符 · Tab 搜标题 · Esc 取消",
+    "searchingHint": "搜索中 {scanned}/{total} · Tab 搜标题 · Esc 取消",
+    "foundHint": "找到 {count} 个 · Enter 打开 · Tab 搜标题 · Esc 取消",
+    "hitsMeta": "{when} · {count} 处",
+    "help": "/ 后按 Tab 搜索说过的内容"
+  },
+  "picker": {
+    "title": "恢复会话",
+    "titleBody": "恢复会话 · 搜索消息",
+    "placeholder": "输入以筛选标题 · Tab 搜索消息",
+    "placeholderPlain": "输入以筛选会话",
+    "placeholderBody": "输入说过的内容 · Tab 筛选标题",
+    "empty": "没有匹配的会话",
+    "turn": "{count} 轮",
+    "turns": "{count} 轮",
+    "footer": "↑/↓ 移动 · Enter 恢复 · Tab 搜索消息 · Esc 取消",
+    "footerPlain": "↑/↓ 移动 · Enter 恢复 · Esc 取消",
+    "footerBody": "↑/↓ 移动 · Enter 恢复并定位到匹配 · Tab 搜标题 · Esc 取消",
+    "footerSearching": "搜索中 {scanned}/{total} · Tab 搜标题 · Esc 取消"
+  }
+}

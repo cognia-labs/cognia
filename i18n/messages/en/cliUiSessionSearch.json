@@ -1,0 +1,30 @@
+{
+  "messages": "Messages",
+  "tooShort": "Type at least {min} characters to search messages",
+  "searching": "Searching messages…",
+  "noMatches": "No messages match",
+  "hit": "{when} · {snippet}",
+  "hits": "{when} · {count}× · {snippet}",
+  "sidebar": {
+    "findHint": "Enter Open · Tab Messages · Esc Cancel",
+    "shortHint": "Type {min}+ characters · Tab Titles · Esc Cancel",
+    "searchingHint": "Searching {scanned}/{total} · Tab Titles · Esc Cancel",
+    "foundHint": "{count} found · Enter Open · Tab Titles · Esc Cancel",
+    "hitsMeta": "{when} · {count}×",
+    "help": "/ then Tab Search what was said"
+  },
+  "picker": {
+    "title": "Resume session",
+    "titleBody": "Resume session · searching messages",
+    "placeholder": "type to filter titles · Tab searches messages",
+    "placeholderPlain": "type to filter sessions",
+    "placeholderBody": "type what was said · Tab filters titles",
+    "empty": "no sessions match",
+    "turn": "{count} turn",
+    "turns": "{count} turns",
+    "footer": "↑/↓ Navigate · Enter Resume · Tab Search messages · Esc Cancel",
+    "footerPlain": "↑/↓ Navigate · Enter Resume · Esc Cancel",
+    "footerBody": "↑/↓ Navigate · Enter Resume at match · Tab Titles · Esc Cancel",
+    "footerSearching": "Searching {scanned}/{total} · Tab Titles · Esc Cancel"
+  }
+}

@@ -4,6 +4,8 @@ import enHostState from "@/i18n/messages/en/cliHostState.json"
 import zhHostState from "@/i18n/messages/zh-CN/cliHostState.json"
 import enHooks from "@/i18n/messages/en/cliUiHooks.json"
 import zhHooks from "@/i18n/messages/zh-CN/cliUiHooks.json"
+import enDiagnostics from "@/i18n/messages/en/cliUiDiagnostics.json"
+import zhDiagnostics from "@/i18n/messages/zh-CN/cliUiDiagnostics.json"
 import React, { createContext, useContext, useMemo } from "react"
 import { createMessageResolver } from "@/lib/headless/i18n"
 import enCommon from "@/i18n/messages/en/cliUiCommon.json"
@@ -21,6 +23,12 @@ import enRewind from "@/i18n/messages/en/cliUiRewind.json"
 import zhRewind from "@/i18n/messages/zh-CN/cliUiRewind.json"
 import enSettings from "@/i18n/messages/en/cliUiSettings.json"
 import zhSettings from "@/i18n/messages/zh-CN/cliUiSettings.json"
+import enEffects from "@/i18n/messages/en/cliUiEffects.json"
+import zhEffects from "@/i18n/messages/zh-CN/cliUiEffects.json"
+import enSessionSearch from "@/i18n/messages/en/cliUiSessionSearch.json"
+import zhSessionSearch from "@/i18n/messages/zh-CN/cliUiSessionSearch.json"
+import enReplay from "@/i18n/messages/en/cliUiReplay.json"
+import zhReplay from "@/i18n/messages/zh-CN/cliUiReplay.json"
 
 export type CliLocale = "en" | "zh-CN"
 const LocaleContext = createContext<CliLocale>("en")
@@ -34,7 +42,11 @@ const messages = {
     cliUiSettings: enSettings,
     cliUiHooks: enHooks,
     cliUiContext: enContext,
+    cliUiDiagnostics: enDiagnostics,
     cliUiRewind: enRewind,
+    cliUiEffects: enEffects,
+    cliUiSessionSearch: enSessionSearch,
+    cliUiReplay: enReplay,
     cliHostState: enHostState,
   },
   "zh-CN": {
@@ -46,7 +58,11 @@ const messages = {
     cliUiSettings: zhSettings,
     cliUiHooks: zhHooks,
     cliUiContext: zhContext,
+    cliUiDiagnostics: zhDiagnostics,
     cliUiRewind: zhRewind,
+    cliUiEffects: zhEffects,
+    cliUiSessionSearch: zhSessionSearch,
+    cliUiReplay: zhReplay,
     cliHostState: zhHostState,
   },
 }

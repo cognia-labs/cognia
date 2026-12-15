@@ -37,6 +37,18 @@
   "backupsKept": "The backups of the paths that did not come back were kept: /rewind files {seq} restores them once those files are back as that turn left them.",
   "editUnavailable": "This message cannot be edited here: it is not a turn of this session's saved conversation.",
   "edited": "Edited and re-ran from here. File changes were kept — /rewind files with the checkpoint number undoes them.",
+  "editBranch": {
+    "titleLast": "Edit message #{position}/{total}: replaces it and its reply",
+    "titleOne": "Edit message #{position}/{total}: replaces it, its reply and 1 later turn",
+    "titleMany": "Edit message #{position}/{total}: replaces it, its reply and {later} later turns",
+    "fork": "Fork into a new session",
+    "forkHint": "recommended · keeps this conversation as it is",
+    "cut": "Cut this session here",
+    "cutHint": "deletes them from this conversation",
+    "keep": "Keep editing",
+    "keepHint": "nothing changes"
+  },
+  "editForked": "Your edit continues in a new session that branches off before that message. This conversation is unchanged, and files were left as they are.",
   "patchNoSession": "No active session for partial patch recovery.",
   "patchRestored": "Restored {count} file(s) from partial patch snapshot {id}.",
   "patchEmpty": "Partial patch snapshot {id} had no files to restore.",

@@ -12959,6 +12959,7 @@
       "current": "{label} = {key} · rebind with /keybind {action} followed by a key, e.g. /keybind {action} ctrl+n · reset with /keybind {action} default",
       "duplicate": "{key} is already bound to {names}.",
       "invalid": "Invalid key \"{spec}\" — use ctrl/shift/alt + a single letter, or a two-step chord like \"ctrl+x ctrl+n\"",
+      "legacyAlias": "{key} works only in terminals with the kitty keyboard protocol; other terminals send it as {sentAs}.",
       "listSeparator": ", ",
       "pickAnother": "Pick another key.",
       "pickAnotherOrChange": "Pick another key, or change that shortcut first with /keybind {action}.",
@@ -12968,6 +12969,12 @@
       "resetBlocked": "Can't restore {label} to its default {key}: {reason} Change that shortcut first with /keybind {action}.",
       "savedIgnored": "Your saved {key} is not active: {reason}",
       "savedIgnoredOther": "Your saved {key} is not active: it clashes with another saved shortcut.",
+      "sentAs": {
+        "backspace": "Backspace",
+        "enter": "Enter",
+        "escape": "Esc",
+        "tab": "Tab"
+      },
       "shadowed": "{key} is bound to {names}, so {sequence} could never be reached.",
       "shadows": "{key} starts the shortcuts for {names}; binding it alone would make them unreachable.",
       "unknownAction": "Unknown action \"{action}\" — rebindable: {actions}"
@@ -13297,7 +13304,7 @@
       "noCredential": "No Devin credential found — run `devin auth login`, or set DEVIN_API_KEY."
     },
     "diffFailed": "Could not load changes: {error}",
-    "editingDiscard": "Editing message #{position}/{total} · {later} later turn(s) will be discarded on send · Esc to cancel",
+    "editingDiscard": "Editing message #{position}/{total} · replaces it and {later} later turn(s); on send, fork a new session or cut this one · Esc to cancel",
     "editingMessage": "Editing message #{position}/{total} — ↑/↓ choose · Enter to edit · Esc to cancel",
     "filterCommands": "type to filter commands",
     "find": {
@@ -13389,9 +13396,18 @@
       "unconfirmed": "Configuration submitted; the agent has not confirmed availability.",
       "unsupported": "This agent cannot consume this MCP configuration."
     },
+    "mention": {
+      "unknownAgent": "Unknown agent \"{id}\" — ignored. Try /agents to list available subagents.",
+      "unknownSkill": "Unknown skill \"{token}\" — ignored. Try /skill to list available skills."
+    },
     "moreAbove": "↑ {count} more",
     "moreBelow": "↓ {count} more",
     "noCommands": "no commands match",
+    "notify": {
+      "errorTitle": "cognia — error",
+      "inputBody": "Waiting for approval or response",
+      "inputTitle": "cognia — input needed"
+    },
     "permissionModes": {
       "acceptEdits": "acceptEdits",
       "auto": "auto",
@@ -13493,6 +13509,44 @@
       "toolsDetailed": "{builtin} built-in · {host} host",
       "topTools": "Top tools",
       "userMcp": "User MCP"
+    },
+    "status": {
+      "activity": {
+        "editMany": "editing {count} files",
+        "editOne": "editing 1 file",
+        "readMany": "reading {count} files",
+        "readOne": "reading 1 file",
+        "responding": "Responding…",
+        "searchMany": "searching for {count} patterns",
+        "searchOne": "searching for 1 pattern",
+        "separator": ", ",
+        "starting": "Starting…",
+        "terminalMany": "running {count} commands",
+        "terminalOne": "running 1 command",
+        "thinking": "Thinking…",
+        "usingTool": "using {name}",
+        "usingTools": "using {count} tools",
+        "webMany": "fetching {count} pages",
+        "webOne": "fetching 1 page",
+        "working": "Working…"
+      },
+      "activityTurn": "turn {turns}",
+      "agentStatsMany": "{count} tool uses · {tokens} tokens",
+      "agentStatsOne": "1 tool use · {tokens} tokens",
+      "agentsHint": "(ctrl+b to manage · click a row to watch)",
+      "agentsMore": "{count} more — ctrl+b",
+      "agentsRunningMany": "Running {count} agents…",
+      "agentsRunningOne": "Running 1 agent…",
+      "backgroundInterrupted": "! {count} bg interrupted",
+      "backgroundResultMany": "↩ {count} bg results queued",
+      "backgroundResultOne": "↩ 1 bg result queued",
+      "backgroundRunning": "⧗ {count} bg",
+      "backtrackHint": "esc again to edit last message",
+      "copilot": "⚙ copilot: {name} (/workflow exit)",
+      "detail": "detail",
+      "escCancel": "esc to cancel",
+      "escInterrupt": "esc to interrupt",
+      "waitingApi": "⏳ Waiting for API response"
     },
     "steer": {
       "chip": "💬 queued ×{count}",
@@ -13641,6 +13695,50 @@
       "title": "## Live context (SDK)"
     }
   },
+  "cliUiDiagnostics": {
+    "renderer": {
+      "blocks": "Blocks",
+      "blocksValue": "{visible}/{total} visible · {hitRate}% cache hits",
+      "capabilities": "Capabilities",
+      "capabilitiesValue": "graphics={graphics} · links={links} · tty={tty}",
+      "engine": "Engine",
+      "graphicsNone": "none",
+      "latency": "Latency",
+      "latencyValue": "{render} render p95 · {resize} resize p95",
+      "no": "no",
+      "title": "Terminal renderer",
+      "unknownParts": "Unknown/rejected parts",
+      "yes": "yes"
+    },
+    "timing": {
+      "diskReads": "Disk reads",
+      "durationValue": "p50 {p50} · p95 {p95} · max {max} (n={count})",
+      "frameSize": "Frame size",
+      "frameSizeValue": "p95 {p95} · max {max} · {total} total",
+      "inputEcho": "Input to echo",
+      "inputQueue": "Input queue",
+      "inputQueueValue": "depth p95 {p95} · max {max} · {unechoed} not echoed within {timeout}s",
+      "keyHandlers": "Key handlers",
+      "longTasks": "Long tasks",
+      "longTasksNone": "none over {threshold}",
+      "longTasksUnmonitored": "not monitored",
+      "longTasksValue": "{count} over {threshold} · max {max}",
+      "markdown": "Markdown",
+      "milliseconds": "{value}ms",
+      "phase": {
+        "diskRead": "disk reads",
+        "input": "key handlers",
+        "markdown": "markdown",
+        "other": "other",
+        "render": "render",
+        "terminalWrite": "terminal write"
+      },
+      "phaseCount": "{phase} {count}",
+      "terminalWrite": "Terminal write",
+      "title": "Input and output timing",
+      "unmeasured": "—"
+    }
+  },
   "cliUiDiff": {
     "all": "All working changes",
     "allPaths": "all",
@@ -13693,6 +13791,108 @@
     "viewedCount": "{count} viewed",
     "viewerNavigation": "↑/↓ scroll · PgUp/PgDn page · g/G top/bottom · / search · n/N next/prev",
     "workingTitle": "Working tree changes"
+  },
+  "cliUiEffects": {
+    "agentMode": "Agent mode: {mode}",
+    "agentModeNone": "Agent mode: none (plain chat)",
+    "app": {
+      "backendSwitchedFrom": "Switched from {previous} to {backend}. Previous messages are in /sessions.",
+      "backendUnsaved": "Backend: {backend} (couldn't save to config)",
+      "connectionCancelled": "Connection cancelled.",
+      "draftEditorFailed": "Couldn't open {editor} to edit the draft.",
+      "draftFileFailed": "Couldn't create temp draft file: {error}",
+      "fault": "{source}: {error} (see ~/.cognia/logs/crash.log)",
+      "installFailed": "Couldn't install {name} — try `{command}` manually.",
+      "installFailedExit": "Couldn't install {name} (exit {code}) — try `{command}` manually.",
+      "noClipboardImage": "No image in clipboard",
+      "noModels": "No models configured. Set one with `cognia-agent config set model {placeholder}`.",
+      "noThinkingLevels": "{model} does not offer thinking levels on {backend}.",
+      "noThinkingLevelsCurrent": "The current model does not offer thinking levels on {backend}.",
+      "notConnected": "The agent is not connected yet.",
+      "planActionFailed": "Plan action failed: {error}",
+      "planSaved": "Plan saved to {path}",
+      "planUnchanged": "Plan unchanged. Review it, then choose how to proceed.",
+      "settingUnsaved": "Setting changed (couldn't save to config).",
+      "skillDisabled": "Skill \"{id}\" disabled for this session.",
+      "skillEnabled": "Skill \"{id}\" enabled for this session.",
+      "subagentDone": "Subagent \"{id}\" done",
+      "subagentFailed": "Subagent \"{id}\" failed",
+      "thinkingLevelsFailed": "Could not read {backend}'s thinking levels."
+    },
+    "backendFailed": "Backend switch failed: {error}",
+    "backendSwitched": "Switched from {previous} to {backend}. Previous messages are in /sessions.",
+    "commandGone": "That command is no longer running.",
+    "dbRestoreFailed": "Database restore failed",
+    "editor": "Editor: {command}",
+    "editorOpenFailed": "Couldn't open {editor} — file: {file}",
+    "editorOpened": "Opened {file} in {editor}",
+    "flagDisabled": "{key} disabled.",
+    "flagEnabled": "{key} enabled.",
+    "goalControlFailed": "Goal control failed: {error}",
+    "goalPaused": "Goal paused.",
+    "goalStopped": "Goal stopped.",
+    "handoffFailed": "Handoff failed: {error}",
+    "handoffNoDesktop": "No running Cognia desktop found — open the app, then retry.",
+    "handoffPushed": "Pushed this session to the desktop app.",
+    "keybindBound": "Bound {action} to {key}.",
+    "keybindReset": "Reset {action} to its default key.",
+    "layout": "Layout: {mode}",
+    "loopControlFailed": "Loop control failed: {error}",
+    "loopPaused": "Loop paused.",
+    "loopStopped": "Loop stopped.",
+    "mouse": {
+      "scroll": "Mouse: scroll — wheel scrolls; Shift+drag to select text.",
+      "select": "Mouse: select — drag to select text; PgUp/PgDn to scroll."
+    },
+    "noActiveGoal": "No active goal run in this session.",
+    "noActiveLoop": "No active loop run in this session.",
+    "noFailedCommand": "No failed command to analyze.",
+    "noPausedGoal": "No paused goal run in this session.",
+    "noPausedLoop": "No paused loop run in this session.",
+    "off": "off",
+    "on": "on",
+    "otherForeground": "Another foreground action is running; finish it before resuming.",
+    "outputStyle": "Output style: {style}",
+    "permissionClamped": "{backend} can't enforce {mode} — it runs under {effective} instead.",
+    "planRefineFailed": "Plan refinement failed: {error}",
+    "reloadBusy": "Finish or stop the current turn before reloading.",
+    "reloadFailed": "Reload failed: {error}",
+    "reloadedMany": "Reloaded hooks, mention caches, and {count} custom commands.",
+    "reloadedOne": "Reloaded hooks, mention caches, and 1 custom command.",
+    "renamed": "Session renamed to \"{title}\".",
+    "runChanging": "Run is already paused or changing state.",
+    "runExists": "A foreground run already exists; pause, resume, or stop it first.",
+    "runFailed": "Run failed: {error}",
+    "runNotPaused": "Run is not paused.",
+    "runStopping": "Run is already stopping.",
+    "runtimeError": "Runtime error: {error}",
+    "sandboxDisabled": "Sandbox disabled for this session.",
+    "sandboxEnabled": "Sandbox enabled for this session.",
+    "sandboxStatus": "Sandbox: {state} · tier: {tier} · network: {network}",
+    "selection": {
+      "autoCopy": "Selection: auto-copy — a drag copies itself the moment you let go.",
+      "manual": "Selection: manual — drag to highlight, then copy with the copy-selection chord.",
+      "off": "Selection: off — the terminal's own selection is back in charge."
+    },
+    "theme": "Theme: {theme}",
+    "themeApplied": "Applied custom theme ({slug}).",
+    "thisBackend": "This backend",
+    "unsaved": {
+      "agentMode": "Agent mode updated (couldn't save to config).",
+      "backend": "Backend: {backend} (couldn't save to config)",
+      "customTheme": "Custom theme applied (couldn't save to config).",
+      "editor": "Editor updated (couldn't save to config).",
+      "keybinding": "Keybinding changed (couldn't save to config).",
+      "layout": "Layout updated (couldn't save to config).",
+      "mascot": "Mascot updated (couldn't save to config).",
+      "mouse": "Mouse mode updated (couldn't save to config).",
+      "outputStyle": "Output style updated (couldn't save to config).",
+      "permissionMode": "Permission mode updated (couldn't save to config).",
+      "selection": "Selection mode updated (couldn't save to config).",
+      "setting": "Setting changed (couldn't save to config).",
+      "statusBar": "Status bar updated (couldn't save to config).",
+      "theme": "Theme updated (couldn't save to config)."
+    }
   },
   "cliUiHooks": {
     "data": {
@@ -13752,11 +13952,52 @@
       "title": "Configured hooks ({count})"
     }
   },
+  "cliUiReplay": {
+    "attachment": {
+      "file": "{name} ({mediaType})",
+      "image": "{name} (image)",
+      "imageText": "{name} (image, OCR text)",
+      "inlined": "{name} (inlined)",
+      "pdf": "{name} (PDF)",
+      "pdfText": "{name} (PDF, extracted text)",
+      "unnamed": "unnamed file"
+    },
+    "attachments": "📎 {list}",
+    "attachmentsNotSaved": "Attachment details for this message were not saved; only its text is shown.",
+    "interrupted": "Turn stopped by user.",
+    "listSeparator": ", ",
+    "outputFiles": "📎 Files from this reply: {list}",
+    "partsNotShown": "This reply also held content the terminal cannot show: {types}.",
+    "steps": {
+      "compacted": "This reply's tool steps were compacted away before it was saved; only its text is shown.",
+      "compactedShort": "Steps compacted away",
+      "elsewhere": "This reply's tool steps are kept in its {runtime} session, not in this transcript; only its text is shown.",
+      "elsewhereShort": "Steps not in transcript",
+      "notSaved": "This reply was saved without its tool steps; only its text is shown.",
+      "notSavedShort": "Steps not saved"
+    },
+    "tool": {
+      "denied": "{tool} was denied.",
+      "unfinished": "Did not finish before the turn ended."
+    }
+  },
   "cliUiRewind": {
     "ambiguous": "Checkpoint #{seq} matches {count} checkpoints written by different runs of this session, so nothing was restored.",
     "backupsKept": "The backups of the paths that did not come back were kept: /rewind files {seq} restores them once those files are back as that turn left them.",
     "busy": "A turn is running. Stop it first (Esc), then rewind.",
     "detached": "Checkpoint #{seq} is no longer in the conversation; only its files can go back: /rewind files {seq}.",
+    "editBranch": {
+      "cut": "Cut this session here",
+      "cutHint": "deletes them from this conversation",
+      "fork": "Fork into a new session",
+      "forkHint": "recommended · keeps this conversation as it is",
+      "keep": "Keep editing",
+      "keepHint": "nothing changes",
+      "titleLast": "Edit message #{position}/{total}: replaces it and its reply",
+      "titleMany": "Edit message #{position}/{total}: replaces it, its reply and {later} later turns",
+      "titleOne": "Edit message #{position}/{total}: replaces it, its reply and 1 later turn"
+    },
+    "editForked": "Your edit continues in a new session that branches off before that message. This conversation is unchanged, and files were left as they are.",
     "editUnavailable": "This message cannot be edited here: it is not a turn of this session's saved conversation.",
     "edited": "Edited and re-ran from here. File changes were kept — /rewind files with the checkpoint number undoes them.",
     "empty": "No checkpoints yet — they're captured as the agent works.",
@@ -13799,6 +14040,36 @@
       "files": "Rewound files to #{seq} — {label}. The conversation was kept."
     },
     "usage": "Usage: /rewind {scope} [seq] — without a number it opens the list."
+  },
+  "cliUiSessionSearch": {
+    "hit": "{when} · {snippet}",
+    "hits": "{when} · {count}× · {snippet}",
+    "messages": "Messages",
+    "noMatches": "No messages match",
+    "picker": {
+      "empty": "no sessions match",
+      "footer": "↑/↓ Navigate · Enter Resume · Tab Search messages · Esc Cancel",
+      "footerBody": "↑/↓ Navigate · Enter Resume at match · Tab Titles · Esc Cancel",
+      "footerPlain": "↑/↓ Navigate · Enter Resume · Esc Cancel",
+      "footerSearching": "Searching {scanned}/{total} · Tab Titles · Esc Cancel",
+      "placeholder": "type to filter titles · Tab searches messages",
+      "placeholderBody": "type what was said · Tab filters titles",
+      "placeholderPlain": "type to filter sessions",
+      "title": "Resume session",
+      "titleBody": "Resume session · searching messages",
+      "turn": "{count} turn",
+      "turns": "{count} turns"
+    },
+    "searching": "Searching messages…",
+    "sidebar": {
+      "findHint": "Enter Open · Tab Messages · Esc Cancel",
+      "foundHint": "{count} found · Enter Open · Tab Titles · Esc Cancel",
+      "help": "/ then Tab Search what was said",
+      "hitsMeta": "{when} · {count}×",
+      "searchingHint": "Searching {scanned}/{total} · Tab Titles · Esc Cancel",
+      "shortHint": "Type {min}+ characters · Tab Titles · Esc Cancel"
+    },
+    "tooShort": "Type at least {min} characters to search messages"
   },
   "cliUiSettings": {
     "confirmRemoveRootBody": "Remove `{path}` from additional readable roots?",

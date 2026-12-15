@@ -101,7 +101,7 @@
   "todos": "任务列表",
   "todosMore": "+{count} 项 · 已完成 {done}/{total}",
   "editingMessage": "编辑消息 #{position}/{total} — ↑/↓ 选择 · Enter 编辑 · Esc 取消",
-  "editingDiscard": "编辑消息 #{position}/{total} · 发送后将移除后续 {later} 轮对话 · Esc 取消",
+  "editingDiscard": "编辑消息 #{position}/{total} · 将替换它及后续 {later} 轮；发送时可分叉为新会话或截断本会话 · Esc 取消",
   "copied": "已将完整文档复制到剪贴板。",
   "copyFailed": "无法将文档复制到剪贴板。",
   "stopping": "正在停止",
@@ -318,6 +318,53 @@
     "queued": "💬 已排队，将在下一个回合边界送达。",
     "chip": "💬 排队 ×{count}",
     "hint": "↑ 编辑 · /queue 管理"
+  },
+  "status": {
+    "detail": "详情",
+    "copilot": "⚙ 副驾驶：{name}（/workflow exit 退出）",
+    "backgroundRunning": "⧗ 后台 {count}",
+    "backgroundInterrupted": "! 后台中断 {count}",
+    "backgroundResultOne": "↩ 1 个后台结果待送达",
+    "backgroundResultMany": "↩ {count} 个后台结果待送达",
+    "activityTurn": "第 {turns} 轮",
+    "escCancel": "esc 取消",
+    "escInterrupt": "esc 中断",
+    "waitingApi": "⏳ 正在等待 API 响应",
+    "agentsRunningOne": "正在运行 1 个子代理…",
+    "agentsRunningMany": "正在运行 {count} 个子代理…",
+    "agentsHint": "（ctrl+b 管理 · 点击一行查看）",
+    "agentsMore": "还有 {count} 个 — ctrl+b",
+    "backtrackHint": "再按 esc 编辑上一条消息",
+    "agentStatsOne": "1 次工具调用 · {tokens} tokens",
+    "agentStatsMany": "{count} 次工具调用 · {tokens} tokens",
+    "activity": {
+      "starting": "正在启动…",
+      "thinking": "正在思考…",
+      "responding": "正在回复…",
+      "working": "正在执行…",
+      "searchOne": "搜索 1 个模式",
+      "searchMany": "搜索 {count} 个模式",
+      "readOne": "读取 1 个文件",
+      "readMany": "读取 {count} 个文件",
+      "editOne": "编辑 1 个文件",
+      "editMany": "编辑 {count} 个文件",
+      "terminalOne": "运行 1 条命令",
+      "terminalMany": "运行 {count} 条命令",
+      "webOne": "抓取 1 个网页",
+      "webMany": "抓取 {count} 个网页",
+      "usingTool": "使用 {name}",
+      "usingTools": "使用 {count} 个工具",
+      "separator": "，"
+    }
+  },
+  "notify": {
+    "errorTitle": "cognia — 出错",
+    "inputTitle": "cognia — 需要你的输入",
+    "inputBody": "正在等待批准或回复"
+  },
+  "mention": {
+    "unknownSkill": "未知技能“{token}”，已忽略。可用 /skill 查看可用技能。",
+    "unknownAgent": "未知子代理“{id}”，已忽略。可用 /agents 查看可用子代理。"
   },
   "bash": {
     "backgrounded": "命令已转到后台 · 用 /bashes 管理",

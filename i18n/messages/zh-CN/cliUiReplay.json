@@ -1,0 +1,29 @@
+{
+  "attachment": {
+    "file": "{name}（{mediaType}）",
+    "image": "{name}（图片）",
+    "imageText": "{name}（图片，OCR 文本）",
+    "inlined": "{name}（已内联）",
+    "pdf": "{name}（PDF）",
+    "pdfText": "{name}（PDF，已提取文本）",
+    "unnamed": "未命名文件"
+  },
+  "attachments": "📎 {list}",
+  "attachmentsNotSaved": "此消息的附件详情未保存，仅显示其文本。",
+  "interrupted": "回合已被用户停止。",
+  "listSeparator": "、",
+  "outputFiles": "📎 此回复生成的文件：{list}",
+  "partsNotShown": "此回复还包含终端无法显示的内容：{types}。",
+  "steps": {
+    "compacted": "此回复的工具步骤在保存前已被压缩，仅显示其文本。",
+    "compactedShort": "步骤已压缩",
+    "elsewhere": "此回复的工具步骤保存在其 {runtime} 会话中，未写入本记录，仅显示其文本。",
+    "elsewhereShort": "步骤不在记录中",
+    "notSaved": "此回复保存时未包含工具步骤，仅显示其文本。",
+    "notSavedShort": "步骤未保存"
+  },
+  "tool": {
+    "denied": "{tool} 被拒绝。",
+    "unfinished": "回合结束前未完成。"
+  }
+}
