@@ -3,6 +3,11 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 
+import agentComposition from "@/i18n/messages/en/agentComposition.json"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
 import agentRuntimeMessages from "@/i18n/messages/en/agentRuntime.json"
 import { builtinRuntimeRef, type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
@@ -14,7 +19,7 @@ jest.mock("@/lib/agent/session-runtime-choice", () => ({
   chooseSessionEngineMode: (sessionId: string, mode: string) => mockChoose(sessionId, mode),
 }))
 
-const session = (engineMode?: "enhanced" | "pure") =>
+const session = (engineMode?: ChatSession["engineMode"]) =>
   ({ id: "s1", title: "t", createdAt: 0, updatedAt: 0, engineMode }) as ChatSession
 
 const claudeCode = builtinRuntimeRef("claude-agent-sdk")
@@ -34,7 +39,53 @@ beforeEach(() => {
   })
 })
 
+function pair(operations = ["host_state_submit", "host_state_ai_sdk_minimal"]) {
+  setRuntimeSnapshot({
+    target: { id: "target", kind: "companion", platform: "mobile", hostKind: "desktop" },
+    vaultState: "unlocked",
+    connectionState: "online",
+    host: { compatible: true, operations },
+  })
+}
+
+afterEach(() => __resetRuntimeSnapshotForTesting())
+
 describe("useThreadEngineMode", () => {
+  it("resolves a direct thread on the paired Host and drops stale modes on a lane switch", () => {
+    pair()
+    const sdk = builtinRuntimeRef("ai-sdk")
+    expect(modeOn(session("minimal"), sdk)).toBe("minimal")
+    expect(modeOn(session("pure"), sdk)).toBe("enhanced")
+    expect(modeOn(session("minimal"), claudeCode)).toBe("enhanced")
+    expect(modeOn({ ...session(), kind: "team" }, sdk)).toBeNull()
+    expect(modeOn({ ...session(), characterId: "char_builtin_support" }, sdk)).toBeNull()
+  })
+
+  it("honors the runtime default and independent kill switch on desktop", () => {
+    const desktop = window as typeof window & { __TAURI_INTERNALS__?: unknown }
+    desktop.__TAURI_INTERNALS__ = {}
+    try {
+      const sdk = builtinRuntimeRef("ai-sdk")
+      useSettingsStore.setState({
+        settings: { id: "singleton", aiSdkRuntime: { engineMode: "minimal" } } as AppSettings,
+      })
+      expect(modeOn(session(), sdk)).toBe("minimal")
+      expect(modeOn(session("enhanced"), sdk)).toBe("enhanced")
+      useSettingsStore.setState({
+        settings: { id: "singleton", aiSdkRuntime: { minimalDisabled: true } } as AppSettings,
+      })
+      expect(modeOn(session("minimal"), sdk)).toBe("enhanced")
+    } finally {
+      delete desktop.__TAURI_INTERNALS__
+    }
+  })
+
+  it("shows the effective standard mode on standalone clients and older Hosts", () => {
+    const sdk = builtinRuntimeRef("ai-sdk")
+    expect(modeOn(session("minimal"), sdk)).toBe("enhanced")
+    pair(["host_state_submit"])
+    expect(modeOn(session("minimal"), sdk)).toBe("enhanced")
+  })
   it("reads a Claude Code thread's engine default, enhanced when none is set", () => {
     expect(modeOn(session(), claudeCode)).toBe("enhanced")
     useSettingsStore.setState({
@@ -55,7 +106,6 @@ describe("useThreadEngineMode", () => {
   })
 
   it("is null on a lane without engine modes or without a thread", () => {
-    expect(modeOn(session(), builtinRuntimeRef("ai-sdk"))).toBeNull()
     expect(modeOn(session(), { kind: "external", agentId: "gemini" })).toBeNull()
     expect(modeOn(session(), { kind: "external", agentId: "missing" })).toBeNull()
     expect(modeOn(null, claudeCode)).toBeNull()
@@ -70,10 +120,30 @@ describe("useThreadEngineMode", () => {
 })
 
 describe("ThreadEngineModeControl", () => {
+  it("disables minimal on an older Host and explains the requirement", async () => {
+    pair(["host_state_submit"])
+    const user = userEvent.setup()
+    render(
+      <NextIntlClientProvider
+        locale="en"
+        messages={{ agentRuntime: agentRuntimeMessages, agentComposition }}
+      >
+        <ThreadEngineModeControl sessionId="s1" lane="ai-sdk" mode="enhanced" />
+      </NextIntlClientProvider>
+    )
+    await user.click(screen.getByRole("combobox", { name: "Mode" }))
+    expect(screen.getByRole("option", { name: /Minimal.*desktop/i })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+  })
   it("shows the thread's mode and writes a pick to the thread", async () => {
     const user = userEvent.setup()
     render(
-      <NextIntlClientProvider locale="en" messages={{ agentRuntime: agentRuntimeMessages }}>
+      <NextIntlClientProvider
+        locale="en"
+        messages={{ agentRuntime: agentRuntimeMessages, agentComposition }}
+      >
         <ThreadEngineModeControl sessionId="s1" mode="pure" />
       </NextIntlClientProvider>
     )

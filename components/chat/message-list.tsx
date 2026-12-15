@@ -67,7 +67,8 @@ import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { densitySurfaceProps } from "@/lib/appearance/density-applier"
 import type { MessageDisplayPreferences } from "@/types/appearance"
 import type { Character } from "@cognia/agent-config-types"
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
 import { AnimatePresence } from "motion/react"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
 import { cn } from "@/lib/utils"
@@ -481,15 +482,12 @@ export function MessageList({
   // ── Selection mode ──────────────────────────────────────────────────────
   // Every row that is a message someone sent, in transcript order. Markers
   // (compaction, notices) are not messages, and the reply still being written
-  // is not finished enough to reference. Keyed on a joined signature so the
-  // array keeps its identity across the many renders a stream causes.
-  const selectableKey = messages
-    .filter((m, index) => index !== streamingIndex && !isListAside(m))
-    .map((m) => m.id)
-    .join("\n")
-  const selectableIds = useMemo(
-    () => (selectableKey ? selectableKey.split("\n") : []),
-    [selectableKey]
+  // is not finished enough to reference. Materialize the index only when
+  // entering selection mode, never on a normal streamed render.
+  const selectableIds = useCallback(
+    () =>
+      messages.filter((m, index) => index !== streamingIndex && !isListAside(m)).map((m) => m.id),
+    [messages, streamingIndex]
   )
   const selection = useTranscriptSelection({ sessionId: selectionSessionId, selectableIds })
   const selectedMessages = useMemo(
@@ -541,7 +539,7 @@ export function MessageList({
     [selecting]
   )
   const rowSelectionProps = (m: UIMessage) => {
-    const selectable = isSelectable(m.id)
+    const selectable = selecting && isSelectable(m.id)
     const checked = selecting && selection.selected.has(m.id)
     return {
       rowClassName: cn(
@@ -656,6 +654,23 @@ export function MessageList({
   // while the next one's row is read — did not switch when focus moved, and
   // throwing its measurements away shoved it up from the foot mid-read.
   const listSessionId = paneSessionId ?? sessionId
+  useLayoutEffect(() => {
+    if (!listSessionId) return
+    return chatTurnPerformance.registerPane(listSessionId, () => {
+      const node = scrollParentRef.current
+      if (!node || node.closest('[aria-hidden="true"], [inert]')) return false
+      const rect = node.getBoundingClientRect()
+      return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.right > 0 &&
+        rect.bottom > 0 &&
+        rect.left < window.innerWidth &&
+        rect.top < window.innerHeight &&
+        getComputedStyle(node).visibility === "visible"
+      )
+    })
+  }, [listSessionId])
   const hasMessages = messages.length > 0
   useIsomorphicLayoutEffect(() => {
     rowVirtualizer.measure()
@@ -978,7 +993,7 @@ export function MessageList({
               className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4"
               data-testid="long-press-hint"
             >
-              <span className="flex items-center gap-1.5 rounded-pill border border-border bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm">
+              <span className="flex items-center gap-1.5 rounded-pill border border-border bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-(--elevation-1) backdrop-blur-sm">
                 <InfoIcon className="size-3 shrink-0" aria-hidden />
                 <span>{tActions("longPressHint")}</span>
               </span>
@@ -1114,7 +1129,7 @@ export function MessageList({
                   key="transcript-selection-bar"
                   sessionId={selectionSessionId}
                   messages={selectedMessages}
-                  selectableCount={selectableIds.length}
+                  selectableCount={selection.selectableCount}
                   onSelectAll={selection.selectAll}
                   onClear={selection.clear}
                   onRetain={selection.retain}
@@ -1132,7 +1147,7 @@ export function MessageList({
               >
                 <span
                   role="status"
-                  className="flex items-center gap-1.5 rounded-full border border-border/70 bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+                  className="flex items-center gap-1.5 rounded-full border border-border/70 bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-(--elevation-1) backdrop-blur-sm"
                 >
                   <Loader2Icon className="size-3 animate-spin" aria-hidden />
                   {tHistory("loadingEarlier")}

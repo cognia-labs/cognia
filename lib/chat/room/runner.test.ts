@@ -1699,7 +1699,7 @@ describe("member activity (ADR-0177 batch 2)", () => {
   })
 
   it("drops a label whose tool never reported back after the stale window", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const w = createWorld()
       w.seed([{ id: "u-0", role: "user", parts: [{ type: "text", text: "go" }] } as Msg])

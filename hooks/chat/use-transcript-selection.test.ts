@@ -20,6 +20,18 @@ function setup(sessionId: string | null = "s1", selectableIds: readonly string[]
 const ticked = (selected: ReadonlySet<string>) => [...selected].sort()
 
 describe("useTranscriptSelection", () => {
+  it("defers building the selectable index until selection starts", () => {
+    const getIds = jest.fn(() => IDS)
+    const { result, rerender } = renderHook(() =>
+      useTranscriptSelection({ sessionId: "s1", selectableIds: getIds })
+    )
+    rerender()
+    expect(getIds).not.toHaveBeenCalled()
+    act(() => result.current.start("m2"))
+    expect(ticked(result.current.selected)).toEqual(["m2"])
+    expect(getIds).toHaveBeenCalled()
+  })
+
   it("starts off, and a tick turns the mode on", () => {
     const { result } = setup()
     expect(result.current.active).toBe(false)

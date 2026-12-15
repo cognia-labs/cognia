@@ -72,7 +72,7 @@ export function AttachmentTextCard({
     <Attachments variant="list" className="my-1 w-full max-w-md">
       <Attachment
         data={data}
-        className="flex-col items-stretch gap-0 overflow-hidden rounded-xl bg-card p-0 shadow-xs hover:bg-card"
+        className="flex-col items-stretch gap-0 overflow-hidden rounded-xl bg-card p-0 shadow-(--elevation-1) hover:bg-card"
         data-testid="attachment-text-card"
       >
         <button

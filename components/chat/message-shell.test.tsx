@@ -463,6 +463,67 @@ describe("status dot and agent identity", () => {
     expect(screen.getByTestId("message-shell-header")).toHaveTextContent("Scout")
   })
 
+  it("shows the recorded fallback even without an expanded message header", () => {
+    const stamped = {
+      ...message,
+      metadata: {
+        run: {
+          agent: {
+            name: "Code",
+            warnings: [
+              { reason: "presentation-unavailable", applied: "native", requested: "code" },
+            ],
+          },
+        },
+      },
+    }
+    render(
+      <MessageShell message={stamped} display={resolveMessageDisplayOptions()}>
+        <p>Hello</p>
+      </MessageShell>
+    )
+    expect(screen.getByRole("status")).toHaveTextContent(/native|presentation-unavailable/i)
+  })
+
+  it("reads Code availability from the recorded turn", () => {
+    const stamped = {
+      ...message,
+      metadata: {
+        run: {
+          agent: {
+            name: "Code",
+            toolPresentation: "native",
+            warnings: [
+              {
+                reason: "presentation-unavailable",
+                requested: "code",
+                applied: "native",
+                codeUnavailableReason: "unreachable",
+              },
+            ],
+          },
+        },
+      },
+    }
+    render(
+      <MessageShell message={stamped} display={resolveMessageDisplayOptions()}>
+        <p>Hello</p>
+      </MessageShell>
+    )
+    expect(screen.getByRole("status")).toHaveTextContent(/No Host|unreachable/i)
+  })
+  it("shows the successful Code presentation without a warning", () => {
+    const stamped = {
+      ...message,
+      metadata: { run: { agent: { name: "Code", toolPresentation: "code" } } },
+    }
+    render(
+      <MessageShell message={stamped} display={resolveMessageDisplayOptions()}>
+        <p>Hello</p>
+      </MessageShell>
+    )
+    expect(screen.getByText(/As code|options.code/i)).toBeInTheDocument()
+  })
   it("lets a room speaker keep overriding the sealed agent identity", () => {
     const stamped: UIMessage = {
       ...message,

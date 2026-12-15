@@ -29,7 +29,7 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { getCharacter } from "@/lib/db/characters"
+import { resolveCharacterById } from "@/lib/db/characters"
 import { updateSession } from "@/lib/db/sessions"
 import { useSettingsStore } from "@/stores/settings"
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -93,7 +93,7 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
   // The conversation's character, or the welcome draft's (ADR-0270 §7).
   const characterId = useComposerCharacterId(session)
   const character = useLiveQuery(
-    () => (characterId ? getCharacter(characterId) : Promise.resolve(undefined)),
+    () => (characterId ? resolveCharacterById(characterId) : Promise.resolve(undefined)),
     [characterId]
   )
 

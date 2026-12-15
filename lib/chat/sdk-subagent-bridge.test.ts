@@ -2,10 +2,10 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { applySdkSubagentBridge, __resetSdkSubagentBridge } from "./sdk-subagent-bridge"
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { requestCancelSubagentRun } from "@/lib/ai/agent/execution/delegation/subagent-cancel-registry"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import type { SDKTaskStartedMessage } from "@cognia/agent-config-types"
@@ -505,17 +505,8 @@ describe("applySdkSubagentBridge — nested task correlation", () => {
 })
 
 describe("applySdkSubagentBridge — no run row (ADR-0252 §6.5)", () => {
-  let disableDbRuntime: (() => void) | undefined
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("keeps an in-turn SDK Task in the turn: its lifecycle writes no execution run", async () => {
     applySdkSubagentBridge(started(), SID, { stopTask: jest.fn() })

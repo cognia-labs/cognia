@@ -378,6 +378,27 @@ describe("deliverRegionPickResult", () => {
     )
     expect(stageIntent).toHaveBeenCalledWith("welcome-dedicated", expect.anything())
   })
+
+  it("uses an injected loadResult seam without invoking Tauri result commands", async () => {
+    const acceptFiles = jest.fn(async (files: File[]) => files)
+    resolveMock.mockReturnValue({ acceptFiles })
+    sessionOfMock.mockReturnValue("chat-e2e")
+    const customBytes = new Uint8Array([9, 8, 7]).buffer
+
+    await expect(
+      deliverRegionPickResult("synthetic-1", {
+        navigateToChat,
+        loadResult: async () => ({
+          meta: meta({ resultId: "synthetic-1", byteLength: 3 }),
+          bytes: customBytes,
+        }),
+      })
+    ).resolves.toEqual({ kind: "staged", sessionId: "chat-e2e" })
+
+    expect(getResultMock).not.toHaveBeenCalled()
+    expect(takeResultMock).not.toHaveBeenCalled()
+    expect(acceptFiles).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe("startDesktopRegionCapture", () => {

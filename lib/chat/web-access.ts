@@ -28,6 +28,7 @@
 
 import { isProviderConfigured } from "@cognia/web-search/types"
 import { isCapabilityUsable } from "@cognia/agent-config-types/external-agent-capability"
+import type { BuiltinEngine } from "@/lib/ai/agent/runtime-catalog/types"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { ExternalAgentCapabilityProfileV1 } from "@cognia/agent-config-types/external-agent-capability"
 
@@ -123,10 +124,14 @@ export interface WebAccessResolution {
  * by the sidecar's `anthropic.mjs`. A standalone (BYOK) turn runs in the
  * renderer against the provider API through the AI SDK, which reads no such
  * field: opting into the natives there does not swap the web tools, it removes
- * them. So standalone never has natives, whatever the provider.
+ * them. The same applies to a desktop AI SDK thread using Anthropic.
  */
-export function anthropicNativeWebSearch(providerId: string, standalone: boolean): boolean {
-  return providerId === "anthropic" && !standalone
+export function anthropicNativeWebSearch(
+  providerId: string,
+  standalone: boolean,
+  engine?: BuiltinEngine
+): boolean {
+  return providerId === "anthropic" && !standalone && engine !== "ai-sdk"
 }
 
 /**
@@ -243,6 +248,7 @@ export function resolveWebAccess(input: WebAccessInput): WebAccessResolution {
 /** Runtime facts that decide whether native web search/fetch can serve a turn. */
 export interface TurnWebAccessRuntime {
   providerId: string
+  engine?: BuiltinEngine
   standalone: boolean
   externalRuntime: boolean
   externalNativeSearch?: boolean
@@ -266,7 +272,8 @@ export function resolveTurnWebAccess(
   turnIntent?: WebTurnIntent
 ): WebAccessResolution {
   const sdkNativeWeb =
-    !runtime.externalRuntime && anthropicNativeWebSearch(runtime.providerId, runtime.standalone)
+    !runtime.externalRuntime &&
+    anthropicNativeWebSearch(runtime.providerId, runtime.standalone, runtime.engine)
   const sdkNativeAvailable = sdkNativeWeb && runtime.surfaceNarrowed !== true
   const nativeSearch = sdkNativeAvailable || runtime.externalNativeSearch === true
   const nativeFetch = sdkNativeAvailable || runtime.externalNativeFetch === true

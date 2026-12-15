@@ -17,6 +17,7 @@ import {
 } from "@cognia/document/support-matrix"
 import { useTranslations } from "next-intl"
 import { ChevronRightIcon, DownloadIcon, Loader2Icon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import {
   Attachment,
   AttachmentInfo,
@@ -206,8 +207,8 @@ function DownloadLink({ url, displayName }: { url: string; displayName: string }
   const resolvedHref = isMediaRef(url) ? (media.url ?? undefined) : url
   if (!resolvedHref) {
     return (
-      <div
-        className="my-1 block w-full max-w-md rounded-xl border border-transparent bg-card opacity-75 shadow-(--card-shadow) shadow-xs"
+      <Surface
+        className="my-1 block w-full max-w-md rounded-xl border border-transparent opacity-75 shadow-(--card-shadow)"
         data-testid="file-download-link"
         title={displayName}
       >
@@ -221,14 +222,14 @@ function DownloadLink({ url, displayName }: { url: string; displayName: string }
             <DownloadIcon className="me-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
           )}
         </FileCardRow>
-      </div>
+      </Surface>
     )
   }
   return (
     <a
       href={resolvedHref}
       download={displayName}
-      className="my-1 block w-full max-w-md rounded-xl border border-transparent bg-card shadow-(--card-shadow) shadow-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+      className="my-1 block w-full max-w-md rounded-xl border border-transparent bg-card shadow-(--card-shadow) transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
       target="_blank"
       rel="noopener noreferrer"
       data-testid="file-download-link"
@@ -553,9 +554,9 @@ export const FilePartCard = memo(function FilePartCard({
   const downloadHref = isMediaRef(url) ? (resolvedMedia.url ?? undefined) : url
   if (kind === "file") return <DownloadLink url={url} displayName={displayName} />
   return (
-    <div
+    <Surface
       className={cn(
-        "my-1 w-full overflow-hidden rounded-xl border border-transparent bg-card shadow-(--card-shadow) shadow-xs",
+        "my-1 w-full overflow-hidden rounded-xl border border-transparent shadow-(--card-shadow)",
         // A closed card is as wide as every other file card; an open preview
         // gets room for a page or a code listing.
         open ? "max-w-2xl" : "max-w-md"
@@ -620,6 +621,6 @@ export const FilePartCard = memo(function FilePartCard({
           />
         </div>
       ) : null}
-    </div>
+    </Surface>
   )
 })

@@ -152,7 +152,7 @@ export function ComposerAttachMenu({
   const tDocs = useTranslations("docsProviders")
   const tRegion = useTranslations("regionPicker")
   const isDesktop = usePlatform() === "tauri"
-  // Hidden where the picker is dormant (Linux, the web, mobile).
+  // Hidden on non-desktop shells (web, mobile) and headless Linux.
   const regionPicker = useRegionPickerCapabilities(isDesktop)
   const addReferencedPath = useChatStore((s) => s.addReferencedPath)
   const setPermissionMode = useChatStore((s) => s.setPermissionMode)

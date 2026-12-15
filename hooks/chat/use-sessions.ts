@@ -3,22 +3,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
-  countMessages,
+  listColdHistory,
   listMessages,
-  listRecentMessages,
   persistMessages,
   repairEndedTurnToolParts,
 } from "@/lib/db/messages"
 import {
-  HISTORY_PREVIEW_MIN_TOTAL,
-  HISTORY_PREVIEW_TAIL,
   clearAllHistoryPreviews,
   clearHistoryPreview,
   getHistoryPreview,
   setHistoryPreview,
+  type HistoryPreview,
 } from "@/lib/chat/history-preview"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 import { shareUnchangedMessages } from "@/lib/chat/share-unchanged-messages"
+import { isVerificationVerdictPart } from "@/lib/chat/parts-extensions"
 import { closeEndedTurnToolParts } from "@/lib/chat/phantom-run"
 import {
   assignSessionToFolder,
@@ -45,6 +44,7 @@ import {
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { getDb } from "@/lib/db/schema"
+import type { SessionListReadCache } from "@/lib/db/session-list"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
@@ -88,6 +88,8 @@ const getTransportSnapshot = () => transport
 export interface UseSessionsOptions {
   /** Read encrypted list projections; hydrate only the visible chat panes in full. */
   listOnly?: boolean
+  /** The chat shell owns transcript hydration. Lists and action consumers can opt out. */
+  hydrateMessages?: boolean
   /**
    * List conversations from *every* workspace instead of only the active one.
    *
@@ -120,7 +122,9 @@ export function useSessions({
   crossWorkspace = false,
   enabled = true,
   listOnly = false,
+  hydrateMessages = true,
 }: UseSessionsOptions = {}) {
+  const ownsTranscript = enabled && hydrateMessages
   const activeTransport = useSyncExternalStore(
     onTransportChange,
     getTransportSnapshot,
@@ -152,7 +156,7 @@ export function useSessions({
   const projectStoreLoaded = useProjectStore((s) => s.loaded)
   const previousScopeRef = useRef(scopeKey)
   useEffect(() => {
-    if (previousScopeRef.current === scopeKey) return
+    if (!ownsTranscript || previousScopeRef.current === scopeKey) return
     previousScopeRef.current = scopeKey
     // Pane IDs can be shared across Hosts; their optimistic/runtime state cannot.
     clearAllHistoryPreviews()
@@ -164,13 +168,17 @@ export function useSessions({
       chat.setSessionMessagesLoading(id, true)
       chat.hydrateSessionActiveBranches(id, {})
     }
-  }, [scopeKey])
+  }, [scopeKey, ownsTranscript])
 
   // The previous emission, so the next one can keep the rows that did not
   // change (`shareUnchangedSessions`). Only the querier below touches it, and
   // Dexie runs the querier outside render.
   const sharedSessionsRef = useRef<{ key: string; rows: readonly ChatSession[] } | undefined>(
     undefined
+  )
+  const listCache = useMemo<SessionListReadCache | undefined>(
+    () => (listOnly && enabled ? new WeakMap() : undefined),
+    [listOnly, enabled]
   )
   // Live-bind the session list to Dexie so other tabs / quick deletes update.
   //
@@ -188,7 +196,7 @@ export function useSessions({
       // Scoped reads keep the conversations of NO workspace (a paired client's
       // host-synced history, pre-workspace chats) — see `listWorkspaceSessions`.
       const rows = await (listOnly
-        ? listSessionListRows(crossWorkspace ? undefined : activeProjectId)
+        ? listSessionListRows(crossWorkspace ? undefined : activeProjectId, listCache)
         : crossWorkspace
           ? listSessions()
           : listWorkspaceSessions(activeProjectId))
@@ -205,7 +213,7 @@ export function useSessions({
       sharedSessionsRef.current = snapshot
       return snapshot
     },
-    [activeProjectId, projectStoreLoaded, crossWorkspace, enabled, listOnly, scopeKey]
+    [activeProjectId, projectStoreLoaded, crossWorkspace, enabled, listOnly, scopeKey, listCache]
   )
   const sessions = listRead?.key === scopeKey ? listRead.rows : undefined
   const exposedSessions = useMemo(() => {
@@ -406,12 +414,12 @@ export function useSessions({
 
   const [historyInvalidationNonce, setHistoryInvalidationNonce] = useState(0)
   useEffect(() => {
-    if (!activeSessionId) return
+    if (!ownsTranscript || !activeSessionId) return
     return subscribeSessionHistoryMode(activeSessionId, () => {
       if (getSessionHistoryMode(activeSessionId) === null)
         setHistoryInvalidationNonce((value) => value + 1)
     })
-  }, [activeSessionId, scopeKey])
+  }, [activeSessionId, scopeKey, ownsTranscript])
 
   // Account sync writes another device's messages straight into Dexie; reload
   // the visible transcript when they land, unless this tab is mid-turn there
@@ -423,12 +431,16 @@ export function useSessions({
     ])
   )
   const pendingRemote = useRef(new Set<string>())
+  // Key by the immutable published snapshot. Editing or evicting it also
+  // invalidates the proof that it represents this local DB revision.
+  const loadedRevisions = useRef(new WeakMap<Awaited<ReturnType<typeof listMessages>>, string>())
   const [remoteMessagesNonce, setRemoteMessagesNonce] = useState<Record<string, number>>({})
   // List/pane row sharing deliberately ignores transcriptRevision. Observe it
   // separately for sessions with a headless transcript writer, including the
   // split pane. Read the committed rows rather than ingesting its stream twice.
   const agentTurnRevisionRead = useLiveQuery(
     async function readAgentTurnRevisions() {
+      if (!ownsTranscript) return undefined
       const rows = await Promise.all(paneIds.map((id) => getSession(id)))
       if (!isCurrentScope()) return undefined
       return {
@@ -440,7 +452,7 @@ export function useSessions({
         ),
       }
     },
-    [paneIds, scopeKey]
+    [paneIds, scopeKey, ownsTranscript]
   )
   const agentTurnRevisions =
     agentTurnRevisionRead?.key === scopeKey ? agentTurnRevisionRead.revisions : undefined
@@ -464,18 +476,20 @@ export function useSessions({
     pendingRemote.current.clear()
   }, [scopeKey])
   useEffect(() => {
-    if (!agentTurnRevisions || !isCurrentScope()) return
+    if (!ownsTranscript || !agentTurnRevisions || !isCurrentScope()) return
     const revisions = JSON.parse(agentTurnRevisions) as [string, number][]
     for (const [id] of revisions) if (paneIds.includes(id)) pendingRemote.current.add(id)
     drainRemote()
-  }, [agentTurnRevisions, isCurrentScope, drainRemote, paneIds])
+  }, [agentTurnRevisions, isCurrentScope, drainRemote, paneIds, ownsTranscript])
   useEffect(() => {
+    if (!ownsTranscript) return
     return subscribeRemoteChanges((tables) => {
       if (!tables.has("messages") || !isCurrentScope()) return
+      loadedRevisions.current = new WeakMap()
       for (const id of [activeSessionId, visibleSplitId]) if (id) pendingRemote.current.add(id)
       drainRemote()
     })
-  }, [activeSessionId, visibleSplitId, isCurrentScope, drainRemote])
+  }, [activeSessionId, visibleSplitId, isCurrentScope, drainRemote, ownsTranscript])
   useEffect(() => {
     drainRemote()
   }, [visibleStatusKey, drainRemote])
@@ -491,26 +505,31 @@ export function useSessions({
   // it shows immediately and survives reload. Idempotent: once seeded the
   // session is no longer empty, so re-activating it won't re-seed.
   useEffect(() => {
-    const ids = [
-      ...new Set([activeSessionId, visibleSplitId].filter((id): id is string => Boolean(id))),
-    ]
+    if (!ownsTranscript) return
+    const ownedPreviews = new Map<string, HistoryPreview>()
     let cancelled = false
     const stale = () => cancelled || !isCurrentScope() || transport !== activeTransport
-    for (const sessionId of ids) {
+    for (const sessionId of paneIds) {
       if (pendingRemote.current.has(sessionId)) continue
       const hydrationBase = useChatStore.getState().sessions[sessionId]?.messages
+      const revisions = loadedRevisions.current
+      let revisionKey: string | undefined
       const publishMessages = (messages: Awaited<ReturnType<typeof listMessages>>) => {
         if (stale()) return
         // Rows that did not change keep their identity — the store's own copy
         // on a revisit, the tail preview's on a cold open — so the memoized
         // rows on screen do not all re-render for a read that changed nothing
         // (`lib/chat/share-unchanged-messages.ts`).
-        const shared = shareUnchangedMessages(
-          hydrationBase && hydrationBase.length > 0
-            ? hydrationBase
-            : getHistoryPreview(sessionId)?.messages,
-          messages
-        )
+        const shared =
+          messages === hydrationBase
+            ? messages
+            : shareUnchangedMessages(
+                hydrationBase && hydrationBase.length > 0
+                  ? hydrationBase
+                  : getHistoryPreview(sessionId)?.messages,
+                messages
+              )
+        if (revisionKey && shared.length) revisions.set(shared, revisionKey)
         if (useChatStore.getState().activeSessionId === sessionId) setMessages(shared)
         else useChatStore.getState().setSessionMessages(sessionId, shared)
         clearHistoryPreview(sessionId)
@@ -520,7 +539,7 @@ export function useSessions({
         useChatStore.getState().sessions[sessionId]?.messages !== hydrationBase
       const finishSupersededHydration = () => {
         setSessionMessagesLoading(sessionId, false)
-        clearHistoryPreview(sessionId)
+        clearHistoryPreview(sessionId, "cancelled")
         chatSwitchPerformance.cancel?.(sessionId, "cancelled")
       }
       // A long conversation opened cold draws its newest messages first
@@ -528,42 +547,49 @@ export function useSessions({
       // Local history only: a paired browser on a transcript-capable host
       // renders folded timeline pages instead.
       const localHistory = isTauri() || isCapacitor() || !hasWebCompanionTarget()
-      let fullSettled = false
-      if (localHistory && (!hydrationBase || hydrationBase.length === 0)) {
-        // Counted first, on the index alone: a conversation short enough to
-        // load in one read takes no preview and costs no extra row reads.
-        void countMessages(sessionId)
-          .then(async (total) => {
-            if (fullSettled || stale() || total <= HISTORY_PREVIEW_MIN_TOTAL) return
-            const [tail, session] = await Promise.all([
-              listRecentMessages(sessionId, HISTORY_PREVIEW_TAIL),
-              getSession(sessionId),
-            ])
-            if (fullSettled || stale() || liveMessagesChanged() || tail.length === 0) return
-            const busy = (() => {
-              const status = useChatStore.getState().sessions[sessionId]?.status
-              return status === "streaming" || status === "awaiting_approval"
-            })()
-            setHistoryPreview(sessionId, {
-              // Display-only repair, the same one the full read applies and
-              // writes back: a preview must not show settled calls as running.
-              messages: closeEndedTurnToolParts(tail, { trailingMayBeLive: busy }).messages,
-              total,
-              activeBranchByGroup: session?.activeBranchByGroup ?? {},
-            })
-            chatSwitchPerformance.markTail(sessionId)
-          })
-          .catch((error: unknown) => {
-            // The preview is an optimisation; the full read still decides.
-            console.warn("history preview read failed", error)
-          })
+      let localSession: Awaited<ReturnType<typeof getSession>>
+      const showPreview = (tail: HistoryPreview["messages"], total: number) => {
+        const status = useChatStore.getState().sessions[sessionId]?.status
+        const busy = status === "streaming" || status === "awaiting_approval"
+        const preview = {
+          // Display-only repair. The unmodified tail stays in the complete
+          // snapshot until its own transactional repair runs.
+          messages: closeEndedTurnToolParts(tail, { trailingMayBeLive: busy }).messages,
+          total,
+          activeBranchByGroup: localSession?.activeBranchByGroup ?? {},
+        }
+        ownedPreviews.set(sessionId, preview)
+        setHistoryPreview(sessionId, preview)
+        chatSwitchPerformance.markTail(sessionId)
       }
       let cachedLocal: Awaited<ReturnType<typeof listMessages>> = []
       const loadMessages = async () => {
+        // Read the revision BEFORE the rows. A racing write may force one
+        // extra read on revisit, but cannot stamp old rows with a newer revision.
+        if (localHistory) {
+          localSession = await getSession(sessionId)
+          if (stale()) return []
+          const revision = localSession?.transcriptRevision
+          if (revision !== undefined) {
+            revisionKey = JSON.stringify([
+              scopeKey,
+              sessionId,
+              revision,
+              messagesReloadNonce,
+              historyInvalidationNonce,
+              remoteMessagesNonce[sessionId],
+              sharedProjectionCursor,
+            ])
+            if (hydrationBase?.length && revisions.get(hydrationBase) === revisionKey)
+              return hydrationBase
+          }
+          if (!hydrationBase?.length)
+            return listColdHistory(sessionId, showPreview, () => !stale() && !liveMessagesChanged())
+          return listMessages(sessionId)
+        }
         const local = await listMessages(sessionId)
         cachedLocal = local
         if (stale()) return local
-        if (isTauri() || isCapacitor() || !hasWebCompanionTarget()) return local
         // The host renders its own conversations from bounded timeline pages,
         // and a conversation it has never seen is local. Either way Zustand
         // keeps only the already-synced local rows for the active turn.
@@ -572,9 +598,8 @@ export function useSessions({
       }
       loadMessages()
         .then(async (msgs) => {
-          fullSettled = true
           if (stale()) return
-          const session = await getSession(sessionId)
+          const session = localHistory ? localSession : await getSession(sessionId)
           if (stale()) return
           hydrateSessionActiveBranches(sessionId, session?.activeBranchByGroup ?? {})
           // The first send can win while this activation read is still in flight.
@@ -583,7 +608,7 @@ export function useSessions({
           // the two orders visibly trade places until persistence catches up.
           // Message arrays are immutable in the chat store, so reference identity
           // is a precise generation check without introducing another counter.
-          if (liveMessagesChanged()) {
+          if (!msgs || liveMessagesChanged()) {
             finishSupersededHydration()
             return
           }
@@ -619,7 +644,36 @@ export function useSessions({
             const status = useChatStore.getState().sessions[sessionId]?.status
             return status === "streaming" || status === "awaiting_approval"
           })()
+          if (msgs === hydrationBase) {
+            publishMessages(msgs)
+            return
+          }
+          if (
+            isTauri() &&
+            msgs.some((message) => {
+              const part: unknown = message.parts?.[0]
+              return isVerificationVerdictPart(part) && part.status === "running"
+            })
+          ) {
+            // Read the owner and receipt only for histories with unfinished
+            // verdict cards. A live owner can finish while this import loads.
+            revisionKey = undefined
+            try {
+              const { recoverVerificationCards } =
+                await import("@/lib/agent/composition/verified-fresh-agent")
+              if (stale()) return
+              msgs = await recoverVerificationCards(sessionId, msgs)
+            } catch (error) {
+              console.warn("recovering verification cards failed", error)
+            }
+            if (stale()) return
+            if (liveMessagesChanged()) {
+              finishSupersededHydration()
+              return
+            }
+          }
           const repaired = closeEndedTurnToolParts(msgs, { trailingMayBeLive: busy })
+          if (busy || repaired.changed.length) revisionKey = undefined
           if (repaired.changed.length > 0 && typeof repairEndedTurnToolParts === "function") {
             void repairEndedTurnToolParts(
               sessionId,
@@ -636,9 +690,8 @@ export function useSessions({
           // silently blank (it reads as "history lost"). Surface it so the chat
           // pane can show an error + retry; don't overwrite the store with [].
           console.error("listMessages failed", err)
-          fullSettled = true
           if (!stale()) {
-            clearHistoryPreview(sessionId)
+            clearHistoryPreview(sessionId, "failed")
             const errCode =
               err && typeof err === "object" ? (err as { code?: unknown }).code : undefined
             // Paired Web cold-open offline (`cached-read` contract, F8): when
@@ -664,12 +717,17 @@ export function useSessions({
     }
     return () => {
       cancelled = true
+      for (const [id, preview] of ownedPreviews) {
+        if (getHistoryPreview(id) === preview) clearHistoryPreview(id, "cancelled")
+      }
     }
     // Transport replacement also retries a scope activated before its pairing was ready.
     // `messagesReloadNonce` re-runs the load when the retry button bumps it.
   }, [
     activeTransport,
-    activeSessionId,
+    ownsTranscript,
+    paneIds,
+    scopeKey,
     hydrateSessionActiveBranches,
     setMessages,
     setSessionMessagesLoading,
@@ -678,7 +736,6 @@ export function useSessions({
     historyInvalidationNonce,
     sharedProjectionCursor,
     remoteMessagesNonce,
-    visibleSplitId,
     isCurrentScope,
   ])
 

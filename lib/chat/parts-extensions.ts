@@ -538,6 +538,7 @@ export function hasMcpContent(part: unknown): part is { mcpContent: McpResultBlo
 // ---- Independent verification (ADR-0117 `verified-fresh-agent`) -------------
 
 export type VerificationVerdict = "pass" | "fail" | "unsure"
+const VERIFICATION_DIFF_STATUSES = ["complete", "partial", "empty", "unavailable"] as const
 
 /**
  * VerificationVerdictPart: what a brand-new agent, with none of the main
@@ -569,8 +570,10 @@ export interface VerificationVerdictPart {
   points: string[]
   /** Set with `status: "failed"` when the verifier could not run or answer. */
   error?: string
-  /** True when a working-tree diff was part of the verifier's input. */
+  /** True when diff text was part of the verifier's input. */
   diffIncluded: boolean
+  /** Absent on legacy cards and turns with no workspace. */
+  diffStatus?: (typeof VERIFICATION_DIFF_STATUSES)[number]
   startedAt: number
   completedAt?: number
 }
@@ -581,6 +584,7 @@ export function isVerificationVerdictPart(part: unknown): part is VerificationVe
     verificationSessionId?: unknown
     mainSessionId?: unknown
     points?: unknown
+    diffStatus?: unknown
   }
   return (
     typeof part === "object" &&
@@ -588,6 +592,7 @@ export function isVerificationVerdictPart(part: unknown): part is VerificationVe
     p.type === "verification-verdict" &&
     typeof p.verificationSessionId === "string" &&
     typeof p.mainSessionId === "string" &&
+    (p.diffStatus === undefined || VERIFICATION_DIFF_STATUSES.some((s) => s === p.diffStatus)) &&
     Array.isArray(p.points)
   )
 }

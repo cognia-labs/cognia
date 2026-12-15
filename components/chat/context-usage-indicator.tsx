@@ -234,6 +234,7 @@ export function ContextUsageIndicator({
   const compaction = resolveAutoCompaction(sdkUsage, {
     occupancyReported: win.reported,
     agentOwned,
+    builtinThreshold: usage?.autoCompactThreshold,
   })
   // Whole-session billed tokens (every turn re-charges its full prompt), kept
   // distinct from `win.used` (current window occupancy = latest turn only).

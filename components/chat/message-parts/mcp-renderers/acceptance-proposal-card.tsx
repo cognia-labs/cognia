@@ -8,6 +8,7 @@ import type { AcceptanceProposal } from "@/lib/automation/agent-tools"
 import { requestAcceptancePanel } from "@/lib/automation/managed-desktop-acceptance-request"
 import { validManagedDesktopCriteria } from "@/lib/automation/managed-desktop-handoff-client"
 import { deviceConsoleHref } from "@/lib/devices/device-console-href"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { useParsedOutput } from "./common"
 
@@ -34,7 +35,8 @@ export function AcceptanceProposalCard({ part }: { part: ToolUIPart; sessionId?:
     Number.isSafeInteger(estimate.hourlyRateMicros) &&
     estimate.hourlyRateMicros >= 0
   return (
-    <section
+    <Surface
+      as="section"
       aria-label={t("title")}
       className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3 text-sm"
     >
@@ -88,6 +90,6 @@ export function AcceptanceProposalCard({ part }: { part: ToolUIPart; sessionId?:
           {t("openFailed")}
         </p>
       ) : null}
-    </section>
+    </Surface>
   )
 }

@@ -42,7 +42,8 @@ export interface HistoryPreview {
 
 const previews = new Map<string, HistoryPreview>()
 const listeners = new Map<string, Set<() => void>>()
-const waiters = new Map<string, Array<() => void>>()
+type HistoryResult = "published" | "cancelled" | "failed"
+const waiters = new Map<string, Array<(result: HistoryResult) => void>>()
 
 export function getHistoryPreview(sessionId: string | null | undefined): HistoryPreview | null {
   return sessionId ? (previews.get(sessionId) ?? null) : null
@@ -50,6 +51,7 @@ export function getHistoryPreview(sessionId: string | null | undefined): History
 
 /** Show `preview` for `sessionId` until its full history is published. */
 export function setHistoryPreview(sessionId: string, preview: HistoryPreview): void {
+  if (previews.has(sessionId)) clearHistoryPreview(sessionId, "cancelled")
   previews.set(sessionId, preview)
   notify(sessionId)
 }
@@ -58,17 +60,17 @@ export function setHistoryPreview(sessionId: string, preview: HistoryPreview): v
  * The full history was published (or failed, or was superseded): drop the
  * preview and release everything waiting on it.
  */
-export function clearHistoryPreview(sessionId: string): void {
+export function clearHistoryPreview(sessionId: string, result: HistoryResult = "published"): void {
   const had = previews.delete(sessionId)
   const pending = waiters.get(sessionId)
   waiters.delete(sessionId)
-  pending?.forEach((resolve) => resolve())
+  pending?.forEach((resolve) => resolve(result))
   if (had) notify(sessionId)
 }
 
 /** Drop every preview — a Host / database switch invalidates all of them. */
 export function clearAllHistoryPreviews(): void {
-  for (const sessionId of [...previews.keys(), ...waiters.keys()]) clearHistoryPreview(sessionId)
+  for (const sessionId of previews.keys()) clearHistoryPreview(sessionId, "cancelled")
 }
 
 export function subscribeHistoryPreview(sessionId: string, listener: () => void): () => void {
@@ -87,11 +89,10 @@ export function subscribeHistoryPreview(sessionId: string, listener: () => void)
 }
 
 /**
- * Resolves once `sessionId` shows its full history — at once when it is not
- * showing a preview. Every transcript write from the pane goes through this.
+ * Report how the preview ended. Only a successful publication permits writes.
  */
-export function waitForFullHistory(sessionId: string | null | undefined): Promise<void> {
-  if (!sessionId || !previews.has(sessionId)) return Promise.resolve()
+export function waitForFullHistory(sessionId: string | null | undefined): Promise<HistoryResult> {
+  if (!sessionId || !previews.has(sessionId)) return Promise.resolve("published")
   return new Promise((resolve) => {
     const pending = waiters.get(sessionId) ?? []
     pending.push(resolve)
@@ -104,12 +105,15 @@ export function waitForFullHistory(sessionId: string | null | undefined): Promis
  * same call, when no preview is up (the normal case, and what callers that
  * test or sequence their own effects rely on), otherwise when it is replaced.
  */
-export function whenFullHistory<T>(
+export function whenFullHistory<T, C = undefined>(
   sessionId: string | null | undefined,
-  action: () => T
-): T | Promise<Awaited<T>> {
+  action: () => T,
+  cancelled?: C
+): T | Promise<Awaited<T> | C | undefined> {
   if (!sessionId || !previews.has(sessionId)) return action()
-  return waitForFullHistory(sessionId).then(() => action() as Awaited<T>)
+  return waitForFullHistory(sessionId).then((result) =>
+    result === "published" ? (action() as Awaited<T>) : cancelled
+  )
 }
 
 function notify(sessionId: string): void {

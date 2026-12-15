@@ -4,13 +4,12 @@
  * What the desktop region picker offers here, for the entry points that offer
  * it (the composer's attach menu, the capture command, Settings).
  *
- * `null` until read. `supported: false` hides every entry point: on Linux, the
- * web and mobile the picker is dormant (`platformSupported: false`, plan D2:
- * labelled in the type, the UI and a test), and on macOS and Windows it is off
- * until its Settings switch is on. Read again whenever the window regains
- * focus, because the answer moves when the user grants Screen Recording or
- * Accessibility in System Settings and comes back, and whenever the switches
- * change (`region-picker://capabilities`).
+ * `null` until read. `supported: false` hides every entry point: on headless
+ * Linux, the web and mobile the picker is unsupported (`platformSupported: false`),
+ * and on desktop platforms it follows the Settings switch. Read again whenever
+ * the window regains focus, because the answer moves when the user grants
+ * Screen Recording or Accessibility in System Settings and comes back, and
+ * whenever the switches change (`region-picker://capabilities`).
  */
 
 import { useEffect, useState } from "react"

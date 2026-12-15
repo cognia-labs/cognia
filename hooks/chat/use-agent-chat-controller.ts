@@ -35,7 +35,6 @@ import { renderLoopIterationMessage } from "@/lib/loop/prompts"
 import {
   installChatSessionSteerLane,
   isSessionOpen,
-  isHeldInBackgroundOnly,
   liveSessionIds,
   markPendingSteersFailed,
   sessionStatusOf,
@@ -371,7 +370,31 @@ export function useAgentChat() {
     new Map<string, ReturnType<typeof createAsideContextDispatch>>()
   )
   /** Retry/regenerate keeps turnId stable and advances only attemptId. */
-  const skillAttemptByTurnRef = useRef<Map<string, number>>(new Map())
+  const skillAttemptByTurnRef = useRef<Map<string, Map<string, number>>>(new Map())
+  const releaseRegenerationData = useCallback((sessionId: string) => {
+    lastUserContentRef.current.delete(sessionId)
+    lastResourceContextRef.current.delete(sessionId)
+    skillAttemptByTurnRef.current.delete(sessionId)
+  }, [])
+  useEffect(
+    () =>
+      useChatStore.subscribe((state, previous) => {
+        if (
+          !previous ||
+          (state.openSessionIds === previous.openSessionIds &&
+            state.paneIdsBySession === previous.paneIdsBySession &&
+            state.backgroundHolds === previous.backgroundHolds &&
+            state.activeSessionId === previous.activeSessionId)
+        )
+          return
+        const released = liveSessionIds(previous)
+        if (previous.activeSessionId) released.add(previous.activeSessionId)
+        for (const id of liveSessionIds(state)) released.delete(id)
+        if (state.activeSessionId) released.delete(state.activeSessionId)
+        for (const id of released) releaseRegenerationData(id)
+      }),
+    [releaseRegenerationData]
+  )
   /**
    * Pending branch tag set by `regenerate` and consumed by the first
    * assistant message that arrives afterward. Keyed by sessionId so a regen
@@ -514,9 +537,7 @@ export function useAgentChat() {
           // Schedule first-visible-text measurement only AFTER the store commit
           // lands and only when this session actually has an open pane (audit UI01).
           if (chatTurnPerformance.awaitsFirstVisibleCommit(sid)) {
-            chatTurnPerformance.markFirstTextCommitted(sid, {
-              paneOpen: isSessionOpen(sid) && !isHeldInBackgroundOnly(sid),
-            })
+            chatTurnPerformance.markFirstTextCommitted(sid)
           }
         },
         onPersist: (sid, msgs, options) =>
@@ -542,8 +563,9 @@ export function useAgentChat() {
       externalGatewayAbortRef.current.get(sessionId)?.abort()
       registry.release(sessionId)
       messagesMirrorRef.current.delete(sessionId)
+      releaseRegenerationData(sessionId)
     },
-    [registry]
+    [registry, releaseRegenerationData]
   )
   const transcriptFenceRef = useRef<TranscriptRuntimeFence | null>(null)
   useEffect(() => {
@@ -1196,8 +1218,25 @@ export function useAgentChat() {
   )
 
   const compact = useCallback(
-    async (sessionId: string) => compactChatSession({ getExecutionHandle }, sessionId),
-    [getExecutionHandle]
+    async (sessionId: string) => {
+      const state = store.getState()
+      const status = state.sessions[sessionId]?.status
+      const runtime =
+        getExecutionHandle(sessionId)?.spec?.runtimeAdapter ??
+        state.lastSendBySession[sessionId]?.options.execution?.runtimeAdapter
+      // A Claude Query ends with the turn. Re-enter normal send admission for
+      // the command so resume, workspace, provider and budgets are re-resolved.
+      if (
+        runtime === "claude-agent-sdk" &&
+        status !== "streaming" &&
+        status !== "awaiting_approval"
+      ) {
+        await send("/compact", undefined, { sessionId, throwOnError: true })
+        return
+      }
+      await compactChatSession({ getExecutionHandle }, sessionId)
+    },
+    [getExecutionHandle, send, store]
   )
 
   const setModel = useCallback(

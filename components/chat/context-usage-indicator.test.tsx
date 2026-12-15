@@ -140,6 +140,26 @@ describe("ContextUsageIndicator", () => {
     expect(node).toHaveAttribute("data-used-tokens", "15")
   })
 
+  it("keeps an overflow-only turn below critical and marks its actual guard", () => {
+    jest.useFakeTimers()
+    try {
+      act(() => {
+        useChatStore
+          .getState()
+          .replaceMessages([
+            assistantWithUsage("late", { contextTokens: 90000, autoCompactThreshold: 0.97 }),
+          ])
+      })
+      const { container } = render(<ContextUsageIndicator sessionId={SID} maxTokens={100000} />)
+      expect(container.querySelector("button")?.className).not.toContain("text-destructive")
+      fireEvent.pointerEnter(screen.getByTestId("context-trigger"))
+      act(() => jest.advanceTimersByTime(500))
+      expect(screen.getByText(/compactThreshold:/)).toHaveTextContent("97%")
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it("tints the trigger red when over the auto-compact threshold", () => {
     act(() => {
       useChatStore.getState().replaceMessages([assistantWithUsage("a-1", { inputTokens: 190_000 })])

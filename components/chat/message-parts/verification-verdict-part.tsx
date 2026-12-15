@@ -206,7 +206,11 @@ export const VerificationVerdictPart = memo(function VerificationVerdictPart({ p
                 </p>
               )}
               <p className="text-[11px] text-muted-foreground">
-                {part.diffIncluded ? t("withDiff") : t("withoutDiff")}
+                {part.diffStatus
+                  ? t(`changes.${part.diffStatus}`)
+                  : part.diffIncluded
+                    ? t("withDiff")
+                    : t("withoutDiff")}
               </p>
             </>
           ) : null}

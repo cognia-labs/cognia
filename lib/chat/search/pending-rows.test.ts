@@ -1,9 +1,11 @@
 /** @jest-environment jsdom */
 
+import type { UIMessage } from "ai"
+import { noteCommittedMessage } from "./committed-messages"
 import { pendingSearchRows } from "./pending-rows"
 import { useChatStore } from "@/stores/chat"
 
-function message(id: string, text: string, createdAt?: number) {
+function message(id: string, text: string, createdAt?: number): UIMessage {
   return {
     id,
     role: "user" as const,
@@ -21,14 +23,40 @@ beforeEach(() => {
 })
 
 describe("pendingSearchRows", () => {
+  it("skips committed history only after indexing, and sees new commits on an unchanged slice", () => {
+    const history = Array.from({ length: 1000 }, (_, i) =>
+      noteCommittedMessage("s", message(String(i), "history"))
+    )
+    const fresh = message("fresh", "stream")
+    setStore({ activeSessionId: "s", messages: [...history, fresh] })
+    expect(pendingSearchRows(true).map((row) => row.messageId)).toEqual(["fresh"])
+    expect(pendingSearchRows(false)).toHaveLength(1001)
+    noteCommittedMessage("s", fresh)
+    expect(pendingSearchRows(true)).toEqual([])
+    setStore({ messages: [...history, message("fresh", "")] })
+    expect(pendingSearchRows(true)).toMatchObject([{ messageId: "fresh", text: "" }])
+  })
+
   it("reuses unchanged projections and replaces only edited or removed messages", () => {
     const stable = message("stable", "same")
-    setStore({ activeSessionId: "s1", messages: [stable, message("edit", "old"), message("gone", "gone")] })
+    setStore({
+      activeSessionId: "s1",
+      messages: [stable, message("edit", "old"), message("gone", "gone")],
+    })
     const first = pendingSearchRows()
     setStore({ messages: [stable, message("edit", "updated")] })
     const second = pendingSearchRows()
     expect(second[0]).toBe(first[0])
-    expect(second.map(row => row.text)).toEqual(["same", "updated"])
+    expect(second.map((row) => row.text)).toEqual(["same", "updated"])
+  })
+
+  it("retains mention-only hits on a pending edit that supersedes the indexed body", () => {
+    const draft = {
+      ...message("m", ""),
+      metadata: { mentions: [{ kind: "doc", id: "lark:d1", label: "Release plan" }] },
+    }
+    setStore({ activeSessionId: "s1", messages: [draft] })
+    expect(pendingSearchRows(true)[0]?.text).toContain("Release plan")
   })
 
   it("is empty with nothing open", () => {

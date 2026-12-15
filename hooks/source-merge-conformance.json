@@ -25,6 +25,77 @@
   ],
   "cases": [
     {
+      "name": "selectors and handler settings distinguish rules; object property order does not",
+      "layers": [
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": {
+              "PreToolUse": [
+                {
+                  "hooks": [
+                    { "type": "prompt", "prompt": "a" },
+                    { "type": "prompt", "prompt": "b" },
+                    { "type": "plugin", "pluginId": "a", "hookId": "audit" },
+                    { "type": "plugin", "pluginId": "b", "hookId": "audit" },
+                    { "type": "mcp_tool", "server": "s", "tool": "a" },
+                    { "type": "mcp_tool", "server": "s", "tool": "b" },
+                    {
+                      "type": "http",
+                      "url": "https://example.test",
+                      "headers": { "foo": "1", "bar": "2" }
+                    },
+                    {
+                      "type": "http",
+                      "url": "https://example.test",
+                      "headers": { "bar": "2", "foo": "1" }
+                    },
+                    {
+                      "type": "http",
+                      "url": "https://example.test",
+                      "headers": { "foo": "3", "bar": "2" }
+                    }
+                  ]
+                },
+                { "agents": "pi", "hooks": [{ "type": "command", "command": "guard" }] },
+                { "agents": "codex", "hooks": [{ "type": "command", "command": "guard" }] },
+                { "toolKinds": "edit", "hooks": [{ "type": "command", "command": "guard" }] },
+                { "toolKinds": "read", "hooks": [{ "type": "command", "command": "guard" }] }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "events": {
+          "PreToolUse": [
+            {
+              "source": "user",
+              "handlers": [
+                "prompt",
+                "prompt",
+                "plugin",
+                "plugin",
+                "mcp_tool",
+                "mcp_tool",
+                "https://example.test",
+                "https://example.test"
+              ]
+            },
+            { "source": "user", "handlers": ["guard"] },
+            { "source": "user", "handlers": ["guard"] },
+            { "source": "user", "handlers": ["guard"] },
+            { "source": "user", "handlers": ["guard"] }
+          ]
+        },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": ["duplicate:user"]
+      }
+    },
+    {
       "name": "every scope adds, in source order",
       "layers": [
         {

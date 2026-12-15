@@ -32,7 +32,7 @@ import { getDb } from "@/lib/db/schema"
 import { updateSession } from "@/lib/db/sessions"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { useProjectStore } from "@/stores/project/project-store"
-import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
+import { hasActiveRemovalLease, readRemovalMarker } from "@/lib/workspace/workspace-removal"
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 
 export type MovableSession = Pick<
@@ -86,7 +86,9 @@ async function planOnThisDevice(
   const targetCandidate = hasProjectsTable ? (targetRow ?? null) : storeTarget
   const sourceCandidate = hasProjectsTable ? (sourceRow ?? null) : storeSource
   const targetRemoving =
-    isWorkspaceBeingRemoved(targetId) || hasActiveRemovalLease(targetCandidate, now)
+    isWorkspaceBeingRemoved(targetId) ||
+    hasActiveRemovalLease(targetCandidate, now) ||
+    readRemovalMarker(targetCandidate)?.done.includes("contents")
   const sourceRemoving = Boolean(
     session.projectId &&
     (isWorkspaceBeingRemoved(session.projectId) || hasActiveRemovalLease(sourceCandidate, now))

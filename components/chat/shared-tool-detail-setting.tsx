@@ -16,6 +16,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import type { SharedSession, SharedToolDetail } from "@cognia/agent-config-types"
 
+import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -69,7 +70,7 @@ export function SharedToolDetailSetting({
   }
 
   return (
-    <div
+    <Surface
       className="flex items-start gap-3 rounded-lg border border-transparent bg-muted/50 p-3"
       data-testid="shared-tool-detail"
     >
@@ -103,6 +104,6 @@ export function SharedToolDetailSetting({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Surface>
   )
 }

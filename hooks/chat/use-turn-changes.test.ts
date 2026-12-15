@@ -2,12 +2,11 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 
 import { persistCodeAdoptionTurn } from "@/lib/code-adoption/persist"
 import type { CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 
 import { useTurnChanges } from "./use-turn-changes"
 
@@ -32,11 +31,8 @@ function row(over: Partial<CodeAdoptionTurnRow> = {}): CodeAdoptionTurnRow {
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("useTurnChanges", () => {
   it("returns the record stamped with the message and follows later writes", async () => {

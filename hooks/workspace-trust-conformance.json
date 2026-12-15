@@ -43,6 +43,17 @@
       "text": "../..\n"
     },
     {
+      "file": "repo/.git/worktrees/wt/gitdir",
+      "text": "{root}/wt/.git\n"
+    },
+    {
+      "dir": "unregistered"
+    },
+    {
+      "file": "unregistered/.git",
+      "text": "gitdir: {root}/repo/.git/worktrees/wt\n"
+    },
+    {
       "dir": "repo/src/deep"
     },
     {
@@ -109,6 +120,16 @@
         "restricted": false,
         "root": "repo",
         "matched": "repo"
+      }
+    },
+    {
+      "name": "a worktree must have its own registration",
+      "trusted": ["repo"],
+      "query": "unregistered",
+      "expect": {
+        "restricted": true,
+        "root": "unregistered",
+        "matched": null
       }
     },
     {

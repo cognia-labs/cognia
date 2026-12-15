@@ -82,7 +82,9 @@ test("refreshes real writes without counting them as new user searches", async (
   const { result } = renderHook(() => useChatHistorySearch("needle"))
   await waitFor(() => expect(result.current.loading).toBe(false))
   searchChatHistory.mockResolvedValue({ ...EMPTY_OUTCOME, results: [{ messageId: "new" }] })
-  act(() => progressListeners.forEach((listener) => listener({ backfilled: 0, backfillComplete: true })))
+  act(() =>
+    progressListeners.forEach((listener) => listener({ backfilled: 0, backfillComplete: true }))
+  )
   await waitFor(() => expect(result.current.results[0]?.messageId).toBe("new"))
   expect(begin).toHaveBeenCalledTimes(1)
 })
@@ -243,3 +245,51 @@ test.each([new Error("offline"), "offline"])(
     expect(result.current.error).toEqual(expect.objectContaining({ message: "offline" }))
   }
 )
+
+test("a settled query stops scheduling idle drains and picks up the next real write once", async () => {
+  const indexer = jest.requireActual<typeof import("@/lib/chat/search/indexer")>(
+    "@/lib/chat/search/indexer"
+  )
+  indexer.__resetSearchIndexerForTesting()
+  const idle: Array<() => void> = []
+  const deps = {
+    schedule: (run: () => void) => idle.push(run),
+    loadLastDrainAt: async () => null,
+    recordDrainAt: async () => {},
+    corpus: () => null,
+    reproject: async () => ({ written: [], removed: [] }),
+    backfillStep: jest.fn(async () => ({ projected: 0, complete: true })),
+  }
+  const unsubscribe = indexer.onSearchIndexProgress((report) => {
+    progressListeners.forEach((listener) => listener(report))
+  })
+  drainSearchIndex.mockImplementation((_, options) => indexer.drainSearchIndex(deps, options))
+  scheduleSearchIndexDrain.mockImplementation(() => indexer.scheduleSearchIndexDrain(deps))
+  const runIdle = async () => {
+    for (let tick = 0; tick < 12; tick++) {
+      await act(async () => {
+        idle.shift()?.()
+      })
+    }
+  }
+  try {
+    const { result } = renderHook(() => useChatHistorySearch("needle"))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await runIdle()
+    expect(deps.backfillStep).toHaveBeenCalledTimes(1)
+    expect(searchChatHistory).toHaveBeenCalledTimes(2)
+    expect(idle).toHaveLength(0)
+    searchChatHistory.mockResolvedValue({ ...EMPTY_OUTCOME, results: [{ messageId: "fresh" }] })
+    await act(async () => {
+      indexer.markSessionDirty("s")
+      await indexer.drainSearchIndex(deps)
+    })
+    await runIdle()
+    expect(result.current.results[0]?.messageId).toBe("fresh")
+    expect(searchChatHistory).toHaveBeenCalledTimes(3)
+    expect(idle).toHaveLength(0)
+  } finally {
+    unsubscribe()
+    indexer.__resetSearchIndexerForTesting()
+  }
+})

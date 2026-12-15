@@ -1846,6 +1846,19 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
               motion={!session?.platformBinding}
               originalFiles={supportsQQOriginalFiles(session)}
             >
+              {isMobileShell && runtimeRef.kind === "host" && (
+                <p
+                  className="px-3 py-1 text-xs text-muted-foreground"
+                  data-testid="mobile-host-capabilities"
+                >
+                  {tAttach("hostToolsAndChanges", {
+                    agent: runtimeRef.name ?? runtimeRef.configId,
+                  })}{" "}
+                  {imageInput.accepted
+                    ? tAttach("hostImagesConditional")
+                    : tAttach("hostImagesUnsupported")}
+                </p>
+              )}
               {session?.platformBinding && (
                 <PlatformComposerHeader
                   session={session}

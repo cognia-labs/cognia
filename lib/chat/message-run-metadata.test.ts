@@ -450,3 +450,14 @@ describe("messageModelIdOf", () => {
     ).toBe("claude-sonnet-4-6")
   })
 })
+
+it("keeps the recorded presentation and its actual downgrade reason", () => {
+  const agent = {
+    presetId: "code",
+    toolPresentation: "native" as const,
+    warnings: [
+      { reason: "presentation-unavailable" as const, requested: "code", applied: "native" },
+    ],
+  }
+  expect(buildCompletedRunMetadata({ agent, completedAt: 123 }).agent).toEqual(agent)
+})

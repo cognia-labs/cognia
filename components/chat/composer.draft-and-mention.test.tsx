@@ -6,7 +6,7 @@
  *   - per-session draft persistence (Dexie chatDrafts table)
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/slash-commands/custom", () => ({
   loadCustomSlashCommands: jest.fn(async () => []),
@@ -50,7 +50,7 @@ import { Composer } from "./composer"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
 import { useChatStore } from "@/stores/chat"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { setDraft } from "@/lib/db/chat-drafts"
 import type { ChatSession, Character } from "@cognia/agent-config-types"
 
@@ -97,12 +97,10 @@ const mkChar = (id: string, name: string): Character => ({
   updatedAt: 0,
 })
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   useChatStore.getState().clear()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
 })
 
 describe("Composer — a team room's @ panel", () => {

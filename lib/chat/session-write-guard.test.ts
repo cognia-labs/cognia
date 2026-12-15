@@ -1,4 +1,5 @@
 import {
+  assertSessionMoveTarget,
   assertSessionWorkspaceLeaseFree,
   assertSessionWritable,
   SessionHandoffLockedError,
@@ -8,6 +9,12 @@ import {
   fenceWorkspaceForRemoval,
   WorkspaceRemovalInProgressError,
 } from "@/lib/workspace/workspace-removal-fence"
+
+it("requires a live destination when committing a session move", () => {
+  expect(() => assertSessionMoveTarget("dest", undefined)).toThrow("Workspace dest is unavailable")
+  expect(() => assertSessionMoveTarget("dest", { id: "dest", isArchived: true })).toThrow()
+  expect(() => assertSessionMoveTarget("dest", { id: "dest", isArchived: false })).not.toThrow()
+})
 
 describe("assertSessionWritable", () => {
   it("allows an ordinary session", () => {

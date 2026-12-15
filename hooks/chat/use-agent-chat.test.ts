@@ -35,6 +35,7 @@ jest.mock("@/lib/chat/lifecycle-events", () => ({ publishChatLifecycleEvent: jes
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 import { act, renderHook, waitFor } from "@testing-library/react"
+import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import type { SendContentBlock, SendOptions, StoredMessage } from "@cognia/agent-config-types"
 import {
   HostStateChannelUnavailableError,
@@ -150,7 +151,12 @@ jest.mock("@/lib/perf/chat-turn-performance", () => ({
     begin: jest.fn(),
     markDispatched: jest.fn(),
     awaitsFirstText: jest.fn(() => true),
-    markFirstText: jest.fn(),
+    markFirstTextArrived: jest.fn(),
+    awaitsFirstVisibleCommit: jest.fn(() => true),
+    markFirstTextCommitted: jest.fn(),
+    markStreamEnd: jest.fn(),
+    setRail: jest.fn(),
+    getRail: jest.fn(),
     markCommandDeduped: jest.fn(),
     beginFinalPersistence: jest.fn(),
     endFinalPersistence: jest.fn(),
@@ -165,7 +171,8 @@ const chatTurnPerformanceMock = (
       begin: jest.Mock
       markDispatched: jest.Mock
       awaitsFirstText: jest.Mock
-      markFirstText: jest.Mock
+      markFirstTextArrived: jest.Mock
+      markFirstTextCommitted: jest.Mock
       markCommandDeduped: jest.Mock
       beginFinalPersistence: jest.Mock
       endFinalPersistence: jest.Mock
@@ -1659,9 +1666,10 @@ describe("useAgentChat — actions", () => {
     // The turn's clock starts at the send, before admission (audit F01).
     expect(chatTurnPerformanceMock.begin).toHaveBeenCalledWith(
       "sess-1",
-      chatTurnPerformanceMock.now.mock.results[0]?.value
+      chatTurnPerformanceMock.now.mock.results[0]?.value,
+      { rail: "sidecar", turnId: expect.stringMatching(/^run:sess-1:/) }
     )
-    expect(chatTurnPerformanceMock.markDispatched).toHaveBeenCalledWith("sess-1")
+    expect(chatTurnPerformanceMock.markDispatched).toHaveBeenCalledWith("sess-1", "sidecar")
     expect(resolveSendOptionsMock).toHaveBeenCalledWith(
       expect.objectContaining({ skillRenderMode: "hybrid" })
     )
@@ -1669,6 +1677,31 @@ describe("useAgentChat — actions", () => {
     expect(busEmitMock).toHaveBeenCalledWith(BusEvents.MESSAGE_SENT, { sessionId: "sess-1" })
     expect(busEmitMock).toHaveBeenCalledWith(BusEvents.AGENT_STARTED, { sessionId: "sess-1" })
   })
+
+  it.each([false, true])(
+    "counts a started custom mode once and excludes continuations (skip=%s)",
+    async (skipUserAppend) => {
+      const record = jest
+        .spyOn(useCustomModeStore.getState(), "recordModeUsage")
+        .mockImplementation(() => {})
+      try {
+        const { result } = renderHook(() => useAgentChat())
+        await flush()
+        const options = {
+          model: "sonnet",
+          execution: { composition: { presetId: "my-mode", presetSource: "custom" } },
+        } as SendOptions
+        await act(async () => {
+          await result.current.send("Hello", options, { skipUserAppend })
+        })
+        expect(markChatTurnStartedMock).toHaveBeenCalled()
+        expect(record).toHaveBeenCalledTimes(skipUserAppend ? 0 : 1)
+        if (!skipUserAppend) expect(record).toHaveBeenCalledWith("my-mode")
+      } finally {
+        record.mockRestore()
+      }
+    }
+  )
 
   it("freezes and claims durable work before handing it to the canonical send command", async () => {
     acceptChatTurnMock.mockResolvedValueOnce({ submissionId: "work:run-1" })
@@ -1869,6 +1902,7 @@ describe("useAgentChat — actions", () => {
         mcpServers: [],
         chatSessionId: "sess-1",
         workspaceCapture: {
+          userMessageId: "u1",
           runId: expect.any(Number),
           assistantMessageId: expect.any(String),
         },
@@ -2641,14 +2675,20 @@ describe("useAgentChat — actions", () => {
         const oldSetStatus = chatState.setSessionStatus.getMockImplementation()!
         const oldSetDiagnostic = chatState.setSessionDiagnostic.getMockImplementation()!
         chatState.setSessionDiagnostic.mockImplementation((id: string, diagnostic: unknown) => {
-          const before = { sessions: { [id]: { ...chatState.sessions[id] } } }
+          const before = {
+            ...chatState,
+            sessions: { ...chatState.sessions, [id]: { ...chatState.sessions[id] } },
+          }
           oldSetDiagnostic(id, diagnostic)
           for (const sub of [...subscribers]) {
             ;(sub as (state: unknown, previous: unknown) => void)(chatState, before)
           }
         })
         chatState.setSessionStatus.mockImplementation((id: string, status: string) => {
-          const before = { sessions: { [id]: { ...chatState.sessions[id] } } }
+          const before = {
+            ...chatState,
+            sessions: { ...chatState.sessions, [id]: { ...chatState.sessions[id] } },
+          }
           oldSetStatus(id, status)
           for (const sub of [...subscribers]) {
             ;(sub as (state: unknown, previous: unknown) => void)(chatState, before)
@@ -2830,6 +2870,49 @@ describe("useAgentChat — actions", () => {
       expect(persistedContext).not.toHaveProperty("branch")
     }
   )
+
+  it("uses the actual leased directory for a stored verification choice after digest failure", async () => {
+    resolveSendOptionsMock.mockResolvedValue({
+      model: "sonnet",
+      cwd: "/source",
+      execution: { compositionUnavailable: true },
+    } as SendOptions)
+    getSessionMock.mockResolvedValue({
+      id: "sess-1",
+      title: "Managed",
+      model: "sonnet",
+      composition: { presetId: "standard", orchestration: "verified-fresh-agent" },
+      executionContext: {
+        location: "managedWorktree",
+        projectId: "project-1",
+        projectRoot: "/source",
+        taskWorkspace: { taskId: "task-workspace:sess-1", workspaceKey: "sess-1" },
+        lifecycle: { state: "ready", createdAt: 1, updatedAt: 2, pinned: false },
+      },
+    })
+    openWorkspaceBundleTurnLeaseMock.mockResolvedValue({
+      bundleTurnId: "bundle-turn-1",
+      run: { runId: "run:sess-1:1", executionRoot: "/physical/workspace-1" },
+      primaryAlias: "/managed/sess-1",
+      additionalAliases: [],
+      settle: jest.fn(),
+    })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("verify this change")
+    })
+    await flush()
+    expect(armVerifiedFreshAgentFollowupMock).toHaveBeenCalledTimes(1)
+    expect(armVerifiedFreshAgentFollowupMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "sess-1",
+        cwd: "/managed/sess-1",
+        readSettledChanges: (await import("@/lib/code-adoption/turn-tracker"))
+          .readSettledTurnChanges,
+      })
+    )
+  })
 
   it("carries the Workspace Trust proof onto the managed-worktree alias the turn runs in", async () => {
     // `resolveSendOptions` stamps the trusted SOURCE root; the sidecar honours
@@ -3667,14 +3750,20 @@ describe("useAgentChat — actions", () => {
     const oldSetStatus = chatState.setSessionStatus.getMockImplementation()
     const oldSetDiagnostic = chatState.setSessionDiagnostic.getMockImplementation()
     chatState.setSessionDiagnostic.mockImplementation((id: string, diagnostic: unknown) => {
-      const before = { sessions: { [id]: { ...chatState.sessions[id] } } }
+      const before = {
+        ...chatState,
+        sessions: { ...chatState.sessions, [id]: { ...chatState.sessions[id] } },
+      }
       oldSetDiagnostic!(id, diagnostic)
       for (const sub of [...subscribers]) {
         ;(sub as (state: unknown, previous: unknown) => void)(chatState, before)
       }
     })
     chatState.setSessionStatus.mockImplementation((id: string, status: string) => {
-      const before = { sessions: { [id]: { ...chatState.sessions[id] } } }
+      const before = {
+        ...chatState,
+        sessions: { ...chatState.sessions, [id]: { ...chatState.sessions[id] } },
+      }
       sliceWrite(id, { status })
       for (const sub of [...subscribers]) {
         ;(sub as (state: unknown, previous: unknown) => void)(chatState, before)
@@ -7718,7 +7807,9 @@ describe("useAgentChat — actions", () => {
       })
     )
     expect(JSON.stringify(mockTrackEvent.mock.calls)).not.toContain("private upstream response")
-    expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "failed")
+    expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "failed", {
+      failure: { from: "unknown" },
+    })
   })
 
   it("classifies a permanent provider failure without an HTTP status", async () => {
@@ -7795,7 +7886,9 @@ describe("useAgentChat — actions", () => {
         errorType: "sidecar_exited",
       })
     )
-    expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "failed")
+    expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "failed", {
+      failure: { from: "cognia", code: "sidecar_exited" },
+    })
     chatState.status = "idle"
   })
 
@@ -7963,7 +8056,7 @@ describe("useAgentChat — actions", () => {
     // A wedged utility-LLM judge: the Auto-mode decision never settles. Without
     // the renderer timeout this would freeze the turn with no dialog ever shown.
     ;(runAutoModeForTool as jest.Mock).mockReturnValueOnce(new Promise(() => {}))
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       act(() => {
         _messageCallback?.({
@@ -8126,7 +8219,7 @@ describe("useAgentChat — actions", () => {
   it("bounds a local approval even when its pane closes before the user answers", async () => {
     renderHook(useAgentChat)
     await flush()
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       await act(async () => {
         _messageCallback?.({
@@ -8189,7 +8282,7 @@ describe("useAgentChat — actions", () => {
       })
     renderHook(useAgentChat)
     await flush()
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       toolFrame("assistant")
       await act(async () => {
@@ -8240,7 +8333,7 @@ describe("useAgentChat — actions", () => {
     renderHook(useAgentChat)
     await flush()
     subscribers.forEach((sub) => sub(chatState))
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       await act(async () => {
         _messageCallback?.({
@@ -8531,11 +8624,12 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
       _messageCallback?.({ type: "event", sessionId: "sess-1", event: { type: "assistant" } })
     })
     await flush()
-    expect(chatTurnPerformanceMock.markFirstText).not.toHaveBeenCalled()
+    expect(chatTurnPerformanceMock.markFirstTextArrived).not.toHaveBeenCalled()
 
     await driveTurnComplete()
-    expect(chatTurnPerformanceMock.markFirstText).toHaveBeenCalledTimes(1)
-    expect(chatTurnPerformanceMock.markFirstText).toHaveBeenCalledWith("sess-1")
+    expect(chatTurnPerformanceMock.markFirstTextArrived).toHaveBeenCalledTimes(1)
+    expect(chatTurnPerformanceMock.markFirstTextArrived).toHaveBeenCalledWith("sess-1")
+    expect(chatTurnPerformanceMock.markFirstTextCommitted).toHaveBeenCalledWith("sess-1")
   })
 
   it("records one successful turn outcome at the SDK result boundary", async () => {
@@ -8557,7 +8651,8 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     expect(
       mockTrackEvent.mock.calls.filter(([name]) => name === "chat.turn.completed")
     ).toHaveLength(1)
-    expect(chatTurnPerformanceMock.markFirstText).toHaveBeenCalledWith("sess-1")
+    expect(chatTurnPerformanceMock.markFirstTextArrived).toHaveBeenCalledWith("sess-1")
+    expect(chatTurnPerformanceMock.markFirstTextCommitted).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.beginFinalPersistence).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.endFinalPersistence).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "completed")
@@ -10402,7 +10497,7 @@ describe("useAgentChat — Squad dispatch", () => {
     }
     act(() => onSettled.onSettled("completed"))
     expect(chatState.setSessionStatus).toHaveBeenCalledWith("sess-1", "idle")
-    expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "completed")
+    expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "completed", undefined)
   })
 
   it("leaves a record of the handoff in the conversation right away", async () => {
@@ -11221,6 +11316,16 @@ describe("useAgentChat — Router + Fusion dispatch (ADR-0188)", () => {
         await flush()
       })
       expect(chatState.removeSteerEntry).toHaveBeenCalledWith("sess-1", "q1")
+      // Removing the entry starts the asynchronous replay. Let the dispatch
+      // finish before the next fixture reuses this session and its Host queue.
+      await waitFor(() =>
+        expect(
+          sendPromptMock.mock.calls.some(
+            ([id, content]) =>
+              id === "sess-1" && typeof content === "string" && content.includes("next")
+          )
+        ).toBe(true)
+      )
     } finally {
       chatState.activeSessionId = "sess-1"
     }

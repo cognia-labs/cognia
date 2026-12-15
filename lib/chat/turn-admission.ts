@@ -52,6 +52,7 @@ export type TurnAdmissionMeta =
        */
       state: "outcome_unknown"
       runId: string
+      origin?: import("@/lib/task-workspace/types").TaskWorkspaceOrigin
       configId?: string
       revision?: string
       lifecycleGeneration?: number

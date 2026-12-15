@@ -544,7 +544,7 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
             data-selection-kind={sel.kind}
             data-edit-target={showEditTarget && isTarget ? "true" : undefined}
             className={cn(
-              "group relative flex h-14 w-[13.5rem] max-w-full items-center gap-1.5 rounded-xl border border-transparent bg-card shadow-(--card-shadow) py-1.5 pr-7 pl-1.5 text-xs shadow-xs hover:border-foreground/20",
+              "group relative flex h-14 w-[13.5rem] max-w-full items-center gap-1.5 rounded-xl border border-transparent bg-card shadow-(--card-shadow) py-1.5 pr-7 pl-1.5 text-xs hover:border-foreground/20",
               showEditTarget && isTarget && "border-primary/50"
             )}
             title={
@@ -690,7 +690,7 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
               size="icon-sm"
               aria-label={t("removeSelectionAria", { title: sel.title })}
               onClick={() => remove(index, composerSessionId)}
-              className="absolute top-1 right-1 size-5 rounded-full bg-background/90 p-0 opacity-80 shadow-xs ring-1 ring-border/60 transition-opacity hover:opacity-100 [&>svg]:size-2.5"
+              className="absolute top-1 right-1 size-5 rounded-full bg-background/90 p-0 opacity-80 shadow-(--elevation-1) ring-1 ring-border/60 transition-opacity hover:opacity-100 [&>svg]:size-2.5"
             >
               <XIcon className="size-3" />
             </Button>

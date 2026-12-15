@@ -32,8 +32,8 @@ jest.mock("@/lib/agent/session-runtime-choice", () => ({
 }))
 
 import { act, renderHook } from "@testing-library/react"
-import { useApplyPreset } from "./use-apply-preset"
-import { useChatStore } from "@/stores/chat/chat-store"
+import { useApplyPreset, applyPresetExtras } from "./use-apply-preset"
+import { useChatStore, selectComposerEphemeralSkillIds } from "@/stores/chat/chat-store"
 
 const mkPreset = (over: Partial<SystemPromptPreset> = {}): SystemPromptPreset =>
   ({
@@ -53,6 +53,7 @@ beforeEach(() => {
   recordUsageMock.mockClear()
   toastSuccess.mockClear()
   toastError.mockClear()
+  useChatStore.setState({ activeSessionId: "s1", sessions: {} })
   useChatStore.getState().setEphemeralSkillIds([])
   useChatStore.getState().setPermissionMode(null)
   chooseSessionCompositionMock.mockClear()
@@ -109,4 +110,24 @@ describe("useApplyPreset", () => {
     expect(toastError).toHaveBeenCalled()
     expect(updateSessionMock).not.toHaveBeenCalled()
   })
+})
+
+it("keeps background preset attachments in their own conversation", async () => {
+  useChatStore.getState().setEphemeralSkillIds(["here"])
+  await applyPresetExtras("other", { skillIds: ["there"] })
+  expect(useChatStore.getState().ephemeralSkillIds).toEqual(["here"])
+  expect(selectComposerEphemeralSkillIds(useChatStore.getState(), "other")).toEqual(["there"])
+})
+it("stops before attaching skills if the mode could not be written", async () => {
+  chooseSessionCompositionMock.mockRejectedValueOnce(new Error("write failed"))
+  await expect(
+    applyPresetExtras("s1", { agentModeId: "research", skillIds: ["a"] })
+  ).rejects.toThrow("write failed")
+  expect(useChatStore.getState().ephemeralSkillIds).toEqual([])
+})
+
+it("writes the skill list resolved by the plan exactly once", async () => {
+  useChatStore.getState().setEphemeralSkillIds(["A"], "s1")
+  await applyPresetExtras("s1", { skillIds: ["B"] })
+  expect(useChatStore.getState().ephemeralSkillIds).toEqual(["B"])
 })

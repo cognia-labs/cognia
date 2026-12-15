@@ -1,3 +1,9 @@
+jest.mock("./engine", () => ({
+  ...jest.requireActual<typeof import("./engine")>("./engine"),
+  invalidateResidentCorpus: jest.fn(),
+}))
+
+import { invalidateResidentCorpus } from "./engine"
 import type { ChatSearchTextRow } from "@/lib/db/chat-search-text"
 import { buildCorpus, type Corpus } from "./corpus"
 import {
@@ -47,6 +53,15 @@ function deps(over: Partial<SearchIndexerDeps> = {}): Partial<SearchIndexerDeps>
 
 beforeEach(() => {
   __resetSearchIndexerForTesting()
+})
+
+it("drops the resident corpus immediately after a bulk removal, without clearing it per edit", () => {
+  jest.mocked(invalidateResidentCorpus).mockClear()
+  markMessagesRemoved(["edit"])
+  expect(invalidateResidentCorpus).not.toHaveBeenCalled()
+  markMessagesRemoved(["deleted"], { bulk: true })
+  expect(invalidateResidentCorpus).toHaveBeenCalledTimes(1)
+  expect(hasPendingIndexWork()).toBe(true)
 })
 
 describe("queueing", () => {

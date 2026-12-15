@@ -5,6 +5,7 @@
 // Stub heavy ai-elements / message-renderer dependencies — this is a logic
 // test for message-list's clear/export flows, not for the renderer chain.
 import "fake-indexeddb/auto"
+import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
 import * as ReactForMocks from "react"
 
 jest.mock("@/components/ai-elements/shimmer", () => {
@@ -327,6 +328,7 @@ const manyMsgs = (n: number): UIMessage[] =>
 
 const mockAsideSessionGet = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
+  onActiveDatabaseChange: jest.fn(() => () => {}),
   getDb: () => ({ sessions: { get: mockAsideSessionGet } }),
 }))
 
@@ -342,6 +344,33 @@ beforeEach(() => {
 })
 
 describe("MessageList", () => {
+  it("registers the rendered pane for first text and clears it on unmount", () => {
+    const register = jest.spyOn(chatTurnPerformance, "registerPane")
+    const Wrapper = withAdapter(makeAdapter())
+    const { unmount } = render(
+      <Wrapper>
+        <MessageList paneSessionId="split" messages={manyMsgs(3)} status="idle" />
+      </Wrapper>
+    )
+    const [sessionId, visible] = register.mock.calls.at(-1)!
+    expect(sessionId).toBe("split")
+    const pane = screen.getByRole("log")
+    jest.spyOn(pane, "getBoundingClientRect").mockReturnValue({
+      width: 200,
+      height: 100,
+      left: 0,
+      top: 0,
+      right: 200,
+      bottom: 100,
+    } as DOMRect)
+    expect(visible()).toBe(true)
+    pane.setAttribute("aria-hidden", "true")
+    expect(visible()).toBe(false)
+    unmount()
+    expect(visible()).toBe(false)
+    register.mockRestore()
+  })
+
   it("registers a secondary list by session without replacing the main jump", () => {
     const mainJump = jest.fn(() => true)
     useChatViewportStore.getState().registerJumpToMessage(mainJump)

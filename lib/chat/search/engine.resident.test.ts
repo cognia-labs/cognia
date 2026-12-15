@@ -6,7 +6,12 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import { putChatSearchText, setChatSearchState } from "@/lib/db/chat-search-text"
+import { buildCorpus } from "./corpus"
+import {
+  putChatSearchText,
+  scanOlderChatSearchText,
+  setChatSearchState,
+} from "@/lib/db/chat-search-text"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { invalidateResidentCorpus, peekResidentCorpus, searchChatHistory } from "./engine"
@@ -54,6 +59,51 @@ async function seed(): Promise<void> {
 afterAll(dbFixture.dispose)
 
 describe("default dependencies", () => {
+  it("stops paging a cancelled miss but finds the last page of a live query", async () => {
+    await seed()
+    const rows = Array.from({ length: 2001 }, (_, i) => ({
+      messageId: "disk-" + i,
+      sessionId: "s1",
+      projectId: "p1",
+      role: "user",
+      createdAt: NOW - 100 - i,
+      text: i === 2000 ? "last page match" : "other",
+    }))
+    await putChatSearchText(rows)
+    const loadCorpus = async () =>
+      buildCorpus([{ ...rows[0]!, messageId: "newer", createdAt: NOW - 99 }])
+    const controller = new AbortController()
+    const pages = jest.spyOn(getDb().chatSearchText, "where")
+    try {
+      let visited = 0
+      await expect(
+        searchChatHistory(
+          { query: "absent" },
+          {
+            loadCorpus,
+            signal: controller.signal,
+            scanOlder: (cursor, visit) =>
+              scanOlderChatSearchText(cursor, (row) => {
+                if (++visited === 1000) controller.abort()
+                return visit(row)
+              }),
+          }
+        )
+      ).rejects.toMatchObject({ name: "AbortError" })
+      expect(visited).toBe(1000)
+      expect(pages).toHaveBeenCalledTimes(1)
+      pages.mockClear()
+      const result = await searchChatHistory({ query: "last page match" }, { loadCorpus })
+      expect(result.results.map((item) => item.messageId)).toEqual(["disk-2000"])
+      expect(pages).toHaveBeenCalledTimes(3)
+      pages.mockClear()
+      expect((await searchChatHistory({ query: "absent" }, { loadCorpus })).results).toEqual([])
+      expect(pages).toHaveBeenCalledTimes(3)
+    } finally {
+      pages.mockRestore()
+    }
+  })
+
   it("loads the resident corpus from Dexie and finds a CJK match", async () => {
     await seed()
     const outcome = await searchChatHistory({ query: "项目进度" })

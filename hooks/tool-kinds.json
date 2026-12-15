@@ -115,6 +115,10 @@
       "kind": "search",
       "runtimes": ["cognia"]
     },
+    "find": {
+      "kind": "search",
+      "runtimes": ["pi"]
+    },
     "find_files": {
       "kind": "search",
       "runtimes": ["codebuff"]
@@ -149,7 +153,7 @@
     },
     "ls": {
       "kind": "search",
-      "runtimes": ["cognia"]
+      "runtimes": ["pi", "cognia"]
     },
     "multi_edit": {
       "kind": "edit",

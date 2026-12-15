@@ -331,6 +331,7 @@ function mergeOutcomes(
 export interface SearchChatHistoryWithHostOptions {
   pendingRows?: () => readonly ChatSearchTextRow[]
   overrides?: Partial<ChatSearchDeps>
+  onLocal?: (outcome: ChatSearchOutcome) => void
   transport?: Transport
   /** Override host-profile check (used in tests). */
   useHost?: boolean
@@ -345,6 +346,8 @@ export async function searchChatHistoryWithHost(
   query: ChatSearchQuery,
   options: SearchChatHistoryWithHostOptions = {}
 ): Promise<ChatSearchOutcome> {
+  const signal = options.overrides?.signal
+  signal?.throwIfAborted()
   const localPromise = searchChatHistory(query, {
     ...options.overrides,
     ...(options.pendingRows ? { pendingRows: options.pendingRows } : {}),
@@ -388,16 +391,22 @@ export async function searchChatHistoryWithHost(
 
   const clientTransport = options.transport ?? defaultTransport
   const [localOutcome, remoteOutcome] = await Promise.all([
-    localPromise,
+    localPromise.then((local) => {
+      signal?.throwIfAborted()
+      options.onLocal?.(local)
+      return local
+    }),
     clientTransport
       .call<unknown>(
         SESSION_HISTORY_SEARCH_COMMAND,
-        wirePayload as unknown as Record<string, unknown>
+        wirePayload as unknown as Record<string, unknown>,
+        ...(signal ? [{ signal }] : [])
       )
       .then((res) => (isHostSearchResponse(res) ? res : null))
       .catch(() => null),
   ])
 
+  signal?.throwIfAborted()
   if (!remoteOutcome) return localOutcome
   return mergeOutcomes(localOutcome, remoteOutcome, query)
 }

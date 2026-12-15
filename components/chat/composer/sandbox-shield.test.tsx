@@ -7,6 +7,8 @@ import { NextIntlClientProvider } from "next-intl"
 import { resolveShieldState, SandboxShield } from "./sandbox-shield"
 import type { ChatSession } from "@cognia/agent-config-types"
 
+jest.mock("@/lib/db/characters", () => ({ resolveCharacterById: jest.fn() }))
+import { resolveCharacterById } from "@/lib/db/characters"
 jest.mock("./computer-use-target-picker", () => ({
   SessionComputerUseTargetPicker: jest.fn(() => <span aria-label="session-target-picker" />),
 }))
@@ -285,12 +287,14 @@ describe("SandboxShield component", () => {
 
   // ADR-0270 §7: before a conversation exists the shield reads the character
   // the welcome starts as, whose sandbox the first send will run under.
-  it("reads the welcome draft's character before a conversation exists", () => {
+  it("reads the welcome draft's character before a conversation exists", async () => {
     mockUseSettings.mockReturnValue({})
     mockUseLiveQuery.mockReturnValue({ sandboxEnabled: true, sandboxTier: "os" })
     useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" })
     withIntl(<SandboxShield session={null} />)
     expect(mockUseLiveQuery).toHaveBeenLastCalledWith(expect.any(Function), ["c_ada"])
+    await mockUseLiveQuery.mock.calls.at(-1)[0]()
+    expect(resolveCharacterById).toHaveBeenCalledWith("c_ada")
     expect(screen.getByTestId("sandbox-shield")).toHaveAttribute("data-state", "os")
   })
 

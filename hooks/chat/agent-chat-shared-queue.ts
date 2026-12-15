@@ -6,10 +6,7 @@ import { toast } from "sonner"
 
 import { closeSession } from "@/lib/ai/agent/execution/sidecar-client"
 import { pickChatContinuationMetadata } from "@/lib/chat/continuation"
-import {
-  canAutomaticallyDrainSharedQueue,
-  sharedRequestTranscript,
-} from "@/lib/collab/shared-run-coordinator"
+import { sharedRequestTranscript } from "@/lib/collab/shared-run-coordinator"
 import { isRoomAsleepRefusal } from "@/lib/collab/shared-room-settings"
 import { getSession } from "@/lib/db/sessions"
 import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
@@ -92,32 +89,31 @@ export function installSharedQueueDrain({
         target.collaboration.sessionId
       )
       if (!next) return
-      if (event.type === "cognia:shared-queue-updated") {
-        const { getDeviceId } = await import("@/lib/device/device-identity")
-        if (
-          !(await canAutomaticallyDrainSharedQueue(
-            context,
-            target.collaboration.sessionId,
-            Math.max(
-              synced?.cursor ?? target.collaboration.syncCursor,
-              Number(next.payload.contextSequence)
-            ),
-            await getDeviceId()
-          ))
-        )
-          return
-      }
       const messageId = String(next.payload.messageId)
       const message = messages.find(
         (candidate) => (candidate.collaboration?.remoteMessageId ?? candidate.id) === messageId
       )
       if (!message) return
+      const contextSequence = Number(next.payload.contextSequence)
+      const automatic =
+        event.type === "cognia:shared-queue-updated"
+          ? {
+              boundary: Math.max(
+                synced?.cursor ?? target.collaboration.syncCursor,
+                contextSequence
+              ),
+              userId: context.userId,
+              deviceId: await (await import("@/lib/device/device-identity")).getDeviceId(),
+            }
+          : undefined
       const content = await sharedRequestTranscript(
         context.client,
         context.orgId,
         target.collaboration.sessionId,
-        Number(next.payload.contextSequence)
+        contextSequence,
+        automatic
       )
+      if (content === null) return
       if (!isStandaloneChatMode()) await closeSession(detail.sessionId)
       await sendRef.current?.(content, undefined, {
         sessionId: detail.sessionId,

@@ -37,6 +37,24 @@
     "deadline. Late output after a deadline or a cancellation is dropped. A test",
     "replaces `{marker}` with the path of a file the child would write."
   ],
+  "permissionOutputs": [
+    {
+      "output": {
+        "hookSpecificOutput": {
+          "hookEventName": "PermissionRequest",
+          "decision": { "behavior": "deny", "message": "review required" }
+        },
+        "permissionDecision": "allow"
+      },
+      "block": "review required"
+    },
+    {
+      "output": { "hookSpecificOutput": { "decision": { "behavior": "deny" } } },
+      "block": "hook denied permission"
+    },
+    { "output": { "hookSpecificOutput": { "decision": {} } }, "block": null },
+    { "output": { "hookSpecificOutput": { "decision": null } }, "block": null }
+  ],
   "matchTargets": [
     { "event": "PreToolUse", "input": { "tool_name": "Bash" }, "target": "Bash" },
     {

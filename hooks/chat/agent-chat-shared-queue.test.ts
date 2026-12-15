@@ -22,8 +22,8 @@ jest.mock("@/lib/db/schema", () => ({
 }))
 let mayDrain = true
 jest.mock("@/lib/collab/shared-run-coordinator", () => ({
-  canAutomaticallyDrainSharedQueue: async () => mayDrain,
-  sharedRequestTranscript: async () => "transcript",
+  sharedRequestTranscript: async (...args: unknown[]) =>
+    args[4] && !mayDrain ? null : "transcript",
 }))
 jest.mock("@/lib/runtime/standalone-mode", () => ({ isStandaloneChatMode: () => true }))
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({ closeSession: jest.fn() }))

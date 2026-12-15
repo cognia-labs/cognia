@@ -115,6 +115,18 @@ describe("parts-extensions — isSubagentPart forward-compat (gap7)", () => {
 })
 
 describe("parts-extensions: isVerificationVerdictPart", () => {
+  it("accepts legacy verdicts and valid capture states, rejecting unknown states", () => {
+    const part = {
+      type: "verification-verdict",
+      verificationSessionId: "v",
+      mainSessionId: "m",
+      points: [],
+    }
+    expect(isVerificationVerdictPart(part)).toBe(true)
+    expect(isVerificationVerdictPart({ ...part, diffStatus: "partial" })).toBe(true)
+    expect(isVerificationVerdictPart({ ...part, diffStatus: "unexpected" })).toBe(false)
+  })
+
   it("accepts a running and a completed verdict part", () => {
     expect(
       isVerificationVerdictPart({

@@ -51,14 +51,21 @@ describe("host-history-search (F16)", () => {
   it("cancels a superseded paired request and publishes local results before the Host", async () => {
     const controller = new AbortController()
     const signal = controller.signal
-    const call = jest.fn((_name, _args, options) => new Promise((_resolve, reject) => {
-      options.signal.addEventListener("abort", () => reject(signal.reason))
-    }))
+    const call = jest.fn(
+      (_name, _args, options) =>
+        new Promise((_resolve, reject) => {
+          options.signal.addEventListener("abort", () => reject(signal.reason))
+        })
+    )
     const onLocal = jest.fn(() => controller.abort())
     const options = { useHost: true, overrides: { signal }, transport: { call } as never, onLocal }
-    await expect(searchChatHistoryWithHost({ query: "needle" }, options)).rejects.toMatchObject({ name: "AbortError" })
+    await expect(searchChatHistoryWithHost({ query: "needle" }, options)).rejects.toMatchObject({
+      name: "AbortError",
+    })
     expect(onLocal).toHaveBeenCalledTimes(1)
-    await expect(searchChatHistoryWithHost({ query: "next" }, options)).rejects.toMatchObject({ name: "AbortError" })
+    await expect(searchChatHistoryWithHost({ query: "next" }, options)).rejects.toMatchObject({
+      name: "AbortError",
+    })
     expect(call).toHaveBeenCalledTimes(1)
     expect(call.mock.calls[0][2].signal).toBe(signal)
   })

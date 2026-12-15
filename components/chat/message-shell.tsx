@@ -259,6 +259,7 @@ export function MessageShell({
   children,
 }: MessageShellProps) {
   const t = useTranslations("chat.messageDisplay")
+  const tComposition = useTranslations("agentComposition")
   const { run, createdAt, isAssistant, identity, metadataValues } = useMessageMetadata(
     message,
     display,
@@ -451,6 +452,36 @@ export function MessageShell({
             </header>
           )}
 
+          {isAssistant &&
+            run?.agent?.toolPresentation &&
+            run.agent.toolPresentation !== "native" && (
+              <p className="text-xs text-muted-foreground">
+                {tComposition("axis.toolPresentation.label")} ·{" "}
+                {tComposition(`axis.toolPresentation.options.${run.agent.toolPresentation}`)}
+              </p>
+            )}
+          {isAssistant && run?.agent?.unavailable && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {tComposition("summaryUnavailable")}
+            </p>
+          )}
+          {isAssistant &&
+            run?.agent?.warnings?.map((w) => (
+              <p key={w.reason} role="status" className="text-xs text-muted-foreground">
+                {w.codeUnavailableReason ? (
+                  <>
+                    {tComposition(`axis.toolPresentation.unavailable.${w.codeUnavailableReason}`)} ·{" "}
+                    {tComposition("axis.toolPresentation.options.native")}
+                  </>
+                ) : (
+                  tComposition(`warnings.${w.reason}`, {
+                    requested: w.requested ?? "",
+                    applied: w.applied,
+                    preset: run.agent?.name ?? "",
+                  })
+                )}
+              </p>
+            ))}
           <div data-testid="message-shell-body">{children}</div>
 
           {/* Router + Fusion run card (ADR-0188): only a turn that went through it

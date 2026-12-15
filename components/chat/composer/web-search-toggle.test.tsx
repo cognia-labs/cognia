@@ -36,6 +36,7 @@ let settingsState:
         { providerId: string; apiKey: string; enabled: boolean; priority: number; cx?: string }
       >
       defaultSearchProvider?: string
+      toolFilter?: { mode: "all" | "allow" | "deny"; tools?: string[] }
     }
   | undefined = {}
 
@@ -50,6 +51,10 @@ jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => mockIsMobile.curr
 const mockStandalone = { current: true }
 jest.mock("@/lib/runtime/standalone-mode", () => ({
   isStandaloneChatMode: () => mockStandalone.current,
+}))
+const mockCharacter: { current: { allowedTools?: string[] } | undefined } = { current: undefined }
+jest.mock("@/lib/data-hooks/context", () => ({
+  useOptionalCharacter: () => mockCharacter.current,
 }))
 
 jest.mock("@/stores/settings", () => ({
@@ -87,6 +92,7 @@ async function openSetupAndJump() {
 beforeEach(() => {
   mockIsMobile.current = false
   mockStandalone.current = true
+  mockCharacter.current = undefined
   resetNewChatDraft()
   setOnMock.mockReset()
   openSettingsMock.mockReset()
@@ -119,23 +125,26 @@ describe("WebSearchToggle", () => {
     )
   })
 
-  // ADR-0270 §7: before a conversation exists, the route is the one the
-  // welcome's model pick will take.
-  it("routes by the model picked on the welcome before a conversation exists", () => {
+  it("shows the host web routes for a desktop Anthropic AI SDK session", async () => {
     mockStandalone.current = false
     settingsState = {
-      defaultProvider: "openai",
+      defaultProvider: "anthropic",
       searchEnabled: true,
       searchProviders: configuredProvider,
     }
-    useNewChatDraftStore
-      .getState()
-      .setNewChatDraft({ model: "claude-opus-5-5", providerOverride: "anthropic" })
-    renderToggle()
-    expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
-      "aria-description",
-      "operationRoutes:route.native/route.native"
-    )
+    const { useAgentRuntimeStore } = await import("@/stores/agent/agent-runtime-store")
+    const { runtimeRef } = useAgentRuntimeStore.getState()
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin", engine: "ai-sdk" } })
+    try {
+      const { unmount } = renderToggle()
+      expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
+        "aria-description",
+        "operationRoutes:route.cognia/route.cognia"
+      )
+      unmount()
+    } finally {
+      useAgentRuntimeStore.setState({ runtimeRef })
+    }
   })
 
   it("reflects Anthropic native fetch routing on desktop and honours preferCogniaFetch (#18)", () => {
@@ -162,6 +171,54 @@ describe("WebSearchToggle", () => {
     expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
       "aria-description",
       "operationRoutes:route.native/route.cognia"
+    )
+  })
+
+  // ADR-0270 §7: before a conversation exists, the route is the one the
+  // welcome's model pick will take.
+  it("routes by the model picked on the welcome before a conversation exists", () => {
+    mockStandalone.current = false
+    settingsState = {
+      defaultProvider: "openai",
+      searchEnabled: true,
+      searchProviders: configuredProvider,
+    }
+    useNewChatDraftStore
+      .getState()
+      .setNewChatDraft({ model: "claude-opus-5-5", providerOverride: "anthropic" })
+    renderToggle()
+    expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
+      "aria-description",
+      "operationRoutes:route.native/route.native"
+    )
+  })
+
+  it("switches desktop Anthropic route to Cognia when the character or toolFilter narrows tools", () => {
+    mockStandalone.current = false
+    mockCharacter.current = { allowedTools: ["Read"] }
+    settingsState = {
+      defaultProvider: "anthropic",
+      searchEnabled: true,
+      searchProviders: configuredProvider,
+    }
+    const { unmount } = renderToggle()
+    expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
+      "aria-description",
+      "operationRoutes:route.cognia/route.cognia"
+    )
+    unmount()
+
+    mockCharacter.current = undefined
+    settingsState = {
+      defaultProvider: "anthropic",
+      searchEnabled: true,
+      searchProviders: configuredProvider,
+      toolFilter: { mode: "allow", tools: ["Read"] },
+    }
+    renderToggle()
+    expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
+      "aria-description",
+      "operationRoutes:route.cognia/route.cognia"
     )
   })
 

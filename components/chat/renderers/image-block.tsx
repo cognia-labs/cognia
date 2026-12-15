@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ExternalLinkIcon, ImageIcon, Maximize2Icon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { AnimatedActionIcon, CopyFeedbackIcon } from "@/components/shared/animated-action-icon"
 import { DownloadIcon as AnimatedDownloadIcon } from "@/components/ui/download"
 
@@ -201,10 +202,12 @@ export const ImageBlock = memo(function ImageBlock({
 
         {/* The shared block toolbar (ADR-0218): same buttons, same overlay pill
             and the same rich-controls reveal as every other block. */}
-        <div
+        <Surface
+          layer="overlay"
+          elevation={1}
           data-message-rich-control
           className={cn(
-            "absolute end-1.5 top-1.5 z-10 flex items-center gap-0.5 rounded-md border bg-background/85 p-0.5 shadow-xs backdrop-blur-sm",
+            "absolute end-1.5 top-1.5 z-10 flex items-center gap-0.5 rounded-md border bg-background/85 p-0.5 backdrop-blur-sm",
             HOVER_REVEAL_GROUP_BASE_CLASS,
             RICH_BLOCK_ACTIONS_HOVER_CLASS
           )}
@@ -225,7 +228,7 @@ export const ImageBlock = memo(function ImageBlock({
               <CopyFeedbackIcon copied={copied} size={12} />
             </RichBlockAction>
           )}
-        </div>
+        </Surface>
 
         {/* Only an explicit `title` is a caption. `alt` is ALTERNATIVE text —
             printing it under every markdown image turned screen-reader copy

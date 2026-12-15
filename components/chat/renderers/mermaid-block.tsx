@@ -37,6 +37,8 @@ export interface MermaidBlockProps {
   className?: string
 }
 
+type DiagramResult = { source: string; key: string } & ({ svg: string } | { error: string })
+
 /**
  * Source length past which the diagram is not rendered until asked for.
  *
@@ -74,25 +76,28 @@ export function MermaidBlock({ content, className }: MermaidBlockProps) {
   // Seed from the shared render cache: a re-scrolled (or repeated) diagram
   // paints synchronously instead of flashing the loading state while
   // `mermaid.render` re-runs.
-  const [rendered, setRendered] = useState<{ key: string; svg: string } | null>(() => {
+  const [result, setResult] = useState<DiagramResult | null>(() => {
     const cached =
       typeof document === "undefined"
         ? undefined
         : getCachedMermaid(readMermaidTheme(), source, style)
-    return cached ? { key: style.key, svg: cached } : null
+    return cached ? { source, key: style.key, svg: cached } : null
   })
-  const [error, setError] = useState<string | null>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [showSource, setShowSource] = useState(false)
   const [zoomIndex, setZoomIndex] = useState(MERMAID_ZOOM_STEPS.indexOf(1))
   const { copied, copy } = useCopy({ logger: loggers.chat, scope: "chat" })
 
-  const svg = rendered?.svg ?? ""
+  // Keep the previous palette visible during a theme flip, never a different diagram.
+  const diagram = result?.source === source ? result : null
+  const current = diagram?.key === style.key ? diagram : null
+  const svg = diagram && "svg" in diagram ? diagram.svg : ""
+  const error = current && "error" in current ? current.error : null
   const oversized = content.length > MERMAID_AUTO_RENDER_MAX_CHARS
-  const [renderRequested, setRenderRequested] = useState(false)
+  const [requestedSource, setRequestedSource] = useState<string | null>(null)
   // Already cached (a remount, or a second copy of the same diagram) costs
   // nothing to paint, so don't make the user ask for it.
-  const deferred = oversized && !renderRequested && svg === ""
+  const deferred = oversized && requestedSource !== source && svg === ""
 
   // Don't lay out every diagram in the transcript during the initial paint —
   // wait until each is roughly a screen away. Latches, so scrolling back and
@@ -100,39 +105,30 @@ export function MermaidBlock({ content, className }: MermaidBlockProps) {
   // observer entirely.
   const near = useNearViewport(containerRef, { disabled: svg !== "" })
 
-  // `style` changes with the palette (theme flip, custom theme), which
-  // re-creates this callback and re-runs the effect below: one palette
-  // observer for every diagram instead of one per block.
-  const renderMermaid = useCallback(async () => {
-    const themeKey = readMermaidTheme()
-    const cached = getCachedMermaid(themeKey, source, style)
-    if (cached !== undefined) {
-      setRendered({ key: style.key, svg: cached })
-      setError(null)
-      return
-    }
-    try {
-      setError(null)
-      const next = await renderMermaidCached(themeKey, source, style)
-      setRendered({ key: style.key, svg: next })
-    } catch (err) {
-      loggers.chat.warn("mermaid render failed", {
-        err: err instanceof Error ? err.message : String(err),
-      })
-      setError(err instanceof Error ? err.message : t("errorFallback"))
-    }
-  }, [source, style, t])
-
   useEffect(() => {
-    if (!near || deferred) return
-    let mounted = true
-    void (async () => {
-      if (mounted) await renderMermaid()
-    })()
-    return () => {
-      mounted = false
+    if (!near || deferred || current) return
+    let active = true
+    async function renderMermaid() {
+      try {
+        const next = await renderMermaidCached(readMermaidTheme(), source, style)
+        if (active) setResult({ source, key: style.key, svg: next })
+      } catch (err) {
+        if (!active) return
+        loggers.chat.warn("mermaid render failed", {
+          err: err instanceof Error ? err.message : String(err),
+        })
+        setResult({
+          source,
+          key: style.key,
+          error: err instanceof Error ? err.message : t("errorFallback"),
+        })
+      }
     }
-  }, [renderMermaid, near, deferred])
+    void renderMermaid()
+    return () => {
+      active = false
+    }
+  }, [current, near, deferred, source, style, t])
 
   const handleCopy = useCallback(async () => {
     await copy(content)
@@ -157,7 +153,7 @@ export function MermaidBlock({ content, className }: MermaidBlockProps) {
         detail={error}
         action={
           <div className="flex items-center gap-0.5">
-            <RichBlockAction label={t("retry")} onClick={() => void renderMermaid()}>
+            <RichBlockAction label={t("retry")} onClick={() => setResult(null)}>
               <RefreshCw />
             </RichBlockAction>
             <RichBlockAction label={t("copySource")} onClick={handleCopy}>
@@ -192,7 +188,7 @@ export function MermaidBlock({ content, className }: MermaidBlockProps) {
           <p className="text-sm text-muted-foreground">
             {t("tooLarge", { chars: content.length })}
           </p>
-          <Button variant="secondary" size="sm" onClick={() => setRenderRequested(true)}>
+          <Button variant="secondary" size="sm" onClick={() => setRequestedSource(source)}>
             <AnimatedActionIcon icon={AnimatedPlayIcon} size={14} data-icon="inline-start" />
             {t("renderAnyway")}
           </Button>

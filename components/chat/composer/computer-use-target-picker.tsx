@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import {
   NativeSelect,
@@ -25,6 +26,8 @@ interface ComputerUseTargetPickerProps {
   /** Absent for an unsaved character, which cannot receive a Host delegation. */
   grantee?: ManagedDesktopGrantee
   allowInherit?: boolean
+  /** Workflow steps can use sandbox connections but cannot obtain managed delegations. */
+  workflow?: boolean
   /** Character forms preserve their saved target until Save/Cancel settles the draft. */
   revokePrevious?: boolean
   disabled?: boolean
@@ -38,6 +41,7 @@ export function ComputerUseTargetPicker({
   onChange,
   grantee,
   allowInherit,
+  workflow = false,
   revokePrevious = true,
   disabled,
   onBusyChange,
@@ -45,9 +49,13 @@ export function ComputerUseTargetPicker({
 }: ComputerUseTargetPickerProps) {
   const t = useTranslations("computerUseTarget")
   const id = useId()
-  const { connections, managed, failed } = useComputerUseTargets()
+  const { connections, managed, failed } = useComputerUseTargets({ includeManaged: !workflow })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
+  const [pendingRevoke, setPendingRevoke] = useState<{
+    id: string
+    grantee: ManagedDesktopGrantee
+  }>()
   const selectionLifetime = useRef({ active: true })
   const granteeKey = JSON.stringify(grantee)
   useEffect(() => {
@@ -68,7 +76,8 @@ export function ComputerUseTargetPicker({
     )
 
   async function select(next: string) {
-    if (busy || disabled || next === selected) return
+    if (busy || disabled || pendingRevoke || (next === selected && !next.startsWith("managed:")))
+      return
     const desktop = managed.find(
       ({ desktop }) => managedDesktopConnectionId(desktop.id, desktop.generation) === next
     )
@@ -86,17 +95,16 @@ export function ComputerUseTargetPicker({
           grantee,
         })
       if (!lifetime.active) {
-        if (newBinding && newBinding !== preserveBindingOnCancel && grantee)
+        if (
+          newBinding &&
+          newBinding !== selected &&
+          newBinding !== preserveBindingOnCancel &&
+          grantee
+        )
           await unbindManagedDesktop(newBinding, grantee)
         return
       }
-      if (
-        revokePrevious &&
-        typeof value === "object" &&
-        value.connectionId.startsWith("managed:") &&
-        grantee
-      )
-        await unbindManagedDesktop(value.connectionId, grantee)
+      // Persist first. Until this resolves, the previous grant is still required.
       await onChange(
         next === "inherit"
           ? undefined
@@ -104,9 +112,21 @@ export function ComputerUseTargetPicker({
             ? "local"
             : { connectionId: newBinding ?? next }
       )
+      // A cleanup error must never revoke the newly saved target.
+      if (revokePrevious && selected.startsWith("managed:") && selected !== next && grantee) {
+        try {
+          await unbindManagedDesktop(selected, grantee)
+        } catch {
+          setPendingRevoke({ id: selected, grantee })
+        }
+      }
     } catch {
-      // If persistence/replacement failed, do not leave a newly delegated target orphaned.
-      if (newBinding && newBinding !== preserveBindingOnCancel && grantee) {
+      if (
+        newBinding &&
+        newBinding !== selected &&
+        newBinding !== preserveBindingOnCancel &&
+        grantee
+      ) {
         try {
           await unbindManagedDesktop(newBinding, grantee)
         } catch {
@@ -129,7 +149,7 @@ export function ComputerUseTargetPicker({
         id={id}
         aria-label={t("label")}
         value={selected}
-        disabled={busy || disabled}
+        disabled={busy || disabled || !!pendingRevoke}
         aria-describedby={`${id}-description`}
         onChange={(event) => {
           void select(event.target.value)
@@ -147,7 +167,7 @@ export function ComputerUseTargetPicker({
             {row.name}
           </NativeSelectOption>
         ))}
-        {managed.length > 0 && (
+        {!workflow && managed.length > 0 && (
           <NativeSelectOptGroup label={t("managedGroup")}>
             {managed.map(({ desktop, enabled }) => {
               const reason = !grantee
@@ -170,8 +190,47 @@ export function ComputerUseTargetPicker({
           </NativeSelectOptGroup>
         )}
       </NativeSelect>
+      {selected.startsWith("managed:") && offered && grantee && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy || disabled || !!pendingRevoke}
+          onClick={() => void select(selected)}
+        >
+          {t("rebind")}
+        </Button>
+      )}
+      {pendingRevoke && (
+        <div role="alert" className="text-xs text-destructive">
+          {t("cleanupFailed")}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy || disabled}
+            onClick={async () => {
+              setBusy(true)
+              try {
+                await unbindManagedDesktop(pendingRevoke.id, pendingRevoke.grantee)
+                setPendingRevoke(undefined)
+              } catch {
+                // Keep the explicit retry available until the Host confirms release.
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            {t("retryCleanup")}
+          </Button>
+        </div>
+      )}
       <p id={`${id}-description`} className="text-2xs text-muted-foreground">
-        {t("description")}
+        {workflow
+          ? disabled
+            ? t("workflowInvalidDraft")
+            : t("workflowDescription")
+          : t("description")}
       </p>
       {failed && (
         <p role="status" className="text-xs text-muted-foreground">
@@ -191,6 +250,7 @@ export function ComputerUseTargetPicker({
 export function SessionComputerUseTargetPicker({ session }: { session: ChatSession }) {
   return (
     <ComputerUseTargetPicker
+      key={session.id}
       value={session.computerUseTarget}
       allowInherit
       grantee={{ kind: "session", sessionKey: session.id }}

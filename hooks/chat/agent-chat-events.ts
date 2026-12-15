@@ -138,6 +138,7 @@ import type {
   PendingApproval,
   PermissionRequestEvent,
   SDKEventEnvelope,
+  SDKPartialAssistantMessage,
 } from "@cognia/agent-config-types"
 import { mayBeOutboundCall } from "@/lib/policy/risk/outbound-tools"
 import { claudeCodeServesNatively } from "@/lib/ai/agent/runtime-catalog/types"
@@ -233,6 +234,8 @@ export interface StreamCoalescing {
   registry: SessionCoalescingRegistry
   getExecutionHandle: (sessionId: string) => AgentExecutionHandle | undefined
   transcriptFence?: TranscriptRuntimeFence
+  /** Adjacent text or thinking deltas already waiting on this same block. */
+  queuedDeltas?: readonly SDKPartialAssistantMessage[]
   /**
    * Continuations decided while the emitting turn settles (steer drain, the
    * next plan/goal/loop step) go through this ref, bound to the lease that held
@@ -507,6 +510,7 @@ export async function handleEvent(
   const fenceTranscript = [
     "event",
     "sdk_session_id",
+    "sdk_option_warning",
     "session_ended",
     "permission_request",
     "permission_interrupted",
@@ -894,7 +898,9 @@ export async function handleEvent(
           // failed (or cancelled), so nothing that waits on the work reads it
           // as done.
           sealSession(evt.sessionId)
-          useChatStore.getState().setSessionStatus(evt.sessionId, "idle")
+          useChatStore.getState().setSessionStatus(evt.sessionId, "idle", {
+            turnOutcome: unfinished.outcome === "cancelled" ? "interrupted" : "failed",
+          })
           chatTurnPerformance.finish(
             evt.sessionId,
             unfinished.outcome === "cancelled" ? "cancelled" : "failed",
@@ -937,7 +943,6 @@ export async function handleEvent(
           // Clean end without a content-bearing result event (e.g. tool-only
           // turn): flush pending streaming work and drop the mirror.
           sealSession(evt.sessionId)
-          useChatStore.getState().setSessionStatus(evt.sessionId, "idle")
           chatTurnPerformance.finish(evt.sessionId, "completed")
           const cached = useChatStore.getState().lastSendBySession[evt.sessionId]
           if (cached?.options.spanId) endSpan(cached.options.spanId, { finishReasons: ["stop"] })
@@ -959,6 +964,8 @@ export async function handleEvent(
             undefined,
             writeOptions
           )
+          // Only let the verifier append its running card after this transcript is committed.
+          if (isCurrentEvent()) useChatStore.getState().setSessionStatus(evt.sessionId, "idle")
         }
         // Turn settled — replay any steer the user queued mid-run. A clean end
         // always drains; an errored end drains only when an explicit
@@ -1333,9 +1340,34 @@ export async function handleEvent(
       }
       return
     }
+    case "sdk_option_warning": {
+      if (activeRef.current === evt.sessionId) {
+        const t = await getRuntimeTranslator("chat.composer.toolbar")
+        if (isCurrentEvent())
+          toast.warning(t("sdkOptionWarning"), {
+            description: evt.message,
+            id: "sdk-option-" + evt.sessionId + "-" + evt.message,
+          })
+      }
+      return
+    }
     case "event": {
-      const env = evt as SDKEventEnvelope
+      let env = evt as SDKEventEnvelope
       const sessionId = env.sessionId
+      if (env.event.type === "system") {
+        const system = env.event as { subtype: string; compact_outcome?: string; content?: string }
+        if (system.subtype === "session_writes_lost" || system.compact_outcome === "failed") {
+          const t = await getRuntimeTranslator("chat.composer.toolbar")
+          if (!isCurrentEvent()) return
+          if (system.subtype === "session_writes_lost") {
+            toast.error(t("sdkHistoryLost"), { id: "sdk-history-" + sessionId })
+          } else if (activeRef.current === sessionId) {
+            toast.error(t("compactFailed", { reason: system.content ?? t("compactNothingYet") }), {
+              id: "compact-" + sessionId,
+            })
+          }
+        }
+      }
       if (env.event.type === "prompt_suggestion") {
         // The SDK can emit this after `result`/session seal. It is composer
         // state, not a transcript mutation; the store fences its requested turn.
@@ -1352,6 +1384,24 @@ export async function handleEvent(
       }
       await projectDirectChatSdkMessage(sessionId, env.event)
       if (!isCurrentEvent()) return
+      if (coalescing.queuedDeltas?.length) {
+        // Keep every original frame (including its UUID) in the canonical
+        // log. Only the immutable UI snapshot needs a single combined delta.
+        const first = env.event as SDKPartialAssistantMessage
+        const block = first.event
+        const delta = block.delta!
+        const field = delta.type === "text_delta" ? "text" : "thinking"
+        let text = delta[field]!
+        for (const next of coalescing.queuedDeltas) {
+          await projectDirectChatSdkMessage(sessionId, next)
+          if (!isCurrentEvent()) return
+          text += next.event.delta![field]!
+        }
+        env = {
+          ...env,
+          event: { ...first, event: { ...block, delta: { ...delta, [field]: text } } },
+        }
+      }
       // A call with a result is past its approval, however it was answered:
       // stand its backstop deny down (Remote Session Control). Other progress
       // is not an answer — parallel calls and subagents keep streaming while
@@ -1400,15 +1450,18 @@ export async function handleEvent(
       const turnOutcome = turnComplete ? classifyTurnResult(sdkResult ?? env.event) : undefined
       const turnFinished = turnOutcome?.kind === "completed"
       const turnFailed = turnOutcome?.kind === "failed"
-      bindPersonalMessageChanges(
-        current,
-        appliedMessages,
-        toolCallExecutionRunId(sessionId, frame.turnId, frame.attemptId)
-      )
-      // Rows the event dropped. Most events (every streamed token) only edit
-      // rows in place, so skip the walk when nothing changed; otherwise one id
-      // set, not a scan of the new list per old row (O(n²) per token).
-      const deleteIds = deletedMessageIds(current, appliedMessages)
+      // A stream delta edits just the active assistant. Bind the changed row
+      // without indexing the full transcript on every coalesced text batch.
+      const stream = env.event.type === "stream_event"
+      const tailEdit = stream && current.at(-1) !== appliedMessages.at(-1)
+      if (current !== appliedMessages) {
+        bindPersonalMessageChanges(
+          tailEdit ? [] : current,
+          tailEdit ? appliedMessages.slice(-1) : appliedMessages,
+          toolCallExecutionRunId(sessionId, frame.turnId, frame.attemptId)
+        )
+      }
+      const deleteIds = stream ? [] : deletedMessageIds(current, appliedMessages)
 
       // Emit `execute_tool` child spans for every `tool_use` / `tool_result`
       // pair in this SDK event. The parent invoke_agent span was opened by
@@ -1522,13 +1575,8 @@ export async function handleEvent(
           // import keeps the plan runtime out of the hot path until used.
           const { captureExitPlanMode } = await import("@/lib/agent/plan/exit-plan-capture")
           await captureExitPlanMode(env.event, sessionId, session?.characterId)
-          // create_plan / update_plan capture (ADR-0045 §3.2): the same
-          // renderer-side pattern for the agent's OWN plan authoring. The
-          // sidecar tools only acknowledge; this is where the plan is written,
-          // so an agent-authored plan lands in the identical pipeline (approval
-          // dock, tracker, unified runs) as a captured or hand-written one.
-          const { applyPlanToolCalls } = await import("@/lib/agent/plan/agent-tool-capture")
-          await applyPlanToolCalls(env.event, sessionId, session?.characterId)
+          // create_plan / update_plan commit through plugin_tool_exec. These
+          // replayable snapshots can arrive before execution or after failure.
         } catch (err) {
           console.warn("plan capture failed", err)
         }
@@ -1663,7 +1711,7 @@ export async function handleEvent(
             routerFusion: buildRouterFusionRunMetadata(last?.options, routerFusionSummary),
             // An engine-mode Claude Code turn ran without the session's
             // composition (ADR-0268 §9), so it carries no composition stamp.
-            agent: last?.options?.engineMode ? undefined : turnAgentStamp(sessionId),
+            agent: turnAgentStamp(last?.options?.execution),
             // An addressed turn (`@claude`, a Squad member) names who answered;
             // the send path parked the stamp on the cached send.
             ...(last?.routeStamp ? { route: last.routeStamp } : {}),
@@ -1735,7 +1783,7 @@ export async function handleEvent(
             coalesce.persist.cancel()
             useChatStore.getState().replaceSessionMessages(sessionId, nextMessages)
             if (chatTurnPerformance.awaitsFirstVisibleCommit(sessionId)) {
-              chatTurnPerformance.markFirstTextCommitted(sessionId, { paneOpen: true })
+              chatTurnPerformance.markFirstTextCommitted(sessionId)
             }
             // An unfinished turn keeps its partial output durably but is not
             // settled: the submission settles once, and its `session_ended`
@@ -1839,8 +1887,9 @@ export async function handleEvent(
             // browser engine is the AI SDK mapper whatever the provider.
             costAuthority:
               !isStandaloneChatMode() &&
-              sentOptions?.execution?.runtimeAdapter === "claude-agent-sdk" &&
-              claudeCodeServesNatively(sentOptions.provider),
+              sentOptions?.execution?.runtimeAdapter === "claude-agent-sdk"
+                ? claudeCodeServesNatively(sentOptions.provider)
+                : undefined,
             // Per-workspace spend (ADR-0204 project budgets) sums on this.
             ...(session?.projectId ? { projectId: session.projectId } : {}),
             result: sdkResult,
@@ -1865,7 +1914,7 @@ export async function handleEvent(
         // turn (drives the health-metrics + circuit-breaker stores the routing
         // engine reads). Best-effort; recordProviderOutcome never throws.
         const telemetryProvider = servedProvider
-        const turnUsage = extractUsage(sdkResult)
+        const turnUsage = extractUsage(sdkResult, "accounting")
         // A failed frame is not a provider success: its `session_ended`
         // records the failure (and may fall back), so `ok: true` here would
         // feed the breaker a success and a failure for the same request. A
@@ -1922,7 +1971,7 @@ export async function handleEvent(
         }
         const turnSpanId = lastSendForSpan?.options.spanId
         if (turnSpanId) {
-          const usage = extractUsage(sdkResult)
+          const usage = turnUsage
           const sdkResultObj = sdkResult as unknown as {
             total_cost_usd?: number
             stop_reason?: string
@@ -1955,6 +2004,9 @@ export async function handleEvent(
           if (turnFinished) {
             endSpan(turnSpanId, {
               ...measured,
+              // Only the final reply belongs to this turn. Each trace sink
+              // applies its own capture consent, length and PII projection.
+              outputPreview: extractAssistantText(nextMessages.at(-1)).slice(0, 4096),
               finishReasons:
                 typeof sdkResultObj.stop_reason === "string"
                   ? [sdkResultObj.stop_reason]

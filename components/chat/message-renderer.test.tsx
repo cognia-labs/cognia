@@ -1915,6 +1915,21 @@ describe("memo comparator", () => {
     checkpointActionProps.length = 0
   })
 
+  it("keeps file rewind hidden for a transcript imported without a live checkpoint", () => {
+    useChatStore.setState({ activeSessionId: "sess-1" })
+    render(
+      <MessageRenderer
+        message={{
+          ...userMsg("imported"),
+          metadata: { sdkMessageId: "entry-uuid", triggerWorkflows: false },
+        }}
+        messageDisplay={resolveMessageDisplayOptions({ preset: "inspector" })}
+        onRewindFiles={jest.fn()}
+      />
+    )
+    expect(screen.queryByTestId("checkpoint-action")).not.toBeInTheDocument()
+  })
+
   // ADR-0127 regression: `onRewindFiles` was missing from the custom memo
   // comparator, so a parent that swapped the callback (new session / new
   // project root closure) left the row holding the stale one.
@@ -1923,7 +1938,10 @@ describe("memo comparator", () => {
     const display = resolveMessageDisplayOptions({ preset: "inspector" })
     const first = jest.fn(async () => ({ ok: true }))
     const second = jest.fn(async () => ({ ok: true }))
-    const message = userMsg("cp1")
+    const message = {
+      ...userMsg("cp1"),
+      metadata: { sdkUserMessageId: "native-cp1", provider: "custom-gateway" },
+    }
     const { rerender } = render(
       <MessageRenderer
         message={message}
@@ -1935,9 +1953,9 @@ describe("memo comparator", () => {
         }
       />
     )
-    expect(screen.getByTestId("checkpoint-action")).toHaveAttribute("data-msg", "cp1")
-    await checkpointActionProps.at(-1)!.rewindFiles("cp1", true)
-    expect(first).toHaveBeenCalledWith("sess-1", "cp1", true)
+    expect(screen.getByTestId("checkpoint-action")).toHaveAttribute("data-msg", "native-cp1")
+    await checkpointActionProps.at(-1)!.rewindFiles("native-cp1", true)
+    expect(first).toHaveBeenCalledWith("sess-1", "native-cp1", true)
 
     // Same message object + same display: only the callback identity differs.
     rerender(
@@ -1951,8 +1969,8 @@ describe("memo comparator", () => {
         }
       />
     )
-    await checkpointActionProps.at(-1)!.rewindFiles("cp1", false)
-    expect(second).toHaveBeenCalledWith("sess-1", "cp1", false)
+    await checkpointActionProps.at(-1)!.rewindFiles("native-cp1", false)
+    expect(second).toHaveBeenCalledWith("sess-1", "native-cp1", false)
     expect(first).toHaveBeenCalledTimes(1)
   })
 })
@@ -1965,7 +1983,7 @@ describe("restore to here", () => {
     restoreDialogProps.length = 0
     render(
       <MessageRenderer
-        message={userMsg("rp1")}
+        message={{ ...userMsg("rp1"), metadata: { sdkUserMessageId: "native-rp1" } }}
         messageDisplay={resolveMessageDisplayOptions({ preset: "inspector" })}
         onEditResend={jest.fn()}
         onRewindFiles={jest.fn() as never}
@@ -2245,6 +2263,16 @@ describe("edit flow", () => {
     fireEvent.click(screen.getByLabelText("resendTooltip"))
     expect(onEditResend).toHaveBeenCalledWith("e5", "send me again")
     expect(screen.queryByRole("textbox")).toBeNull()
+  })
+
+  it("offers no replay while the Host run outcome is unknown", () => {
+    const message = {
+      ...userMsg("unknown", "run once"),
+      metadata: { turnAdmission: { state: "outcome_unknown", runId: "r1", at: 12 } },
+    }
+    render(<MessageRenderer message={message} onEditResend={jest.fn()} />)
+    expect(screen.queryByLabelText("resendTooltip")).toBeNull()
+    expect(screen.queryByLabelText("editTooltip")).toBeNull()
   })
 
   it("does not offer resend on an assistant turn", () => {

@@ -16,15 +16,8 @@ import { useTranslations } from "next-intl"
 import { ShieldAlertIcon, GaugeIcon, RotateCcwIcon } from "lucide-react"
 import type { UIMessage } from "ai"
 
-export interface SessionNoticePartData {
-  type: "session-notice"
-  variant: "permission-denied" | "rate-limit" | "host-restarted"
-  toolName?: string
-  reason?: string
-  status?: string
-  rateLimitType?: string
-  resetsAt?: number
-}
+import type { SessionNoticePartData } from "@/lib/chat/sdk-message-adapter"
+export type { SessionNoticePartData }
 
 /** True when a message is a synthetic session-notice marker. */
 export function isSessionNoticeMessage(message: UIMessage): boolean {
@@ -38,6 +31,27 @@ export function isSessionNoticeMessage(message: UIMessage): boolean {
 export function SessionNoticeMarker({ message }: { message: UIMessage }) {
   const t = useTranslations("chat.sessionNotice")
   const part = message.parts[0] as unknown as SessionNoticePartData
+
+  if (
+    part.variant === "context-pruned" &&
+    part.estTokensBefore &&
+    part.estTokensAfter !== undefined
+  ) {
+    const { estTokensBefore: before, estTokensAfter: after } = part
+    return (
+      <div
+        role="status"
+        className="my-2 flex items-center justify-center gap-1.5 text-xs text-muted-foreground"
+      >
+        <GaugeIcon className="size-3 shrink-0" aria-hidden />
+        {t("contextPruned", {
+          before,
+          after,
+          percent: Math.round((100 * (before - after)) / before),
+        })}
+      </div>
+    )
+  }
 
   const isDenied = part.variant === "permission-denied"
   const isRestart = part.variant === "host-restarted"

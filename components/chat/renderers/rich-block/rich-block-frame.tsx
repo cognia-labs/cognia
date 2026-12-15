@@ -29,6 +29,7 @@
  */
 
 import { forwardRef, type HTMLAttributes, type ReactNode } from "react"
+import { Surface } from "@/components/surface/surface"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { HOVER_REVEAL_GROUP_BASE_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
@@ -144,16 +145,18 @@ export const RichBlockFrame = forwardRef<HTMLDivElement, RichBlockFrameProps>(
             </div>
           ) : null}
           {header === "overlay" && actions ? (
-            <div
+            <Surface
+              layer="overlay"
+              elevation={1}
               data-message-rich-control
               className={cn(
-                "touch-hit-each absolute end-1.5 top-1.5 z-10 flex items-center gap-0.5 rounded-md border bg-background/85 p-0.5 shadow-xs backdrop-blur-sm",
+                "touch-hit-each absolute end-1.5 top-1.5 z-10 flex items-center gap-0.5 rounded-md border bg-background/85 p-0.5 backdrop-blur-sm",
                 HOVER_REVEAL_GROUP_BASE_CLASS,
                 RICH_BLOCK_ACTIONS_HOVER_CLASS
               )}
             >
               {actions}
-            </div>
+            </Surface>
           ) : null}
           <div data-rich-block-body className={cn("min-w-0", bodyClassName)}>
             {children}

@@ -28,14 +28,13 @@ import {
   markTurnAdmission,
   resolveTurnAdmissionDisplay,
   turnAdmissionMetaOf,
-  type TurnAdmissionMeta,
   type TurnAdmissionWait,
 } from "@/lib/chat/turn-admission"
 import { cancelQueuedChatTurn, isChatTurnQueued } from "@/lib/execution/chat-lease"
 import { retryChatTurn } from "@/hooks/chat/chat-send-bridge"
 import { dispatchComposerAppend } from "@/components/chat/composer"
 import { useChatStore, useSessionStatus } from "@/stores/chat"
-import { persistMessages } from "@/lib/db/messages"
+import { commitMessageDelta } from "@/lib/db/messages"
 import { extractPlainText } from "@/lib/inbox/extract-plain-text"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import { refusedHostMessageOf } from "@/lib/chat/refused-host-message"
@@ -75,7 +74,7 @@ export function TurnAdmissionBadge({
   const [checkingStatus, setCheckingStatus] = useState(false)
   const [probeState, setProbeState] = useState<{
     key: string
-    outcome: "idle" | "running" | "unknown" | "check_failed"
+    outcome: "idle" | "running" | "unknown" | "check_failed" | "interrupted" | "too_large"
   }>({ key: "", outcome: "idle" })
 
   const refusal = refusedHostMessageOf(message)
@@ -94,9 +93,19 @@ export function TurnAdmissionBadge({
   if (!meta || !sessionId || message.role !== "user") return null
 
   const probeKey = `${message.id}:${meta.state === "outcome_unknown" ? meta.runId : ""}`
-  const outcomeProbe = probeState.key === probeKey ? probeState.outcome : "idle"
-  const setOutcomeProbe = (outcome: "idle" | "running" | "unknown" | "check_failed") =>
-    setProbeState({ key: probeKey, outcome })
+  const storedOutcome =
+    meta.state === "outcome_unknown" && meta.detail === "external_agent_response_too_large"
+      ? "too_large"
+      : meta.state === "outcome_unknown" && meta.detail === "external_agent_run_interrupted"
+        ? "interrupted"
+        : "idle"
+  const outcomeProbe =
+    probeState.key === probeKey && probeState.outcome !== "idle"
+      ? probeState.outcome
+      : storedOutcome
+  const setOutcomeProbe = (
+    outcome: "idle" | "running" | "unknown" | "check_failed" | "interrupted" | "too_large"
+  ) => setProbeState({ key: probeKey, outcome })
 
   const display = resolveTurnAdmissionDisplay(meta, { stillQueued: isChatTurnQueued(sessionId) })
   const idle = status === "idle" || status === "error"
@@ -108,12 +117,31 @@ export function TurnAdmissionBadge({
     idle &&
     Boolean(meta.configId && meta.revision && meta.lifecycleGeneration !== undefined)
 
-  const updateRowAdmission = async (nextMeta: TurnAdmissionMeta | null) => {
+  const allowExplicitRetry = async () => {
+    const row = useChatStore
+      .getState()
+      .sessions[sessionId]?.messages.findLast((m) => m.role === "user")
+    const current = turnAdmissionMetaOf(row?.metadata)
+    if (
+      !row ||
+      row.id !== message.id ||
+      current?.state !== "outcome_unknown" ||
+      meta.state !== "outcome_unknown" ||
+      current.runId !== meta.runId
+    )
+      return false
+    await commitMessageDelta(sessionId, {
+      upserts: markTurnAdmission([row], row.id, null),
+      requireSession: true,
+      replyToUserId: row.id,
+      updateOnlyIds: [row.id],
+    })
     const messages = useChatStore.getState().sessions[sessionId]?.messages
-    if (!messages) return
-    const updated = markTurnAdmission(messages, message.id, nextMeta)
-    useChatStore.getState().replaceSessionMessages(sessionId, updated)
-    await persistMessages(sessionId, updated).catch(() => undefined)
+    if (!messages || messages.findLast((m) => m.role === "user") !== row) return false
+    useChatStore
+      .getState()
+      .replaceSessionMessages(sessionId, markTurnAdmission(messages, row.id, null))
+    return true
   }
 
   const handleCheckOutcome = async () => {
@@ -134,40 +162,43 @@ export function TurnAdmissionBadge({
         queryRemoteExternalRunStatus,
         rehydrateRemotePendingDecisions,
       } = await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+      const { captureDatabaseScope } = await import("@/lib/db/schema")
+      const scope = captureDatabaseScope()
       const inspection = await queryRemoteExternalRunStatus({
         chatSessionId: sessionId,
         runId: meta.runId,
+        origin: meta.origin,
         stamp: {
           configId: meta.configId,
           revision: meta.revision,
           lifecycleGeneration: meta.lifecycleGeneration,
         },
       })
+      if (!scope.isActive() || (inspection.run && inspection.run.runId !== meta.runId)) return
       await rehydrateRemotePendingDecisions({
         chatSessionId: sessionId,
         agentId: meta.configId,
+        isCurrent: scope.isActive,
         inspection,
       })
+      if (!scope.isActive()) return
       const state = inspection.run?.state ?? "unknown"
       if (state === "running") {
         setOutcomeProbe("running")
-      } else if (state === "completed") {
-        // R-06 (F2): restore any missed finalResponse / tokenUsage before clearing badge.
-        if (inspection.run && typeof applyRecoveredRemoteRunOutcome === "function") {
-          await applyRecoveredRemoteRunOutcome(sessionId, inspection.run).catch(() => undefined)
-        }
-        clearPendingRemoteRun(sessionId, meta.runId)
-        await updateRowAdmission(null)
-      } else if (state === "failed" || state === "cancelled") {
-        clearPendingRemoteRun(sessionId, meta.runId)
-        await updateRowAdmission({
-          state: "failed",
-          code: "externalAgentRunFailed",
-          detail: inspection.run?.error ?? state,
-          at: inspection.run?.settledAt ?? meta.at,
-        })
-      } else {
+      } else if (
+        state === "unknown" &&
+        inspection.run?.error !== "external_agent_run_interrupted"
+      ) {
         setOutcomeProbe("unknown")
+      } else if (await applyRecoveredRemoteRunOutcome(sessionId, inspection.run)) {
+        if (!scope.isActive()) return
+        if (state === "unknown") setOutcomeProbe("interrupted")
+        else {
+          clearPendingRemoteRun(sessionId, meta.runId)
+          if (inspection.run?.finalResponseTruncated) setOutcomeProbe("too_large")
+        }
+      } else {
+        setOutcomeProbe("check_failed")
       }
     } catch {
       setOutcomeProbe("check_failed")
@@ -205,13 +236,17 @@ export function TurnAdmissionBadge({
     title = t("interruptedHint")
   } else if (meta.state === "outcome_unknown") {
     text =
-      outcomeProbe === "running"
-        ? t("outcomeStillRunning")
-        : outcomeProbe === "unknown"
-          ? t("outcomeNotFoundOnHost")
-          : outcomeProbe === "check_failed"
-            ? t("outcomeCheckFailed")
-            : t("outcomeUnknown")
+      outcomeProbe === "too_large"
+        ? t("outcomeTooLarge")
+        : outcomeProbe === "interrupted"
+          ? t("outcomeInterrupted")
+          : outcomeProbe === "running"
+            ? t("outcomeStillRunning")
+            : outcomeProbe === "unknown"
+              ? t("outcomeNotFoundOnHost")
+              : outcomeProbe === "check_failed"
+                ? t("outcomeCheckFailed")
+                : t("outcomeUnknown")
     title = [t("outcomeUnknownHint"), meta.detail ? t("detail", { detail: meta.detail }) : null]
       .filter(Boolean)
       .join("\n")
@@ -275,7 +310,9 @@ export function TurnAdmissionBadge({
         </button>
       )}
       {meta.state === "outcome_unknown" &&
-        (outcomeProbe === "unknown" || outcomeProbe === "check_failed") &&
+        (outcomeProbe === "unknown" ||
+          outcomeProbe === "check_failed" ||
+          outcomeProbe === "interrupted") &&
         idle &&
         isLastUserTurn && (
           <button
@@ -283,8 +320,13 @@ export function TurnAdmissionBadge({
             onClick={async () => {
               const { clearPendingRemoteRun } =
                 await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
-              clearPendingRemoteRun(sessionId, meta.runId)
-              retryChatTurn(sessionId)
+              try {
+                if (!(await allowExplicitRetry())) return
+                clearPendingRemoteRun(sessionId, meta.runId)
+                retryChatTurn(sessionId)
+              } catch {
+                setOutcomeProbe("check_failed")
+              }
             }}
             aria-label={t("ariaRetryAnyway")}
             className="flex items-center gap-0.5 underline-offset-2 hover:underline"

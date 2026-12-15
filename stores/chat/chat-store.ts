@@ -16,6 +16,7 @@ import { contextSelectionIdentity } from "@/lib/chat/mentions/selection-identity
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { CarriedPromptPreamble, PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import type { FollowUpIntent, SteerFallbackReason } from "@/lib/chat/steer"
+import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
 import { nextNavEpoch } from "@/lib/ui/nav-epoch"
 import { resetNewChatDraft } from "@/stores/chat/new-chat-draft-store"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
@@ -138,6 +139,10 @@ export interface LastSendCacheEntry {
    * routes through its dedicated chain.
    */
   specialAttempts?: Partial<Record<"contextWindowExceeded" | "contentPolicy", number>>
+  /** Transient retries consumed per class, independent of the candidate cursor. */
+  retriesByClass?: Partial<
+    Record<import("@cognia/provider-types/error-class").ProviderErrorClass, number>
+  >
   /** First visible assistant output or tool dispatch has made replay unsafe. */
   routingCommitted?: boolean
   /**
@@ -651,6 +656,10 @@ function statusPatch(
     previousOutcome?.state === "running" ||
     previousOutcome?.state === "failed" ||
     (!previousOutcome && prev.messages.at(-1)?.id === lastUser?.id)
+  // A Host can lose contact after streaming a partial answer. Idle only
+  // releases this client. Preserve the admission evidence and never infer
+  // a completed reply or invite a blind retry from that transition.
+  const admission = next === "idle" && wasBusy ? turnAdmissionMetaOf(lastUser?.metadata) : null
   const outcome =
     opts?.turnOutcome ??
     (next === "streaming" && !wasBusy
@@ -658,7 +667,9 @@ function statusPatch(
       : next === "error" && turnCanFail
         ? "failed"
         : next === "idle" && wasBusy
-          ? "completed"
+          ? admission?.state === "outcome_unknown" || admission?.state === "failed"
+            ? "failed"
+            : "completed"
           : undefined)
   const user = outcome ? lastUser : undefined
   if (user && outcome) {
@@ -669,7 +680,8 @@ function statusPatch(
       retryable:
         outcome === "interrupted" ||
         outcome === "running" ||
-        (opts?.retryable ?? isRecoverableChatFailure(prev.errorDiagnostic, prev.errorMessage)),
+        (admission?.state !== "outcome_unknown" &&
+          (opts?.retryable ?? isRecoverableChatFailure(prev.errorDiagnostic, prev.errorMessage))),
     }
     patch.messages = prev.messages.map((message) =>
       message.id === user.id
@@ -1331,23 +1343,26 @@ export const useChatStore = create<ChatState>((set) => ({
     set((s) => patchSliceState(s, id, { messages: [...sliceForId(s, id).messages, msg] })),
   replaceSessionMessages: (id, msgs) =>
     set((s) => {
+      const slice = sliceForId(s, id)
       const previous =
-        sliceForId(s, id).messages.find(
-          (message) => message.id === sliceForId(s, id).activeTurnMessageId
-        ) ??
-        lastUserMessage(
-          selectVisibleMessages(sliceForId(s, id).messages, sliceForId(s, id).activeBranchByGroup)
-        )
-      const messages = previous
-        ? msgs.map((message) => {
-            if (message.id !== previous.id) return message
-            const metadata = mergeChatTurnMetadata(
-              message.metadata as Record<string, unknown> | undefined,
-              previous.metadata as Record<string, unknown> | undefined
-            )
-            return metadata === message.metadata ? message : { ...message, metadata }
-          })
-        : msgs
+        (slice.activeTurnMessageId &&
+          slice.messages.findLast((message) => message.id === slice.activeTurnMessageId)) ||
+        lastUserMessage(selectVisibleMessages(slice.messages, slice.activeBranchByGroup))
+      let messages = msgs
+      if (previous) {
+        const index = msgs.findLastIndex((message) => message.id === previous.id)
+        const message = msgs[index]
+        if (message && message !== previous) {
+          const metadata = mergeChatTurnMetadata(
+            message.metadata as Record<string, unknown> | undefined,
+            previous.metadata as Record<string, unknown> | undefined
+          )
+          if (metadata !== message.metadata) {
+            messages = msgs.slice()
+            messages[index] = { ...message, metadata }
+          }
+        }
+      }
       return patchSliceState(s, id, { messages })
     }),
   upsertSessionMessages: (id, msgs) =>

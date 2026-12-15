@@ -121,6 +121,24 @@ describe("importHandoffSession", () => {
     expect((await getSession("native"))?.title).toBe("Original")
   })
 
+  it("accepts minimal for AI SDK transcripts and rejects unknown modes", async () => {
+    const input = {
+      sessionId: "sdk-minimal",
+      messages: [{ role: "user" as const, content: "hello" }],
+      meta: { runtimeRef: { kind: "builtin", engine: "ai-sdk" }, engineMode: "minimal" },
+    } as const
+    await expect(
+      importHandoffSession({ ...input, messages: [...input.messages] })
+    ).resolves.toMatchObject(input.meta)
+    await expect(
+      importHandoffSession({
+        ...input,
+        messages: [...input.messages],
+        meta: { ...input.meta, engineMode: "bad" as never },
+      })
+    ).rejects.toThrow("invalid metadata")
+  })
+
   it("creates a continuable session from a CLI transcript", async () => {
     const session = await importHandoffSession({
       sessionId: "s_cli_1",

@@ -15,11 +15,14 @@
  * conflict-resolution dialog. Self-hides without presets.
  */
 
+import { applyPresetExtras } from "@/hooks/chat/use-apply-preset"
+import { useModeFeedback } from "@/hooks/chat/use-mode-feedback"
 import { useMemo, useState } from "react"
 import { ChatHeaderPresetPill } from "@/components/chat/chat-header-preset-pill"
 import { SessionSettingsSheet } from "@/components/chat/session-settings-sheet"
 import { usePresets, useRecordPresetUsage, useUpdateSession } from "@/lib/data-hooks/context"
-import { buildPresetApplicationPlan, detectPresetConflicts } from "@/lib/presets/apply-to-session"
+import { useComposerEphemeralSkillIds } from "@/stores/chat/chat-store"
+import { buildPresetApplicationPlan } from "@/lib/presets/apply-to-session"
 import { loggers } from "@cognia/logging"
 import type { ChatSession, SystemPromptPreset } from "@cognia/agent-config-types"
 
@@ -31,33 +34,35 @@ interface Props {
 }
 
 export function ComposerPresetChip({ session, disabled, className }: Props) {
+  const { reportSync, saveFailed } = useModeFeedback()
   const presetsRaw = usePresets()
   const presets = useMemo(() => presetsRaw ?? [], [presetsRaw])
   const updateSession = useUpdateSession()
   const recordPresetUsage = useRecordPresetUsage()
+  const sessionSkillIds = useComposerEphemeralSkillIds(session.id)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const handleSelectPreset = (preset: SystemPromptPreset) => {
-    const conflicts = detectPresetConflicts(preset, session)
-    if (conflicts.length > 0) {
+    const plan = buildPresetApplicationPlan(preset, session, "fill-empty", { sessionSkillIds })
+    if (plan.conflicts.length > 0) {
       setSettingsOpen(true)
       return
     }
-    const plan = buildPresetApplicationPlan(preset, session, "fill-empty")
-    void updateSession(session.id, { ...plan.sessionPatch, activePresetId: preset.id }).catch(
-      (err: unknown) => {
+    void updateSession(session.id, { ...plan.sessionPatch, activePresetId: preset.id })
+      .then(() => applyPresetExtras(session.id, plan.extended))
+      .then((sync) => {
+        void reportSync(sync)
+        void recordPresetUsage(preset.id).catch((err) =>
+          loggers.chat.warn("recordPresetUsage failed", { presetId: preset.id, err: String(err) })
+        )
+      })
+      .catch((err: unknown) => {
+        saveFailed()
         loggers.chat.error("preset chip apply failed", err, {
           sessionId: session.id,
           presetId: preset.id,
         })
-      }
-    )
-    void recordPresetUsage(preset.id).catch((err: unknown) => {
-      loggers.chat.warn("recordPresetUsage failed", {
-        presetId: preset.id,
-        err: err instanceof Error ? err.message : String(err),
       })
-    })
   }
 
   if (presets.length === 0) return null

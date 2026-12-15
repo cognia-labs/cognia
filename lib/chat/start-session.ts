@@ -84,8 +84,8 @@ export interface NewSessionInput extends SessionSeed {
   environmentId?: string
   /**
    * Workspace root the conversation runs against. Must name one of the owning
-   * workspace's `roots`; an unknown or absent id falls back to the primary
-   * root.
+   * workspace's `roots`. A paired client must not replace a stale selection
+   * with the primary checkout.
    */
   rootId?: string
   /**
@@ -188,6 +188,21 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   // An explicit `projectId` wins: the caller named the workspace, and a caller
   // that names one knows something the UI pointer does not.
   const seededProjectId = sessionSeed.projectId ?? store.activeProjectId ?? undefined
+  if (rootId && !sessionSeed.executionContext) {
+    const { target, host } = getRuntimeSnapshot()
+    if (
+      target?.kind === "companion" ||
+      (!target && host?.operations.includes("host_state_submit"))
+    ) {
+      if (!store.loaded) await store.load()
+      const project = useProjectStore
+        .getState()
+        .projects.find((entry) => entry.id === seededProjectId)
+      if (!project?.roots.some((root) => root.id === rootId)) {
+        throw new HostSessionRefusedError("host_state_root_not_found")
+      }
+    }
+  }
   // A person's plain new chat in a workspace with a default agent starts as
   // that agent. Named agents/teams/squads and automated starts keep theirs.
   const defaultAgentId = await projectDefaultAgentId({
@@ -248,10 +263,8 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     let project = ownerProjectId
       ? projects.find((candidate) => candidate.id === ownerProjectId)
       : undefined
-    // A requested root must name one of the workspace's own roots — an id that
-    // does not is either stale (root since removed) or pointed at another
-    // workspace, and both fall back to primary rather than binding the session
-    // to a directory the workspace does not claim.
+    // A paired caller's explicit root has already been checked. Local
+    // callers keep the primary-root default for legacy workspace selections.
     let root = project
       ? (project.roots.find((candidate) => candidate.id === rootId) ?? primaryRootOf(project))
       : undefined

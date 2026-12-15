@@ -14,15 +14,30 @@ import { useCallback } from "react"
 import { toast } from "sonner"
 
 import type { ChatSession, SystemPromptPreset } from "@cognia/agent-config-types"
-import { buildPresetApplicationPlan } from "@/lib/presets/apply-to-session"
+import {
+  buildPresetApplicationPlan,
+  type ExtendedPresetPatch,
+} from "@/lib/presets/apply-to-session"
 import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { useSettingsStore } from "@/stores/settings"
 import { useRecordPresetUsage, useUpdateSession } from "@/lib/data-hooks/context"
+import { useModeFeedback } from "./use-mode-feedback"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { chooseSessionComposition, compositionFromModeId } from "@/lib/agent/session-runtime-choice"
 import { useTranslations } from "next-intl"
 import { loggers } from "@cognia/logging"
+
+/** A manual preset pick applies the same mode and skill selection from each entry point. */
+export async function applyPresetExtras(sessionId: string, extended: ExtendedPresetPatch) {
+  const sync = extended.agentModeId
+    ? await chooseSessionComposition(sessionId, compositionFromModeId(extended.agentModeId))
+    : undefined
+  if (extended.skillIds) {
+    useChatStore.getState().setEphemeralSkillIds(extended.skillIds, sessionId)
+  }
+  return sync
+}
 
 export interface ApplyPresetFn {
   (preset: SystemPromptPreset, session: ChatSession | null | undefined): Promise<boolean>
@@ -31,6 +46,7 @@ export interface ApplyPresetFn {
 export function useApplyPreset(): ApplyPresetFn {
   const updateSession = useUpdateSession()
   const recordPresetUsage = useRecordPresetUsage()
+  const { reportSync, saveFailed } = useModeFeedback()
   const tPreset = useTranslations("chat.composer.presets")
 
   return useCallback(
@@ -73,16 +89,11 @@ export function useApplyPreset(): ApplyPresetFn {
         useChatStore.getState().setPermissionMode(permissionMode ?? null)
       }
 
-      // Extended (non-row) fields routed to their stores.
-      if (plan.extended.skillIds && plan.extended.skillIds.length > 0) {
-        const current = useChatStore.getState().ephemeralSkillIds
-        const merged = [...new Set([...current, ...plan.extended.skillIds])]
-        useChatStore.getState().setEphemeralSkillIds(merged)
-      }
-      // The preset's mode is this conversation's composition, not the
-      // device default a conversation with its own composition ignores.
-      if (plan.extended.agentModeId) {
-        await chooseSessionComposition(session.id, compositionFromModeId(plan.extended.agentModeId))
+      try {
+        void reportSync(await applyPresetExtras(session.id, plan.extended))
+      } catch {
+        saveFailed()
+        return false
       }
 
       void recordPresetUsage(preset.id).catch((err) => {
@@ -95,6 +106,6 @@ export function useApplyPreset(): ApplyPresetFn {
       toast.success(tPreset("applied", { name: preset.name }))
       return true
     },
-    [updateSession, recordPresetUsage, tPreset]
+    [updateSession, recordPresetUsage, tPreset, reportSync, saveFailed]
   )
 }

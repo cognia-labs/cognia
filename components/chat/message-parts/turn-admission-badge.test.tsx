@@ -23,7 +23,7 @@ jest.mock("@/hooks/chat/chat-send-bridge", () => ({
 
 const mockPersistMessages = jest.fn<Promise<void>, unknown[]>(async () => undefined)
 jest.mock("@/lib/db/messages", () => ({
-  persistMessages: (...args: unknown[]) => mockPersistMessages(...args),
+  commitMessageDelta: (...args: unknown[]) => mockPersistMessages(...args),
 }))
 
 const mockQueryRunStatus = jest.fn()
@@ -184,6 +184,16 @@ describe("TurnAdmissionBadge", () => {
     expect(screen.queryByTestId("turn-admission-retry")).not.toBeInTheDocument()
   })
 
+  it.each([
+    ["external_agent_response_too_large", /retained only part/i],
+    ["external_agent_run_interrupted", /host was interrupted/i],
+  ] as const)("restores the Host warning for %s after reopening", (detail, copy) => {
+    const message = userMessage("u", { state: "outcome_unknown", runId: "run", at: 1, detail })
+    seed([message])
+    render(<TurnAdmissionBadge message={message} sessionId={SID} />)
+    expect(screen.getByText(copy)).toBeInTheDocument()
+    expect(screen.queryByTestId("turn-admission-retry")).not.toBeInTheDocument()
+  })
   it("blocks blind Retry when Host outcome is unknown and checks original runId before allowing retry (F9)", async () => {
     mockQueryRunStatus.mockReset()
     mockRehydrateDecisions.mockReset().mockResolvedValue(0)
@@ -192,6 +202,7 @@ describe("TurnAdmissionBadge", () => {
     const unknownMeta: TurnAdmissionMeta = {
       state: "outcome_unknown",
       runId: "rer_orig_1",
+      origin: { kind: "remote", hostId: "original" },
       configId: "eac_1",
       revision: "r1",
       lifecycleGeneration: 2,
@@ -219,6 +230,9 @@ describe("TurnAdmissionBadge", () => {
     })
     fireEvent.click(screen.getByTestId("turn-admission-check-status"))
     expect(await screen.findByText(/still executing on Host/i)).toBeInTheDocument()
+    expect(mockQueryRunStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: { kind: "remote", hostId: "original" } })
+    )
     expect(screen.queryByTestId("turn-admission-retry")).not.toBeInTheDocument()
     expect(retryMock).not.toHaveBeenCalled()
 
@@ -233,6 +247,13 @@ describe("TurnAdmissionBadge", () => {
     fireEvent.click(retryAnyway)
     await waitFor(() => expect(mockClearPendingRun).toHaveBeenCalledWith(SID, "rer_orig_1"))
     expect(retryMock).toHaveBeenCalledWith(SID)
+    expect(useChatStore.getState().sessions[SID].messages[0].metadata).not.toHaveProperty(
+      "turnAdmission"
+    )
+    expect(mockPersistMessages).toHaveBeenCalledWith(
+      SID,
+      expect.objectContaining({ updateOnlyIds: ["u1"] })
+    )
 
     // 3) Host says original run already completed -> clears badge, never retries.
     retryMock.mockClear()
@@ -244,6 +265,10 @@ describe("TurnAdmissionBadge", () => {
     // Switching message.id/runId resets previous outcomeProbe state automatically.
     expect(screen.queryByTestId("turn-admission-retry-anyway")).not.toBeInTheDocument()
     mockApplyRecoveredOutcome.mockClear()
+    mockApplyRecoveredOutcome.mockImplementationOnce(async () => {
+      useChatStore.getState().replaceSessionMessages(SID, [{ ...userMessage("u2"), metadata: {} }])
+      return true
+    })
     mockQueryRunStatus.mockResolvedValueOnce({
       run: {
         runId: "rer_orig_2",

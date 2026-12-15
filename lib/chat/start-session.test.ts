@@ -652,6 +652,22 @@ describe("startNewSession", () => {
     })
   })
 
+  it("refuses a stale Host root before creating a chat on the primary checkout", async () => {
+    setRuntimeSnapshot({
+      target: null,
+      vaultState: "unavailable",
+      connectionState: "offline",
+      host: { compatible: true, operations: ["host_state_submit"] },
+    })
+    const sessions = (await import("@/lib/db/schema")).getDb().sessions
+    const before = await sessions.count()
+    await expect(startNewSession({ rootId: "removed-root" })).rejects.toMatchObject({
+      code: "host_state_root_not_found",
+    })
+    expect(mockCreateOnHost).not.toHaveBeenCalled()
+    expect(await sessions.count()).toBe(before)
+  })
+
   it("falls back to the primary root for an unknown rootId", async () => {
     const project = {
       id: "p_rootfb",

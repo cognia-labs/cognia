@@ -102,3 +102,9 @@ describe("resolveTurnAdmissionDisplay", () => {
     expect(resolveTurnAdmissionDisplay(failed, { stillQueued: false })).toBe("failed")
   })
 })
+
+it("keeps the dispatch origin on an unconfirmed turn", () => {
+  const origin = { kind: "remote" as const, hostId: "original" }
+  const row = withTurnAdmission(user("u"), { state: "outcome_unknown", runId: "r", at: 1, origin })
+  expect(turnAdmissionMetaOf(row.metadata)).toMatchObject({ origin })
+})

@@ -94,6 +94,20 @@ describe("hostSessionSeed", () => {
     })
   })
 
+  it("does not treat an automatic portable scratch workspace as a required Host root", () => {
+    const scratch = session({
+      projectId: "local-only",
+      executionContext: {
+        location: "managedWorktree",
+        projectId: "local-only",
+        projectRoot: "",
+        workspaceBinding: { kind: "managed", workspaceId: "scratch" },
+        taskWorkspace: { taskId: "t", workspaceKey: "k" },
+      },
+    })
+    expect(hostSessionSeed(scratch)).toEqual({ projectId: "local-only" })
+  })
+
   it("is omitted when the session has no choices to seed", () => {
     expect(hostSessionSeed(session())).toBeUndefined()
   })
@@ -144,7 +158,7 @@ describe("createSessionOnPairedHost", () => {
     await expect(attempt).rejects.toMatchObject({ code: "host_state_project_not_found" })
   })
 
-  it("retries once without seed.execution when an un-upgraded Host rejects the new field (F2)", async () => {
+  it("does not retry an explicit placement as an unplaced chat on an older Host", async () => {
     const enqueue = jest
       .fn()
       .mockResolvedValueOnce({ id: "row-1" })
@@ -153,7 +167,7 @@ describe("createSessionOnPairedHost", () => {
       .fn()
       .mockResolvedValueOnce({ outcome: "rejected", code: "host_state_invalid_action" })
       .mockResolvedValueOnce({ outcome: "applied" })
-    const result = await createSessionOnPairedHost(
+    const result = createSessionOnPairedHost(
       session({
         projectId: "p1",
         executionContext: {
@@ -167,15 +181,14 @@ describe("createSessionOnPairedHost", () => {
       { title: "Legacy Host chat" },
       { enqueue, awaitSettlement } as unknown as HostSessionCreateDeps
     )
-    expect(result).toBe("host")
-    expect(enqueue).toHaveBeenCalledTimes(2)
+    await expect(result).rejects.toMatchObject({ code: "host_state_invalid_action" })
+    expect(enqueue).toHaveBeenCalledTimes(1)
     expect(enqueue.mock.calls[0][0].action.seed).toHaveProperty("execution")
-    expect(enqueue.mock.calls[1][0].action.seed).toEqual({ projectId: "p1" })
   })
 
-  it("omits seed.execution upfront (even while offline) when the Host manifest lacks session_execution_seed (F2)", async () => {
+  it("refuses unsupported placement before queueing even when the Host is offline", async () => {
     const { enqueue, deps: d } = deps({ outcome: "pending" })
-    const result = await createSessionOnPairedHost(
+    const result = createSessionOnPairedHost(
       session({
         projectId: "p1",
         executionContext: {
@@ -189,9 +202,38 @@ describe("createSessionOnPairedHost", () => {
       { title: "Offline old Host" },
       { ...d, supportsExecutionSeed: () => false }
     )
-    expect(result).toBe("pending")
-    expect(enqueue).toHaveBeenCalledTimes(1)
-    expect(enqueue.mock.calls[0][0].action.seed).toEqual({ projectId: "p1" })
+    await expect(result).rejects.toMatchObject({ code: "host_state_execution_unsupported" })
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it("keeps a standalone checkout when no paired Host receives the create", async () => {
+    try {
+      setRuntimeSnapshot({
+        target: { kind: "standalone", id: "local", platform: "web" },
+        vaultState: "unavailable",
+        connectionState: "offline",
+        host: { compatible: true, operations: [] },
+      })
+      const local = deps({ outcome: "pending" })
+      local.enqueue.mockResolvedValue(null)
+      await expect(
+        createSessionOnPairedHost(
+          session({
+            executionContext: {
+              location: "local",
+              projectId: "workspace",
+              projectRoot: "/repo",
+              rootId: "primary",
+              taskWorkspace: { taskId: "task", workspaceKey: "key" },
+            },
+          }),
+          {},
+          local.deps
+        )
+      ).resolves.toBe("local")
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+    }
   })
 
   it("reads negotiated host operations from getRuntimeSnapshot() on mobile and offline desktops (F2)", async () => {
@@ -206,7 +248,7 @@ describe("createSessionOnPairedHost", () => {
       },
     })
     try {
-      // Offline older Host in runtime snapshot -> omits `execution` upfront.
+      // An older Host cannot honor an explicit checkout selection.
       setRuntimeSnapshot({
         target: null,
         vaultState: "unavailable",
@@ -214,8 +256,10 @@ describe("createSessionOnPairedHost", () => {
         host: { compatible: true, operations: ["host_state_submit"] },
       })
       const oldDeps = deps({ outcome: "pending" })
-      await createSessionOnPairedHost(withExec, {}, oldDeps.deps)
-      expect(oldDeps.enqueue.mock.calls[0][0].action.seed).toEqual({ projectId: "p1" })
+      await expect(createSessionOnPairedHost(withExec, {}, oldDeps.deps)).rejects.toMatchObject({
+        code: "host_state_execution_unsupported",
+      })
+      expect(oldDeps.enqueue).not.toHaveBeenCalled()
 
       // Offline upgraded Host advertising the marker -> keeps `execution`.
       setRuntimeSnapshot({

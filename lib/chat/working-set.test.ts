@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createSession } from "@/lib/db/sessions"
 import { persistMessages } from "@/lib/db/messages"
 import {
@@ -15,10 +15,8 @@ import {
 } from "./working-set"
 
 describe("session working set", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("records mutations on the visible branch even when a newer alternative is hidden", async () => {
     const session = await createSession({ title: "Selected branch" })

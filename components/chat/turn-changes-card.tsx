@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react"
 import { FileDiffIcon, Undo2Icon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -270,7 +271,7 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
   if (allFiles.length === 0) return null
 
   return (
-    <div
+    <Surface
       className="not-prose mt-2 w-full overflow-hidden rounded-xl border border-transparent bg-muted/50"
       data-testid="turn-changes-card"
       data-reverted={reverted}
@@ -483,6 +484,6 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Surface>
   )
 }

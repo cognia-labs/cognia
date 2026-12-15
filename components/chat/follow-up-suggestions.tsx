@@ -28,7 +28,7 @@ interface FollowUpSuggestionsProps {
 }
 
 const NOTICE_ACTION =
-  "size-7 rounded-[var(--composer-notice-radius,0.5rem)] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+  "size-7 rounded-(--composer-notice-radius,0.5rem) pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 
 export function FollowUpSuggestions({
   suggestions,

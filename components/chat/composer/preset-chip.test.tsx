@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { ReactNode } from "react"
+import { useChatStore } from "@/stores/chat/chat-store"
 import { ComposerPresetChip } from "./preset-chip"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
@@ -18,6 +19,11 @@ jest.mock("@/components/chat/session-settings-sheet", () => ({
   ),
 }))
 
+const mockChooseMode = jest.fn(async () => "local")
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  chooseSessionComposition: (...args: []) => mockChooseMode(...args),
+  compositionFromModeId: (presetId: string) => ({ presetId }),
+}))
 const STABLE_EMPTY_CHARACTERS: Character[] = []
 const STABLE_EMPTY_SKILLS: Skill[] = []
 const STABLE_EMPTY_PRESETS: SystemPromptPreset[] = []
@@ -57,6 +63,7 @@ const presets: SystemPromptPreset[] = [
     id: "p1",
     name: "pill-preset-one",
     content: "You are terse.",
+    agentModeId: "research",
     model: "claude-sonnet-5",
     isBuiltIn: false,
     isDefault: false,
@@ -109,6 +116,9 @@ describe("ComposerPresetChip", () => {
       systemPrompt: "You are terse.",
       model: "claude-sonnet-5",
     })
+    await waitFor(() =>
+      expect(mockChooseMode).toHaveBeenCalledWith("ses_1", { presetId: "research" })
+    )
     expect(recordPresetUsage).toHaveBeenCalledWith("p1")
     expect(screen.getByTestId("session-settings-sheet")).toHaveAttribute("data-open", "false")
   })
@@ -121,6 +131,24 @@ describe("ComposerPresetChip", () => {
         <ComposerPresetChip
           session={mkSession({ systemPrompt: "Existing prompt", model: "other" })}
         />
+      </Wrapper>
+    )
+    fireEvent.click(screen.getByTestId("chat-header-preset-pill"))
+    fireEvent.click(await screen.findByText("pill-preset-one"))
+    await waitFor(() =>
+      expect(screen.getByTestId("session-settings-sheet")).toHaveAttribute("data-open", "true")
+    )
+    expect(updateSession).not.toHaveBeenCalled()
+  })
+
+  it("opens the conflict sheet for a skill-only conflict", async () => {
+    const updateSession = jest.fn(async () => undefined)
+    const picks = [{ ...presets[0]!, skillIds: ["B"] }]
+    const Wrapper = withAdapter(makeAdapter({ usePresets: () => picks, updateSession }))
+    useChatStore.getState().setEphemeralSkillIds(["A"], "ses_1")
+    renderUI(
+      <Wrapper>
+        <ComposerPresetChip session={mkSession()} />
       </Wrapper>
     )
     fireEvent.click(screen.getByTestId("chat-header-preset-pill"))

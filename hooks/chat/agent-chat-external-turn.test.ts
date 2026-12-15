@@ -34,6 +34,7 @@ jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-execute", () => ({
 jest.mock("@/lib/db/messages", () => ({
   listMessages: jest.fn(async () => []),
   persistMessages: jest.fn(async () => undefined),
+  commitMessageDelta: jest.fn(async () => undefined),
 }))
 jest.mock("@/lib/db/sessions", () => ({
   clearBranchSeed: jest.fn(async () => undefined),
@@ -219,6 +220,7 @@ it("A09: resumes the persisted native engine pointer on reload when in-memory ru
     persist: { call: jest.fn(), cancel: jest.fn() },
   }
   const { ctx } = lane({
+    recordStartedMode: jest.fn(),
     routedExternalAgentId: "pi-local",
     turnRuntimeRef: { kind: "external", agentId: "pi-local" },
     registry: {
@@ -235,6 +237,7 @@ it("A09: resumes the persisted native engine pointer on reload when in-memory ru
     } as unknown as typeof useChatStore,
     session: {
       id: "chat",
+      projectId: "project-1",
       engineSession: {
         engine: "external",
         agentId: "pi-local",
@@ -246,11 +249,13 @@ it("A09: resumes the persisted native engine pointer on reload when in-memory ru
 
   await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
 
+  expect(ctx.recordStartedMode).toHaveBeenCalledTimes(1)
   expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
   const [, dispatchedOptions] = executeOnExternalAgentMock.mock.calls[0]!
   expect(dispatchedOptions).toMatchObject({
     agentId: "pi-local",
     sessionId: "pi-native-persisted-42",
+    traceContext: { sessionId: "chat", metadata: { projectId: "project-1" } },
   })
   // Native resume was used directly rather than falling back to a transcript handoff summary.
   expect(dispatchedOptions.context?.custom?.conversationHistory).toBeUndefined()
@@ -457,7 +462,10 @@ describe("lossless rewind on Codex (ADR-0268 P2.5)", () => {
       callOptions: { regenerateBranch: { anchorId: "user-1" } },
       previousMessages: [keptPrompt, keptReply],
       next: [keptPrompt, keptReply, userRow],
-      sendOptions: { cwd: "/repo" } as SendOptions,
+      sendOptions: {
+        cwd: "/repo",
+        execution: { composition: { presetId: "frozen", presetName: "Frozen" } },
+      } as SendOptions,
       registry: {
         get: () => coalescer,
         release: jest.fn(),
@@ -513,6 +521,7 @@ describe("lossless rewind on Codex (ADR-0268 P2.5)", () => {
     )
     // The reply records where Codex wrote it.
     const sealed = replaceSessionMessages.mock.calls.at(-1)?.[1] as UIMessage[]
+    expect(sealed.at(-1)?.metadata).toMatchObject({ run: { agent: { presetId: "frozen" } } })
     expect((sealed.at(-1)?.metadata as { engineEntry?: unknown }).engineEntry).toEqual({
       sessionId: "thread-forked",
       entryId: "turn-b",
@@ -522,82 +531,120 @@ describe("lossless rewind on Codex (ADR-0268 P2.5)", () => {
 })
 
 describe("paired external turn cancellation and fallback safety (A9, A10)", () => {
-  it("passes an AbortSignal to executeOnRemoteHostAgent and skips fallback after Host accepts the turn", async () => {
-    ensureExternalAgentReady.mockResolvedValue({ ok: true })
-    const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
-    const prevPolicy = useExternalAgentStore.getState().chatFailurePolicy
-    useExternalAgentStore.setState({ chatFailurePolicy: "fallback" })
-    const replaceSessionMessages = jest.fn()
-    const setSessionError = jest.fn()
-    const setSessionStatus = jest.fn()
-    const setSessionDiagnostic = jest.fn()
-    const ownedContinuation = jest.fn(async () => undefined)
-    executeOnRemoteHostAgentMock.mockReset()
-    executeOnRemoteHostAgentMock.mockImplementationOnce(
-      async (_prompt: string, options: { signal?: AbortSignal; onStarted?: () => void }) => {
-        expect(options.signal).toBeInstanceOf(AbortSignal)
-        options.onStarted?.()
-        return {
-          runId: "rer_test",
-          success: false,
-          sessionId: "",
-          finalResponse: "",
-          messages: [],
-          steps: [],
-          toolCalls: [],
-          duration: 10,
-          error: "remote turn failed mid-execution",
+  it.each(["failure", "owner_aborted", "control_lost"])(
+    "passes an AbortSignal and skips fallback after the Host accepts a turn (%s)",
+    async (reason) => {
+      ensureExternalAgentReady.mockResolvedValue({ ok: true })
+      const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
+      const prevPolicy = useExternalAgentStore.getState().chatFailurePolicy
+      useExternalAgentStore.setState({ chatFailurePolicy: "fallback" })
+      const replaceSessionMessages = jest.fn()
+      const setSessionError = jest.fn()
+      const setSessionStatus = jest.fn()
+      const setSessionDiagnostic = jest.fn()
+      const ownedContinuation = jest.fn(async () => undefined)
+      executeOnRemoteHostAgentMock.mockReset()
+      executeOnRemoteHostAgentMock.mockImplementationOnce(
+        async (
+          _prompt: string,
+          options: {
+            signal?: AbortSignal
+            onStarted?: () => void
+            onDispatching: (origin: { kind: "local" }) => void
+          }
+        ) => {
+          expect(options.signal).toBeInstanceOf(AbortSignal)
+          options.onDispatching({ kind: "local" })
+          options.onStarted?.()
+          if (reason === "owner_aborted") ctx.externalGatewayAbortRef.current.get("chat")?.abort()
+          return {
+            ...(reason === "failure" ? {} : { failureReason: reason }),
+            runId: "rer_test",
+            success: false,
+            sessionId: "",
+            finalResponse: "",
+            messages: [],
+            steps: [],
+            toolCalls: [],
+            duration: 10,
+            error: "remote turn failed mid-execution",
+          }
         }
+      )
+      getRemoteHostConfigMock.mockResolvedValue(null)
+      const coalescer = {
+        commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+        persist: { call: jest.fn(), cancel: jest.fn() },
       }
-    )
-    getRemoteHostConfigMock.mockResolvedValue(null)
-    const coalescer = {
-      commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
-      persist: { call: jest.fn(), cancel: jest.fn() },
-    }
-    const { ctx } = lane({
-      ownedContinuationRef: { current: ownedContinuation },
-      registry: {
-        get: () => coalescer,
-        release: jest.fn(),
-      } as unknown as SessionCoalescingRegistry,
-      store: {
-        getState: () => ({
-          replaceSessionMessages,
-          setSessionError,
-          setSessionStatus,
-          setSessionDiagnostic,
-          clearApproval: jest.fn(),
-          sessions: {},
-        }),
-      } as unknown as typeof useChatStore,
-      routedExternalAgentId: "eac_1",
-      delegation: {
-        shouldDelegate: true,
-        targetAgentId: "eac_1",
-        matchedRuleId: "rule-1",
-        matchedRuleName: "auto",
-        filteredPrompt: "hello",
-      } as unknown as ExternalAgentTurnContext["delegation"],
-      turnRuntimeRef: {
-        kind: "host",
-        configId: "eac_1",
-        revision: "eacr_1",
-        lifecycleGeneration: 1,
-        name: "Remote Pi",
-      } as unknown as ExternalAgentTurnContext["turnRuntimeRef"],
-    })
+      const { ctx } = lane({
+        recordStartedMode: jest.fn(),
+        ownedContinuationRef: { current: ownedContinuation },
+        registry: {
+          get: () => coalescer,
+          release: jest.fn(),
+        } as unknown as SessionCoalescingRegistry,
+        store: {
+          getState: () => ({
+            replaceSessionMessages,
+            setSessionError,
+            setSessionStatus,
+            setSessionDiagnostic,
+            clearApproval: jest.fn(),
+            sessions: {},
+          }),
+        } as unknown as typeof useChatStore,
+        routedExternalAgentId: "eac_1",
+        delegation: {
+          shouldDelegate: true,
+          targetAgentId: "eac_1",
+          matchedRuleId: "rule-1",
+          matchedRuleName: "auto",
+          filteredPrompt: "hello",
+        } as unknown as ExternalAgentTurnContext["delegation"],
+        turnRuntimeRef: {
+          kind: "host",
+          configId: "eac_1",
+          revision: "eacr_1",
+          lifecycleGeneration: 1,
+          name: "Remote Pi",
+        } as unknown as ExternalAgentTurnContext["turnRuntimeRef"],
+      })
 
-    try {
-      await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
-      expect(executeOnRemoteHostAgentMock).toHaveBeenCalledTimes(1)
-      expect(setSessionDiagnostic).toHaveBeenCalled()
-      // A9: once onStarted fired (Host accepted the turn), fallback must NOT replay onto built-in.
-      expect(ownedContinuation).not.toHaveBeenCalled()
-    } finally {
-      useExternalAgentStore.setState({ chatFailurePolicy: prevPolicy })
+      try {
+        await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
+        expect(ctx.recordStartedMode).toHaveBeenCalledTimes(1)
+        expect(executeOnRemoteHostAgentMock).toHaveBeenCalledTimes(1)
+        expect(executeOnRemoteHostAgentMock.mock.calls[0][1].workspaceCapture).toMatchObject({
+          userMessageId: ctx.userMsg.id,
+          assistantMessageId: expect.any(String),
+        })
+        if (reason === "failure") expect(setSessionDiagnostic).toHaveBeenCalled()
+        else {
+          const { commitMessageDelta } = await import("@/lib/db/messages")
+          expect(commitMessageDelta).toHaveBeenCalledWith(
+            "chat",
+            expect.objectContaining({
+              upserts: [
+                expect.objectContaining({
+                  id: ctx.userMsg.id,
+                  metadata: expect.objectContaining({
+                    turnAdmission: expect.objectContaining({
+                      state: "outcome_unknown",
+                      origin: { kind: "local" },
+                    }),
+                  }),
+                }),
+              ],
+            })
+          )
+        }
+        // A9: once onStarted fired (Host accepted the turn), fallback must NOT replay onto built-in.
+        expect(ownedContinuation).not.toHaveBeenCalled()
+      } finally {
+        useExternalAgentStore.setState({ chatFailurePolicy: prevPolicy })
+      }
     }
-  })
+  )
 })
 
 // ADR-0269 §4 (ADR-0248): a start this turn causes queues as the person's

@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/select"
 import { useMoveSessionWorkspace } from "@/hooks/workspace/use-move-session-workspace"
 import { useHostStateActionOffered } from "@/hooks/data/use-host-state-action-offered"
+import { readRemovalMarker } from "@/lib/workspace/workspace-removal"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { ChatSession } from "@cognia/agent-config-types"
 
@@ -40,7 +41,9 @@ export function SessionWorkspaceMove({ session }: SessionWorkspaceMoveProps) {
   // in still has to name itself: Radix renders an EMPTY trigger for a value
   // with no matching item, which read as "in no workspace at all".
   const options = projects.filter(
-    (project) => !project.isArchived || project.id === session.projectId
+    (project) =>
+      project.id === session.projectId ||
+      (!project.isArchived && !readRemovalMarker(project)?.done.includes("contents"))
   )
   const destinations = options.filter(
     (project) => !project.isArchived && project.id !== session.projectId

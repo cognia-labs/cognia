@@ -19,7 +19,7 @@
  * selection is about the messages on screen.
  */
 
-import { createContext, useCallback, useContext, useState } from "react"
+import { createContext, useCallback, useContext, useMemo, useState } from "react"
 
 import { useRangeSelection } from "@/hooks/ui/use-range-selection"
 
@@ -27,11 +27,12 @@ export interface UseTranscriptSelectionInput {
   /** The conversation this transcript shows. A change ends the mode. */
   sessionId: string | null | undefined
   /** Every message that can be ticked, in transcript order. */
-  selectableIds: readonly string[]
+  selectableIds: readonly string[] | (() => readonly string[])
 }
 
 export interface TranscriptSelection {
   active: boolean
+  selectableCount: number
   selected: ReadonlySet<string>
   isSelectable: (id: string) => boolean
   /** Tick or untick `id`, entering the mode if it was off. Shift extends a range. */
@@ -55,9 +56,14 @@ export function useTranscriptSelection({
   sessionId,
   selectableIds,
 }: UseTranscriptSelectionInput): TranscriptSelection {
-  const range = useRangeSelection(selectableIds)
-  const { handleClick, clear: clearRange, isSelected } = range
   const [active, setActive] = useState(false)
+  const ids = useMemo(
+    () => (typeof selectableIds === "function" ? (active ? selectableIds() : []) : selectableIds),
+    [active, selectableIds]
+  )
+  const selectable = useMemo(() => new Set(ids), [ids])
+  const range = useRangeSelection(ids)
+  const { handleClick, clear: clearRange, isSelected } = range
   const [boundSession, setBoundSession] = useState(sessionId)
 
   // A different conversation: the ticks belonged to the old one. Adjusted while
@@ -69,7 +75,13 @@ export function useTranscriptSelection({
     clearRange()
   }
 
-  const isSelectable = useCallback((id: string) => selectableIds.includes(id), [selectableIds])
+  const isSelectable = useCallback(
+    (id: string) =>
+      !active && typeof selectableIds === "function"
+        ? selectableIds().includes(id)
+        : selectable.has(id),
+    [active, selectable, selectableIds]
+  )
 
   const toggle = useCallback(
     (id: string, gesture?: { shiftKey?: boolean }) => {
@@ -114,6 +126,7 @@ export function useTranscriptSelection({
 
   return {
     active,
+    selectableCount: ids.length,
     selected: range.selected,
     isSelectable,
     toggle,

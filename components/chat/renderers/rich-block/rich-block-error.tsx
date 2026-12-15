@@ -9,6 +9,7 @@
 
 import { AlertTriangleIcon } from "lucide-react"
 import type { ReactNode } from "react"
+import { Surface } from "@/components/surface/surface"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
@@ -31,7 +32,7 @@ export function RichBlockError({
   className,
 }: RichBlockErrorProps) {
   return (
-    <div
+    <Surface
       role="alert"
       data-rich-block-error
       className={cn(
@@ -54,6 +55,6 @@ export function RichBlockError({
         ) : null}
       </div>
       {children ? <div className="mt-2">{children}</div> : null}
-    </div>
+    </Surface>
   )
 }

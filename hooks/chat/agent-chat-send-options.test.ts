@@ -52,6 +52,7 @@ jest.mock("@/lib/db/settings", () => ({
   ...jest.requireActual("@/lib/db/settings"),
   getSettings: jest.fn(),
 }))
+import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
 jest.mock("@/lib/agent/session-runtime-choice", () => ({
   ...jest.requireActual("@/lib/agent/session-runtime-choice"),
@@ -160,6 +161,7 @@ jest.mock("@/lib/goal/runtime", () => ({
 jest.mock("@/lib/loop/runtime", () => ({
   getLoopRuntime: () => ({ getActiveLoopForSession: async () => null }),
 }))
+jest.mock("@/lib/runtime/standalone-mode", () => ({ isStandaloneChatMode: jest.fn(() => false) }))
 // Read through a global: modules call `isTauri()` while this file is still importing.
 jest.mock("@/lib/tauri", () => ({
   isTauri: () => (globalThis as { __mockIsTauri?: boolean }).__mockIsTauri === true,
@@ -338,6 +340,24 @@ describe("prepareTranscriptRuntimeSend", () => {
       preparePersonalSteer("s1", undefined, { kind: "external", sessionId: "native" })
     ).resolves.toBe(true)
     expect(invalidateTranscriptRuntime).not.toHaveBeenCalled()
+  })
+
+  it("delivers gated history to pure Claude as user context without adding system instructions", async () => {
+    jest.mocked(getSession).mockResolvedValue({
+      id: "s1",
+      engineSession: { engine: "claude-agent-sdk", invalidated: true },
+    } as never)
+    jest
+      .mocked(listMessages)
+      .mockResolvedValue([
+        { id: "kept", role: "user", parts: [{ type: "text", text: "seed text" }] },
+      ])
+    const result = await prepareTranscriptRuntimeSend("s1", {
+      provider: "anthropic",
+      engineMode: "pure",
+    })
+    expect(result.initialConversation?.[0].content).toContain("seed text")
+    expect(result.appendSystemPrompt ?? "").not.toContain("seed text")
   })
 
   it("reconstructs protected native resumes from current canonical history even without an edit invalidation", async () => {
@@ -1315,6 +1335,14 @@ describe("Claude chat send-option seam", () => {
     ).not.toHaveProperty("executionRunId")
   })
 
+  it("passes the turn preparation signal to the option resolver", async () => {
+    const { signal } = new AbortController()
+    await buildSendOptions({ id: "s1" } as never, "search", undefined, undefined, undefined, {
+      signal,
+    })
+    expect(jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0].signal).toBe(signal)
+  })
+
   it("marks a turn typed in this chat pane as interactive, so it is offered the schedule tools", async () => {
     await buildSendOptions({ id: "s1" } as never, "remind me", undefined, undefined, undefined, {
       interactive: true,
@@ -1347,7 +1375,40 @@ describe("Claude chat send-option seam", () => {
     )
   })
 
-  it("names the Router + Fusion chat surface only for the run-creating caller in the desktop shell", async () => {
+  it("opts the standalone AI SDK engine into a local chat run only for the run-creating caller", async () => {
+    jest.mocked(sessionRuntimeRef).mockReturnValueOnce({ kind: "builtin", engine: "ai-sdk" })
+    jest.mocked(isStandaloneChatMode).mockReturnValueOnce(true)
+    await buildSendOptions({ id: "s1" } as never, "hello", undefined, undefined, undefined, {
+      routerFusionSurface: "chat",
+    })
+    expect(jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0]?.routerFusionSurface).toBe("chat")
+  })
+
+  it("passes direct project child routing to the standalone resolver with the admitted identity", async () => {
+    jest.mocked(sessionRuntimeRef).mockReturnValueOnce({ kind: "builtin", engine: "ai-sdk" })
+    jest.mocked(isStandaloneChatMode).mockReturnValueOnce(true)
+    await buildSendOptions(
+      { id: "thread", projectThread: { parentExecutionRunId: "parent" } } as never,
+      "hello",
+      undefined,
+      undefined,
+      undefined,
+      {
+        routerFusionSurface: "chat",
+        executionRunId: "child",
+        projectThreadPhase: "direct",
+      }
+    )
+    expect(resolveSendOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        routerFusionSurface: "chat",
+        executionIdentity: expect.objectContaining({ runId: "child" }),
+        projectThreadPhase: "direct",
+      })
+    )
+  })
+
+  it("keeps paired web sends out of the desktop chat ledger", async () => {
     const optIn = { routerFusionSurface: "chat" as const }
     await buildSendOptions({ id: "s1" } as never, "hello", undefined, undefined, undefined, optIn)
     expect(jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0]).not.toHaveProperty(
@@ -1421,6 +1482,27 @@ describe("Claude chat send-option seam", () => {
 
   describe("addressed-turn overrides", () => {
     const lastOptions = () => jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0]
+    it("suppresses the hidden session mode for a Codex engine", async () => {
+      const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
+      const agents = useExternalAgentStore.getState().agents
+      useExternalAgentStore.setState({
+        agents: { codex: { id: "codex", protocol: "codex-app-server" } as never },
+      })
+      try {
+        await buildSendOptions(
+          { id: "external-session" } as never,
+          "go",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { runtimeRef: { kind: "external", agentId: "codex" } }
+        )
+        expect(lastOptions()?.agentMode).toBeNull()
+      } finally {
+        useExternalAgentStore.setState({ agents })
+      }
+    })
     it("admits OAuth for @claude and builtin Squad overrides in an external session", async () => {
       jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "codex" })
       try {

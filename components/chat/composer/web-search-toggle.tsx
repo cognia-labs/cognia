@@ -124,13 +124,19 @@ export function WebSearchToggle({
     character,
     appSettings: settings,
   }).provider
+  const toolFilter = session?.toolFilter ?? character?.toolFilter ?? settings?.toolFilter
+  const surfaceNarrowed = Boolean(
+    character?.allowedTools?.length || (toolFilter?.mode === "allow" && toolFilter.tools?.length)
+  )
   const webAccess = resolveTurnWebAccess(
     {
       providerId,
+      engine: runtimeRef.kind === "builtin" ? runtimeRef.engine : undefined,
       standalone: isStandaloneChatMode(),
       externalRuntime: runtimeRef.kind !== "builtin",
       externalNativeSearch,
       externalNativeFetch: false,
+      surfaceNarrowed,
     },
     settings
   )

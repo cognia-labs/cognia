@@ -54,6 +54,32 @@ export interface EngineEntry {
  */
 export type ConversationRewind = "native" | "rebuild" | "transcript"
 
+/**
+ * Where a Claude Agent SDK message sits in its conversation, when it is an
+ * entry of the main chain. A subagent's entries live on its own side chain
+ * (`parent_tool_use_id`) and a replayed prompt is an old entry: neither is
+ * where the main conversation stands.
+ */
+export function mainChainEntryOf(message: unknown): EngineEntry | undefined {
+  const chain = message as {
+    uuid?: unknown
+    session_id?: unknown
+    parent_tool_use_id?: unknown
+    isReplay?: unknown
+  }
+  if (
+    typeof chain.uuid !== "string" ||
+    !chain.uuid ||
+    typeof chain.session_id !== "string" ||
+    !chain.session_id ||
+    chain.parent_tool_use_id ||
+    chain.isReplay === true
+  ) {
+    return undefined
+  }
+  return { sessionId: chain.session_id, entryId: chain.uuid }
+}
+
 /** The reply's recorded entry, when its engine recorded one. */
 export function engineEntryOf(message: Pick<UIMessage, "metadata">): EngineEntry | undefined {
   const entry = (message.metadata as { engineEntry?: unknown } | undefined)?.engineEntry

@@ -12,7 +12,7 @@ import {
 } from "@/stores/artifact/artifact-store"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 
-jest.mock("sonner", () => ({ toast: { success: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn() } }))
 // The global next-intl mock omits this non-React API; formatting is the library's boundary.
 jest.mock("next-intl", () => ({
   createTranslator: jest.fn(
@@ -186,6 +186,8 @@ import {
   isArtifactAutoCreateEnabled,
   isTeamSubSession,
 } from "./agent-chat-events"
+import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
+import { enqueueAgentChatEvent, type AgentChatEventQueueContext } from "./agent-chat-event-queue"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { useChatStore } from "@/stores/chat"
 import { recordSidecarConversation } from "@/lib/db/sessions"
@@ -196,6 +198,11 @@ import {
   drainProjectHistoryEvidence,
   recordProjectHistoryEvidence,
 } from "@/lib/chat/history-evidence-registry"
+
+const mockCapturePlanSnapshot = jest.fn()
+jest.mock("@/lib/agent/plan/agent-tool-capture", () => ({
+  applyPlanToolCalls: mockCapturePlanSnapshot,
+}))
 
 describe("connector ingress during chat streaming", () => {
   const sessionId = "inbound-stream"
@@ -220,6 +227,71 @@ describe("connector ingress during chat streaming", () => {
     mockPersistMessages.mockClear()
   })
   afterEach(() => useChatStore.getState().clear())
+
+  it("binds just the streaming reply when a text delta extends the tail", async () => {
+    const binding = jest.mocked(personalMarks.bindPersonalMessageChanges).mockClear()
+    const changed = { ...assistant, parts: [{ type: "text" as const, text: "partial reply" }] }
+    applySdkEventMock.mockReturnValueOnce({ messages: [inbound, changed], turnComplete: false })
+    const registry = new SessionCoalescingRegistry({
+      onCommit: jest.fn(),
+      onPersist: jest.fn(),
+      persistDelayMs: 0,
+    })
+    await handleEvent(
+      {
+        type: "event",
+        sessionId,
+        event: {
+          type: "stream_event",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: " reply" },
+          },
+        },
+      } as never,
+      { current: sessionId },
+      { current: [] },
+      { current: new Map() },
+      { current: new Map() },
+      { current: null },
+      { messagesMirrorRef: { current: new Map() }, registry, getExecutionHandle: () => undefined }
+    )
+    expect(binding).toHaveBeenCalledTimes(1)
+    expect(binding.mock.calls[0]?.slice(0, 2)).toEqual([[], [changed]])
+  })
+
+  it("never applies plan mutations from replayable assistant snapshots", async () => {
+    mockCapturePlanSnapshot.mockClear()
+    const registry = new SessionCoalescingRegistry({
+      onCommit: jest.fn(),
+      onPersist: jest.fn(),
+      persistDelayMs: 0,
+    })
+    const frame = {
+      type: "event",
+      sessionId,
+      event: {
+        type: "assistant",
+        message: {
+          content: [{ type: "tool_use", name: "update_plan", id: "t", input: { title: "edit" } }],
+        },
+      },
+    }
+    for (let i = 0; i < 3; i++) {
+      applySdkEventMock.mockReturnValueOnce({ messages: [inbound, assistant], turnComplete: false })
+      await handleEvent(
+        frame as never,
+        { current: sessionId },
+        { current: [] },
+        { current: new Map() },
+        { current: new Map() },
+        { current: null },
+        { messagesMirrorRef: { current: new Map() }, registry, getExecutionHandle: () => undefined }
+      )
+    }
+    expect(mockCapturePlanSnapshot).not.toHaveBeenCalled()
+  })
 
   it.each([true, false])(
     "pins Host attempt identity for sealed reply hooks (correlated=%s)",
@@ -277,6 +349,64 @@ describe("connector ingress during chat streaming", () => {
     }
   )
 
+  it("projects all original frames while reducing a queued text burst once after its leading token", async () => {
+    mockProjectSdkMessage.mockClear()
+    applySdkEventMock.mockImplementation(
+      jest.requireActual("@/lib/chat/sdk-message-adapter").applySdkEvent
+    )
+    const persist = jest.fn()
+    const registry = new SessionCoalescingRegistry({
+      onCommit: (id, messages) => useChatStore.getState().replaceSessionMessages(id, messages),
+      onPersist: persist,
+      persistDelayMs: 0,
+    })
+    const ctx: AgentChatEventQueueContext = {
+      activeRef: { current: sessionId },
+      messagesMirrorRef: { current: new Map() },
+      allowListRef: { current: [] },
+      asideContextDispatchRef: { current: new Map() },
+      pendingBranchTagRef: { current: new Map() },
+      pendingBranchOwnerRef: { current: new Map() },
+      sendRef: { current: null },
+      continueFromLeaseRef: { current: null },
+      eventQueuesRef: { current: new Map() },
+      getExecutionHandle: () => undefined,
+      registry,
+      transcriptFenceRef: { current: null },
+      silenceWatchdogRef: { current: null },
+    }
+    const frames = Array.from({ length: 100 }, (_, i) => ({
+      type: "stream_event" as const,
+      session_id: "sdk",
+      uuid: String(i),
+      parent_tool_use_id: null,
+      event: {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: String(i) },
+      },
+    }))
+    const original = frames.map((frame) => frame.event.delta.text)
+    try {
+      await Promise.all(
+        frames.map((event) => enqueueAgentChatEvent(ctx, { type: "event", sessionId, event }))
+      )
+      registry.get(sessionId).commit.flush()
+      expect(mockProjectSdkMessage.mock.calls.map(([, frame]) => frame)).toEqual(frames)
+      expect(frames.map((frame) => frame.event.delta.text)).toEqual(original)
+      const expected = "partial" + original.join("")
+      expect(useChatStore.getState().sessions[sessionId].messages.at(-1)?.parts[0]).toMatchObject({
+        text: expected,
+      })
+      expect(persist.mock.calls.at(-1)?.[1].at(-1).parts[0].text).toBe(expected)
+      expect(applySdkEventMock.mock.calls[0][1].event.delta.text).toBe("0")
+      expect(applySdkEventMock).toHaveBeenCalledTimes(2)
+    } finally {
+      applySdkEventMock.mockReset()
+      registry.clear()
+    }
+  })
+
   it("merges committed ingress into an older mirror before applying the next stream event", async () => {
     const mirror = { current: new Map([[sessionId, [assistant]]]) }
     const persist = jest.fn()
@@ -325,7 +455,11 @@ describe("connector ingress during chat streaming", () => {
         onPersist: jest.fn(),
         persistDelayMs: 0,
       })
+      const measured = jest.fn()
+      const unsubscribe = chatTurnPerformance.observeMeasured(measured)
       if (terminal === "result") {
+        chatTurnPerformance.begin(sessionId)
+        chatTurnPerformance.markFirstTextArrived(sessionId)
         applySdkEventMock.mockReturnValueOnce({ messages: [assistant], turnComplete: true })
       }
       try {
@@ -347,10 +481,15 @@ describe("connector ingress during chat streaming", () => {
           inbound,
           expect.objectContaining({ id: assistant.id }),
         ])
+        if (terminal === "result")
+          expect(measured).toHaveBeenCalledWith(
+            expect.objectContaining({ firstVisibleSkippedReason: "no-pane" })
+          )
         // Only streaming commits merge ingress; explicit replacement still clears it.
         useChatStore.getState().replaceSessionMessages(sessionId, [])
         expect(useChatStore.getState().sessions[sessionId].messages).toEqual([])
       } finally {
+        unsubscribe()
         registry.clear()
       }
     }
@@ -1445,6 +1584,24 @@ describe("sidecar log frames", () => {
     } as never)
   })
 
+  it("surfaces an SDK option warning and a lost transcript write without failing the turn", async () => {
+    await dispatch({ type: "sdk_option_warning", sessionId: "s1", message: "setting ignored" })
+    expect(toast.warning).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ description: "setting ignored" })
+    )
+    await dispatch({
+      type: "event",
+      sessionId: "s1",
+      event: { type: "system", subtype: "session_writes_lost" },
+    })
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ id: "sdk-history-s1" })
+    )
+    expect(useChatStore.getState().sessions.s1.status).toBe("streaming")
+  })
+
   it("never turns a log frame into a session failure on its own", async () => {
     // The whole reason these frames were dropped: a warning mid-turn is not the
     // turn's outcome, and rendering it would fail a turn that goes on to work.
@@ -1811,6 +1968,42 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
     expect(assistantRun()).not.toHaveProperty("routerFusion")
     expect(mockRecordResultUsage).toHaveBeenCalledTimes(1)
     expect(mockRecordResultUsage.mock.calls[0][0]).not.toHaveProperty("ledger")
+  })
+
+  it("seals the submitted mode even if the session changes", async () => {
+    seed({
+      provider: "anthropic",
+      model: "sonnet",
+      execution: {
+        composition: {
+          presetId: "selected",
+          presetName: "My mode",
+          presetIcon: "Eye",
+          toolPresentation: "native",
+          warnings: [{ reason: "presentation-unavailable", requested: "code", applied: "native" }],
+        },
+      },
+    })
+    resultTurn()
+    await dispatch({ type: "event", sessionId: "rf", event: { type: "result" } })
+    expect(assistantRun()?.agent).toMatchObject({
+      presetId: "selected",
+      name: "My mode",
+      icon: "Eye",
+      toolPresentation: "native",
+      warnings: [{ reason: "presentation-unavailable", requested: "code", applied: "native" }],
+    })
+  })
+
+  it("settles a stopped turn as interrupted", async () => {
+    seed({})
+    const setStatus = jest.spyOn(useChatStore.getState(), "setSessionStatus")
+    try {
+      await dispatch({ type: "session_ended", sessionId: "rf", interrupted: true })
+      expect(setStatus).toHaveBeenCalledWith("rf", "idle", { turnOutcome: "interrupted" })
+    } finally {
+      setStatus.mockRestore()
+    }
   })
 
   it("leaves a turn a headless caller claimed to that caller's own usage row", async () => {

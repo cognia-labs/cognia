@@ -20,6 +20,7 @@
  */
 
 import { Loader2Icon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { useTranslations } from "next-intl"
 
 export function PaneSwitchingIndicator() {
@@ -40,13 +41,13 @@ export function PaneSwitchingIndicator() {
 export function HistoryWaitStrip() {
   const t = useTranslations("chat.history")
   return (
-    <div
+    <Surface
       role="status"
       className="flex items-center gap-1.5 rounded-t-[var(--run-strip-radius,0.625rem)] border border-b-0 border-border/60 bg-muted/45 px-2.5 py-1 text-xs text-muted-foreground backdrop-blur-sm"
       data-testid="history-wait-strip"
     >
       <Loader2Icon className="size-3 shrink-0 animate-spin" aria-hidden />
       <span className="min-w-0 truncate">{t("sendWaiting")}</span>
-    </div>
+    </Surface>
   )
 }

@@ -200,6 +200,8 @@ function GenericBottomToolbar({
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const runtimeRef = useRuntimeRefForSession(session?.id)
   const engineMode = useThreadEngineMode(session, runtimeRef)
+  const engineLane = runtimeRef.kind === "builtin" ? runtimeRef.engine : "codex-app-server"
+  const officialEngine = engineMode !== null && engineLane !== "ai-sdk"
   const projectActions = useThreadProjectActions(session)
   // Live, not derived from the `session` prop: binding a Squad has to change
   // this row in the same tick the chip changes, and the prop's freshness is
@@ -341,7 +343,7 @@ function GenericBottomToolbar({
       />
     )
 
-  // Agent Mode composes the preset the Claude SDK runtime runs under; it is
+  // Agent Mode composes the preset the built-in runtime runs under. It is
   // meaningless for an external CLI agent, which brings its own.
   //
   // Scoped to THIS session (ADR-0117). The chip it replaced wrote the app-wide
@@ -366,9 +368,13 @@ function GenericBottomToolbar({
   // is engine, model, effort and permission, and the send resolver ignores the
   // session's composition there. A bound Squad still shows it, for the reason
   // above.
+  const offersComposition =
+    onBuiltinRuntime && !officialEngine && (session || runtimeRef.engine !== "claude-agent-sdk")
   const modeChip = (inMenu: boolean) =>
-    (onBuiltinRuntime && !engineMode) || executor.squadId ? (
+    offersComposition || executor.squadId ? (
       <CompositionChip
+        executorOnly={!offersComposition}
+        sessionPermission={session?.permissionMode}
         sessionId={session?.id}
         disabled={isStreaming}
         layout={inMenu ? "combined" : "split"}
@@ -543,16 +549,17 @@ function GenericBottomToolbar({
   // presets; wears the glyph until one is actually active. Not offered on an
   // official engine (ADR-0268 §9), which runs on its own prompt.
   const presetControl =
-    session && !engineMode ? (
+    session && !officialEngine ? (
       <ComposerPresetChip session={session} disabled={isStreaming} className={TOOLBAR_CHIP} />
     ) : null
 
-  // How the thread runs its official engine (ADR-0268 §2): an occasional
+  // How the thread runs its engine (ADR-0268 §2): an occasional
   // choice, so it lives in the More menu only, which it keeps available at
   // every width. Absent on a lane without engine modes.
   const engineModeControl =
     session && engineMode ? (
       <ThreadEngineModeControl
+        lane={engineLane}
         sessionId={session.id}
         mode={engineMode}
         disabled={isStreaming}

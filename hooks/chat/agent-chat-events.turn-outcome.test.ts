@@ -8,6 +8,8 @@ import {
   startSpan,
   type AgentTraceSpan,
 } from "@cognia/agent-trace"
+import { spanToLogEntry } from "@cognia/agent-trace/span-to-log-entry"
+import { createAgentTraceTransport } from "@/lib/logging/transports/agent-trace-transport"
 import type { AgentPlan } from "@/types/agent/plan"
 import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
 import { handleEvent } from "@/hooks/chat/agent-chat-events"
@@ -274,6 +276,44 @@ function openTracedTurn(options: Record<string, unknown> = {}) {
 
 describe("trace settlement", () => {
   afterEach(() => __resetAgentTraceEmitterForTesting())
+
+  it.each([false, true])(
+    "projects a finished turn answer according to captureContent=%s",
+    async (captureContent) => {
+      const { handle, registry } = setup()
+      const { spans, root } = openTracedTurn()
+      const stored: AgentTraceSpan[] = []
+      const transport = createAgentTraceTransport({
+        captureContent,
+        flushInterval: 0,
+        writer: async (rows) => {
+          stored.push(...rows)
+        },
+      })
+      try {
+        await handle({
+          type: "event",
+          sessionId,
+          turnId,
+          event: {
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            terminal_reason: "completed",
+          },
+        } as unknown as ClaudeEvent)
+        const span = spans.find((span) => span.spanId === root.spanId)!
+        transport.log(spanToLogEntry(span))
+        await transport.flush()
+        expect(stored[0].status).toBe("ok")
+        expect(stored[0].outputPreview).toBe(
+          captureContent ? "Only one row was checked." : undefined
+        )
+      } finally {
+        registry.clear()
+      }
+    }
+  )
 
   it("a step ceiling ends its trace root as an error that keeps the usage (F03)", async () => {
     const { handle, registry } = setup()

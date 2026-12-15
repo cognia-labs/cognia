@@ -10,7 +10,7 @@
  * the follow-up the steer lane exists to accept.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/slash-commands/custom", () => ({
   loadCustomSlashCommands: jest.fn(async () => []),
@@ -42,7 +42,6 @@ import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
 import { useChatStore, type ChatStatus } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 const adapter: DataAdapter = {
@@ -109,12 +108,10 @@ function setStatus(status: ChatStatus): void {
 jest.setTimeout(30_000)
 
 // Cold-open Dexie can exceed the default 5s hook budget on the first test.
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   useChatStore.getState().clear()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
 }, 30_000)
 
 afterEach(() => {

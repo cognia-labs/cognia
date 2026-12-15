@@ -431,7 +431,7 @@ describe("SpeechInput recognizer lifecycle", () => {
           {...next}
         />
       )
-    return { onListeningChange, onTranscriptionChange, rerender }
+    return { onListeningChange, onTranscriptionChange, rerender, unmount: view.unmount }
   }
 
   it("resets listening when the language changes mid-dictation, so the next click starts", async () => {
@@ -473,7 +473,7 @@ describe("SpeechInput recognizer lifecycle", () => {
     expect(onTranscriptionChange).toHaveBeenCalledWith("fresh words")
   })
 
-  it("discards a recording stopped by a disable instead of transcribing it", async () => {
+  it.each(["disable", "unmount"])("discards a recording stopped by %s", async (reason) => {
     delete win.SpeechRecognition
     const track = { stop: jest.fn() }
     const stream = { getTracks: () => [track] }
@@ -503,16 +503,20 @@ describe("SpeechInput recognizer lifecycle", () => {
     win.MediaRecorder = FakeRecorder
     const onAudioRecorded = jest.fn(async () => "transcript")
     const user = userEvent.setup()
-    const { onListeningChange, onTranscriptionChange, rerender } = renderInput({ onAudioRecorded })
+    const { onListeningChange, onTranscriptionChange, rerender, unmount } = renderInput({
+      onAudioRecorded,
+    })
     await user.click(screen.getByRole("button"))
     expect(FakeRecorder.last?.state).toBe("recording")
 
-    await act(async () => rerender({ disabled: true }))
+    if (reason === "unmount") unmount()
+    else await act(async () => rerender({ disabled: true }))
     expect(FakeRecorder.last?.state).toBe("inactive")
     expect(track.stop).toHaveBeenCalled()
     expect(onAudioRecorded).not.toHaveBeenCalled()
     expect(onTranscriptionChange).not.toHaveBeenCalled()
-    expect(onListeningChange).toHaveBeenLastCalledWith(false)
+    if (reason === "disable") expect(onListeningChange).toHaveBeenLastCalledWith(false)
+    else expect(onListeningChange).toHaveBeenCalledTimes(1)
     delete (navigator as unknown as Record<string, unknown>).mediaDevices
   })
 

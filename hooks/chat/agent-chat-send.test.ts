@@ -1,5 +1,16 @@
 import { useChatStore } from "@/stores/chat/chat-store"
+import { makeUserMessage } from "@/lib/chat/sdk-message-adapter"
+import { tagEditSibling } from "@/lib/chat/branch-regen"
+import { endSpan } from "@cognia/agent-trace/emitter"
+import { candidateFromSpan } from "@/lib/logging/transports/eval-online-transport"
+import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
+import type { SendOptions } from "@cognia/agent-config-types"
 import {
+  turnVerificationTarget,
+  turnModeUsageRecorder,
+  startChatRetrySpan,
+  standaloneInputHistory,
+  chatResolutionPhase,
   runChatSend,
   isRemoteWorkspaceTurn,
   pinnedLocalTurnCwd,
@@ -7,6 +18,84 @@ import {
   squadStartRefusal,
   type AgentChatSendContext,
 } from "./agent-chat-send"
+
+it("retains chat accounting for an admitted direct project child without rerouting to a panel", () => {
+  expect(
+    chatResolutionPhase({
+      executionRunId: "child",
+      deferred: true,
+      localThread: true,
+      chatRouting: true,
+    })
+  ).toEqual({
+    deferExecutionRun: true,
+    projectThreadPhase: "preflight",
+    routerFusionSurface: "chat",
+  })
+  expect(
+    chatResolutionPhase({
+      executionRunId: "child",
+      deferred: false,
+      localThread: true,
+      chatRouting: true,
+    })
+  ).toEqual({
+    executionRunId: "child",
+    projectThreadPhase: "direct",
+    routerFusionSurface: "chat",
+  })
+  expect(
+    chatResolutionPhase({
+      executionRunId: "child",
+      deferred: false,
+      localThread: true,
+      chatRouting: false,
+    })
+  ).not.toHaveProperty("routerFusionSurface")
+  expect(
+    chatResolutionPhase({
+      executionRunId: "normal",
+      deferred: true,
+      localThread: false,
+      chatRouting: true,
+    })
+  ).toEqual({
+    deferExecutionRun: true,
+    routerFusionSurface: "chat",
+  })
+})
+
+describe("standalone request history", () => {
+  const question = makeUserMessage("question", "q")
+  const reply = { ...makeUserMessage("old answer", "a"), role: "assistant" as const }
+  const next = makeUserMessage("next", "next")
+  it("regenerates at the selected question without sending the old answer", () => {
+    const rows = [question, reply]
+    expect(
+      standaloneInputHistory(rows, {}, next, {
+        skipUserAppend: true,
+        regenerateBranch: { anchorId: "q" },
+      })
+    ).toEqual([question])
+    expect(rows).toHaveLength(2)
+  })
+  it("sends only the selected edit and its own tail", () => {
+    const { merged, groupId } = tagEditSibling([question, reply], 0)
+    const edit = { ...next, metadata: { branchGroupId: groupId, branchIndex: 1 } }
+    expect(standaloneInputHistory([...merged, edit], { [groupId]: edit.id }, edit)).toEqual([edit])
+  })
+  it("includes transient goal instructions once and never duplicates a drained steer", () => {
+    const rows = [question, reply]
+    expect(standaloneInputHistory(rows, {}, next, { skipUserAppend: true })).toEqual([
+      ...rows,
+      next,
+    ])
+    expect(standaloneInputHistory([...rows, next], {}, next, { steerDrain: true })).toEqual([
+      ...rows,
+      next,
+    ])
+  })
+})
 
 function context(overrides: Partial<AgentChatSendContext> = {}) {
   return {
@@ -31,13 +120,15 @@ it("refuses without a session and says so in the chat", async () => {
 })
 
 it("refuses an empty turn before anything reaches the transcript", async () => {
-  const ctx = context()
+  const attempts = new Map<string, Map<string, number>>()
+  const ctx = context({ skillAttemptByTurnRef: { current: attempts } })
   await expect(runChatSend(ctx, "   ", undefined, { sessionId: "chat" })).resolves.toBe(false)
   await expect(runChatSend(ctx, [], undefined, { sessionId: "chat" })).resolves.toBe(false)
   await expect(
     runChatSend(ctx, "", undefined, { sessionId: "chat", throwOnError: true })
   ).rejects.toThrow("empty_chat_turn")
   expect(ctx.refuseCapturedTurn).not.toHaveBeenCalled()
+  expect(attempts.size).toBe(0)
 })
 
 it("rejects a turn while another surface holds the session's turn", async () => {
@@ -46,6 +137,56 @@ it("rejects a turn while another surface holds the session's turn", async () => 
     "session_turn_busy"
   )
   expect(ctx.refuseCapturedTurn).toHaveBeenCalledWith("chat")
+})
+
+it("matches chat retries to their project and actual provider in online evaluation", () => {
+  const retry = startChatRetrySpan(
+    "session",
+    { projectId: "project" },
+    { provider: "openai", model: "m" }
+  )
+  const span = endSpan(retry.spanId)!
+  expect(candidateFromSpan(span)).toMatchObject({
+    projectId: "project",
+    tags: expect.arrayContaining(["surface:chat", "provider:openai"]),
+  })
+})
+
+it("keeps verification when only the digest failed and binds the final leased directory", () => {
+  const selection = { presetId: "standard", orchestration: "verified-fresh-agent" as const }
+  const session = { id: "s", composition: selection }
+  const opts = { cwd: "/leased", execution: { compositionUnavailable: true } } as SendOptions
+  expect(turnVerificationTarget(opts, null, session, "/source")).toEqual({ cwd: "/leased" })
+  expect(
+    turnVerificationTarget(opts, { ...selection, orchestration: "direct" }, session, "/source")
+  ).toBeNull()
+  // Official engines that hide a stored composition never resolve it.
+  expect(turnVerificationTarget({}, null, session, "/source")).toBeNull()
+  const explicit = {
+    execution: { composition: { orchestration: "verified-fresh-agent" } },
+  } as SendOptions
+  expect(turnVerificationTarget(explicit, null, session, "/source")).toEqual({ cwd: "/source" })
+})
+
+it("counts the accepted custom mode once per send and skips replay or hidden modes", () => {
+  const usage = jest
+    .spyOn(useCustomModeStore.getState(), "recordModeUsage")
+    .mockImplementation(() => {})
+  const opts = {
+    execution: { composition: { presetId: "mine", presetSource: "custom" } },
+  } as SendOptions
+  try {
+    const record = turnModeUsageRecorder(opts, false)
+    expect(usage).not.toHaveBeenCalled()
+    record?.()
+    record?.()
+    turnModeUsageRecorder(opts, true)?.()
+    turnModeUsageRecorder({}, false)?.()
+    expect(usage).toHaveBeenCalledTimes(1)
+    expect(usage).toHaveBeenCalledWith("mine")
+  } finally {
+    usage.mockRestore()
+  }
 })
 
 describe("a turn in a lightweight SSH workspace", () => {

@@ -31,6 +31,7 @@
 
 import { stagedRemoteDocument } from "@/lib/chat/attachments/remote-document"
 import { openAttachedDocument } from "@/lib/artifacts/open-chat-document"
+import { Surface } from "@/components/surface/surface"
 import { KeptCopySourceBadge } from "@/components/chat/message-parts/kept-copy-source-badge"
 import { useKeptCopySource } from "@/hooks/chat/use-remote-doc-kept-copy-source"
 import { parseRemoteDocumentProvenance } from "@/lib/docs-providers/document-provenance"
@@ -495,7 +496,9 @@ function SortableChip({
           onRemove={onRemove}
           className={cn(
             "rounded-xl border border-transparent bg-muted/50 transition-colors",
-            isDocument ? "bg-card shadow-xs hover:border-foreground/20" : "bg-muted/40",
+            isDocument
+              ? "bg-card shadow-(--elevation-1) hover:border-foreground/20"
+              : "bg-muted/40",
             state?.status === "rejected" && "border-destructive/60 bg-destructive/5"
           )}
           // Documents share the compact context-card height; media keeps its
@@ -536,9 +539,12 @@ function SortableChip({
           {extracting && isImage ? <ScanSweep /> : null}
           {extracting && isVideo ? <VideoProgressBar fraction={state?.video?.progress} /> : null}
           {isDocument ? null : (
-            <div className="absolute bottom-1.5 left-1.5 flex max-w-[calc(100%-12px)] items-center rounded-pill bg-background/90 px-1.5 py-0.5 shadow-xs ring-1 ring-border/60 backdrop-blur-sm empty:hidden">
+            <Surface
+              layer="overlay"
+              className="absolute bottom-1.5 left-1.5 flex max-w-[calc(100%-12px)] items-center rounded-pill bg-background/90 px-1.5 py-0.5 shadow-(--elevation-1) ring-1 ring-border/60 backdrop-blur-sm empty:hidden"
+            >
               <StatusBadge state={state} isImage={isImage} t={t} />
-            </div>
+            </Surface>
           )}
           {parseRemoteDocumentProvenance(state?.remoteDocument) ? (
             <button
@@ -558,7 +564,7 @@ function SortableChip({
             label={t("removeAria", { filename: displayName })}
             // Visible without hover, like the old chips: touch devices have no
             // hover to reveal an opacity-0 button with.
-            className="touch-hit top-1 right-1 size-5 bg-background/90 opacity-80 shadow-xs ring-1 ring-border/60 transition-opacity hover:opacity-100 [&>svg]:size-2.5"
+            className="touch-hit top-1 right-1 size-5 bg-background/90 opacity-80 shadow-(--elevation-1) ring-1 ring-border/60 transition-opacity hover:opacity-100 [&>svg]:size-2.5"
           />
         </Attachment>
         <KeptCopySourceBadge status={source.status} />

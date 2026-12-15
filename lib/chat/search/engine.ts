@@ -135,6 +135,8 @@ export interface ChatSearchQuery {
 }
 
 export interface ChatSearchDeps {
+  /** Cancels this local search without discarding a shared resident load. */
+  signal?: AbortSignal
   loadCorpus: () => Promise<Corpus>
   scanOlder: (
     before: number | ChatSearchBoundary,
@@ -148,7 +150,7 @@ export interface ChatSearchDeps {
    * anything still sitting in the idle indexer's dirty queue. Supplied by the
    * hook layer from the chat store, so this module stays store-free.
    */
-  pendingRows: () => readonly ChatSearchTextRow[]
+  pendingRows: (indexed?: boolean) => readonly ChatSearchTextRow[]
 }
 
 /** Lazily-built resident corpus, pinned to the active database scope. */
@@ -406,16 +408,6 @@ function dedupeBranchCopies<T extends { sessionId: string; role: string; text: s
 }
 
 /** Hits from rows the indexer has not written yet. */
-function pendingHits(rows: readonly ChatSearchTextRow[], needle: string): CorpusHit[] {
-  const hits: CorpusHit[] = []
-  for (const row of rows) {
-    const occurrences = findOccurrences(row.text.toLowerCase(), needle)
-    if (occurrences.length === 0) continue
-    hits.push({ row, at: occurrences[0], count: occurrences.length })
-  }
-  return hits
-}
-
 /**
  * Search the chat history.
  *
@@ -442,12 +434,15 @@ export async function searchChatHistory(
   overrides: Partial<ChatSearchDeps> & ScoreOptions = {}
 ): Promise<ChatSearchOutcome> {
   const deps = { ...defaultDeps(), ...overrides }
+  const { signal } = deps
+  signal?.throwIfAborted()
   const needle = query.trim().toLowerCase()
   if (!needle || limit <= 0) {
     return { results: [], moreOlderHistory: false, indexIncomplete: false }
   }
 
   const indexIncomplete = !(await deps.isIndexComplete())
+  signal?.throwIfAborted()
   const effectiveArchivedFilter: ChatSearchArchiveFilter =
     archivedFilter ?? (includeArchived ? "all" : "active")
   const roleSet = roles && roles.length > 0 ? new Set(roles) : null
@@ -473,6 +468,7 @@ export async function searchChatHistory(
   }
 
   const corpus = await deps.loadCorpus()
+  signal?.throwIfAborted()
   const seen = new Set<string>()
   const sessions = new Map<string, ChatSession>()
   const missingSessionIds = new Set<string>()
@@ -532,6 +528,7 @@ export async function searchChatHistory(
 
     if (unknownIds.length > 0) {
       const fetched = await deps.getSessions(unknownIds)
+      signal?.throwIfAborted()
       const newlyLoaded: ChatSession[] = []
       const fetchedIds = new Set<string>()
       for (const row of fetched) {
@@ -568,6 +565,7 @@ export async function searchChatHistory(
       }
       if (parentLookupIds.size > 0) {
         const fetchedParents = await deps.getSessions([...parentLookupIds])
+        signal?.throwIfAborted()
         const loadedParents = new Set<string>()
         for (const parent of fetchedParents) {
           if (parent) {
@@ -609,13 +607,16 @@ export async function searchChatHistory(
   // 1. Pending rows first: the message that just streamed in is the one a user
   // is most likely searching for, and it is the one not yet in the corpus.
   const initialPending: CorpusHit[] = []
-  for (const hit of pendingHits(deps.pendingRows(), needle)) {
-    if (seen.has(hit.row.messageId)) continue
-    seen.add(hit.row.messageId)
-    if (!matchesRowFilters(hit.row)) continue
-    initialPending.push(hit)
+  for (const row of deps.pendingRows(!indexIncomplete)) {
+    // Even a non-matching edit shadows its previous text in the corpus.
+    if (seen.has(row.messageId)) continue
+    seen.add(row.messageId)
+    if (!matchesRowFilters(row)) continue
+    const matches = findOccurrences(row.text.toLowerCase(), needle)
+    if (matches.length) initialPending.push({ row, at: matches[0], count: matches.length })
   }
   await evaluateBatch(initialPending)
+  signal?.throwIfAborted()
 
   // 2. Resident corpus, filtered and collapsed incrementally so ineligible
   // sessions or one chatty conversation cannot crowd out older eligible hits.
@@ -639,6 +640,7 @@ export async function searchChatHistory(
           resume
         )
         await evaluateBatch(batch)
+        signal?.throwIfAborted()
         if (!scan.stoppedEarly || !scan.next) break
         resume = scan.next
         if (qualifiedCount() >= targetQualified) {
@@ -676,7 +678,11 @@ export async function searchChatHistory(
       const batch: CorpusHit[] = []
       let pausedEarly = false
       let lastVisited: ChatSearchBoundary | null = null
+      signal?.throwIfAborted()
       await deps.scanOlder(diskCursor, (row) => {
+        // A miss can span every page. Stop the visitor as soon as the
+        // current page arrives, before asking IndexedDB for another one.
+        if (signal?.aborted) return false
         lastVisited = { createdAt: row.createdAt, messageId: row.messageId }
         if (seen.has(row.messageId)) return true
         seen.add(row.messageId)
@@ -692,6 +698,7 @@ export async function searchChatHistory(
         }
         return true
       })
+      signal?.throwIfAborted()
       await evaluateBatch(batch)
       if (!pausedEarly) break
       if (qualifiedCount() >= targetQualified) {
@@ -748,6 +755,7 @@ export async function searchChatHistory(
   })
 
   const roots = await resolveRoots(sessions, deps.getSessions)
+  signal?.throwIfAborted()
 
   // Dedupe before projecting to results: the fold needs the full text, and
   // building snippets for rows about to be discarded is wasted work.

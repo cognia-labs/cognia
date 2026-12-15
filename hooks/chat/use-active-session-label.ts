@@ -1,7 +1,7 @@
 "use client"
 
 import { useLiveQuery } from "dexie-react-hooks"
-import { getCharacter } from "@/lib/db/characters"
+import { resolveCharacterById } from "@/lib/db/characters"
 import { getSession } from "@/lib/db/sessions"
 import { useChatStore } from "@/stores/chat/chat-store"
 import type { Character, ChatSession } from "@cognia/agent-config-types"
@@ -36,7 +36,8 @@ export function useActiveSessionLabel(): ActiveSessionLabel {
     [activeSessionId]
   )
   const character = useLiveQuery(
-    () => (session?.characterId ? getCharacter(session.characterId) : Promise.resolve(undefined)),
+    () =>
+      session?.characterId ? resolveCharacterById(session.characterId) : Promise.resolve(undefined),
     [session?.characterId]
   )
   const label = character?.name ?? session?.title ?? null

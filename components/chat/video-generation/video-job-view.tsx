@@ -14,6 +14,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { ClapperboardIcon, ImageIcon, RefreshCwIcon, RotateCcwIcon, XIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -131,7 +132,7 @@ export function VideoJobCard({
     })
 
   return (
-    <div
+    <Surface
       data-testid="video-job-card"
       data-status={row.status}
       className="my-1 space-y-2 rounded-md border border-transparent bg-muted/50 p-3 text-xs"
@@ -213,7 +214,7 @@ export function VideoJobCard({
       )}
 
       {actionError && <p className="text-destructive">{actionError}</p>}
-    </div>
+    </Surface>
   )
 }
 

@@ -38,15 +38,10 @@ import { supportsHostFeatureOperation } from "@/lib/platform/host-feature-manife
 export const HOST_SESSION_CREATE_WAIT_MS = 5_000
 
 /**
- * Refusals that mean the Host already has this conversation. Only a redelivery
- * of our own create can produce one, so it is the success it looks like.
+ * An existing row is enough for an ordinary chat, but says nothing about
+ * whether the Host accepted a particular checkout or execution environment.
  */
 const ALREADY_ON_HOST = new Set(["host_state_session_exists"])
-/** Refusals an older Host returns when it does not know `seed.execution`. */
-const UNSUPPORTED_EXECUTION_SEED = new Set([
-  "host_state_invalid_action",
-  "host_state_invalid_submit_request",
-])
 
 export class HostSessionRefusedError extends Error {
   readonly code: string
@@ -71,7 +66,8 @@ function activeHostAcceptsExecutionSeed(): boolean {
   // Check the cross-platform runtime snapshot first: mobile companion shells
   // publish negotiated operations here (their desktop remote-host store is
   // empty), and offline desktops preserve `host.operations` here as well (F2).
-  const snapshotHost = getRuntimeSnapshot().host
+  const { target, host: snapshotHost } = getRuntimeSnapshot()
+  if (target?.kind === "standalone") return true
   if (snapshotHost?.compatible === true) {
     return snapshotHost.operations.includes(HOST_STATE_SESSION_EXECUTION_SEED_OPERATION)
   }
@@ -84,14 +80,15 @@ function activeHostAcceptsExecutionSeed(): boolean {
     )
   }
   // When neither runtime snapshot nor desktop manifest has observed a Host yet,
-  // allow sending `execution` and rely on the online retry fallback.
+  // send the requested placement intact and respect the Host response.
   return true
 }
 
 function sessionExecutionSeed(
   context: ChatSession["executionContext"]
 ): HostStateSessionExecutionSeed | undefined {
-  if (!context) return undefined
+  // A scratch workspace is portable per device. It names no Host checkout.
+  if (!context || context.workspaceBinding?.kind === "managed") return undefined
   const location = context.location
   if (location !== "local" && location !== "managedWorktree") return undefined
   const base: HostStateSessionBaseSeed | undefined =
@@ -140,49 +137,31 @@ export async function createSessionOnPairedHost(
   const enqueue = deps.enqueue ?? queue!.enqueueHostStateIntentIfAvailable
   const awaitSettlement = deps.awaitSettlement ?? queue!.awaitHostStateIntentSettlement
   const title = options.title?.trim()
-  const rawSeed = hostSessionSeed(session)
-  const acceptsExecution = (deps.supportsExecutionSeed ?? activeHostAcceptsExecutionSeed)()
-  const seed: HostStateSessionSeed | undefined = (() => {
-    if (!rawSeed?.execution || acceptsExecution) return rawSeed
-    const { execution: _dropped, ...legacySeed } = rawSeed
-    return Object.keys(legacySeed).length > 0 ? legacySeed : undefined
-  })()
-  const submit = async (wireSeed: HostStateSessionSeed | undefined) => {
-    const row = await enqueue({
-      sessionId: session.id,
-      action: {
-        kind: "session.create",
-        ...(title ? { title } : {}),
-        ...(wireSeed ? { seed: wireSeed } : {}),
-      },
-    })
-    if (!row) return null
-    return awaitSettlement(row.id, {
-      timeoutMs: deps.timeoutMs ?? HOST_SESSION_CREATE_WAIT_MS,
-    })
+  const seed = hostSessionSeed(session)
+  // A checkout selection changes where tools write. Sending an unplaced
+  // create after refusal would bind the same conversation to another tree.
+  if (seed?.execution && !(deps.supportsExecutionSeed ?? activeHostAcceptsExecutionSeed)()) {
+    throw new HostSessionRefusedError("host_state_execution_unsupported")
   }
-  let settlement = await submit(seed)
-  if (!settlement) return "local"
-  // Backwards compatibility with un-upgraded Hosts whose closed `isSessionSeed`
-  // rejects the newer `execution` field: retry once without `execution` so
-  // new-chat creation still succeeds while mobile preserves local context.
-  if (
-    settlement.outcome === "rejected" &&
-    seed?.execution &&
-    UNSUPPORTED_EXECUTION_SEED.has(settlement.code)
-  ) {
-    const { execution: _dropped, ...legacySeed } = seed
-    const retrySeed = Object.keys(legacySeed).length > 0 ? legacySeed : undefined
-    settlement = await submit(retrySeed)
-    if (!settlement) return "local"
-  }
+  const row = await enqueue({
+    sessionId: session.id,
+    action: {
+      kind: "session.create",
+      ...(title ? { title } : {}),
+      ...(seed ? { seed } : {}),
+    },
+  })
+  if (!row) return "local"
+  const settlement = await awaitSettlement(row.id, {
+    timeoutMs: deps.timeoutMs ?? HOST_SESSION_CREATE_WAIT_MS,
+  })
   switch (settlement.outcome) {
     case "applied":
       return "host"
     case "pending":
       return "pending"
     case "rejected":
-      if (ALREADY_ON_HOST.has(settlement.code)) return "host"
+      if (!seed?.execution && ALREADY_ON_HOST.has(settlement.code)) return "host"
       throw new HostSessionRefusedError(settlement.code)
   }
 }

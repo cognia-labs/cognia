@@ -75,3 +75,17 @@ describe("SessionNoticeMarker", () => {
     expect(screen.getByText(/hostRestarted\.detail/)).toBeInTheDocument()
   })
 })
+
+it("renders pruning as a localized status with approximate savings", () => {
+  render(
+    <SessionNoticeMarker
+      message={notice({
+        variant: "context-pruned",
+        prunedCount: 2,
+        estTokensBefore: 3000,
+        estTokensAfter: 1200,
+      })}
+    />
+  )
+  expect(screen.getByRole("status")).toHaveTextContent(/contextPruned.*3000.*1200.*60/)
+})

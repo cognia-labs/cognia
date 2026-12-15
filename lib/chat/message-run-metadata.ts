@@ -34,6 +34,9 @@ export interface MessageRunMetadata {
    */
   agent?: {
     presetId?: string
+    unavailable?: boolean
+    toolPresentation?: import("@cognia/agent-config-types/agent-composition").ToolPresentationMode
+    warnings?: import("@cognia/agent-config-types/agent-composition").AgentCompositionWarning[]
     name?: string
     icon?: string
   }

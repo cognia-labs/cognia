@@ -11,6 +11,7 @@ import {
   clearAllHistoryPreviews,
   getHistoryPreview,
   waitForFullHistory,
+  whenFullHistory,
 } from "@/lib/chat/history-preview"
 import { clearPaneRowCache } from "@/lib/chat/pane-row-cache"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
@@ -56,8 +57,20 @@ const commitMessageDeltaMock = jest.fn().mockResolvedValue(undefined)
 const repairEndedTurnToolPartsMock = jest.fn().mockResolvedValue(0)
 jest.mock("@/lib/db/messages", () => ({
   listMessages: (id: string) => listMessagesMock(id),
-  countMessages: (id: string) => countMessagesMock(id),
-  listRecentMessages: (id: string, limit: number) => listRecentMessagesMock(id, limit),
+  listColdHistory: async (
+    id: string,
+    preview: (tail: unknown[], total: number) => void,
+    isCurrent: () => boolean
+  ) => {
+    const total = await countMessagesMock(id)
+    if (!isCurrent()) return
+    if (total > HISTORY_PREVIEW_MIN_TOTAL) {
+      const tail = await listRecentMessagesMock(id, HISTORY_PREVIEW_TAIL)
+      if (!isCurrent()) return
+      preview(tail, total)
+    }
+    return listMessagesMock(id)
+  },
   persistMessages: (id: string, msgs: unknown) => persistMessagesMock(id, msgs),
   commitMessageDelta: (id: string, delta: unknown) => commitMessageDeltaMock(id, delta),
   repairEndedTurnToolParts: (id: string, candidateIds: readonly string[], options?: unknown) =>
@@ -84,7 +97,7 @@ jest.mock("@/lib/db/sessions", () => ({
   deleteSession: (id: string) => deleteSessionMock(id),
   bulkDeleteSessions: (ids: readonly string[]) => bulkDeleteSessionsMock(ids),
   listWorkspaceSessions: (projectId: string) => listSessionsMock(projectId),
-  listSessionListRows: (projectId?: string) => listSessionListRowsMock(projectId),
+  listSessionListRows: (...args: unknown[]) => listSessionListRowsMock(...args),
   listSessions: () => listAllSessionsMock(),
   updateSession: (id: string, p: unknown) => updateSessionMock(id, p),
   getSession: (id: string) => getSessionMock(id),
@@ -119,8 +132,19 @@ jest.mock("@/lib/db/characters", () => ({
 const dbTransactionMock = jest.fn((_mode: string, _table: unknown, scope: () => Promise<unknown>) =>
   scope()
 )
+const heldOwners = jest.fn()
+jest.mock("@/lib/execution/child-run-ownership", () => ({
+  heldChildRunOwnership: () => heldOwners(),
+}))
+const readCard = jest.fn()
+const readReceipt = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
+  captureDatabaseScope: () => ({ assertActive() {}, isActive: () => true }),
   getDb: () => ({
+    messages: {
+      get: (id: string) => readCard(id),
+      where: () => ({ equals: () => ({ filter: () => ({ first: () => readReceipt() }) }) }),
+    },
     name: mockDatabaseName,
     connected: true,
     sessions: "sessions-table",
@@ -556,6 +580,123 @@ describe("useSessions", () => {
     })
   })
 
+  it.each([{ enabled: false }, { hydrateMessages: false }])(
+    "does not hydrate a transcript for a list consumer %j",
+    async (options) => {
+      chatStoreState.activeSessionId = "s1"
+      await act(async () => {
+        renderHook(() => useSessions(options))
+      })
+      expect(countMessagesMock).not.toHaveBeenCalled()
+      expect(listMessagesMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(["orphan", "live", "answered", "settled"] as const)(
+    "restores a verification after reload (%s)",
+    async (state) => {
+      chatStoreState.activeSessionId = "s1"
+      chatStoreState.sessions.s1 = { messages: [] }
+      const running = {
+        type: "verification-verdict",
+        status: "running",
+        verificationSessionId: "child",
+        mainSessionId: "s1",
+        points: [],
+        startedAt: 1,
+        diffIncluded: false,
+      }
+      const done = { ...running, status: "completed", verdict: "unsure", summary: "review receipt" }
+      const card = { id: "r", role: "assistant", parts: [running] }
+      listMessagesMock.mockResolvedValue([card])
+      heldOwners.mockResolvedValue(new Set(state === "live" ? ["child"] : []))
+      readCard.mockResolvedValue({
+        ...card,
+        sessionId: "s1",
+        parts: [state === "settled" ? done : running],
+      })
+      readReceipt.mockResolvedValue(
+        state === "answered" ? { metadata: { verificationVerdict: done } } : undefined
+      )
+      commitMessageDeltaMock.mockClear()
+      renderHook(() => useSessions())
+      const expected =
+        state === "orphan"
+          ? expect.objectContaining({ status: "failed" })
+          : state === "live"
+            ? running
+            : done
+      await waitFor(() =>
+        expect(chatStoreState.setMessages).toHaveBeenCalledWith([{ ...card, parts: [expected] }])
+      )
+      if (state === "orphan" || state === "answered") {
+        expect(commitMessageDeltaMock).toHaveBeenCalledWith(
+          "s1",
+          expect.objectContaining({
+            requireSession: true,
+            updateOnlyIds: ["r"],
+            upserts: [expect.objectContaining({ id: "r", parts: [expected] })],
+          })
+        )
+      } else {
+        expect(commitMessageDeltaMock).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it("reuses a published local transcript only at its loaded revision", async () => {
+    chatStoreState.setMessages.mockClear()
+    chatStoreState.activeSessionId = "s1"
+    chatStoreState.sessions.s1 = { messages: [] }
+    getSessionMock.mockResolvedValue({ id: "s1", transcriptRevision: 1 })
+    listMessagesMock.mockResolvedValue([{ id: "first", parts: [] }])
+    const hook = renderHook(() => useSessions())
+    await waitFor(() => expect(chatStoreState.setMessages).toHaveBeenCalled())
+    chatStoreState.sessions.s1.messages = chatStoreState.setMessages.mock.calls.at(-1)![0]
+    const reopen = async () => {
+      chatStoreState.activeSessionId = null
+      hook.rerender()
+      chatStoreState.activeSessionId = "s1"
+      await act(async () => {
+        hook.rerender()
+      })
+    }
+    await reopen()
+    expect(listMessagesMock).toHaveBeenCalledTimes(1)
+    getSessionMock.mockResolvedValue({ id: "s1", transcriptRevision: 2 })
+    await reopen()
+    expect(listMessagesMock).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(["switch", "error"])(
+    "does not dispatch a waiting action after a preview %s",
+    async (reason) => {
+      chatStoreState.activeSessionId = "s1"
+      chatStoreState.sessions.s1 = { messages: [] }
+      countMessagesMock.mockResolvedValue(100)
+      listRecentMessagesMock.mockResolvedValue([{ id: "tail", parts: [] }])
+      let reject!: (reason: Error) => void
+      listMessagesMock.mockReturnValueOnce(
+        new Promise((_, fail) => {
+          reject = fail
+        })
+      )
+      const hook = renderHook(() => useSessions())
+      await waitFor(() => expect(getHistoryPreview("s1")).not.toBeNull())
+      const send = jest.fn()
+      const write = whenFullHistory("s1", send)
+      if (reason === "switch") {
+        chatStoreState.activeSessionId = "s2"
+        hook.rerender()
+      } else {
+        await act(async () => reject(new Error("read failed")))
+      }
+      expect(getHistoryPreview("s1")).toBeNull()
+      await write
+      expect(send).not.toHaveBeenCalled()
+    }
+  )
+
   it("hydrates messages when activeSessionId changes", async () => {
     chatStoreState.activeSessionId = "s1"
     chatStoreState.sessions.s1 = { messages: chatStoreState.messages }
@@ -583,6 +724,9 @@ describe("useSessions", () => {
     renderHook(() => useSessions())
 
     await waitFor(() => expect(getHistoryPreview("s1")).not.toBeNull())
+    expect(listRecentMessagesMock.mock.invocationCallOrder[0]).toBeLessThan(
+      listMessagesMock.mock.invocationCallOrder[0]
+    )
     expect(listRecentMessagesMock).toHaveBeenCalledWith("s1", HISTORY_PREVIEW_TAIL)
     expect(getHistoryPreview("s1")).toMatchObject({
       total: HISTORY_PREVIEW_MIN_TOTAL + 60,
@@ -1437,7 +1581,9 @@ describe("encrypted list projection mode", () => {
     expect(result.current.activeSessionState).toBe("pending")
     expect(result.current.paneSessions).toEqual([])
     await queries[0]!()
-    expect(listSessionListRowsMock).toHaveBeenCalledWith("project-a")
+    expect(listSessionListRowsMock).toHaveBeenCalledWith("project-a", expect.any(WeakMap))
+    await queries[0]!()
+    expect(listSessionListRowsMock.mock.calls[0][1]).toBe(listSessionListRowsMock.mock.calls[1][1])
     expect(listSessionsMock).not.toHaveBeenCalled()
     expect(listAllSessionsMock).not.toHaveBeenCalled()
   })
@@ -1468,6 +1614,10 @@ describe("encrypted list projection mode", () => {
           : []
     })
     const { result, rerender } = renderHook(() => useSessions({ listOnly: true }))
+    // The transcript loader reads each visible revision before starting its
+    // read transaction. Verify that read and the pane-row query separately.
+    expect(getSessionMock.mock.calls.map(([id]) => id)).toEqual(["active", "split"])
+    getSessionMock.mockClear()
     fullResult.current = await queries[1]!()
     rerender()
     expect(getSessionMock.mock.calls.map(([id]) => id)).toEqual(["active", "split"])
@@ -1607,6 +1757,8 @@ describe("runtime scope and remote message refresh", () => {
       })
     )
     const hook = renderHook(() => useSessions())
+    // The preview now finishes before the full read starts. Switch while that read is in flight.
+    await waitFor(() => expect(listMessagesMock).toHaveBeenCalledWith("s1"))
     await act(async () => {
       setActiveRuntimeTargetContext("acct_local", "host-b")
       resolve([{ id: "old-host", role: "user", parts: [] }])

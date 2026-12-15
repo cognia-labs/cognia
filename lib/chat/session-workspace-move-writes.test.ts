@@ -102,6 +102,25 @@ describe("moveSessionWorkspaceRouted", () => {
     expect(restamp).toHaveBeenCalledWith("s1", "project-b")
   })
 
+  it("does not move into a partially removed workspace after the lease is released", async () => {
+    seed()
+    const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
+    projectRows = new Map(useProjectStore.getState().projects.map((p) => [p.id, p]))
+    const row = projectRows.get("project-b")!
+    row.metadata = metadataWithRemovalMarker(row.metadata, {
+      mode: "detach",
+      done: ["contents"],
+      schedules: [],
+      startedAt: 1,
+      residue: [],
+    })
+    expect(await moveSessionWorkspaceRouted(session, "project-b")).toEqual({
+      status: "refused",
+      reason: "unknown-workspace",
+    })
+    expect(updateSession).not.toHaveBeenCalled()
+  })
+
   it("refuses a destination whose removal is running (F27)", async () => {
     seed()
     const release = fenceWorkspaceForRemoval("project-b")

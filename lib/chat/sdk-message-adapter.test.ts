@@ -6,7 +6,7 @@ import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
 import type { UIMessage } from "ai"
 import { createSdkEventMapper } from "@/lib/ai/chat/sdk-event-mapper"
-import { createEventAdapter } from "@/sidecar/src/runtimes/ai-sdk/events"
+import { createEventAdapter } from "@/sidecar/test-support/ai-sdk-parity"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listMessages, persistMessages } from "@/lib/db/messages"
 import { codeRunCallFrame } from "@/sidecar/src/tools/builtin/run-code/trace"
@@ -619,6 +619,37 @@ describe("applySdkEvent — compact boundary", () => {
       ...extra,
     }) as unknown as SDKResultMessage // narrow local SDKMessage union; cast for the test
 
+  it("keeps the original cards and adds a non-compaction notice only for valid accepted reductions", () => {
+    const original = makeUserMessage("original")
+    const pruned = boundary({
+      subtype: "context_pruned",
+      autoCompactThreshold: 0.97,
+      prunedCount: 2,
+      estTokensBefore: 3000,
+      estTokensAfter: 1200,
+    })
+    const { messages, turnComplete } = applySdkEvent([original], pruned)
+    expect(turnComplete).toBe(false)
+    expect(messages[0]).toBe(original)
+    expect(messages[1]).toMatchObject({
+      role: "system",
+      metadata: { projectionUsage: { contextTokens: 1200, autoCompactThreshold: 0.97 } },
+      parts: [
+        {
+          type: "session-notice",
+          variant: "context-pruned",
+          prunedCount: 2,
+          estTokensBefore: 3000,
+          estTokensAfter: 1200,
+        },
+      ],
+    })
+    expect(applySdkEvent(messages, pruned).messages).toHaveLength(2)
+    expect(
+      applySdkEvent(messages, boundary({ subtype: "context_pruned", estTokensAfter: -1 })).messages
+    ).toBe(messages)
+  })
+
   it("appends a system compact-boundary marker carrying the metadata", () => {
     const { messages, turnComplete } = applySdkEvent([], boundary())
     expect(turnComplete).toBe(false)
@@ -842,7 +873,11 @@ describe("applySdkEvent — hook fire", () => {
         result: "blocked",
         effect: "applied",
         outcome: "block",
+        startedAt: 1700000000123,
         latencyMs: 42,
+        handlerResult: "failed",
+        spawnMs: 3,
+        trustCheckMs: 0,
         blockReason: "budget exhausted",
       } as unknown as SDKResultMessage)
     } finally {
@@ -855,6 +890,7 @@ describe("applySdkEvent — hook fire", () => {
       surface: "plugin-hook",
       providerName: "cognia.hook",
       toolName: "PreToolUse",
+      startTime: 1700000000123,
       durationMs: 42,
       // A block is the outcome a user is most often hunting for.
       errorType: "hook_blocked",
@@ -863,6 +899,9 @@ describe("applySdkEvent — hook fire", () => {
     expect((written[0] as { events: { attributes: unknown }[] }).events[0]!.attributes).toEqual({
       entryId: "hk_0123456789abcdef",
       stage: "ran",
+      handlerResult: "failed",
+      spawnMs: 3,
+      trustCheckMs: 0,
       handlerType: "command",
       source: "managed",
       policyClass: "managed",
@@ -3404,4 +3443,141 @@ it("keeps turnComplete false for intermediate live-steer result frames (audit UI
     __cogniaIntermediateSteerResult: true,
   } as unknown as Parameters<typeof applySdkEvent>[1])
   expect(turnComplete).toBe(false)
+})
+
+it("keeps the Node hook command runner out of the renderer import graph", () => {
+  expect(require.cache[require.resolve("@cognia/hooks-kernel/command")]).toBeUndefined()
+})
+
+it("preserves a final gate decision and expands compact audit IDs", () => {
+  const written: unknown[] = []
+  setAgentTraceWriter((span) => {
+    written.push(span)
+  })
+  try {
+    for (const fields of [
+      { entryId: "hk_a", stage: "unmatched", additionalEntryIds: ["hk_b"] },
+      {
+        entryId: "hk_c",
+        stage: "ran",
+        result: "rewrote",
+        effect: "observed",
+        finalResult: "blocked",
+      },
+    ]) {
+      applySdkEvent([], {
+        type: "system",
+        subtype: "hook_audit",
+        session_id: "s",
+        hookEvent: "PreToolUse",
+        ...fields,
+      } as unknown as SDKResultMessage)
+    }
+  } finally {
+    setAgentTraceWriter(null)
+  }
+  expect(written).toMatchObject(
+    ["hk_a", "hk_b", "hk_c"].map((entryId) => ({
+      events: [
+        { attributes: { entryId, ...(entryId === "hk_c" ? { finalResult: "blocked" } : {}) } },
+      ],
+    }))
+  )
+})
+
+it("keeps prior Claude blocks and completed tools when the next block arrives", () => {
+  const frame = (uuid: string, content: unknown) =>
+    ({
+      type: "assistant",
+      uuid,
+      __cogniaClaudeBlock: true,
+      message: { id: "same", role: "assistant", content: [content] },
+    }) as unknown as Parameters<typeof applySdkEvent>[1]
+  const text = frame("one", { type: "text", text: "T" })
+  const a = frame("two", { type: "tool_use", id: "a", name: "Read", input: {} })
+  const b = frame("three", { type: "tool_use", id: "b", name: "Read", input: {} })
+  const events = [
+    text,
+    a,
+    {
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: "a", content: "ok" }] },
+    } as unknown as typeof a,
+    b,
+    text,
+  ]
+  const rows = events.reduce<import("ai").UIMessage[]>(
+    (messages, event) => applySdkEvent(messages, event).messages,
+    []
+  )
+  expect(rows[0].parts).toMatchObject([
+    { text: "T" },
+    { toolCallId: "a", state: "output-available" },
+    { toolCallId: "b" },
+  ])
+})
+
+it("replaces only unsealed previews for two adjacent Claude text blocks", () => {
+  const events = [
+    { type: "stream_event", event: { type: "message_start", message: { id: "same" } } },
+    ...["A", "B"].flatMap((text) => [
+      {
+        type: "stream_event",
+        event: { type: "content_block_delta", delta: { type: "text_delta", text } },
+      },
+      {
+        type: "assistant",
+        uuid: text,
+        message: { id: "same", role: "assistant", content: [{ type: "text", text }] },
+      },
+    ]),
+  ]
+  const rows = events.reduce<import("ai").UIMessage[]>(
+    (messages, event) => applySdkEvent(messages, event as never, { claudeBlocks: true }).messages,
+    []
+  )
+  expect(rows[0].parts).toMatchObject([{ text: "A" }, { text: "B" }])
+})
+
+it("binds the SDK replay UUID to the current user message for file recovery", () => {
+  const rows = [{ id: "local", role: "user" as const, parts: [] }]
+  const replay = {
+    type: "user",
+    uuid: "native",
+    isReplay: true,
+    message: { role: "user", content: "hi" },
+  }
+  const applied = applySdkEvent(rows, replay as never)
+  expect(applied.messages).toMatchObject([
+    { id: "local", metadata: { sdkUserMessageId: "native" } },
+  ])
+  expect(applySdkEvent(applied.messages, replay as never).messages).toBe(applied.messages)
+})
+
+it("never books an intermediate steering result against an earlier reply", () => {
+  const result = {
+    type: "result",
+    __cogniaIntermediateSteerResult: true,
+    total_cost_usd: 0.4,
+    usage: { input_tokens: 20 },
+  }
+  const applied = applySdkEvent([{ id: "a", role: "assistant", parts: [] }], result as never)
+  expect(applied.result).toBeUndefined()
+  expect(applied.turnComplete).toBe(false)
+  expect(applied.messages[0].metadata).toBeUndefined()
+})
+
+it("never grafts forwarded child text onto the active parent reply", () => {
+  const rows = [{ id: "parent", role: "assistant" as const, parts: [] }]
+  for (const event of [
+    {
+      type: "stream_event",
+      event: { type: "content_block_delta", delta: { type: "text_delta", text: "child" } },
+    },
+    { type: "assistant", message: { id: "child", content: [{ type: "text", text: "child" }] } },
+  ]) {
+    expect(applySdkEvent(rows, { ...event, parent_tool_use_id: "task" } as never).messages).toBe(
+      rows
+    )
+  }
 })

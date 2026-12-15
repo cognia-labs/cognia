@@ -199,6 +199,23 @@ describe("externalAgentNativeWebSearch", () => {
 })
 
 describe("resolveTurnWebAccess", () => {
+  it.each(["anthropic", "openai"])("uses host web tools on the AI SDK with %s", (providerId) => {
+    for (const surfaceNarrowed of [true, false]) {
+      const runtime = {
+        providerId,
+        engine: "ai-sdk" as const,
+        standalone: false,
+        externalRuntime: false,
+        surfaceNarrowed,
+      }
+      expect(resolveTurnWebAccess(runtime)).toMatchObject({ search: "none", fetch: "cognia" })
+      expect(resolveTurnWebAccess(runtime, { searchProviders: tavily })).toMatchObject({
+        search: "cognia",
+        fetch: "cognia",
+      })
+    }
+  })
+
   it("routes Anthropic non-standalone turns to native unless preferCogniaFetch is set", () => {
     const nativeTurn = resolveTurnWebAccess(
       { providerId: "anthropic", standalone: false, externalRuntime: false },

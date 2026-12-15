@@ -38,6 +38,7 @@ export function ChatSessionGates({
     let cancelled = false
     let recoveryGen = 0
     let stopLive: (() => void) | undefined
+    let liveRunId: string | undefined
     let unwatchLink: (() => void) | undefined
 
     const runRecovery = async () => {
@@ -62,11 +63,13 @@ export function ChatSessionGates({
       const urlDecision =
         stashed?.decisionId ??
         (urlMatchesSession ? params?.get("decision")?.trim() || undefined : undefined)
-      const urlRun =
+      const linkedRun =
         stashed?.runId ??
         (urlMatchesSession ? params?.get("run")?.trim() || undefined : undefined) ??
         (urlDecision?.includes(":") ? urlDecision.split(":")[0] : undefined)
 
+      // An older deep link must not replace the subscription for a newer run.
+      const urlRun = pendingRun?.runId ?? linkedRun
       let stamp = pendingRun?.stamp
       let agentId = pendingRun?.agentId
       if (!stamp && (urlDecision || urlRun || hostSupportsRunStatusQuery())) {
@@ -99,6 +102,7 @@ export function ChatSessionGates({
       // `stop` only when a fresh subscription was created.
       const outcome = await recoverRemoteExternalRun(sessionId, {
         stamp,
+        isCurrent: () => !cancelled && gen === recoveryGen,
         ...(urlRun ? { runId: urlRun } : {}),
         ...(agentId ? { agentId } : {}),
       }).catch(() => undefined)
@@ -106,25 +110,22 @@ export function ChatSessionGates({
         outcome?.stop?.()
         return
       }
-      if (outcome?.status !== "running") {
-        if (outcome?.status === "completed" && outcome.inspection?.run) {
-          const { applyRecoveredRemoteRunOutcome } =
-            await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
-          if (
-            !cancelled &&
-            gen === recoveryGen &&
-            typeof applyRecoveredRemoteRunOutcome === "function"
-          ) {
-            await applyRecoveredRemoteRunOutcome(sessionId, outcome.inspection.run).catch(
-              () => undefined
-            )
-          }
-        }
+      if (!outcome || outcome.status === "none") return
+      const inspectedId = outcome.inspection?.run?.runId ?? outcome.pendingRun?.runId ?? urlRun
+      if (outcome.status !== "running") {
+        const pending = getPendingRemoteRun(sessionId)
+        if (liveRunId && (liveRunId !== inspectedId || (pending && pending.runId !== liveRunId)))
+          return
         stopLive?.()
+        const chat = useChatStore.getState()
+        if (liveRunId && chat.sessions[sessionId]?.status === "streaming")
+          chat.setSessionStatus(sessionId, "idle")
         stopLive = undefined
+        liveRunId = undefined
       } else if (outcome.stop) {
         stopLive?.()
         stopLive = outcome.stop
+        liveRunId = inspectedId
       }
     }
 

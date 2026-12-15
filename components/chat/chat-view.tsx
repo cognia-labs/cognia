@@ -57,6 +57,7 @@ import { PlanApprovalDock } from "@/components/agent/plan/plan-approval-dock"
 import { PlanHaltDock } from "@/components/agent/plan/plan-halt-dock"
 import { useRunRecordPersistence } from "@/hooks/chat/use-run-record-persistence"
 import { useHeldPaneSession } from "@/hooks/chat/use-held-pane-session"
+import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 import { useHistoryPreview } from "@/hooks/chat/use-history-preview"
 import { getHistoryPreview, whenFullHistory } from "@/lib/chat/history-preview"
 import { HistoryWaitStrip, PaneSwitchingIndicator } from "./pending-history-feedback"
@@ -716,10 +717,10 @@ function ChatPaneContent({
   // (`HistoryWaitStrip`) instead of sitting on the message without a word.
   const [historyWaits, setHistoryWaits] = useState(0)
   const afterFullHistory = useCallback(
-    <T,>(action: () => T): T | Promise<Awaited<T>> => {
-      if (!getHistoryPreview(boundId)) return whenFullHistory(boundId, action)
+    <T, C = undefined>(action: () => T, cancelled?: C) => {
+      if (!getHistoryPreview(boundId)) return action()
       setHistoryWaits((count) => count + 1)
-      return Promise.resolve(whenFullHistory(boundId, action)).finally(() =>
+      return Promise.resolve(whenFullHistory(boundId, action, cancelled)).finally(() =>
         setHistoryWaits((count) => count - 1)
       )
     },
@@ -770,8 +771,9 @@ function ChatPaneContent({
       // restore, whose failure the archive hook toasts on its own.
       restoreIfArchived()
       try {
-        const outcome = await afterFullHistory(() =>
-          onSend(content, manifest, templateRun, turnMetadata)
+        const outcome = await afterFullHistory(
+          () => onSend(content, manifest, templateRun, turnMetadata),
+          false
         )
         if (outcome === false && boundId) {
           settleOnboardingProgress(failOnboardingRequest(boundId, "onboarding-dispatch-failed"))
@@ -1351,6 +1353,9 @@ function ChatPaneContent({
           top"). This wrapper is the positioned offset parent that popLayout
           pins the exiting branch against; keep it `relative`. */}
         <div className="relative flex min-h-0 flex-1 flex-col" data-slot="chat-transcript-stage">
+          {boundId && !showHistorySurface && !messagesLoadError && (
+            <ChatSwitchCommit sessionId={boundId} />
+          )}
           <AnimatePresence mode="popLayout" initial={false} onExitComplete={restoreComposerFocus}>
             {showHistorySurface || !hasHistory ? (
               <motion.div
@@ -1505,6 +1510,18 @@ function ChatPaneContent({
       </div>
     </ChatSurfaceTransition>
   )
+}
+
+function ChatSwitchCommit({ sessionId }: { sessionId: string }) {
+  const acknowledge = useSyncExternalStore(
+    chatSwitchPerformance.subscribe,
+    () => chatSwitchPerformance.pendingCommit(sessionId),
+    () => undefined
+  )
+  useEffect(() => {
+    acknowledge?.()
+  }, [acknowledge])
+  return null
 }
 
 /**

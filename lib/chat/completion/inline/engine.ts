@@ -495,6 +495,14 @@ export class InlineCompletionEngine {
     return this.draft
   }
 
+  /** Invalidate cached async/manual completions when conversation context changes
+   * without tearing down the engine instance itself (P32). */
+  invalidateContext(): void {
+    if (this.disposed) return
+    this.cache.clear()
+    this.manualCache.clear()
+  }
+
   dispose(): void {
     this.disposed = true
     this.cancelAsync()

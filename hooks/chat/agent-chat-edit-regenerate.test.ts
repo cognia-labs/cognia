@@ -84,6 +84,25 @@ it("names the attachments a resend could not carry", () => {
   expect(warning).toHaveBeenCalledWith("notResent")
 })
 
+it("leaves an unconfirmed remote run intact when replay is requested", async () => {
+  const ctx = context()
+  chat.sessions.s1.messages = [
+    {
+      ...thread[0],
+      metadata: { turnAdmission: { state: "outcome_unknown", runId: "r1", at: 12 } },
+    },
+  ]
+  try {
+    await runEditAndResend(ctx, "u1", "first")
+    await runRegenerate(ctx, "s1")
+    expect(ctx.registry.release).not.toHaveBeenCalled()
+    expect(ctx.send).not.toHaveBeenCalled()
+    expect(chat.replaceSessionMessages).not.toHaveBeenCalled()
+  } finally {
+    chat.sessions.s1.messages = thread
+  }
+})
+
 describe("runEditAndResend", () => {
   it("tags the original as a sibling and sends the edit as the new variant", async () => {
     const ctx = context()

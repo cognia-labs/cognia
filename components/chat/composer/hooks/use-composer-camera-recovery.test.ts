@@ -6,14 +6,17 @@ import {
   useComposerCameraRecovery,
   type ComposerCameraRecoveryInput,
 } from "./use-composer-camera-recovery"
-import { waitForDraftAttachments } from "@/lib/db/chat-drafts"
+import { getDraft, waitForDraftAttachments } from "@/lib/db/chat-drafts"
 
 type Handler = (result: unknown, isCurrent: () => boolean, receiptId?: string) => Promise<boolean>
 const useCameraRecovery = jest.fn((_target: unknown, _handler: Handler) => undefined)
 jest.mock("@/hooks/use-camera-recovery", () => ({
   useCameraRecovery: (target: unknown, handler: Handler) => useCameraRecovery(target, handler),
 }))
-jest.mock("@/lib/db/chat-drafts", () => ({ waitForDraftAttachments: jest.fn() }))
+jest.mock("@/lib/db/chat-drafts", () => ({
+  getDraft: jest.fn(),
+  waitForDraftAttachments: jest.fn(),
+}))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
@@ -39,6 +42,7 @@ const lastHandler = () => useCameraRecovery.mock.calls.at(-1)?.[1] as Handler
 
 beforeEach(() => {
   useCameraRecovery.mockClear()
+  jest.mocked(getDraft).mockReset().mockResolvedValue(null)
   waitForDraft.mockReset().mockResolvedValue(true)
   jest.mocked(toast.error).mockClear()
 })
@@ -74,6 +78,31 @@ it("stages recovered photos through the intake gate", async () => {
     { kind: "photo", uri: "u2", format: "png", mime: "image/png" },
     expect.anything()
   )
+})
+
+it("acknowledges a replay without staging a second copy of a durable photo", async () => {
+  const deps = input()
+  jest.mocked(getDraft).mockResolvedValue({
+    sessionId: "s1",
+    text: "",
+    updatedAt: 1,
+    attachments: [
+      { name: file.name, size: 1, mediaType: "image/jpeg", bytes: new Uint8Array([1]) },
+    ],
+  })
+  renderHook(() => useComposerCameraRecovery(deps))
+  const result = await lastHandler()(
+    { kind: "photo", photo: { uri: "u", format: "jpeg" } },
+    () => true,
+    "capture-1"
+  )
+  expect(result).toBe(true)
+  expect(deps.attachmentToFiles).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ receiptId: "capture-1" })
+  )
+  expect(deps.acceptFiles).not.toHaveBeenCalled()
+  expect(waitForDraft).not.toHaveBeenCalled()
 })
 
 it("acknowledges only once the persisted draft holds the staged photos", async () => {

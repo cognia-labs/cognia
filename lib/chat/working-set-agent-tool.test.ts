@@ -1,8 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { createSession } from "@/lib/db/sessions"
 import {
   buildWorkingSetManifestEntries,
@@ -11,10 +10,8 @@ import {
 } from "./working-set-agent-tool"
 
 describe("working_set host tool", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("publishes one bounded core-tool contract", () => {
     const [entry] = buildWorkingSetManifestEntries()

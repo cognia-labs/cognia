@@ -88,6 +88,39 @@ describe("useChatStore", () => {
     useChatStore.getState().clear()
   })
 
+  it("keeps the stream array when the active prompt did not change", () => {
+    const chat = useChatStore.getState()
+    chat.setActiveSession("stream")
+    const prompt = msg("u")
+    chat.setSessionMessages("stream", [prompt])
+    const incoming = [prompt, { ...msg("a"), role: "assistant" as const }]
+    chat.replaceSessionMessages("stream", incoming)
+    expect(useChatStore.getState().sessions.stream.messages).toBe(incoming)
+  })
+
+  it("does not confirm a partial Host reply or make its unconfirmed run retryable on idle", () => {
+    const chat = useChatStore.getState()
+    const id = "lost-host"
+    chat.replaceSessionMessages(id, [msg("prompt")])
+    chat.setSessionStatus(id, "streaming")
+    const [user] = useChatStore.getState().sessions[id].messages
+    chat.replaceSessionMessages(id, [
+      {
+        ...user,
+        metadata: {
+          ...(user.metadata as object),
+          turnAdmission: { state: "outcome_unknown", runId: "remote", at: 42 },
+        },
+      },
+      { ...msg("partial"), role: "assistant" },
+    ])
+    chat.setSessionStatus(id, "idle")
+    expect(useChatStore.getState().sessions[id].messages[0].metadata).toMatchObject({
+      turnAdmission: { state: "outcome_unknown", runId: "remote" },
+      chatTurnOutcome: { state: "failed", retryable: false },
+    })
+  })
+
   it("records interruption on the owning user turn and preserves it through stale frames", async () => {
     const chat = useChatStore.getState()
     chat.replaceSessionMessages("resume-a", [msg("u1")])
@@ -1214,9 +1247,10 @@ describe("useChatStore", () => {
 
     it("setLastSend writes the entry under the session id", () => {
       const { result } = renderHook(() => useChatStore())
-      const entry = makeEntry()
+      const entry = { ...makeEntry(), retriesByClass: { "rate-limit": 1 } }
       act(() => result.current.setLastSend("s1", entry))
       expect(result.current.lastSendBySession.s1).toBe(entry)
+      expect(result.current.lastSendBySession.s1?.retriesByClass).toEqual({ "rate-limit": 1 })
       expect(Object.keys(result.current.lastSendBySession)).toEqual(["s1"])
     })
 

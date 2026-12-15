@@ -9,7 +9,12 @@ import {
   useCompositionForSession,
   useRuntimeRefForSession,
 } from "@/stores/agent/agent-runtime-store"
-import { chooseSessionComposition } from "@/lib/agent/session-runtime-choice"
+import { useChatExecutor } from "@/components/agent/composition/use-chat-executor"
+import { useThreadEngineMode } from "./composer/thread-engine-mode-control"
+import { useModeFeedback } from "@/hooks/chat/use-mode-feedback"
+import { applyPresetExtras } from "@/hooks/chat/use-apply-preset"
+import type { ExtendedPresetPatch } from "@/lib/presets/apply-to-session"
+import { chooseSessionComposition, compositionFromModeId } from "@/lib/agent/session-runtime-choice"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import {
   ActivityIcon,
@@ -88,6 +93,7 @@ import {
 import {
   buildPresetApplicationPlan,
   detectPresetConflicts,
+  type PresetApplicationPlan,
   type ApplyPresetStrategy,
 } from "@/lib/presets/apply-to-session"
 import { groupPresets } from "@/lib/presets/group-presets"
@@ -231,7 +237,7 @@ export function defaultSectionState(session: ChatSession): SessionSettingsSectio
 interface PendingPresetApply {
   preset: SystemPromptPreset
   /** Fields the preset would overwrite. Always non-empty when this is set. */
-  conflicts: Array<keyof FormState>
+  conflicts: PresetApplicationPlan["conflicts"]
 }
 
 export interface SessionSettingsSheetProps {
@@ -274,7 +280,14 @@ export function SessionSettingsSheet({
   const [compositionAdvancedOpen, setCompositionAdvancedOpen] = useState(false)
   // Built-ins plus the user's custom modes plus enabled plugin modes. Reactive,
   // so a mode authored in Settings while this sheet is open shows up here.
-  const compositionPresets = usePresetCatalog()
+  const catalog = usePresetCatalog()
+  const compositionPresets = useMemo(
+    () => catalog.filter((p) => p.visibility !== "developer-only"),
+    [catalog]
+  )
+  const [presetExtras, setPresetExtras] = useState<ExtendedPresetPatch>({})
+  const executor = useChatExecutor(open ? session.id : undefined)
+  const { reportSync, saveFailed } = useModeFeedback()
   // Starts native-only and widens once the execution Host reports a launcher.
   const codeHost = useCodeHostCapability()
   // Reactive per-session selection, falling back to the app default for a
@@ -301,6 +314,9 @@ export function SessionSettingsSheet({
     [session.disabledSkillIds]
   )
   const runtime = useRuntimeRefForSession(session.id)
+  const engineMode = useThreadEngineMode(session, runtime)
+  const officialEngine =
+    engineMode !== null && !(runtime.kind === "builtin" && runtime.engine === "ai-sdk")
   const credentialSettings = useSettingsStore((state) => state.settings)
   const builtinSessionModel = isExternalAgentProviderId(session.providerOverride)
     ? ""
@@ -447,6 +463,7 @@ export function SessionSettingsSheet({
       resolvedId = matched?.id ?? null
     }
     setPresetId(resolvedId ?? "")
+    setPresetExtras({})
   }, [open, session, builtinSessionModel, presets, focusSection])
 
   // The session's working directory is typed or picked, never browsed against
@@ -605,9 +622,11 @@ export function SessionSettingsSheet({
         executionPolicy,
         messageDisplayOverride: messageDisplayPreference,
       })
+      void reportSync(await applyPresetExtras(session.id, presetExtras))
     } catch (err) {
+      toast.error(tComposition("saveFailed"))
       loggers.chat.error("session settings save failed", err, { sessionId: session.id })
-      throw err
+      return
     }
     // If the working directory changed and there's an active sidecar session,
     // close it so the next send creates a fresh session with the new cwd.
@@ -621,18 +640,17 @@ export function SessionSettingsSheet({
     onOpenChange(false)
   }
 
+  const presetFields = {
+    systemPrompt: form.systemPrompt,
+    model: modelDirty ? form.model : builtinSessionModel,
+    permissionMode: form.permissionMode,
+    workingDir: form.workingDir,
+  }
   const applyPresetWithStrategy = (preset: SystemPromptPreset, strategy: ApplyPresetStrategy) => {
-    const currentModel = modelDirty ? form.model : builtinSessionModel
-    const plan = buildPresetApplicationPlan(
-      preset,
-      {
-        systemPrompt: form.systemPrompt,
-        model: currentModel,
-        permissionMode: form.permissionMode,
-        workingDir: form.workingDir,
-      },
-      strategy
-    )
+    const currentModel = presetFields.model
+    const plan = buildPresetApplicationPlan(preset, presetFields, strategy, {
+      sessionSkillIds: ephemeralSkillIds,
+    })
     if (plan.sessionPatch.model !== undefined && plan.sessionPatch.model !== currentModel) {
       setModelDirty(true)
     }
@@ -644,6 +662,7 @@ export function SessionSettingsSheet({
       permissionMode: plan.sessionPatch.permissionMode ?? prev.permissionMode,
     }))
     setPresetId(preset.id)
+    setPresetExtras(plan.extended)
     void recordPresetUsage(preset.id).catch((err) => {
       loggers.chat.warn("recordPresetUsage failed", {
         presetId: preset.id,
@@ -656,16 +675,12 @@ export function SessionSettingsSheet({
     if (id === "__none__") {
       setForm((f) => ({ ...f, systemPrompt: "" }))
       setPresetId("")
+      setPresetExtras({})
       return
     }
     const preset = presets.find((p) => p.id === id)
     if (!preset) return
-    const conflicts = detectPresetConflicts(preset, {
-      systemPrompt: form.systemPrompt,
-      model: modelDirty ? form.model : builtinSessionModel,
-      permissionMode: form.permissionMode,
-      workingDir: form.workingDir,
-    })
+    const conflicts = detectPresetConflicts(preset, presetFields, ephemeralSkillIds)
     if (conflicts.length > 0) {
       setPendingApply({ preset, conflicts })
       return
@@ -801,14 +816,29 @@ export function SessionSettingsSheet({
               open={sectionOpen.mode}
               onOpenChange={setSection("mode")}
             >
+              {officialEngine && (
+                <p className="text-xs text-muted-foreground">{tComposition("officialEngine")}</p>
+              )}
               <CompositionPicker
+                disabled={Boolean(officialEngine)}
+                squads={executor.squads}
                 presets={compositionPresets}
-                selection={sessionComposition}
-                onChange={(selection) =>
-                  void chooseSessionComposition(session.id, selection).catch((error: unknown) =>
-                    console.warn("saving the conversation's mode failed", error)
-                  )
+                sessionPermission={form.permissionMode}
+                selection={
+                  presetExtras.agentModeId
+                    ? compositionFromModeId(presetExtras.agentModeId)
+                    : executor.squadId
+                      ? {
+                          ...sessionComposition,
+                          orchestration: "team",
+                          orchestrationRef: executor.squadId,
+                        }
+                      : sessionComposition
                 }
+                onChange={(selection) => {
+                  setPresetExtras((current) => ({ ...current, agentModeId: undefined }))
+                  void chooseSessionComposition(session.id, selection).then(reportSync, saveFailed)
+                }}
                 developerMode={developerMode}
                 advancedOpen={compositionAdvancedOpen}
                 onAdvancedOpenChange={setCompositionAdvancedOpen}
@@ -1728,7 +1758,7 @@ function SessionModeToggle({
 
 interface ConflictDialogProps {
   preset: SystemPromptPreset
-  conflicts: Array<keyof FormState>
+  conflicts: PresetApplicationPlan["conflicts"]
   onCancel: () => void
   onConfirm: (strategy: ApplyPresetStrategy) => void
 }
@@ -1744,7 +1774,10 @@ function PresetConflictDialog({ preset, conflicts, onCancel, onConfirm }: Confli
           <AlertDialogDescription asChild>
             <div className="space-y-2 text-sm">
               <p className="text-muted-foreground">
-                {t("summary", { count: conflicts.length, fields: conflicts.join(", ") })}
+                {t("summary", {
+                  count: conflicts.length,
+                  fields: conflicts.map((field) => t(`fields.${field}`)).join(", "),
+                })}
               </p>
               <RadioGroup
                 value={strategy}

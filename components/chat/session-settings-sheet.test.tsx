@@ -205,6 +205,26 @@ describe("SessionSettingsSheet", () => {
     })
   })
 
+  it("keeps the composition picker enabled for AI SDK threads", () => {
+    const runtime = useAgentRuntimeStore.getState()
+    runtime.rememberSessionChoices([
+      { id: "sdk-sheet", runtimeRef: { kind: "builtin", engine: "ai-sdk" } },
+    ])
+    const Wrapper = withAdapter(makeAdapter())
+    const view = render(
+      <Wrapper>
+        <SessionSettingsSheet
+          session={mkSession({ id: "sdk-sheet", engineMode: "enhanced" })}
+          open
+          onOpenChange={jest.fn()}
+        />
+      </Wrapper>
+    )
+    expect(document.getElementById("composition-preset")).toBeEnabled()
+    view.unmount()
+    runtime.rememberSessionChoices([{ id: "sdk-sheet" }])
+  })
+
   it("does not borrow builtin credentials for an external runtime", () => {
     const runtime = useAgentRuntimeStore.getState()
     runtime.rememberSessionChoices([
@@ -889,6 +909,7 @@ describe("SessionSettingsSheet", () => {
       {
         id: "p1",
         name: "fillp",
+        agentModeId: "research",
         content: "preset body",
         isBuiltIn: false,
         isDefault: false,
@@ -910,7 +931,25 @@ describe("SessionSettingsSheet", () => {
     // fill-empty into an empty session writes the preset body into the prompt.
     const prompt = (await screen.findByLabelText(/system prompt/i)) as HTMLTextAreaElement
     await waitFor(() => expect(prompt.value).toBe("preset body"))
+    expect(document.getElementById("composition-preset")).toHaveTextContent(/research/i)
     expect(recordPresetUsage).toHaveBeenCalledWith("p1")
+  })
+
+  it("offers conflict resolution when only ad-hoc skills differ", async () => {
+    mockEphemeralSkillIds = ["A"]
+    const presets = [
+      { id: "p", name: "Incoming", content: "", skillIds: ["B"] } as SystemPromptPreset,
+    ]
+    const adapter = makeAdapter({ usePresets: () => presets })
+    render(
+      <DataAdapterProvider adapter={adapter}>
+        <SessionSettingsSheet session={mkSession()} open onOpenChange={jest.fn()} />
+      </DataAdapterProvider>
+    )
+    fireEvent.click(document.getElementById("session-preset")!)
+    fireEvent.click(await screen.findByRole("option", { name: /Incoming/ }))
+    expect(await screen.findByRole("button", { name: /^apply$/i })).toBeEnabled()
+    expect(screen.getByText(/Skills attached to this conversation/i)).toBeVisible()
   })
 
   it("opens the conflict dialog when a preset would overwrite a set field, and applies on confirm", async () => {

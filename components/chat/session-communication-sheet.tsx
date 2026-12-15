@@ -12,6 +12,7 @@ import type {
   CrossSessionInboundPolicy,
 } from "@cognia/agent-config-types"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -208,7 +209,7 @@ export function SessionCommunicationSheet({ session, open, onOpenChange }: Props
           </TabsList>
 
           <TabsContent value="attached" className="min-h-0 space-y-4 pt-2">
-            <div className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+            <Surface className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="attached-title">{t("attachedTitleLabel")}</Label>
                 <Input
@@ -280,7 +281,7 @@ export function SessionCommunicationSheet({ session, open, onOpenChange }: Props
               >
                 {t("createAttached")}
               </Button>
-            </div>
+            </Surface>
 
             <ScrollArea className="h-[calc(100vh-28rem)] min-h-48">
               <div className="space-y-2 pr-3">
@@ -288,7 +289,7 @@ export function SessionCommunicationSheet({ session, open, onOpenChange }: Props
                   <p className="text-sm text-muted-foreground">{t("noAttached")}</p>
                 ) : (
                   attached.map((child) => (
-                    <div
+                    <Surface
                       key={child.id}
                       className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3"
                     >
@@ -335,7 +336,7 @@ export function SessionCommunicationSheet({ session, open, onOpenChange }: Props
                           </Button>
                         ) : null}
                       </div>
-                    </div>
+                    </Surface>
                   ))
                 )}
               </div>
@@ -343,7 +344,7 @@ export function SessionCommunicationSheet({ session, open, onOpenChange }: Props
           </TabsContent>
 
           <TabsContent value="peer" className="min-h-0 space-y-4 pt-2">
-            <div className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+            <Surface className="grid gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="peer-policy">{t("policyLabel")}</Label>
                 <NativeSelect
@@ -409,7 +410,7 @@ export function SessionCommunicationSheet({ session, open, onOpenChange }: Props
               >
                 {t("send")}
               </Button>
-            </div>
+            </Surface>
 
             <ScrollArea className="h-[calc(100vh-30rem)] min-h-44">
               <div className="space-y-4 pr-3">

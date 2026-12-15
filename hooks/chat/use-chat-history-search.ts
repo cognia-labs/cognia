@@ -11,7 +11,6 @@ import {
   scheduleSearchIndexDrain,
 } from "@/lib/chat/search/indexer"
 import { CONTENT_SEARCH_MIN_QUERY } from "@/lib/chat/conversation-search-scope"
-import { onChatSearchTextBackfilled } from "@/lib/db/chat-search-text"
 import { onActiveDatabaseChange } from "@/lib/db/schema"
 import { viewReadiness } from "@/lib/perf/view-readiness"
 
@@ -52,8 +51,21 @@ export function useChatHistorySearch(
     collapseBySession,
   }: UseChatHistorySearchOptions = {}
 ): UseChatHistorySearchResult {
-  const requestRef = useRef(0)
-  const lastQueryRef = useRef("")
+  const trimmed = query.trim()
+  const active = enabled && trimmed.length >= minQueryLength
+  const searchKey = active
+    ? JSON.stringify([
+        trimmed,
+        limit,
+        projectId,
+        includeArchived,
+        archivedFilter,
+        collapseBySession,
+      ])
+    : null
+  const lastQueryRef = useRef<string | null>(null)
+  const readiness = useRef<ReturnType<typeof viewReadiness.begin> | null>(null)
+  const completed = useRef<UseChatHistorySearchResult | null>(null)
   const [refreshNonce, setRefreshNonce] = useState(0)
   const [state, setState] = useState<UseChatHistorySearchResult>({
     ...EMPTY_OUTCOME,
@@ -74,33 +86,41 @@ export function useChatHistorySearch(
     const unsubDb =
       typeof onActiveDatabaseChange === "function"
         ? onActiveDatabaseChange(() => {
+            lastQueryRef.current = null
             scheduleSearchIndexDrain()
             bump()
           })
         : undefined
-    const unsubBackfill =
-      typeof onChatSearchTextBackfilled === "function"
-        ? onChatSearchTextBackfilled((event) => {
-            if (event.rows.length > 0 || event.complete) bump()
-          })
-        : undefined
     const unsubProgress =
-      typeof onSearchIndexProgress === "function"
-        ? onSearchIndexProgress((report) => {
-            if (report.backfilled > 0 || report.backfillComplete) bump()
-          })
-        : undefined
+      typeof onSearchIndexProgress === "function" ? onSearchIndexProgress(bump) : undefined
     return () => {
       unsubDb?.()
-      unsubBackfill?.()
       unsubProgress?.()
     }
   }, [])
 
+  // Refreshing coverage can replace an in-flight request but it never starts
+  // another user interaction. Settle only after React commits the matching result.
   useEffect(() => {
-    const trimmed = query.trim()
-    const requestId = ++requestRef.current
-    if (!enabled || trimmed.length < minQueryLength) {
+    if (!searchKey) return
+    const handle = viewReadiness.begin("search", "query")
+    readiness.current = handle
+    return () => {
+      handle.settle("cancelled", { waitForFrame: false })
+      readiness.current = null
+      completed.current = null
+    }
+  }, [searchKey])
+
+  useEffect(() => {
+    if (state !== completed.current || !readiness.current) return
+    readiness.current.settle(state.error ? "error" : state.results.length ? "ready" : "empty")
+    readiness.current = null
+  }, [state])
+
+  useEffect(() => {
+    if (!searchKey) {
+      lastQueryRef.current = null
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setState({ ...EMPTY_OUTCOME, loading: false, error: null })
       return
@@ -110,15 +130,20 @@ export function useChatHistorySearch(
     // snippets while a new query is loading would highlight positions computed
     // for different text. Only preserve current rows across an in-place refresh
     // (e.g. backfill progress) for the same trimmed query.
-    const sameQueryRefresh = lastQueryRef.current === trimmed
-    lastQueryRef.current = trimmed
+    const sameQueryRefresh = lastQueryRef.current === searchKey
+    lastQueryRef.current = searchKey
     setState((prev) => ({
       ...(sameQueryRefresh && prev.results.length > 0 ? prev : EMPTY_OUTCOME),
       loading: true,
       error: null,
     }))
 
-    const readiness = viewReadiness.begin("search", "query")
+    const controller = new AbortController()
+    const { signal } = controller
+    const finish = (result: UseChatHistorySearchResult) => {
+      completed.current = result
+      setState(result)
+    }
     // `{ backfill: false }` — the query only needs the DIRTY sessions flushed
     // (so a just-sent message is findable). A backfill step reads 500 whole
     // message rows with their `parts`, and paying that per keystroke is what
@@ -126,8 +151,9 @@ export function useChatHistorySearch(
     // still advances coverage.
     void drainSearchIndex(undefined, { backfill: false })
       .catch(() => undefined)
-      .then(() =>
-        searchChatHistoryWithHost(
+      .then(() => {
+        signal.throwIfAborted()
+        return searchChatHistoryWithHost(
           {
             query: trimmed,
             limit,
@@ -136,30 +162,28 @@ export function useChatHistorySearch(
             archivedFilter,
             collapseBySession,
           },
-          { pendingRows: pendingSearchRows }
+          {
+            pendingRows: pendingSearchRows,
+            overrides: { signal },
+            onLocal: (outcome) => {
+              if (outcome.results.length) setState({ ...outcome, loading: true, error: null })
+            },
+          }
         )
-      )
+      })
       .then((outcome) => {
-        if (requestRef.current !== requestId) {
-          readiness.settle("cancelled", { waitForFrame: false })
-          return
-        }
-        setState({ ...outcome, loading: false, error: null })
-        readiness.settle(outcome.results.length > 0 ? "ready" : "empty")
+        signal.throwIfAborted()
+        finish({ ...outcome, loading: false, error: null })
       })
       .catch((cause: unknown) => {
-        if (requestRef.current !== requestId) {
-          readiness.settle("cancelled", { waitForFrame: false })
-          return
-        }
+        if (signal.aborted) return
         const error = cause instanceof Error ? cause : new Error(String(cause))
-        setState({ ...EMPTY_OUTCOME, loading: false, error })
-        readiness.settle("error", { waitForFrame: false })
+        finish({ ...EMPTY_OUTCOME, loading: false, error })
       })
+    return () => controller.abort()
   }, [
-    query,
-    enabled,
-    minQueryLength,
+    trimmed,
+    searchKey,
     limit,
     projectId,
     includeArchived,

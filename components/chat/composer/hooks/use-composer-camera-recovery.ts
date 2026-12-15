@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { useCameraRecovery } from "@/hooks/use-camera-recovery"
-import { waitForDraftAttachments } from "@/lib/db/chat-drafts"
+import { getDraft, waitForDraftAttachments } from "@/lib/db/chat-drafts"
 
 import type { useAttachmentIntake } from "./use-attachment-intake"
 
@@ -18,7 +18,7 @@ export interface ComposerCameraRecoveryInput {
     attachment:
       | { kind: "photo"; base64?: string; uri?: string; mime: string }
       | { kind: "photos"; items: Array<{ uri: string; mime: string }> },
-    options?: { onUnreadable?: (count: number) => void }
+    options?: { receiptId?: string; onUnreadable?: (count: number) => void }
   ) => Promise<File[]>
   sessionId: string | null
   persistDrafts: boolean
@@ -63,7 +63,7 @@ export function useComposerCameraRecovery({
     sessionId && (!persistDrafts || draftHydratedFor === sessionId)
       ? { kind: "chat", id: sessionId }
       : null,
-    async (result, isCurrent) => {
+    async (result, isCurrent, receiptId) => {
       let unreadable = 0
       let files: File[]
       try {
@@ -78,6 +78,7 @@ export function useComposerCameraRecovery({
                 })),
               },
           {
+            receiptId,
             onUnreadable: (count) => {
               unreadable = count
             },
@@ -92,6 +93,17 @@ export function useComposerCameraRecovery({
       if (!isCurrent()) return false
       if (unreadable > 0) toast.error(t("photosUnreadable", { count: unreadable }))
       if (files.length === 0) return true
+      // The process can stop between committing the draft and removing its
+      // receipt. Only the files still missing from that receipt need staging.
+      if (persistDrafts && sessionId) {
+        const draft = await getDraft(sessionId)
+        if (!isCurrent()) return false
+        const stored = new Set(
+          draft?.attachments?.filter((item) => item.bytes).map((item) => item.name)
+        )
+        files = files.filter((file) => !stored.has(file.name))
+        if (!files.length) return true
+      }
       const leave = leaveRef.current?.signal ?? new AbortController().signal
       const accepted = await acceptFiles(files, { isCurrent })
       if (!isCurrent() || accepted.length === 0) return false

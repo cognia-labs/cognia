@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl"
 import { TriangleAlertIcon } from "lucide-react"
 import type { StoredMessage } from "@cognia/agent-config-types"
 
+import { Surface } from "@/components/surface/surface"
 import { refusedHostMessageOf } from "@/lib/chat/refused-host-message"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import { extractPlainText } from "@/lib/inbox/extract-plain-text"
@@ -28,7 +29,8 @@ export function RefusedHostMessages({ messages }: { messages: StoredMessage[] })
         const labelKey = `code.${diagnostic.code}.label`
         const reason = tDiagnostics.has(labelKey) ? tDiagnostics(labelKey) : t("unknownReason")
         return (
-          <article
+          <Surface
+            as="article"
             key={message.id}
             aria-label={t("notSent")}
             className="rounded-lg border border-destructive/30 bg-destructive/5 p-3"
@@ -48,7 +50,7 @@ export function RefusedHostMessages({ messages }: { messages: StoredMessage[] })
               </ul>
             )}
             <p className="mt-2 text-xs text-muted-foreground">{t("keptLocally")}</p>
-          </article>
+          </Surface>
         )
       })}
     </div>

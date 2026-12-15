@@ -1,7 +1,7 @@
 import type { UIMessage } from "ai"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { isMediaRef } from "@/lib/db/message-media"
 import {
   normalizeMessageMedia,
@@ -11,7 +11,7 @@ import {
 
 jest.setTimeout(30_000)
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(dbFixture.restore)

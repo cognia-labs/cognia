@@ -13,6 +13,7 @@
  * The raw arguments stay one click away.
  */
 
+import { Surface } from "@/components/surface/surface"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useLocale, useTranslations } from "next-intl"
 import { AlertTriangleIcon } from "lucide-react"
@@ -196,7 +197,7 @@ export function ScheduledTaskApprovalPreview({
   const destructive = DESTRUCTIVE_VERBS.has(verb)
 
   return (
-    <div
+    <Surface
       className={cn(
         "space-y-3 rounded-lg border border-transparent bg-muted/50 p-3",
         destructive ? "border-destructive/40 bg-destructive/5" : "bg-muted/20"
@@ -286,6 +287,6 @@ export function ScheduledTaskApprovalPreview({
           />
         </div>
       </details>
-    </div>
+    </Surface>
   )
 }

@@ -5,6 +5,11 @@ jest.mock("@/lib/db/messages", () => ({
 }))
 
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+jest.mock("./agent-chat-send", () => ({
+  ...jest.requireActual("./agent-chat-send"),
+  runChatSend: jest.fn(jest.requireActual("./agent-chat-send").runChatSend),
+}))
+import * as chatSend from "./agent-chat-send"
 import { useAgentChat } from "./use-agent-chat-controller"
 import {
   resolveChatTurnAttemptIdentity,
@@ -77,6 +82,58 @@ describe("public built-in send Host guard before turn admission", () => {
   afterEach(() => {
     useRemoteHostStore.setState(remoteState, true)
     useAgentRuntimeStore.setState(runtimeState, true)
+  })
+
+  it("resumes an idle Claude session for manual compact through ordinary send admission", async () => {
+    await getDb().sessions.put({ id: "compress", title: "Compact", createdAt: 1, updatedAt: 1 })
+    const previous = useChatStore.getState()
+    const run = jest.mocked(chatSend.runChatSend).mockClear().mockResolvedValueOnce(true)
+    jest.mocked(acquireSessionTurnLease).mockResolvedValueOnce(async () => {})
+    previous.setActiveSession("compress")
+    useChatStore.setState({
+      lastSendBySession: {
+        compress: { options: { execution: { runtimeAdapter: "claude-agent-sdk" } } },
+      },
+    } as never)
+    const { result, unmount } = renderHook(() => useAgentChat())
+    try {
+      await act(async () => {
+        await result.current.compact("compress")
+      })
+      expect(run.mock.calls[0]).toEqual(expect.arrayContaining(["/compact"]))
+    } finally {
+      unmount()
+      useChatStore.setState(previous, true)
+      run.mockClear()
+    }
+  })
+
+  it("releases regenerate data on final close and retains it through a background hold", async () => {
+    await getDb().sessions.put({ id: "closing", title: "Closing", createdAt: 1, updatedAt: 1 })
+    jest.mocked(acquireSessionTurnLease).mockResolvedValueOnce(async () => {})
+    const chat = useChatStore.getState()
+    chat.setActiveSession("closing")
+    chat.holdInBackground("closing", "task")
+    const { result } = renderHook(() => useAgentChat())
+    const send = jest.mocked(chatSend.runChatSend).mockClear().mockResolvedValueOnce(false)
+    try {
+      await act(async () => {
+        await result.current.send("hello", undefined, { sessionId: "closing" })
+      })
+      const ctx = send.mock.calls[0][0]
+      const maps = [
+        ctx.lastUserContentRef.current,
+        ctx.lastResourceContextRef.current,
+        ctx.skillAttemptByTurnRef.current,
+      ]
+      for (const map of maps) map.set("closing", {} as never)
+      act(() => chat.closeSession("closing"))
+      for (const map of maps) expect(map.has("closing")).toBe(true)
+      act(() => chat.releaseBackgroundHold("closing", "task"))
+      for (const map of maps) expect(map.has("closing")).toBe(false)
+    } finally {
+      send.mockClear()
+    }
   })
 
   it("holds an unattended send back without waiting on a dialog, whatever the UI answers", async () => {

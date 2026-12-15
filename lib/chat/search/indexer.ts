@@ -96,6 +96,7 @@ const removedMessages = new Set<string>()
 let draining = false
 let scheduled = false
 let recovered = false
+let backfillComplete = false
 let dirtyTimer: ReturnType<typeof setTimeout> | null = null
 /**
  * Earliest drain start instant that failed and still has unrecovered dirty/removed
@@ -113,6 +114,7 @@ function resetForDatabaseSwitch(): void {
   removedMessages.clear()
   scheduled = false
   recovered = false
+  backfillComplete = false
   failedDrainWatermark = null
   if (dirtyTimer !== null) clearTimeout(dirtyTimer)
   dirtyTimer = null
@@ -222,7 +224,10 @@ export function markSessionRemoved(sessionId: string): void {
  * belong to a session that still exists, and because dropping the projections is
  * the urgent half: a stale projection produces a hit that jumps nowhere.
  */
-export function markMessagesRemoved(ids: readonly string[]): void {
+export function markMessagesRemoved(ids: readonly string[], options?: { bulk: boolean }): void {
+  // A cleanup page has already deleted the search rows in its transaction.
+  // Discard in-memory hits immediately, before the next indexing drain.
+  if (options?.bulk && ids.length) invalidateResidentCorpus()
   for (const id of ids) {
     if (!id) continue
     removedMessages.add(id)
@@ -241,6 +246,11 @@ export function hasPendingIndexWork(): boolean {
     removedSessions.size > 0 ||
     removedMessages.size > 0
   )
+}
+
+/** A concurrent idle drain may have already taken its queue snapshot. */
+export function canSearchCommittedMessages(sessionId: string): boolean {
+  return !draining && !dirtySessions.has(sessionId) && !dirtyMessages.has(sessionId)
 }
 
 /** Sessions still waiting to be projected — the read-side fallback's scope. */
@@ -319,6 +329,7 @@ export async function drainSearchIndex(
   draining = true
 
   const report = { ...empty }
+  const wasComplete = backfillComplete
   // Taken before any work, so a write that lands while this drain runs is newer
   // than the recorded instant and survives a reload.
   const startedAt = deps.now()
@@ -447,6 +458,7 @@ export async function drainSearchIndex(
       if (!stillSameScope()) return empty
       report.backfilled = step.projected
       report.backfillComplete = step.complete
+      backfillComplete = step.complete
       if (step.rows && step.rows.length > 0) {
         deps.corpus()?.fold(step.rows)
       } else if (step.projected > 0 && overrides.backfillStep) {
@@ -484,7 +496,7 @@ export async function drainSearchIndex(
   if (
     stillSameScope() &&
     (report.backfilled > 0 ||
-      report.backfillComplete ||
+      (report.backfillComplete && !wasComplete) ||
       report.sessions > 0 ||
       report.removedSessions > 0 ||
       report.removedMessages > 0)
@@ -493,9 +505,8 @@ export async function drainSearchIndex(
   }
 
   // More history, or work queued while we ran — come back at the next idle tick.
-  // A skipped backfill leaves `backfillComplete` false, which is what re-arms
-  // the idle drain that will actually take the step.
-  if (stillSameScope() && (!report.backfillComplete || hasPendingIndexWork())) {
+  // A read-only flush must not re-arm a completed database.
+  if (stillSameScope() && (!backfillComplete || hasPendingIndexWork())) {
     scheduleSearchIndexDrain(overrides)
   }
 
@@ -529,6 +540,7 @@ export function __resetSearchIndexerForTesting(): void {
   draining = false
   scheduled = false
   recovered = false
+  backfillComplete = false
   failedDrainWatermark = null
   if (dirtyTimer !== null) clearTimeout(dirtyTimer)
   dirtyTimer = null

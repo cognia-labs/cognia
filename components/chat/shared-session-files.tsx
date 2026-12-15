@@ -27,6 +27,7 @@ import {
 import { toast } from "sonner"
 import type { SessionRole } from "@cognia/agent-config-types"
 
+import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -427,7 +428,7 @@ export function SharedSessionFiles({
       )}
 
       {browsing ? (
-        <div
+        <Surface
           className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-2"
           data-testid="shared-files-browser"
         >
@@ -607,7 +608,7 @@ export function SharedSessionFiles({
               </ul>
             )
           ) : null}
-        </div>
+        </Surface>
       ) : null}
 
       <AlertDialog open={removingHost} onOpenChange={setRemovingHost}>

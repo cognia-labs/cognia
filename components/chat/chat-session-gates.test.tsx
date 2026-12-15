@@ -3,6 +3,10 @@ import { useChatStore } from "@/stores/chat"
 import { useExternalElicitationStore } from "@/stores/agent/external-elicitation-store"
 import { ChatSessionGates } from "./chat-session-gates"
 
+jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
+  ...jest.requireActual("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
+  recoverRemoteExternalRun: jest.fn().mockResolvedValue({ status: "none", restoredDecisions: 0 }),
+}))
 const deliver = jest.fn<Promise<void>, unknown[]>(async () => undefined)
 const hostApproval = jest.fn(async () => undefined)
 const companionApproval = jest.fn(async () => undefined)
@@ -218,4 +222,44 @@ it("ignores response callbacks when their request is no longer present", async (
   })
   expect(response).not.toHaveBeenCalled()
   expect(deliver).not.toHaveBeenCalled()
+})
+
+it("keeps the active run when opening a delayed link and preserves its live subscription on a failed lookup", async () => {
+  const client = await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+  const stop = jest.fn()
+  client.recordPendingRemoteRun({
+    chatSessionId: "latest",
+    runId: "new",
+    agentId: "a",
+    origin: { kind: "local" },
+    stamp: { configId: "a", revision: "r", lifecycleGeneration: 1 },
+    startedAt: 1,
+  })
+  const recover = jest
+    .mocked(client.recoverRemoteExternalRun)
+    .mockResolvedValueOnce({ status: "running", restoredDecisions: 0, stop })
+    .mockRejectedValueOnce(new Error("offline"))
+  try {
+    client.stashPendingExternalDecisionLink("latest", { decisionId: "old:one", runId: "old" })
+    const view = render(<ChatSessionGates sessionId="latest" respondToApproval={jest.fn()} />)
+    await waitFor(() =>
+      expect(recover).toHaveBeenCalledWith("latest", expect.objectContaining({ runId: "new" }))
+    )
+    fireEvent(document, new Event("visibilitychange"))
+    await waitFor(() => expect(recover).toHaveBeenCalledTimes(2))
+    expect(stop).not.toHaveBeenCalled()
+    act(() => useChatStore.getState().setSessionStatus("latest", "streaming"))
+    recover.mockResolvedValueOnce({
+      status: "completed",
+      restoredDecisions: 0,
+      pendingRun: client.getPendingRemoteRun("latest")!,
+    })
+    fireEvent(document, new Event("visibilitychange"))
+    await waitFor(() => expect(useChatStore.getState().sessions.latest.status).toBe("idle"))
+    view.unmount()
+    expect(stop).toHaveBeenCalledTimes(1)
+  } finally {
+    recover.mockReset()
+    client.clearPendingRemoteRun("latest")
+  }
 })

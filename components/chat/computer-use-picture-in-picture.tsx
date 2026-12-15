@@ -584,7 +584,7 @@ function ComputerUsePipSurface({
             type="button"
             variant="secondary"
             size="sm"
-            className="max-w-full gap-2 overflow-hidden shadow-lg"
+            className="max-w-full gap-2 overflow-hidden shadow-(--elevation-2)"
             aria-label={t("show")}
             onClick={() => setComputerUsePipHidden(sessionId, false, presentationId)}
           >
@@ -624,7 +624,7 @@ function ComputerUsePipSurface({
         aria-label={snapshot.label ?? t("title")}
         data-pip-presentation={presentationId}
         className={cn(
-          "absolute z-30 flex select-none overflow-hidden rounded-xl border bg-background/95 shadow-2xl backdrop-blur",
+          "absolute z-30 flex select-none overflow-hidden rounded-xl border bg-background/95 shadow-(--elevation-3) backdrop-blur",
           !reduce && !dragging && "transition-[left,top,width,height] duration-200 ease-out",
           snapshot.ended && "border-dashed border-muted-foreground/30"
         )}

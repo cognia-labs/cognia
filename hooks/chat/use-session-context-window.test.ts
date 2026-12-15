@@ -71,6 +71,16 @@ describe("useSessionContextWindow", () => {
     expect(result.current.refresh).toBe(refresh)
   })
 
+  it("shows the last request's overflow guard in the context panel", () => {
+    const messages = [assistant("a1", { contextTokens: 90000, autoCompactThreshold: 0.97 })]
+    const { result } = renderHook(() =>
+      useSessionContextWindow({ sessionId: "s", messages, overrideMaxTokens: 100000 })
+    )
+    expect(result.current.win.compactThresholdTokens).toBe(97000)
+    expect(result.current.win.level).toBe("warn")
+    expect(result.current.compaction.threshold).toBe(0.97)
+  })
+
   it("switches to the live snapshot when the runtime reports one", () => {
     sdk.snapshot = {
       totalTokens: 30_000,

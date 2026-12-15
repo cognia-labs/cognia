@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { waitFor } from "@testing-library/react"
 
 import {
@@ -8,7 +8,7 @@ import {
   sessionStateChannel,
   type HostStateTurnStatus,
 } from "@cognia/agent-config-types/host-state"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import { acquireChatLease, __resetChatLeasesForTesting } from "@/lib/execution/chat-lease"
 import { ExecutionBroker, __resetExecutionBrokerForTesting } from "@/lib/execution/broker"
@@ -60,9 +60,9 @@ async function putPendingIntent(sessionId: string, kind: string, status = "pendi
   await getDb().mobileOutboundQueue.put(row)
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetChatLeasesForTesting()
   __resetExecutionBrokerForTesting(new ExecutionBroker({ limits: { "ai-turn": 3 } }))
   useChatStore.getState().clear()

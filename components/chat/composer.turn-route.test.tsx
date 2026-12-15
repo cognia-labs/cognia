@@ -9,7 +9,7 @@
  *     refused route keeps the draft with the reason and a way to fix it.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/slash-commands/custom", () => ({
   loadCustomSlashCommands: jest.fn(async () => []),
@@ -73,7 +73,6 @@ import { Composer } from "./composer"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
 import { useChatStore } from "@/stores/chat"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import type { MentionTarget } from "@/lib/squads/runtime-targets"
 import type { ChatSession } from "@cognia/agent-config-types"
 
@@ -167,12 +166,10 @@ async function send() {
   })
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   useChatStore.getState().clear()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   mockToastError.mockReset()
   mockSnapshot.mockClear()
   mockRequestRouteStores.mockClear()

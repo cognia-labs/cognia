@@ -17,9 +17,9 @@ jest.mock("@/lib/agent/plan/strategy", () => ({
 const handlePlanTurnComplete = jest.fn()
 jest.mock("@/lib/agent/plan/turn-driver", () => ({
   handlePlanTurnComplete: (...args: unknown[]) => handlePlanTurnComplete(...args),
-}))
-jest.mock("@/lib/ai/agent/execution/hooks/lifecycle-firer", () => ({
-  defaultLifecycleFirer: { fire: jest.fn() },
+  chatPlanStepHooks: async (planId: string, sessionId: string) => ({
+    hookContext: { agentKind: "plan-step", agentRef: planId, sessionId, cwd: "/repo" },
+  }),
 }))
 const commitMessageDeltaMock = jest.fn().mockResolvedValue(undefined)
 const persistMessagesMock = jest.fn().mockResolvedValue(undefined)
@@ -82,7 +82,11 @@ describe("driveInSessionPlanAfterTurn", () => {
         lastResponse: "done with two",
         capturedGenerationId: "gen-7",
         expectedStepId: "step-2",
-        hookContext: expect.objectContaining({ agentKind: "plan-step", sessionId: "s1" }),
+        hookContext: expect.objectContaining({
+          agentKind: "plan-step",
+          sessionId: "s1",
+          cwd: "/repo",
+        }),
       })
     )
     expect(dispatchNextStep).toHaveBeenCalledWith("Step 3: go", {

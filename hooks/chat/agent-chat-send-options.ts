@@ -1,13 +1,9 @@
 "use client"
 
-import {
-  runtimeFeaturePolicyKey,
-  runtimeSurfaceDigest,
-} from "@cognia/agent-contracts/session-operations"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import type { AgentPlan } from "@/types/agent/plan"
-import { startDispatchSegment, timeDispatchSegment } from "@/lib/perf/app-timing"
+import { startDispatchSegment } from "@/lib/perf/app-timing"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import { useGitStore } from "@/stores/git/git-store"
 import { primaryRootOf } from "@/lib/workspace/roots"
@@ -30,49 +26,32 @@ import { resolveCharacterById } from "@/lib/db/characters"
 import { getSession, updateEngineSession, updateSession } from "@/lib/db/sessions"
 import {
   externalLinks,
-  rewindableConversations,
-  sidecarEngineOfOptions,
-  sidecarNativeId,
   sidecarVisibilityDigest,
   withLinkVisibilityDigest,
   withSidecarVisibilityDigest,
-  withoutSidecarConversation,
 } from "@/lib/chat/engine-session"
 import { listMessages } from "@/lib/db/messages"
-import { getDb } from "@/lib/db/schema"
 import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
 import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import type { Character, ChatSession, SendOptions } from "@cognia/agent-config-types"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
-import { selectComposerEphemeralSkillIds, selectVisibleMessages, useChatStore } from "@/stores/chat"
+import { selectComposerEphemeralSkillIds, useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { getSettings } from "@/lib/db/settings"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
+import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-options"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
+import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { isTauri } from "@/lib/tauri"
 import { renderWorkingSetForCompaction } from "@/lib/chat/working-set"
 import { loadCapturedCompactionCheckpoint } from "@/lib/rag/compaction-runtime"
 import { renderCompactionCheckpointForRecovery } from "@/lib/rag/compaction-checkpoint"
 import { inferBuiltInSkillIntents } from "@/lib/skills/intent-resolver"
 import { readOnboardingRequest } from "@/lib/onboarding/request"
-import { convertToModelMessages, type UIMessage } from "ai"
-import { materializeMessageMedia } from "@/lib/chat/media/normalize-message-media"
-import { gateWorkbenchProviderPayload } from "@/lib/context-workbench/provider-payload"
-import { withReplyContextLines } from "@/lib/chat/reply-to"
 import { invalidateTranscriptRuntime } from "@/lib/chat/transcript/revision-events"
-import {
-  sessionControl,
-  mcpRuntimeConfigurationMatches,
-} from "@/lib/ai/agent/execution/sidecar-client"
-import type { RuntimeSessionStatus } from "@cognia/agent-config-types"
-import { renderBranchSeed } from "@/lib/chat/branch-session"
-import {
-  armRewindableStart,
-  disarmRewindableStart,
-  planNativeRewind,
-} from "@/lib/chat/native-rewind"
 import {
   isExternalAgentProviderId,
   isGatewaySessionLink,
@@ -88,6 +67,12 @@ import {
   resolveRunActingIdentity,
   type LocalPersonRun,
 } from "@/lib/execution/acting-authority"
+
+export {
+  assertPersonalContextReaders,
+  buildAiSdkInitialConversation,
+  prepareTranscriptRuntimeSend,
+} from "@/lib/chat/transcript/runtime-send"
 
 /** A new reader cannot steer an engine that still remembers the old audience. */
 export async function preparePersonalSteer(
@@ -107,13 +92,13 @@ export async function preparePersonalSteer(
     session,
     executionRunId,
   })
-  const retainedDigest =
+  const retainedVisibilityDigest =
     engine.kind === "builtin"
       ? sidecarVisibilityDigest(session?.engineSession)
       : externalLinks(session?.engineSession).find(
           (link) => engine.sessionId !== undefined && link.nativeId === engine.sessionId
         )?.personalVisibilityDigest
-  if (retainedDigest === filtered.visibilityDigest) return true
+  if (retainedVisibilityDigest === filtered.visibilityDigest) return true
   if (filtered.withheldMessageIds.length === 0) {
     if (session) {
       await updateEngineSession(sessionId, (current) =>
@@ -128,359 +113,6 @@ export async function preparePersonalSteer(
   }
   await invalidateTranscriptRuntime(sessionId)
   return false
-}
-
-/** Prompt-derived context must still belong to the live Host audience. */
-export async function assertPersonalContextReaders(
-  sessionId: string,
-  options: SendOptions,
-  executionRunId?: string
-): Promise<void> {
-  if (options.personalContextReadersDigest === undefined) return
-  const contextReaders = await preparePersonalHistory(sessionId, [], { executionRunId })
-  if (options.personalContextReadersDigest === contextReaders.visibilityDigest) return
-  await invalidateTranscriptRuntime(sessionId)
-  throw new Error("personal_history_context_changed")
-}
-
-/** Rehydrate a replaced AI-SDK session from surviving canonical message parts. */
-export async function buildAiSdkInitialConversation(
-  messages: UIMessage[],
-  currentMessageId: string | null,
-  contentSafety?: SendOptions["contentSafety"],
-  personalContext: { sessionId?: string; executionRunId?: string } = {}
-): Promise<NonNullable<SendOptions["initialConversation"]>> {
-  messages = (await preparePersonalHistory(personalContext.sessionId, messages, personalContext))
-    .messages
-  const currentIndex = messages.findIndex((message) => message.id === currentMessageId)
-  const history = currentIndex < 0 ? messages : messages.slice(0, currentIndex)
-  const materialized = await Promise.all(history.map(materializeMessageMedia))
-  // Reuse the existing recursive provider gate for historical tool inputs and
-  // outputs as well as prose. The IPC gate checks the converted result again.
-  const gated = gateWorkbenchProviderPayload({
-    content: "",
-    messages: materialized,
-    sendOptions: { contentSafety },
-  })
-  return await convertToModelMessages(gated.messages, { ignoreIncompleteToolCalls: true })
-}
-
-/**
- * Claude Code can resume `nativeId` from this send's directory and store. A
- * conversation it cannot find (another checkout, a cleared store) is rebuilt
- * from the transcript instead of failing the turn.
- */
-async function claudeConversationExists(nativeId: string, options: SendOptions): Promise<boolean> {
-  try {
-    const { sessionApi } = await import("@/lib/ai/agent/execution/claude-session-api")
-    const info = await sessionApi(
-      "getSessionInfo",
-      { sessionId: nativeId, ...(options.cwd ? { dir: options.cwd } : {}) },
-      {
-        ...(options.cwd ? { cwd: options.cwd } : {}),
-        ...(options.execution ? { execution: options.execution } : {}),
-        ...(options.claudeAgentSdk ? { claudeAgentSdk: options.claudeAgentSdk } : {}),
-      }
-    )
-    return info !== undefined && info !== null
-  } catch {
-    return false
-  }
-}
-
-/** Caller must hold withTranscriptRuntimeLock through preparation and dispatch. */
-export async function prepareTranscriptRuntimeSend(
-  sessionId: string,
-  options: SendOptions,
-  preparation: {
-    executionRunId?: string
-    currentMessageId?: string | null
-    replacesHistory?: boolean
-    /**
-     * The turn takes the thread back to before `currentMessageId` (an edit or
-     * a regenerate). Claude Code then continues its own conversation cut after
-     * the last kept reply when it can (`lib/chat/native-rewind.ts`), instead
-     * of replaying the kept turns as text. Implies `replacesHistory`.
-     */
-    rewind?: boolean
-    skipHydration?: boolean
-    activeBranchByGroup?: ChatSession["activeBranchByGroup"]
-  } = {}
-): Promise<SendOptions> {
-  const databaseName = getDb().name
-  const assertDatabaseCurrent = () => {
-    if (getDb().name !== databaseName) throw new Error("transcript_database_changed")
-  }
-  let session = await getSession(sessionId)
-  assertDatabaseCurrent()
-  const canonical = await timeDispatchSegment("history-read", () => listMessages(sessionId))
-  assertDatabaseCurrent()
-  const personalHistory = await preparePersonalHistory(
-    sessionId,
-    selectVisibleMessages(
-      canonical,
-      preparation.activeBranchByGroup ?? session?.activeBranchByGroup ?? {}
-    ),
-    { session, executionRunId: preparation.executionRunId }
-  )
-  assertDatabaseCurrent()
-  const rail = sidecarEngineOfOptions(options)
-  const usesAiSdk = !isExternalAgentProviderId(options.provider) && rail === "ai-sdk"
-  /** The sidecar conversation this turn's rail would resume, re-read after every invalidation. */
-  const nativeIdOf = (row: ChatSession | undefined) => sidecarNativeId(row?.engineSession, rail)
-  const visibilityChanged =
-    sidecarVisibilityDigest(session?.engineSession) !== personalHistory.visibilityDigest
-  const visibilityRequiresRebuild =
-    personalHistory.withheldMessageIds.length > 0 && visibilityChanged
-  await assertPersonalContextReaders(sessionId, options, preparation.executionRunId)
-  assertDatabaseCurrent()
-  if (
-    visibilityRequiresRebuild &&
-    (nativeIdOf(session) || options.resumeSessionId || options.forkFromSessionId)
-  ) {
-    // A retained engine remembers more than its current transcript. Retire it
-    // before publishing the new visibility identity, including after restart.
-    await invalidateTranscriptRuntime(sessionId)
-    assertDatabaseCurrent()
-    session = await getSession(sessionId)
-    assertDatabaseCurrent()
-  }
-  options = {
-    ...options,
-    personalVisibilityDigest: personalHistory.visibilityDigest,
-    personalVisibilityHasWithheld: personalHistory.withheldMessageIds.length > 0,
-    ...(visibilityRequiresRebuild
-      ? {
-          resumeSessionId: undefined,
-          forkFromSessionId: undefined,
-          expectedRuntimeSessionId: undefined,
-        }
-      : {}),
-  }
-  if (session && visibilityChanged) {
-    await updateEngineSession(sessionId, (current) =>
-      withSidecarVisibilityDigest(current, personalHistory.visibilityDigest, isGatewaySessionLink)
-    )
-    assertDatabaseCurrent()
-  }
-  let prepared = options
-  let lostRetainedContext = false
-  if (
-    usesAiSdk &&
-    !preparation.skipHydration &&
-    session &&
-    !mcpRuntimeConfigurationMatches(sessionId, options, session.engineSession?.generation)
-  ) {
-    // Reuse the existing durable engine-generation fence. Another window must
-    // not mistake its stale credential map for proof about this replacement.
-    await invalidateTranscriptRuntime(sessionId)
-    assertDatabaseCurrent()
-    session = await getSession(sessionId)
-    assertDatabaseCurrent()
-    lostRetainedContext = true
-  }
-  const protectedNativeResume =
-    !isExternalAgentProviderId(options.provider) &&
-    options.contentSafety?.injectionProtection === true &&
-    Boolean(nativeIdOf(session) || options.resumeSessionId || options.forkFromSessionId)
-  const replacesNativeHistory =
-    !isExternalAgentProviderId(options.provider) && preparation.replacesHistory === true
-  const turnMessageId =
-    preparation.currentMessageId === undefined ? options.turnId : preparation.currentMessageId
-  /**
-   * Retire the runtime whose history this turn replaces. A rewind changes no
-   * stored message, so the rewindable conversations stay true through it.
-   */
-  const fenceReplacedRuntime = () =>
-    preparation.rewind === true
-      ? invalidateTranscriptRuntime(sessionId, { rewind: true })
-      : invalidateTranscriptRuntime(sessionId)
-  /** An inbound message recalled while this turn was prepared must not reach the engine. */
-  const assertTurnNotRecalled = () => {
-    const recalled = (
-      canonical.find((message) => message.id === turnMessageId)?.metadata as
-        { deletedAt?: unknown } | undefined
-    )?.deletedAt
-    if (recalled !== undefined) throw new Error("inbound_message_recalled")
-  }
-  const nativeHasUnseededHistory =
-    !nativeIdOf(session) &&
-    !options.resumeSessionId &&
-    !options.forkFromSessionId &&
-    personalHistory.messages.some((message) => message.id !== turnMessageId)
-  const turnIndex = personalHistory.messages.findIndex((message) => message.id === turnMessageId)
-  /** What the engine is given of the thread before this turn, when the turn is in it. */
-  const keptHistory = turnIndex < 0 ? undefined : personalHistory.messages.slice(0, turnIndex)
-  /** The whole transcript reaches the engine: nothing kept from it, nothing withheld. */
-  const holdsWholeTranscript =
-    rail === "claude-agent-sdk" &&
-    !isExternalAgentProviderId(options.provider) &&
-    !preparation.skipHydration &&
-    personalHistory.withheldMessageIds.length === 0
-  // ADR-0268 P2.5: a rewind continues the Claude Code conversation that wrote
-  // the last kept reply, cut right after it, when every kept reply came from
-  // a conversation that held exactly this transcript.
-  const rewindPoint =
-    holdsWholeTranscript &&
-    preparation.rewind === true &&
-    replacesNativeHistory &&
-    keptHistory !== undefined &&
-    !session?.engineSession?.invalidated &&
-    !visibilityRequiresRebuild &&
-    options.contentSafety?.injectionProtection !== true
-      ? planNativeRewind(keptHistory, rewindableConversations(session?.engineSession))
-      : null
-  const rewindReachable =
-    rewindPoint !== null && (await claudeConversationExists(rewindPoint.sessionId, options))
-  assertDatabaseCurrent()
-  if (rewindPoint && rewindReachable) {
-    assertTurnNotRecalled()
-    // Fence the old runtime under a new generation, as any rewind does, but
-    // keep the rewindable conversations: cutting one is how this continues.
-    await invalidateTranscriptRuntime(sessionId, { rewind: true })
-    assertDatabaseCurrent()
-    session = await getSession(sessionId)
-    assertDatabaseCurrent()
-    prepared = {
-      ...options,
-      resumeSessionId: undefined,
-      forkFromSessionId: rewindPoint.sessionId,
-      initialConversation: undefined,
-      claudeAgentSdk: {
-        ...(options.claudeAgentSdk ?? { version: 1 }),
-        resumeSessionAt: rewindPoint.entryId,
-      },
-    }
-  } else if (
-    !usesAiSdk &&
-    !preparation.skipHydration &&
-    (session?.engineSession?.invalidated ||
-      protectedNativeResume ||
-      visibilityRequiresRebuild ||
-      replacesNativeHistory ||
-      nativeHasUnseededHistory)
-  ) {
-    // Native SDK resume identities retain opaque pre-edit history. Start a
-    // fresh query with the surviving, gated text transcript instead.
-    if (replacesNativeHistory && !session?.engineSession?.invalidated) {
-      await fenceReplacedRuntime()
-      assertDatabaseCurrent()
-      session = await getSession(sessionId)
-      assertDatabaseCurrent()
-    }
-    assertTurnNotRecalled()
-    const history = keptHistory ?? personalHistory.messages
-    const gated = gateWorkbenchProviderPayload({
-      content: "",
-      messages: history,
-      sendOptions: options,
-    })
-    const seed = renderBranchSeed(gated.messages).content
-    await updateEngineSession(sessionId, withoutSidecarConversation)
-    assertDatabaseCurrent()
-    prepared = {
-      ...options,
-      resumeSessionId: undefined,
-      forkFromSessionId: undefined,
-      initialConversation: undefined,
-      appendSystemPrompt: [
-        options.appendSystemPrompt,
-        seed ? `[Conversation history]\n\n${seed}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-    }
-  }
-  // The conversation this turn opens holds exactly the transcript when it is
-  // a rewind's cut, or a start with nothing before it.
-  if (
-    holdsWholeTranscript &&
-    ((rewindPoint && rewindReachable) ||
-      (!prepared.resumeSessionId &&
-        !prepared.forkFromSessionId &&
-        keptHistory !== undefined &&
-        !keptHistory.some((message) => message.role === "user" || message.role === "assistant")))
-  ) {
-    armRewindableStart(sessionId, options.turnId)
-  } else {
-    disarmRewindableStart(sessionId)
-  }
-  if (
-    usesAiSdk &&
-    !preparation.skipHydration &&
-    nativeIdOf(session) &&
-    !session?.engineSession?.invalidated &&
-    !visibilityRequiresRebuild &&
-    !preparation.replacesHistory
-  ) {
-    // A persisted SDK id is not evidence that its in-memory loop survived a
-    // restart. Probe the existing control channel without reading full history.
-    const runtime = await sessionControl<RuntimeSessionStatus>(sessionId, "runtimeStatus")
-    assertDatabaseCurrent()
-    if (
-      runtime?.retained === true &&
-      mcpRuntimeConfigurationMatches(sessionId, options, runtime.transcriptInvalidationId) &&
-      runtime.runtimeAdapter === "ai-sdk" &&
-      runtime.sdkSessionId === nativeIdOf(session) &&
-      runtime.provider === options.provider &&
-      runtime.cwd === options.cwd &&
-      runtime.transcriptInvalidationId === session?.engineSession?.generation &&
-      (personalHistory.withheldMessageIds.length === 0 ||
-        runtime.personalVisibilityDigest === personalHistory.visibilityDigest) &&
-      runtime.active === false &&
-      runtime.featurePolicyKey === runtimeFeaturePolicyKey(options) &&
-      runtime.surfaceDigest === runtimeSurfaceDigest(options)
-    ) {
-      return {
-        ...options,
-        initialConversation: undefined,
-        expectedRuntimeSessionId: runtime.sdkSessionId,
-        transcriptInvalidationId: session?.engineSession?.generation,
-      }
-    }
-    lostRetainedContext = true
-  }
-  if (
-    usesAiSdk &&
-    !preparation.skipHydration &&
-    (!nativeIdOf(session) ||
-      session?.engineSession?.invalidated ||
-      visibilityRequiresRebuild ||
-      preparation.replacesHistory ||
-      lostRetainedContext)
-  ) {
-    if (preparation.replacesHistory) {
-      await fenceReplacedRuntime()
-      assertDatabaseCurrent()
-      session = await getSession(sessionId)
-      assertDatabaseCurrent()
-    }
-    if (
-      options.initialConversation === undefined ||
-      session?.engineSession?.invalidated ||
-      visibilityRequiresRebuild ||
-      preparation.replacesHistory ||
-      lostRetainedContext
-    ) {
-      assertTurnNotRecalled()
-      const visible = withReplyContextLines(personalHistory.messages)
-      prepared = {
-        ...options,
-        initialConversation: await buildAiSdkInitialConversation(
-          visible,
-          turnMessageId ?? null,
-          options.contentSafety,
-          { sessionId, executionRunId: preparation.executionRunId }
-        ),
-      }
-    }
-  }
-  assertDatabaseCurrent()
-  return {
-    ...prepared,
-    expectedRuntimeSessionId: undefined,
-    transcriptInvalidationId: session?.engineSession?.generation,
-  }
 }
 
 export interface ChatTurnSkillIdentity {
@@ -584,10 +216,12 @@ export async function buildSendOptions(
    * run nobody created.
    */
   dispatch?: {
+    signal?: AbortSignal
     /** Accepted Host run; never inferred from the session or client labels. */
     executionRunId?: string
     /** Route first; the controller admits a row only for a local turn. */
     deferExecutionRun?: boolean
+    projectThreadPhase?: "preflight" | "direct"
     localAuthorization?: import("@/lib/execution/acting-authority").LocalPersonRun
     routerFusionSurface?: "chat"
     /**
@@ -606,6 +240,7 @@ export async function buildSendOptions(
     interactive?: boolean
     /** Isolated immediate send: do not attach draft referenced paths or ephemeral skills (#03). */
     isolated?: boolean
+    compositionOverride?: ChatSession["composition"]
   },
   /** An addressed turn's lane and persona. See {@link TurnSendOverrides}. */
   overrides?: TurnSendOverrides
@@ -928,6 +563,9 @@ export async function buildSendOptions(
   // `load_skill` / `load_skill_resource`; degrade to bounded `"full"` rendering
   // so no dangling progressive-loader catalog is injected.
   let skillRenderMode: "hybrid" | "full" = "hybrid"
+  let officialExternal =
+    runtimeRef.kind === "external" &&
+    isCodexAppServerProtocol(useExternalAgentStore.getState().agents[runtimeRef.agentId]?.protocol)
   if (runtimeRef.kind === "host") {
     skillRenderMode = "full"
   } else if (runtimeRef.kind === "external") {
@@ -938,6 +576,7 @@ export async function buildSendOptions(
       ])
       const manager = getExternalAgentManager()
       const agentConfig = manager.getAgent(runtimeRef.agentId)?.config
+      if (agentConfig) officialExternal = isCodexAppServerProtocol(agentConfig.protocol)
       const profile =
         manager.getAgentCapabilityProfile(runtimeRef.agentId, session?.id) ??
         (agentConfig
@@ -955,9 +594,15 @@ export async function buildSendOptions(
   const endResolveTiming = startDispatchSegment("resolve-send-options")
   const { resolveSendOptions } = await import("@/lib/claude/build-options")
   return resolveSendOptions({
+    signal: dispatch?.signal,
     // Only a turn typed in this chat pane can answer a built-in skill's
     // approval dialog; see `dispatch.interactive`.
     interactiveChat: dispatch?.interactive === true,
+    ...(dispatch?.compositionOverride
+      ? { compositionSelection: dispatch.compositionOverride }
+      : officialExternal
+        ? { agentMode: null }
+        : {}),
     personalCredentialContext: {
       ...credentialContext,
       externalEngine: Boolean(externalRuntimeId),
@@ -1016,10 +661,11 @@ export async function buildSendOptions(
           })()
         : undefined,
     routingSurface: "chat",
-    // Router + Fusion chat runs are ledgered in this desktop window's fusion
-    // database and answered over the desktop IPC; other shells never ask
-    // (ADR-0188; the companion surface is separate). Inert while the switch is off.
-    ...(isTauri() && dispatch?.routerFusionSurface === "chat"
+    // The local chat run is answered over IPC on desktop and in-process by
+    // standalone AI SDK chat. A paired browser does not own the Host's run.
+    ...(dispatch?.routerFusionSurface === "chat" &&
+    (isTauri() ||
+      (runtimeRef.kind === "builtin" && runtimeRef.engine === "ai-sdk" && isStandaloneChatMode()))
       ? {
           routerFusionSurface: "chat" as const,
           ...(dispatch.hostState ? { routerFusionHostState: true } : {}),
@@ -1044,6 +690,7 @@ export async function buildSendOptions(
     traceSurface: "chat",
     turnId: turnIdentity?.turnId,
     backgroundDeliveryId: turnIdentity?.backgroundDeliveryId,
+    ...(dispatch?.projectThreadPhase ? { projectThreadPhase: dispatch.projectThreadPhase } : {}),
     ...(dispatch?.deferExecutionRun
       ? {
           deferredExecutionRun: {

@@ -18,6 +18,7 @@ import { useLocale, useTranslations } from "next-intl"
 import { Loader2Icon, SparklesIcon, XIcon } from "lucide-react"
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { useClientLiveQuery } from "@/hooks/data"
 import { buildHeadlessTurnLlmClient } from "@/lib/ai/headless-turn-llm-client"
@@ -124,7 +125,8 @@ export function SharedRoomCatchUpCard({
   }
 
   return (
-    <section
+    <Surface
+      as="section"
       aria-label={t("title")}
       data-testid="shared-room-catch-up"
       data-state={state.kind}
@@ -206,6 +208,6 @@ export function SharedRoomCatchUpCard({
         </p>
       ) : null}
       <p className="mt-1 text-[11px] text-muted-foreground/80">{t("note")}</p>
-    </section>
+    </Surface>
   )
 }

@@ -49,9 +49,28 @@ it("reprojects an Aside's cached owner context after a second requester joins it
     resumeSdkSessionId: "old-owner-engine",
   })
   expect(current.visibilityDigest).not.toBe(ownerContext.visibilityDigest)
-  expect(current.delivery.context).toContain("[Withheld: personal content of Host owner]")
+  // Aside inheritance drops withheld rows entirely, including their attachment
+  // identities. A stale cursor must receive an explicit empty snapshot.
+  expect(current.delivery.context).toBe(
+    "[The main conversation currently has no visible messages.]"
+  )
+  expect(current.messages).toEqual([])
   expect(current.delivery.context).not.toContain("private salary 12345")
   expect(current.withheldMessageIds).toEqual(["legacy-user", "legacy-answer"])
+
+  await getDb().messages.put({
+    id: "public",
+    sessionId: "im",
+    role: "user",
+    createdAt: 3,
+    metadata: { personalMarkVersion: 1 },
+    parts: [{ type: "text", text: "Public meeting agenda" }],
+  })
+  const mixed = await buildPersonalAsideContext("aside", "im", child.id)
+  expect(mixed.delivery.context).toContain("Public meeting agenda")
+  expect(mixed.delivery.context).not.toContain("private salary 12345")
+  expect(mixed.messages.map((message) => message.id)).toEqual(["public"])
+  expect(mixed.withheldMessageIds).toEqual(["legacy-user", "legacy-answer"])
 })
 
 async function migratedOwnerConversation() {

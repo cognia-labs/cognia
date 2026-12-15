@@ -3,6 +3,13 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }))
+jest.mock("@/lib/db/project-scope", () => ({
+  restampSessionOwnedRows: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/db/schema", () => ({ getDb: () => ({}) }))
+jest.mock("@/lib/db/mobile-outbound-queue", () => ({
+  enqueueHostStateIntentIfAvailable: async () => null,
+}))
 const updateSession = jest.fn(async (..._a: unknown[]) => undefined)
 jest.mock("@/lib/db/sessions", () => ({ updateSession: (...a: unknown[]) => updateSession(...a) }))
 const toastError = jest.fn()
@@ -128,6 +135,30 @@ describe("SessionWorkspaceMove", () => {
       "aria-disabled",
       "true"
     )
+  })
+
+  it("excludes a workspace awaiting final removal", () => {
+    seed()
+    useProjectStore.setState((s) => ({
+      projects: s.projects.map((p) =>
+        p.id === "project-a"
+          ? p
+          : {
+              ...p,
+              metadata: {
+                "cognia:removal": {
+                  startedAt: 1,
+                  mode: "detach",
+                  done: ["contents"],
+                  schedules: [],
+                  residue: [],
+                },
+              },
+            }
+      ),
+    }))
+    const { container } = render(<SessionWorkspaceMove session={session} />)
+    expect(container).toBeEmptyDOMElement()
   })
 
   it("stays out of the way when there is nowhere to move to", () => {

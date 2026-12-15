@@ -532,7 +532,7 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
             >
               <span
                 role="status"
-                className="flex items-center gap-1.5 rounded-full border border-border/70 bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+                className="flex items-center gap-1.5 rounded-full border border-border/70 bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-(--elevation-1) backdrop-blur-sm"
               >
                 <Loader2Icon className="size-3 animate-spin" aria-hidden />
                 {props.labels.loadingOlder}

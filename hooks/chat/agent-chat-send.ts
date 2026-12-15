@@ -154,7 +154,10 @@ import {
   beginCodeAdoptionTurn,
   markCodeAdoptionTrackingUnavailable,
 } from "@/lib/code-adoption/client"
-import { markTaskWorkspaceTurnUnowned } from "@/lib/code-adoption/turn-tracker"
+import {
+  markTaskWorkspaceTurnUnowned,
+  readSettledTurnChanges,
+} from "@/lib/code-adoption/turn-tracker"
 import { isTranscriptEntityRefId } from "@/lib/collab/shared-reference-scan"
 import {
   applySharedRoomInstructions,
@@ -283,10 +286,12 @@ import {
   settleChatTurnForSession,
 } from "@/lib/work-submission/chat-adapter"
 import { startWorkSubmissionLeaseHeartbeat } from "@/lib/work-submission/lease-heartbeat"
+import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { useExternalAgentStore } from "@/stores/agent"
 import { externalSessionLinkForSession } from "@/stores/agent/agent-runtime-store"
 import {
   chooseSessionRuntimeRef,
+  pendingSessionChoice,
   rememberSessionRuntimeChoices,
   sessionComposition,
   sessionRuntimeRef,
@@ -312,6 +317,7 @@ import {
   requestedRuntimeCapabilities,
   runtimeFeatureValidationError,
 } from "@cognia/agent-contracts/session-operations"
+import { providerNameFromId } from "@cognia/agent-trace/provider-name"
 import { endSpan, recordEvent, startSpan } from "@cognia/agent-trace/emitter"
 import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
 import { type UIMessage } from "ai"
@@ -382,7 +388,7 @@ export interface AgentChatSendContext {
       }
     >
   >
-  skillAttemptByTurnRef: React.RefObject<Map<string, number>>
+  skillAttemptByTurnRef: React.RefObject<Map<string, Map<string, number>>>
   pendingBranchTagRef: React.RefObject<Map<string, { groupId: string; index: number }>>
   pendingBranchOwnerRef: React.RefObject<Map<string, string>>
   ownedContinuationRef: React.RefObject<SendFn | null>
@@ -418,6 +424,101 @@ export interface AgentChatSendContext {
   enqueueClaudeEvent: (evt: import("@cognia/agent-config-types").ClaudeEvent) => Promise<void>
   /** The live app settings, read at the moment each step needs them. */
   readSettings: () => import("@cognia/agent-config-types").AppSettings | null
+}
+
+/** The preflight only chooses the owner. A direct child is billed on its own admitted run. */
+export function chatResolutionPhase(input: {
+  executionRunId: string
+  deferred: boolean
+  localThread: boolean
+  chatRouting: boolean
+}) {
+  const { executionRunId, deferred, localThread, chatRouting } = input
+  return {
+    ...(deferred ? { deferExecutionRun: true } : { executionRunId }),
+    ...(chatRouting ? { routerFusionSurface: "chat" as const } : {}),
+    ...(localThread
+      ? { projectThreadPhase: deferred ? ("preflight" as const) : ("direct" as const) }
+      : {}),
+  }
+}
+
+/** Select the same branch as the transcript. A continuation can be model-only,
+ * whereas a drained steer or fallback already has its own transcript row. */
+export function standaloneInputHistory(
+  rows: UIMessage[],
+  picks: Record<string, string>,
+  current: UIMessage,
+  call?: AgentChatSendCallOptions
+): UIMessage[] {
+  const visible = selectVisibleMessages(rows, picks)
+  if (call?.regenerateBranch) {
+    const anchor = visible.findIndex((row) => row.id === call.regenerateBranch?.anchorId)
+    if (anchor < 0) throw new Error("regenerate_anchor_moved")
+    return visible.slice(0, anchor + 1)
+  }
+  if (
+    call?.skipUserAppend &&
+    !call.steerDrain &&
+    !call.branchOwnerId &&
+    !call.bypassDelegation &&
+    !visible.some((row) => row.id === current.id)
+  )
+    return [...visible, current]
+  return visible
+}
+
+/** A digest failure suppresses the stamp, not a selected verifier. A hidden
+ * composition has neither a stamp nor an unavailable flag (ADR-0268). */
+export function turnVerificationTarget(
+  options: SendOptions,
+  override: AgentChatSendCallOptions["compositionOverride"],
+  session: Parameters<typeof sessionComposition>[0],
+  initialCwd: string | null
+) {
+  const execution = options.execution
+  const orchestration =
+    override?.orchestration ??
+    execution?.composition?.orchestration ??
+    (execution?.compositionUnavailable && !override
+      ? sessionComposition(session).orchestration
+      : undefined)
+  return orchestration === "verified-fresh-agent" ? { cwd: options.cwd ?? initialCwd } : null
+}
+
+/** One accepted turn can report both a session start and a successful result. */
+export function turnModeUsageRecorder(options: SendOptions, replay: boolean) {
+  const mode = options.execution?.composition
+  if (replay || mode?.presetSource !== "custom") return
+  const id = mode.presetId
+  let counted = false
+  return () => {
+    if (counted) return
+    counted = true
+    useCustomModeStore.getState().recordModeUsage(id)
+  }
+}
+
+/** Retry turns can bypass the root span created by resolveSendOptions. */
+export function startChatRetrySpan(
+  sessionId: string,
+  session: { projectId?: string; characterId?: string } | null | undefined,
+  sendOptions: SendOptions,
+  request?: string
+) {
+  return startSpan({
+    operationName: "invoke_agent",
+    providerName: providerNameFromId(sendOptions.provider ?? "anthropic"),
+    sessionId,
+    projectId: session?.projectId,
+    surface: "chat",
+    requestModel: sendOptions.model,
+    agentId: session?.characterId,
+    metadata: sendOptions.provider ? { provider: sendOptions.provider } : undefined,
+    // The question, as `buildSendOptions`' root span previews it: an
+    // eval promoted from this trace takes the preview as its input.
+    inputPreview: request || undefined,
+  })
 }
 
 /**
@@ -1336,6 +1437,7 @@ export async function runChatSend(
   }
 
   if (!(await modelSelectionReady())) return false
+  await pendingSessionChoice(sessionId)
   let session = await getSession(sessionId)
   await assertSessionWorkspaceLeaseFree(session, "send-message")
   // The lane THIS turn runs on, decided once. An addressed turn resolves
@@ -1465,14 +1567,20 @@ export async function runChatSend(
     await releaseExternalToolHost(sessionId)
   }
   const identityMessages = store.getState().sessions[sessionId]?.messages ?? []
-  const chatRunId = store.getState().sessions[sessionId]?.runId ?? 0
-  const executionRunId = callOptions?.backgroundDelivery?.id ?? runIdForTurn(sessionId, chatRunId)
+  const previousRunId = store.getState().sessions[sessionId]?.runId ?? 0
+  const executionRunId =
+    callOptions?.backgroundDelivery?.id ?? runIdForTurn(sessionId, previousRunId)
+  let attempts = skillAttemptByTurnRef.current.get(sessionId)
+  if (!attempts) {
+    attempts = new Map()
+    skillAttemptByTurnRef.current.set(sessionId, attempts)
+  }
   const turnIdentity = resolveChatTurnAttemptIdentity({
     sessionId,
     runId: executionRunId,
     messages: identityMessages,
     reuseLastUserTurn: Boolean(callOptions?.skipUserAppend || callOptions?.steerDrain),
-    attempts: skillAttemptByTurnRef.current,
+    attempts,
   })
   const frozenTurnId = callOptions?.backgroundDelivery?.id ?? turnIdentity.turnId
   const frozenAttemptId = turnIdentity.attemptId
@@ -1604,6 +1712,20 @@ export async function runChatSend(
       ...(session?.projectId ? { projectId: session.projectId } : {}),
     })
   }
+  const preparing = new AbortController()
+  const earlySquad = resolveTurnSquad({
+    turnOverride:
+      isSessionAside || turnRoute
+        ? {
+            ...(callOptions?.compositionOverride ?? sessionComposition(session)),
+            orchestration: "direct" as const,
+          }
+        : (callOptions?.compositionOverride ?? null),
+    session,
+  })
+  const localThread = Boolean(
+    session?.projectThread?.parentExecutionRunId && !earlySquad.squadId && !hostStateForeseen
+  )
   const resolveTurnSendOptions = (deferred = true) =>
     buildSendOptions(
       session,
@@ -1636,16 +1758,22 @@ export async function runChatSend(
       // `skipUserAppend`, and a shared-queue drain is a collaborator's
       // request, not this user's.
       {
-        ...(!deferred || turnRoute || isSessionAside || continuationSource
-          ? {}
-          : { routerFusionSurface: "chat" as const }),
+        signal: preparing.signal,
+        ...chatResolutionPhase({
+          executionRunId,
+          deferred,
+          localThread,
+          chatRouting: !turnRoute && !isSessionAside && !continuationSource && !opts,
+        }),
         ...(hostStateForeseen ? { hostState: true } : {}),
-        ...(deferred ? { deferExecutionRun: true } : { executionRunId }),
         localAuthorization: localChatRunAuthorization(callOptions),
         interactive:
           !callOptions?.sharedRequest &&
           (!callOptions?.skipUserAppend || Boolean(callOptions?.regenerateBranch)),
         ...(callOptions?.isolated ? { isolated: true } : {}),
+        ...(callOptions?.compositionOverride
+          ? { compositionOverride: callOptions.compositionOverride }
+          : {}),
       },
       (() => {
         const baseOverride = isSessionAside
@@ -1674,29 +1802,17 @@ export async function runChatSend(
       })()
     )
   let sendOptions: SendOptions
+  // Stop owns the same pre-dispatch slot during option resolution and checkout.
+  if (!checkoutAbortRef.current.has(sessionId)) checkoutAbortRef.current.set(sessionId, preparing)
   try {
     sendOptions = (isSessionAside ? undefined : opts) ?? (await resolveTurnSendOptions())
-    // Routing has selected a direct local turn. Admit its own identity before
-    // credentials and hooks; Squad/Fusion/Host turns retain their own journals.
-    const earlySquad = resolveTurnSquad({
-      turnOverride:
-        isSessionAside || turnRoute
-          ? {
-              ...(callOptions?.compositionOverride ?? sessionComposition(session)),
-              orchestration: "direct" as const,
-            }
-          : (callOptions?.compositionOverride ?? null),
-      session,
-    })
-    if (
-      session?.projectThread?.parentExecutionRunId &&
-      !earlySquad.squadId &&
-      !sendOptions.routerFusionRun &&
-      !hostStateForeseen
-    ) {
+    if (preparing.signal.aborted) return false
+    if (localThread && !sendOptions.routerFusionRun) {
       await prepareLocalRun(false)
+      if (preparing.signal.aborted) return false
       threadRunPrepared = true
       const admittedOptions = await resolveTurnSendOptions(false)
+      if (preparing.signal.aborted) return false
       // Caller options retain their credential-bearing MCP map as on HEAD.
       sendOptions = opts && !isSessionAside ? opts : admittedOptions
     }
@@ -1707,8 +1823,10 @@ export async function runChatSend(
     }
     if (turnLane.kind !== "builtin" && sendOptions.toolSurface !== "none") {
       await assertExternalRuntimeFeatureSupport(sendOptions)
+      if (preparing.signal.aborted) return false
     }
   } catch (err) {
+    if (preparing.signal.aborted) return false
     // RoutingNoCandidatesError (alias matched, every deployment down)
     // and any other resolver failure surface as the chat error instead
     // of an unhandled rejection.
@@ -1721,6 +1839,10 @@ export async function runChatSend(
           toDiagnostic(error, { source: "chat", meta: { sessionId } })
       )
     throw error
+  } finally {
+    if (checkoutAbortRef.current.get(sessionId) === preparing) {
+      checkoutAbortRef.current.delete(sessionId)
+    }
   }
   // Resolution rechecks current capabilities and the parent's effective
   // authority. Its final adapter is authoritative if those changed while
@@ -2657,6 +2779,7 @@ export async function runChatSend(
   if (statusAnchor)
     store.getState().setSessionStatus(sessionId, "streaming", { turnMessageId: statusAnchor })
   else store.getState().setSessionStatus(sessionId, "streaming")
+  const chatRunId = store.getState().sessions[sessionId]?.runId ?? previousRunId
   if (session?.attachedChild) {
     void markAttachedSessionRunning(sessionId).catch((error) =>
       console.warn("attached session start state failed", error)
@@ -2896,42 +3019,6 @@ export async function runChatSend(
     })
     if (callOptions?.backgroundDelivery) await Promise.race([receipt, fusionTurn])
     return true
-  }
-
-  // ── Independent reviewer (ADR-0117 `verified-fresh-agent`) ──
-  // Armed here, after the Squad branch and before any direct-path await,
-  // so the watcher sees this turn's `streaming` state and settles on its
-  // end whichever executor runs it (SDK, standalone engine or an external
-  // agent). The verifier itself is a brand-new session with none of this
-  // turn's context. A companion shell is refused with a reason rather
-  // than left to hang, and the picker shows the same reason.
-  const turnOrchestration =
-    turnComposition?.orchestration ?? sessionComposition(session).orchestration
-  if (turnOrchestration === "verified-fresh-agent") {
-    // Snapshot pre-reply message ids synchronously BEFORE the async import so
-    // a fast main reply that finishes before subscription installation is still
-    // detected as new and verified once.
-    const preTurnMessageIds = new Set(
-      (store.getState().sessions[sessionId]?.messages ?? []).map((message) => message.id)
-    )
-    void import("@/lib/agent/composition/verified-fresh-agent")
-      .then(({ armVerifiedFreshAgentFollowup }) =>
-        armVerifiedFreshAgentFollowup({
-          sessionId,
-          // Its contract: the user's request, without attachments.
-          request: externalTurn.request,
-          cwd: turnCwd,
-          knownMessageIds: preTurnMessageIds,
-          ...(session?.projectId ? { projectId: session.projectId } : {}),
-          ...(session?.title ? { mainSessionTitle: session.title } : {}),
-        })
-      )
-      .then((armed) => {
-        if (!armed.armed) {
-          console.warn("verified-fresh-agent follow-up not armed", armed.reason)
-        }
-      })
-      .catch((error) => console.warn("verified-fresh-agent arm failed", error))
   }
 
   // A persisted execution context owns the chat's Task Workspace identity.
@@ -4141,6 +4228,40 @@ export async function runChatSend(
     }
   }
 
+  // The working copy is now bound. Snapshot it before the asynchronous
+  // verifier import and before either executor can publish an answer.
+  const verification = turnVerificationTarget(sendOptions, turnComposition, session, turnCwd)
+  if (verification) {
+    // Snapshot pre-reply message ids synchronously BEFORE the async import so
+    // a fast main reply that finishes before subscription installation is still
+    // detected as new and verified once.
+    const preTurnMessageIds = new Set(
+      (store.getState().sessions[sessionId]?.messages ?? []).map((message) => message.id)
+    )
+    void import("@/lib/agent/composition/verified-fresh-agent")
+      .then(({ armVerifiedFreshAgentFollowup }) =>
+        armVerifiedFreshAgentFollowup({
+          sessionId,
+          readSettledChanges: readSettledTurnChanges,
+          // Its contract: the user's request, without attachments.
+          request: externalTurn.request,
+          cwd: verification.cwd,
+          knownMessageIds: preTurnMessageIds,
+          turnMessageId: statusAnchor ?? turnMessage,
+          chatRunId,
+          ...(session?.projectId ? { projectId: session.projectId } : {}),
+          ...(session?.title ? { mainSessionTitle: session.title } : {}),
+        })
+      )
+      .then((armed) => {
+        if (!armed.armed) {
+          console.warn("verified-fresh-agent follow-up not armed", armed.reason)
+        }
+      })
+      .catch((error) => console.warn("verified-fresh-agent arm failed", error))
+  }
+
+  const recordStartedMode = turnModeUsageRecorder(sendOptions, skipAppend)
   // ── External agent branch ──────────────────────────────────────────
   // When the user selected "external" runtime in the composer toolbar,
   // dispatch to the external agent manager instead of the Claude SDK
@@ -4149,6 +4270,7 @@ export async function runChatSend(
   // appended from the manager result when it lands.
   if (manualExternal || delegation) {
     return runExternalAgentTurn({
+      recordStartedMode,
       store,
       tDiagnostics,
       tPiPackages,
@@ -4221,18 +4343,7 @@ export async function runChatSend(
     // sendOptions, so the span is finalized regardless of which path
     // closes the turn.
     if (!sendOptions.spanId) {
-      const handle = startSpan({
-        operationName: "invoke_agent",
-        providerName: "anthropic",
-        sessionId,
-        surface: "chat",
-        requestModel: sendOptions.model,
-        agentId: session?.characterId,
-        metadata: sendOptions.provider ? { provider: sendOptions.provider } : undefined,
-        // The question, as `buildSendOptions`' root span previews it: an
-        // eval promoted from this trace takes the preview as its input.
-        inputPreview: externalTurn.request || undefined,
-      })
+      const handle = startChatRetrySpan(sessionId, session, sendOptions, externalTurn.request)
       sendOptions = {
         ...sendOptions,
         traceId: handle.traceId,
@@ -4392,7 +4503,17 @@ export async function runChatSend(
               (
                 await preparePersonalHistory(
                   sessionId,
-                  next.map((message) =>
+                  (standaloneEngineTurn && !participantBinding
+                    ? standaloneInputHistory(
+                        next,
+                        useChatStore.getState().sessions[sessionId]?.activeBranchByGroup ??
+                          session?.activeBranchByGroup ??
+                          {},
+                        userMsg,
+                        callOptions
+                      )
+                    : next
+                  ).map((message) =>
                     withheldBackgroundParts && message.id === userMsg.id
                       ? { ...message, parts: withheldBackgroundParts }
                       : message
@@ -4509,6 +4630,16 @@ export async function runChatSend(
                 executionRunId,
                 sessionId,
                 messages: providerPayload.messages,
+                ...(Array.isArray(effectiveContent)
+                  ? {
+                      documents: {
+                        messageId: callOptions?.regenerateBranch?.anchorId ?? userMsg.id,
+                        blocks: effectiveContent
+                          .filter((block) => block.type === "document")
+                          .filter((block) => block.source.media_type === "application/pdf"),
+                      },
+                    }
+                  : {}),
                 sendOptions,
                 emit: enqueueClaudeEvent,
                 signal: controller.signal,
@@ -4553,6 +4684,7 @@ export async function runChatSend(
     // The live handoff won this turn. Recording it keeps the periodic
     // pending-work sweep from dispatching the same accepted input again.
     await markChatTurnStarted(executionRunId)
+    recordStartedMode?.()
     // Conversation-branching: consume the one-shot context seed now that
     // `resolveSendOptions` has injected it into this send's
     // `appendSystemPrompt`. Provider-agnostic once-only consumption — the

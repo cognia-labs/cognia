@@ -10,7 +10,7 @@
  * Each flag defaults ON, so absent settings preserve the historical behavior.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/slash-commands/custom", () => ({
   loadCustomSlashCommands: jest.fn(async () => []),
@@ -57,7 +57,6 @@ import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
 import { selectComposerWebSearchOn, useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { setDraft } from "@/lib/db/chat-drafts"
 import { recordInput } from "@/lib/db/chat-input-history"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
@@ -130,12 +129,10 @@ jest.setTimeout(30_000)
 // Cold-open Dexie (delete + reopen + migrate the full schema) can exceed the
 // default 5s hook budget on the first test of the file — repo convention is a
 // 30s hook timeout for suites that reset the DB per test.
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   useChatStore.getState().clear()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
 }, 30_000)
 
 afterEach(() => {

@@ -1,5 +1,6 @@
 "use client"
 
+import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
 import { CreatedDocumentAction } from "./message-parts/created-document-action"
 import { ChatDocumentSessionContext } from "./markdown/chat-link-options"
 import { useTranscriptSessionId } from "./transcript-session-context"
@@ -347,7 +348,7 @@ function MessageRendererInner({
   directCharacter,
   onCopy,
   onRegenerate,
-  onEditResend,
+  onEditResend: editResend,
   onRewindFiles,
   projectRoot,
   messageDisplay,
@@ -369,6 +370,8 @@ function MessageRendererInner({
       metadata: kept,
     } as UIMessage
   }, [suppliedMessage, tActivity])
+  const onEditResend =
+    turnAdmissionMetaOf(message.metadata)?.state === "outcome_unknown" ? undefined : editResend
   useAgentFileAutoFollow({ parts: message.parts, isStreaming, projectRoot })
   // Re-render when a plugin registers / unregisters a message-part renderer.
   usePluginPartRegistryRevision()
@@ -427,12 +430,10 @@ function MessageRendererInner({
     documentSessionId,
   })
   const { asideTargetSessionId, handBackTargetId, templateRun } = commands
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const messageProvider = (message as { metadata?: { provider?: string } }).metadata?.provider
+  const sdkUserMessageId = (message.metadata as { sdkUserMessageId?: string } | undefined)
+    ?.sdkUserMessageId
   const checkpointEnabled =
-    message.role === "user" &&
-    branchSessionId === activeSessionId &&
-    (messageProvider ?? defaultProvider ?? "anthropic") === "anthropic"
+    message.role === "user" && branchSessionId === activeSessionId && Boolean(sdkUserMessageId)
   const { copied, copy } = useCopy({ logger: loggers.chat, scope: "chat" })
 
   const isBookmarked = useChatStore(
@@ -1875,15 +1876,18 @@ function MessageRendererInner({
                   <Fragment key={command.id}>{renderInlineCommand(command)}</Fragment>
                 ))}
 
-                {message.role === "user" && branchSessionId && onRewindFiles && (
-                  <CheckpointAction
-                    checkpointId={message.id}
-                    enabled={checkpointEnabled}
-                    rewindFiles={(checkpointId, dryRun) =>
-                      onRewindFiles(branchSessionId, checkpointId, dryRun)
-                    }
-                  />
-                )}
+                {message.role === "user" &&
+                  sdkUserMessageId &&
+                  branchSessionId &&
+                  onRewindFiles && (
+                    <CheckpointAction
+                      checkpointId={sdkUserMessageId}
+                      enabled={checkpointEnabled}
+                      rewindFiles={(checkpointId, dryRun) =>
+                        onRewindFiles(branchSessionId, checkpointId, dryRun)
+                      }
+                    />
+                  )}
 
                 {/* Both roles: assistant siblings come from regenerating, user
                 siblings from editing (which keeps the original rather than
@@ -1992,12 +1996,12 @@ function MessageRendererInner({
             {...(onEditResend ? { onEdit: startEdit } : {})}
             onBranch={() => setBranchOpen(true)}
             onTruncate={() => setTruncateOpen(true)}
-            {...(onRewindFiles
+            {...(onRewindFiles && sdkUserMessageId
               ? {
                   checkpoint: {
                     eligible: checkpointEnabled,
-                    rewindFiles: (checkpointId: string, dryRun: boolean) =>
-                      onRewindFiles(branchSessionId, checkpointId, dryRun),
+                    rewindFiles: (_checkpointId: string, dryRun: boolean) =>
+                      onRewindFiles(branchSessionId, sdkUserMessageId, dryRun),
                   },
                 }
               : {})}

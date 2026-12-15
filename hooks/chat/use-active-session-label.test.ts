@@ -2,7 +2,7 @@ import { renderHook } from "@testing-library/react"
 import { useActiveSessionLabel } from "./use-active-session-label"
 
 jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn() }))
-jest.mock("@/lib/db/characters", () => ({ getCharacter: jest.fn() }))
+jest.mock("@/lib/db/characters", () => ({ resolveCharacterById: jest.fn() }))
 
 const sessionRef = {
   value: undefined as undefined | { id: string; title?: string; characterId?: string },
@@ -13,7 +13,7 @@ const characterRef = {
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (factory: () => unknown) => {
     const src = factory.toString()
-    if (src.includes("getCharacter")) return characterRef.value
+    if (src.includes("resolveCharacterById")) return characterRef.value
     return sessionRef.value
   },
 }))

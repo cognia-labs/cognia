@@ -779,7 +779,7 @@ export function SharedSessionPanel({
                   </p>
                 </Surface>
               ) : (
-                <div className="space-y-1 rounded-lg border border-transparent bg-muted/50 p-3">
+                <Surface className="space-y-1 rounded-lg border border-transparent bg-muted/50 p-3">
                   <ConversationSummaryEditor
                     label={t("backgroundLabel")}
                     text={background.text}
@@ -793,9 +793,9 @@ export function SharedSessionPanel({
                     rows={5}
                   />
                   <p className="text-xs text-muted-foreground">{t("backgroundHint")}</p>
-                </div>
+                </Surface>
               )}
-              <div className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
+              <Surface className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
                 <Label htmlFor="shared-invite-token">{t("inviteToken")}</Label>
                 <Input
                   id="shared-invite-token"
@@ -811,7 +811,7 @@ export function SharedSessionPanel({
                 >
                   {t("acceptInvite")}
                 </Button>
-              </div>
+              </Surface>
               {!online ? (
                 <p className="text-sm text-destructive">{t("offlineConversion")}</p>
               ) : null}
@@ -857,21 +857,21 @@ export function SharedSessionPanel({
                   {t("runCoordination")}
                 </h3>
                 {activeLease ? (
-                  <div className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
+                  <Surface className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
                     <div className="flex items-center gap-2">
                       <Badge>{t("running")}</Badge>
                       <span className="truncate">
                         {t("runHost", { user: activeLease.holderUserId })}
                       </span>
                     </div>
-                  </div>
+                  </Surface>
                 ) : (
                   <p className="text-sm text-muted-foreground">{t("noActiveRun")}</p>
                 )}
                 {queue.length ? (
                   <div className="space-y-2">
                     {queue.map((item) => (
-                      <div
+                      <Surface
                         key={item.id}
                         className="flex items-center gap-2 rounded-lg border border-transparent bg-muted/50 p-2 text-sm"
                       >
@@ -891,7 +891,7 @@ export function SharedSessionPanel({
                             {t("cancelQueued")}
                           </Button>
                         ) : null}
-                      </div>
+                      </Surface>
                     ))}
                   </div>
                 ) : null}
@@ -914,7 +914,7 @@ export function SharedSessionPanel({
                   {t("members", { count: members.length })}
                 </h3>
                 {members.map((member) => (
-                  <div
+                  <Surface
                     key={member.userId}
                     className="flex items-center gap-2 rounded-lg border border-transparent bg-muted/50 p-2"
                   >
@@ -978,7 +978,7 @@ export function SharedSessionPanel({
                     ) : (
                       <Badge variant="outline">{t(`roles.${member.role}`)}</Badge>
                     )}
-                  </div>
+                  </Surface>
                 ))}
                 {remote && session.collaboration ? (
                   <SharedToolDetailSetting
@@ -1006,7 +1006,7 @@ export function SharedSessionPanel({
                   <h3 id="shared-invite-heading" className="text-sm font-semibold">
                     {t("invite")}
                   </h3>
-                  <div className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
+                  <Surface className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
                     <Label htmlFor="shared-invite-user">{t("userId")}</Label>
                     <Input
                       id="shared-invite-user"
@@ -1092,7 +1092,7 @@ export function SharedSessionPanel({
                         })}
                       </p>
                     ) : null}
-                  </div>
+                  </Surface>
                 </section>
               ) : null}
 
@@ -1112,7 +1112,7 @@ export function SharedSessionPanel({
                         remote?.policyRevision ?? 0
                       ).allowed
                       return (
-                        <div
+                        <Surface
                           key={approval.id}
                           className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm"
                         >
@@ -1142,7 +1142,7 @@ export function SharedSessionPanel({
                               </Button>
                             </div>
                           ) : null}
-                        </div>
+                        </Surface>
                       )
                     })
                 )}
@@ -1155,7 +1155,7 @@ export function SharedSessionPanel({
                   </h3>
                   <div className="space-y-2">
                     {audit.slice(0, 20).map((event) => (
-                      <div
+                      <Surface
                         key={event.id}
                         className="rounded-lg border border-transparent bg-muted/50 p-2 text-xs"
                       >
@@ -1192,7 +1192,7 @@ export function SharedSessionPanel({
                             </p>
                           </>
                         )}
-                      </div>
+                      </Surface>
                     ))}
                   </div>
                 </section>

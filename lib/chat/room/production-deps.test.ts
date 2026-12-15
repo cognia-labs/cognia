@@ -4,8 +4,8 @@
  * hands in fakes), so this pins that each seam reaches the module the hook
  * always imported, and that the two lazy imports are guarded.
  */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 
 const ipc = {
   sendPrompt: jest.fn(async () => undefined),
@@ -179,10 +179,8 @@ it("routes admission through the broker, the lease helper and the slot key", asy
 })
 
 describe("Host source authority binding (real Dexie)", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
   const realStart = (...args: Parameters<typeof startToolExecutionRun>) =>
     jest.requireActual("@/lib/execution/acting-authority").startToolExecutionRun(...args)
 

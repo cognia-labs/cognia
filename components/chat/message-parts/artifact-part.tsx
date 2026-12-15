@@ -248,7 +248,7 @@ export const ArtifactPart = memo(function ArtifactPart({ part, className }: Arti
       data-artifact-id={part.artifactId}
       data-view={view}
       className={cn(
-        "not-prose my-3 rounded-xl border-border/80 shadow-xs transition-shadow hover:shadow-sm",
+        "not-prose my-3 rounded-xl border-border/80 shadow-(--elevation-1) transition-shadow hover:shadow-(--elevation-2)",
         className
       )}
     >
@@ -375,7 +375,7 @@ export const ArtifactPart = memo(function ArtifactPart({ part, className }: Arti
               <Button
                 variant="outline"
                 size="sm"
-                className="pointer-events-auto h-7 gap-1 rounded-pill bg-background px-3 text-xs shadow-xs"
+                className="pointer-events-auto h-7 gap-1 rounded-pill bg-background px-3 text-xs shadow-(--elevation-1)"
                 onClick={() => setExpanded(true)}
                 data-testid="artifact-part-show-more"
                 type="button"

@@ -133,7 +133,7 @@ it("does not persist a target if the Host refuses delegation", async () => {
   expect(onChange).not.toHaveBeenCalled()
 })
 
-it("revokes before choosing local and retains the target on a failed revoke", async () => {
+it("keeps the saved choice and retries cleanup when the old delegation cannot be revoked", async () => {
   const onChange = jest.fn()
   ui(
     <ComputerUseTargetPicker
@@ -144,10 +144,13 @@ it("revokes before choosing local and retains the target on a failed revoke", as
   )
   jest.mocked(unbindManagedDesktop).mockRejectedValueOnce(new Error("offline"))
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "local" } })
-  await screen.findByRole("alert")
-  expect(onChange).not.toHaveBeenCalled()
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "local" } })
-  await waitFor(() => expect(onChange).toHaveBeenCalledWith("local"))
+  expect(await screen.findByRole("alert")).toHaveTextContent(en.cleanupFailed)
+  expect(onChange).toHaveBeenCalledWith("local")
+  expect(screen.getByRole("combobox")).toBeDisabled()
+  fireEvent.click(screen.getByRole("button", { name: en.retryCleanup }))
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+  expect(onChange).toHaveBeenCalledTimes(1)
+  expect(unbindManagedDesktop).toHaveBeenCalledTimes(2)
   expect(unbindManagedDesktop).toHaveBeenCalledWith("managed:cloud:2", grantee)
 })
 
@@ -225,4 +228,48 @@ it("revokes a late delegation after the picker unmounts instead of saving it", a
   await act(async () => finish("managed:cloud:2"))
   expect(onChange).not.toHaveBeenCalled()
   expect(unbindManagedDesktop).toHaveBeenCalledWith("managed:cloud:2", grantee)
+})
+
+it("retains the previous managed delegation if saving the replacement fails", async () => {
+  jest.mocked(updateSession).mockRejectedValueOnce(new Error("write failed"))
+  ui(
+    <SessionComputerUseTargetPicker
+      session={{
+        id: "s",
+        title: "chat",
+        createdAt: 1,
+        updatedAt: 1,
+        computerUseTarget: { connectionId: "managed:original:1" },
+      }}
+    />
+  )
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "managed:cloud:2" } })
+  await screen.findByRole("alert")
+  expect(unbindManagedDesktop).toHaveBeenCalledTimes(1)
+  expect(unbindManagedDesktop).toHaveBeenCalledWith("managed:cloud:2", {
+    kind: "session",
+    sessionKey: "s",
+  })
+})
+
+it("renews a selected desktop without revoking its grant", async () => {
+  const onChange = jest.fn()
+  ui(
+    <ComputerUseTargetPicker
+      value={{ connectionId: "managed:cloud:2" }}
+      grantee={grantee}
+      onChange={onChange}
+    />
+  )
+  fireEvent.click(screen.getByRole("button", { name: en.rebind }))
+  await waitFor(() => expect(onChange).toHaveBeenCalledWith({ connectionId: "managed:cloud:2" }))
+  expect(bindManagedDesktop).toHaveBeenCalledTimes(1)
+  expect(unbindManagedDesktop).not.toHaveBeenCalled()
+})
+
+it.each([en, zh])("omits delegation-only targets from workflow nodes", (messages) => {
+  ui(<ComputerUseTargetPicker workflow value="local" onChange={jest.fn()} />, messages)
+  expect(screen.queryByRole("group", { name: messages.managedGroup })).not.toBeInTheDocument()
+  expect(screen.getByRole("option", { name: "Docker GUI" })).toBeEnabled()
+  expect(screen.getByRole("combobox")).toHaveAccessibleDescription(messages.workflowDescription)
 })

@@ -26,6 +26,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { SquareIcon, SquareTerminalIcon, UnplugIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -81,7 +82,7 @@ export function ShellJobCard({ run, remote }: { run: ShellRunView; remote?: Shel
   }
 
   return (
-    <div
+    <Surface
       data-testid="shell-job-card"
       data-phase={phase}
       className="my-1 space-y-2 rounded-md border border-transparent bg-muted/50 p-3 text-xs"
@@ -153,6 +154,6 @@ export function ShellJobCard({ run, remote }: { run: ShellRunView; remote?: Shel
           )}
         </div>
       )}
-    </div>
+    </Surface>
   )
 }

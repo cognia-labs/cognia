@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import {
   createWorkflowEditorSession,
@@ -10,13 +10,11 @@ import {
   workflowSessionId,
 } from "./use-workflow-editor-session"
 import { useChatStore } from "@/stores/chat"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   useChatStore.getState().setActiveSession(null)
 })
 

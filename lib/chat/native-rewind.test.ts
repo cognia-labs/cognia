@@ -5,6 +5,7 @@ import {
   conversationRewindOf,
   disarmRewindableStart,
   engineEntryOf,
+  mainChainEntryOf,
   planNativeRewind,
   takeRewindableStart,
   withEngineEntry,
@@ -21,6 +22,21 @@ const reply = (id: string, sessionId?: string, entryId = `${id}-entry`, agentId?
       ? { metadata: { engineEntry: { sessionId, entryId, ...(agentId ? { agentId } : {}) } } }
       : {}),
   }) as UIMessage
+
+describe("mainChainEntryOf", () => {
+  it("places a main-chain SDK message and skips side chains, replays and unplaced frames", () => {
+    expect(mainChainEntryOf({ uuid: "u1", session_id: "s1" })).toEqual({
+      sessionId: "s1",
+      entryId: "u1",
+    })
+    expect(mainChainEntryOf({ uuid: "u1", session_id: "s1", parent_tool_use_id: "t" })).toBe(
+      undefined
+    )
+    expect(mainChainEntryOf({ uuid: "u1", session_id: "s1", isReplay: true })).toBe(undefined)
+    expect(mainChainEntryOf({ uuid: "", session_id: "s1" })).toBe(undefined)
+    expect(mainChainEntryOf({ uuid: "u1" })).toBe(undefined)
+  })
+})
 
 describe("engineEntryOf", () => {
   it("reads a recorded entry and ignores a malformed one", () => {

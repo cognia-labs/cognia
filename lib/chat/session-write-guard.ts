@@ -1,6 +1,6 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
-import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
+import { acceptsWorkspaceMove, hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
 import {
   assertWorkspaceNotBeingRemoved,
   WorkspaceRemovalInProgressError,
@@ -48,6 +48,14 @@ export function assertSessionWritable(
 ): void {
   assertSessionNotInHandoff(session, operation)
   if (operation !== "delete") assertWorkspaceNotBeingRemoved(session?.projectId)
+}
+
+/** A destination can be archived or removed between routing and the write transaction. */
+export function assertSessionMoveTarget(
+  projectId: string,
+  project: Pick<Project, "id" | "isArchived" | "metadata"> | undefined
+): void {
+  if (!acceptsWorkspaceMove(project)) throw new Error(`Workspace ${projectId} is unavailable`)
 }
 
 /**

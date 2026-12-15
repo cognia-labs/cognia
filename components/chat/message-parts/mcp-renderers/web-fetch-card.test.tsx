@@ -122,6 +122,23 @@ describe("WebFetchCard", () => {
     expect(screen.getByTestId("mcp-webfetch-content")).toHaveTextContent("raw response body")
   })
 
+  it("does not show a redirect notice for bare-origin trailing-slash canonicalization", () => {
+    render(
+      <WebFetchCard
+        part={part(
+          { url: "https://example.com" },
+          {
+            ok: true,
+            status: 200,
+            url: "https://example.com/",
+            body: "home page",
+          }
+        )}
+      />
+    )
+    expect(screen.queryByTestId("mcp-webfetch-redirect")).not.toBeInTheDocument()
+  })
+
   it("renders an HTTP failure as a result, not as a tool failure", () => {
     // `ok` mirrors the HTTP outcome. A 404 still carries a status, a URL and a
     // body worth reading; treating `ok: false` as "the tool failed" replaced all
@@ -240,6 +257,25 @@ describe("WebFetchCard", () => {
     expect(screen.getByTestId("mcp-webfetch-binary")).toHaveTextContent("application/pdf")
     expect(screen.getByTestId("mcp-webfetch-binary")).not.toHaveTextContent(/characters/i)
     expect(screen.getByTestId("mcp-webfetch-note")).toHaveTextContent(note)
+
+    // Stringified JSON tool output must not fall back to counting raw JSON characters.
+    const { unmount } = render(
+      <WebFetchCard
+        part={part(
+          { url: "https://example.com/report2.pdf" },
+          JSON.stringify({
+            ok: true,
+            status: 200,
+            url: "https://example.com/report2.pdf",
+            contentType: "application/pdf",
+            binary: true,
+            note,
+          })
+        )}
+      />
+    )
+    expect(screen.getAllByTestId("mcp-webfetch-binary")[1]).not.toHaveTextContent(/characters/i)
+    unmount()
   })
 
   it("collapses binary payloads to a single meta line", () => {

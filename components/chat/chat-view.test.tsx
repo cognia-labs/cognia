@@ -334,6 +334,7 @@ import {
 } from "@/lib/chat/history-preview"
 import { LOADING_DELAY_MS } from "@/hooks/ui/use-deferred-loading"
 import { ChatPane } from "./chat-view"
+import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { MessageList } from "./message-list"
 import { DiagnosticCard, InlineError } from "@/components/error/diagnostic-card"
@@ -560,6 +561,18 @@ describe("ChatPane", () => {
     })
     clearComputerUsePipState()
     inScopeMock = false
+  })
+
+  it("acknowledges only a matching committed chat switch", () => {
+    chatSwitchPerformance.begin("s1", "first-open")
+    chatSwitchPerformance.markFull("s1")
+    const { rerender } = render(
+      <ChatPane {...makeProps()} activeSession={{ ...mockSession, id: "s2" }} />
+    )
+    expect(chatSwitchPerformance.pendingCommit("s1")).toBeDefined()
+    rerender(<ChatPane {...makeProps()} />)
+    expect(chatSwitchPerformance.pendingCommit("s1")).toBeUndefined()
+    chatSwitchPerformance.cancel()
   })
 
   it("hosts the floating summary card on the pane's stage inside the workspace scope", () => {
@@ -2413,6 +2426,19 @@ describe("ChatPane — feedback while history is on its way", () => {
       await sent
     })
     expect(props.onSend).toHaveBeenCalledWith("hello", undefined, undefined, undefined)
+  })
+
+  it("keeps the draft when the preview is cancelled before a send", async () => {
+    const props = makeProps()
+    setHistoryPreview("s1", { messages: [], total: 120, activeBranchByGroup: {} })
+    render(<ChatPane {...props} sessionId="s1" />)
+    const onSend = mockComposerProps.at(-1)?.onSend as (content: SendContent) => Promise<boolean>
+    await act(async () => {
+      const sent = onSend("draft")
+      clearAllHistoryPreviews()
+      await expect(sent).resolves.toBe(false)
+    })
+    expect(props.onSend).not.toHaveBeenCalled()
   })
 
   it("sends at once, with no strip, when the full history is already here", async () => {

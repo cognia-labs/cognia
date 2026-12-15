@@ -20,6 +20,7 @@ import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import type { CanonicalSession, CanonicalTurn } from "@cognia/agent-config-types/canonical-session"
 
+import { isEngineMode } from "@cognia/agent-contracts/engine-mode"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import type { ThreadHandoffContinuation } from "@cognia/agent-config-types/thread-handoff"
@@ -219,9 +220,7 @@ export async function importHandoffSession(params: ImportHandoffParams): Promise
         [meta.provider, meta.model, meta.cwd, meta.systemPrompt, meta.characterId].some(
           (v) => v !== undefined && typeof v !== "string"
         ) ||
-        (meta.engineMode !== undefined &&
-          meta.engineMode !== "enhanced" &&
-          meta.engineMode !== "pure") ||
+        (meta.engineMode !== undefined && !isEngineMode(meta.engineMode)) ||
         (meta.runtimeRef !== undefined &&
           (typeof meta.runtimeRef !== "object" || meta.runtimeRef === null))))
   ) {

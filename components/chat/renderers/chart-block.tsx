@@ -27,6 +27,7 @@ import {
   Table2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import { ChartPlot, seriesColor } from "@/components/artifacts/chart-plot"
 import { CopyFeedbackIcon } from "@/components/shared/animated-action-icon"
 import { RichBlockAction } from "@/components/chat/renderers/rich-block/rich-block-action"
@@ -367,9 +368,9 @@ export function ChartBlock({ content, isIncomplete = false, className }: ChartBl
                   scatterSeriesName={tPreview("chartSeriesFallbackName")}
                 />
               </div>
-              <div className="rounded-lg border border-transparent bg-muted/50">
+              <Surface className="rounded-lg border border-transparent bg-muted/50">
                 <ChartDataTable contract={contract} />
-              </div>
+              </Surface>
             </div>
           ) : null}
         </RichBlockFullscreen>

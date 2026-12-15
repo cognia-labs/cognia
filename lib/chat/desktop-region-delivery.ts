@@ -88,6 +88,13 @@ export interface RegionDeliveryDeps {
    * pins that). Not called for images without the card.
    */
   onFixtureReport?: (report: FixtureReport) => void
+  /**
+   * Optional result loader seam (used by build-gated E2E harnesses that inject
+   * a synthetic crop without a real desktop pointer gesture). Defaults to
+   * reading from the Tauri host via `getRegionPickerResult` +
+   * `takeRegionPickerResult`.
+   */
+  loadResult?: (resultId: string) => Promise<{ meta: RegionPickerResultMeta; bytes: ArrayBuffer }>
 }
 
 const EXTENSIONS: Record<string, string> = {
@@ -183,12 +190,18 @@ export async function deliverRegionPickResult(
   let meta: RegionPickerResultMeta
   let bytes: ArrayBuffer
   try {
-    meta = await getRegionPickerResult(resultId)
-    if (!isCurrentOwner()) {
-      loggers.chat.info("region picker: result delivered", { outcome: "gone" })
-      return { kind: "gone" }
+    if (deps.loadResult) {
+      const loaded = await deps.loadResult(resultId)
+      meta = loaded.meta
+      bytes = loaded.bytes
+    } else {
+      meta = await getRegionPickerResult(resultId)
+      if (!isCurrentOwner()) {
+        loggers.chat.info("region picker: result delivered", { outcome: "gone" })
+        return { kind: "gone" }
+      }
+      bytes = await takeRegionPickerResult(resultId)
     }
-    bytes = await takeRegionPickerResult(resultId)
   } catch (error) {
     if (isGone(error)) {
       loggers.chat.info("region picker: result delivered", { outcome: "gone" })

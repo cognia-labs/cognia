@@ -90,6 +90,24 @@ it("books each paid transcription at an unknown price, naming who served it (F30
   })
 })
 
+it("does not duplicate a description billed by the language operation", async () => {
+  const attachment = {
+    ...source(),
+    kind: "image" as const,
+    block: {
+      type: "image" as const,
+      source: { type: "base64" as const, media_type: "image/png", data: "YQ==" },
+    },
+  }
+  await processAttachmentMedia(
+    attachment,
+    "chart.png",
+    { method: "describe", providerId: "anthropic", modelId: "claude-sonnet-4-5" },
+    deps({ text: "A chart", ledgered: true, usage: { inputTokens: 1200, outputTokens: 80 } })
+  )
+  expect(recordUsage).not.toHaveBeenCalled()
+})
+
 it("books a description's reported tokens, for the ledger to price (F30)", async () => {
   const attachment = {
     ...source(),
@@ -194,11 +212,17 @@ it("answers for the model on a provider whose transcription models are listed", 
   expect(attachmentTranscriptionSupport("openai", "whisper-1")).toBe("supported")
   expect(attachmentTranscriptionSupport("openai", "gpt-5.6")).toBe("unsupported")
   expect(attachmentTranscriptionSupport("groq", "openai/gpt-oss-120b")).toBe("unsupported")
-  // A vendor whose transcription no client here reaches lists none.
-  expect(attachmentTranscriptionSupport("togetherai")).toBe("unsupported")
-  expect(attachmentTranscriptionSupport("togetherai", "openai/whisper-large-v3")).toBe(
-    "unsupported"
-  )
+  // The file picker follows the wired adapter and its supported model IDs.
+  for (const [provider, model] of [
+    ["togetherai", "openai/whisper-large-v3"],
+    ["qwen", "qwen3-asr-flash"],
+    ["deepinfra", "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"],
+  ]) {
+    expect(attachmentTranscriptionSupport(provider)).toBe("supported")
+    expect(attachmentTranscriptionSupport(provider, model)).toBe("supported")
+    expect(attachmentTranscriptionSupport(provider, "chat-only")).toBe("unsupported")
+  }
+  expect(attachmentTranscriptionSupport("fireworks")).toBe("unsupported")
   // A deployment that names its own models stays open to any of them.
   expect(attachmentTranscriptionSupport("azure", "my-whisper-deployment")).toBe("supported")
   expect(attachmentTranscriptionSupport("custom:my-gateway", "anything")).toBe("unknown")

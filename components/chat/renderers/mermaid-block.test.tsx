@@ -48,6 +48,27 @@ describe("MermaidBlock", () => {
     __resetChatDiagramPaletteForTesting()
   })
 
+  it("ignores a late render for a previous source", async () => {
+    let complete!: (value: string) => void
+    renderCached.mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = resolve
+      })
+    )
+    renderCached.mockResolvedValue("<svg>latest</svg>")
+    const { container, rerender } = renderInProvider(<MermaidBlock content="graph TD; A-->B" />)
+    await waitFor(() => expect(renderCached).toHaveBeenCalledTimes(1))
+    rerender(
+      <TooltipProvider>
+        <MermaidBlock content="graph TD; C-->D" />
+      </TooltipProvider>
+    )
+    await waitFor(() => expect(container.innerHTML).toContain("latest"))
+    await act(async () => complete("<svg>stale</svg>"))
+    expect(container.innerHTML).toContain("latest")
+    expect(container.innerHTML).not.toContain("stale")
+  })
+
   it("paints synchronously from cache with no Skeleton flash (remount path)", () => {
     getCached.mockReturnValue("<svg>cached-diagram</svg>")
 
@@ -106,6 +127,30 @@ describe("MermaidBlock", () => {
       expect(container.querySelector('[role="alert"]')).toBeTruthy()
     })
     expect(getByText("bad syntax")).toBeInTheDocument()
+  })
+
+  it("retries a failed diagram without keeping the error visible", async () => {
+    renderCached.mockRejectedValueOnce(new Error("failed")).mockResolvedValue("<svg>retried</svg>")
+    const view = renderInProvider(<MermaidBlock content="graph TD; A-->B" />)
+    await view.findByRole("alert")
+    fireEvent.click(view.getByRole("button", { name: "retry" }))
+    expect(view.queryByRole("alert")).toBeNull()
+    expect(await view.findByRole("figure")).toHaveTextContent("retried")
+    expect(renderCached).toHaveBeenCalledTimes(2)
+  })
+
+  it("defers a new oversized source even when the previous diagram was rendered", async () => {
+    renderCached.mockResolvedValue("<svg>first</svg>")
+    const view = renderInProvider(<MermaidBlock content="graph TD; A-->B" />)
+    await view.findByRole("figure")
+    view.rerender(
+      <TooltipProvider>
+        <MermaidBlock content={HUGE_SOURCE} />
+      </TooltipProvider>
+    )
+    expect(view.queryByRole("figure")).toBeNull()
+    expect(view.getByRole("button", { name: "renderAnyway" })).toBeInTheDocument()
+    expect(renderCached).toHaveBeenCalledTimes(1)
   })
 
   it("re-renders with the new palette when the theme flips", async () => {

@@ -130,28 +130,19 @@ export async function driveInSessionPlanAfterTurn(
     }
     const { resolvePlanStrategy } = await import("@/lib/agent/plan/strategy")
     if (resolvePlanStrategy(activePlan) !== "in_session") return false
-    const { handlePlanTurnComplete } = await import("@/lib/agent/plan/turn-driver")
+    const { chatPlanStepHooks, handlePlanTurnComplete } =
+      await import("@/lib/agent/plan/turn-driver")
     const ac = new AbortController()
     const unregister = getPlanRuntime().registerAbortController(activePlan.id, ac)
     let outcome: Awaited<ReturnType<typeof handlePlanTurnComplete>>
     try {
-      const { defaultLifecycleFirer } =
-        await import("@/lib/ai/agent/execution/hooks/lifecycle-firer")
       outcome = await handlePlanTurnComplete({
         planId: activePlan.id,
         lastResponse: input.lastResponse,
         capturedGenerationId: step.generationId,
         expectedStepId: step.stepId,
         signal: ac.signal,
-        // Bracket each plan step with settings.json lifecycle hooks, the same
-        // way the goal driver does.
-        firer: defaultLifecycleFirer,
-        hookContext: {
-          agentId: "plan-step",
-          agentKind: "plan-step",
-          agentRef: activePlan.id,
-          sessionId,
-        },
+        ...(await chatPlanStepHooks(activePlan.id, sessionId)),
       })
     } finally {
       unregister()

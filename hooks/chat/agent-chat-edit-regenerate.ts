@@ -11,6 +11,7 @@ import {
   stripPromptPreamble,
 } from "@/lib/chat/prompt-preamble"
 import { type AsideContextDelivery } from "@/lib/chat/session-aside-context"
+import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
 import { sessionStatusOf } from "@/lib/chat/steer-runtime"
 import { type SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { parseLeadingRoute } from "@/lib/chat/turn-route/parse"
@@ -107,16 +108,17 @@ export async function runEditAndResend(
   // status yet, and re-issuing it would queue the same turn twice.
   const st = sessionStatusOf(sessionId)
   if (st === "streaming" || st === "awaiting_approval" || isChatTurnQueued(sessionId)) return
-  // Rebuilding the branch base invalidates this session's streaming mirror;
-  // drop it (and pending coalescing work) so the rebuilt base wins.
-  registry.release(sessionId)
-  messagesMirrorRef.current.delete(sessionId)
-
   const messages = store.getState().sessions[sessionId]?.messages ?? []
   const editedIdx = messages.findIndex((m) => m.id === messageId)
   if (editedIdx < 0) return
 
   const edited = messages[editedIdx]
+  if (turnAdmissionMetaOf(edited.metadata)?.state === "outcome_unknown") return
+  // Rebuilding the branch base invalidates this session's streaming mirror;
+  // drop it (and pending coalescing work) so the rebuilt base wins.
+  registry.release(sessionId)
+  messagesMirrorRef.current.delete(sessionId)
+
   // The original's files go with a plain-text edit, read from its row
   // before anything is tagged.
   let editedContent: SendContent = newContent
@@ -243,11 +245,6 @@ export async function runRegenerate(
   const st = sessionStatusOf(sessionId)
   if (st === "streaming" || st === "awaiting_approval" || isChatTurnQueued(sessionId)) return
 
-  // Rebuilding the branch base invalidates this session's streaming mirror;
-  // drop it (and pending coalescing work).
-  registry.release(sessionId)
-  messagesMirrorRef.current.delete(sessionId)
-
   const messages = useChatStore.getState().sessions[sessionId]?.messages ?? []
   let lastUserIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -259,6 +256,12 @@ export async function runRegenerate(
   if (lastUserIdx < 0) return
 
   const anchor = messages[lastUserIdx]
+  if (turnAdmissionMetaOf(anchor.metadata)?.state === "outcome_unknown") return
+  // Rebuilding the branch base invalidates this session's streaming mirror;
+  // drop it (and pending coalescing work).
+  registry.release(sessionId)
+  messagesMirrorRef.current.delete(sessionId)
+
   // A turn addressed with `@codex` is regenerated on Codex again, not on
   // whatever the conversation is on now. A route that can no longer run
   // (the agent disabled since, the member removed) is refused by `send`

@@ -68,7 +68,8 @@ import {
   unseenForeignTurns,
 } from "@/lib/chat/turn-route/history"
 import { gateWorkbenchProviderPayload } from "@/lib/context-workbench/provider-payload"
-import { listMessages, persistMessages } from "@/lib/db/messages"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { commitMessageDelta, listMessages, persistMessages } from "@/lib/db/messages"
 import { advanceResourceAsideExternalSession } from "@/lib/db/resource-workbench-sessions"
 import { recordExternalAgentUsage } from "@/lib/db/session-usage"
 import {
@@ -176,6 +177,7 @@ export interface ExternalAgentTurnContext {
   turnManifest: AttachmentManifestEntry[] | undefined
   previousMessages: UIMessage[]
   userMsg: UIMessage
+  recordStartedMode?: () => void
   skipAppend: boolean
   next: UIMessage[]
   displayContent: SendContent
@@ -335,6 +337,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
   // reached `ExternalAgentManager.execute` with an id it had never been
   // given and died on the manager-internal "Agent not found: <id>".
   //
+  const runProjectId = session?.projectId ?? executionContext?.projectId
   // Local lanes only. A host lane names a configuration the Host owns and
   // runs; there is no local adapter to register, and asking the local
   // store for it would answer `unknown-agent` for a perfectly good agent.
@@ -344,7 +347,6 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     // puts it — resolved first, refused before any process starts, and
     // restarted if the agent is running somewhere else. A session with
     // no project has nothing to resolve and connects as before (Q39).
-    const runProjectId = session?.projectId ?? executionContext?.projectId
     const readiness = await ensureExternalAgentReady(extAgentId, {
       deferConnect: managedGatewayTask,
       ...(runProjectId
@@ -405,11 +407,10 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     ])
     const manager = getExternalAgentManager()
     const agent = manager.getAgent(extAgentId)
-    const trustProjectId = session?.projectId ?? executionContext?.projectId
     externalWorkspaceRestricted = (
       await resolveWorkspaceTrustForSend(
-        trustProjectId
-          ? useProjectStore.getState().projects.find((candidate) => candidate.id === trustProjectId)
+        runProjectId
+          ? useProjectStore.getState().projects.find((candidate) => candidate.id === runProjectId)
           : null
       )
     ).restricted
@@ -457,6 +458,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
    * Idempotent, so running it twice costs nothing.
    */
   let remoteRunDispatched = false
+  let remoteOrigin: import("@/lib/task-workspace/types").TaskWorkspaceOrigin | undefined
   let remoteRunAccepted = !hostSelection
   let remoteOutcomeUnknown = false
   const releaseExternalDecisionSurfaces = async (): Promise<void> => {
@@ -639,6 +641,32 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
   const remoteRunId = hostSelection
     ? `rer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
     : null
+  const remoteScope = hostSelection ? captureDatabaseScope() : undefined
+  const markUnknownOutcome = async (detail: string) => {
+    if (!hostSelection || !remoteRunId || !remoteScope?.isActive()) return
+    remoteOutcomeUnknown = true
+    const userId = turnMessageId(next, skipAppend ? null : userMsg.id)
+    if (!userId) return
+    const current = store.getState().sessions[sessionId]?.messages ?? next
+    const marked = markTurnAdmission(closeOpenToolParts(current, detail).messages, userId, {
+      state: "outcome_unknown",
+      runId: remoteRunId,
+      origin: remoteOrigin,
+      configId: hostSelection.configId,
+      revision: hostSelection.revision,
+      lifecycleGeneration: hostSelection.lifecycleGeneration,
+      detail,
+      at: Date.now(),
+    })
+    store.getState().replaceSessionMessages(sessionId, marked)
+    await commitMessageDelta(sessionId, {
+      scope: remoteScope,
+      requireSession: true,
+      replyToUserId: userId,
+      updateOnlyIds: [userId],
+      upserts: marked.filter((row) => row.id === userId || row.id === assistantId),
+    }).catch((error: unknown) => console.warn("Unconfirmed Host turn could not be saved", error))
+  }
   let unregisterPairedStop: (() => void) | undefined
   let externalTurnCompleted = false
   let settleExternalTurn!: () => void
@@ -950,7 +978,10 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       event: import("@/types/agent/external-agent").ExternalAgentEvent
     ) => {
       if (gatewayController?.signal.aborted || externalFence?.shouldPersist?.() === false) return
-      if (event.type === "session_start") persistExternalSession(event.sessionId)
+      if (event.type === "session_start") {
+        if (!hostSelection) ctx.recordStartedMode?.()
+        persistExternalSession(event.sessionId)
+      }
       if (event.type === "done" && event.nativeTurnId && event.sessionId && !hostSelection) {
         nativeTurnEntry = {
           sessionId: event.sessionId,
@@ -1678,14 +1709,20 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
             },
             chatSessionId: sessionId,
             ...(resetExternalSession ? { resetExternalSession: true } : {}),
-            onDispatching: () => {
+            onDispatching: (origin) => {
+              remoteOrigin = origin
               remoteRunDispatched = true
             },
             onStarted: () => {
               remoteRunAccepted = true
+              ctx.recordStartedMode?.()
               persistExternalSession(pendingRemoteSessionId)
             },
-            workspaceCapture: { runId: chatRunId, assistantMessageId: assistantId },
+            workspaceCapture: {
+              runId: chatRunId,
+              assistantMessageId: assistantId,
+              userMessageId: turnMessageId(next, skipAppend ? null : userMsg.id),
+            },
             // Only the gateway task the selection names, or a non-gateway native
             // Host session on a native turn. A native turn after a Cognia one
             // must never hand the Host that gateway task id.
@@ -1719,6 +1756,11 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
             {
               contentSafety: sendOptions.contentSafety,
               agentId: extAgentId,
+              traceContext: {
+                sessionId,
+                turnId: executionRunId,
+                ...(runProjectId ? { metadata: { projectId: runProjectId } } : {}),
+              },
               ...externalTurnPermission,
               ...(gatewayController ? { signal: gatewayController.signal } : {}),
               ...(!resetExternalSession && modelSelection.gatewayLink
@@ -1766,11 +1808,23 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
             { sessionId, executionRunId }
           )
 
+    // Resumed local sessions may return their result without a session_start.
+    if (!hostSelection && result?.success) ctx.recordStartedMode?.()
     sealCoalescer()
     persistExternalSession(result?.sessionId)
     await externalSessionWrite
     if (externalSessionWriteError) throw externalSessionWriteError
-    if (gatewayController?.signal.aborted || externalFence?.shouldPersist?.() === false) return true
+    if (externalFence?.shouldPersist?.() === false) return true
+    if (gatewayController.signal.aborted) {
+      if (
+        remoteRunDispatched &&
+        result &&
+        "failureReason" in result &&
+        (result.failureReason === "owner_aborted" || result.failureReason === "control_lost")
+      )
+        await markUnknownOutcome(result.error ?? result.failureReason)
+      return true
+    }
 
     if (!result) {
       await handleExternalFailure("No external agent available for this request")
@@ -1784,26 +1838,10 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       hostSelection &&
       remoteRunId &&
       "failureReason" in result &&
-      result.failureReason === "control_lost"
+      (result.failureReason === "control_lost" ||
+        (remoteRunDispatched && result.failureReason === "owner_aborted"))
     if (controlLost) {
-      remoteOutcomeUnknown = true
-      const unknownTurn = turnMessageId(next, skipAppend ? null : userMsg.id)
-      const currentMessages = store.getState().sessions[sessionId]?.messages ?? next
-      const closed = closeOpenToolParts(
-        currentMessages,
-        result.error ?? "Control lost; remote run outcome unconfirmed"
-      ).messages
-      const marked = markTurnAdmission(closed, unknownTurn, {
-        state: "outcome_unknown",
-        runId: remoteRunId,
-        configId: hostSelection.configId,
-        revision: hostSelection.revision,
-        lifecycleGeneration: hostSelection.lifecycleGeneration,
-        ...(result.error ? { detail: result.error } : {}),
-        at: Date.now(),
-      })
-      store.getState().replaceSessionMessages(sessionId, marked)
-      await persistMessages(sessionId, marked).catch(() => undefined)
+      await markUnknownOutcome(result.error ?? "control_lost")
       store.getState().setSessionStatus(sessionId, "idle")
       await finishDirectChatExecutionRun(sessionId, "failed")
       chatTurnPerformance.finish(sessionId, "failed", {
@@ -1888,7 +1926,9 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         routing: buildRoutingRunMetadata(sendOptions),
         // The agent that answered, not the conversation's agent mode: the
         // reply header named every Kimi Code turn "Standard".
-        agent: externalAgentName ? { name: externalAgentName } : turnAgentStamp(sessionId),
+        agent: externalAgentName
+          ? { ...turnAgentStamp(sendOptions.execution), name: externalAgentName }
+          : turnAgentStamp(sendOptions.execution),
         ...(routeStamp ? { route: routeStamp } : {}),
         // Which of the agent's memories answered, so the route resumed
         // next can be told what this one said.
@@ -1927,7 +1967,6 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       // this conversation and its workspace, so the turn books nothing more;
       // the message keeps the agent's own accounting. On the agent's own
       // models Cognia paid nothing, and the row says so (F02).
-      const usageProjectId = session?.projectId ?? executionContext?.projectId
       await recordExternalAgentUsage({
         sessionId,
         messageId: assistantId,
@@ -1935,7 +1974,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         model: externalModel ?? cogniaModel?.modelId,
         payer: managedGatewayTask ? "cognia" : "agent",
         providerId: externalAgentProviderId(extAgentId),
-        ...(usageProjectId ? { projectId: usageProjectId } : {}),
+        ...(runProjectId ? { projectId: runProjectId } : {}),
         durationMs: result.duration,
         at: completedAt,
       }).catch((error) => console.warn("recordExternalAgentUsage failed", error))
@@ -1963,7 +2002,9 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         })
       )
     }
-    store.getState().setSessionStatus(sessionId, "idle")
+    store.getState().setSessionStatus(sessionId, "idle", {
+      turnOutcome: incompleteReply ? "failed" : "completed",
+    })
     await finishDirectChatExecutionRun(sessionId, incompleteReply ? "failed" : "completed")
     chatTurnPerformance.finish(
       sessionId,
@@ -1985,8 +2026,11 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     emitSystemBusEvent(SystemEvents.AGENT_COMPLETED, { sessionId })
     externalTurnCompleted = true
   } catch (err) {
-    if (gatewayController?.signal.aborted) return true
     const error = err instanceof Error ? err : new Error(String(err))
+    if (gatewayController.signal.aborted) {
+      if (remoteRunDispatched) await markUnknownOutcome(error.message)
+      return true
+    }
     // F9: if `startRemoteExternalTurn` was already dispatched over the wire and
     // failed with an ambiguous transport/timeout error (not a definitive
     // pre-dispatch capability/policy refusal), treat the outcome as unknown
@@ -2003,21 +2047,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       pendingCoalescer.commit.flush()
       pendingCoalescer.persist.cancel()
       registry.release(sessionId)
-      remoteOutcomeUnknown = true
-      const unknownTurn = turnMessageId(next, skipAppend ? null : userMsg.id)
-      const currentMessages = store.getState().sessions[sessionId]?.messages ?? next
-      const closed = closeOpenToolParts(currentMessages, error.message).messages
-      const marked = markTurnAdmission(closed, unknownTurn, {
-        state: "outcome_unknown",
-        runId: remoteRunId,
-        configId: hostSelection.configId,
-        revision: hostSelection.revision,
-        lifecycleGeneration: hostSelection.lifecycleGeneration,
-        detail: error.message,
-        at: Date.now(),
-      })
-      store.getState().replaceSessionMessages(sessionId, marked)
-      await persistMessages(sessionId, marked).catch(() => undefined)
+      await markUnknownOutcome(error.message)
       store.getState().setSessionStatus(sessionId, "idle")
       await finishDirectChatExecutionRun(sessionId, "failed")
       chatTurnPerformance.finish(sessionId, "failed", {

@@ -105,6 +105,16 @@ beforeEach(() => {
 })
 
 describe("VerificationVerdictPart", () => {
+  it.each([
+    ["complete", "Checked against this turn’s changes"],
+    ["partial", "Only part of this turn’s changes was available"],
+    ["empty", "No changes were recorded for this turn"],
+    ["unavailable", "This turn’s changes were unavailable"],
+  ] as const)("reports %s evidence from the saved review", (diffStatus, message) => {
+    renderPart({ ...BASE, diffStatus })
+    expect(screen.getByText(message)).toBeInTheDocument()
+  })
+
   it("shows the verdict, the reviewer's sentence and every point", () => {
     renderPart(BASE)
     const card = screen.getByTestId("verification-verdict-part")

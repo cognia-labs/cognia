@@ -25,6 +25,7 @@ import {
 import type { SessionReport } from "@/lib/analysis/session-report"
 import { formatBucketCost } from "@/lib/usage/session-analytics"
 import type { SessionCostRank } from "@/lib/usage/session-cost-profile"
+import { Surface } from "@/components/surface/surface"
 import { AssessmentCard } from "@/components/chat/session-insights/assessment-card"
 import { SessionCostTimeline } from "@/components/chat/session-insights/session-cost-timeline"
 import { UsageEfficiencyPanel } from "@/components/usage/usage-efficiency-panel"
@@ -230,7 +231,7 @@ export function SessionReportView({
           </TestResultsHeader>
           <TestResultsContent>
             {report.testSnapshots.map((snapshot) => (
-              <div
+              <Surface
                 className="flex items-center gap-3 rounded-lg border border-transparent bg-muted/50 px-4 py-3"
                 data-testid={`session-test-snapshot-${snapshot.messageIndex}`}
                 key={snapshot.messageIndex}
@@ -243,7 +244,7 @@ export function SessionReportView({
                     {t("tests.counts", { passed: snapshot.passed, failed: snapshot.failed })}
                   </span>
                 </TestSuiteStats>
-              </div>
+              </Surface>
             ))}
           </TestResultsContent>
         </TestResults>

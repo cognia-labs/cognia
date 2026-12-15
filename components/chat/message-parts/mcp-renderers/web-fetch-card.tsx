@@ -11,6 +11,7 @@ import { InlineCopyButton } from "@/components/chat/message-parts/tool-row"
 import { HOVER_REVEAL_GROUP_BASE_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
 import { useTouchShell } from "@/hooks/ui/use-pointer"
+import { sameNormalizedUrl } from "@/lib/web/reader/types"
 import { unwrapUntrustedContent } from "@/lib/web/untrusted-content"
 
 interface WebFetchInput {
@@ -23,6 +24,8 @@ interface WebFetchOutput {
   error?: string
   status?: number
   url?: string
+  requestedUrl?: string
+  finalUrl?: string
   title?: string
   contentType?: string
   content?: string
@@ -74,7 +77,7 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
       parsed?.text ??
       parsed?.result ??
       parsed?.body ??
-      (typeof part.output === "string" ? part.output : "")
+      (!parsed && typeof part.output === "string" ? part.output : "")
     return typeof candidate === "string" ? unwrapUntrustedContent(candidate) : ""
   }, [parsed, part.output])
   const note = useMemo(
@@ -101,7 +104,11 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
   }
   if (!url) return null
 
-  const redirected = Boolean(parsed?.url && input.url && parsed.url !== input.url)
+  const resolvedUrl = parsed?.finalUrl ?? parsed?.url
+  const originalUrl = parsed?.requestedUrl ?? input.url
+  const redirected = Boolean(
+    resolvedUrl && originalUrl && !sameNormalizedUrl(resolvedUrl, originalUrl)
+  )
   const contentType = parsed?.contentType
   const jsonPayload = (contentType?.includes("json") ?? false) || looksLikeJsonPayload(content)
   const isBinary = parsed?.binary === true
@@ -115,7 +122,7 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
     <div data-testid="mcp-webfetch-card" className="my-1 space-y-0.5 text-xs">
       {redirected && (
         <p className="text-[11px] text-warning-ink" data-testid="mcp-webfetch-redirect">
-          {t("redirectedTo", { url: parsed?.url ?? "" })}
+          {t("redirectedTo", { url: resolvedUrl ?? "" })}
         </p>
       )}
       {(parsed?.title || input.prompt) && (
@@ -161,13 +168,20 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
           <p className="text-[11px] text-muted-foreground">{t("empty")}</p>
         )
       ) : jsonPayload ? (
-        <CodeBlock
-          code={content}
-          language="json"
-          showLineNumbers={false}
-          compact
-          headerTitle={t("content")}
-        />
+        <>
+          <CodeBlock
+            code={content}
+            language="json"
+            showLineNumbers={false}
+            compact
+            headerTitle={t("content")}
+          />
+          {note && (
+            <p className="text-[11px] text-muted-foreground" data-testid="mcp-webfetch-note">
+              {note}
+            </p>
+          )}
+        </>
       ) : (
         <>
           <div className="group/wf relative border-l-2 border-border pl-2.5">

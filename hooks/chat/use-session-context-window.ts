@@ -103,7 +103,11 @@ export function useSessionContextWindow(input: {
     return {
       win,
       breakdown: resolveContextBreakdown(snapshot, list, win.used, win.max),
-      compaction: resolveAutoCompaction(snapshot, { occupancyReported: win.reported, agentOwned }),
+      compaction: resolveAutoCompaction(snapshot, {
+        occupancyReported: win.reported,
+        agentOwned,
+        builtinThreshold: effectiveUsage?.autoCompactThreshold,
+      }),
       agentOwned,
       assistantTurns: list.reduce((n, m) => n + (m.role === "assistant" ? 1 : 0), 0),
       refresh,

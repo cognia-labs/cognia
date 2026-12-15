@@ -38,12 +38,18 @@ import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { usageInfoFromUsageBlock } from "@/lib/usage/usage-info"
 import { VIDEO_ATTACHMENT_PART_KEY } from "@/lib/chat/attachments/video/attachment-info"
 import { attachUsageToLastAssistant } from "@/lib/chat/message-run-metadata"
-import { withEngineEntry } from "@/lib/chat/native-rewind"
+import { mainChainEntryOf, withEngineEntry } from "@/lib/chat/native-rewind"
 import type { HookNoticePartData } from "@/lib/ai/agent/execution/hooks/types"
 import { runtimeHookEffects } from "@/lib/ai/agent/external/capability/capability-manifest"
 import { emitHookAuditSpan } from "@/lib/ai/agent/execution/hooks/entry-audit-span"
 import { hookEventEffect } from "@cognia/agent-contracts/hook-effects"
-import { entryEffect, type HookEntryEffect, type HookEntryResult } from "@cognia/hooks-kernel"
+import {
+  entryEffect,
+  type HookEntryEffect,
+  type HookEntryResult,
+  hookTimingsOf,
+  type HookTimings,
+} from "@cognia/hooks-kernel/entry-audit"
 import { registerUndoSnapshot } from "./compaction-undo"
 import { CODE_RUN_CALL_SUBTYPE, applyCodeRunCall, preserveCodeRunCalls } from "./code-run-calls"
 import { extractA2UIBlocks } from "@cognia/a2ui-core/parser"
@@ -385,22 +391,42 @@ function extractMcpContentBlocks(
  */
 export function applySdkEvent(
   messages: UIMessage[],
-  evt: SDKMessage
+  evt: SDKMessage,
+  options?: { claudeBlocks: boolean }
 ): { messages: UIMessage[]; turnComplete: boolean; result?: SDKResultMessage } {
+  // Child content has its own projection in sdk-subagent-bridge. An in-flight
+  // child must never select the parent's active preview as its delta target.
+  if (
+    (evt.type === "stream_event" || evt.type === "assistant") &&
+    evt.parent_tool_use_id &&
+    !options?.claudeBlocks
+  )
+    return { messages, turnComplete: false }
   switch (evt.type) {
     case "assistant":
       return {
         messages: recordEngineEntry(
-          appendAssistantMessage(messages, evt as SDKAssistantMessage),
+          appendAssistantMessage(messages, evt as SDKAssistantMessage, options?.claudeBlocks),
           evt
         ),
         turnComplete: false,
       }
-    case "user":
+    case "user": {
+      const echo = evt as { isReplay?: boolean; uuid?: string; parent_tool_use_id?: string }
+      if (echo.isReplay && echo.uuid && !echo.parent_tool_use_id && !options?.claudeBlocks) {
+        const index = findLastUserIndex(messages)
+        const user = messages[index]
+        const metadata = user?.metadata as Record<string, unknown> | undefined
+        if (!user || metadata?.sdkUserMessageId) return { messages, turnComplete: false }
+        const next = messages.slice()
+        next[index] = { ...user, metadata: { ...metadata, sdkUserMessageId: echo.uuid } }
+        return { messages: next, turnComplete: false }
+      }
       return {
         messages: recordEngineEntry(applyToolResults(messages, evt as SDKUserMessage), evt),
         turnComplete: false,
       }
+    }
     case "stream_event":
       // Token-level streaming (opts.includePartialMessages). Accumulate text /
       // thinking deltas into an in-progress assistant message keyed by the
@@ -415,11 +441,10 @@ export function applySdkEvent(
       }
     case "result": {
       const result = evt as SDKResultMessage & { __cogniaIntermediateSteerResult?: boolean }
+      if (result.__cogniaIntermediateSteerResult) return { messages, turnComplete: false }
       return {
         messages: attachSdkUsageToLastAssistant(messages, result),
-        // Live-steered intermediate results keep the logical turn open until
-        // the final prompt settles (audit UI19).
-        turnComplete: result.__cogniaIntermediateSteerResult !== true,
+        turnComplete: true,
         result,
       }
     }
@@ -596,7 +621,15 @@ void _everySdkMessageTypeIsHandled
  * and it rides the same channel, but it is not part of the SDK surface the
  * gate checks.
  */
-interface SystemEventFields {
+interface SystemEventFields extends HookTimings {
+  prunedCount?: number
+  estTokensBefore?: number
+  estTokensAfter?: number
+  autoCompactThreshold?: number
+  additionalEntryIds?: string[]
+  finalResult?: "blocked"
+  startedAt?: number
+  handlerResult?: HookEntryResult
   subtype?: string
   uuid?: string
   tool_name?: string
@@ -636,7 +669,9 @@ interface SystemEventFields {
  */
 function hookAuditEffect(evt: SystemEventFields): HookEntryEffect | undefined {
   if (evt.effect !== "applied" || !evt.result) return evt.effect
-  const row = runtimeHookEffects(evt.provider === "ai-sdk" ? "ai-sdk" : "claude-agent-sdk")
+  const row = runtimeHookEffects(
+    evt.provider === "ai-sdk" || evt.provider === "tool-host" ? "ai-sdk" : "claude-agent-sdk"
+  )
   const event = evt.hookEvent ?? evt.hook_event
   return row && event ? entryEffect(evt.result, hookEventEffect(row, event).effects) : evt.effect
 }
@@ -657,15 +692,20 @@ function landHookAudit(evt: SystemEventFields, sessionId: string): void {
     hookEvent: evt.hookEvent ?? evt.hook_event ?? "hook",
     ...(evt.provider ? { provider: evt.provider } : {}),
     ...(evt.entryId ? { entryId: evt.entryId } : {}),
+    ...(evt.additionalEntryIds ? { additionalEntryIds: evt.additionalEntryIds } : {}),
+    ...(evt.finalResult === "blocked" ? { finalResult: evt.finalResult } : {}),
     ...(evt.stage ? { stage: evt.stage } : {}),
     ...(evt.handlerType ? { handlerType: evt.handlerType } : {}),
     ...(evt.source ? { source: evt.source } : {}),
     ...(evt.policyClass ? { policyClass: evt.policyClass } : {}),
     ...(evt.unmatchedBy ? { unmatchedBy: evt.unmatchedBy } : {}),
     ...(evt.skippedBecause ? { skippedBecause: evt.skippedBecause } : {}),
+    ...hookTimingsOf(evt),
+    ...(evt.handlerResult ? { handlerResult: evt.handlerResult } : {}),
     ...(evt.result ? { result: evt.result } : {}),
     ...(evt.failure ? { failure: evt.failure } : {}),
     ...(effect ? { effect } : {}),
+    ...(typeof evt.startedAt === "number" ? { startedAt: evt.startedAt } : {}),
     ...(evt.latencyMs !== undefined ? { latencyMs: evt.latencyMs } : {}),
     ...(evt.redacted !== undefined ? { redacted: evt.redacted } : {}),
     ...(evt.blockReason ? { blockReason: evt.blockReason } : {}),
@@ -702,6 +742,41 @@ function applySystemEvent(
     // of the run_code call it ran inside.
     case CODE_RUN_CALL_SUBTYPE:
       return { messages: applyCodeRunCall(messages, raw), turnComplete: false }
+
+    // Synthetic sidecar subtype, kept out of the official SDK vocabulary.
+    case "context_pruned": {
+      const { prunedCount, estTokensBefore, estTokensAfter, uuid } = evt
+      if (
+        !uuid ||
+        !prunedCount ||
+        !Number.isSafeInteger(prunedCount) ||
+        prunedCount < 1 ||
+        !estTokensBefore ||
+        !Number.isSafeInteger(estTokensBefore) ||
+        estTokensAfter === undefined ||
+        !Number.isSafeInteger(estTokensAfter) ||
+        estTokensAfter < 0 ||
+        estTokensAfter >= estTokensBefore ||
+        messages.some((message) => message.id === "notice-context-pruned-" + uuid)
+      )
+        return { messages, turnComplete: false }
+      return {
+        messages: appendSessionNotice(messages, {
+          type: "session-notice",
+          variant: "context-pruned",
+          uuid,
+          prunedCount,
+          estTokensBefore,
+          estTokensAfter,
+          ...(typeof evt.autoCompactThreshold === "number" &&
+          evt.autoCompactThreshold > 0 &&
+          evt.autoCompactThreshold <= 1
+            ? { autoCompactThreshold: evt.autoCompactThreshold }
+            : {}),
+        }),
+        turnComplete: false,
+      }
+    }
 
     case "compact_boundary":
       return { messages: appendCompactBoundary(messages, evt), turnComplete: false }
@@ -824,7 +899,11 @@ export interface SessionNoticePartData {
    * `host-restarted` is written by a member's brain, never by this adapter:
    * the turn above it is being retried after the Host restarted (ADR-0253 §7).
    */
-  variant: "permission-denied" | "rate-limit" | "host-restarted"
+  variant: "permission-denied" | "rate-limit" | "host-restarted" | "context-pruned"
+  prunedCount?: number
+  estTokensBefore?: number
+  estTokensAfter?: number
+  autoCompactThreshold?: number
   uuid?: string
   // permission-denied
   toolName?: string
@@ -867,6 +946,16 @@ function dropSessionNotices(
 function appendSessionNotice(messages: UIMessage[], data: SessionNoticePartData): UIMessage[] {
   const id = `notice-${data.variant}-${data.uuid ?? crypto.randomUUID()}`
   const marker: UIMessage = {
+    ...(data.variant === "context-pruned"
+      ? {
+          metadata: {
+            projectionUsage: {
+              contextTokens: data.estTokensAfter,
+              autoCompactThreshold: data.autoCompactThreshold,
+            },
+          },
+        }
+      : {}),
     id,
     role: "system",
     parts: [data as unknown as UIMessage["parts"][number]],
@@ -945,19 +1034,27 @@ function appendCompactBoundary(
   return [...messages, marker]
 }
 
-function appendAssistantMessage(messages: UIMessage[], evt: SDKAssistantMessage): UIMessage[] {
-  // We key UI messages by the Anthropic message id. If a prior partial-stream
-  // version is in the list, replace it with the canonical full version.
+type ClaudeBlockState = { uuids: string[]; sealed: number }
+
+function appendAssistantMessage(
+  messages: UIMessage[],
+  evt: SDKAssistantMessage,
+  claudeBlocks = evt.__cogniaClaudeBlock
+): UIMessage[] {
   const id = evt.message.id ?? evt.uuid
-  const idx = messages.findIndex((m) => m.id === id)
-  const parts = preserveStepStartParts(
-    messages[idx],
-    preserveCodeRunCalls(
-      messages[idx],
-      preserveTerminalToolParts(messages[idx], buildAssistantParts(evt.message))
-    )
-  )
+  const idx = messages.findLastIndex((m) => m.id === id)
+  // Claude delivers individual completed blocks. Only the suffix after the
+  // sealed parts is a streaming preview. Other adapters emit whole snapshots.
   const previousMetadata = (messages[idx]?.metadata ?? {}) as Record<string, unknown>
+  const state = claudeBlocks
+    ? (previousMetadata.claudeBlocks as ClaudeBlockState | undefined)
+    : undefined
+  if (evt.uuid && state?.uuids.includes(evt.uuid)) return messages
+  const incoming = preserveTerminalToolParts(messages[idx], buildAssistantParts(evt.message))
+  const sealed = state ? messages[idx].parts.slice(0, state.sealed) : []
+  const parts = state
+    ? [...sealed, ...incoming]
+    : preserveStepStartParts(messages[idx], preserveCodeRunCalls(messages[idx], incoming))
   const incomingMetadata = (evt.message.metadata ?? {}) as Record<string, unknown>
   const createdAt =
     [previousMetadata.createdAt, incomingMetadata.createdAt].find(
@@ -967,7 +1064,14 @@ function appendAssistantMessage(messages: UIMessage[], evt: SDKAssistantMessage)
     id,
     role: "assistant",
     parts,
-    metadata: { ...previousMetadata, ...incomingMetadata, createdAt },
+    metadata: {
+      ...previousMetadata,
+      ...incomingMetadata,
+      createdAt,
+      ...(claudeBlocks && evt.uuid
+        ? { claudeBlocks: { uuids: [...(state?.uuids ?? []), evt.uuid], sealed: parts.length } }
+        : {}),
+    },
   }
   if (idx >= 0) {
     const copy = messages.slice()
@@ -1008,7 +1112,9 @@ function appendDelta(
   const msg = messages[idx]
   const parts = (msg.parts ?? []).slice()
   let pIdx = -1
-  for (let i = parts.length - 1; i >= 0; i--) {
+  const sealed =
+    (msg.metadata as { claudeBlocks?: ClaudeBlockState } | undefined)?.claudeBlocks?.sealed ?? 0
+  for (let i = parts.length - 1; i >= sealed; i--) {
     const type = (parts[i] as { type?: string }).type
     if (type === partType) {
       pIdx = i
@@ -1287,28 +1393,11 @@ function applyStreamEvent(messages: UIMessage[], evt: SDKPartialAssistantMessage
 
 /**
  * Note where the engine wrote this chain entry on the turn's reply, for a
- * later lossless rewind (`lib/chat/native-rewind.ts`). A subagent's entries
- * live on its own side chain and a replayed prompt is an old entry: neither
- * is where the main conversation stands.
+ * later lossless rewind (`lib/chat/native-rewind.ts`).
  */
 function recordEngineEntry(messages: UIMessage[], evt: SDKMessage): UIMessage[] {
-  const chain = evt as {
-    uuid?: unknown
-    session_id?: unknown
-    parent_tool_use_id?: unknown
-    isReplay?: unknown
-  }
-  if (
-    typeof chain.uuid !== "string" ||
-    !chain.uuid ||
-    typeof chain.session_id !== "string" ||
-    !chain.session_id ||
-    chain.parent_tool_use_id ||
-    chain.isReplay === true
-  ) {
-    return messages
-  }
-  return withEngineEntry(messages, { sessionId: chain.session_id, entryId: chain.uuid })
+  const entry = mainChainEntryOf(evt)
+  return entry ? withEngineEntry(messages, entry) : messages
 }
 
 function applyToolResults(messages: UIMessage[], evt: SDKUserMessage): UIMessage[] {
@@ -1441,17 +1530,26 @@ function attachSdkUsageToLastAssistant(
   return attachUsageToLastAssistant(messages, usage as unknown as Record<string, unknown>)
 }
 
-export function extractUsage(result: SDKResultMessage): UsageInfo | null {
+export function extractUsage(
+  result: SDKResultMessage,
+  scope: "main" | "accounting" = "main"
+): UsageInfo | null {
   const top = result as unknown as {
     usage?: Record<string, unknown>
     message?: { usage?: Record<string, unknown> }
     duration_ms?: number
     total_cost_usd?: number
   }
-  return usageInfoFromUsageBlock(top.usage ?? top.message?.usage, {
-    totalCostUsd: top.total_cost_usd,
-    durationMs: top.duration_ms,
-  })
+  const usage = top.usage ?? top.message?.usage
+  return usageInfoFromUsageBlock(
+    scope === "accounting" && result.accounting_usage
+      ? { ...usage, ...result.accounting_usage }
+      : usage,
+    {
+      totalCostUsd: top.total_cost_usd,
+      durationMs: top.duration_ms,
+    }
+  )
 }
 
 /**

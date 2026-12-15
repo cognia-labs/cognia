@@ -234,8 +234,8 @@ export async function processAttachmentMedia(
   options.signal?.addEventListener("abort", abort, { once: true })
   // The executor import may have yielded after the first cancellation check.
   if (options.signal?.aborted) abort()
-  // Every successful call was paid for, and nothing below this entry books it
-  // (F30). A description reports the tokens it used, which the ledger prices.
+  // A ledgered description already projects its usage via the utility outbox.
+  // Off and bypassed calls still need the local usage row (F30).
   // A transcription is billed per audio minute, a unit the ledger has no field
   // for, so its row says the spend happened at an unknown price.
   const record = injected?.recordUsage ?? recordSurfaceUsage
@@ -251,6 +251,11 @@ export async function processAttachmentMedia(
         ? (output as { model: string }).model.trim()
         : options.modelId
     resolvedModelId = actualModel
+    if (
+      operationId === "language.generate" &&
+      (output as { ledgered?: true } | undefined)?.ledgered
+    )
+      return
     const inputTokens = reported?.inputTokens ?? 0
     const outputTokens = reported?.outputTokens ?? 0
     const counted = inputTokens + outputTokens > 0

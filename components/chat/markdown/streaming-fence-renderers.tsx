@@ -21,6 +21,7 @@ import dynamic from "next/dynamic"
 import { useTranslations } from "next-intl"
 import { BarChart3Icon, Workflow } from "lucide-react"
 import type { CustomRendererProps, PluginConfig } from "streamdown"
+import { Surface } from "@/components/surface/surface"
 import { RichBlockFrame } from "@/components/chat/renderers/rich-block/rich-block-frame"
 import { withRendererErrorBoundary } from "@/components/chat/renderers/renderer-error-boundary"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -60,16 +61,16 @@ const SafeStreamingA2UIPreview = withRendererErrorBoundary(StreamingA2UIPreview,
 function PendingA2UI() {
   const t = useTranslations("chat.renderers.a2ui")
   return (
-    <div
+    <Surface
       role="status"
       aria-busy
       aria-label={t("generating")}
       data-fence-pending
-      className="my-2 space-y-2 rounded-lg border border-transparent bg-card shadow-(--card-shadow) p-3"
+      className="my-2 space-y-2 rounded-lg border border-transparent shadow-(--card-shadow) p-3"
     >
       <span className="text-muted-foreground text-xs">{t("generating")}</span>
       <Skeleton className="h-16 w-full" />
-    </div>
+    </Surface>
   )
 }
 

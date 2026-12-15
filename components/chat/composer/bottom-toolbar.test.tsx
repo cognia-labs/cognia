@@ -20,7 +20,6 @@ jest.mock("@/components/desktop/status-bar-zone", () => ({
     items.map(({ id }) => <span key={id} data-testid={`segment-${id}`} />),
 }))
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
 import { useChatExecutor } from "@/components/agent/composition/use-chat-executor"
 import { BottomToolbar, TOOLBAR_CHIP } from "./bottom-toolbar"
 import {
@@ -105,8 +104,7 @@ jest.mock("@/components/agent/mode/runtime-selector", () => ({
   },
 }))
 // Which lanes run an engine mode, and which mode, is the control's own suite.
-// Here a thread either offers one (an official engine) or does not.
-let mockThreadEngineMode: "enhanced" | "pure" | null = null
+let mockThreadEngineMode: "enhanced" | "pure" | "minimal" | null = null
 jest.mock("./thread-engine-mode-control", () => ({
   useThreadEngineMode: () => mockThreadEngineMode,
   ThreadEngineModeControl: (props: { mode: string }) => (
@@ -201,7 +199,7 @@ jest.mock("@/components/ai-elements/context", () => ({
 
 // Agent store state — mutated by tests that need a different lane or mode.
 let agentRuntimeState = {
-  runtimeRef: { kind: "builtin" } as { kind: string; agentId?: string },
+  runtimeRef: { kind: "builtin" } as { kind: string; agentId?: string; engine?: string },
 }
 
 jest.mock("@/stores/agent", () => ({
@@ -378,6 +376,10 @@ describe("BottomToolbar — session-kind branching", () => {
     expect(screen.queryByTestId("agent-runtime-selector")).toBeNull()
   })
 
+  it("passes the session permission to the mode preview", () => {
+    render(<BottomToolbar session={{ ...session, permissionMode: "plan" }} />)
+    expect(lastSelectorProps.sessionPermission).toBe("plan")
+  })
   it("renders the generic toolbar for a direct session", () => {
     render(<BottomToolbar session={session} />)
     expect(screen.queryByTestId("workflow-bottom-toolbar")).toBeNull()
@@ -1012,6 +1014,12 @@ describe("BottomToolbar — agent-mode wiring", () => {
     expect(lastSelectorProps.sessionId).toBe("s1")
   })
 
+  it("hides inactive modes on a new Claude Code thread", () => {
+    agentRuntimeState.runtimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
+    renderWide(<BottomToolbar session={null} />)
+    expect(screen.queryByTestId("composition-chip")).toBeNull()
+  })
+
   it("passes no session id before there is a session, so the chip edits the default", () => {
     renderWide(<BottomToolbar session={null} />)
     expect(lastSelectorProps.sessionId).toBeUndefined()
@@ -1078,6 +1086,21 @@ describe("BottomToolbar — a thread's engine mode (ADR-0268 §2)", () => {
     expect(screen.queryByText("moreMenu.engineMode")).toBeNull()
     expect(screen.queryByTestId("thread-engine-mode-control")).toBeNull()
   })
+
+  it.each(["enhanced", "minimal"] as const)(
+    "keeps composition and prompt presets on AI SDK %s",
+    (mode) => {
+      mockToolbarWidth = 300
+      movedControlsVisible = true
+      mockThreadEngineMode = mode
+      agentRuntimeState.runtimeRef = { kind: "builtin", engine: "ai-sdk" }
+      render(<BottomToolbar session={session} variant="detached" />)
+      fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+      expect(screen.getByTestId("thread-engine-mode-control")).toHaveAttribute("data-mode", mode)
+      expect(screen.getByTestId("composition-chip")).toBeInTheDocument()
+      expect(screen.getByTestId("composer-preset-chip")).toBeInTheDocument()
+    }
+  )
 
   // §9: an official-engine thread is engine, model, effort and permission.
   it("hides the composition and prompt-preset chips on an official engine", () => {

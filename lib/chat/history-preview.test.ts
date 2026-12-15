@@ -33,8 +33,8 @@ describe("history preview", () => {
   })
 
   it("lets a write proceed at once when no preview is showing", async () => {
-    await expect(waitForFullHistory("s1")).resolves.toBeUndefined()
-    await expect(waitForFullHistory(null)).resolves.toBeUndefined()
+    await expect(waitForFullHistory("s1")).resolves.toBe("published")
+    await expect(waitForFullHistory(null)).resolves.toBe("published")
   })
 
   it("holds a write until the full history replaces the preview", async () => {
@@ -50,12 +50,16 @@ describe("history preview", () => {
     expect(released).toBe(true)
   })
 
-  it("releases every waiter when all previews are dropped", async () => {
+  it("cancels every waiter when all previews are dropped", async () => {
     setHistoryPreview("s1", preview())
     setHistoryPreview("s2", preview())
     const waits = Promise.all([waitForFullHistory("s1"), waitForFullHistory("s2")])
+    const action = jest.fn()
+    const queued = whenFullHistory("s1", action)
     clearAllHistoryPreviews()
-    await expect(waits).resolves.toEqual([undefined, undefined])
+    await expect(waits).resolves.toEqual(["cancelled", "cancelled"])
+    await queued
+    expect(action).not.toHaveBeenCalled()
   })
 
   it("runs an action in the same call when no preview is up, otherwise after it", async () => {

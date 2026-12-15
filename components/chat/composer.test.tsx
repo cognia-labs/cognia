@@ -337,6 +337,34 @@ describe("Composer — side chat input ownership", () => {
 
   afterEach(() => jest.restoreAllMocks())
 
+  it("shows the selected Host agent's tools and image availability on mobile before attaching", async () => {
+    mockUseCompactLayout.mockReturnValue(true)
+    const { useAgentRuntimeStore } = await import("@/stores/agent/agent-runtime-store")
+    const before = useAgentRuntimeStore.getState().sessionRuntimeRefs
+    useAgentRuntimeStore.getState().rememberSessionChoices([
+      {
+        id: "ses_42",
+        runtimeRef: {
+          kind: "host",
+          configId: "cfg",
+          revision: "rev",
+          lifecycleGeneration: 1,
+          name: "Host Agent",
+        },
+      },
+    ])
+    try {
+      const { view } = renderComposer()
+      const hint = screen.getByTestId("mobile-host-capabilities")
+      expect(hint).toHaveTextContent("Host Agent")
+      expect(hint).toHaveTextContent("Host MCP tools")
+      expect(hint).toHaveTextContent(/images/i)
+      view.unmount()
+    } finally {
+      useAgentRuntimeStore.setState({ sessionRuntimeRefs: before })
+    }
+  })
+
   it.each(["/side", "/btw"])("keeps %s text when opening fails", async (command) => {
     const { ensureResourceWorkbenchSession } =
       await import("@/lib/context-workbench/resource-session")
@@ -1093,6 +1121,9 @@ describe("Composer — custom slash commands follow the session's Host", () => {
 })
 
 describe("Composer — # file memory", () => {
+  const { memory } = jest.requireActual<typeof import("@/i18n/messages/en/chat.json")>(
+    "@/i18n/messages/en/chat.json"
+  ).composer
   function renderAt(session: ChatSession) {
     const Wrapper = withAdapter(makeAdapter())
     render(
@@ -1150,7 +1181,9 @@ describe("Composer — # file memory", () => {
       .mockRejectedValueOnce(new InstructionMemoryError("instructions-off"))
     const textarea = renderAt(mkSession({ workingDir: "/repo" }))
     await pickProjectFile(textarea)
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("fileError.instructions-off"))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(memory.fileError["instructions-off"])
+    )
     expect(textarea).toHaveValue("#use pnpm")
   })
 
@@ -1163,7 +1196,7 @@ describe("Composer — # file memory", () => {
     )
     await pickProjectFile(textarea)
     expect(appendInstructionMemory).not.toHaveBeenCalled()
-    expect(toast.error).toHaveBeenCalledWith("remoteHost")
+    expect(toast.error).toHaveBeenCalledWith(memory.remoteHost)
   })
 })
 

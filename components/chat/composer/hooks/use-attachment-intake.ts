@@ -35,7 +35,7 @@ import { captureSmartSnapshotFiles } from "@/lib/chat/smart-snapshot"
 import { registerSmartSnapshotCommand } from "@/lib/chat/smart-snapshot-command"
 import { registerComposerDestination } from "@/lib/chat/composer-destinations"
 import { collectDroppedFiles, MAX_DROPPED_DIR_FILES } from "@/lib/chat/drop-entries"
-import { collapsePaste, findPastePlaceholders } from "@/lib/paste-collapse"
+import { collapsePaste, nextPasteId } from "@/lib/paste-collapse"
 import { spliceToken } from "@/components/chat/composer-trigger"
 import { useRemoteDocStaging, type RemoteDocStagingItem } from "@/hooks/chat/use-remote-doc-staging"
 import type { AttachmentCitations } from "@/lib/chat/mentions/attachment-citations"
@@ -439,11 +439,7 @@ export function useAttachmentIntake({
       // body is held in `pastedBlocks` and re-expanded on send.
       if (!text) return
       const cur = textInput.value
-      const inUse = [...findPastePlaceholders(cur), ...Object.keys(pastedBlocksRef.current)]
-      const nextId = Math.max(
-        pasteSeq.current,
-        ...inUse.map((placeholder) => Number(/#(\d+)\]$/.exec(placeholder)?.[1] ?? -1) + 1)
-      )
+      const nextId = Math.max(pasteSeq.current, nextPasteId(cur, pastedBlocksRef.current))
       const folded = collapsePaste(text, nextId)
       if (!folded.isLarge && files.length === 0) return
       e.preventDefault()
