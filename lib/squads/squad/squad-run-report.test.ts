@@ -1,6 +1,6 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { WorkflowRunRow } from "@/types/workflow/visual"
 import { readSquadRunReport, squadRunReportOf, squadRunReportText } from "./squad-run-report"
 
@@ -52,15 +52,8 @@ describe("squadRunReportOf", () => {
 })
 
 describe("readSquadRunReport", () => {
-  let disableDbRuntime: (() => void) | undefined
-
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(() => disableDbRuntime?.())
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("reads each run's own row, never another run's (F04)", async () => {
     const row = (id: string, output: unknown) =>

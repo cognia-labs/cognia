@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createRunInterrupt, executeRunControlCommand } from "@/lib/execution/run-control"
 import { registerRunControlHandler } from "@/lib/execution/run-control"
 import { localConsoleActor, localConsoleOperatorIds } from "@/lib/execution/local-operator"
@@ -55,13 +55,11 @@ function controlCommand(
 }
 
 describe("squad review gate", () => {
-  let disableDbRuntime: (() => void) | undefined
   let unregister: (() => void) | undefined
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     listeners.clear()
     await createSquadRunRecords({
       runId: RUN,
@@ -80,12 +78,9 @@ describe("squad review gate", () => {
     })
   })
 
-  afterEach(async () => {
+  afterEach(() => {
     __setSquadReviewTestHooksForTesting(null)
     unregister?.()
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
   })
 
   it("binds a teammate repair gate to its child attempt at creation", async () => {

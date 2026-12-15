@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { ExecutionRunInterrupt } from "@/types/execution/run"
 import {
   listPendingSquadReviews,
@@ -62,17 +62,8 @@ describe("projectPendingSquadReviews", () => {
 })
 
 describe("listPendingSquadReviews", () => {
-  let disableDbRuntime: (() => void) | undefined
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("joins pending interrupts to their Squad through the durable run record", async () => {
     await getDb().agentTeamRuns.add({

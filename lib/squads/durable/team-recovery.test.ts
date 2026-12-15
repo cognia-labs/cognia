@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { ExecutionRunInterrupt } from "@/types/execution/run"
 import {
   ALL_RECOVERY_CHOICES,
@@ -93,19 +93,8 @@ function harness(over: Partial<TeamRecoveryDeps> = {}) {
 }
 
 describe("team recovery", () => {
-  let disableDbRuntime: (() => void) | undefined
-
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it.each(["retry_same_host", "retry_host", "restart_run", "terminate"] as const)(
     "refuses a recovery whose uncertain child moved before %s",

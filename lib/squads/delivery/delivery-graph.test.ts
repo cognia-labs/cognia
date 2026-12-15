@@ -1,6 +1,6 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createDeliveryGraphService, type ScmDeliveryAdapter } from "./delivery-graph"
 
 function adapter(): jest.Mocked<ScmDeliveryAdapter> {
@@ -24,8 +24,6 @@ function adapter(): jest.Mocked<ScmDeliveryAdapter> {
 }
 
 describe("AgentTeam stacked delivery graph", () => {
-  let disableDbRuntime: (() => void) | undefined
-
   async function draft(scm: ScmDeliveryAdapter) {
     const service = createDeliveryGraphService({ adapter: scm, now: () => 50 })
     await service.create({
@@ -171,17 +169,8 @@ describe("AgentTeam stacked delivery graph", () => {
     expect(scm.merge.mock.calls.map(([node]) => node.id)).toEqual(["b"])
   })
 
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("publishes a stack with each PR based on the preceding branch", async () => {
     const scm = adapter()

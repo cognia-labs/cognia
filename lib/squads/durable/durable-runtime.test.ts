@@ -1,6 +1,6 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { runEventJournal } from "@/lib/db/execution-runs"
 import type { AgentTeam, AgentTeamConfig } from "@/types/agent/agent-team"
 import {
@@ -163,12 +163,9 @@ describe("durableTeamSpec", () => {
 })
 
 describe("the app's durable AgentTeam coordinator", () => {
-  let disableDbRuntime: (() => void) | undefined
-
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetDurableTeamCoordinatorForTesting()
     removeManagedFleetSession.mockReset().mockResolvedValue(true)
     mockLiveSidecarSessions.mockReset().mockResolvedValue(undefined)
@@ -327,12 +324,9 @@ describe("the app's durable AgentTeam coordinator", () => {
     expect(run?.authority).toBeUndefined()
   })
 
-  afterEach(async () => {
+  afterEach(() => {
     jest.restoreAllMocks()
     mockLeakCheck.mockReset().mockReturnValue(undefined)
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
   })
 
   const registerChild = (

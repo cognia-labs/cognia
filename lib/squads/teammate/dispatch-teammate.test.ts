@@ -2939,7 +2939,10 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
   it("honours preferToolEnabled=false even on desktop", async () => {
     isTauriMock.mockReturnValue(true)
     executeAgentMock.mockResolvedValue({ text: "pure reasoning" })
-    const { ctx } = makeCtx(makeTeammate())
+    const { ctx } = makeCtx(makeTeammate(), { capabilities: { mcpServerIds: ["example"] } })
+    const { resolveTeammateCapabilities } = await import("./capability-resolver")
+    const cached = Object.freeze(resolveTeammateCapabilities(ctx.team))
+    ctx.resolvedCapabilities.set("tm1", cached)
 
     const result = await dispatchTeammate(ctx, {
       taskId: "t1",
@@ -2949,6 +2952,7 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
 
     expect(result.channel).toBe("text")
     expect(runAndCaptureMock).not.toHaveBeenCalled()
+    expect(ctx.resolvedCapabilities.get("tm1")?.mcpServerIds).toEqual(["example"])
   })
 
   it("reports the unavailable runtime and releases the teammate", async () => {

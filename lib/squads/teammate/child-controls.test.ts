@@ -1,7 +1,6 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { createMemoryTeamRunStore } from "@cognia/agent-orchestration/memory-store"
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import type { AgentTeam } from "@/types/agent/agent-team"
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
 import { beginDurableDispatch } from "../durable/durable-dispatch"
@@ -122,19 +121,8 @@ describe("remoteTurnControl", () => {
 })
 
 describe("a mixed built-in and external team on one durable run", () => {
-  let disableDbRuntime: (() => void) | undefined
-
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   const team = {
     id: "team-mixed",
@@ -267,17 +255,8 @@ describe("a mixed built-in and external team on one durable run", () => {
 })
 
 describe("remote pause through the durable coordinator", () => {
-  let disableDbRuntime: (() => void) | undefined
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
   it.each([
     [true, "confirmed", "paused"],
     [true, "unconfirmed", "needs_input"],

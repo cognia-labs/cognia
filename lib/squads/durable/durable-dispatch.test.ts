@@ -1,6 +1,6 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { AgentTeam } from "@/types/agent/agent-team"
 import type { ProjectEnvironmentVersion } from "@/types/project-environment"
 import { createLocalTauriExecutionEnvironment } from "@/lib/ai/agent/execution/local-tauri-environment"
@@ -58,21 +58,16 @@ const team = {
 } as AgentTeam
 
 describe("durable dispatch bridge", () => {
-  let disableDbRuntime: (() => void) | undefined
-
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     mockLiveSidecarSessions.mockReset().mockResolvedValue(undefined)
     mockLiveExternalProcesses.mockReset().mockResolvedValue(undefined)
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+
+    await restoreDb()
   })
 
-  afterEach(async () => {
+  afterEach(() => {
     jest.restoreAllMocks()
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
   })
 
   const openDispatch = async (runId: string, access: "read" | "write" = "read", start = true) => {

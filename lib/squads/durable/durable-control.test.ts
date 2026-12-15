@@ -1,11 +1,11 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import {
   createAgentTeamChildRun,
   createAgentTeamRun,
   getAgentTeamRun,
 } from "@/lib/db/agent-team-runtime"
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { controlDurableRun, steerDurableRun } from "./durable-control"
 
 const mockLeakCheck = jest.fn<boolean | undefined, [string]>(() => undefined)
@@ -19,12 +19,9 @@ jest.mock("@cognia/redact", () => {
 })
 
 describe("durable AgentTeam run controls", () => {
-  let disableDbRuntime: (() => void) | undefined
-
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await createAgentTeamRun({
       id: "run-1",
       teamId: "team-1",
@@ -56,12 +53,6 @@ describe("durable AgentTeam run controls", () => {
       createdAt: 2,
       updatedAt: 2,
     })
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
   })
 
   it("persists pause and resume around child controls", async () => {
@@ -194,12 +185,9 @@ describe("durable AgentTeam run controls", () => {
 })
 
 describe("steering a durable run", () => {
-  let disableDbRuntime: (() => void) | undefined
-
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await createAgentTeamRun({
       id: "run-s",
       teamId: "team-1",
@@ -210,12 +198,6 @@ describe("steering a durable run", () => {
       createdAt: 1,
       updatedAt: 1,
     })
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
   })
 
   async function addChild(id: string, status: "running" | "completed") {

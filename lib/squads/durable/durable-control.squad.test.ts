@@ -4,7 +4,7 @@
  * records and its real coordinator step, with a fake coordinator standing in
  * for the children's providers.
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const abortTeam = jest.fn((_teamId: string, _reason?: unknown, _runId?: string) => true)
 jest.mock("../agent-team-runtime", () => ({
@@ -15,7 +15,7 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
   useAgentTeamStore: { getState: () => ({ setTeamStatus, teams: {}, teammates: {}, tasks: {} }) },
 }))
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createRunInterrupt } from "@/lib/execution/run-control"
 import { runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
 import type { AgentTeamCheckpoint, AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
@@ -114,18 +114,11 @@ const control = (runId: string, action: "pause" | "resume" | "stop", deps: Squad
     ...deps,
   })
 
-let disableDbRuntime: (() => void) | undefined
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  disableDbRuntime = __enableDbRuntimeForTesting()
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   jest.clearAllMocks()
   coordinator = fakeCoordinator()
-})
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  disableDbRuntime?.()
 })
 
 describe("controlSquadRun", () => {

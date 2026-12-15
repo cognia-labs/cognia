@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { dexieTeamRunStore } from "@/lib/db/agent-team-runtime"
 import type {
   AgentTeamCheckpoint,
@@ -78,17 +78,8 @@ async function current(): Promise<AgentTeamRunRecord> {
   return (await getDb().agentTeamRuns.get(RUN))!
 }
 
-let disableDbRuntime: (() => void) | undefined
-beforeEach(async () => {
-  disableDbRuntime = __enableDbRuntimeForTesting()
-  await getDb().delete()
-  __resetDbForTesting()
-})
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  disableDbRuntime?.()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("guardSquadRunResume", () => {
   const ready = async () => ({ blocked: false })

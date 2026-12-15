@@ -1,12 +1,12 @@
 /** @jest-environment jsdom */
 import { contractChild } from "@cognia/agent-orchestration/store-contract"
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 jest.mock("@/lib/connectors/tauri/commands", () => ({
   ...jest.requireActual("@/lib/connectors/tauri/commands"),
   connectorsLarkUserAuth: jest.fn(async () => ({ configured: false })),
 }))
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { admitPersonalCredential } from "@/lib/execution/personal-credential"
 import { assertLarkActingIdentity } from "@/lib/auth-providers/feishu/cli/acting-identity"
@@ -64,6 +64,30 @@ describe("createSquadRunRecords", () => {
       await getDb().agentTeamRuns.update(result.runId, { status: "completed" })
     }
     expect(await getDb().agentTeamRuns.count()).toBe(3)
+  })
+
+  it("commits a squad and its observations for a legacy coordinator with a pruned ancestor", async () => {
+    const { recordedRunMetadata } = await import("@/lib/execution/acting-authority")
+    await getDb().executionRuns.put({
+      id: "legacy",
+      ...recordedRunMetadata("external-event", { runId: "legacy" }),
+      parentRunId: "pruned",
+      kind: "agent-turn",
+      sourceId: "legacy",
+      title: "Legacy coordinator",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+      authority: { schemaVersion: 1, tools: { allow: ["Read"] } },
+    })
+    const result = await createSquadRunRecords({ ...seed, authorityParentRunId: "legacy" })
+    expect(result.created).toBe(true)
+    expect(await getDb().executionRuns.get(result.executionRunId)).toBeDefined()
+    const observations = await getDb().executionRunEvents.where("runId").equals("legacy").toArray()
+    expect(observations.map((event) => event.payload.operation)).toEqual(
+      expect.arrayContaining(["legacy_authority_observed", "ancestor_unavailable"])
+    )
   })
 
   it("observes a missing captured coordinator and starts a root Squad", async () => {
@@ -161,19 +185,9 @@ describe("createSquadRunRecords", () => {
     const result = await createSquadRunRecords({ ...seed, origin: "schedule" })
     expect(result.executionRun.actingIdentity?.trigger).toBe("schedule")
   })
-  let disableDbRuntime: (() => void) | undefined
 
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("creates the durable run and the execution run together, with the opening event", async () => {
     const result = await createSquadRunRecords(seed)
@@ -705,17 +719,8 @@ describe("createSquadRunRecords", () => {
 })
 
 describe("findLiveSquadRun", () => {
-  let disableDbRuntime: (() => void) | undefined
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("returns the newest live run and ignores terminal ones", async () => {
     const base = { teamId: "t", objective: "o", priority: 0, decisionVersion: 0, createdAt: 1 }
@@ -730,17 +735,8 @@ describe("findLiveSquadRun", () => {
 })
 
 describe("squadIdForTeamRun", () => {
-  let disableDbRuntime: (() => void) | undefined
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("reads the Squad from the run record", async () => {
     const { executionRun } = await createSquadRunRecords(seed)

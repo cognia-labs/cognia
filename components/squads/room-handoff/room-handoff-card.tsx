@@ -18,6 +18,7 @@ import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import type { UIMessage } from "ai"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -75,7 +76,8 @@ export function RoomHandoffCard({ part, sessionId }: ToolResultRendererProps) {
   if (!output || !brief) return null
 
   return (
-    <section
+    <Surface
+      as="section"
       aria-label={t("title")}
       className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3 text-sm"
       data-testid="room-handoff-card"
@@ -93,7 +95,7 @@ export function RoomHandoffCard({ part, sessionId }: ToolResultRendererProps) {
       ) : sessionId ? (
         <PendingHandoff roomId={sessionId} toolUseId={toolUseId} proposedSquadId={output.squadId} />
       ) : null}
-    </section>
+    </Surface>
   )
 }
 

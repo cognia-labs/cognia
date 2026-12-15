@@ -952,7 +952,7 @@ export async function dispatchTeammate(
       resolveTeammateCapabilities(teamCtx.team, teammate)
     )
   }
-  const resolvedCaps = teamCtx.resolvedCapabilities.get(teammate.id)!
+  let resolvedCaps = teamCtx.resolvedCapabilities.get(teammate.id)!
 
   const hooks = getPluginLifecycleHooks()
   hooks.dispatchOnTeammateClaim({
@@ -1280,14 +1280,10 @@ export async function dispatchTeammate(
       channel = channelFromSpec(spec, environment)
       // ADR-0090 Phase 7: intersect the plugin capability bundle with what the
       // FROZEN runtime can serve (mcp / native subagents / tool-backed ids).
-      // In-place on the per-run cached bundle — the clamp is deterministic per
-      // teammate and only ever removes.
+      // A later dispatch may freeze a different runtime. Keep the cached
+      // team bundle intact and clamp only this invocation.
       const { clampCapabilitiesToRuntime } = await import("./capability-resolver")
-      const clamped = clampCapabilitiesToRuntime(resolvedCaps, spec.capabilities.effective)
-      resolvedCaps.mcpServerIds = clamped.mcpServerIds
-      resolvedCaps.subagentIds = clamped.subagentIds
-      resolvedCaps.nativeAnthropicToolIds = clamped.nativeAnthropicToolIds
-      resolvedCaps.skillIds = clamped.skillIds
+      resolvedCaps = clampCapabilitiesToRuntime(resolvedCaps, spec.capabilities.effective)
       void import("@/lib/telemetry/events/track-event")
         .then(({ trackEvent }) =>
           trackEvent("agent.execution.resolved", {
