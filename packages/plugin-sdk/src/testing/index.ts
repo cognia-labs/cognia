@@ -25,6 +25,7 @@ import type {
   BusEvent,
   EventFilter,
   IpcExposedMethodDescriptor,
+  IpcExposedMethodInfo,
   IpcExposedMethods,
   IpcExposedStreamDescriptor,
   IpcExposedStreamMethods,
@@ -208,6 +209,7 @@ export function createTestPluginContext(options: TestPluginContextOptions = {}):
   ctx.secrets = createMemorySecrets()
   ctx.capabilities = {
     tauri: platform === "desktop",
+    shellSpawn: false,
     mobile: platform === "mobile",
     web: platform === "web",
     browser: true,
@@ -276,11 +278,14 @@ export function createTestPluginMesh(): TestPluginMesh {
 
   const libraryModules = new Map<
     string,
-    { factory: PluginLibraryModuleFactory; scope: "per-consumer" | "shared" }
+    {
+      factory: PluginLibraryModuleFactory
+      scope: "per-consumer" | "shared"
+      instances: WeakMap<TestPluginContext, Promise<Record<string, unknown>>>
+    }
   >()
-  const sharedModuleCache = new Map<string, Promise<Record<string, unknown>>>()
   const services = new Map<string, { pluginId: string; version: string; generation: number }>()
-  const serviceListeners = new Map<string, Set<PluginOptionalServiceListener>>()
+  const serviceListeners = new Map<string, Set<() => void>>()
   const slashCommands = new Map<
     string,
     {
@@ -299,26 +304,73 @@ export function createTestPluginMesh(): TestPluginMesh {
   >()
 
   const notifyService = (serviceId: string) => {
-    const provider = services.get(serviceId)
-    const listeners = serviceListeners.get(serviceId)
-    if (!listeners) return
-    for (const listener of [...listeners]) {
-      const controller = new AbortController()
-      void listener({
-        serviceId,
-        provider: provider ? { ...provider } : undefined,
-        lifecycle: {
-          token: {
-            realmId: "global",
-            pluginId: provider?.pluginId ?? "mesh",
-            generation: provider?.generation ?? 1,
-            scopeId: `mesh:${serviceId}:${++seq}`,
-          },
-          signal: controller.signal,
-          onDispose: () => undefined,
-        },
-      })
+    for (const refresh of [...(serviceListeners.get(serviceId) ?? [])]) refresh()
+  }
+
+  function observeService(
+    owner: TestPluginContext,
+    serviceId: string,
+    listener: PluginOptionalServiceListener
+  ) {
+    const listeners = serviceListeners.get(serviceId) ?? new Set()
+    serviceListeners.set(serviceId, listeners)
+    let current: AbortController | undefined
+    let cleanup: Promise<void> = Promise.resolve()
+    let closed = false
+    const retire = () => {
+      if (!current) return
+      current.abort()
+      current = undefined
     }
+    const refresh = () => {
+      retire()
+      const controller = new AbortController()
+      current = controller
+      const provider = services.get(serviceId)
+      const disposers: Array<() => void | Promise<void>> = []
+      const ready = Promise.resolve(
+        listener({
+          serviceId,
+          provider: provider && { ...provider },
+          lifecycle: {
+            token: {
+              realmId: "global",
+              pluginId: owner.ctx.pluginId,
+              generation: 1,
+              scopeId: `mesh:${serviceId}:${++seq}`,
+            },
+            signal: controller.signal,
+            onDispose: (dispose) => {
+              disposers.push(dispose)
+            },
+          },
+        })
+      )
+      controller.signal.addEventListener(
+        "abort",
+        () => {
+          cleanup = cleanup.then(async () => {
+            const dispose = await ready
+            if (dispose) await dispose()
+            for (const fn of disposers.reverse()) await fn()
+          })
+        },
+        { once: true }
+      )
+    }
+    listeners.add(refresh)
+    const off = () => {
+      if (!closed) {
+        closed = true
+        listeners.delete(refresh)
+        if (!listeners.size) serviceListeners.delete(serviceId)
+        retire()
+      }
+      return cleanup
+    }
+    owner.ctx.lifecycle.onDispose(off)
+    refresh()
+    return off
   }
 
   const notifyExtPoint = (pointId: string) => {
@@ -332,15 +384,28 @@ export function createTestPluginMesh(): TestPluginMesh {
     addPlugin(options) {
       const pluginId = options.pluginId
       const holder: { instance?: TestPluginContext } = {}
+      const callSignal = (options?: PluginIPCCallOptions) => {
+        const lifetime = holder.instance!.ctx.lifecycle.signal
+        const signal = options?.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime
+        signal.throwIfAborted()
+        return signal
+      }
 
       const callRpc = async <T = unknown>(
         targetId: string,
         method: string,
-        args: unknown[] = []
+        args: unknown[] = [],
+        options?: PluginIPCCallOptions
       ): Promise<T> => {
+        const signal = callSignal(options)
         const entry = exposed.get(targetId)?.get(method)
         if (!entry) throw new Error(`Method ${method} not found in plugin ${targetId}`)
-        return (await entry.handler(...args)) as T
+        return (await (entry.withContext
+          ? entry.handler(args, {
+              callerId: pluginId,
+              signal,
+            })
+          : entry.handler(...args))) as T
       }
 
       const callStreamRpc = async function* <T = unknown>(
@@ -349,13 +414,15 @@ export function createTestPluginMesh(): TestPluginMesh {
         args: unknown[] = [],
         callOptions?: PluginIPCCallOptions
       ): AsyncIterable<T> {
+        const signal = callSignal(callOptions)
         const entry = exposedStreams.get(targetId)?.get(method)
         if (!entry) throw new Error(`Stream method ${method} not found in plugin ${targetId}`)
         const iterable = await entry.handler(args, {
           callerId: pluginId,
-          signal: callOptions?.signal,
+          signal,
         })
         for await (const chunk of iterable) {
+          signal.throwIfAborted()
           yield chunk as T
         }
       }
@@ -367,27 +434,55 @@ export function createTestPluginMesh(): TestPluginMesh {
         const key = `${providerId}::${moduleName}`
         const reg = libraryModules.get(key)
         if (!reg) throw new Error(`Library module ${providerId}/${moduleName} is not registered`)
-        if (reg.scope === "shared") {
-          let cached = sharedModuleCache.get(key)
-          if (!cached) {
-            const providerCtx = plugins.get(providerId)?.ctx ?? holder.instance!.ctx
-            cached = Promise.resolve(reg.factory(providerCtx)).then((mod) => {
-              if (mod.dispose) providerCtx.lifecycle.onDispose(mod.dispose)
+        const shared = reg.scope === "shared"
+        const cache = reg.instances
+        const owner = shared ? plugins.get(providerId) : holder.instance
+        if (!owner || owner.ctx.lifecycle.signal.aborted)
+          throw new Error("Library scope is unavailable")
+        let pending = cache.get(owner)
+        if (!pending) {
+          pending = Promise.resolve()
+            .then(() => reg.factory(owner.ctx))
+            .then(async (mod) => {
+              if (owner.ctx.lifecycle.signal.aborted || libraryModules.get(key) !== reg) {
+                await mod.dispose?.()
+                throw new Error("Library scope was disposed")
+              }
+              if (mod.dispose) owner.ctx.lifecycle.onDispose(mod.dispose)
               return mod.exports
             })
-            sharedModuleCache.set(key, cached)
-          }
-          return (await cached) as T
+          cache.set(owner, pending)
+          void pending.catch(() => {
+            if (cache.get(owner) === pending) cache.delete(owner)
+          })
         }
-        const mod = await reg.factory(holder.instance!.ctx)
-        if (mod.dispose) holder.instance!.ctx.lifecycle.onDispose(mod.dispose)
-        return mod.exports as T
+        return (await pending) as T
       }
 
       const resolveSvc = (serviceId: string) => {
         const rec = services.get(serviceId)
         if (!rec) throw new Error(`Service "${serviceId}" has no active provider`)
         return rec
+      }
+
+      const describeExposedMethods = (targetId: string): IpcExposedMethodInfo[] => {
+        const visible = ({ allowedCallers }: { allowedCallers?: string[] }) =>
+          pluginId === targetId || !allowedCallers || allowedCallers.includes(pluginId)
+        const methods: IpcExposedMethodInfo[] = []
+        for (const [name, entry] of exposed.get(targetId) ?? []) {
+          if (visible(entry))
+            methods.push({ name, description: entry.description, schema: entry.schema })
+        }
+        for (const [name, entry] of exposedStreams.get(targetId) ?? []) {
+          if (visible(entry))
+            methods.push({
+              name,
+              description: entry.description,
+              schema: entry.schema,
+              streaming: true,
+            })
+        }
+        return methods
       }
 
       const meshOverrides: NonNullable<TestPluginContextOptions["overrides"]> = {
@@ -421,23 +516,21 @@ export function createTestPluginMesh(): TestPluginMesh {
               exposed.set(pluginId, map)
             },
             call: callRpc,
-            getExposedMethods: (targetId: string) => [...(exposed.get(targetId)?.keys() ?? [])],
-            describeExposedMethods: (targetId: string) =>
-              [...(exposed.get(targetId)?.entries() ?? [])].map(([name, desc]) => ({
-                name,
-                description: desc.description,
-                schema: desc.schema,
-              })),
+            getExposedMethods: (targetId: string) => [
+              ...new Set(describeExposedMethods(targetId).map((entry) => entry.name)),
+            ],
+            describeExposedMethods,
             exposeStream: (methods: IpcExposedStreamMethods) => {
               const map = exposedStreams.get(pluginId) ?? new Map()
-              const names: string[] = []
+              const registered = new Map<string, IpcExposedStreamDescriptor>()
               for (const [name, fn] of Object.entries(methods)) {
                 map.set(name, typeof fn === "function" ? { handler: fn } : fn)
-                names.push(name)
+                registered.set(name, map.get(name)!)
               }
               exposedStreams.set(pluginId, map)
               return () => {
-                for (const name of names) exposedStreams.get(pluginId)?.delete(name)
+                for (const [name, entry] of registered)
+                  if (map.get(name) === entry) map.delete(name)
               }
             },
             callStream: callStreamRpc,
@@ -527,10 +620,14 @@ export function createTestPluginMesh(): TestPluginMesh {
           tryCall: async <T = unknown>(
             providerId: string,
             method: string,
-            args: unknown[] = []
+            args: unknown[] = [],
+            callOptions?: PluginIPCCallOptions
           ): Promise<PluginLibraryOptionalCallResult<T>> => {
             if (!exposed.get(providerId)?.has(method)) return { available: false }
-            return { available: true, value: await callRpc<T>(providerId, method, args) }
+            return {
+              available: true,
+              value: await callRpc<T>(providerId, method, args, callOptions),
+            }
           },
           callStream: callStreamRpc,
           createClient: <
@@ -539,38 +636,46 @@ export function createTestPluginMesh(): TestPluginMesh {
               (...args: unknown[]) => unknown
             >,
           >(
-            providerId: string
+            providerId: string,
+            callOptions?: PluginIPCCallOptions
           ) =>
             new Proxy({} as PluginLibraryClient<TMethods>, {
               get: (_target, prop) => {
                 if (typeof prop !== "string" || prop === "then") return undefined
-                return (...args: unknown[]) => callRpc(providerId, prop, args)
+                return (...args: unknown[]) => callRpc(providerId, prop, args, callOptions)
               },
             }),
         },
         services: {
           isAvailable: (serviceId: string) => services.has(serviceId),
+          describeExposedMethods: (serviceId: string) => {
+            const provider = services.get(serviceId)
+            return provider ? describeExposedMethods(provider.pluginId) : []
+          },
           getProvider: (serviceId: string) => {
             const rec = services.get(serviceId)
             return rec ? { ...rec } : undefined
           },
-          onOptionalServiceChange: (serviceId: string, listener: PluginOptionalServiceListener) => {
-            const set = serviceListeners.get(serviceId) ?? new Set()
-            set.add(listener)
-            serviceListeners.set(serviceId, set)
-            notifyService(serviceId)
-            return () => set.delete(listener)
-          },
-          call: <T = unknown>(serviceId: string, method: string, args: unknown[] = []) =>
-            callRpc<T>(resolveSvc(serviceId).pluginId, method, args),
+          onOptionalServiceChange: (serviceId: string, listener: PluginOptionalServiceListener) =>
+            observeService(holder.instance!, serviceId, listener),
+          call: <T = unknown>(
+            serviceId: string,
+            method: string,
+            args: unknown[] = [],
+            callOptions?: PluginIPCCallOptions
+          ) => callRpc<T>(resolveSvc(serviceId).pluginId, method, args, callOptions),
           tryCall: async <T = unknown>(
             serviceId: string,
             method: string,
-            args: unknown[] = []
+            args: unknown[] = [],
+            callOptions?: PluginIPCCallOptions
           ): Promise<PluginLibraryOptionalCallResult<T>> => {
             const rec = services.get(serviceId)
             if (!rec || !exposed.get(rec.pluginId)?.has(method)) return { available: false }
-            return { available: true, value: await callRpc<T>(rec.pluginId, method, args) }
+            return {
+              available: true,
+              value: await callRpc<T>(rec.pluginId, method, args, callOptions),
+            }
           },
           callStream: <T = unknown>(
             serviceId: string,
@@ -596,12 +701,14 @@ export function createTestPluginMesh(): TestPluginMesh {
               (...args: unknown[]) => unknown
             >,
           >(
-            serviceId: string
+            serviceId: string,
+            callOptions?: PluginIPCCallOptions
           ) =>
             new Proxy({} as PluginLibraryClient<TMethods>, {
               get: (_target, prop) => {
                 if (typeof prop !== "string" || prop === "then") return undefined
-                return (...args: unknown[]) => callRpc(resolveSvc(serviceId).pluginId, prop, args)
+                return (...args: unknown[]) =>
+                  callRpc(resolveSvc(serviceId).pluginId, prop, args, callOptions)
               },
             }),
         },
@@ -640,13 +747,14 @@ export function createTestPluginMesh(): TestPluginMesh {
             defOptions?: PluginExtensionPointDefinitionOptions
           ) => {
             const pointId = `${pluginId}.${name}`
-            extPoints.set(pointId, {
+            const definition = {
               id: pointId,
               ownerPluginId: pluginId,
               description: defOptions?.description,
               version: defOptions?.version,
               contributionCount: extContribs.get(pointId)?.length ?? 0,
-            })
+            }
+            extPoints.set(pointId, definition)
             return {
               id: pointId,
               getContributions: () =>
@@ -660,7 +768,7 @@ export function createTestPluginMesh(): TestPluginMesh {
                 return () => set.delete(listener as (c: PluginExtensionPointContribution[]) => void)
               },
               dispose: () => {
-                extPoints.delete(pointId)
+                if (extPoints.get(pointId) === definition) extPoints.delete(pointId)
               },
             }
           },
@@ -671,20 +779,23 @@ export function createTestPluginMesh(): TestPluginMesh {
           ) => {
             const id = contributionOptions?.id ?? `${pluginId}:${++seq}`
             const list = extContribs.get(pointId) ?? []
-            list.push({
+            const contribution = {
               id,
               pointId,
               contributorPluginId: pluginId,
               priority: contributionOptions?.priority ?? 0,
               value,
-            })
+            }
+            const index = list.findIndex((c) => c.id === id && c.contributorPluginId === pluginId)
+            if (index < 0) list.push(contribution)
+            else list[index] = contribution
             list.sort((a, b) => b.priority - a.priority)
             extContribs.set(pointId, list)
             notifyExtPoint(pointId)
             return () => {
               extContribs.set(
                 pointId,
-                (extContribs.get(pointId) ?? []).filter((c) => c.id !== id)
+                (extContribs.get(pointId) ?? []).filter((c) => c !== contribution)
               )
               notifyExtPoint(pointId)
             }
@@ -713,6 +824,22 @@ export function createTestPluginMesh(): TestPluginMesh {
         ...(options.overrides ?? {}),
       }
       holder.instance = createTestPluginContext({ ...options, overrides: mergedOverrides })
+      holder.instance.ctx.lifecycle.onDispose(() => {
+        exposed.delete(pluginId)
+        exposedStreams.delete(pluginId)
+        for (const [id, service] of services) {
+          if (service.pluginId === pluginId) {
+            services.delete(id)
+            notifyService(id)
+          }
+        }
+        for (const key of libraryModules.keys()) {
+          if (key.startsWith(`${pluginId}::`)) {
+            libraryModules.delete(key)
+          }
+        }
+        plugins.delete(pluginId)
+      })
       plugins.set(pluginId, holder.instance)
       return holder.instance
     },
@@ -721,6 +848,7 @@ export function createTestPluginMesh(): TestPluginMesh {
       libraryModules.set(`${providerId}::${moduleName}`, {
         factory: factory as PluginLibraryModuleFactory,
         scope: opts?.scope ?? "per-consumer",
+        instances: new WeakMap(),
       })
     },
 
@@ -739,7 +867,18 @@ export function createTestPluginMesh(): TestPluginMesh {
     async disposeAll() {
       for (const p of [...plugins.values()].reverse()) await p.dispose()
       plugins.clear()
-      sharedModuleCache.clear()
+      exposed.clear()
+      exposedStreams.clear()
+      libraryModules.clear()
+      services.clear()
+      serviceListeners.clear()
+      ipcChannels.clear()
+      busSubs.clear()
+      busHistory.length = 0
+      slashCommands.clear()
+      extPoints.clear()
+      extListeners.clear()
+      extContribs.clear()
     },
   }
 }

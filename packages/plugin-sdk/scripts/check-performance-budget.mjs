@@ -30,6 +30,52 @@ export function summarizeLifecycleSamples(samples) {
 
 const isMeasurement = (value) => typeof value === "number" && Number.isFinite(value) && value > 0
 
+function threadMs() {
+  const usage = process.threadCpuUsage()
+  return (usage.user + usage.system) / 1000
+}
+
+/**
+ * Measure the built SDK in memory, without desktop startup, I/O or scheduler
+ * wait. Each sample is CPU milliseconds per complete lifecycle in one batch.
+ */
+export async function measureSdkLifecycle(
+  { parseManifest, createTestPluginMesh },
+  { warmup = 256, samples = 41, batch = 128, now = threadMs } = {}
+) {
+  const text = JSON.stringify({
+    id: "bench-provider",
+    name: "Benchmark",
+    description: "Echo",
+    type: "frontend",
+    main: "index.js",
+    version: "1.0.0",
+    capabilities: ["tools"],
+    tools: [{ name: "bench_echo", description: "Echo", parametersSchema: { type: "object" } }],
+  })
+  async function cycle() {
+    const { id } = parseManifest(text)
+    const mesh = createTestPluginMesh()
+    try {
+      const provider = mesh.addPlugin({ pluginId: id })
+      const consumer = mesh.addPlugin({ pluginId: "bench-consumer" })
+      provider.ctx.events.ipc.expose({ echo: (value) => value })
+      const reply = await consumer.ctx.events.ipc.call(id, "echo", ["ping"])
+      if (reply !== "ping") throw new Error("SDK lifecycle fixture lost its RPC reply")
+    } finally {
+      await mesh.disposeAll()
+    }
+  }
+  for (let i = 0; i < warmup; i++) await cycle()
+  const sdkRoundTrip = []
+  for (let i = 0; i < samples; i++) {
+    const start = now()
+    for (let j = 0; j < batch; j++) await cycle()
+    sdkRoundTrip.push((now() - start) / batch)
+  }
+  return summarizeLifecycleSamples({ sdkRoundTrip })
+}
+
 /**
  * Every budget the baseline sets, checked against the candidate. A value the
  * candidate does not carry is an error, never a pass: `undefined > limit` is
@@ -131,14 +177,18 @@ export function measureEsmChunkClosure(
   }
 }
 
-function main() {
+async function main() {
   const scriptDir = dirname(fileURLToPath(import.meta.url))
   const args = process.argv.slice(2)
   const defaultBaselinePath = resolve(scriptDir, "../contract/performance-baseline.json")
   if (args.length === 0) {
     const baseline = JSON.parse(readFileSync(defaultBaselinePath, "utf8"))
     const chunk = measureEsmChunkClosure(resolve(scriptDir, "../dist"))
-    const errors = checkPerformanceBudget(baseline, { lifecycle: {}, chunk })
+    const { parseManifest } = await import("../dist/manifest.js")
+    const { createTestPluginMesh } = await import("../dist/testing.js")
+    const lifecycle = await measureSdkLifecycle({ parseManifest, createTestPluginMesh })
+    process.stdout.write(`SDK lifecycle (CPU ms): ${JSON.stringify(lifecycle)}\n`)
+    const errors = checkPerformanceBudget(baseline, { lifecycle, chunk })
     if (errors.length > 0) {
       throw new Error(
         `Plugin performance budget failed:\n${errors.map((error) => `- ${error}`).join("\n")}`
@@ -167,7 +217,7 @@ function main() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    main()
+    await main()
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error))
     process.exitCode = 1

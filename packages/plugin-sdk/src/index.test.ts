@@ -1,5 +1,9 @@
 import * as sdk from "./index"
 import type {
+  IpcCallContext,
+  IpcExposedMethodInfo,
+  IpcExposedStreamMethods,
+  PluginIPCAPI,
   PluginManifest,
   PluginLibraryMethod,
   PluginLibraryModuleFactory,
@@ -13,6 +17,19 @@ import type {
 const rootBarrel = sdk as Record<string, unknown>
 
 describe("plugin-sdk root barrel", () => {
+  it("types stream handlers and discovery from the SDK root", async () => {
+    const context: IpcCallContext = { callerId: "consumer" }
+    const streams = {
+      watch: async function* (_args, { callerId }) {
+        yield callerId
+      },
+    } satisfies IpcExposedStreamMethods
+    const methods: IpcExposedMethodInfo[] = [{ name: "watch", streaming: true }]
+    const describe: PluginIPCAPI["describeExposedMethods"] = () => methods
+    expect(describe("provider")[0].streaming).toBe(true)
+    await expect(streams.watch([], context).next()).resolves.toMatchObject({ value: "consumer" })
+  })
+
   it("authors a Host-managed provider entirely from the SDK root", async () => {
     expect(typeof rootBarrel.AuthRefreshRejected).toBe("function")
     const credentials: AuthCredentialSet = { accessToken: "provider-only", scopes: ["read"] }

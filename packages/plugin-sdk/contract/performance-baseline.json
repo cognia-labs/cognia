@@ -1,14 +1,16 @@
 {
   "schemaVersion": 1,
-  "recordedAt": "2026-08-06",
-  "fixture": "manager-context-browser-chunks-v1",
-  "environment": "Architecture audit build; raw and gzip manager/context browser chunks",
-  "measurementStatus": "chunk-baseline-locked; lifecycle fixture pending first calibrated run",
+  "recordedAt": "2026-12-12",
+  "fixture": "manager-context-browser-chunks-v1 + sdk-round-trip-v1",
+  "environment": "Chunk baseline locked 2026-08-06. Lifecycle measured on darwin arm64, Node v26.12.1, using the built SDK in memory.",
+  "measurementStatus": "Thread CPU ms per manifest parse, two SDK test contexts, registration, RPC and disposal. Upper observed p50 and p95 across 13 fresh processes under varying load, each with 256 warm-ups and 41 batches of 128 cycles. Excludes host startup and device I/O.",
   "budgets": {
     "latencyRegressionRatio": 0.05,
     "chunkRegressionRatio": 0.02
   },
-  "lifecycle": {},
+  "lifecycle": {
+    "sdkRoundTrip": { "p50Ms": 0.4301796875, "p95Ms": 0.4796328125 }
+  },
   "chunk": {
     "rawBytes": 697344,
     "gzipBytes": 205824

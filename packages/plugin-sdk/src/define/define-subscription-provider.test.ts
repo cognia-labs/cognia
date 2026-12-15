@@ -39,5 +39,24 @@ it("preserves billing identity and host-owned usage declarations", () => {
   })
   expect(JSON.parse(JSON.stringify(definition))).toEqual(definition)
   expect(definition.billingMode).toBe("subscription")
-  expect(definition.usage?.request.headers?.Authorization).toBe("Bearer {{token}}")
+  expect(definition.usage).toMatchObject({
+    request: { headers: { Authorization: "Bearer {{token}}" } },
+  })
+})
+
+it("preserves Volcengine signed OpenAPI usage adapter declarations", () => {
+  const definition = defineSubscriptionProvider({
+    id: "ark-agent-plan",
+    name: "Volcengine Ark Agent Plan",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+    protocol: "openai",
+    apiFlavor: "chat",
+    models: ["ark-code-latest"],
+    billingMode: "subscription",
+    brandId: "volcengine",
+    relatedProviderIds: ["volcengine", "doubao"],
+    usage: { adapter: "volcengine-ark", product: "agent-plan" },
+  })
+  expect(JSON.parse(JSON.stringify(definition))).toEqual(definition)
+  expect(definition.usage).toEqual({ adapter: "volcengine-ark", product: "agent-plan" })
 })

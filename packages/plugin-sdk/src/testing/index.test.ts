@@ -78,6 +78,7 @@ describe("createTestPluginMesh", () => {
 
     provider.ctx.events.ipc!.expose({
       upper: (text: unknown) => String(text).toUpperCase(),
+      hidden: { handler: () => null, allowedCallers: [] },
     })
     provider.ctx.events.ipc!.exposeStream({
       chars: async function* (args) {
@@ -88,6 +89,10 @@ describe("createTestPluginMesh", () => {
       exports: { trim: (v: string) => v.trim() },
     }))
     const unregisterService = mesh.registerService("text.formatter", "fmt-lib", "1.0.0")
+    expect(consumer.ctx.services.describeExposedMethods("text.formatter")).toMatchObject([
+      { name: "upper" },
+      { name: "chars", streaming: true },
+    ])
 
     provider.ctx.commands.registerSlashCommand({
       id: "format",
@@ -121,9 +126,98 @@ describe("createTestPluginMesh", () => {
     expect(extPoint.getContributions().map((c) => c.value.ext)).toEqual([".md"])
 
     unregisterService()
+    expect(consumer.ctx.services.describeExposedMethods("text.formatter")).toEqual([])
     await expect(consumer.ctx.services.tryCall("text.formatter", "upper", ["x"])).resolves.toEqual({
       available: false,
     })
     await mesh.disposeAll()
   })
+})
+
+it("scopes optional service listeners individually and cleans up on withdrawal", async () => {
+  const mesh = createTestPluginMesh()
+  const { ctx } = mesh.addPlugin({ pluginId: "writer" })
+  const cleanup = jest.fn()
+  const returned = jest.fn()
+  const first = jest.fn(({ lifecycle }) => {
+    lifecycle.onDispose(cleanup)
+    return returned
+  })
+  const off = ctx.services.onOptionalServiceChange("format", first)
+  ctx.services.onOptionalServiceChange("format", () => {})
+  expect(first).toHaveBeenCalledTimes(1)
+  const { signal, token } = first.mock.calls[0][0].lifecycle
+  expect(token.pluginId).toBe("writer")
+  off()
+  await mesh.disposeAll()
+  expect(signal.aborted).toBe(true)
+  expect(cleanup).toHaveBeenCalledTimes(1)
+  expect(returned).toHaveBeenCalledTimes(1)
+})
+
+it("shares concurrent initialization per consumer and clears RPC on disposal", async () => {
+  const mesh = createTestPluginMesh()
+  const provider = mesh.addPlugin({ pluginId: "fmt" })
+  const { ctx } = mesh.addPlugin({ pluginId: "writer" })
+  const dispose = jest.fn()
+  const factory = jest.fn(async () => ({ exports: {}, dispose }))
+  mesh.registerLibraryModule("fmt", "helpers", factory)
+  provider.ctx.events.ipc!.expose({ ping: () => 42 })
+  const [a, b] = await Promise.all([
+    ctx.libraries.importModule("fmt", "helpers"),
+    ctx.libraries.importModule("fmt", "helpers"),
+  ])
+  expect(a).toBe(b)
+  expect(factory).toHaveBeenCalledTimes(1)
+  await mesh.disposeAll()
+  expect(dispose).toHaveBeenCalledTimes(1)
+  await expect(ctx.libraries.call("fmt", "ping")).rejects.toThrow()
+})
+
+it("propagates cancellation through service, library and stream clients", async () => {
+  const mesh = createTestPluginMesh()
+  const provider = mesh.addPlugin({ pluginId: "rpc" })
+  const consumer = mesh.addPlugin({ pluginId: "ui" })
+  const { services, libraries } = consumer.ctx
+  mesh.registerService("rpc.service", "rpc")
+  const handler = jest.fn(() => "reply")
+  provider.ctx.events.ipc!.expose({ ping: handler })
+  let streamSignal: AbortSignal | undefined
+  provider.ctx.events.ipc!.exposeStream({
+    watch: async function* (_args, context) {
+      streamSignal = context.signal
+      yield 1
+      yield 2
+    },
+  })
+  const opts = { signal: AbortSignal.abort() }
+  type Client = { ping: () => string }
+  for (const call of [
+    () => libraries.tryCall("rpc", "ping", [], opts),
+    () => services.tryCall("rpc.service", "ping", [], opts),
+    () => services.call("rpc.service", "ping", [], opts),
+    () => libraries.createClient<Client>("rpc", opts).ping(),
+    () => services.createClient<Client>("rpc.service", opts).ping(),
+  ])
+    await expect(call()).rejects.toMatchObject({ name: "AbortError" })
+  expect(handler).not.toHaveBeenCalled()
+  const stream = services.callStream("rpc.service", "watch")[Symbol.asyncIterator]()
+  await expect(stream.next()).resolves.toEqual({ done: false, value: 1 })
+  await consumer.dispose()
+  expect(streamSignal?.aborted).toBe(true)
+  await expect(stream.next()).rejects.toMatchObject({ name: "AbortError" })
+  await mesh.disposeAll()
+})
+
+it("does not reuse a consumer module after replacing its provider", async () => {
+  const mesh = createTestPluginMesh()
+  const provider = mesh.addPlugin({ pluginId: "rpc" })
+  const { ctx } = mesh.addPlugin({ pluginId: "ui" })
+  mesh.registerLibraryModule("rpc", "helpers", () => ({ exports: { version: 1 } }))
+  await expect(ctx.libraries.importModule("rpc", "helpers")).resolves.toEqual({ version: 1 })
+  await provider.dispose()
+  mesh.addPlugin({ pluginId: "rpc" })
+  mesh.registerLibraryModule("rpc", "helpers", () => ({ exports: { version: 2 } }))
+  await expect(ctx.libraries.importModule("rpc", "helpers")).resolves.toEqual({ version: 2 })
+  await mesh.disposeAll()
 })

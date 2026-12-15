@@ -373,12 +373,31 @@ export { defineExternalAgentAdapter } from "./define/define-external-agent-adapt
 export { defineSessionImporter } from "./define/define-session-importer"
 export { defineSharedMemoryAdapter } from "./define/define-shared-memory-adapter"
 export { defineSubscriptionProvider } from "./define/define-subscription-provider"
+export {
+  expandPluginSubscriptionProviders,
+  isSubscriptionProviderFamily,
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 export type {
+  ExpandedPluginSubscriptionProvider,
   PluginSubscriptionProviderDefinition,
+  PluginSubscriptionProviderFamilyDefinition,
+  PluginSubscriptionProviderSingleDefinition,
+  PluginSubscriptionProviderVariant,
+  SubscriptionCredentialFieldOption,
+  SubscriptionCredentialFieldSpec,
+  SubscriptionCredentialsSchema,
   SubscriptionModelDefinition,
   SubscriptionModelApi,
   SubscriptionBillingMode,
+  SubscriptionDescriptorUsageDefinition,
+  SubscriptionUsageParsedMeter,
+  SubscriptionUsageParserInput,
+  SubscriptionUsageParserOutput,
+  SubscriptionUsageParserSpec,
+  SubscriptionUsageResponseParser,
+  SubscriptionVolcengineUsageDefinition,
   SubscriptionUsageDefinition,
+  VolcengineUsageProduct,
 } from "@cognia/plugin-contract/types/subscription/provider-definition"
 export type {
   DescriptorExtract,
@@ -669,7 +688,20 @@ export type {
   PluginLibraryModuleInstance,
   PluginLibraryModuleFactory,
 } from "@cognia/plugin-contract/types/plugin/plugin-library"
-export type { PluginIPCCallOptions } from "@cognia/plugin-contract/types/plugin/plugin-messaging"
+export type {
+  IpcArgType,
+  IpcCallContext,
+  IpcExposedMethodDescriptor,
+  IpcExposedMethodInfo,
+  IpcExposedMethods,
+  IpcExposedStreamDescriptor,
+  IpcExposedStreamMethods,
+  IpcMethodArgSchema,
+  IpcMethodSchema,
+  IpcStreamHandler,
+  PluginIPCAPI,
+  PluginIPCCallOptions,
+} from "@cognia/plugin-contract/types/plugin/plugin-messaging"
 export {
   defineLibraryModule,
   defineLibraryRpcMethod,

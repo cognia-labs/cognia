@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import {
   checkPerformanceBudget,
   measureEsmChunkClosure,
+  measureSdkLifecycle,
   percentile,
   relativeImportsOf,
   resolvePerformanceFiles,
@@ -44,6 +45,63 @@ const baseline = {
 }
 
 describe("plugin performance budget", () => {
+  test("benchmarks registration, exchange and disposal, excluding warm-up cycles", async () => {
+    const events = []
+    let clock = 0
+    const sdk = {
+      parseManifest(text) {
+        events.push("manifest")
+        clock += events.length === 1 ? 1000 : 1
+        return JSON.parse(text)
+      },
+      createTestPluginMesh() {
+        let methods
+        return {
+          addPlugin({ pluginId }) {
+            events.push(pluginId)
+            clock++
+            return {
+              ctx: {
+                events: {
+                  ipc: {
+                    expose: (handlers) => {
+                      methods = handlers
+                    },
+                    call: (_id, name, args) => methods[name](...args),
+                  },
+                },
+              },
+            }
+          },
+          async disposeAll() {
+            events.push("dispose")
+            clock++
+          },
+        }
+      },
+    }
+    const lifecycle = await measureSdkLifecycle(sdk, {
+      warmup: 1,
+      samples: 2,
+      batch: 2,
+      now: () => clock,
+    })
+    assert.deepEqual(lifecycle, { sdkRoundTrip: { p50Ms: 4, p95Ms: 4 } })
+    assert.equal(events.length, 20)
+    assert.deepEqual(events.slice(0, 4), [
+      "manifest",
+      "bench-provider",
+      "bench-consumer",
+      "dispose",
+    ])
+    assert.deepEqual(Object.keys(lifecycle), Object.keys(COMMITTED_BASELINE.lifecycle))
+    assert.ok(
+      checkPerformanceBudget(COMMITTED_BASELINE, {
+        lifecycle,
+        chunk: COMMITTED_BASELINE.chunk,
+      }).some((message) => message.startsWith("sdkRoundTrip.p95Ms"))
+    )
+  })
   test("calculates stable nearest-rank percentiles", () => {
     assert.equal(percentile([4, 1, 3, 2], 0.5), 2)
     assert.deepEqual(summarizeLifecycleSamples({ boot: [4, 1, 3, 2] }), {
@@ -106,6 +164,7 @@ describe("plugin performance budget", () => {
       "missing chunk.gzipBytes",
     ])
     assert.deepEqual(checkPerformanceBudget(COMMITTED_BASELINE, { lifecycle: {}, chunk: {} }), [
+      "missing lifecycle phase sdkRoundTrip",
       "missing chunk.rawBytes",
       "missing chunk.gzipBytes",
     ])
