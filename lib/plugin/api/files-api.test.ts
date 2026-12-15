@@ -1,5 +1,6 @@
 jest.mock("@/lib/files/save-export", () => ({ saveExport: jest.fn() }))
 jest.mock("@/lib/platform/detect", () => ({
+  isHeadlessHost: () => false,
   isCapacitor: jest.fn(() => false),
   isTauri: jest.fn(() => false),
 }))

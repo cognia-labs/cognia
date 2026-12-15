@@ -192,36 +192,50 @@ describe("createOcrAPI", () => {
       expect(deps.built).toEqual({ settings, filePathResolver: expect.any(Function) })
     })
 
-    it("limits agent file OCR to the originating workspace and denies sensitive reads", async () => {
-      const api = createOcrAPI("cognia-ocr")
-      const context = { sessionId: "session", executionRunId: "run" }
-      const run = (file: string) =>
-        withPluginExecutionContext("cognia-ocr", context, () => api.extractFile(file))
-      await expect(run("/outside/image.png")).rejects.toMatchObject({ code: "invalid_input" })
-      await expect(run("image.png ")).rejects.toMatchObject({ code: "invalid_input" })
-      await run("/workspace/image.png")
-      const [, deps] = mockOcrPort!.extract.mock.calls.at(-1)!
-      await deps.built.filePathResolver("/workspace/image.png")
-      expect(readWorkspaceFileBase64).toHaveBeenCalledWith(
-        "/workspace",
-        "image.png",
-        undefined,
-        false
-      )
-    })
-
-    it("does not read host files from a sandboxed session", async () => {
-      jest.mocked(sandboxSessionRuntime.activeRefForSession).mockReturnValueOnce("sandbox:one")
-      jest.mocked(sandboxSessionRuntime.desktopFileOcrRoot).mockReturnValueOnce(null)
-      const api = createOcrAPI("cognia-ocr")
-      await expect(
-        withPluginExecutionContext(
-          "cognia-ocr",
-          { sessionId: "session", executionRunId: "run" },
-          () => api.extractFile("image.png")
+    describe("agent execution", () => {
+      let executionRunId: string
+      const fixture = jest
+        .requireActual<typeof import("@/lib/db/test-fixture")>("@/lib/db/test-fixture")
+        .createDbTestFixture({ seeded: false })
+      beforeAll(async () => {
+        await fixture.initialize()
+        const authority = await import("@/lib/execution/acting-authority")
+        executionRunId = (
+          await authority.startToolExecutionRun("session", {
+            localAuthorization: authority.LOCAL_PERSON_RUN,
+          })
+        ).id
+      })
+      afterAll(async () => fixture.dispose())
+      it("limits agent file OCR to the originating workspace and denies sensitive reads", async () => {
+        const api = createOcrAPI("cognia-ocr")
+        const context = { sessionId: "session", executionRunId }
+        const run = (file: string) =>
+          withPluginExecutionContext("cognia-ocr", context, () => api.extractFile(file))
+        await expect(run("/outside/image.png")).rejects.toMatchObject({ code: "invalid_input" })
+        await expect(run("image.png ")).rejects.toMatchObject({ code: "invalid_input" })
+        await run("/workspace/image.png")
+        const [, deps] = mockOcrPort!.extract.mock.calls.at(-1)!
+        await deps.built.filePathResolver("/workspace/image.png")
+        expect(readWorkspaceFileBase64).toHaveBeenCalledWith(
+          "/workspace",
+          "image.png",
+          undefined,
+          false
         )
-      ).rejects.toMatchObject({ code: "unsupported_shell" })
-      expect(mockOcrPort!.extract).not.toHaveBeenCalled()
+      })
+
+      it("does not read host files from a sandboxed session", async () => {
+        jest.mocked(sandboxSessionRuntime.activeRefForSession).mockReturnValueOnce("sandbox:one")
+        jest.mocked(sandboxSessionRuntime.desktopFileOcrRoot).mockReturnValueOnce(null)
+        const api = createOcrAPI("cognia-ocr")
+        await expect(
+          withPluginExecutionContext("cognia-ocr", { sessionId: "session", executionRunId }, () =>
+            api.extractFile("image.png")
+          )
+        ).rejects.toMatchObject({ code: "unsupported_shell" })
+        expect(mockOcrPort!.extract).not.toHaveBeenCalled()
+      })
     })
 
     it("runs /ocr with the port's extract", async () => {

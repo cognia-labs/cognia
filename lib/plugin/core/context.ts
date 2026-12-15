@@ -12,6 +12,13 @@ import {
  */
 
 import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
+import { nanoid } from "nanoid"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { saveExport } from "@/lib/files/save-export"
+import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
+import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
+import { isPluginShortcutAvailable } from "@/lib/plugin/shortcuts/plugin-shortcut-bridge"
 import {
   bindPluginCallbacks,
   bindPluginContextCallbacks,
@@ -34,6 +41,7 @@ import {
 } from "@/lib/plugin/security/network-allowlist"
 import { sanitizePluginNetworkEgress } from "@/lib/plugin/api/plugin-pii-gate"
 import { resolveNetworkCredentials } from "@/lib/plugin/api/network-credentials"
+import { proxyFetch, readBrowserResponseBytes } from "@/lib/network/proxy-fetch"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { getPluginSecurityPosture } from "@/lib/plugin/security/security-posture"
 import type {
@@ -117,6 +125,7 @@ import {
   registerGuardrail,
   unregisterGuardrailById,
   listGuardrailIds,
+  listGuardrailEntries,
 } from "@/lib/plugin/registries/guardrail-registry"
 import { registerPreset as registerExternalAgentPresetOverlay } from "@/lib/ai/agent/external/config/presets"
 import {
@@ -175,12 +184,13 @@ import { createAgentConfigAPI } from "../api/agent-config-api"
 import { createWorkspaceAPI } from "../api/workspace-api"
 import { createModalAPI } from "../api/modal-api"
 import { createWebviewAPI } from "../api/webview-api"
-import { pluginExecutionContext } from "./invocation-identity"
+import { pluginChildRunOrigin, pluginExecutionContext } from "./invocation-identity"
 import { createAuthAPI, getHostPkceTokenRequestExemptKeys } from "../api/auth-api"
 import { createUriAPI } from "../api/uri-api"
 import { createRemoteDesktopAPI } from "../api/remote-desktop-api"
 import { createChatAPI } from "../api/chat-api"
 import { createCapabilitiesAPI } from "../api/capabilities-api"
+import { spawnPluginProcess } from "./shell-process"
 import { createGitAPI } from "../api/git-api"
 import { createGoalAPI } from "../api/goal-api"
 import { createHooksAPI } from "../api/hooks-api"
@@ -256,6 +266,7 @@ import {
   registerContextProvider,
   unregisterContextProviderById,
   listContextProviderIds,
+  listContextProviderEntries,
 } from "@/lib/plugin/registries/context-provider-registry"
 import { invokePluginTool } from "@/lib/plugin/core/invoke-plugin-tool"
 import { satisfiesConstraint } from "../package/dependency-resolver"
@@ -278,7 +289,7 @@ import { pluginApiRuntimeForType } from "../contracts/interface-catalog"
 export function createPluginContext(
   plugin: Plugin,
   manager: PluginManager,
-  options?: { enableDebug?: boolean; generation?: number }
+  options?: { enableDebug?: boolean; generation?: number; shellSpawn?: boolean }
 ): PluginBaseContext {
   const pluginId = plugin.manifest.id
   beginPluginEgressInstance(pluginId)
@@ -298,8 +309,15 @@ export function createPluginContext(
     ui: createUIAPI(pluginId, plugin.manifest.allowedExternalSchemes),
     a2ui: buildModulePluginNamespace("a2ui", pluginId, modulePluginApiHostOf(manager)),
     agent: createAgentAPI(pluginId, manager),
-    settings: createSettingsAPI(pluginId),
-    python: plugin.manifest.type !== "frontend" ? createPythonAPI(pluginId, manager) : undefined,
+    settings: guardNativeApi(pluginId, createSettingsAPI(pluginId), SETTINGS_GUARD_MAP, undefined, [
+      "get",
+      "set",
+      "onChange",
+    ]),
+    python:
+      plugin.manifest.type !== "frontend"
+        ? guardNativeApi(pluginId, createPythonAPI(pluginId, manager), PYTHON_GUARD_MAP)
+        : undefined,
     network: guardNativeApi(
       pluginId,
       createNetworkAPI(pluginId, plugin.manifest.networkAccess, plugin.source === "builtin"),
@@ -311,7 +329,13 @@ export function createPluginContext(
       "getTempDir",
     ]),
     clipboard: guardNativeApi(pluginId, createClipboardAPI(pluginId), CLIPBOARD_GUARD_MAP),
-    shell: createShellAPI(pluginId),
+    shell: guardNativeApi(
+      pluginId,
+      createShellAPI(pluginId, options?.shellSpawn === true),
+      SHELL_GUARD_MAP,
+      undefined,
+      ["spawn"]
+    ),
     db: guardNativeApi(pluginId, createDatabaseAPI(pluginId), DB_GUARD_MAP),
     shortcuts: createShortcutsAPI(pluginId),
     contextMenu: createContextMenuAPI(pluginId),
@@ -332,7 +356,13 @@ export function createPluginContext(
         ? (dispose, label) => manager.getPluginDisposableScope(pluginId).track(dispose, label)
         : undefined,
     }),
-    window: createWindowAPI(pluginId),
+    window: guardNativeApi(
+      pluginId,
+      createWindowAPI(pluginId, manager),
+      WINDOW_GUARD_MAP,
+      undefined,
+      ["getMain", "getAll", "focus"]
+    ),
     secrets: guardNativeApi(pluginId, createSecretsAPI(pluginId), SECRETS_GUARD_MAP, [
       "onDidChange",
     ]),
@@ -359,7 +389,7 @@ export function createPluginContext(
 export function createFullPluginContext(
   plugin: Plugin,
   manager: PluginManager,
-  options?: { enableDebug?: boolean; generation?: number }
+  options?: { enableDebug?: boolean; generation?: number; shellSpawn?: boolean }
 ): PluginContext {
   const pluginId = plugin.manifest.id
 
@@ -654,6 +684,19 @@ export function createFullPluginContext(
       }
       return {
         ...base,
+        describeExposedMethods:
+          base?.describeExposedMethods ??
+          ((serviceId: string) => {
+            if (scope.signal.aborted)
+              throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+            requireServiceIpc("describeExposedMethods")
+            const provider = resolveLibraryServiceProvider(pluginId, serviceId, {
+              allowMissing: true,
+            })
+            return provider
+              ? getPluginIPC().describeExposedMethods(provider.providerId, pluginId, { serviceId })
+              : []
+          }),
         call: base?.call ?? fallbackCall,
         tryCall:
           base?.tryCall ??
@@ -756,12 +799,12 @@ export function createFullPluginContext(
       signal: scope.signal,
       onDispose: (dispose: () => void | Promise<void>, label?: string) => {
         lifecycleDisposerSequence += 1
-        scope.track(dispose, label ?? `ctx.lifecycle.onDispose#${lifecycleDisposerSequence}`)
+        return scope.track(dispose, label ?? `ctx.lifecycle.onDispose#${lifecycleDisposerSequence}`)
       },
     },
     events: enhancedEvents,
     i18n: contextAPI.i18n,
-    ocr: createOcrAPI(pluginId),
+    ocr: createOcrAPI(pluginId, undefined, plugin.source),
     decisions: createDecisionsAPI(pluginId),
     docsProviders: createDocsProvidersAPI(pluginId, plugin.manifest),
     sync: createSyncAPI(pluginId, {
@@ -779,13 +822,13 @@ export function createFullPluginContext(
     }),
     uri: createUriAPI(pluginId),
     remoteDesktop: createRemoteDesktopAPI(pluginId, {
-      hasPermission: (p) => (plugin.manifest.permissions ?? []).includes(p as never),
+      hasPermission: (p) => permissionsAPI.hasPermission(p as IntrospectablePluginPermission),
       firstParty: plugin.source === "builtin",
     }),
     chat: createChatAPI(pluginId, (permission) =>
       permissionsAPI.hasPermission(permission as never)
     ),
-    capabilities: createCapabilitiesAPI(),
+    capabilities: createCapabilitiesAPI({ shellSpawn: options?.shellSpawn }),
     git: createGitAPI(pluginId),
     goals: createGoalAPI(pluginId),
     hooks: createHooksAPI(pluginId),
@@ -815,7 +858,7 @@ export function createFullPluginContext(
     characterPacks: createCharacterPacksAPI(pluginId),
     sandbox: createSandboxAPI(pluginId),
     recorder: createRecorderAPI(pluginId),
-    securityScans: createSecurityScansAPI(),
+    securityScans: createSecurityScansAPI(pluginId),
     eval: createEvalAPI(),
     userScheduler: createUserSchedulerAPI(pluginId),
     companion: createCompanionAPI(pluginId),
@@ -936,12 +979,17 @@ function createStorage(pluginId: string): PluginStorage {
   return {
     get: async <T>(key: string): Promise<T | undefined> => {
       const data = getStorageData()
-      return data[key] as T | undefined
+      return Object.hasOwn(data, key) ? (data[key] as T) : undefined
     },
 
     set: async <T>(key: string, value: T): Promise<void> => {
       const data = getStorageData()
-      data[key] = value
+      Object.defineProperty(data, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
       setStorageData(data)
     },
 
@@ -1088,13 +1136,51 @@ function createUIAPI(pluginId: string, allowedExternalSchemes?: readonly string[
 
   // Guarded by `extension:ui` and scoped to this plugin's own containers.
   const viewContainers = createViewContainerAPI(pluginId)
+  const requireUiPermission = (method: string) => {
+    getPermissionGuard().require(pluginId, "extension:ui", `ui.${method}`)
+  }
+  const requireNotificationPermission = () => {
+    const guard = getPermissionGuard()
+    if (
+      guard.check(pluginId, "notification", "ui.showNotification") ||
+      guard.check(pluginId, "extension:ui", "ui.showNotification")
+    ) {
+      return
+    }
+    guard.require(pluginId, "notification", "ui.showNotification")
+  }
 
   return {
-    navigate: (href: string) => requestPluginNavigation(pluginId, href),
+    navigate: (href: string) => {
+      requireUiPermission("navigate")
+      return requestPluginNavigation(pluginId, href)
+    },
     openViewContainer: (containerId: string) => viewContainers.openViewContainer(containerId),
     openExternalUrl: (url: string) =>
       openPluginExternalUrl(url, { pluginId, allowedSchemes: allowedExternalSchemes }),
     showNotification: async (options: PluginNotification) => {
+      requireNotificationPermission()
+      const body = options.body ?? options.message ?? ""
+      if (!isTauri()) {
+        try {
+          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            new Notification(options.title, { body, icon: options.icon })
+            return
+          }
+          toast.info(body ? `${options.title}: ${body}` : options.title)
+        } catch (error) {
+          recordSilentFailure(
+            pluginId,
+            {
+              site: "ui.showNotification",
+              message: "Failed to show browser notification",
+              expected: false,
+            },
+            error
+          )
+        }
+        return
+      }
       try {
         // `plugin_show_notification(app, args: ShowNotificationArgs)` takes a
         // single struct parameter, so Tauri deserializes it from the `args`
@@ -1103,7 +1189,7 @@ function createUIAPI(pluginId: string, allowedExternalSchemes?: readonly string[
         await invoke("plugin_show_notification", {
           args: {
             title: options.title,
-            body: options.body ?? options.message ?? "",
+            body,
             icon: options.icon,
           },
         })
@@ -1137,16 +1223,21 @@ function createUIAPI(pluginId: string, allowedExternalSchemes?: readonly string[
       }
     },
 
-    showDialog: (options: PluginDialog): Promise<unknown> =>
-      openDataDialog<unknown>({ kind: "dialog", options }, undefined),
+    showDialog: (options: PluginDialog): Promise<unknown> => {
+      requireUiPermission("showDialog")
+      return openDataDialog<unknown>({ kind: "dialog", options }, undefined)
+    },
 
     showInputDialog: (options: PluginInputDialog): Promise<string | null> => {
+      requireUiPermission("showInputDialog")
       if (options.validate) markPluginSynchronousCallback(options.validate, PERSONAL_EGRESS_DENIAL)
       return openDataDialog<string | null>({ kind: "input", options }, null)
     },
 
-    showConfirmDialog: (options: PluginConfirmDialog): Promise<boolean> =>
-      openDataDialog<boolean>({ kind: "confirm", options }, false),
+    showConfirmDialog: (options: PluginConfirmDialog): Promise<boolean> => {
+      requireUiPermission("showConfirmDialog")
+      return openDataDialog<boolean>({ kind: "confirm", options }, false)
+    },
   }
 }
 
@@ -1155,15 +1246,27 @@ function createUIAPI(pluginId: string, allowedExternalSchemes?: readonly string[
 // =============================================================================
 
 /**
- * Gate a tool-enabled agent run behind the plugin's declared `agent:control`
- * permission. Tool-enabled runs reach the host's full tool surface through the
- * sidecar; text-only runs stay ungated (parity with prior behaviour). Throws
- * synchronously so both `run` (async) and `runStreamed` (sync) can call it.
+ * Gate an agent run behind the plugin's declared permissions. Tool-enabled
+ * runs reach the host's full tool surface and require `agent:control`; text-
+ * only runs consume the user's LLM quota and require either `ai:chat` or
+ * `agent:control`. Throws synchronously so both `run` (async) and `runStreamed`
+ * (sync) can call it.
  */
 function gateToolEnabledRun(pluginId: string, toolsEnabled: boolean | undefined): void {
-  if (toolsEnabled === true && !pluginHasApiPermission(pluginId, "agent:control")) {
+  if (toolsEnabled === true) {
+    if (!pluginHasApiPermission(pluginId, "agent:control")) {
+      throw new Error(
+        'agent run: tool-enabled runs require the "agent:control" permission — declare it in the plugin manifest.'
+      )
+    }
+    return
+  }
+  if (
+    !pluginHasApiPermission(pluginId, "ai:chat") &&
+    !pluginHasApiPermission(pluginId, "agent:control")
+  ) {
     throw new Error(
-      'agent run: tool-enabled runs require the "agent:control" permission — declare it in the plugin manifest.'
+      'agent run: text-only runs require the "ai:chat" or "agent:control" permission — declare it in the plugin manifest.'
     )
   }
 }
@@ -1361,6 +1464,7 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
         ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
         ...(opts?.messageId ? { messageId: opts.messageId } : {}),
         ...pluginExecutionContext(pluginId),
+        callerPluginId: pluginId,
         reason: `plugin ${pluginId} invoked tool ${name}`,
       })
       return result
@@ -1474,6 +1578,11 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
         registerGuardrail(guardrail.id, guardrail, { pluginId })
       },
       unregister: (id: string) => {
+        const entry = listGuardrailEntries().find((candidate) => candidate.id === id)
+        if (!entry) return
+        if (entry.pluginId !== pluginId) {
+          throw new Error(`plugin ${pluginId} does not own guardrail ${id}`)
+        }
         unregisterGuardrailById(id)
       },
       list: () => listGuardrailIds(),
@@ -1504,9 +1613,12 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
       // Public plugin arguments cannot manufacture a trusted workflow identity.
       const { _knowledgeAccess: ignoredKnowledgeAccess, ...publicOptions } = options ?? {}
       void ignoredKnowledgeAccess
-      // A plugin's dispatch is its own run (ADR-0252 §3): it gets its row.
+      // Only the Host invocation may parent a child run (ADR-0252 §3).
+      const origin = pluginChildRunOrigin(pluginId, options?.abortSignal)
       return dispatchSubagentAsChildRun(idOrDef, prompt, options ? publicOptions : undefined, {
         surface: "plugin",
+        ...(origin?.executionRunId ? { parentRunId: origin.executionRunId } : {}),
+        ...(origin?.sessionId ? { sessionId: origin.sessionId } : {}),
       })
     },
 
@@ -1548,6 +1660,11 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
         registerContextProvider(provider.id, provider, { pluginId })
       },
       unregisterProvider: (id: string) => {
+        const entry = listContextProviderEntries().find((candidate) => candidate.id === id)
+        if (!entry) return
+        if (entry.pluginId !== pluginId) {
+          throw new Error(`plugin ${pluginId} does not own context provider ${id}`)
+        }
         unregisterContextProviderById(id)
       },
       listProviders: () => listContextProviderIds(),
@@ -1579,18 +1696,25 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
 // Settings API
 // =============================================================================
 
+/** Headless fallback store keyed by account-scoped settings key when localStorage is absent. */
+const headlessPluginSettingsFallback = new Map<string, Record<string, unknown>>()
+
+/**
+ * @deprecated Prefer `ctx.configuration`, which validates against `manifest.configSchema`
+ * and integrates with the Host settings panel. Retained for API compatibility; storage is
+ * scoped per active account and gated by `settings:read` / `settings:write`.
+ */
 function createSettingsAPI(pluginId: string): PluginSettingsAPI {
-  // Persist plugin settings in localStorage under a per-plugin namespace so
-  // `get`/`set` read/write the same place, round-trip, and survive reloads
-  // (works across browser / Tauri / Capacitor shells, mirroring `createStorage`
-  // above). Previously `set` only logged and `get` read a `useSettingsStore`
-  // slice that never existed, so the round-trip silently lost every write.
-  const settingsKey = `cognia-plugin-settings:${pluginId}`
+  const settingsKey = () => `cognia-plugin-settings:${getActiveAccountId()}:${pluginId}`
   const listeners = new Map<string, Set<(value: unknown) => void>>()
 
   const readAll = (): Record<string, unknown> => {
+    const key = settingsKey()
+    if (typeof localStorage === "undefined") {
+      return { ...(headlessPluginSettingsFallback.get(key) ?? {}) }
+    }
     try {
-      const raw = localStorage.getItem(settingsKey)
+      const raw = localStorage.getItem(key)
       return raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
     } catch {
       return {}
@@ -1599,17 +1723,31 @@ function createSettingsAPI(pluginId: string): PluginSettingsAPI {
 
   return {
     get: <T>(key: string): T | undefined => {
-      return readAll()[key] as T | undefined
+      const data = readAll()
+      return Object.hasOwn(data, key) ? (data[key] as T) : undefined
     },
 
     set: <T>(key: string, value: T) => {
       const data = readAll()
-      data[key] = value
-      try {
-        localStorage.setItem(settingsKey, JSON.stringify(data))
-      } catch (error) {
-        createLogger(pluginId).error(`Plugin ${pluginId} failed to persist setting ${key}:`, error)
-        return
+      Object.defineProperty(data, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+      const storageKey = settingsKey()
+      if (typeof localStorage === "undefined") {
+        headlessPluginSettingsFallback.set(storageKey, data)
+      } else {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(data))
+        } catch (error) {
+          createLogger(pluginId).error(
+            `Plugin ${pluginId} failed to persist setting ${key}:`,
+            error
+          )
+          return
+        }
       }
 
       // Notify same-context listeners synchronously on a real write.
@@ -1677,10 +1815,12 @@ function createPythonAPI(pluginId: string, manager: PluginManager): PluginPython
 
       return {
         call: async <T>(functionName: string, ...args: unknown[]): Promise<T> => {
+          rateLimiter.check(pluginId, "python:call")
           return manager.callPythonModule<T>(pluginId, moduleName, functionName, args)
         },
 
         getattr: async <T>(name: string): Promise<T> => {
+          rateLimiter.check(pluginId, "python:call")
           return manager.getPythonModuleAttribute<T>(pluginId, moduleName, name)
         },
       }
@@ -1755,16 +1895,109 @@ function persistHostConsentGrant(pluginId: string, permission: string): void {
  * overlay before running — closing the gap where these namespaces previously
  * only rate-limited. Pure helpers go in `unguarded`.
  */
+function decodeBinaryGatewayResponse(
+  payload: number[] | { encoding: "base64"; data: string }
+): Uint8Array {
+  if (
+    payload &&
+    typeof payload === "object" &&
+    !Array.isArray(payload) &&
+    payload.encoding === "base64"
+  ) {
+    return decodeBase64(payload.data)
+  }
+  return Uint8Array.from(payload as number[])
+}
+
+function createAbortError(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error
+    ? signal.reason
+    : new DOMException("The operation was aborted.", "AbortError")
+}
+
+/**
+ * Subscribe to a host-emitted event over Tauri's IPC channel (when running on
+ * desktop) and the DOM `CustomEvent` channel (fallback / test environments),
+ * guarding early disposal with `safeUnlisten` against Tauri 2.11's unlisten race.
+ */
+function subscribeTauriOrDomEvent<T>(
+  eventName: string,
+  handler: (payload: T | undefined) => void,
+  options: { dom?: boolean } = {}
+): () => void {
+  let disposed = false
+  let unlistenTauri: (() => void | Promise<void>) | null = null
+  const useDom = options.dom !== false
+
+  const domHandler = (event: Event) => {
+    if (!disposed) handler((event as CustomEvent<T>).detail)
+  }
+  if (useDom && typeof window !== "undefined") {
+    window.addEventListener(eventName, domHandler as EventListener)
+  }
+  if (isTauri()) {
+    void listen<T>(eventName, (event) => {
+      if (!disposed) handler(event.payload)
+    }).then(
+      (unlisten) => {
+        if (disposed) safeUnlisten(unlisten)
+        else unlistenTauri = unlisten
+      },
+      () => {
+        // Non-Tauri / mocked test environment fallback.
+      }
+    )
+  }
+
+  return () => {
+    if (disposed) return
+    disposed = true
+    if (useDom && typeof window !== "undefined") {
+      window.removeEventListener(eventName, domHandler as EventListener)
+    }
+    safeUnlisten(unlistenTauri)
+    unlistenTauri = null
+  }
+}
+
 function guardNativeApi<T extends object>(
   pluginId: string,
   api: T,
   permissionMap: Partial<Record<keyof T, PluginPermission | PluginPermission[]>>,
-  unguarded?: ReadonlyArray<keyof T>
+  unguarded?: ReadonlyArray<keyof T>,
+  consentExempt?: ReadonlyArray<keyof T>
 ): T {
   return createGuardedAPI(pluginId, api, permissionMap, {
     unguarded,
+    consentExempt,
     onConsentGranted: (permission) => persistHostConsentGrant(pluginId, permission),
   })
+}
+
+const SETTINGS_GUARD_MAP: Partial<Record<keyof PluginSettingsAPI, PluginPermission>> = {
+  get: "settings:read",
+  onChange: "settings:read",
+  set: "settings:write",
+}
+
+const PYTHON_GUARD_MAP: Partial<Record<keyof PluginPythonAPI, PluginPermission>> = {
+  call: "python:execute",
+  eval: "python:execute",
+  import: "python:execute",
+}
+
+const SHELL_GUARD_MAP: Partial<Record<keyof PluginShellAPI, PluginPermission>> = {
+  execute: "shell:execute",
+  open: "shell:execute",
+  showInFolder: "shell:execute",
+  spawn: "process:spawn",
+}
+
+const WINDOW_GUARD_MAP: Partial<Record<keyof PluginWindowAPI, PluginPermission>> = {
+  create: "extension:ui",
+  getMain: "extension:ui",
+  getAll: "extension:ui",
+  focus: "extension:ui",
 }
 
 const NETWORK_GUARD_MAP: Partial<Record<keyof PluginNetworkAPI, PluginPermission>> = {
@@ -1834,6 +2067,11 @@ const DB_GUARD_MAP: Partial<Record<keyof PluginDatabaseAPI, PluginPermission>> =
 }
 
 const warnedLiteralCredentialFields = new Set<string>()
+// Mirror the native plugin gateway. The browser cannot recheck a redirect
+// destination before dispatch, so only the manifest-approved hop is allowed.
+const PLUGIN_BROWSER_REQUEST = { redirect: "error", credentials: "omit" } as const
+const MAX_PLUGIN_RESPONSE_BYTES = 8 * 1024 * 1024
+const MAX_PLUGIN_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 export function __resetLiteralCredentialWarningsForTesting(): void {
   if (process.env.NODE_ENV !== "test") {
@@ -1999,18 +2237,73 @@ function createNetworkAPI(
             )
             if (!hasContentType) headers["content-type"] = "application/json"
           }
-          const response = await fetch(egress.url, {
+          const response = await proxyFetch(egress.url, {
+            ...PLUGIN_BROWSER_REQUEST,
             method,
             headers,
             body,
             signal: requestOptions.signal,
+            timeout: requestOptions.timeout,
+            maxResponseBytes: MAX_PLUGIN_RESPONSE_BYTES,
           })
           return parseBrowserResponse<T>(response, options?.responseType)
         }
 
-        return invokePluginApi<NetworkResponse<T>>(pluginId, "network:fetch", {
-          url: egress.url,
-          options: requestOptions,
+        const signal = requestOptions.signal
+        if (signal?.aborted) {
+          throw createAbortError(signal)
+        }
+
+        const ipcOptions = { ...requestOptions }
+        delete ipcOptions.signal
+
+        const runIpc = async (): Promise<NetworkResponse<T>> => {
+          const raw = await invokePluginApi<NetworkResponse<unknown> & { bodyEncoding?: string }>(
+            pluginId,
+            "network:fetch",
+            {
+              url: egress.url,
+              options: ipcOptions,
+            }
+          )
+          if (raw.bodyEncoding === "base64" && typeof raw.data === "string") {
+            const bytes = decodeBase64(raw.data)
+            const contentType =
+              Object.entries(raw.headers ?? {}).find(
+                ([k]) => k.toLowerCase() === "content-type"
+              )?.[1] ?? ""
+            const decoded =
+              options?.responseType === "blob"
+                ? new Blob([bytes as Uint8Array<ArrayBuffer>], { type: contentType })
+                : bytes.buffer
+            return {
+              ok: raw.ok,
+              status: raw.status,
+              statusText: raw.statusText,
+              headers: raw.headers,
+              data: decoded as T,
+            }
+          }
+          return raw as NetworkResponse<T>
+        }
+
+        if (!signal) {
+          return runIpc()
+        }
+
+        return new Promise<NetworkResponse<T>>((resolve, reject) => {
+          const onAbort = () => reject(createAbortError(signal))
+          signal.addEventListener("abort", onAbort, { once: true })
+          runIpc().then(
+            (res) => {
+              signal.removeEventListener("abort", onAbort)
+              resolve(res)
+            },
+            (err) => {
+              signal.removeEventListener("abort", onAbort)
+              reject(err)
+            }
+          )
         })
       })
     )
@@ -2044,24 +2337,32 @@ function createNetworkAPI(
       return runPersonalEgressOperation(egress.personalContext, () =>
         egress.dispatch(async () => {
           if (!isPluginGatewayAvailable()) {
-            const response = await fetch(egress.url, { headers: egress.headers })
+            const response = await fetch(egress.url, {
+              ...PLUGIN_BROWSER_REQUEST,
+              headers: egress.headers,
+            })
             if (!response.ok) {
+              await response.body?.cancel().catch(() => {})
               throw new PluginGatewayError({
                 code: "NOT_SUPPORTED",
-                message: `Failed to download ${egress.url}: ${response.status} ${response.statusText}`,
+                message: `Failed to download from ${new URL(egress.url).origin}: ${response.status}`,
                 requestId: `browser-network-download-${pluginId}`,
                 api: "network:download",
                 pluginId,
               })
             }
 
-            const blob = await response.blob()
-            const objectUrl = URL.createObjectURL(blob)
-            const anchor = document.createElement("a")
-            anchor.href = objectUrl
-            anchor.download = destPath.split("/").pop() || "download.bin"
-            anchor.click()
-            URL.revokeObjectURL(objectUrl)
+            const bytes = await readBrowserResponseBytes(response, MAX_PLUGIN_DOWNLOAD_BYTES)
+            const contentType = response.headers.get("content-type") ?? "application/octet-stream"
+            const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], {
+              type: contentType,
+            })
+            const filename = destPath.split("/").pop() || "download.bin"
+            await saveExport({
+              filename,
+              mimeType: contentType || "application/octet-stream",
+              data: blob,
+            })
 
             return {
               path: destPath,
@@ -2070,7 +2371,7 @@ function createNetworkAPI(
             }
           }
 
-          // The host streams the body into the plugin's data sandbox; `onProgress`
+          // The host writes the bounded body to the plugin's data sandbox; `onProgress`
           // can't cross the IPC boundary, so only the static request shape is sent.
           return invokePluginApi<DownloadResult>(pluginId, "network:download", {
             url: egress.url,
@@ -2138,9 +2439,11 @@ function createFileSystemAPI(pluginId: string): PluginFileSystemAPI {
     readBinary: (path: string) => {
       rateLimiter.check(pluginId, "fs:read")
       if (!isPluginGatewayAvailable()) return notSupported("fs:readBinary")
-      return invokePluginApi<number[]>(pluginId, "fs:readBinary", { path }).then((bytes) =>
-        Uint8Array.from(bytes)
-      )
+      return invokePluginApi<number[] | { encoding: "base64"; data: string }>(
+        pluginId,
+        "fs:readBinary",
+        { path, encoding: "base64" }
+      ).then(decodeBinaryGatewayResponse)
     },
 
     readJson: async <T>(path: string) => {
@@ -2161,7 +2464,7 @@ function createFileSystemAPI(pluginId: string): PluginFileSystemAPI {
       if (!isPluginGatewayAvailable()) return notSupported("fs:writeBinary")
       return invokePluginApi<void>(pluginId, "fs:writeBinary", {
         path,
-        content: Array.from(content),
+        contentBase64: encodeBase64(content),
       })
     },
 
@@ -2174,17 +2477,8 @@ function createFileSystemAPI(pluginId: string): PluginFileSystemAPI {
 
     appendText: async (path: string, content: string) => {
       rateLimiter.check(pluginId, "fs:write")
-      if (!isPluginGatewayAvailable()) return notSupported("fs:writeText")
-      let current = ""
-      try {
-        current = await invokePluginApi<string>(pluginId, "fs:readText", { path })
-      } catch {
-        current = ""
-      }
-      await invokePluginApi<void>(pluginId, "fs:writeText", {
-        path,
-        content: `${current}${content}`,
-      })
+      if (!isPluginGatewayAvailable()) return notSupported("fs:appendText")
+      await invokePluginApi<void>(pluginId, "fs:appendText", { path, content })
     },
 
     exists: (path: string) => {
@@ -2230,7 +2524,26 @@ function createFileSystemAPI(pluginId: string): PluginFileSystemAPI {
     },
 
     watch: (path: string, callback: (event: FileWatchEvent) => void) => {
-      const watchId = `${pluginId}:${path}:${Date.now()}`
+      const watchId = `${pluginId}:${path}:${nanoid()}`
+      const eventName = `plugin-fs-watch:${watchId}`
+      const normalizedTarget = path.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "")
+      let disposed = false
+
+      const unsub = subscribeTauriOrDomEvent<FileWatchEvent>(eventName, (detail) => {
+        if (!detail || typeof detail.path !== "string") return
+        const candidate = detail.path.replace(/\\/g, "/").replace(/^\.\//, "")
+        if (
+          normalizedTarget === "" ||
+          normalizedTarget === "." ||
+          candidate === normalizedTarget ||
+          candidate.startsWith(`${normalizedTarget}/`) ||
+          candidate.endsWith(`/${normalizedTarget}`) ||
+          candidate.includes(`/${normalizedTarget}/`)
+        ) {
+          callback(detail)
+        }
+      })
+
       invoke("plugin_fs_watch", { pluginId, path, watchId }).catch((error) =>
         recordSilentFailure(
           pluginId,
@@ -2243,17 +2556,11 @@ function createFileSystemAPI(pluginId: string): PluginFileSystemAPI {
         )
       )
 
-      const handler = (event: CustomEvent<FileWatchEvent>) => {
-        if (event.detail.path.startsWith(path)) {
-          callback(event.detail)
-        }
-      }
-
-      window.addEventListener(`plugin-fs-watch:${watchId}`, handler as EventListener)
-
       return () => {
-        window.removeEventListener(`plugin-fs-watch:${watchId}`, handler as EventListener)
-        invoke("plugin_fs_unwatch", { watchId }).catch((error) =>
+        if (disposed) return
+        disposed = true
+        unsub()
+        invoke("plugin_fs_unwatch", { pluginId, watchId }).catch((error) =>
           recordSilentFailure(
             pluginId,
             {
@@ -2282,7 +2589,7 @@ function createClipboardAPI(_pluginId: string): PluginClipboardAPI {
   return {
     readText: () => {
       rateLimiter.check(_pluginId, "clipboard:read")
-      if (!isTauri()) {
+      if (!isPluginGatewayAvailable()) {
         if (!navigator.clipboard?.readText) {
           throw new PluginGatewayError({
             code: "NOT_SUPPORTED",
@@ -2298,7 +2605,7 @@ function createClipboardAPI(_pluginId: string): PluginClipboardAPI {
     },
     writeText: (text: string) => {
       rateLimiter.check(_pluginId, "clipboard:write")
-      if (!isTauri()) {
+      if (!isPluginGatewayAvailable()) {
         if (!navigator.clipboard?.writeText) {
           throw new PluginGatewayError({
             code: "NOT_SUPPORTED",
@@ -2312,40 +2619,60 @@ function createClipboardAPI(_pluginId: string): PluginClipboardAPI {
       }
       return invokePluginApi<void>(_pluginId, "clipboard:writeText", { text })
     },
-    readImage: () => {
+    readImage: async () => {
       rateLimiter.check(_pluginId, "clipboard:read")
-      if (!isTauri()) {
-        throw new PluginGatewayError({
-          code: "NOT_SUPPORTED",
-          message: "Browser clipboard image read is unavailable in this environment.",
-          requestId: `browser-clipboard-read-image-${_pluginId}`,
-          api: "clipboard:readImage",
-          pluginId: _pluginId,
-        })
+      if (!isPluginGatewayAvailable()) {
+        if (!navigator.clipboard?.read) {
+          throw new PluginGatewayError({
+            code: "NOT_SUPPORTED",
+            message: "Browser clipboard image read is unavailable in this environment.",
+            requestId: `browser-clipboard-read-image-${_pluginId}`,
+            api: "clipboard:readImage",
+            pluginId: _pluginId,
+          })
+        }
+        const items = await navigator.clipboard.read()
+        for (const item of items) {
+          const imageType = item.types.find((t) => t.startsWith("image/"))
+          if (imageType) {
+            const blob = await item.getType(imageType)
+            return new Uint8Array(await blob.arrayBuffer())
+          }
+        }
+        return null
       }
-      return invokePluginApi<number[] | null>(_pluginId, "clipboard:readImage", {}).then((value) =>
-        value ? Uint8Array.from(value) : null
+      const value = await invokePluginApi<number[] | { encoding: "base64"; data: string } | null>(
+        _pluginId,
+        "clipboard:readImage",
+        { encoding: "base64" }
       )
+      return value ? decodeBinaryGatewayResponse(value) : null
     },
-    writeImage: (data: Uint8Array, format?: "png" | "jpeg") => {
+    writeImage: async (data: Uint8Array, format?: "png" | "jpeg") => {
       rateLimiter.check(_pluginId, "clipboard:write")
-      if (!isTauri()) {
-        throw new PluginGatewayError({
-          code: "NOT_SUPPORTED",
-          message: "Browser clipboard image write is unavailable in this environment.",
-          requestId: `browser-clipboard-write-image-${_pluginId}`,
-          api: "clipboard:writeImage",
-          pluginId: _pluginId,
-        })
+      if (!isPluginGatewayAvailable()) {
+        if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+          throw new PluginGatewayError({
+            code: "NOT_SUPPORTED",
+            message: "Browser clipboard image write is unavailable in this environment.",
+            requestId: `browser-clipboard-write-image-${_pluginId}`,
+            api: "clipboard:writeImage",
+            pluginId: _pluginId,
+          })
+        }
+        const mimeType = format === "jpeg" ? "image/jpeg" : "image/png"
+        const blob = new Blob([data as Uint8Array<ArrayBuffer>], { type: mimeType })
+        await navigator.clipboard.write([new ClipboardItem({ [mimeType]: blob })])
+        return
       }
-      return invokePluginApi<void>(_pluginId, "clipboard:writeImage", {
-        data: Array.from(data),
+      await invokePluginApi<void>(_pluginId, "clipboard:writeImage", {
+        data: encodeBase64(data),
         format,
       })
     },
     hasText: () => {
       rateLimiter.check(_pluginId, "clipboard:read")
-      if (!isTauri()) {
+      if (!isPluginGatewayAvailable()) {
         if (!navigator.clipboard?.readText) {
           return Promise.resolve(false)
         }
@@ -2356,16 +2683,22 @@ function createClipboardAPI(_pluginId: string): PluginClipboardAPI {
       }
       return invokePluginApi<boolean>(_pluginId, "clipboard:hasText", {})
     },
-    hasImage: () => {
+    hasImage: async () => {
       rateLimiter.check(_pluginId, "clipboard:read")
-      if (!isTauri()) {
-        return Promise.resolve(false)
+      if (!isPluginGatewayAvailable()) {
+        if (!navigator.clipboard?.read) return false
+        try {
+          const items = await navigator.clipboard.read()
+          return items.some((item) => item.types.some((t) => t.startsWith("image/")))
+        } catch {
+          return false
+        }
       }
       return invokePluginApi<boolean>(_pluginId, "clipboard:hasImage", {})
     },
     clear: () => {
       rateLimiter.check(_pluginId, "clipboard:write")
-      if (!isTauri()) {
+      if (!isPluginGatewayAvailable()) {
         if (!navigator.clipboard?.writeText) {
           throw new PluginGatewayError({
             code: "NOT_SUPPORTED",
@@ -2386,7 +2719,7 @@ function createClipboardAPI(_pluginId: string): PluginClipboardAPI {
 // Shell API
 // =============================================================================
 
-function createShellAPI(pluginId: string): PluginShellAPI {
+function createShellAPI(pluginId: string, supported: boolean): PluginShellAPI {
   const egressContext = pluginEgressContextResolver(pluginId)
   const rateLimiter = getPluginRateLimiter()
   return {
@@ -2397,13 +2730,11 @@ function createShellAPI(pluginId: string): PluginShellAPI {
       )
     },
 
-    spawn: (_command: string, _args?: string[], _options?: SpawnOptions): ChildProcess => {
-      rateLimiter.check(pluginId, "process:spawn")
-      // The shell/process domain has no host backend (api_bridge.rs routes it to
-      // NOT_SUPPORTED on every platform). `spawn` is synchronous, so it cannot
-      // surface that rejection through a Promise — it must throw. Returning a
-      // hollow ChildProcess (pid:0, dead streams) handed plugin authors silent
-      // garbage that looks live; failing loud is the honest contract.
+    spawn: (command: string, args?: string[], options?: SpawnOptions): ChildProcess => {
+      if (supported) {
+        rateLimiter.check(pluginId, "process:spawn")
+        return spawnPluginProcess(pluginId, command, args, options)
+      }
       throw new PluginGatewayError({
         code: "NOT_SUPPORTED",
         message: "ctx.shell.spawn is not supported: the host has no process backend",
@@ -2413,14 +2744,18 @@ function createShellAPI(pluginId: string): PluginShellAPI {
       })
     },
 
-    open: (path: string) =>
-      runPersonalEgressOperation(egressContext(), () =>
+    open: (path: string) => {
+      rateLimiter.check(pluginId, "shell:execute")
+      return runPersonalEgressOperation(egressContext(), () =>
         invokePluginApi<void>(pluginId, "shell:open", { path })
-      ),
-    showInFolder: (path: string) =>
-      runPersonalEgressOperation(egressContext(), () =>
+      )
+    },
+    showInFolder: (path: string) => {
+      rateLimiter.check(pluginId, "shell:execute")
+      return runPersonalEgressOperation(egressContext(), () =>
         invokePluginApi<void>(pluginId, "shell:showInFolder", { path })
-      ),
+      )
+    },
   }
 }
 
@@ -2442,22 +2777,40 @@ function createDatabaseAPI(pluginId: string): PluginDatabaseAPI {
     },
 
     transaction: async <T>(fn: (tx: DatabaseTransaction) => Promise<T>): Promise<T> => {
-      const txId = `${pluginId}:${Date.now()}`
+      rateLimiter.check(pluginId, "db:execute")
+      const txId = `${pluginId}:${nanoid()}`
       await invokePluginApi<void>(pluginId, "db:beginTransaction", { txId })
 
       try {
         const tx: DatabaseTransaction = {
-          query: <R>(sql: string, params?: unknown[]) =>
-            invokePluginApi<R[]>(pluginId, "db:txQuery", { txId, sql, params }),
-          execute: (sql: string, params?: unknown[]) =>
-            invokePluginApi<DatabaseResult>(pluginId, "db:txExecute", { txId, sql, params }),
+          query: <R>(sql: string, params?: unknown[]) => {
+            rateLimiter.check(pluginId, "db:query")
+            return invokePluginApi<R[]>(pluginId, "db:txQuery", { txId, sql, params })
+          },
+          execute: (sql: string, params?: unknown[]) => {
+            rateLimiter.check(pluginId, "db:execute")
+            return invokePluginApi<DatabaseResult>(pluginId, "db:txExecute", { txId, sql, params })
+          },
         }
 
         const result = await fn(tx)
+        rateLimiter.check(pluginId, "db:execute")
         await invokePluginApi<void>(pluginId, "db:commit", { txId })
         return result
       } catch (error) {
-        await invokePluginApi<void>(pluginId, "db:rollback", { txId })
+        try {
+          await invokePluginApi<void>(pluginId, "db:rollback", { txId })
+        } catch (rollbackError) {
+          recordSilentFailure(
+            pluginId,
+            {
+              site: "db.rollback",
+              message: `Failed to rollback database transaction ${txId}`,
+              expected: false,
+            },
+            rollbackError
+          )
+        }
         throw error
       }
     },
@@ -2533,7 +2886,8 @@ function createShortcutsAPI(pluginId: string): PluginShortcutsAPI {
       return () => unsubscribes.forEach((unsub) => unsub())
     },
 
-    isAvailable: (shortcut: string) => !registeredShortcuts.has(shortcut),
+    isAvailable: (shortcut: string) =>
+      !registeredShortcuts.has(shortcut) && isPluginShortcutAvailable(shortcut),
     getRegistered: () => Array.from(registeredShortcuts),
   }
 
@@ -2545,21 +2899,20 @@ function createShortcutsAPI(pluginId: string): PluginShortcutsAPI {
 // =============================================================================
 
 function createContextMenuAPI(pluginId: string): PluginContextMenuAPI {
-  const handlers = new Map<string, (context: ContextMenuClickContext) => void>()
-
   const api: PluginContextMenuAPI = {
     register: (item: ContextMenuItem) => {
       const id = `${pluginId}:${item.id}`
       markPluginSynchronousCallback(item.onClick, undefined)
       if (typeof item.disabled === "function") markPluginSynchronousCallback(item.disabled, true)
-      handlers.set(id, item.onClick)
 
       // Renderer registry — the consumer half. UI surfaces (chat message
       // menu, workflow canvas menu, …) read items per zone via
       // `usePluginContextMenuItems` and dispatch the CustomEvent below.
       let unregisterRenderer: (() => void) | null = null
+      let disposed = false
       import("@/lib/plugin/context-menu/registry")
         .then(({ registerContextMenuItem, unregisterContextMenuItem }) => {
+          if (disposed) return
           registerContextMenuItem({ id, pluginId, item: { ...item, id } })
           unregisterRenderer = () => unregisterContextMenuItem(id)
         })
@@ -2575,21 +2928,23 @@ function createContextMenuAPI(pluginId: string): PluginContextMenuAPI {
           )
         )
 
-      // Rust mirror — persistence of the registration intent (desktop).
-      invoke("plugin_context_menu_register", {
-        pluginId,
-        item: { ...item, id },
-      }).catch((error) =>
-        recordSilentFailure(
+      // Rust mirror — persistence of the registration intent (desktop only).
+      if (isTauri()) {
+        invoke("plugin_context_menu_register", {
           pluginId,
-          {
-            site: "contextMenu.register",
-            message: `Failed to register context menu: ${item.id}`,
-            expected: false,
-          },
-          error
+          item: { ...item, id },
+        }).catch((error) =>
+          recordSilentFailure(
+            pluginId,
+            {
+              site: "contextMenu.register",
+              message: `Failed to register context menu: ${item.id}`,
+              expected: false,
+            },
+            error
+          )
         )
-      )
+      }
 
       const handler = ((e: CustomEvent<ContextMenuClickContext>) => {
         item.onClick(e.detail)
@@ -2598,21 +2953,24 @@ function createContextMenuAPI(pluginId: string): PluginContextMenuAPI {
       window.addEventListener(`plugin-context-menu:${id}`, handler)
 
       return () => {
-        handlers.delete(id)
+        if (disposed) return
+        disposed = true
         window.removeEventListener(`plugin-context-menu:${id}`, handler)
         unregisterRenderer?.()
         unregisterRenderer = null
-        invoke("plugin_context_menu_unregister", { pluginId, itemId: id }).catch((error) =>
-          recordSilentFailure(
-            pluginId,
-            {
-              site: "contextMenu.unregister",
-              message: `Failed to unregister context menu: ${item.id}`,
-              expected: false,
-            },
-            error
+        if (isTauri()) {
+          invoke("plugin_context_menu_unregister", { pluginId, itemId: id }).catch((error) =>
+            recordSilentFailure(
+              pluginId,
+              {
+                site: "contextMenu.unregister",
+                message: `Failed to unregister context menu: ${item.id}`,
+                expected: false,
+              },
+              error
+            )
           )
-        )
+        }
       }
     },
 
@@ -2630,13 +2988,44 @@ function createContextMenuAPI(pluginId: string): PluginContextMenuAPI {
 // Window API
 // =============================================================================
 
-function createWindowAPI(pluginId: string): PluginWindowAPI {
+function createWindowAPI(pluginId: string, manager?: PluginManager): PluginWindowAPI {
   const windows = new Map<string, PluginWindow>()
+  const activeCloseListeners = new Set<() => void>()
+  let cleanupTracked = false
+
+  const cleanupAllWindows = () => {
+    cleanupTracked = false
+    for (const unsub of activeCloseListeners) {
+      try {
+        unsub()
+      } catch {
+        // Ignore teardown listener errors.
+      }
+    }
+    activeCloseListeners.clear()
+    for (const [windowId] of windows) {
+      invokePluginApi<void>(pluginId, "window:close", { windowId }).catch(() => {})
+    }
+    windows.clear()
+  }
+
+  const ensureCleanupTracked = () => {
+    if (cleanupTracked) return
+    cleanupTracked = true
+    manager?.getPluginDisposableScope?.(pluginId).track(cleanupAllWindows, "ctx.window.cleanup")
+  }
+
+  const forbidMainMutation = (id: string, op: string) => {
+    if (id === "main") {
+      throw new Error(`Plugin "${pluginId}" cannot invoke window.${op}() on the host main window`)
+    }
+  }
 
   const createPluginWindow = (id: string, title: string): PluginWindow => ({
     id,
     title,
     setTitle: (newTitle: string) => {
+      forbidMainMutation(id, "setTitle")
       invokePluginApi<void>(pluginId, "window:setTitle", { windowId: id, title: newTitle }).catch(
         (error) =>
           recordSilentFailure(
@@ -2650,7 +3039,14 @@ function createWindowAPI(pluginId: string): PluginWindowAPI {
           )
       )
     },
-    close: () => invokePluginApi<void>(pluginId, "window:close", { windowId: id }),
+    close: async () => {
+      forbidMainMutation(id, "close")
+      try {
+        await invokePluginApi<void>(pluginId, "window:close", { windowId: id })
+      } finally {
+        windows.delete(id)
+      }
+    },
     minimize: () => invokePluginApi<void>(pluginId, "window:minimize", { windowId: id }),
     maximize: () => invokePluginApi<void>(pluginId, "window:maximize", { windowId: id }),
     unmaximize: () => invokePluginApi<void>(pluginId, "window:unmaximize", { windowId: id }),
@@ -2669,11 +3065,25 @@ function createWindowAPI(pluginId: string): PluginWindowAPI {
     setAlwaysOnTop: (flag: boolean) =>
       invokePluginApi<void>(pluginId, "window:setAlwaysOnTop", { windowId: id, flag }),
     show: () => invokePluginApi<void>(pluginId, "window:show", { windowId: id }),
-    hide: () => invokePluginApi<void>(pluginId, "window:hide", { windowId: id }),
+    hide: () => {
+      forbidMainMutation(id, "hide")
+      return invokePluginApi<void>(pluginId, "window:hide", { windowId: id })
+    },
     onClose: (callback: () => void) => {
-      const handler = () => callback()
-      window.addEventListener(`plugin-window-close:${id}`, handler)
-      return () => window.removeEventListener(`plugin-window-close:${id}`, handler)
+      let fired = false
+      const unsub = subscribeTauriOrDomEvent(`plugin-window-close:${id}`, () => {
+        if (fired) return
+        fired = true
+        windows.delete(id)
+        callback()
+      })
+      const dispose = () => {
+        activeCloseListeners.delete(dispose)
+        unsub()
+      }
+      ensureCleanupTracked()
+      activeCloseListeners.add(dispose)
+      return dispose
     },
   })
 
@@ -2681,7 +3091,23 @@ function createWindowAPI(pluginId: string): PluginWindowAPI {
     create: async (options: WindowOptions): Promise<PluginWindow> => {
       const windowId = await invokePluginApi<string>(pluginId, "window:create", { options })
       const win = createPluginWindow(windowId, options.title)
+      ensureCleanupTracked()
       windows.set(windowId, win)
+      if (isTauri()) {
+        const unsub = subscribeTauriOrDomEvent(
+          `plugin-window-close:${windowId}`,
+          () => {
+            windows.delete(windowId)
+            stop()
+          },
+          { dom: false }
+        )
+        const stop = () => {
+          activeCloseListeners.delete(stop)
+          unsub()
+        }
+        activeCloseListeners.add(stop)
+      }
       return win
     },
 
@@ -2880,7 +3306,11 @@ function mapPluginTaskTrigger(trigger: unknown): TaskTrigger {
         exclusiveMin: true,
       })
       const intervalMs = Math.round(seconds * 1000)
-      if (intervalMs < 1) throw schedulerInputError("trigger.seconds must be at least 0.001")
+      // Enforce a 5-second floor so plugins cannot spin the host scheduler at
+      // sub-second frequencies.
+      if (intervalMs < 5_000) {
+        throw schedulerInputError("trigger.seconds must be at least 5")
+      }
       if (trigger.startImmediately !== undefined && typeof trigger.startImmediately !== "boolean") {
         throw schedulerInputError("trigger.startImmediately must be a boolean")
       }

@@ -112,6 +112,7 @@ export function buildExtensionCatalogEntry({
     resolvedIcon: resolvePluginIcon({
       icon: installedPlugin?.manifest.icon || registryEntry.manifest.icon,
       pluginRoot: installedPlugin?.path || descriptor?.resolvedPath,
+      pluginId: registryEntry.id,
     }),
     compatibility,
     availableOperations,

@@ -755,7 +755,7 @@ it("F7 VSCode receives clean content but never marked tree content", async () =>
   delete (globalThis as Record<string, unknown>).__COGNIA_HEADLESS__
   const native = jest.fn(async () => "null")
   jest.doMock("@tauri-apps/api/core", () => ({ invoke: native }))
-  const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture()
+  const fixture = (await import("@/lib/db/test-fixture")).createRecreatedDbTestFixture()
   await fixture.initialize()
   const { startToolExecutionRun, LOCAL_PERSON_RUN } =
     await import("@/lib/execution/acting-authority")

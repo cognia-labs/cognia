@@ -71,6 +71,24 @@ describe("resolvePluginIcon", () => {
     })
   })
 
+  it("attaches contained-read metadata when pluginId is supplied for disk icons", () => {
+    expect(
+      resolvePluginIcon({
+        icon: "./assets/icon.svg",
+        pluginRoot: "/plugins/local-one",
+        pluginId: "local-one",
+      })
+    ).toEqual({
+      kind: "image",
+      src: "/plugins/local-one/assets/icon.svg",
+      original: "./assets/icon.svg",
+      transport: "file",
+      pluginId: "local-one",
+      pluginRoot: "/plugins/local-one",
+      entry: "assets/icon.svg",
+    })
+  })
+
   it("rejects icon paths that escape the plugin root", () => {
     expect(
       resolvePluginIcon({

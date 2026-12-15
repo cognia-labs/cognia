@@ -7,6 +7,7 @@ import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-iden
 
 import { selectActiveArtifactId, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
+import { useSettingsStore } from "@/stores/settings"
 import {
   buildArtifactSourceMetadata,
   clearRegisteredArtifactRenderers,
@@ -124,6 +125,21 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       ) {
         throw new Error("artifact update requires title, content, or metadata")
       }
+      if (
+        updates.agentAuthored &&
+        updates.content !== undefined &&
+        updates.content !== artifact.content &&
+        useSettingsStore.getState().settings?.artifacts?.reviewBeforeApply !== false
+      ) {
+        if (store.pendingReviews?.[id])
+          throw new Error("Resolve the pending artifact review before proposing another revision")
+        const proposal = store.proposeArtifactUpdate(id, updates.content, {
+          proposedTitle: updates.title,
+          changeDescription: updates.changeDescription,
+        })
+        if (!proposal) throw new Error("The proposed revision could not be staged for review")
+        return { ...artifact, staged: "review" }
+      }
       store.saveArtifactVersion(id, updates.changeDescription)
       const patch: Partial<Artifact> = {}
       if (updates.title !== undefined) patch.title = updates.title
@@ -137,7 +153,13 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       }
       store.updateArtifact(id, patch)
       logger.info(`Updated artifact: ${id}`)
-      return store.artifacts[id] ?? { ...artifact, ...patch, version: artifact.version + 1 }
+      return (
+        useArtifactStore.getState().artifacts[id] ?? {
+          ...artifact,
+          ...patch,
+          version: artifact.version + 1,
+        }
+      )
     },
 
     deleteArtifact: (id: string) => {

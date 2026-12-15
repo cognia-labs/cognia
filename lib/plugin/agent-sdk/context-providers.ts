@@ -189,8 +189,8 @@ export async function queryTwinMemory(
       { executionRunId: host?.executionRunId }
     )
     if (projection.withheldMessageIds.length) return []
-    const { getCharacter } = await import("@/lib/db/characters")
-    const character = await getCharacter(characterId)
+    const { resolveCharacterById } = await import("@/lib/db/characters")
+    const character = await resolveCharacterById(characterId)
     if (!character?.twinId) return []
     const [{ loadPort }, { applyTwinContext }] = await Promise.all([
       import("@/lib/modules/ports"),

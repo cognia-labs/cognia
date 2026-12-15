@@ -30,10 +30,11 @@ describe("buildWebviewCsp", () => {
     expect(csp).toContain("https://b.com")
   })
 
-  it("always sets default-src 'none' and inline script/style", () => {
+  it("always sets default-src 'none' and inline script/style without unsafe-eval", () => {
     const csp = buildWebviewCsp({ allowedDomains: ["x.com"] })
     expect(csp).toContain("default-src 'none'")
     expect(csp).toContain("script-src 'unsafe-inline'")
+    expect(csp).not.toContain("'unsafe-eval'")
     expect(csp).toContain("style-src 'unsafe-inline'")
   })
 

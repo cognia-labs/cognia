@@ -45,3 +45,26 @@ test.each([true, false])("uninitialized Node storage is never read (headless=%s)
     else Reflect.deleteProperty(globalThis, "__COGNIA_HEADLESS__")
   }
 })
+
+test("standalone CLI policy accepts explicit grants in its value-backed storage shim", () => {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  const marker = Object.getOwnPropertyDescriptor(globalThis, "__COGNIA_CLI__")
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, "__COGNIA_CLI__", { configurable: true, value: true })
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    },
+  })
+  try {
+    writePolicy({ ...DEFAULT_POLICY, trustedFrontendPlugins: ["disk.plugin"] })
+    expect(readPolicy().trustedFrontendPlugins).toEqual(["disk.plugin"])
+  } finally {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage)
+    else Reflect.deleteProperty(globalThis, "localStorage")
+    if (marker) Object.defineProperty(globalThis, "__COGNIA_CLI__", marker)
+    else Reflect.deleteProperty(globalThis, "__COGNIA_CLI__")
+  }
+})

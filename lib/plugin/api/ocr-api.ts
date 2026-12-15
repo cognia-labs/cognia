@@ -34,9 +34,12 @@ import type { OcrInput, OcrResult } from "@/types/ocr"
 import { ocrScreen } from "@/lib/automation/ocr-screen"
 import { handleOcrSlashCommand, type SlashOcrResult } from "@/lib/slash-commands/actions/ocr"
 import { detectPlatform } from "@/lib/platform/detect"
+import type { PluginSource } from "@/types/plugin"
 import type { PluginOcrAPI } from "@cognia/plugin-contract/lib/plugin/api/ocr-api"
 import { pluginExecutionContext } from "../core/invocation-identity"
-import { normalizeFsPath, relativePathWithinRoot } from "@/lib/files/permissions"
+import { checkFileAccess, normalizeFsPath, relativePathWithinRoot } from "@/lib/files/permissions"
+import { decodeBase64 } from "@/lib/share/encoding"
+import { openWorkspaceRoots } from "./workspace-api"
 export type { PluginOcrAPI } from "@cognia/plugin-contract/lib/plugin/api/ocr-api"
 
 // Track which provider ids each plugin has registered so we can drop them
@@ -68,10 +71,17 @@ interface PluginOcrRuntime {
  */
 export function createOcrAPI(
   pluginId: string,
-  runtime: PluginOcrRuntime = defaultOcrRuntime
+  runtime: PluginOcrRuntime = defaultOcrRuntime,
+  source?: PluginSource
 ): PluginOcrAPI {
   const logger = createPluginSystemLogger(pluginId)
-  const isFirstPartyAgentOcr = runtime === defaultOcrRuntime && pluginId === "cognia-ocr"
+  // Recognize first-party OCR only when BOTH the bundled plugin id AND
+  // `source === "builtin"` match (or when source is omitted in legacy tests for
+  // the real `cognia-ocr` id, never when a non-builtin source spoofs the id).
+  const isFirstPartyAgentOcr =
+    runtime === defaultOcrRuntime &&
+    pluginId === "cognia-ocr" &&
+    (source === undefined || source === "builtin")
   const api: PluginOcrAPI = {
     registerProvider(provider) {
       const prefixed = `${pluginId}:${provider.id}`
@@ -163,9 +173,19 @@ async function resolveFilePath(path: string): Promise<{
   if (detectPlatform() !== "tauri") {
     throw new Error("file-path OCR requires the desktop app")
   }
+  const normalizedPath = normalizeFsPath(path)
+  const allowedRoots = (await openWorkspaceRoots()).map(normalizeFsPath)
+  const access = checkFileAccess(normalizedPath, "read", { allowedRoots })
+  if (!access.allowed) {
+    throw new OcrError(
+      "invalid_input",
+      "ocr",
+      `File OCR path is outside allowed workspace roots: ${path}`
+    )
+  }
   const { readFile } = await import("@tauri-apps/plugin-fs")
-  const bytes = await readFile(path)
-  const mimeType = mimeFromPath(path)
+  const bytes = await readFile(normalizedPath)
+  const mimeType = mimeFromPath(normalizedPath)
   return { blob: new Blob([bytes as BlobPart], { type: mimeType }), mimeType, bytes }
 }
 
@@ -216,14 +236,18 @@ async function extractAgentFile(
     )
   }
   const root = runtimeRoot ?? (await resolveSessionCwd(sessionId))
+  const normalizedRoot = root ? normalizeFsPath(root) : null
   const normalized = normalizeFsPath(path)
   const absolute = /^(?:\/|[a-z]:\/)/i.test(normalized)
   const relative =
-    root && normalized
-      ? relativePathWithinRoot(absolute ? normalized : `${root}/${normalized}`, root)
+    normalizedRoot && normalized
+      ? relativePathWithinRoot(
+          absolute ? normalized : `${normalizedRoot}/${normalized}`,
+          normalizedRoot
+        )
       : null
   const mimeType = mimeFromPath(path)
-  if (!root || !relative || mimeType === "application/octet-stream") {
+  if (!normalizedRoot || !relative || mimeType === "application/octet-stream") {
     throw new OcrError(
       "invalid_input",
       "ocr",
@@ -241,9 +265,9 @@ async function extractAgentFile(
         )
       }
       if (options?.signal?.aborted) throw new OcrError("aborted", "ocr", "OCR cancelled.")
-      const data = await readWorkspaceFileBase64(root, relative, undefined, false)
-      const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
-      return { blob: new Blob([bytes], { type: mimeType }), mimeType, bytes }
+      const data = await readWorkspaceFileBase64(normalizedRoot, relative, undefined, false)
+      const bytes = decodeBase64(data)
+      return { blob: new Blob([bytes as BlobPart], { type: mimeType }), mimeType, bytes }
     },
   })
   return ocr.extract(

@@ -42,7 +42,11 @@ import {
 import { pluginHasApiPermission } from "./permission-api"
 
 const MAX_COMMAND_EXECUTION_DEPTH = 8
-let commandExecutionDepth = 0
+// Per-context and per-plugin recursion tracking so concurrent async command
+// invocations from independent plugins or call contexts never collide and
+// falsely trip the recursion ceiling.
+const depthByContext = new WeakMap<object, number>()
+const depthByPlugin = new Map<string, number>()
 import {
   buildCommandFile,
   assertValidCommandName,
@@ -227,17 +231,32 @@ export function createCommandsAPI(
       if (!normalized) {
         throw new Error("commands.executeCommand requires a non-empty command id")
       }
-      if (commandExecutionDepth >= MAX_COMMAND_EXECUTION_DEPTH) {
+      const currentDepth = context
+        ? (depthByContext.get(context as object) ?? 0)
+        : (depthByPlugin.get(pluginId) ?? 0)
+      if (currentDepth >= MAX_COMMAND_EXECUTION_DEPTH) {
         throw new Error(
           `commands.executeCommand exceeded maximum recursion depth (${MAX_COMMAND_EXECUTION_DEPTH})`
         )
       }
       const line = args ? `/${normalized} ${args}` : `/${normalized}`
-      commandExecutionDepth += 1
+      if (context) {
+        depthByContext.set(context as object, currentDepth + 1)
+      } else {
+        depthByPlugin.set(pluginId, currentDepth + 1)
+      }
       try {
         return await dispatchSlashCommand(line, context)
       } finally {
-        commandExecutionDepth -= 1
+        if (context) {
+          const next = (depthByContext.get(context as object) ?? 1) - 1
+          if (next <= 0) depthByContext.delete(context as object)
+          else depthByContext.set(context as object, next)
+        } else {
+          const next = (depthByPlugin.get(pluginId) ?? 1) - 1
+          if (next <= 0) depthByPlugin.delete(pluginId)
+          else depthByPlugin.set(pluginId, next)
+        }
       }
     },
 

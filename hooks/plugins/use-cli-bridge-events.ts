@@ -91,7 +91,8 @@ export function useCliBridgeEvents(): void {
             status: "success",
             timestamp: Date.now(),
           })
-          void refreshManagerScan()
+          // Load unpacked owns discovery inside its replacement transaction.
+          if (event.payload.source !== "load-unpacked") void refreshManagerScan()
         })
         const unUninstall = await listen<UninstallPayload>(UNINSTALL_EVENT, (event) => {
           const id = event.payload?.plugin_id

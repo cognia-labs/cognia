@@ -578,3 +578,30 @@ describe("F2 instance exposure lifetime", () => {
     })
   })
 })
+
+it("keeps child lineage local to active tool signals without changing shared execution identity", async () => {
+  const { pluginChildRunOrigin, withPluginContentDispatch } = await import("./invocation-identity")
+  const a = new AbortController().signal
+  const b = new AbortController().signal
+  const id = "two-tools"
+  await withPluginContentDispatch(
+    id,
+    { executionRunId: "A" },
+    () =>
+      withPluginContentDispatch(
+        id,
+        { executionRunId: "B" },
+        async () => {
+          await Promise.resolve()
+          expect(pluginChildRunOrigin(id, a)?.executionRunId).toBe("A")
+          expect(pluginChildRunOrigin(id, b)?.executionRunId).toBe("B")
+          expect(pluginChildRunOrigin(id, new AbortController().signal)?.executionRunId).toBe("")
+          expect(pluginChildRunOrigin("other", a)).toBeUndefined()
+          expect(pluginExecutionContext(id)?.executionRunId).toBe("")
+        },
+        b
+      ),
+    a
+  )
+  expect(pluginChildRunOrigin(id, a)).toBeUndefined()
+})

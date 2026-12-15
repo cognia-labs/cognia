@@ -295,12 +295,13 @@ export function createExtensionAPI(
           `Extension point "${pointId}" is already owned by plugin "${existing.ownerPluginId}"`
         )
       }
-      definedExtensionPoints.set(pointId, {
+      const definition = {
         id: pointId,
         ownerPluginId: pluginId,
         ...(defOptions?.description ? { description: defOptions.description } : {}),
         ...(defOptions?.version ? { version: defOptions.version } : {}),
-      })
+      }
+      definedExtensionPoints.set(pointId, definition)
       notifyExtensionPointChange(pointId)
       const ownedListeners = new Set<() => void>()
       return {
@@ -332,7 +333,7 @@ export function createExtensionAPI(
         dispose: () => {
           for (const off of [...ownedListeners]) off()
           ownedListeners.clear()
-          if (definedExtensionPoints.get(pointId)?.ownerPluginId === pluginId) {
+          if (definedExtensionPoints.get(pointId) === definition) {
             definedExtensionPoints.delete(pointId)
             notifyExtensionPointChange(pointId)
           }
@@ -381,10 +382,8 @@ export function createExtensionAPI(
       notifyExtensionPointChange(normalizedPointId)
       return () => {
         const current = extensionPointContributions.get(normalizedPointId)
-        if (!current) return
-        const next = current.filter(
-          (item) => !(item.id === contributionId && item.contributorPluginId === pluginId)
-        )
+        if (!current?.includes(entry)) return
+        const next = current.filter((item) => item !== entry)
         if (next.length === 0) extensionPointContributions.delete(normalizedPointId)
         else extensionPointContributions.set(normalizedPointId, next)
         notifyExtensionPointChange(normalizedPointId)

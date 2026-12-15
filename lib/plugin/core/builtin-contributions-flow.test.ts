@@ -66,6 +66,7 @@ jest.mock("@/lib/plugin/security/signature", () => ({
 }))
 
 jest.mock("@/lib/plugin/security/permission-guard", () => ({
+  ...jest.requireActual("@/lib/plugin/security/permission-guard"),
   getPermissionGuard: jest.fn(),
   createGuardedAPI: jest.fn((_pluginId: string, api: unknown) => api),
 }))
@@ -96,6 +97,10 @@ jest.mock("@/lib/slash-commands/registry", () => ({
 
 // IndexedDB isn't available here; the dexie bridge would throw on
 // `applyPluginTables` during enable.
+jest.mock("@/lib/plugin/dexie/migration-runner", () => ({
+  ...jest.requireActual("@/lib/plugin/dexie/migration-runner"),
+  runPluginMigrations: jest.fn(async () => undefined),
+}))
 jest.mock("@/lib/plugin/dexie/bridge", () => ({
   applyPluginTables: jest.fn(async () => undefined),
   removePluginTables: jest.fn(async () => undefined),

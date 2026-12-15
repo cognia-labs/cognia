@@ -163,14 +163,17 @@ export function createWorkspaceAPI(
       return publishBotWorkspace(pluginId, handle, input)
     },
     async walk(handle, options) {
+      requirePermissions("filesystem:read")
       if (handle.origin === "bot-run") await assertOwnedBotWorkspace(pluginId, handle)
       return walkHandle(handle, options)
     },
     async read(handle, relPath, options) {
+      requirePermissions("filesystem:read")
       if (handle.origin === "bot-run") await assertOwnedBotWorkspace(pluginId, handle)
       return readHandleFile(handle, relPath, options)
     },
     async changedSince(handle, ref) {
+      requirePermissions("filesystem:read")
       if (handle.origin === "bot-run") await assertOwnedBotWorkspace(pluginId, handle)
       return changedSince(handle, ref)
     },
@@ -187,17 +190,26 @@ export function createWorkspaceAPI(
 /**
  * Every root the user currently has open, across projects.
  *
- * Imported lazily so the plugin API module does not pull the project store
- * (and Dexie behind it) into import graphs that never acquire a workspace.
+ * Imported lazily so plugin API modules do not pull the project store (and
+ * Dexie behind it) into import graphs that never touch workspaces. Shared by
+ * `ctx.workspace`, `ctx.ocr`, and `ctx.eval` as one canonical source of truth.
  */
-async function openWorkspaceRoots(): Promise<string[]> {
+export async function openWorkspaceRoots(options?: {
+  includeDbFallback?: boolean
+}): Promise<string[]> {
   try {
     const { useProjectStore } = await import("@/stores/project/project-store")
-    const projects = useProjectStore.getState().projects ?? {}
-    return Object.values(projects).flatMap((project) => allRootPaths(project))
+    const projects = useProjectStore.getState?.()?.projects ?? []
+    const storeRoots = Object.values(projects).flatMap((project) => allRootPaths(project))
+    if (storeRoots.length > 0 || !options?.includeDbFallback) return storeRoots
   } catch {
-    // No project store (headless, tests) — nothing is open, so every local
-    // path is refused. Failing closed is the right direction here.
+    if (!options?.includeDbFallback) return []
+  }
+  try {
+    const { getDb } = await import("@/lib/db/schema")
+    const dbProjects = await getDb().projects.toArray()
+    return dbProjects.flatMap((project) => allRootPaths(project))
+  } catch {
     return []
   }
 }

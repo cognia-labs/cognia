@@ -5,11 +5,16 @@ import { __resetTrayRegistryForTesting, listTrayItems } from "@/lib/tray/registr
 jest.mock("@tauri-apps/api/core", () => ({
   invoke: jest.fn(),
 }))
+jest.mock("@/lib/tauri", () => ({
+  isTauri: jest.fn(() => true),
+}))
 jest.mock("../contracts/diagnostics-store", () => ({
   recordSilentFailure: jest.fn(),
 }))
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { invoke } = require("@tauri-apps/api/core") as { invoke: jest.Mock }
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isTauri } = require("@/lib/tauri") as { isTauri: jest.Mock }
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { recordSilentFailure } = require("../contracts/diagnostics-store") as {
   recordSilentFailure: jest.Mock
@@ -17,11 +22,22 @@ const { recordSilentFailure } = require("../contracts/diagnostics-store") as {
 
 afterEach(() => {
   invoke.mockReset()
+  isTauri.mockReturnValue(true)
   recordSilentFailure.mockReset()
   __resetTrayRegistryForTesting()
 })
 
 describe("createTrayAPI", () => {
+  it("skips Tauri invoke on web/mobile while still updating the renderer registry", () => {
+    isTauri.mockReturnValue(false)
+    const api = createTrayAPI({ pluginId: "shot", capabilities: ["tray"] })
+    const dispose = api.register({ id: "web-item", label: "Web", onClick: () => {} })
+    expect(invoke).not.toHaveBeenCalled()
+    expect(listTrayItems()).toHaveLength(1)
+    dispose()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(listTrayItems()).toHaveLength(0)
+  })
   it("returns a no-op API when the plugin lacks the 'tray' capability", () => {
     const api = createTrayAPI({ pluginId: "p", capabilities: ["commands"] })
     const dispose = api.register({

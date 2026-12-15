@@ -30,7 +30,7 @@ const applyTwinContextMock = jest.fn()
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
   __esModule: true,
-  getCharacter: (id: string) => getCharacterMock(id),
+  resolveCharacterById: (id: string) => getCharacterMock(id),
 }))
 jest.mock("@/lib/modules/ports", () => ({
   ...jest.requireActual("@/lib/modules/ports"),

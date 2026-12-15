@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   __resetIntegrationRegistryForTesting,
   registerIntegrationDefinitions,
@@ -67,9 +67,9 @@ jest.mock("./bot-integration-binding", () => ({
 }))
 
 describe("ctx.integrations", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetIntegrationRegistryForTesting()
     registerIntegrationDefinitions({
       pluginId: "example-delivery",

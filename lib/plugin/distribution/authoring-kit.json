@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "sha256": "5cc2675a110f33b74781e7d273ad41fc26ef51ae9345a982e2ddbee5636312f3",
+  "sha256": "624faef8ff575b0e16ff0f54ff8294426ab4b9453239b332bbf3ec5adee17bc5",
   "authoring": {
     "sdkVersion": "0.3.0",
     "uiVersion": "0.2.0",
     "contractVersion": "1.7.0",
-    "catalogSha256": "5f1a96149fd2064380399cdf7846206d1069f5a47d1df630da42f716c0815f7f",
+    "catalogSha256": "dbc1915580ef3d1b88b4dce7e904e572d0872633b19feb20bfc21b6e67164f08",
     "sharedModulesSha256": "f04bc8725449c9d85f778d78831c2ecd121ded70ff3794de4a3cea176ee3af6f",
     "styleContractSha256": "ecbf64c266da277ff881b971c157c4b054e9ba84545dfb50feca99ab5d0ee211",
     "compilerContractSha256": "daaee8f417e049fc6a8cdb5b65914bf5c1662bf07017cee148efc3c1f214aaa0",
     "witSha256": "ccd3b60e5c3d6b6163698aa66f460be848e47e452d95124f77ccde92802d77b5",
-    "sdkSourceSha256": "be639899d9476c1be5f44b5bf3fd076bd001f0cf72cf631554f6f6f7ddc8bcb5",
+    "sdkSourceSha256": "77909be4730822a2d730379f1be59b35d723889ec385809499dd3536c0c4fcbe",
     "uiSourceSha256": "f4d206e4e5369e12766797a930e91997c044822472445c8032f3732dbf7d8616",
     "dependencies": {
       "@agentclientprotocol/sdk": "1.5.0",

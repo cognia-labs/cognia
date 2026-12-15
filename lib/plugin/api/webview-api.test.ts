@@ -5,9 +5,24 @@ import {
   dispatchWebviewMessage,
   __resetWebviewsForTesting,
 } from "@/lib/plugin/registries/webview-registry"
+import {
+  getPermissionGuard,
+  PermissionError,
+  resetPermissionGuard,
+} from "@/lib/plugin/security/permission-guard"
 
 describe("createWebviewAPI", () => {
+  beforeEach(() => {
+    resetPermissionGuard()
+    getPermissionGuard().registerPlugin("p", ["extension:ui"])
+  })
   afterEach(() => __resetWebviewsForTesting())
+
+  it("refuses webview creation without extension:ui", () => {
+    getPermissionGuard().registerPlugin("unpriv", [])
+    const api = createWebviewAPI("unpriv", undefined)
+    expect(() => api.create({ containerId: "c", html: "<h1>No</h1>" })).toThrow(PermissionError)
+  })
 
   it("creates a webview registered under the plugin + container", () => {
     const api = createWebviewAPI("p", { allowedDomains: ["api.example.com"] })

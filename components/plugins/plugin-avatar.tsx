@@ -72,6 +72,8 @@ interface Props {
    * store for `Plugin.resolvedIcon`.
    */
   pluginRoot?: string
+  /** Owning plugin id for contained native icon reads on desktop Tauri. */
+  pluginId?: string
   /** Stable seed for the fallback colour (plugin id preferred). */
   seed?: string
   /** Square px size. */
@@ -84,14 +86,15 @@ export function PluginAvatar({
   icon,
   resolvedIcon,
   pluginRoot,
+  pluginId,
   seed,
   size = 20,
   className,
 }: Props) {
   const dimension = { width: size, height: size }
   const effectiveResolved = useMemo(
-    () => resolvedIcon ?? resolvePluginIcon({ icon, pluginRoot }),
-    [resolvedIcon, icon, pluginRoot]
+    () => resolvedIcon ?? resolvePluginIcon({ icon, pluginRoot, pluginId }),
+    [resolvedIcon, icon, pluginRoot, pluginId]
   )
   const resolved = usePluginIconSrc(effectiveResolved)
 

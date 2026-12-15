@@ -98,7 +98,7 @@ export function subscribeContextKeys(listener: () => void): () => void {
 
 /** Flat-map lookup over a context snapshot — `chat.active` → keys["chat.active"]. */
 function flatLookup(snapshot: Record<string, ContextValue>): WhenLookup {
-  return (path) => Boolean(snapshot[path.join(".")])
+  return (path) => snapshot[path.join(".")]
 }
 
 /**

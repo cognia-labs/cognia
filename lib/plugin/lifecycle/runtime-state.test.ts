@@ -65,6 +65,11 @@ describe("restoreRuntimeState", () => {
     expect(o.calls).toEqual(calls)
   })
 
+  it("refuses a parked runtime even if the enable request resolved", async () => {
+    const o = { ...owner(), getPlugin: () => ({ status: "installed" }) }
+    await expect(restoreRuntimeState(o, "p", "enabled", "rollback")).rejects.toThrow(/enabled/)
+  })
+
   it("propagates a failed activation to the caller", async () => {
     const o = owner()
     ;(o.enablePlugin as jest.Mock).mockRejectedValueOnce(new Error("boom"))

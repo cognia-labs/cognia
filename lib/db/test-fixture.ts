@@ -1,8 +1,10 @@
 import "fake-indexeddb/auto"
 
 import Dexie from "dexie"
+import { IDBDatabase as FakeDatabase, IDBTransaction as FakeTransaction } from "fake-indexeddb"
 import {
   __enableDbRuntimeForTesting,
+  __markEmptyDbSeededForTesting,
   __resetDbForTesting,
   getDb,
   whenSeeded,
@@ -82,24 +84,94 @@ function evictLiveQueryCache(dbName: string): void {
   }
 }
 
-async function restoreDatabase(db: CogniaDB, snapshots: readonly TableSnapshot[]): Promise<void> {
-  await db.transaction("rw", db.tables, async () => {
-    await Promise.all(db.tables.map((table) => table.clear()))
+// A transaction can write through Dexie, a cursor, or a second connection.
+// Dexie binds database.transaction when opening a connection. Observe store
+// access on the native test transaction instead, including middleware writes.
+const nativeObjectStore = FakeTransaction.prototype.objectStore
+
+function trackWritableStores(db: CogniaDB) {
+  const prototype = FakeTransaction.prototype
+  if (!(db.backendDB() instanceof FakeDatabase) || prototype.objectStore !== nativeObjectStore)
+    return
+  const stores = new Set<string>()
+  const pending = new WeakMap<IDBTransaction, Set<string>>()
+  const observe = function (this: IDBTransaction, name: string) {
+    const store = nativeObjectStore.call(this, name)
+    if (this.db.name === db.name && this.mode === "readwrite") {
+      // Ignore aborted writes and the restore transaction's own middleware
+      // reads. Only earlier transactions have committed at the barrier.
+      if (!pending.has(this)) {
+        const names = new Set<string>()
+        pending.set(this, names)
+        this.addEventListener(
+          "complete",
+          () => {
+            for (const touched of names) stores.add(touched)
+          },
+          { once: true }
+        )
+      }
+      pending.get(this)!.add(store.name)
+    }
+    return store
+  }
+  prototype.objectStore = observe
+  return (current?: CogniaDB) => {
+    if (prototype.objectStore !== observe) return
+    prototype.objectStore = nativeObjectStore
+    if (current === db) return stores
+  }
+}
+
+async function restoreDatabase(
+  db: CogniaDB,
+  snapshots: readonly TableSnapshot[],
+  stopTracking?: ReturnType<typeof trackWritableStores>
+): Promise<void> {
+  await db.transaction("rw", db.tables, async (tx) => {
+    // Creating a transaction only queues it. Wait for its first request before
+    // detaching the observer so earlier transactions can finish writing.
+    if (stopTracking && tx.idbtrans instanceof FakeTransaction) {
+      await new Promise<void>((resolve, reject) => {
+        const request = nativeObjectStore.call(tx.idbtrans, "settings").getKey(0)
+        request.onsuccess = () => resolve()
+        request.onerror = () => reject(request.error)
+      })
+    }
+    const writable = stopTracking?.(db)
+    const tables = db.tables.filter((table) => !writable || writable.has(table.name))
+    // Most stores are empty. Check the actual stores (including raw IDB writes)
+    // under the same write lock, then run Dexie's delete hooks only for rows
+    // that need removing. fake-indexeddb answers unbounded counts from size.
+    const counts = await Promise.all(
+      tables.map(
+        (table) =>
+          new Promise<number>((resolve, reject) => {
+            const request = tx.idbtrans.objectStore(table.name).count()
+            request.onsuccess = () => resolve(request.result)
+            request.onerror = () => reject(request.error)
+          })
+      )
+    )
+    await Promise.all(tables.filter((_, i) => counts[i] > 0).map((table) => table.clear()))
     await Promise.all(
       snapshots
-        .filter((snapshot) => snapshot.values.length > 0)
+        .filter(
+          (snapshot) => snapshot.values.length > 0 && (!writable || writable.has(snapshot.name))
+        )
         .map((snapshot) => db.table(snapshot.name).bulkPut(snapshot.values))
     )
   })
 }
 
-export function createDbTestFixture(options: DbTestFixtureOptions = {}): DbTestFixture {
+function createFixture(options: DbTestFixtureOptions, recreate: boolean): DbTestFixture {
   const seeded = options.seeded ?? true
   const emptyTables = [...new Set(options.emptyTables ?? [])]
   const cleanups = new Set<() => void | Promise<void>>()
   let releaseRuntime: (() => void) | null = null
   let snapshots: TableSnapshot[] | null = null
   let poisoned: unknown = null
+  let stopTracking: ReturnType<typeof trackWritableStores>
 
   const runCleanups = async () => {
     const pending = [...cleanups].reverse()
@@ -132,13 +204,32 @@ export function createDbTestFixture(options: DbTestFixtureOptions = {}): DbTestF
   }
 
   const deleteCurrentDatabase = async () => {
+    stopTracking?.()
+    stopTracking = undefined
     try {
       const db = getDb()
       await resetDatabaseCaches(db)
       await db.delete()
+      return db.name
     } finally {
       __resetDbForTesting()
     }
+  }
+
+  const openBaseline = async () => {
+    const deletedName = await deleteCurrentDatabase()
+    // Resetting the singleton after an account switch selects the default
+    // database. Its previous rows also need to go before we start a new test.
+    if (getDb().name !== deletedName) await deleteCurrentDatabase()
+    const db = getDb()
+    if (seeded) {
+      await whenSeeded()
+      await clearTables(db, emptyTables)
+    } else {
+      __markEmptyDbSeededForTesting()
+      await db.open()
+    }
+    return db
   }
 
   return {
@@ -146,16 +237,9 @@ export function createDbTestFixture(options: DbTestFixtureOptions = {}): DbTestF
       if (releaseRuntime) throw new Error("Database test fixture is already initialized")
       releaseRuntime = __enableDbRuntimeForTesting()
       try {
-        await deleteCurrentDatabase()
-        const db = getDb()
-        await whenSeeded()
-        if (!seeded)
-          await clearTables(
-            db,
-            db.tables.map((table) => table.name)
-          )
-        else await clearTables(db, emptyTables)
-        snapshots = await captureDatabase(db)
+        const db = await openBaseline()
+        snapshots = seeded && !recreate ? await captureDatabase(db) : []
+        if (!recreate) stopTracking = trackWritableStores(db)
       } catch (error) {
         try {
           await deleteCurrentDatabase()
@@ -175,12 +259,21 @@ export function createDbTestFixture(options: DbTestFixtureOptions = {}): DbTestF
 
       try {
         await runCleanups()
+        if (recreate) {
+          await openBaseline()
+          return
+        }
         const db = getDb()
         await resetDatabaseCaches(db)
+        if (!db.isOpen()) {
+          stopTracking?.()
+          stopTracking = undefined
+        }
         db.close()
         await db.open()
-        await restoreDatabase(db, snapshots)
+        await restoreDatabase(db, snapshots, stopTracking)
         evictLiveQueryCache(db.name)
+        stopTracking = trackWritableStores(db)
       } catch (error) {
         poisoned = error
         await deleteCurrentDatabase()
@@ -224,14 +317,19 @@ export function createDbTestFixture(options: DbTestFixtureOptions = {}): DbTestF
   }
 }
 
+export function createDbTestFixture(options: DbTestFixtureOptions = {}): DbTestFixture {
+  return createFixture(options, false)
+}
+
+/** Register suite lifetime hooks while preserving the order of each test's setup. */
+export function setupDbTestFixture(options: DbTestFixtureOptions = {}): DbTestFixture["restore"] {
+  const fixture = createDbTestFixture(options)
+  beforeAll(fixture.initialize)
+  afterAll(fixture.dispose)
+  return fixture.restore
+}
+
 /** Full database isolation for suites that exercise generated keys or account selection. */
 export function createRecreatedDbTestFixture(options: DbTestFixtureOptions = {}): DbTestFixture {
-  const fixture = createDbTestFixture(options)
-  return {
-    ...fixture,
-    async restore() {
-      await fixture.dispose()
-      await fixture.initialize()
-    },
-  }
+  return createFixture(options, true)
 }

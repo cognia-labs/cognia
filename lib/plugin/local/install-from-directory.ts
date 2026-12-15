@@ -8,8 +8,8 @@
  *
  * The native command emits the same `cli-bridge:plugin-installed` event
  * the loopback HTTP bridge emits when a `cognia plugin install` lands,
- * so the renderer's `use-cli-bridge-events` hook can refresh the live
- * plugin list without branching on which install path ran.
+ * so DevTools can record the install. This owner refreshes discovery and
+ * verifies the installed version before resuming any previous runtime.
  *
  * Failures are surfaced via the central error bus so the user sees a
  * toast even when the caller is fire-and-forget (e.g. DnD drop).
@@ -21,6 +21,8 @@ import { dispatchPluginError } from "@/lib/plugin/error-bus"
 import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
 import type { PluginManifest } from "@/types/plugin"
+import { packageOwnerOf, replacePluginPackage } from "@/lib/plugin/lifecycle/replace-package"
+import { runtimeResumeStateOf } from "@/lib/plugin/lifecycle/runtime-state"
 import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import { forgetUnpackedSource, recordUnpackedSource } from "./unpacked-sources"
 import type { CogpackProvenance, PluginInstallOrigin } from "@/types/plugin/plugin-cogset"
@@ -68,31 +70,6 @@ export interface InstallFromDirectoryOptions {
   expectedManifest?: PluginManifest
 }
 
-function overlayVersion(generatedFiles: Record<string, string> | undefined): string | undefined {
-  const text = generatedFiles?.["plugin.json"]
-  if (!text) return undefined
-  try {
-    const version = (JSON.parse(text) as { version?: unknown }).version
-    return typeof version === "string" ? version : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/** Best-effort manifest version for the origin record; the row is authoritative. */
-async function resolveInstalledVersion(
-  sourceDir: string,
-  options: InstallFromDirectoryOptions
-): Promise<string> {
-  const known = options.version ?? overlayVersion(options.generatedFiles)
-  if (known) return known
-  try {
-    return (await previewLocalManifest(sourceDir)).version ?? ""
-  } catch {
-    return ""
-  }
-}
-
 /**
  * Install the plugin whose `plugin.json` lives at `<sourceDir>/plugin.json`.
  * Returns the receipt on success; on failure, throws *and* dispatches a
@@ -119,39 +96,77 @@ export async function installPluginFromDirectory(
     throw new Error(message)
   }
   try {
-    const result = await invoke<{ pluginId: string; warnings: string[] }>(
-      "plugin_install_from_directory",
-      {
-        sourceDir,
-        generatedFiles: options.generatedFiles,
-        expectedPluginId: options.expectedPluginId,
-        expectedManifest: options.expectedManifest,
+    // Resolve the identity before teardown. The native installer checks the
+    // same id and manifest again after staging, including watcher refreshes.
+    const overlay = options.generatedFiles?.["plugin.json"]
+    const manifest =
+      options.expectedManifest ??
+      (overlay ? (JSON.parse(overlay) as PluginManifest) : await previewLocalManifest(sourceDir))
+    const { id: pluginId, version } = manifest
+    if (
+      !pluginId ||
+      !version ||
+      (options.expectedPluginId && options.expectedPluginId !== pluginId) ||
+      (options.version && options.version !== version)
+    ) {
+      throw new Error("The directory no longer matches the reviewed plugin")
+    }
+    const { getPluginManager } = await import("@/lib/plugin/core/manager")
+    const manager = getPluginManager()
+    let committed = false
+    try {
+      const { result, runtime } = await replacePluginPackage(packageOwnerOf(manager), {
+        pluginId,
+        reason: "load-unpacked",
+        commit: async () => {
+          const receipt = await invoke<InstallFromDirectoryReceipt>(
+            "plugin_install_from_directory",
+            {
+              sourceDir,
+              generatedFiles: options.generatedFiles,
+              expectedPluginId: pluginId,
+              expectedManifest: overlay ? undefined : manifest,
+            }
+          )
+          if (receipt.pluginId !== pluginId)
+            throw new Error(
+              `The host installed "${receipt.pluginId}" from ${sourceDir}, not the reviewed "${pluginId}"`
+            )
+          committed = true
+          return receipt
+        },
+        register: async () => {
+          const origin = options.origin ?? { kind: "local", via: "directory" }
+          await recordInstallOrigin({ pluginId, version, origin, viaCogpack: options.viaCogpack })
+          if (origin.kind === "local" && origin.via === "directory")
+            recordUnpackedSource(pluginId, sourceDir)
+          else forgetUnpackedSource(pluginId)
+          const discovered = await manager.scanPlugins()
+          if (
+            !discovered.some(
+              (row) => row.manifest.id === pluginId && row.manifest.version === version
+            ) ||
+            manager.getPlugin(pluginId)?.manifest.version !== version
+          ) {
+            throw new Error(`Discovery did not register ${pluginId}@${version}`)
+          }
+        },
+      })
+      const installed = manager.getPlugin(pluginId)
+      if (
+        installed?.manifest.version !== version ||
+        runtimeResumeStateOf(installed.status) !== runtime
+      ) {
+        throw new Error(`The runtime did not resume ${pluginId}@${version} in state ${runtime}`)
       }
-    )
-    if (options.expectedPluginId && result.pluginId !== options.expectedPluginId) {
+      loggers.plugin.info(`[local-install] installed ${pluginId} from ${sourceDir}`)
+      return { pluginId, warnings: result.warnings ?? [] }
+    } catch (error) {
+      if (!committed) throw error
       throw new Error(
-        `The host installed "${result.pluginId}" from ${sourceDir}, not the reviewed "${options.expectedPluginId}"`
+        `plugin_restart_required: installed ${pluginId}@${version}, but runtime verification failed: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error }
       )
-    }
-    loggers.plugin.info(`[local-install] installed ${result.pluginId} from ${sourceDir}`)
-    const origin = options.origin ?? { kind: "local", via: "directory" }
-    await recordInstallOrigin({
-      pluginId: result.pluginId,
-      version: await resolveInstalledVersion(sourceDir, options),
-      origin,
-      viaCogpack: options.viaCogpack,
-    })
-    // Remember the folder so the DevTools watcher can watch it instead of the
-    // installed copy. Any other origin (a cogpack's temp tree) has no folder
-    // worth watching, and must not leave an older one behind.
-    if (origin.kind === "local" && origin.via === "directory") {
-      recordUnpackedSource(result.pluginId, sourceDir)
-    } else {
-      forgetUnpackedSource(result.pluginId)
-    }
-    return {
-      pluginId: result.pluginId,
-      warnings: result.warnings ?? [],
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)

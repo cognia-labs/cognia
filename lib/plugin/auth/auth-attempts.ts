@@ -32,6 +32,15 @@ export interface AuthAttempt extends AuthAttemptContext {
   /** Attempts can operate in memory; callers can report this typed degraded state. */
   persistence: "persistent" | "non-persistent-until-vault-unlock"
 }
+function parseAttempt(raw: string): (AuthAttempt & { consumed?: boolean }) | undefined {
+  try {
+    const attempt = JSON.parse(raw)
+    if (attempt && typeof attempt === "object" && Number.isFinite(attempt.expiresAt)) return attempt
+  } catch {
+    /* A corrupt attempt is never accepted. Cancellation still needs its raw CAS value. */
+  }
+  return undefined
+}
 export interface AttemptIndexRow {
   state: string
   expiresAt: number
@@ -121,7 +130,8 @@ export class AuthAttemptStore {
               ? "expired"
               : "unknown"
       )
-    const record = JSON.parse(raw) as AuthAttempt & { consumed?: boolean }
+    const record = parseAttempt(raw)
+    if (!record) throw new AuthAttemptRejected("unknown")
     if (record.consumed) throw new AuthAttemptRejected("already-consumed")
     if (record.expiresAt <= this.now()) throw new AuthAttemptRejected("expired")
     if (record.providerId !== binding.providerId) throw new AuthAttemptRejected("provider-mismatch")
@@ -155,7 +165,7 @@ export class AuthAttemptStore {
         const row = await this.index.get(state)
         if (row?.outcome === "consumed") return
         const raw = await this.secrets.read(state)
-        if (raw && (JSON.parse(raw) as { consumed?: boolean }).consumed) return
+        if (raw && parseAttempt(raw)?.consumed) return
         // CAS against consumers too, including the native path; no late callback wins.
         if (raw !== null) {
           try {

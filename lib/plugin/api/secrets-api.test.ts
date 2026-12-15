@@ -246,4 +246,28 @@ describe("locked secret store", () => {
     await expect(createSecretsAPI("p1").get("k")).rejects.toBe(denied)
     expect(getSecretStoreReadiness()).toBe("uninitialized")
   })
+
+  it("PLAT-4 / M3: isolates secret key index by account and tracks keys without localStorage", async () => {
+    const originalStorage = globalThis.localStorage
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: undefined,
+    })
+    try {
+      mockInvoke.mockResolvedValue(undefined)
+      const api = createSecretsAPI("headless-plugin")
+      await api.store("tokenA", "secret")
+      await expect(api.keys()).resolves.toEqual(["tokenA"])
+      await clearPluginSecrets("headless-plugin")
+      await expect(api.keys()).resolves.toEqual([])
+      expect(mockInvoke).toHaveBeenCalledWith("headless-plugin", "secrets:delete", {
+        key: "tokenA",
+      })
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: originalStorage,
+      })
+    }
+  })
 })

@@ -174,6 +174,41 @@ describe("browser fallback", () => {
     expect(run).not.toHaveBeenCalled()
   })
 
+  it("skips browser shortcut dispatch when focus is in an editable element or when clause is false", async () => {
+    const { setContextKey, __resetContextKeysForTesting } =
+      await import("@/lib/plugin/context-keys/context-key-store")
+    const { isPluginShortcutAvailable } = await import("./plugin-shortcut-bridge")
+    __resetContextKeysForTesting()
+    const run = jest.fn()
+    await bindPluginShortcut({
+      pluginId: "plug-a",
+      chord: "Ctrl+K",
+      run,
+      options: { when: "chat.active == true" },
+    })
+
+    expect(isPluginShortcutAvailable("Ctrl+K")).toBe(false)
+    expect(isPluginShortcutAvailable("Ctrl+Alt+Z")).toBe(true)
+
+    // False `when` clause blocks dispatch.
+    setContextKey("chat.active", false)
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true })
+    expect(run).not.toHaveBeenCalled()
+
+    // Focused <input> skips dispatch even when `when` is true.
+    setContextKey("chat.active", true)
+    const input = document.createElement("input")
+    document.body.appendChild(input)
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true })
+    expect(run).not.toHaveBeenCalled()
+    input.remove()
+
+    // Non-editable target with true `when` dispatches.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true })
+    expect(run).toHaveBeenCalledTimes(1)
+    __resetContextKeysForTesting()
+  })
+
   it("disposer removes the binding, the wrapper command, and (last one out) the listener", async () => {
     const run = jest.fn()
     const dispose = await bindPluginShortcut({ pluginId: "plug-a", chord: "Ctrl+Y", run })

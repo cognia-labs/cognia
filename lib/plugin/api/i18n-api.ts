@@ -103,39 +103,50 @@ export function createI18nAPI(pluginId: string): PluginI18nAPI {
     },
 
     formatDate: (date: Date, options?: Intl.DateTimeFormatOptions): string => {
-      const locale = useSettingsStore.getState().language
-      const localeCode = locale === "zh-CN" ? "zh-CN" : "en-US"
+      const localeCode = resolveIntlLocale(useSettingsStore.getState().language)
       return new Intl.DateTimeFormat(localeCode, options).format(date)
     },
 
     formatNumber: (number: number, options?: Intl.NumberFormatOptions): string => {
-      const locale = useSettingsStore.getState().language
-      const localeCode = locale === "zh-CN" ? "zh-CN" : "en-US"
+      const localeCode = resolveIntlLocale(useSettingsStore.getState().language)
       return new Intl.NumberFormat(localeCode, options).format(number)
     },
 
     formatRelativeTime: (date: Date): string => {
-      const locale = useSettingsStore.getState().language
-      const localeCode = locale === "zh-CN" ? "zh-CN" : "en-US"
+      const localeCode = resolveIntlLocale(useSettingsStore.getState().language)
 
       const now = new Date()
+      // Positive diffMs means `date` is in the past (negative relative value);
+      // negative diffMs means `date` is in the future (positive relative value).
       const diffMs = now.getTime() - date.getTime()
-      const diffSec = Math.floor(diffMs / 1000)
-      const diffMin = Math.floor(diffSec / 60)
-      const diffHour = Math.floor(diffMin / 60)
-      const diffDay = Math.floor(diffHour / 24)
+      const sign = diffMs >= 0 ? -1 : 1
+      const absSec = Math.floor(Math.abs(diffMs) / 1000)
+      const absMin = Math.floor(absSec / 60)
+      const absHour = Math.floor(absMin / 60)
+      const absDay = Math.floor(absHour / 24)
 
       const rtf = new Intl.RelativeTimeFormat(localeCode, { numeric: "auto" })
 
-      if (diffDay > 0) {
-        return rtf.format(-diffDay, "day")
-      } else if (diffHour > 0) {
-        return rtf.format(-diffHour, "hour")
-      } else if (diffMin > 0) {
-        return rtf.format(-diffMin, "minute")
+      if (absDay > 0) {
+        return rtf.format(sign * absDay, "day")
+      } else if (absHour > 0) {
+        return rtf.format(sign * absHour, "hour")
+      } else if (absMin > 0) {
+        return rtf.format(sign * absMin, "minute")
       } else {
-        return rtf.format(-diffSec, "second")
+        return rtf.format(sign * absSec, "second")
       }
     },
+  }
+}
+
+function resolveIntlLocale(raw: string | undefined): string {
+  if (!raw) return "en-US"
+  if (raw === "en") return "en-US"
+  try {
+    const [canonical] = Intl.getCanonicalLocales(raw)
+    return canonical ?? "en-US"
+  } catch {
+    return "en-US"
   }
 }

@@ -302,6 +302,16 @@ describe("I18n API", () => {
       expect(formatted.length).toBeGreaterThan(0)
     })
 
+    it("should format future hours and days properly instead of falling into seconds", () => {
+      const api = createI18nAPI(testPluginId)
+
+      const twoHoursAhead = new Date(Date.now() + 2 * 60 * 60 * 1000 + 30_000)
+      expect(api.formatRelativeTime(twoHoursAhead)).toMatch(/hour|小时/i)
+
+      const twoDaysAhead = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000 + 60_000)
+      expect(api.formatRelativeTime(twoDaysAhead)).toMatch(/day|天/i)
+    })
+
     it("should format hours ago", () => {
       const api = createI18nAPI(testPluginId)
 

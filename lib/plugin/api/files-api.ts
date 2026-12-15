@@ -1,3 +1,4 @@
+import { nanoid } from "nanoid"
 import { pickAndReadBinaryFiles, saveBinaryFileAs } from "@/lib/files/file-bridge"
 import { saveExport } from "@/lib/files/save-export"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
@@ -10,22 +11,76 @@ const attachmentHandles = new Map<
   { pluginId: string; file: PluginFileHandle; messageIds?: Set<string> }
 >()
 const MIME_BY_EXTENSION: Record<string, string> = {
+  // Text / markup / data
   csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  txt: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  html: "text/html",
+  htm: "text/html",
+  css: "text/css",
+  xml: "application/xml",
+  yaml: "application/yaml",
+  yml: "application/yaml",
+  toml: "application/toml",
+  json: "application/json",
+  jsonl: "application/x-ndjson",
+  // Code
+  js: "text/javascript",
+  mjs: "text/javascript",
+  ts: "text/typescript",
+  tsx: "text/typescript",
+  jsx: "text/javascript",
+  py: "text/x-python",
+  rs: "text/x-rust",
+  go: "text/x-go",
+  java: "text/x-java",
+  sh: "application/x-sh",
+  sql: "application/sql",
+  // Documents & office
+  pdf: "application/pdf",
+  rtf: "application/rtf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  // Archives
+  zip: "application/zip",
+  tar: "application/x-tar",
+  gz: "application/gzip",
+  "7z": "application/x-7z-compressed",
+  // Images
+  avif: "image/avif",
+  bmp: "image/bmp",
   gif: "image/gif",
+  heic: "image/heic",
+  ico: "image/x-icon",
   jpeg: "image/jpeg",
   jpg: "image/jpeg",
-  json: "application/json",
-  pdf: "application/pdf",
   png: "image/png",
-  txt: "text/plain",
+  svg: "image/svg+xml",
+  tif: "image/tiff",
+  tiff: "image/tiff",
   webp: "image/webp",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  // Audio
+  aac: "audio/aac",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  ogg: "audio/ogg",
+  wav: "audio/wav",
+  // Video
+  mkv: "video/x-matroska",
+  mov: "video/quicktime",
+  mp4: "video/mp4",
+  webm: "video/webm",
 }
 
 function newHandleId(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ?? `file_${Date.now()}_${Math.random().toString(36).slice(2)}`
-  )
+  return `file_${nanoid()}`
 }
 
 function normalizeAccept(accept: string[] | undefined) {

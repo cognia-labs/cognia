@@ -98,6 +98,17 @@ describe("PluginServiceRegistry", () => {
     })
   })
 
+  it("groups overlapping service cycles into a single blocking component", () => {
+    const registry = new PluginServiceRegistry()
+    expect(
+      registry.findRequiredCycles([
+        { id: "a", providesServices: { a: "1.0.0" }, requiresServices: { b: "*", c: "*" } },
+        { id: "b", providesServices: { b: "1.0.0" }, requiresServices: { a: "*" } },
+        { id: "c", providesServices: { c: "1.0.0" }, requiresServices: { a: "*" } },
+      ])
+    ).toEqual([["a", "b", "c"]])
+  })
+
   it("finds required-service cycles independently of activation order", () => {
     const registry = new PluginServiceRegistry()
     const manifests: PluginServiceManifest[] = [

@@ -20,6 +20,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -90,7 +91,7 @@ export function PluginDeleteDialog({
         {(requiredDependents.length > 0 ||
           serviceConsumers.length > 0 ||
           libraryExportCount > 0) && (
-          <div
+          <Surface
             className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
             role="note"
             data-testid="plugin-delete-impact-warning"
@@ -110,7 +111,7 @@ export function PluginDeleteDialog({
                 {t("libraryExportsWarning", { count: libraryExportCount })}
               </p>
             )}
-          </div>
+          </Surface>
         )}
 
         <div className="flex items-start gap-2 rounded-md border p-3">

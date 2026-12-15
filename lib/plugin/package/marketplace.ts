@@ -367,6 +367,9 @@ export class LocalPluginSource {
             continue
           }
 
+          // Local directory scan previews can live outside the host's installed
+          // `state.plugin_dir`, so omit `pluginId` here to avoid rejecting them
+          // at the installed-plugin containment check.
           let resolvedIcon = resolvePluginIcon({
             icon: manifest.icon,
             pluginRoot: entryPath,
@@ -498,7 +501,7 @@ export class PluginMarketplace {
   // Remembers recently-failed `getPlugin` keys (value = expiry timestamp) so a
   // burst of update checks against an unreachable registry doesn't re-fetch and
   // re-log the same failure once per installed plugin, every check.
-  private missCache: Map<string, number> = new Map()
+  private missCache = new Map<string, { expires: number; error?: Error }>()
   private installListeners: Map<string, (progress: InstallationProgress) => void> = new Map()
 
   constructor(config: Partial<MarketplaceConfig> = {}) {
@@ -567,7 +570,10 @@ export class PluginMarketplace {
   /**
    * Get plugin details
    */
-  async getPlugin(pluginId: string): Promise<PluginRegistryEntry | null> {
+  async getPlugin(
+    pluginId: string,
+    options: { strict?: boolean } = {}
+  ): Promise<PluginRegistryEntry | null> {
     const cacheKey = `plugin:${pluginId}`
     const cached = this.getFromCache<PluginRegistryEntry>(cacheKey)
     if (cached) return cached
@@ -575,7 +581,12 @@ export class PluginMarketplace {
     // A recent failure short-circuits: without this a single "Check for
     // updates" re-fetches every installed plugin against a possibly-unreachable
     // registry and floods the console with one error apiece — every check.
-    if (this.isRecentMiss(cacheKey)) return null
+    const miss = this.missCache.get(cacheKey)
+    if (miss && Date.now() <= miss.expires) {
+      if (options.strict && miss.error) throw miss.error
+      return null
+    }
+    this.missCache.delete(cacheKey)
 
     let response: Response
     try {
@@ -589,7 +600,9 @@ export class PluginMarketplace {
         pluginId,
         error: error instanceof Error ? error.message : String(error),
       })
-      this.rememberMiss(cacheKey)
+      const failure = error instanceof Error ? error : new Error(String(error))
+      this.rememberMiss(cacheKey, failure)
+      if (options.strict) throw failure
       return null
     }
 
@@ -597,7 +610,12 @@ export class PluginMarketplace {
       if (response.status !== 404) {
         loggers.marketplace.warn("Get plugin failed", { pluginId, status: response.status })
       }
-      this.rememberMiss(cacheKey)
+      const failure =
+        response.status === 404
+          ? undefined
+          : new Error(`Failed to get plugin: HTTP ${response.status}`)
+      this.rememberMiss(cacheKey, failure)
+      if (options.strict && failure) throw failure
       return null
     }
 
@@ -610,7 +628,10 @@ export class PluginMarketplace {
    * Get available versions for a plugin.
    * Uses compatibility command in desktop mode when available.
    */
-  async getVersions(pluginId: string): Promise<PluginVersionInfo[]> {
+  async getVersions(
+    pluginId: string,
+    options: { strict?: boolean } = {}
+  ): Promise<PluginVersionInfo[]> {
     const cacheKey = `versions:${pluginId}`
     const cached = this.getFromCache<PluginVersionInfo[]>(cacheKey)
     if (cached) return cached
@@ -636,13 +657,14 @@ export class PluginMarketplace {
         payload = await response.json()
       }
 
-      const entries = Array.isArray(payload) ? payload : []
-      const versions = entries
+      if (!Array.isArray(payload)) throw new Error("Invalid registry version list")
+      const versions = payload
         .map(normalizeVersionInfo)
         .filter((entry) => entry.downloadUrl.length > 0)
       this.setCache(cacheKey, versions)
       return versions
     } catch (error) {
+      if (options.strict) throw error
       loggers.marketplace.error("Get versions failed:", error as Error)
       return []
     }
@@ -1064,7 +1086,9 @@ export class PluginMarketplace {
 
     for (const installed of installedPlugins) {
       const plugin = await this.getPlugin(installed.id)
-      if (plugin && plugin.latestVersion !== installed.version) {
+      // M03: Only flag strictly newer semver versions as updates (never older
+      // marketplace releases or build-metadata-equivalent versions).
+      if (plugin && compareVersions(plugin.latestVersion, installed.version) > 0) {
         updates.push({
           id: installed.id,
           currentVersion: installed.version,
@@ -1088,23 +1112,12 @@ export class PluginMarketplace {
    * Record a failed/absent `getPlugin` lookup so repeated checks within the
    * negative-cache window short-circuit instead of re-hitting the registry.
    */
-  private rememberMiss(cacheKey: string): void {
+  private rememberMiss(cacheKey: string, error?: Error): void {
     if (this.missCache.size >= MAX_CACHE_SIZE) {
       const oldestKey = this.missCache.keys().next().value
       if (oldestKey) this.missCache.delete(oldestKey)
     }
-    this.missCache.set(cacheKey, Date.now() + NEGATIVE_CACHE_TTL)
-  }
-
-  /** Whether `cacheKey` failed recently enough to skip re-fetching. */
-  private isRecentMiss(cacheKey: string): boolean {
-    const expiry = this.missCache.get(cacheKey)
-    if (expiry === undefined) return false
-    if (Date.now() > expiry) {
-      this.missCache.delete(cacheKey)
-      return false
-    }
-    return true
+    this.missCache.set(cacheKey, { expires: Date.now() + NEGATIVE_CACHE_TTL, error })
   }
 
   // =============================================================================

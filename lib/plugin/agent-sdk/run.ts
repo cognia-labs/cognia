@@ -236,7 +236,7 @@ async function withContextContributions(
  * and an optional one-shot fallback-model retry. Fallback is disabled for the
  * streamed path (a retry would re-emit already-pushed events).
  */
-function executeWithRobustness(
+async function executeWithRobustness(
   prompt: string,
   opts: PluginAgentRunOptions,
   signal: AbortSignal,
@@ -253,11 +253,13 @@ function executeWithRobustness(
       prompt,
       system: opts.system,
       appendSystem: opts.appendSystem,
+      outputFormat: opts.outputFormat,
     })
   ) {
     throw new Error("Plugin agent input failed the outbound PII gate")
   }
-  const runOnce = (model?: string): Promise<ExecuteAgentResult> => {
+  const runOnce = async (model?: string): Promise<ExecuteAgentResult> => {
+    signal.throwIfAborted()
     const cfg = toExecuteConfig(model ? { ...opts, model } : opts, signal, onEvent, meta.pluginId)
     if (meta.executionIdentity) cfg.executionIdentity = meta.executionIdentity
     const traceModel = model ?? opts.model
@@ -272,9 +274,47 @@ function executeWithRobustness(
       () => executeThroughAuthority(prompt, cfg)
     )
   }
-  if (!enableFallback || !opts.fallbackModel) return runOnce()
-  const fallbackModel = opts.fallbackModel
-  return runOnce().catch(() => runOnce(fallbackModel))
+  const fallbackModel = enableFallback ? opts.fallbackModel : undefined
+  const result = await (fallbackModel ? runOnce().catch(() => runOnce(fallbackModel)) : runOnce())
+  if (
+    !opts.outputFormat ||
+    !result.parseError ||
+    result.finishReason !== "stop" ||
+    !result.servedBy
+  ) {
+    return result
+  }
+
+  // A schema repair is a new, metered completion of the existing draft.
+  // Never replay the task, run a tool, or send a private draft to an alias.
+  const { summarizeZodError, addAgentUsage } = await import("@/lib/ai/agent/structured-repair")
+  const repair = [result.text, summarizeZodError([result.parseError])].join("\n\n")
+  signal.throwIfAborted()
+  if (!hasNoLeakingPiiDeep({ prompt: repair, outputFormat: opts.outputFormat })) return result
+  const cfg = toExecuteConfig(
+    {
+      provider: result.servedBy.providerId,
+      model: result.servedBy.modelId,
+      toolsEnabled: false,
+      outputFormat: opts.outputFormat,
+      canUseTool: opts.canUseTool,
+    },
+    signal,
+    undefined,
+    meta.pluginId
+  )
+  cfg.executionIdentity = meta.executionIdentity
+  cfg.modelMappings = []
+  const fixed = await executeThroughAuthority(repair, cfg)
+  signal.throwIfAborted()
+  return {
+    ...result,
+    text: fixed.text,
+    object: fixed.object,
+    parseError: fixed.parseError,
+    finishReason: fixed.finishReason,
+    usage: fixed.usage ? addAgentUsage(result.usage, fixed.usage) : result.usage,
+  }
 }
 
 /**
@@ -467,6 +507,8 @@ export function runPluginAgentStreamed(
             runSignal,
             { agentId, executionIdentity, ...(meta.pluginId ? { pluginId: meta.pluginId } : {}) },
             (event) => {
+              // Schema drafts cannot be retracted once observed by the plugin.
+              if (opts.outputFormat && event.type === "text-delta") return
               // The plugin agent stream surfaces only text/tool events — capture-only
               // events (thinking-delta, usage, compact) have no PluginAgentStreamEvent
               // counterpart, so they're dropped here.
@@ -482,6 +524,9 @@ export function runPluginAgentStreamed(
           )
           const withId = { ...result, agentId }
           await runOutputGuardrails(prompt, result.text, options.guardrails, runSignal)
+          if (opts.outputFormat && result.object !== undefined) {
+            controller.push({ type: "text-delta", delta: result.text })
+          }
           fireStopHook(options, withId, runSignal)
           return withId
         },

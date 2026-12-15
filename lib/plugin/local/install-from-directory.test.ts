@@ -39,11 +39,38 @@ import { readUnpackedSources } from "./unpacked-sources"
 import { isTauri } from "@/lib/tauri"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
 
+const mockManager = {
+  getPlugin: jest.fn(),
+  getPluginLifecycleState: jest.fn(async () => ({ actual: "inactive", intent: "enabled" })),
+  disablePlugin: jest.fn(),
+  enablePlugin: jest.fn(),
+  unloadPlugin: jest.fn(),
+  reservePluginRuntimeGraph: jest.fn(),
+  releasePluginRuntimeGraph: jest.fn(),
+  withPluginPackageMutation: jest.fn((_id: string, run: () => Promise<unknown>) => run()),
+  scanPlugins: jest.fn(),
+}
+jest.mock("@/lib/plugin/core/manager", () => ({ getPluginManager: () => mockManager }))
+
 const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
 const mockIsTauri = isTauri as jest.MockedFunction<typeof isTauri>
 const mockDispatch = dispatchPluginError as jest.MockedFunction<typeof dispatchPluginError>
 
 beforeEach(() => {
+  jest.clearAllMocks()
+  mockManager.getPlugin.mockReset().mockReturnValue(undefined)
+  mockManager.scanPlugins.mockImplementation(async () => {
+    const commit = mockInvoke.mock.calls.findLast(
+      ([name]) => name === "plugin_install_from_directory"
+    )?.[1] as {
+      expectedManifest?: { id: string; version: string }
+      generatedFiles?: Record<string, string>
+    }
+    const manifest =
+      commit.expectedManifest ?? JSON.parse(commit.generatedFiles?.["plugin.json"] ?? "{}")
+    mockManager.getPlugin.mockReturnValue({ manifest, status: "installed" })
+    return [{ manifest }]
+  })
   mockInvoke.mockReset()
   mockIsTauri.mockReset()
   mockDispatch.mockReset()
@@ -51,14 +78,60 @@ beforeEach(() => {
 })
 
 describe("installPluginFromDirectory", () => {
+  it("stops old JS before native replacement and verifies registration before resuming", async () => {
+    const reviewed = { id: "demo", version: "2.0.0" }
+    let status = "enabled"
+    let version = "1.0.0"
+    const calls: string[] = []
+    mockManager.getPlugin.mockImplementation(() => ({ manifest: { id: "demo", version }, status }))
+    mockManager.disablePlugin.mockImplementationOnce(async () => {
+      calls.push("disable")
+      status = "disabled"
+    })
+    mockManager.unloadPlugin.mockImplementationOnce(async () => {
+      calls.push("unload")
+      status = "installed"
+    })
+    mockInvoke.mockImplementationOnce(async () => {
+      calls.push("commit")
+      return { pluginId: "demo", warnings: [] }
+    })
+    mockManager.scanPlugins.mockImplementationOnce(async () => {
+      calls.push("scan")
+      version = reviewed.version
+      return [{ manifest: reviewed }]
+    })
+    mockManager.enablePlugin.mockImplementationOnce(async () => {
+      calls.push("enable-" + version)
+      status = "enabled"
+    })
+    await installPluginFromDirectory("/src/demo", {
+      expectedManifest: reviewed as never,
+      expectedPluginId: "demo",
+    })
+    expect(calls).toEqual(["disable", "unload", "commit", "scan", "enable-2.0.0"])
+    expect(mockManager.releasePluginRuntimeGraph).toHaveBeenCalled()
+  })
+
+  it("does not report success when discovery still sees the replaced version", async () => {
+    mockInvoke.mockResolvedValueOnce({ pluginId: "demo", warnings: [] })
+    mockManager.scanPlugins.mockResolvedValueOnce([{ manifest: { id: "demo", version: "1.0.0" } }])
+    await expect(
+      installPluginFromDirectory("/src/demo", {
+        expectedManifest: { id: "demo", version: "2.0.0" } as never,
+      })
+    ).rejects.toThrow(/plugin_restart_required/)
+    expect(mockManager.enablePlugin).not.toHaveBeenCalled()
+  })
+
   it("records a local-directory origin with the version read from the source", async () => {
     const { putInstallOrigin } = jest.requireMock("@/lib/db/plugin-install-origins")
     putInstallOrigin.mockClear()
     mockInvoke
-      .mockResolvedValueOnce({ pluginId: "demo-plugin", warnings: [] })
       .mockResolvedValueOnce({ id: "demo-plugin", version: "2.1.0" })
+      .mockResolvedValueOnce({ pluginId: "demo-plugin", warnings: [] })
     await installPluginFromDirectory("C:/plugins/demo")
-    expect(mockInvoke).toHaveBeenLastCalledWith("preview_local_manifest", {
+    expect(mockInvoke).toHaveBeenNthCalledWith(1, "preview_local_manifest", {
       sourceDir: "C:/plugins/demo",
     })
     expect(putInstallOrigin).toHaveBeenCalledWith(
@@ -73,7 +146,9 @@ describe("installPluginFromDirectory", () => {
   it("records the caller's origin, provenance and version, or the overlay's version", async () => {
     const { putInstallOrigin } = jest.requireMock("@/lib/db/plugin-install-origins")
     putInstallOrigin.mockClear()
-    mockInvoke.mockResolvedValueOnce({ pluginId: "embedded", warnings: [] })
+    mockInvoke
+      .mockResolvedValueOnce({ id: "embedded", version: "0.3.0" })
+      .mockResolvedValueOnce({ pluginId: "embedded", warnings: [] })
     await installPluginFromDirectory("/tmp/cogpack/plugins/embedded", {
       origin: { kind: "local", via: "cogpack-embedded" },
       viaCogpack: { cogpackId: "writer", version: "1.0.0", fingerprint: "f" },
@@ -95,18 +170,24 @@ describe("installPluginFromDirectory", () => {
     expect(putInstallOrigin).toHaveBeenLastCalledWith(
       expect.objectContaining({ pluginId: "converted", version: "4.0.0" })
     )
-    expect(mockInvoke).not.toHaveBeenCalledWith("preview_local_manifest", expect.anything())
+    expect(mockInvoke).not.toHaveBeenCalledWith("preview_local_manifest", {
+      sourceDir: "/src/claude-bundle",
+    })
   })
 
   it("remembers a folder install's source for the watcher, and forgets it on any other origin", async () => {
     localStorage.clear()
-    mockInvoke.mockResolvedValueOnce({ pluginId: "demo", warnings: [] })
+    mockInvoke
+      .mockResolvedValueOnce({ id: "demo", version: "1.0.0" })
+      .mockResolvedValueOnce({ pluginId: "demo", warnings: [] })
     await installPluginFromDirectory("/src/demo", { version: "1.0.0" })
     expect(readUnpackedSources()).toEqual({
       demo: expect.objectContaining({ pluginId: "demo", sourceDir: "/src/demo" }),
     })
 
-    mockInvoke.mockResolvedValueOnce({ pluginId: "demo", warnings: [] })
+    mockInvoke
+      .mockResolvedValueOnce({ id: "demo", version: "1.0.0" })
+      .mockResolvedValueOnce({ pluginId: "demo", warnings: [] })
     await installPluginFromDirectory("/tmp/cogpack/plugins/demo", {
       origin: { kind: "local", via: "cogpack-embedded" },
       version: "1.0.0",
@@ -116,7 +197,9 @@ describe("installPluginFromDirectory", () => {
 
   it("leaves the remembered source alone when the install fails", async () => {
     localStorage.clear()
-    mockInvoke.mockResolvedValueOnce({ pluginId: "demo", warnings: [] })
+    mockInvoke
+      .mockResolvedValueOnce({ id: "demo", version: "1.0.0" })
+      .mockResolvedValueOnce({ pluginId: "demo", warnings: [] })
     await installPluginFromDirectory("/src/demo", { version: "1.0.0" })
     mockInvoke.mockRejectedValueOnce(new Error("plugin.json is invalid"))
     await expect(installPluginFromDirectory("/src/other", { version: "1.0.0" })).rejects.toThrow()
@@ -124,10 +207,14 @@ describe("installPluginFromDirectory", () => {
   })
 
   it("calls plugin_install_from_directory and returns the receipt", async () => {
-    mockInvoke.mockResolvedValueOnce({ pluginId: "demo-plugin", warnings: [] })
+    mockInvoke
+      .mockResolvedValueOnce({ id: "demo-plugin", version: "1.0.0" })
+      .mockResolvedValueOnce({ pluginId: "demo-plugin", warnings: [] })
     const receipt: InstallFromDirectoryReceipt = await installPluginFromDirectory("C:/plugins/demo")
     expect(mockInvoke).toHaveBeenCalledWith("plugin_install_from_directory", {
       sourceDir: "C:/plugins/demo",
+      expectedPluginId: "demo-plugin",
+      expectedManifest: { id: "demo-plugin", version: "1.0.0" },
     })
     expect(receipt).toEqual({ pluginId: "demo-plugin", warnings: [] })
     expect(mockDispatch).not.toHaveBeenCalled()
@@ -148,7 +235,9 @@ describe("installPluginFromDirectory", () => {
   })
 
   it("refuses a receipt for another plugin and records no origin for it (PL02)", async () => {
-    mockInvoke.mockResolvedValueOnce({ pluginId: "someone.else", warnings: [] })
+    mockInvoke
+      .mockResolvedValueOnce({ id: "demo-plugin", version: "1.0.0" })
+      .mockResolvedValueOnce({ pluginId: "someone.else", warnings: [] })
     await expect(
       installPluginFromDirectory("C:/plugins/demo", { expectedPluginId: "demo-plugin" })
     ).rejects.toThrow(/installed "someone\.else".*not the reviewed "demo-plugin"/)
@@ -156,7 +245,9 @@ describe("installPluginFromDirectory", () => {
   })
 
   it("normalizes missing warnings to an empty array", async () => {
-    mockInvoke.mockResolvedValueOnce({ pluginId: "demo", warnings: undefined as never })
+    mockInvoke
+      .mockResolvedValueOnce({ id: "demo", version: "1.0.0" })
+      .mockResolvedValueOnce({ pluginId: "demo", warnings: undefined as never })
     const receipt = await installPluginFromDirectory("C:/plugins/demo")
     expect(receipt.warnings).toEqual([])
   })

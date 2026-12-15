@@ -17,6 +17,7 @@
  */
 
 import { invokePluginApi, isPluginGatewayAvailable } from "../core/transport"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getSecret, setSecret, clearSecret, setWebKeyringPassphrase } from "@/lib/keyring"
 import { getInstallEncryptionPassphrase } from "@/lib/data/backup-key"
 import { loggers } from "../core/logger"
@@ -28,14 +29,19 @@ import {
 import type { PluginSecretsAPI, PluginSecretsBackend } from "@/types/plugin/plugin"
 
 const namespaceFor = (pluginId: string) => `plugin:${pluginId}`
-const indexStorageKey = (pluginId: string) => `cognia.plugin-secrets-index.${pluginId}`
+const indexStorageKey = (pluginId: string) =>
+  `cognia.plugin-secrets-index.${getActiveAccountId()}.${pluginId}`
+const headlessSecretIndex = new Map<string, string[]>()
 
 // ── Key index (non-secret key NAMES, for enumerate + purge) ──────────────────
 
 function readIndex(pluginId: string): string[] {
-  if (typeof localStorage === "undefined") return []
+  const storageKey = indexStorageKey(pluginId)
+  if (typeof localStorage === "undefined") {
+    return [...(headlessSecretIndex.get(storageKey) ?? [])]
+  }
   try {
-    const raw = localStorage.getItem(indexStorageKey(pluginId))
+    const raw = localStorage.getItem(storageKey)
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : []
   } catch {
@@ -44,9 +50,15 @@ function readIndex(pluginId: string): string[] {
 }
 
 function writeIndex(pluginId: string, keys: string[]): void {
-  if (typeof localStorage === "undefined") return
+  const storageKey = indexStorageKey(pluginId)
+  const unique = [...new Set(keys)]
+  if (typeof localStorage === "undefined") {
+    if (unique.length === 0) headlessSecretIndex.delete(storageKey)
+    else headlessSecretIndex.set(storageKey, unique)
+    return
+  }
   try {
-    localStorage.setItem(indexStorageKey(pluginId), JSON.stringify([...new Set(keys)]))
+    localStorage.setItem(storageKey, JSON.stringify(unique))
   } catch {
     /* storage full / unavailable — index is best-effort */
   }
@@ -87,6 +99,7 @@ function emitChange(pluginId: string, key: string): void {
 export function __resetSecretListenersForTesting(): void {
   listeners.clear()
   deferredReads.clear()
+  headlessSecretIndex.clear()
   stopReplayOnUnlock?.()
   stopReplayOnUnlock = null
 }

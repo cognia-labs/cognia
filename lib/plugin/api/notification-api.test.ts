@@ -319,6 +319,40 @@ describe("Notification Center API", () => {
 
       jest.useRealTimers()
     })
+
+    it("P0-15: dispatches progress/update/dismiss to live toast bridge and enforces ownership", async () => {
+      const { setToastDispatcher, setToastDismissDispatcher } = await import("./notification-api")
+      const dispatch = jest.fn()
+      const dismiss = jest.fn()
+      setToastDispatcher(dispatch)
+      setToastDismissDispatcher(dismiss)
+      try {
+        const owner = createNotificationCenterAPI("owner-plugin")
+        const intruder = createNotificationCenterAPI("intruder-plugin")
+
+        const progress = owner.createProgress("Indexing", "Starting...")
+        expect(dispatch).toHaveBeenCalledWith(
+          expect.objectContaining({ id: progress.id, progress: 0, operation: "create" })
+        )
+        progress.update(50, "Halfway")
+        expect(dispatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: progress.id,
+            progress: 50,
+            message: "Halfway",
+            operation: "update",
+          })
+        )
+
+        expect(() => intruder.update(progress.id, { title: "Spoof" })).toThrow(/not owned/)
+        expect(() => intruder.dismiss(progress.id)).toThrow(/not owned/)
+
+        owner.dismiss(progress.id)
+        expect(dismiss).toHaveBeenCalledWith(progress.id, "owner-plugin")
+      } finally {
+        setToastDismissDispatcher(null)
+      }
+    })
   })
 
   describe("dispatchNotificationAction", () => {

@@ -11,6 +11,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react"
 import { AlertTriangle, CircleX, ExternalLink, Info, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
@@ -70,9 +71,11 @@ export function VscodeMessageToast({
 }) {
   const t = useTranslations("plugins.vscodeWindow.message")
   return (
-    <div
+    <Surface
+      layer="overlay"
+      elevation={2}
       data-testid="vscode-message-toast"
-      className="bg-popover text-popover-foreground relative w-[360px] rounded-lg border p-4 pr-9 shadow-lg"
+      className="text-popover-foreground relative w-[360px] rounded-lg border p-4 pr-9"
     >
       <MessageBody request={request} />
       <Button
@@ -100,7 +103,7 @@ export function VscodeMessageToast({
           ))}
         </div>
       ) : null}
-    </div>
+    </Surface>
   )
 }
 
@@ -230,9 +233,11 @@ export function VscodeProgressToast({
   const extension = useExtensionName(state?.pluginId ?? "")
   if (!state) return null
   return (
-    <div
+    <Surface
+      layer="overlay"
+      elevation={2}
       data-testid="vscode-progress-toast"
-      className="bg-popover text-popover-foreground w-[360px] space-y-2 rounded-lg border p-4 shadow-lg"
+      className="text-popover-foreground w-[360px] space-y-2 rounded-lg border p-4"
     >
       <div className="flex items-start gap-3">
         {state.percent === undefined ? <Spinner className="mt-0.5 size-4" /> : null}
@@ -258,7 +263,7 @@ export function VscodeProgressToast({
           </span>
         </div>
       ) : null}
-    </div>
+    </Surface>
   )
 }
 
@@ -278,9 +283,11 @@ export function VscodeOutputToast({
   const close = useTranslations("plugins.vscodeWindow.message")
   const extension = useExtensionName(pluginId)
   return (
-    <div
+    <Surface
+      layer="overlay"
+      elevation={2}
       data-testid="vscode-output-toast"
-      className="bg-popover text-popover-foreground flex w-[360px] items-center gap-3 rounded-lg border p-4 shadow-lg"
+      className="text-popover-foreground flex w-[360px] items-center gap-3 rounded-lg border p-4"
     >
       <p className="min-w-0 flex-1 text-sm">{t("shown", { extension, channel })}</p>
       <Button type="button" size="sm" onClick={onOpenLogs}>
@@ -296,6 +303,6 @@ export function VscodeOutputToast({
       >
         <X className="size-3.5" />
       </Button>
-    </div>
+    </Surface>
   )
 }

@@ -305,7 +305,8 @@ describe("readiness, presets, runtimes, settings", () => {
     const presets = await apiWith([READ]).listPresets()
     const claude = presets.find((preset) => preset.id === "claude-code")
     expect(claude).toMatchObject({ runnable: true, protocol: "acp", contributedByPluginId: null })
-    expect(presets.find((preset) => preset.id === "opencode-server")?.runnable).toBe(false)
+    expect(presets.find((preset) => preset.id === "opencode-server")?.runnable).toBe(true)
+    expect(presets.find((preset) => preset.id === "opencode-remote")?.runnable).toBe(false)
     // A preset's process env (Goose's `GOOSE_MODE=approve`) is never projected.
     expect(JSON.stringify(presets)).not.toContain('"approve"')
     for (const preset of presets) expect(preset).not.toHaveProperty("process")
@@ -435,26 +436,29 @@ describe("create", () => {
     })
   })
 
-  it("takes a Codex engine mode and refuses one that is not a mode (ADR-0268 §2)", async () => {
-    await api().create({
-      name: "Pure Codex",
-      protocol: "codex-app-server",
-      process: { command: "codex", args: ["app-server"] },
-      codexOptions: { engineMode: "pure" },
-    })
-    const input = mockService.createConfig.mock.calls[0][0] as CreateExternalAgentInput
-    expect(input.codexOptions).toMatchObject({ engineMode: "pure" })
-    const error = await refusal(
-      api().create({
-        name: "X",
+  it.each(["minimal", "bare"])(
+    "takes a Codex engine mode and refuses %s (ADR-0268 §2)",
+    async (mode) => {
+      await api().create({
+        name: "Pure Codex",
         protocol: "codex-app-server",
         process: { command: "codex", args: ["app-server"] },
-        codexOptions: { engineMode: "bare" as never },
+        codexOptions: { engineMode: "pure" },
       })
-    )
-    expect(error.code).toBe("invalid_input")
-    expect(error.message).toContain("codexOptions.engineMode")
-  })
+      const input = mockService.createConfig.mock.calls[0][0] as CreateExternalAgentInput
+      expect(input.codexOptions).toMatchObject({ engineMode: "pure" })
+      const error = await refusal(
+        api().create({
+          name: "X",
+          protocol: "codex-app-server",
+          process: { command: "codex", args: ["app-server"] },
+          codexOptions: { engineMode: mode as never },
+        })
+      )
+      expect(error.code).toBe("invalid_input")
+      expect(error.message).toContain("codexOptions.engineMode")
+    }
+  )
 
   it("refuses unknown fields, unsupported protocols and incomplete configs", async () => {
     expect(
@@ -505,7 +509,7 @@ describe("createFromPreset", () => {
   it("refuses unknown, documented-only and credential-carrying requests", async () => {
     expect((await refusal(api().createFromPreset("nope"))).code).toBe("unknown_preset")
     expect((await refusal(api().createFromPreset("custom"))).code).toBe("unknown_preset")
-    expect((await refusal(api().createFromPreset("opencode-server"))).code).toBe("unknown_preset")
+    expect((await refusal(api().createFromPreset("opencode-remote"))).code).toBe("unknown_preset")
     expect(
       (
         await refusal(
@@ -778,7 +782,7 @@ describe("plugin API model roles", () => {
         modelRoles: {
           version: 1,
           slots: {
-            "subagent.default": { kind: "cognia", binding: { providerId: "other", modelId: "m" } },
+            stale: { kind: "inherit-primary" },
           },
         },
       })

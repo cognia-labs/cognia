@@ -13,6 +13,7 @@
 // kills the spawned process through the definition's deactivate hook.
 
 import { getPluginI18nBundle } from "@/lib/i18n/plugin-i18n-registry"
+import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import type { PluginManifest, PluginPermission } from "@/types/plugin"
 import { invoke } from "@tauri-apps/api/core"
 
@@ -203,8 +204,25 @@ const WIRE_KEYS = [
   "$cogniaSecretRef",
   "$cogniaPlainObject",
   "$hostHandle",
+  "$abortSignal",
+  "$bytes",
+  "$stream",
 ]
 type WireFrame = Record<string, unknown> & { type: string; id?: string }
+
+// Keep the child bootstrap self-contained. Mirror this allowlist in node-plugin-host.mjs.
+function errorDetails(value: unknown) {
+  const { name, code, retryable } = (value ?? {}) as Record<string, unknown>
+  return {
+    name: typeof name === "string" ? name.slice(0, 128) : "Error",
+    ...(typeof code === "string"
+      ? { code: code.slice(0, 256) }
+      : Number.isFinite(code)
+        ? { code }
+        : {}),
+    ...(typeof retryable === "boolean" ? { retryable } : {}),
+  }
+}
 
 function safeSegments(path: string): string[] {
   const segments = path ? path.split(".") : []
@@ -218,16 +236,19 @@ export function encodeNodePluginValue(
   value: unknown,
   onFunction: (value: (...args: never[]) => unknown, path: string[]) => unknown,
   path: string[] = [],
-  seen = new WeakSet<object>()
+  seen = new WeakSet<object>(),
+  onSignal?: (value: AbortSignal) => unknown
 ): unknown {
   if (typeof value === "function") return onFunction(value as (...args: never[]) => unknown, path)
   if (value === undefined) return { $undefined: true }
   if (value === null || typeof value !== "object") return value
+  if (value instanceof Uint8Array) return { $bytes: encodeBase64(value) }
+  if (onSignal && value instanceof AbortSignal) return onSignal(value)
   if (seen.has(value)) throw new Error("Node plugin value contains a cycle")
   seen.add(value)
   const entries = Object.entries(value).map(([key, item]) => [
     key,
-    encodeNodePluginValue(item, onFunction, [...path, key], seen),
+    encodeNodePluginValue(item, onFunction, [...path, key], seen, onSignal),
   ])
   seen.delete(value)
   if (Array.isArray(value)) return entries.map(([, item]) => item)
@@ -246,27 +267,25 @@ export function reviveNodePluginValue(
   value: unknown,
   callback: (id: string, args: unknown[]) => Promise<unknown>,
   hostHandle?: (reference: { id: string; path?: string[] }) => unknown,
-  onCallbackCreated?: (fn: (...args: unknown[]) => Promise<unknown>, id: string) => void
+  onCallbackCreated?: (fn: (...args: unknown[]) => Promise<unknown>, id: string) => void,
+  onSignal?: (id: string) => AbortSignal
 ): unknown {
-  if (Array.isArray(value))
-    return value.map((item) => reviveNodePluginValue(item, callback, hostHandle, onCallbackCreated))
+  const revive = (item: unknown) =>
+    reviveNodePluginValue(item, callback, hostHandle, onCallbackCreated, onSignal)
+  if (Array.isArray(value)) return value.map(revive)
   if (!value || typeof value !== "object") return value
   const record = value as Record<string, unknown>
   const reviveObject = (object: Record<string, unknown>) =>
-    Object.fromEntries(
-      Object.entries(object).map(([key, item]) => [
-        key,
-        reviveNodePluginValue(item, callback, hostHandle, onCallbackCreated),
-      ])
-    )
+    Object.fromEntries(Object.entries(object).map(([key, item]) => [key, revive(item)]))
   if (Object.keys(record).length === 1) {
     if (record.$undefined === true) return undefined
+    if (typeof record.$bytes === "string") return decodeBase64(record.$bytes)
+    if (record.$abortSignal && onSignal) {
+      return onSignal((record.$abortSignal as { id: string }).id)
+    }
     if (Array.isArray(record.$cogniaPlainObject)) {
       return Object.fromEntries(
-        record.$cogniaPlainObject.map(([key, item]: [string, unknown]) => [
-          key,
-          reviveNodePluginValue(item, callback, hostHandle, onCallbackCreated),
-        ])
+        record.$cogniaPlainObject.map(([key, item]: [string, unknown]) => [key, revive(item)])
       )
     }
     if (record.$cogniaSecretRef && typeof record.$cogniaSecretRef === "object") {
@@ -385,6 +404,28 @@ export async function launchPluginJs(
     outbox.push(frame)
     wakePump()
   }
+  // Bind listeners to a request (or the whole generation for lifecycle.signal).
+  const signals = new Map<string, Map<AbortSignal, { id: string; remove: () => void }>>()
+  const encodeSignal = (scope: string, signal: AbortSignal) => {
+    let listeners = signals.get(scope)
+    if (!listeners) {
+      listeners = new Map()
+      signals.set(scope, listeners)
+    }
+    let listener = listeners.get(signal)
+    if (!listener) {
+      const id = `${scope}:${listeners.size}`
+      const abort = () => enqueueOutbox({ type: "abort", signalId: id })
+      if (!signal.aborted) signal.addEventListener("abort", abort, { once: true })
+      listener = { id, remove: () => signal.removeEventListener("abort", abort) }
+      listeners.set(signal, listener)
+    }
+    return { $abortSignal: { id: listener.id, aborted: signal.aborted } }
+  }
+  const releaseSignals = (scope: string) => {
+    signals.get(scope)?.forEach(({ remove }) => remove())
+    signals.delete(scope)
+  }
   const releaseCallback = (callbackId: string) => {
     if (closed || !callbackId) return
     enqueueOutbox({ type: "releaseCallback", callbackId })
@@ -395,7 +436,8 @@ export async function launchPluginJs(
           releaseCallback(callbackId)
         })
       : null
-  const reviveWithCleanup = (value: unknown): unknown =>
+  const childSignals = new Map<string, AbortController>()
+  const reviveWithCleanup = (value: unknown, onSignal?: (id: string) => AbortSignal): unknown =>
     reviveNodePluginValue(
       value,
       invokeCallback,
@@ -404,7 +446,8 @@ export async function launchPluginJs(
         ? (fn, id) => {
             callbackFinalizer.register(fn, id)
           }
-        : undefined
+        : undefined,
+      onSignal
     )
   const errorOf = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
   const disposeHandle = async (value: unknown) => {
@@ -457,6 +500,9 @@ export async function launchPluginJs(
           pending.reject(new Error("Node plugin stopped"))
         }
         requests.clear()
+        for (const scope of signals.keys()) releaseSignals(scope)
+        for (const controller of childSignals.values()) controller.abort()
+        childSignals.clear()
         hostCalls.clear()
         outbox.length = 0
         let disposalError: unknown
@@ -499,6 +545,7 @@ export async function launchPluginJs(
       const timer = setTimeout(() => {
         requests.delete(id)
         hostCalls.delete(id)
+        signals.get(id)?.forEach(({ id: signalId }) => enqueueOutbox({ type: "abort", signalId }))
         reject(new Error("Node plugin request timed out"))
       }, budget)
       requests.set(id, { resolve, reject, timer, kind: frame.type })
@@ -507,10 +554,17 @@ export async function launchPluginJs(
   }
   const encode = (value: unknown, id: string, cleanup = true) => {
     let hasHandle = false
-    const encoded = encodeNodePluginValue(value, (_fn, path) => {
-      hasHandle = true
-      return { $hostHandle: { id, path } }
-    })
+    const encoded = encodeNodePluginValue(
+      value,
+      (_fn, path) => {
+        hasHandle = true
+        return { $hostHandle: { id, path } }
+      },
+      [],
+      undefined,
+      cleanup ? undefined : (signal) => encodeSignal(id, signal)
+    )
+    if (value instanceof Uint8Array) return encoded
     hasHandle ||= Boolean(
       value &&
       typeof value === "object" &&
@@ -545,7 +599,7 @@ export async function launchPluginJs(
     }
     return typeof value === "function" && owner ? value.bind(owner) : value
   }
-  const awaitHostHandles = async (value: unknown): Promise<void> => {
+  const prepareArgs = async (value: unknown, signalIds: string[]): Promise<void> => {
     if (!value || typeof value !== "object") return
     const record = value as Record<string, unknown>
     if (Object.keys(record).length === 1 && record.$hostHandle) {
@@ -553,21 +607,37 @@ export async function launchPluginJs(
       if (handleCalls.has(id)) await handleCalls.get(id)
       return
     }
-    await Promise.all(Object.values(record).map(awaitHostHandles))
+    if (Object.keys(record).length === 1 && record.$abortSignal) {
+      const { id, aborted } = record.$abortSignal as Record<string, unknown>
+      if (typeof id !== "string" || typeof aborted !== "boolean" || childSignals.has(id))
+        throw new Error("Invalid Node plugin abort signal")
+      const controller = new AbortController()
+      if (aborted) controller.abort()
+      childSignals.set(id, controller)
+      signalIds.push(id)
+      return
+    }
+    await Promise.all(Object.values(record).map((item) => prepareArgs(item, signalIds)))
   }
   const invokeCallback = async (callbackId: string, args: unknown[]) => {
     const id = `request:${++sequence}`
-    const frame = await request({
-      type: "invoke",
-      id,
-      callbackId,
-      args: encode(args, id, false),
-    })
-    return reviveWithCleanup(frame.value)
+    try {
+      const frame = await request({
+        type: "invoke",
+        id,
+        callbackId,
+        args: encode(args, id, false),
+      })
+      return reviveWithCleanup(frame.value)
+    } finally {
+      releaseSignals(id)
+    }
   }
-  const execute = async (frame: WireFrame) => {
+  const execute = async (frame: WireFrame, signalIds: string[]) => {
     const id = frame.id as string
     const path = safeSegments(String(frame.path ?? ""))
+    // Register signals before yielding so an abort in this same batch reaches the call.
+    await prepareArgs(frame.args, signalIds)
     let owner: unknown = context
     if (frame.handle) {
       const handleId = String(frame.handle)
@@ -585,11 +655,40 @@ export async function launchPluginJs(
     }
     if (typeof method !== "function")
       throw new Error(`Node plugin requested unavailable context method: ${frame.path}`)
-    await awaitHostHandles(frame.args)
     if (closed) throw new Error("Node plugin stopped")
-    const args = reviveWithCleanup(frame.args)
+    const args = reviveWithCleanup(frame.args, (signalId) => childSignals.get(signalId)!.signal)
     if (!Array.isArray(args)) throw new Error("Node plugin context arguments must be an array")
     const value = await method.apply(owner, args)
+    if (value && typeof value === "object" && typeof value[Symbol.asyncIterator] === "function") {
+      const iterator = value[Symbol.asyncIterator]() as AsyncIterator<unknown>
+      const release = () => {
+        handles.delete(id)
+        for (const signalId of signalIds) childSignals.delete(signalId)
+      }
+      const stream = {
+        async next() {
+          try {
+            const item = await iterator.next()
+            if (item.done) release()
+            return item
+          } catch (error) {
+            release()
+            throw error
+          }
+        },
+        async return() {
+          release()
+          await iterator.return?.()
+          return { done: true }
+        },
+        dispose() {
+          return this.return()
+        },
+      }
+      if (closed) return stream.return()
+      handles.set(id, { value: stream, cleanup: true })
+      return { $stream: id }
+    }
     if (
       frame.handle &&
       (!path.length ||
@@ -602,11 +701,48 @@ export async function launchPluginJs(
     }
     return encode(value, id)
   }
+  // Rust limits each exchange to 2 MiB. Reserve space for the envelope.
+  const bytePartSize = 1024 * 1024
+  const maxEncodedBytes = Math.ceil((32 * 1024 * 1024) / 3) * 4
+  let binaryWrite: { id: string; parts: string[] } | undefined
   const receive = (frame: WireFrame) => {
     if (closed) return
+    if (frame.type === "abort") {
+      childSignals.get(String(frame.signalId))?.abort()
+      return
+    }
+    if (frame.type === "bytePart") {
+      if (
+        typeof frame.id !== "string" ||
+        typeof frame.value !== "string" ||
+        frame.value.length !== bytePartSize
+      )
+        throw new Error("Invalid Node binary fragment")
+      binaryWrite ??= { id: frame.id, parts: [] }
+      if (
+        binaryWrite.id !== frame.id ||
+        (binaryWrite.parts.length + 1) * bytePartSize > maxEncodedBytes
+      )
+        throw new Error("Invalid Node binary write sequence")
+      binaryWrite.parts.push(frame.value)
+      return
+    }
     if (frame.type === "call") {
       const id = frame.id as string
-      const task = bounded(execute(frame), timeoutMs, "host call")
+      if (binaryWrite) {
+        const content = Array.isArray(frame.args) ? frame.args[1] : null
+        if (
+          id !== binaryWrite.id ||
+          frame.path !== "fs.writeBinary" ||
+          typeof content?.$bytes !== "string" ||
+          binaryWrite.parts.length * bytePartSize + content.$bytes.length > maxEncodedBytes
+        )
+          throw new Error("Invalid final Node binary fragment")
+        content.$bytes = binaryWrite.parts.join("") + content.$bytes
+        binaryWrite = undefined
+      }
+      const signalIds: string[] = []
+      const task = bounded(execute(frame, signalIds), timeoutMs, "host call")
       handleCalls.set(id, task)
       const ownerId = String(frame.requestId ?? "")
       if (requests.has(ownerId)) {
@@ -617,10 +753,36 @@ export async function launchPluginJs(
       task
         .then(
           (value) => {
-            if (!closed) enqueueOutbox({ type: "reply", id, value })
+            if (closed) return
+            if (
+              value &&
+              typeof value === "object" &&
+              "$bytes" in value &&
+              typeof value.$bytes === "string"
+            ) {
+              const data = value.$bytes
+              let start = 0
+              while (data.length - start > bytePartSize) {
+                enqueueOutbox({
+                  type: "reply",
+                  id,
+                  bytePart: data.slice(start, start + bytePartSize),
+                })
+                start += bytePartSize
+              }
+              value = { $bytes: data.slice(start) }
+            }
+            enqueueOutbox({ type: "reply", id, value })
           },
           (error) => {
-            if (!closed) enqueueOutbox({ type: "reply", id, error: errorOf(error).message })
+            for (const signalId of signalIds) childSignals.get(signalId)?.abort()
+            if (!closed)
+              enqueueOutbox({
+                type: "reply",
+                id,
+                error: errorOf(error).message.slice(0, 8192),
+                errorDetails: errorDetails(error),
+              })
             const pending = requests.get(ownerId)
             if (pending?.kind === "activate") {
               clearTimeout(pending.timer)
@@ -630,6 +792,8 @@ export async function launchPluginJs(
           }
         )
         .finally(() => {
+          if (!handles.has(id)) for (const signalId of signalIds) childSignals.delete(signalId)
+          hostCalls.get(ownerId)?.delete(task)
           handleCalls.delete(id)
         })
       return
@@ -641,7 +805,9 @@ export async function launchPluginJs(
       requests.delete(id)
       clearTimeout(pending.timer)
       hostCalls.delete(id)
-      pending.reject(new Error(String(frame.error)))
+      pending.reject(
+        Object.assign(new Error(String(frame.error)), errorDetails(frame.errorDetails))
+      )
       return
     }
     const calls = hostCalls.get(id)
@@ -688,7 +854,7 @@ export async function launchPluginJs(
         )
         if (!Array.isArray(batch.frames)) throw new Error("Invalid Node plugin exchange response")
         for (const frame of batch.frames) receive(frame)
-        if (batch.frames.length >= 32) {
+        if (batch.frames.length >= 32 || binaryWrite) {
           wakeSignal = true
         } else if (!eventPushActive && !batch.frames.length && !outbox.length) {
           await new Promise((resolve) => setTimeout(resolve, 1))
@@ -750,7 +916,7 @@ export async function launchPluginJs(
       () => {
         throw new Error("Node plugin snapshot contains a function")
       }
-    )
+    ) as Record<string, unknown>
     if (options.frameNotifier) {
       try {
         unlistenFrameEvents = await options.frameNotifier(() => wakePump())
@@ -776,6 +942,10 @@ export async function launchPluginJs(
       } catch {
         eventPushActive = false
       }
+    }
+    const lifecycle = context.lifecycle as { signal?: AbortSignal } | undefined
+    if (lifecycle?.signal instanceof AbortSignal) {
+      snapshot.lifecycleSignal = encodeSignal("generation", lifecycle.signal)
     }
     const activationRequest = request({ type: "activate", snapshot }, Math.min(timeoutMs, 30_000))
     void pump()

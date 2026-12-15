@@ -918,4 +918,27 @@ describe("Permission API", () => {
       expect(expandManifestPermission("unknown:perm")).toEqual(["unknown:perm"])
     })
   })
+
+  describe("P0-17 dynamic requestPermission coverage", () => {
+    it("allows requesting native permissions (clipboard/database/secrets/process) and canonical non-API permissions", async () => {
+      const reqMod = await import("@/lib/plugin/security/permission-requests")
+      const spy = jest.spyOn(reqMod, "requestPluginPermission").mockResolvedValue(true)
+      try {
+        const api = createPermissionAPI(
+          "dynamic-perm-plugin",
+          [],
+          ["clipboard:read", "database:write", "secrets:read", "git:read", "terminal:spawn"]
+        )
+        await expect(api.requestPermission("clipboard:read" as never)).resolves.toBe(true)
+        await expect(api.requestPermission("database:write" as never)).resolves.toBe(true)
+        await expect(api.requestPermission("secrets:read" as never)).resolves.toBe(true)
+        await expect(api.requestPermission("git:read" as never)).resolves.toBe(true)
+        await expect(api.requestPermission("terminal:spawn" as never)).resolves.toBe(true)
+        expect(api.hasPermission("clipboard:read")).toBe(true)
+        expect(api.hasPermission("git:read")).toBe(true)
+      } finally {
+        spy.mockRestore()
+      }
+    })
+  })
 })

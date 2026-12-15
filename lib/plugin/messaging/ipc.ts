@@ -19,9 +19,9 @@ import {
   PluginLibraryError,
   type LibraryAccessOptions,
 } from "../library/access"
-import { cloneLibraryJson, validateLibraryValue } from "../library/schema"
+import { cloneLibraryJson, prepareLibraryValidator } from "../library/schema"
 import { getPermissionGuard } from "../security/permission-guard"
-import { withTimeout } from "@cognia/primitives"
+import { TimeoutError } from "@cognia/primitives"
 import {
   createCircuitBreaker,
   type CircuitBreaker,
@@ -104,6 +104,44 @@ export class IPCAbortError extends Error {
   constructor(reason?: string) {
     super(reason ?? "IPC call aborted")
     this.name = "AbortError"
+  }
+}
+
+/** A single deadline covers handler execution, pulls and stream cleanup. */
+function rpcDeadline(parent: AbortSignal | undefined, timeoutMs: number, label: string) {
+  const controller = new AbortController()
+  const { signal } = controller
+  const cancel = () => controller.abort(new IPCAbortError())
+  if (parent?.aborted) cancel()
+  else parent?.addEventListener("abort", cancel, { once: true })
+  const timer =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => controller.abort(new TimeoutError(label, timeoutMs)), timeoutMs)
+      : undefined
+  return {
+    signal,
+    wait<T>(work: Promise<T>): Promise<T> {
+      // Observe both settlements even when an uncooperative handler outlives its caller.
+      return new Promise<T>((resolve, reject) => {
+        const abort = () => reject(signal.reason)
+        if (signal.aborted) abort()
+        else signal.addEventListener("abort", abort, { once: true })
+        work.then(
+          (value) => {
+            signal.removeEventListener("abort", abort)
+            resolve(value)
+          },
+          (error) => {
+            signal.removeEventListener("abort", abort)
+            reject(error)
+          }
+        )
+      })
+    },
+    dispose() {
+      if (timer !== undefined) clearTimeout(timer)
+      parent?.removeEventListener("abort", cancel)
+    },
   }
 }
 
@@ -201,7 +239,23 @@ export interface ExposedMethod {
   library?: PluginLibraryMethod
 }
 
+type ExposedStream = Omit<ExposedMethod, "handler"> & { handler: IpcStreamHandler; streaming: true }
+
+interface LibraryContract {
+  version: string
+  methods: Record<string, PluginLibraryMethod>
+  validators: Map<
+    string,
+    {
+      input: ReturnType<typeof prepareLibraryValidator>
+      output: ReturnType<typeof prepareLibraryValidator>
+    }
+  >
+  ready: boolean
+}
+
 export interface LibraryCallAudit {
+  streaming?: true
   callerId: string
   providerId: string
   method: string
@@ -237,32 +291,11 @@ export class PluginIPC {
   private config: IPCConfig
   private subscriptions: Map<string, Set<IPCSubscription>> = new Map()
   private exposedMethods: Map<string, Map<string, ExposedMethod>> = new Map()
-  private exposedStreams: Map<
-    string,
-    Map<
-      string,
-      {
-        name: string
-        pluginId: string
-        handler: IpcStreamHandler
-        description?: string
-        schema?: IpcMethodSchema
-        allowedCallers?: string[]
-        library?: PluginLibraryMethod
-      }
-    >
-  > = new Map()
+  private exposedStreams = new Map<string, Map<string, ExposedStream>>()
   private messageHistory: IPCMessage[] = []
   private readonly maxHistory: number
   private pluginPermissions: Map<string, Set<PluginPermission>> = new Map()
-  private libraryContracts = new Map<
-    string,
-    {
-      version: string
-      methods: Record<string, PluginLibraryMethod>
-      ready: boolean
-    }
-  >()
+  private libraryContracts = new Map<string, LibraryContract>()
   private libraryAudit: LibraryCallAudit[] = []
   /**
    * One breaker per `(targetPluginId, methodName)` pair. Created
@@ -302,9 +335,18 @@ export class PluginIPC {
     this.exposedStreams.set(pluginId, new Map())
     this.libraryContracts.delete(pluginId)
     if (manifest?.library?.rpc && Object.keys(manifest.library.rpc).length > 0) {
+      const methods = cloneLibraryJson(manifest.library.rpc, this.config.maxMessageSize)
+      const validators: LibraryContract["validators"] = new Map()
+      for (const [name, method] of Object.entries(methods)) {
+        validators.set(name, {
+          input: prepareLibraryValidator(method.inputSchema),
+          output: prepareLibraryValidator(method.outputSchema),
+        })
+      }
       this.libraryContracts.set(pluginId, {
         version: manifest.version,
-        methods: cloneLibraryJson(manifest.library.rpc, this.config.maxMessageSize),
+        methods,
+        validators,
         ready: false,
       })
     }
@@ -326,7 +368,10 @@ export class PluginIPC {
           )
         this.expose(pluginId, { [name]: (...args) => callPython(declaration.handler!, args) })
       }
-      if (!this.exposedMethods.get(pluginId)?.has(name)) {
+      if (
+        !this.exposedMethods.get(pluginId)?.has(name) &&
+        !this.exposedStreams.get(pluginId)?.has(name)
+      ) {
         throw new PluginLibraryError(
           "contract",
           `Declared library method ${pluginId}.${name} was not exposed`
@@ -552,10 +597,13 @@ export class PluginIPC {
       if (typeof descriptor.handler !== "function") {
         throw new PluginLibraryError("contract", `IPC handler ${pluginId}.${name} must be callable`)
       }
+      const handler = descriptor.withContext
+        ? (...args: unknown[]) => descriptor.handler(args, getCurrentIpcCallContext()!)
+        : descriptor.handler
       methodMap.set(name, {
         name,
         pluginId,
-        handler: descriptor.handler,
+        handler,
         description:
           library?.description ?? descriptor.description ?? descriptor.schema?.description,
         schema: library ? undefined : descriptor.schema,
@@ -574,14 +622,16 @@ export class PluginIPC {
       contract.ready = false
     if (methodName) {
       this.exposedMethods.get(pluginId)?.delete(methodName)
+      this.exposedStreams.get(pluginId)?.delete(methodName)
     } else {
       this.exposedMethods.delete(pluginId)
+      this.exposedStreams.delete(pluginId)
     }
   }
 
   exposeStream(pluginId: string, methods: IpcExposedStreamMethods): () => void {
-    const streamMap = this.exposedStreams.get(pluginId) || new Map()
-    const registeredNames: string[] = []
+    const streamMap = this.exposedStreams.get(pluginId) ?? new Map<string, ExposedStream>()
+    const registered: ExposedStream[] = []
     for (const [name, value] of Object.entries(methods)) {
       const descriptor: IpcExposedStreamDescriptor =
         typeof value === "function" ? { handler: value } : value
@@ -592,7 +642,8 @@ export class PluginIPC {
         )
       }
       const library = this.libraryContracts.get(pluginId)?.methods[name]
-      streamMap.set(name, {
+      const entry: ExposedStream = {
+        streaming: true,
         name,
         pluginId,
         handler: descriptor.handler,
@@ -602,14 +653,17 @@ export class PluginIPC {
         allowedCallers:
           !library && descriptor.allowedCallers ? [...descriptor.allowedCallers] : undefined,
         library,
-      })
-      registeredNames.push(name)
+      }
+      streamMap.set(name, entry)
+      registered.push(entry)
     }
     this.exposedStreams.set(pluginId, streamMap)
     return () => {
       const map = this.exposedStreams.get(pluginId)
       if (!map) return
-      for (const name of registeredNames) map.delete(name)
+      for (const entry of registered) {
+        if (map.get(entry.name) === entry) map.delete(entry.name)
+      }
     }
   }
 
@@ -623,166 +677,112 @@ export class PluginIPC {
   ): AsyncIterable<T> {
     const execution = pluginExecutionContext(callerId) ?? HOST_BACKGROUND
     if (options.signal?.aborted) throw new IPCAbortError("aborted before dispatch")
-
-    const declaredLibrary = Object.hasOwn(
-      this.libraryContracts.get(targetPluginId)?.methods ?? {},
-      methodName
-    )
-    let libraryRecheck: (() => void) | undefined
-    let libraryDeclaration: PluginLibraryMethod | undefined
-    let effectiveArgs: unknown[] = args
-
-    if (declaredLibrary) {
-      const contract = this.libraryContracts.get(targetPluginId)!
-      libraryDeclaration = contract.methods[methodName]
-      assertLibraryAccess(callerId, targetPluginId, accessOptions)
-      const guard = getPermissionGuard()
-      guard.require(callerId, "ipc:call", `library:stream:${methodName}`)
-      guard.require(targetPluginId, "ipc:expose", `library:stream:${methodName}`)
-      effectiveArgs = cloneLibraryJson(args, this.config.maxMessageSize)
-      const invalid = validateLibraryValue(libraryDeclaration.inputSchema, effectiveArgs)
-      if (invalid) throw new IPCSchemaError(targetPluginId, methodName, invalid)
-      libraryRecheck = await authorizeLibraryAccess(
-        callerId,
-        targetPluginId,
-        libraryDeclaration.requiredPermissions,
-        `stream:${methodName}`,
-        accessOptions
-      )
-      libraryRecheck()
-    }
-
-    let streamMap = this.exposedStreams.get(targetPluginId)
-    let entry = streamMap?.get(methodName)
-    if (!streamMap || !entry) {
-      if (this.mayForceWake(callerId) && (await this.tryResumeSuspendedTarget(targetPluginId))) {
-        streamMap = this.exposedStreams.get(targetPluginId)
-        entry = streamMap?.get(methodName)
-      }
-    }
-    if (!streamMap || !entry) {
-      throw new Error(`Stream method ${methodName} not found in plugin ${targetPluginId}`)
-    }
-    if (!declaredLibrary && entry.allowedCallers && callerId !== targetPluginId) {
-      if (!entry.allowedCallers.includes(callerId)) {
-        throw new Error(
-          `Stream RPC ${targetPluginId}.${methodName} does not allow calls from "${callerId}"`
-        )
-      }
-    }
-    if (entry.schema) {
-      const violation = validateIpcArgs(entry.schema, effectiveArgs)
-      if (violation) throw new IPCSchemaError(targetPluginId, methodName, violation)
-    }
-    this.validateMessage(effectiveArgs)
-
-    const breaker = this.getBreaker(targetPluginId, `stream:${methodName}`)
-    if (!breaker.canPass()) throw new CircuitOpenError(targetPluginId, methodName)
-
-    const controller = new AbortController()
-    const onParentAbort = () => controller.abort(options.signal?.reason)
-    if (options.signal) {
-      if (options.signal.aborted) controller.abort(options.signal.reason)
-      else options.signal.addEventListener("abort", onParentAbort, { once: true })
-    }
-    const timeoutMs = options.timeoutMs ?? this.config.defaultTimeout
-    const timer =
-      timeoutMs > 0
-        ? setTimeout(
-            () => controller.abort(new Error(`Stream RPC timed out after ${timeoutMs}ms`)),
-            timeoutMs
+    const contract = this.libraryContracts.get(targetPluginId)
+    const library = contract?.validators.has(methodName) ? contract : undefined
+    const started = Date.now()
+    let outcome: LibraryCallAudit["outcome"] = "failure"
+    try {
+      const prepared = library
+        ? await this.prepareLibraryCall(
+            library,
+            callerId,
+            targetPluginId,
+            methodName,
+            args,
+            options,
+            accessOptions,
+            true
           )
         : undefined
-    if (timer && typeof (timer as NodeJS.Timeout).unref === "function") {
-      ;(timer as NodeJS.Timeout).unref()
-    }
-
-    const abortErrorOf = (): Error => {
-      if (options.signal?.aborted) return new IPCAbortError()
-      return controller.signal.reason instanceof Error
-        ? controller.signal.reason
-        : new IPCAbortError("Stream RPC timed out")
-    }
-    const raceStreamSignal = <R>(promise: Promise<R>): Promise<R> => {
-      if (options.signal?.aborted || controller.signal.aborted) {
-        void promise.catch(() => undefined)
-        return Promise.reject(abortErrorOf())
+      if (
+        !prepared &&
+        !this.exposedStreams.get(targetPluginId)?.has(methodName) &&
+        this.mayForceWake(callerId)
+      ) {
+        await this.tryResumeSuspendedTarget(targetPluginId)
       }
-      return new Promise<R>((resolve, reject) => {
-        const onAbort = () => {
-          void promise.catch(() => undefined)
-          reject(abortErrorOf())
-        }
-        controller.signal.addEventListener("abort", onAbort, { once: true })
-        promise.then(
-          (value) => {
-            controller.signal.removeEventListener("abort", onAbort)
-            resolve(value)
-          },
-          (error) => {
-            controller.signal.removeEventListener("abort", onAbort)
-            reject(error)
-          }
-        )
-      })
-    }
-
-    const callCtx: IpcCallContext = { callerId, signal: controller.signal }
-    try {
-      const iterable = await raceStreamSignal(
-        Promise.resolve().then(() =>
-          withPluginExecutionContext(targetPluginId, execution, () =>
-            withIpcCallContext(callCtx, () => entry!.handler(effectiveArgs, callCtx))
+      const entry = this.exposedStreams.get(targetPluginId)?.get(methodName)
+      if (!entry)
+        throw new Error(`Stream method ${methodName} not found in plugin ${targetPluginId}`)
+      if (!prepared) {
+        if (entry.library || !this.callerAllowed(entry, callerId, accessOptions)) {
+          throw new Error(
+            `Stream RPC ${targetPluginId}.${methodName} does not allow calls from "${callerId}"`
           )
-        )
+        }
+        if (entry.schema) {
+          const violation = validateIpcArgs(entry.schema, args)
+          if (violation) throw new IPCSchemaError(targetPluginId, methodName, violation)
+        }
+        this.validateMessage(args)
+      }
+      prepared?.checkLifetime()
+      const breakerName = `stream:${methodName}`
+      const breaker = this.getBreaker(targetPluginId, breakerName)
+      if (!breaker.canPass()) throw new CircuitOpenError(targetPluginId, methodName)
+      const deadline = rpcDeadline(
+        options.signal,
+        options.timeoutMs ?? this.config.defaultTimeout,
+        "Stream RPC"
       )
-      if (options.signal?.aborted || controller.signal.aborted) throw abortErrorOf()
-      const iterator = iterable[Symbol.asyncIterator]()
+      const callCtx = { callerId, signal: deadline.signal }
+      const invoke = <R>(fn: () => R) =>
+        withPluginExecutionContext(targetPluginId, execution, () => withIpcCallContext(callCtx, fn))
       try {
-        while (true) {
-          if (options.signal?.aborted || controller.signal.aborted) throw abortErrorOf()
-          libraryRecheck?.()
-          const next = await raceStreamSignal(
-            withPluginExecutionContext(targetPluginId, execution, () =>
-              withIpcCallContext(callCtx, () => iterator.next())
-            )
-          )
-          if (options.signal?.aborted || controller.signal.aborted) throw abortErrorOf()
-          if (next.done) break
-          libraryRecheck?.()
-          if (libraryDeclaration) {
-            const chunk = cloneLibraryJson(next.value, this.config.maxMessageSize)
-            const violation = validateLibraryValue(libraryDeclaration.outputSchema, chunk)
-            if (violation) {
-              throw new PluginLibraryError(
-                "contract",
-                `Library stream chunk schema violation for ${targetPluginId}.${methodName}: ${violation}`
-              )
+        deadline.signal.throwIfAborted()
+        const iterable = await deadline.wait(
+          Promise.resolve(invoke(() => entry.handler(prepared?.input ?? args, callCtx)))
+        )
+        const iterator = iterable[Symbol.asyncIterator]()
+        try {
+          while (true) {
+            deadline.signal.throwIfAborted()
+            prepared?.checkLifetime()
+            const next = await deadline.wait(invoke(() => iterator.next()))
+            deadline.signal.throwIfAborted()
+            prepared?.checkLifetime()
+            if (next.done) break
+            if (prepared) yield prepared.validateOutput(next.value) as T
+            else {
+              this.validateMessage(next.value)
+              yield next.value as T
             }
-            yield chunk as T
-          } else {
-            this.validateMessage(next.value)
-            yield next.value as T
           }
+        } finally {
+          if (iterator.return) {
+            const closing = invoke(() => iterator.return!())
+            if (deadline.signal.aborted) void closing.catch(() => undefined)
+            else await deadline.wait(closing)
+          }
+          // A consumer's early return also reaches this cleanup path, but
+          // skips any statements after it. Errors still pass through catch.
+          outcome = "success"
         }
-        breaker.recordSuccess()
-        this.maybeRecordBreakerTransition(targetPluginId, `stream:${methodName}`, breaker)
+      } catch (error) {
+        outcome = "failure"
+        if (!(error instanceof IPCAbortError)) {
+          breaker.recordFailure()
+          this.maybeRecordBreakerTransition(targetPluginId, breakerName, breaker)
+        }
+        throw error
       } finally {
-        if (options.signal?.aborted || controller.signal.aborted) {
-          void iterator.return?.().catch(() => undefined)
-        } else {
-          await iterator.return?.().catch(() => undefined)
+        deadline.dispose()
+        if (outcome === "success") {
+          breaker.recordSuccess()
+          this.maybeRecordBreakerTransition(targetPluginId, breakerName, breaker)
         }
       }
-    } catch (error) {
-      if (!(error instanceof IPCAbortError)) {
-        breaker.recordFailure()
-        this.maybeRecordBreakerTransition(targetPluginId, `stream:${methodName}`, breaker)
-      }
-      throw error
     } finally {
-      if (timer) clearTimeout(timer)
-      if (options.signal) options.signal.removeEventListener("abort", onParentAbort)
+      if (library)
+        this.recordLibraryCall(
+          library,
+          callerId,
+          targetPluginId,
+          methodName,
+          started,
+          outcome,
+          true
+        )
     }
   }
 
@@ -793,8 +793,7 @@ export class PluginIPC {
    * Behaviour:
    *  - `options.timeoutMs` defaults to `config.defaultTimeout` (30s).
    *    Pass `0` or negative to disable. On expiry the call rejects
-   *    with `TimeoutError`; the handler keeps running in the
-   *    background (JS has no general way to cancel a promise).
+   *    with `TimeoutError` and aborts the cooperative handler signal.
    *  - `options.signal`, when aborted, rejects with `IPCAbortError`
    *    (name `"AbortError"`). The breaker is NOT charged a failure
    *    for aborts — the caller chose to bail.
@@ -826,6 +825,17 @@ export class PluginIPC {
           accessOptions
         )
       }
+      if (accessOptions.allowOptional) {
+        // A missing optional library has no registered contract. Never fall
+        // through to an unrelated same-name legacy endpoint.
+        assertLibraryAccess(callerId, targetPluginId, accessOptions)
+        if (!this.libraryContracts.has(targetPluginId))
+          throw new PluginLibraryError("unavailable", `Library ${targetPluginId} is unavailable`)
+        throw new PluginLibraryError(
+          "contract",
+          `Unknown library method ${targetPluginId}.${methodName}`
+        )
+      }
       return this.dispatchCall<T>(
         callerId,
         targetPluginId,
@@ -848,107 +858,160 @@ export class PluginIPC {
     execution: PersonalCredentialContext,
     accessOptions: LibraryAccessOptions = {}
   ): Promise<T> {
-    const declaredContract = this.libraryContracts.get(targetPluginId)!
-    const declaration = declaredContract.methods[methodName]
+    const contract = this.libraryContracts.get(targetPluginId)!
     const started = Date.now()
     let outcome: LibraryCallAudit["outcome"] = "failure"
     try {
-      if (options.signal?.aborted) throw new IPCAbortError()
-      const initial = assertLibraryAccess(callerId, targetPluginId, accessOptions)
-      const initialManifest = initial.caller.manifest
-      const initialVersion = initial.provider.manifest.version
-      const initialContract = this.libraryContracts.get(targetPluginId)
-      const guard = getPermissionGuard()
-      guard.require(callerId, "ipc:call", `library:${methodName}`)
-      guard.require(targetPluginId, "ipc:expose", `library:${methodName}`)
-      for (const principal of new Set([callerId, targetPluginId])) {
-        for (const permission of declaration.requiredPermissions) {
-          guard.require(principal, permission, `library:${methodName}`)
-        }
-      }
-      const input = cloneLibraryJson(args, this.config.maxMessageSize)
-      const invalid = validateLibraryValue(declaration.inputSchema, input)
-      if (invalid) throw new IPCSchemaError(targetPluginId, methodName, invalid)
-      const waking =
-        initial.provider.status === "suspended" &&
-        !this.exposedMethods.get(targetPluginId)?.has(methodName)
-      if (waking) await this.tryResumeSuspendedTarget(targetPluginId)
-      const current = assertLibraryAccess(callerId, targetPluginId, accessOptions)
-      const contract = this.libraryContracts.get(targetPluginId)
-      // Resume hydrates a new manifest and registers a fresh contract. Only that
-      // expected generation transition may proceed, with the same declaration.
-      if (
-        current.caller.manifest !== initialManifest ||
-        current.provider.manifest.version !== initialVersion ||
-        (!waking && contract !== initialContract) ||
-        JSON.stringify(contract?.methods[methodName]) !== JSON.stringify(declaration)
-      ) {
-        throw new PluginLibraryError("disposed", "Library or caller changed during wake-up")
-      }
-      if (options.signal?.aborted) throw new IPCAbortError()
-      const recheck = await authorizeLibraryAccess(
+      const prepared = await this.prepareLibraryCall(
+        contract,
         callerId,
         targetPluginId,
-        declaration.requiredPermissions,
-        `rpc:${methodName}`,
-        accessOptions
+        methodName,
+        args,
+        options,
+        accessOptions,
+        false
       )
-      recheck()
-      if (options.signal?.aborted) throw new IPCAbortError()
-      const method = this.exposedMethods.get(targetPluginId)?.get(methodName)
-      const checkLifetime = () => {
-        recheck()
-        getPermissionGuard().require(targetPluginId, "ipc:expose", `library:${methodName}`)
-        if (
-          !contract?.ready ||
-          this.libraryContracts.get(targetPluginId) !== contract ||
-          !method ||
-          this.exposedMethods.get(targetPluginId)?.get(methodName) !== method
-        ) {
-          throw new PluginLibraryError(
-            "unavailable",
-            `Library ${targetPluginId} is unavailable or changed`
-          )
-        }
-      }
-      checkLifetime()
+      prepared.checkLifetime()
       const result = await this.dispatchCall<T>(
         callerId,
         targetPluginId,
         methodName,
-        input,
+        prepared.input,
         options,
         execution,
         (value) => {
-          checkLifetime()
-          const output = cloneLibraryJson(value, this.config.maxMessageSize)
-          const violation = validateLibraryValue(declaration.outputSchema, output)
-          if (violation)
-            throw new PluginLibraryError(
-              "contract",
-              `Library output schema violation for ${targetPluginId}.${methodName}: ${violation}`
-            )
-          return output as T
+          prepared.checkLifetime()
+          return prepared.validateOutput(value) as T
         },
         accessOptions
       )
-      checkLifetime()
+      prepared.checkLifetime()
       outcome = "success"
       return result
     } finally {
-      this.libraryAudit.push({
+      this.recordLibraryCall(
+        contract,
         callerId,
-        providerId: targetPluginId,
-        method: methodName,
-        version: declaredContract.version,
-        risk: declaration.risk,
+        targetPluginId,
+        methodName,
+        started,
         outcome,
-        durationMs: Date.now() - started,
-        timestamp: started,
-      })
-      if (this.libraryAudit.length > this.maxHistory)
-        this.libraryAudit.splice(0, this.libraryAudit.length - this.maxHistory)
+        false
+      )
     }
+  }
+
+  private async prepareLibraryCall(
+    declaredContract: LibraryContract,
+    callerId: string,
+    targetPluginId: string,
+    methodName: string,
+    args: unknown[],
+    options: PluginIPCCallOptions,
+    accessOptions: LibraryAccessOptions,
+    streaming: boolean
+  ) {
+    if (options.signal?.aborted) throw new IPCAbortError()
+    const declaration = declaredContract.methods[methodName]
+    const validators = declaredContract.validators.get(methodName)!
+    const initial = assertLibraryAccess(callerId, targetPluginId, accessOptions)
+    const initialManifest = initial.caller.manifest
+    const initialVersion = initial.provider.manifest.version
+    const guard = getPermissionGuard()
+    guard.require(callerId, "ipc:call", `library:${methodName}`)
+    guard.require(targetPluginId, "ipc:expose", `library:${methodName}`)
+    for (const principal of new Set([callerId, targetPluginId])) {
+      for (const permission of declaration.requiredPermissions) {
+        guard.require(principal, permission, `library:${methodName}`)
+      }
+    }
+    const input = cloneLibraryJson(args, this.config.maxMessageSize)
+    const invalid = validators.input(input)
+    if (invalid) throw new IPCSchemaError(targetPluginId, methodName, invalid)
+    const endpoints = streaming ? this.exposedStreams : this.exposedMethods
+    let contract = declaredContract
+    if (
+      initial.provider.status === "suspended" &&
+      !endpoints.get(targetPluginId)?.has(methodName)
+    ) {
+      await this.tryResumeSuspendedTarget(targetPluginId)
+      const current = assertLibraryAccess(callerId, targetPluginId, accessOptions)
+      const resumed = this.libraryContracts.get(targetPluginId)
+      // A suspended provider may hydrate a fresh manifest. Only its original
+      // version and declaration can satisfy the in-flight call.
+      if (
+        !resumed ||
+        current.caller.manifest !== initialManifest ||
+        current.provider.manifest.version !== initialVersion ||
+        JSON.stringify(resumed.methods[methodName]) !== JSON.stringify(declaration)
+      ) {
+        throw new PluginLibraryError("disposed", "Library or caller changed during wake-up")
+      }
+      contract = resumed
+    }
+    if (options.signal?.aborted) throw new IPCAbortError()
+    const method = endpoints.get(targetPluginId)?.get(methodName)
+    if (!method || !contract.ready) {
+      throw new PluginLibraryError("unavailable", `Library ${targetPluginId} is unavailable`)
+    }
+    const recheck = await authorizeLibraryAccess(
+      callerId,
+      targetPluginId,
+      declaration.requiredPermissions,
+      `${streaming ? "stream" : "rpc"}:${methodName}`,
+      accessOptions
+    )
+    const checkLifetime = () => {
+      if (options.signal?.aborted) throw new IPCAbortError()
+      recheck()
+      getPermissionGuard().require(targetPluginId, "ipc:expose", `library:${methodName}`)
+      if (
+        !contract.ready ||
+        this.libraryContracts.get(targetPluginId) !== contract ||
+        endpoints.get(targetPluginId)?.get(methodName) !== method
+      ) {
+        throw new PluginLibraryError(
+          "unavailable",
+          `Library ${targetPluginId} is unavailable or changed`
+        )
+      }
+    }
+    const validateOutput = (value: unknown) => {
+      const output = cloneLibraryJson(value, this.config.maxMessageSize)
+      const violation = validators.output(output)
+      if (violation)
+        throw new PluginLibraryError(
+          "contract",
+          `Library ${streaming ? "stream chunk" : "output"} schema violation for ${targetPluginId}.${methodName}: ${violation}`
+        )
+      return output
+    }
+    return { input, checkLifetime, validateOutput }
+  }
+
+  private recordLibraryCall(
+    contract: LibraryContract,
+    callerId: string,
+    providerId: string,
+    method: string,
+    timestamp: number,
+    outcome: LibraryCallAudit["outcome"],
+    streaming: boolean
+  ) {
+    this.libraryAudit.push({
+      callerId,
+      providerId,
+      method,
+      version: contract.version,
+      risk: contract.methods[method].risk,
+      outcome,
+      durationMs: Date.now() - timestamp,
+      timestamp,
+      ...(streaming ? { streaming: true as const } : {}),
+    })
+    if (this.libraryAudit.length > this.maxHistory)
+      this.libraryAudit.splice(0, this.libraryAudit.length - this.maxHistory)
   }
 
   getLibraryCallHistory(): LibraryCallAudit[] {
@@ -1006,7 +1069,7 @@ export class PluginIPC {
     // enforce. call() is the primary RPC verb and previously bypassed the cap,
     // so an oversized payload could flood a remote handler. Runs before the
     // breaker (a bad-size call never charges the endpoint a failure).
-    this.validateMessage(args)
+    if (!validateResult) this.validateMessage(args)
 
     const breaker = this.getBreaker(targetPluginId, methodName)
     if (!breaker.canPass()) {
@@ -1027,13 +1090,17 @@ export class PluginIPC {
     )
 
     const timeoutMs = options.timeoutMs ?? this.config.defaultTimeout
-    const label = `ipc.call:${targetPluginId}.${methodName}`
+    const deadline = rpcDeadline(
+      options.signal,
+      timeoutMs,
+      `ipc.call:${targetPluginId}.${methodName}`
+    )
 
     const handlerPromise = (async () => {
       let result: unknown
       try {
         result = await withPluginExecutionContext(targetPluginId, execution, () =>
-          withIpcCallContext({ callerId, signal: options.signal }, () => method.handler(...args))
+          withIpcCallContext({ callerId, signal: deadline.signal }, () => method.handler(...args))
         )
       } catch (error) {
         throw new Error(
@@ -1045,20 +1112,8 @@ export class PluginIPC {
       return validateResult ? validateResult(result) : (result as T)
     })()
 
-    let abortListener: (() => void) | null = null
-    const abortPromise = options.signal
-      ? new Promise<never>((_, reject) => {
-          abortListener = () => reject(new IPCAbortError())
-          options.signal!.addEventListener("abort", abortListener, { once: true })
-        })
-      : null
-
-    const raced = abortPromise
-      ? Promise.race([withTimeout(handlerPromise, timeoutMs, label), abortPromise])
-      : withTimeout(handlerPromise, timeoutMs, label)
-
     try {
-      const result = await raced
+      const result = await deadline.wait(handlerPromise)
       breaker.recordSuccess()
       this.maybeRecordBreakerTransition(targetPluginId, methodName, breaker)
       return result
@@ -1073,9 +1128,7 @@ export class PluginIPC {
       this.maybeRecordBreakerTransition(targetPluginId, methodName, breaker)
       throw error
     } finally {
-      if (options.signal && abortListener) {
-        options.signal.removeEventListener("abort", abortListener)
-      }
+      deadline.dispose()
     }
   }
 
@@ -1090,7 +1143,7 @@ export class PluginIPC {
    */
   /** ACL check for one exposed method. The owner can always call itself. */
   private callerAllowed(
-    method: ExposedMethod,
+    method: ExposedMethod | ExposedStream,
     callerId: string,
     accessOptions: LibraryAccessOptions = {}
   ): boolean {
@@ -1211,51 +1264,65 @@ export class PluginIPC {
   }
 
   getExposedMethods(pluginId: string, callerId?: string): string[] {
-    const methodMap = this.exposedMethods.get(pluginId)
-    if (!methodMap) return []
-    return Array.from(methodMap.values())
-      .filter((m) => callerId === undefined || this.callerAllowed(m, callerId))
-      .map((m) => m.name)
+    return [...new Set(this.visibleEndpoints(pluginId, callerId).map((m) => m.name))]
   }
 
   getAllExposedMethods(): Map<string, string[]> {
     const result = new Map<string, string[]>()
-    for (const [pluginId, methodMap] of this.exposedMethods.entries()) {
-      result.set(pluginId, Array.from(methodMap.keys()))
+    for (const pluginId of new Set([
+      ...this.exposedMethods.keys(),
+      ...this.exposedStreams.keys(),
+    ])) {
+      result.set(pluginId, this.getExposedMethods(pluginId))
     }
     return result
+  }
+
+  private visibleEndpoints(
+    pluginId: string,
+    callerId?: string,
+    accessOptions?: LibraryAccessOptions
+  ) {
+    const endpoints = [
+      ...(this.exposedMethods.get(pluginId)?.values() ?? []),
+      ...(this.exposedStreams.get(pluginId)?.values() ?? []),
+    ]
+    return callerId === undefined
+      ? endpoints
+      : endpoints.filter((entry) => this.callerAllowed(entry, callerId, accessOptions))
   }
 
   /**
    * Service discovery: describe a plugin's exposed methods (name + description
    * + arg schema), without leaking the handler functions. Powers both
-   * `ctx.ipc.describeExposedMethods` and the messaging diagnostics UI.
+   * `ctx.events.ipc` and `ctx.services` discovery and the messaging diagnostics UI.
    */
-  describeExposedMethods(pluginId: string, callerId?: string): IpcExposedMethodInfo[] {
-    const methodMap = this.exposedMethods.get(pluginId)
-    if (!methodMap) return []
-    return Array.from(methodMap.values())
-      .filter((m) => callerId === undefined || this.callerAllowed(m, callerId))
-      .map((m) => ({
-        name: m.name,
-        description: m.description,
-        schema: m.schema,
-        ...(m.library
-          ? {
-              library: cloneLibraryJson(
-                {
-                  version: this.libraryContracts.get(pluginId)!.version,
-                  description: m.library.description,
-                  inputSchema: m.library.inputSchema,
-                  outputSchema: m.library.outputSchema,
-                  risk: m.library.risk,
-                  requiredPermissions: m.library.requiredPermissions,
-                },
-                this.config.maxMessageSize
-              ),
-            }
-          : {}),
-      }))
+  describeExposedMethods(
+    pluginId: string,
+    callerId?: string,
+    accessOptions?: LibraryAccessOptions
+  ): IpcExposedMethodInfo[] {
+    return this.visibleEndpoints(pluginId, callerId, accessOptions).map((m) => ({
+      name: m.name,
+      ...("streaming" in m ? { streaming: true as const } : {}),
+      description: m.description,
+      schema: m.schema,
+      ...(m.library
+        ? {
+            library: cloneLibraryJson(
+              {
+                version: this.libraryContracts.get(pluginId)!.version,
+                description: m.library.description,
+                inputSchema: m.library.inputSchema,
+                outputSchema: m.library.outputSchema,
+                risk: m.library.risk,
+                requiredPermissions: m.library.requiredPermissions,
+              },
+              this.config.maxMessageSize
+            ),
+          }
+        : {}),
+    }))
   }
 
   // ===========================================================================

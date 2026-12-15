@@ -1,6 +1,21 @@
 import { PluginDisposableScope, withPluginDisposableScope } from "./disposable-scope"
 
 describe("PluginDisposableScope", () => {
+  it("detaches settled child scopes but keeps failed children for retry", async () => {
+    const root = new PluginDisposableScope("example")
+    const old = root.createChildScope("old")
+    await old.dispose()
+    const inspect = jest.spyOn(old, "getDiagnostics")
+    const retry = jest.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValue(undefined)
+    const failed = root.createChildScope("failed")
+    failed.track(retry, "pending")
+    await failed.dispose()
+    expect(root.getDiagnostics().failed).toBe(1)
+    expect(inspect).not.toHaveBeenCalled()
+    await root.dispose()
+    expect(retry).toHaveBeenCalledTimes(2)
+  })
+
   it("rolls back in reverse order, once", async () => {
     const calls: string[] = []
     const scope = new PluginDisposableScope("example")

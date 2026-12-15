@@ -14,7 +14,7 @@
  *  - pluginDexieMeta is the source of truth for which tables are registered.
  */
 
-import type Dexie from "dexie"
+import Dexie from "dexie"
 import type { PluginManifestDexieBlock } from "@/types/plugin"
 import { createMutex } from "@cognia/primitives"
 import { toNamespacedTableName, MAX_TABLES_PER_PLUGIN } from "./namespace"
@@ -147,10 +147,9 @@ export async function applyPluginTables(
 
     if (existing) {
       const existingSet = new Set(existing.tableNames)
-      const newSet = new Set(namespacedNames)
-      const setsEqual =
-        existingSet.size === newSet.size && [...existingSet].every((n) => newSet.has(n))
-      if (setsEqual && existing.schemaFingerprint === fingerprint) {
+      // The inventory also owns retired stores until explicit purge.
+      const allRegistered = namespacedNames.every((name) => existingSet.has(name))
+      if (allRegistered && existing.schemaFingerprint === fingerprint) {
         // Defense in depth: the meta says these tables are registered, but the
         // live schema can drift away from it. `new CogniaDB(...)` re-declares
         // only the static core schema, so on a fresh process the namespaced
@@ -182,7 +181,7 @@ export async function applyPluginTables(
         ? { appliedMigrationVersion: currentVersion }
         : {}),
       pluginId,
-      tableNames: namespacedNames,
+      tableNames: [...new Set([...(existing?.tableNames ?? []), ...namespacedNames])],
       schemaFingerprint: fingerprint,
       dexieVersion: nextVersion,
       appliedAt: Date.now(),
@@ -221,6 +220,8 @@ export async function restorePluginTables(
     installedVersions?: ReadonlyMap<string, number>
     registerMissing?: boolean
     requiredStoreNames?: readonly string[]
+    /** Core stores explicitly retired by this build's static schema. */
+    retiredStoreNames?: readonly string[]
     recreateDatabase?: () => Dexie
     /**
      * Floor for the version this consolidated declaration lands on.
@@ -249,7 +250,12 @@ export async function restorePluginTables(
   return runSchemaMutationExclusive(dbName, async () => {
     const db = resolveDb(dbSource)
     const metas = await getAllPluginDexiaMeta()
-    if (metas.length === 0 && !options.registerMissing && !options.requiredStoreNames?.length)
+    if (
+      metas.length === 0 &&
+      !options.registerMissing &&
+      !options.requiredStoreNames?.length &&
+      !options.retiredStoreNames?.length
+    )
       return []
     const metaByPluginId = new Map(metas.map((meta) => [meta.pluginId, meta]))
 
@@ -261,8 +267,9 @@ export async function restorePluginTables(
     if (!db.isOpen()) await db.open()
     const liveTables = new Set(db.tables.map((t) => t.name))
     const physicalStores = new Set(Array.from(db.backendDB().objectStoreNames))
+    const retired = new Set(options.retiredStoreNames?.filter((name) => physicalStores.has(name)))
     const patch: Record<string, string> = {}
-    // Whether any declared store must actually be CREATED (absent physically).
+    // Physical additions and explicit removals both require a version upgrade.
     // This includes static core stores, not only the plugin patch below. Plugin
     // mutations can advance the physical database beyond a later build's core
     // migration number; that build then exposes the new core table in
@@ -270,11 +277,13 @@ export async function restorePluginTables(
     // Re-declaring plugin stores at the existing native version in that state
     // triggers Dexie's implicit SchemaDiff bump, which can wedge WKWebView.
     // Force one explicit next-version upgrade so both core and plugin schemas
-    // are materialized atomically. If every declared store already exists we
-    // still adopt in place, avoiding one version of drift per normal boot.
-    let requiresCreate = [...liveTables, ...(options.requiredStoreNames ?? [])].some(
-      (name) => !physicalStores.has(name)
-    )
+    // are materialized atomically. Unchanged stores are still adopted in
+    // place, avoiding one version of drift per normal boot.
+    let requiresUpgrade =
+      retired.size > 0 ||
+      [...liveTables, ...(options.requiredStoreNames ?? [])].some(
+        (name) => !physicalStores.has(name)
+      )
 
     const candidates = options.registerMissing
       ? manifestDexie.entries()
@@ -306,16 +315,12 @@ export async function restorePluginTables(
       const fingerprint = await schemaFingerprint(dexieBlock)
       const schemaChanged = existingMeta?.schemaFingerprint !== fingerprint
       const existingNames = new Set(existingMeta?.tableNames ?? [])
-      if (
-        schemaChanged ||
-        existingNames.size !== tableNames.length ||
-        tableNames.some((name) => !existingNames.has(name))
-      ) {
+      if (schemaChanged || tableNames.some((name) => !existingNames.has(name))) {
         registrations.push({
           ...existingMeta,
           ...(appliedMigrationVersion !== undefined ? { appliedMigrationVersion } : {}),
           pluginId,
-          tableNames,
+          tableNames: [...new Set([...existingNames, ...tableNames])],
           schemaFingerprint: fingerprint,
           dexieVersion: db.verno,
           appliedAt: Date.now(),
@@ -325,17 +330,17 @@ export async function restorePluginTables(
         const nsName = toNamespacedTableName(pluginId, t.name)
         if (liveTables.has(nsName) && !schemaChanged) continue
         patch[nsName] = t.schema
-        if (!physicalStores.has(nsName)) requiresCreate = true
+        if (!physicalStores.has(nsName)) requiresUpgrade = true
       }
       // A changed declaration needs a real upgrade: adopting at the existing
       // version lets Dexie's SchemaDiff add indexes, but never remove them.
-      if (existingMeta && schemaChanged) requiresCreate = true
+      if (existingMeta && schemaChanged) requiresUpgrade = true
     }
 
     const restored = Object.keys(patch)
     // A skipped core store still requires an explicit bump when no plugin
     // contributes a patch (for example after all table-owning plugins were removed).
-    if (restored.length === 0 && !requiresCreate) {
+    if (restored.length === 0 && !requiresUpgrade) {
       for (const registration of registrations) {
         await putPluginDexiaMeta({
           ...registration,
@@ -352,9 +357,35 @@ export async function restorePluginTables(
     // transaction. A genuinely-missing store still forces a clean explicit bump.
     const nativeVerno = Math.round(db.backendDB().version / 10)
     const targetVersion = Math.max(
-      requiresCreate ? await nextSchemaVersion(db) : Math.max(db.verno, nativeVerno),
+      requiresUpgrade ? await nextSchemaVersion(db) : Math.max(db.verno, nativeVerno),
       options.minimumVersion ?? 0
     )
+    // Dexie's upgrade removes every store omitted from its declaration. A
+    // schema-less read recovers the exact key/index specs of physical stores
+    // we must keep, even if their plugin isn't installed on this boot.
+    const retained: Record<string, string> = {}
+    if (retired.size) {
+      const known = new Set([
+        ...liveTables,
+        ...(options.requiredStoreNames ?? []),
+        ...restored,
+        ...retired,
+        "$meta",
+      ])
+      const unknown = [...physicalStores].filter((name) => !known.has(name))
+      if (unknown.length) {
+        const physical = new Dexie(db.name)
+        try {
+          await physical.open()
+          for (const name of unknown) {
+            const { primKey, indexes } = physical.table(name).schema
+            retained[name] = [primKey.src, ...indexes.map((index) => index.src)].join(", ")
+          }
+        } finally {
+          physical.close()
+        }
+      }
+    }
     db.close()
     // Boot-time repairs use a fresh, unopened CogniaDB. Declaring the complete
     // repaired schema before that instance's first open avoids WKWebView's
@@ -364,7 +395,10 @@ export async function restorePluginTables(
     if (targetDb.name !== db.name) {
       throw new Error(`Schema repair database changed (${db.name} → ${targetDb.name})`)
     }
-    targetDb.version(targetVersion).stores(patch)
+    if (Object.keys(retained).length) targetDb.version(targetDb.verno).stores(retained)
+    targetDb
+      .version(targetVersion)
+      .stores({ ...patch, ...Object.fromEntries([...retired].map((name) => [name, null])) })
     await targetDb.open()
     for (const registration of registrations) {
       await putPluginDexiaMeta({

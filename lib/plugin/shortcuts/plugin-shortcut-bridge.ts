@@ -27,6 +27,7 @@ import { executeCommand, registerCommand } from "@/lib/plugin/commands/registry"
 import { useShortcutStore } from "@/lib/shortcuts/registry"
 import { normalizeKeyCombo, parseKeyEvent } from "@/lib/shortcuts/utils"
 import { recordSilentFailure } from "@/lib/plugin/contracts/diagnostics-store"
+import { evaluateContextWhen } from "@/lib/plugin/context-keys/context-key-store"
 import {
   getReservedPluginKeyOwner,
   rememberReservedPluginKey,
@@ -55,6 +56,7 @@ interface PluginShortcutBinding {
   /** True when the chord made it onto the OS rail (desktop only). */
   desktopBound: boolean
   preventDefault: boolean
+  when?: string
   disposeCommand?: () => void
 }
 
@@ -86,13 +88,29 @@ const ownershipScope = Symbol("plugin-shortcuts")
 
 let keydownListener: ((e: KeyboardEvent) => void) | null = null
 
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false
+  const el = target as {
+    tagName?: string
+    isContentEditable?: boolean
+    getAttribute?: (name: string) => string | null
+  }
+  if (el.isContentEditable) return true
+  const contentEditable = el.getAttribute?.("contenteditable")
+  if (contentEditable === "" || contentEditable === "true") return true
+  const tag = el.tagName?.toUpperCase()
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
+}
+
 function ensureBrowserListener(): void {
   if (keydownListener || typeof window === "undefined") return
   keydownListener = (e: KeyboardEvent) => {
+    if (isEditableKeyboardTarget(e.target)) return
     const chord = normalizeKeyCombo(parseKeyEvent(e))
     const hits = browserBindings.get(chord)
     if (!hits || hits.size === 0) return
     for (const binding of hits) {
+      if (binding.when && !evaluateContextWhen(binding.when)) continue
       if (binding.preventDefault) e.preventDefault()
       executeCommand(binding.commandId).catch((err) => {
         loggers.plugin.warn("plugin shortcut dispatch failed", {
@@ -151,6 +169,7 @@ async function bindPluginShortcutInner(args: BindPluginShortcutArgs): Promise<()
     ownsCommand: !args.existingCommandId,
     desktopBound: false,
     preventDefault: args.options?.preventDefault ?? true,
+    when: args.options?.when,
   }
 
   let owned = bindingsByPlugin.get(args.pluginId)
@@ -301,6 +320,33 @@ export function unbindAllPluginShortcuts(pluginId: string): number {
 /** Chords currently registered by `pluginId` (for ctx.shortcuts.getRegistered). */
 export function listPluginShortcuts(pluginId: string): string[] {
   return [...(bindingsByPlugin.get(pluginId) ?? [])].map((b) => b.chord)
+}
+
+/**
+ * True when `chord` is not currently bound by any plugin, reserved by a paused
+ * plugin owner, or bound in the host `useShortcutStore`.
+ */
+export function isPluginShortcutAvailable(chord: string): boolean {
+  const normalized = normalizeKeyCombo(chord)
+  if (!normalized) return false
+  if (getReservedPluginKeyOwner(ownershipScope, normalized)) return false
+  const browserHits = browserBindings.get(normalized)
+  if (browserHits && browserHits.size > 0) return false
+  for (const binding of desktopBindings.values()) {
+    if (binding.chord === normalized) return false
+  }
+  for (const set of bindingsByPlugin.values()) {
+    for (const binding of set) {
+      if (binding.chord === normalized) return false
+    }
+  }
+  const hostBindings = useShortcutStore.getState?.()?.bindings
+  if (hostBindings) {
+    for (const boundChord of Object.values(hostBindings)) {
+      if (boundChord && normalizeKeyCombo(boundChord) === normalized) return false
+    }
+  }
+  return true
 }
 
 /** Test-only escape hatch. */

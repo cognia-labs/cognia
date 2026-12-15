@@ -1,5 +1,5 @@
 import Dexie from "dexie"
-import { getDb } from "./schema"
+import { getDb, whenSeeded } from "./schema"
 import {
   createDbTestFixture,
   createRecreatedDbTestFixture,
@@ -52,6 +52,107 @@ describe("createDbTestFixture", () => {
     expect(await getDb().skills.count()).toBe(seededSkillCount)
     expect(await getDb().table("settings").get("leaked-setting")).toBeUndefined()
     await fixture.dispose()
+  })
+
+  it("skips empty stores but still clears writes made outside Dexie", async () => {
+    const fixture = createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const db = getDb()
+    const clear = jest.spyOn(IDBObjectStore.prototype, "clear")
+    try {
+      await fixture.restore()
+      expect(clear).not.toHaveBeenCalled()
+
+      await db.transaction("rw", db.settings, (tx) => {
+        tx.idbtrans.objectStore("settings").put({ id: "raw-write" })
+      })
+      expect(await db.settings.count()).toBe(1)
+      await fixture.restore()
+      expect(clear).toHaveBeenCalledTimes(1)
+      expect(await db.settings.count()).toBe(0)
+    } finally {
+      clear.mockRestore()
+      await fixture.dispose()
+    }
+  })
+
+  it("checks only writable stores, including writes from another connection", async () => {
+    const original = IDBTransaction.prototype.objectStore
+    const fixture = createDbTestFixture()
+    await fixture.initialize()
+    const db = getDb()
+    const count = jest.spyOn(IDBObjectStore.prototype, "count")
+    try {
+      const skills = await db.skills.toArray()
+      const second = new Dexie(db.name)
+      try {
+        await second.open()
+        await second.table("settings").put({ id: "another-writer" })
+      } finally {
+        second.close()
+      }
+      count.mockClear()
+      await fixture.restore()
+      expect(count.mock.contexts.map((store) => store.name)).toEqual(["settings"])
+      expect(await db.table("settings").get("another-writer")).toBeUndefined()
+      expect(await db.skills.toArray()).toEqual(skills)
+      await db.skills.clear()
+      await fixture.restore()
+      expect(await db.skills.toArray()).toEqual(skills)
+    } finally {
+      count.mockRestore()
+      await fixture.dispose()
+    }
+    expect(IDBTransaction.prototype.objectStore).toBe(original)
+  })
+
+  it("falls back to all stores after the connection is closed", async () => {
+    const fixture = createDbTestFixture()
+    await fixture.initialize()
+    const db = getDb()
+    const count = jest.spyOn(IDBObjectStore.prototype, "count")
+    try {
+      await db.table("settings").put({ id: "closed-write" })
+      db.close()
+      await fixture.restore()
+      expect(count).toHaveBeenCalledTimes(db.tables.length)
+      expect(await db.table("settings").get("closed-write")).toBeUndefined()
+    } finally {
+      count.mockRestore()
+      await fixture.dispose()
+    }
+  })
+
+  it("restores while application timers are fake and IndexedDB scheduling stays real", async () => {
+    const fixture = createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
+    try {
+      await getDb().table("settings").put({ id: "timer-write" })
+      await fixture.restore()
+      expect(await getDb().settings.count()).toBe(0)
+    } finally {
+      jest.useRealTimers()
+      await fixture.dispose()
+    }
+  })
+
+  it("waits for callbacks that first access another store during restore", async () => {
+    const fixture = createDbTestFixture()
+    await fixture.initialize()
+    try {
+      const tx = getDb().backendDB().transaction(["skills", "settings"], "readwrite")
+      const read = tx.objectStore("skills").getKey("fixture-probe")
+      const committed = new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve()
+        tx.onabort = () => reject(tx.error)
+      })
+      read.onsuccess = () => tx.objectStore("settings").put({ id: "late-writer" })
+      await Promise.all([fixture.restore(), committed])
+      expect(await getDb().table("settings").get("late-writer")).toBeUndefined()
+    } finally {
+      await fixture.dispose()
+    }
   })
 
   // Dexie keeps a liveQuery's cached result for 3s after its last subscriber
@@ -108,6 +209,29 @@ describe("createDbTestFixture", () => {
 
     expect(cleanup).toHaveBeenCalledTimes(1)
     await fixture.dispose()
+  })
+
+  it("discards the database if a native store count is aborted", async () => {
+    const fixture = createDbTestFixture()
+    await fixture.initialize()
+    const name = getDb().name
+    await getDb().table("settings").put({ id: "pending-reset" })
+    const count = IDBObjectStore.prototype.count
+    const probe = jest.spyOn(IDBObjectStore.prototype, "count").mockImplementationOnce(function (
+      this: IDBObjectStore
+    ) {
+      const request = count.call(this)
+      queueMicrotask(() => this.transaction.abort())
+      return request
+    })
+    try {
+      await expect(fixture.restore()).rejects.toMatchObject({ name: "AbortError" })
+      await expect(fixture.restore()).rejects.toThrow("cannot recover after a failed restore")
+      expect((await indexedDB.databases()).some((db) => db.name === name)).toBe(false)
+    } finally {
+      probe.mockRestore()
+      await fixture.dispose()
+    }
   })
 
   it("poisons the fixture and deletes the database after a restore transaction fails", async () => {
@@ -202,10 +326,15 @@ describe("createDbTestFixture", () => {
   it("supports an entirely empty baseline", async () => {
     const fixture = createDbTestFixture({ seeded: false })
     await fixture.initialize()
-
-    expect(await getDb().skills.count()).toBe(0)
-
-    await fixture.dispose()
+    try {
+      await whenSeeded()
+      expect(await getDb().skills.count()).toBe(0)
+      await fixture.restore()
+      await whenSeeded()
+      expect(await getDb().skills.count()).toBe(0)
+    } finally {
+      await fixture.dispose()
+    }
   })
 
   it("cleans up the runtime when initialization rejects an unknown table", async () => {
@@ -270,6 +399,20 @@ describe("createDbTestFixture", () => {
 })
 
 describe("createRecreatedDbTestFixture", () => {
+  it("requires initialization and deletes the default database once per restore", async () => {
+    const fixture = createRecreatedDbTestFixture({ seeded: false })
+    await expect(fixture.restore()).rejects.toThrow("initialized before restore")
+    await fixture.initialize()
+    const deletion = jest.spyOn(Dexie.prototype, "delete")
+    try {
+      await fixture.restore()
+      expect(deletion).toHaveBeenCalledTimes(1)
+    } finally {
+      deletion.mockRestore()
+      await fixture.dispose()
+    }
+  })
+
   it("resets generated keys and drains registered cleanup before reopening", async () => {
     const fixture = createRecreatedDbTestFixture({ seeded: false })
     await fixture.initialize()

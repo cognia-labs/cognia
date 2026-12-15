@@ -58,7 +58,52 @@ const table = {
     return { unsubscribe: (f: (pk: unknown, row: unknown) => void) => creatingHooks.delete(f) }
   },
 }
-jest.mock("@/lib/db/schema", () => ({ getDb: () => ({ subscriptionUsage: table }) }))
+const limitsRows = [
+  {
+    localId: 11,
+    provider: "cognia-kimi-subscription:kimi-code",
+    accountId: "k1",
+    fetchedAt: 500,
+    meters: [{ id: "plan", kind: "window", usedPct: 40, status: "ok" }],
+  },
+  {
+    localId: 10,
+    provider: "codex",
+    accountId: "c1",
+    fetchedAt: 400,
+    meters: [{ id: "session", kind: "window", usedPct: 20, status: "ok" }],
+  },
+]
+const limitsCreatingHooks = new Set<(pk: unknown, row: unknown) => void>()
+const limitsTable = {
+  orderBy: () => ({
+    reverse: () => ({
+      toArray: async () => limitsRows,
+    }),
+  }),
+  hook: (type: string, fn?: (pk: unknown, row: unknown) => void) => {
+    if (type === "creating" && fn) {
+      limitsCreatingHooks.add(fn)
+      return fn
+    }
+    return {
+      unsubscribe: (f: (pk: unknown, row: unknown) => void) => limitsCreatingHooks.delete(f),
+    }
+  },
+}
+let activeLocalAccountId: string | null = "local-1"
+let activeDb = { subscriptionUsage: table, providerLimits: limitsTable }
+const accountListeners = new Set<(state: { unlockedAccountId: string | null }) => void>()
+jest.mock("@/lib/db/schema", () => ({ getDb: () => activeDb }))
+jest.mock("@/stores/account/account-store", () => ({
+  useAccountStore: {
+    getState: () => ({ unlockedAccountId: activeLocalAccountId }),
+    subscribe: (fn: (state: { unlockedAccountId: string | null }) => void) => {
+      accountListeners.add(fn)
+      return () => accountListeners.delete(fn)
+    },
+  },
+}))
 
 const customProviders: unknown[] = []
 jest.mock("@/stores/settings/settings-store", () => ({
@@ -74,6 +119,9 @@ describe("createSubscriptionAPI", () => {
     jest.clearAllMocks()
     customProviders.length = 0
     creatingHooks.clear()
+    limitsCreatingHooks.clear()
+    activeLocalAccountId = "local-1"
+    activeDb = { subscriptionUsage: table, providerLimits: limitsTable }
     resetPermissionGuard()
     guard = getPermissionGuard()
   })
@@ -83,6 +131,8 @@ describe("createSubscriptionAPI", () => {
     const api = createSubscriptionAPI(PLUGIN)
     expect(() => api.listAccounts("anthropic")).toThrow(PermissionError)
     expect(() => api.getUsage()).toThrow(PermissionError)
+    expect(() => api.getLimits("codex")).toThrow(PermissionError)
+    expect(() => api.onLimitsUpdate(jest.fn())).toThrow(PermissionError)
   })
 
   describe("granted", () => {
@@ -175,6 +225,70 @@ describe("createSubscriptionAPI", () => {
       expect(handler.mock.calls[0][0]).not.toHaveProperty("rawHeaders")
       dispose()
       expect(creatingHooks.size).toBe(0)
+    })
+
+    it("getLimits returns the latest sanitized snapshot for a provider and respects account scope", async () => {
+      const api = createSubscriptionAPI(PLUGIN)
+      const limits = await api.getLimits("cognia-kimi-subscription:kimi-code", "k1")
+      expect(limits).toMatchObject({
+        provider: "cognia-kimi-subscription:kimi-code",
+        accountId: "k1",
+        fetchedAt: 500,
+      })
+      expect(limits).not.toHaveProperty("localId")
+      expect(await api.getLimits("cognia-kimi-subscription:kimi-code", "other")).toBeNull()
+    })
+
+    it("onLimitsUpdate deep-clones snapshots and attaches cleanly after deferred unlock", () => {
+      const api = createSubscriptionAPI(PLUGIN)
+      const handler = jest.fn((snap: { meters: Array<{ usedPct: number | null }> }) => {
+        if (snap.meters[0]) snap.meters[0].usedPct = 999
+      })
+      const dispose = api.onLimitsUpdate(handler)
+      expect(limitsCreatingHooks.size).toBe(1)
+
+      const liveRow = {
+        localId: 99,
+        provider: "codex",
+        accountId: "c1",
+        fetchedAt: 600,
+        meters: [{ id: "session", kind: "window" as const, usedPct: 12, status: "ok" as const }],
+      }
+      for (const fn of limitsCreatingHooks) fn("pk", liveRow)
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(handler.mock.calls[0][0]).not.toHaveProperty("localId")
+      // Deep clone prevents plugin listener mutations from corrupting live Dexie row.
+      expect(liveRow.meters[0].usedPct).toBe(12)
+
+      // Switching local accounts must silence the previous account's listener.
+      activeLocalAccountId = "local-2"
+      for (const fn of limitsCreatingHooks) {
+        fn("pk", {
+          localId: 100,
+          provider: "codex",
+          accountId: "c2",
+          fetchedAt: 700,
+          meters: [],
+        })
+      }
+      expect(handler).toHaveBeenCalledTimes(1)
+      dispose()
+      expect(limitsCreatingHooks.size).toBe(0)
+
+      // Pre-unlock registration defers attachment until the first account unlocks.
+      activeLocalAccountId = null
+      const deferredHandler = jest.fn()
+      const disposeDeferred = api.onLimitsUpdate(deferredHandler)
+      expect(limitsCreatingHooks.size).toBe(0)
+      activeLocalAccountId = "local-3"
+      for (const fn of [...accountListeners]) fn({ unlockedAccountId: "local-3" })
+      expect(limitsCreatingHooks.size).toBe(1)
+      for (const fn of limitsCreatingHooks) {
+        fn("pk", { localId: 101, provider: "codex", accountId: "c3", fetchedAt: 800, meters: [] })
+      }
+      expect(deferredHandler).toHaveBeenCalledTimes(1)
+      disposeDeferred()
+      expect(limitsCreatingHooks.size).toBe(0)
     })
   })
 })

@@ -9,13 +9,26 @@ import {
   type PluginModalAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/modal-api"
 import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
+import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 
-/** Host callback policy stays outside the portable plugin contract. */
+/** Host callback policy & `extension:ui` permission enforcement stay outside the portable contract. */
 export function createModalAPI(pluginId: string): PluginModalAPI {
-  const api = createPortableModalAPI(pluginId)
-  return {
-    ...api,
+  const portable = createPortableModalAPI(pluginId)
+  const api: PluginModalAPI = {
+    ...portable,
     openModal: (component, args, options) =>
-      api.openModal(markPluginSynchronousRenderer(pluginId, component), args, options),
+      portable.openModal(markPluginSynchronousRenderer(pluginId, component), args, options),
   }
+  return createGuardedAPI(
+    pluginId,
+    api,
+    {
+      openModal: "extension:ui",
+      openById: "extension:ui",
+      closeAll: "extension:ui",
+    },
+    {
+      consentExempt: ["openModal", "openById", "closeAll"],
+    }
+  )
 }

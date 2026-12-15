@@ -52,6 +52,24 @@ describe("evaluateWhenExpr", () => {
     expect(evaluateWhenExpr("(a || b) && c", flat({ a: false, b: true, c: true }))).toBe(true)
   })
 
+  it("evaluates == and != comparisons with string, number, and boolean literals", () => {
+    const lookup: WhenLookup = (path) => {
+      const map: Record<string, string | number | boolean> = {
+        "route.name": "settings",
+        "editor.tabCount": 3,
+        "chat.active": true,
+      }
+      return map[path.join(".")]
+    }
+    expect(evaluateWhenExpr("route.name == 'settings'", lookup)).toBe(true)
+    expect(evaluateWhenExpr('route.name == "chat"', lookup)).toBe(false)
+    expect(evaluateWhenExpr("route.name != 'chat'", lookup)).toBe(true)
+    expect(evaluateWhenExpr("editor.tabCount == 3 && chat.active == true", lookup)).toBe(true)
+    expect(evaluateWhenExpr("editor.tabCount != 3 || route.name == 'settings'", lookup)).toBe(true)
+    expect(evaluateWhenExpr("missing.key == 'settings'", lookup)).toBe(false)
+    expect(evaluateWhenExpr("missing.key != 'settings'", lookup)).toBe(true)
+  })
+
   it("handles a realistic compound clause", () => {
     const keys = { "chat.active": true, "chat.streaming": false, "platform.tauri": true }
     expect(evaluateWhenExpr("chat.active && !chat.streaming && platform.tauri", flat(keys))).toBe(

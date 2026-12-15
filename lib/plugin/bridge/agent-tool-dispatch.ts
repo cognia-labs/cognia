@@ -265,10 +265,12 @@ export async function resolveWebToolDeps(): Promise<WebToolRunDeps> {
       scope,
       activeScope,
       cache: getFetchCache(),
-      // The plain browser cannot reach these readers across arbitrary origins.
+      // The plain browser cannot reach these readers across arbitrary origins
+      // and cannot inspect cross-origin redirect hops under `redirect: "manual"`.
       // Vendor APIs remain eligible; their own transport reports CORS failures.
       hostReachable: { jina: false, fxtwitter: false, platform: false },
       transportCancels: true,
+      transportManualRedirects: false,
       sourceVerification: s?.sourceVerificationSettings,
       // Private-target permission remains independent of Reader selection.
       allowPrivateHosts: s?.webTools?.allowPrivateHosts === true,
@@ -335,18 +337,51 @@ export async function resolveWebToolDeps(): Promise<WebToolRunDeps> {
       const { isCapacitor } = await import("@/lib/platform/detect")
       const { isTauri } = await import("@/lib/native/utils")
       if (isCapacitor()) {
-        const { pinnedFetch } = await import("@/lib/tauri/pinned-fetch")
-        deps.fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) =>
-          pinnedFetch(typeof input === "string" ? input : input.toString(), {
-            method: init?.method,
-            headers: init?.headers,
-            body: typeof init?.body === "string" ? init.body : undefined,
-            ...(init?.redirect ? { redirect: init.redirect } : {}),
-            signal: init?.signal,
-          })) as typeof fetch
-        deps.hostReachable = {}
-        // CapacitorHttp only cancels the JS wait, not the native request.
-        deps.transportCancels = false
+        const [{ pinnedFetch, nativeResponseByteLimitAttested }, { RESPONSE_BYTE_CEILING }] =
+          await Promise.all([
+            import("@/lib/tauri/pinned-fetch"),
+            import("@cognia/web-search/operation-policy"),
+          ])
+        // Stock CapacitorHttp buffers and base64-encodes the entire response body
+        // natively before JS byte limits can run. Only route Reader fetches over
+        // CapacitorHttp when the native bridge explicitly attests streaming
+        // `responseByteLimit` enforcement; otherwise disable unbounded local
+        // readers on mobile so arbitrary URLs cannot OOM the app (F16).
+        if (await nativeResponseByteLimitAttested()) {
+          deps.fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) => {
+            const isReq = typeof Request !== "undefined" && input instanceof Request
+            const targetUrl =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url
+            const redirect = init?.redirect ?? (isReq ? input.redirect : undefined)
+            return pinnedFetch(targetUrl, {
+              method: init?.method ?? (isReq ? input.method : undefined),
+              headers: init?.headers ?? (isReq ? input.headers : undefined),
+              body: typeof init?.body === "string" ? init.body : undefined,
+              ...(redirect ? { redirect } : {}),
+              binaryResponse: true,
+              maxResponseBytes: RESPONSE_BYTE_CEILING,
+              signal: init?.signal ?? (isReq ? input.signal : undefined),
+            })
+          }) as typeof fetch
+          deps.hostReachable = {}
+          // CapacitorHttp only cancels the JS wait, not the native request,
+          // while stock Android/iOS bridges honor `disableRedirects: true`.
+          deps.transportCancels = false
+          deps.transportManualRedirects = true
+        } else {
+          deps.hostReachable = {
+            direct: false,
+            jina: false,
+            fxtwitter: false,
+            platform: false,
+          }
+          deps.transportCancels = false
+          deps.transportManualRedirects = false
+        }
       } else if (isTauri()) {
         const [{ createProxyFetch }, { RESPONSE_BYTE_CEILING }] = await Promise.all([
           import("@/lib/network/proxy-fetch"),
@@ -365,6 +400,7 @@ export async function resolveWebToolDeps(): Promise<WebToolRunDeps> {
           })) as typeof fetch
         deps.hostReachable = {}
         deps.transportCancels = true
+        deps.transportManualRedirects = true
       }
       // Browser: global fetch and the explicit CORS-limited reachability above.
     } catch {
@@ -495,6 +531,11 @@ async function runPluginToolExec(
       const result = await runModuleToolCall(contributed, request)
       return { ...baseResponse, result: assertSafePluginToolResult(result) }
     }
+    if (preferredOwner === "cognia-plan") {
+      const { runAgentPlanTool } = await import("@/lib/agent/plan/agent-tool-capture")
+      const result = await runAgentPlanTool(request)
+      return { ...baseResponse, result: assertSafePluginToolResult(result) }
+    }
     // ── Promoted web built-ins — web_search / web_fetch ────────────────────
     // Resolved BEFORE the plugin registry so the first-class built-in
     // supersedes any duplicate the web-tools plugin still registers. Always
@@ -582,6 +623,21 @@ async function runPluginToolExec(
       )
       return { ...baseResponse, result: assertSafePluginToolResult(result) }
     }
+    const { isDeliverableBuiltinTool, runDeliverableBuiltinTool } =
+      await import("@/lib/execution/deliverable-agent-tool")
+    if (isDeliverableBuiltinTool(request.name)) {
+      const { toolCallExecutionRunId } = await import("@/lib/execution/acting-authority")
+      const result = await runDeliverableBuiltinTool(request.args, {
+        sessionId: request.sessionId,
+        abortSignal: request.abortSignal,
+        executionRunId: toolCallExecutionRunId(
+          request.sessionId,
+          request.turnId,
+          request.attemptId
+        ),
+      })
+      return { ...baseResponse, result: assertSafePluginToolResult(result) }
+    }
     // Session-owned RLM-style working state. The Host remains authoritative:
     // the sidecar only receives a bounded manifest and every mutation reaches
     // the shared Dexie CAS service through this existing tool round trip.
@@ -665,6 +721,21 @@ async function runPluginToolExec(
         )
         try {
           const { toolCallExecutionRunId } = await import("@/lib/execution/acting-authority")
+          const executionRunId =
+            toolCallExecutionRunId(request.sessionId, request.turnId, request.attemptId) ?? ""
+          const { useChatStore } = await import("@/stores/chat/chat-store")
+          const session = useChatStore.getState().sessions[request.sessionId]
+          // A later queued user message must not take ownership of this tool's output.
+          const messageId =
+            session?.messages.findLast(
+              (message) =>
+                message.role === "assistant" &&
+                message.parts.some(
+                  (part) =>
+                    "toolCallId" in part &&
+                    part.toolCallId === (request.planCallId ?? request.toolUseId)
+                )
+            )?.id ?? session?.activeTurnMessageId
           const { result } = await invokePluginTool(
             resolved.pluginId,
             request.name,
@@ -672,10 +743,31 @@ async function runPluginToolExec(
             bindPersonalOperationOrigin(
               {
                 signal: request.abortSignal,
-                executionRunId:
-                  toolCallExecutionRunId(request.sessionId, request.turnId, request.attemptId) ??
-                  "",
+                executionRunId,
                 sessionId: request.sessionId,
+                ...(messageId ? { messageId } : {}),
+                ...(executionRunId
+                  ? {
+                      reportProgress: (progress: number) => {
+                        if (!Number.isFinite(progress) || request.abortSignal?.aborted) return
+                        const percent = Math.max(0, Math.min(100, Math.round(progress)))
+                        // Record percentages only. Free-form plugin messages may contain task inputs.
+                        void import("@/lib/db/execution-runs")
+                          .then(({ runEventJournal, semanticRunEvent }) =>
+                            runEventJournal.append(
+                              executionRunId,
+                              semanticRunEvent("step.progress", {
+                                stepId: "tool:" + (request.planCallId ?? request.toolUseId),
+                                summary: percent + "%",
+                                safeSummary: true,
+                                progress: percent,
+                              })
+                            )
+                          )
+                          .catch(() => undefined)
+                      },
+                    }
+                  : {}),
                 sandboxRuntimeRef: request.sandboxRuntimeRef,
                 reason: `chat:plugin_tool_exec:${request.name}`,
                 project: invocationProject.api,

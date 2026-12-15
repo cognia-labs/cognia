@@ -6,13 +6,13 @@
  */
 
 import { getInstallEncryptionPassphrase } from "@/lib/data/backup-key"
+import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 
 const ALGORITHM = "AES-GCM"
 const KEY_LENGTH = 256
 const IV_LENGTH = 12 // 96 bits recommended for AES-GCM
 const SALT_PREFIX = "cognia:plugin:encryption:"
 const MAX_CACHED_KEYS = 128
-const BASE64_CHUNK_SIZE = 0x8000 // 32 KiB chunks avoid call-stack overflow in String.fromCharCode
 
 let cachedMasterRef: string | null = null
 const derivedKeyCache = new Map<string, Promise<CryptoKey>>()
@@ -65,15 +65,6 @@ function getCachedDerivedKey(master: string, material: string, salt: string): Pr
   return pending
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  const chunks: string[] = []
-  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
-    const slice = bytes.subarray(i, Math.min(i + BASE64_CHUNK_SIZE, bytes.length))
-    chunks.push(String.fromCharCode(...slice))
-  }
-  return btoa(chunks.join(""))
-}
-
 /**
  * Derive the AES-GCM key for `setSecure` from the per-install master key
  * (the stable per-install credential root — the same root `ctx.secrets` uses on
@@ -118,7 +109,7 @@ export async function encrypt(data: string, key: CryptoKey): Promise<string> {
   combined.set(iv, 0)
   combined.set(new Uint8Array(ciphertext), iv.length)
 
-  return bytesToBase64(combined)
+  return encodeBase64(combined)
 }
 
 /**
@@ -126,7 +117,7 @@ export async function encrypt(data: string, key: CryptoKey): Promise<string> {
  * Expects the IV prepended to the ciphertext.
  */
 export async function decrypt(encrypted: string, key: CryptoKey): Promise<string> {
-  const combined = Uint8Array.from(atob(encrypted), (c) => c.charCodeAt(0))
+  const combined = decodeBase64(encrypted)
 
   const iv = combined.slice(0, IV_LENGTH)
   const ciphertext = combined.slice(IV_LENGTH)

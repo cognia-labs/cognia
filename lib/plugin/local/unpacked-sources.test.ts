@@ -133,7 +133,12 @@ describe("resyncUnpackedSource", () => {
         }),
       install,
     })
-    expect(install).toHaveBeenCalledWith("/src/demo", { pluginName: "Demo", version: "1.1.0" })
+    expect(install).toHaveBeenCalledWith("/src/demo", {
+      pluginName: "Demo",
+      version: "1.1.0",
+      expectedPluginId: "demo",
+      expectedManifest: expect.objectContaining({ id: "demo", version: "1.1.0" }),
+    })
   })
 
   it("reinstalls a converted bundle with a fresh overlay", async () => {
@@ -152,6 +157,7 @@ describe("resyncUnpackedSource", () => {
     })
     expect(install).toHaveBeenCalledWith("/src/claude", {
       pluginName: "demo",
+      expectedPluginId: "demo",
       version: "1.0.0",
       generatedFiles: { "plugin.json": "{}" },
     })

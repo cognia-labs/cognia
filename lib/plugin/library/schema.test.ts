@@ -1,7 +1,12 @@
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { cloneLibraryJson, validateLibrarySchema, validateLibraryValue } from "./schema"
+import {
+  cloneLibraryJson,
+  prepareLibraryValidator,
+  validateLibrarySchema,
+  validateLibraryValue,
+} from "./schema"
 
 describe("library JSON boundary", () => {
   it("copies nested values without sharing references or invoking prototype setters", () => {
@@ -212,4 +217,12 @@ describe("library draft-07 validation", () => {
     expect(validateLibraryValue(true, undefined)).not.toBeNull()
     expect(validateLibraryValue(false, null)).not.toBeNull()
   })
+})
+
+it("prepares a schema snapshot once and validates already copied JSON values", () => {
+  const schema = { type: "number" }
+  const validate = prepareLibraryValidator(schema)
+  schema.type = "string"
+  expect(validate(1)).toBeNull()
+  expect(validate("1")).toContain("type")
 })

@@ -45,15 +45,19 @@ export function createChatAPI(
   hasPermission: (permission: string) => boolean = () => false
 ): PluginChatAPI {
   const logger = createPluginSystemLogger(pluginId)
+  const requirePermission = (permission: string) => {
+    if (!hasPermission(permission)) {
+      throw new Error(`Permission denied: ${permission} is required`)
+    }
+  }
   return {
     registerLinkMatcher(def) {
-      if (!hasPermission("extension:ui")) {
-        throw new Error("Permission denied: extension:ui is required")
-      }
+      requirePermission("extension:ui")
       return registerLinkMatcher(pluginId, def)
     },
 
     use(fn, options) {
+      requirePermission("hooks:chat-intercept")
       const middlewareId = options?.id ?? `m_${nanoid(8)}`
       const owned = ownedByPlugin.get(pluginId) ?? new Set<string>()
       const fullId = `${pluginId}:${middlewareId}`
@@ -82,6 +86,7 @@ export function createChatAPI(
     },
 
     addContextSelection(selection) {
+      requirePermission("session:write")
       const ref: PluginSelectionRef = {
         kind: "plugin",
         pluginId,
@@ -97,6 +102,7 @@ export function createChatAPI(
     },
 
     appendToComposer(text, options) {
+      requirePermission("session:write")
       if (!text) return
       const sessionId = options?.sessionId ?? useChatStore.getState().activeSessionId ?? undefined
       if (dispatchComposerAppend({ text, ...(sessionId ? { sessionId } : {}) })) return
@@ -116,6 +122,7 @@ export function createChatAPI(
     },
 
     stageIntent(prompt, options) {
+      requirePermission("session:write")
       const sessionId = options?.sessionId ?? useChatStore.getState().activeSessionId
       if (!sessionId) {
         throw new Error("[chat-api] no session to stage an intent for")
@@ -131,6 +138,7 @@ export function createChatAPI(
     },
 
     appendMessagePart(part, options) {
+      requirePermission("session:write")
       const state = useChatStore.getState()
       const sessionId = options?.sessionId ?? state.activeSessionId
       if (!sessionId) {

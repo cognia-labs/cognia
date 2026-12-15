@@ -776,14 +776,38 @@ describe("Host-managed provider session adapter", () => {
       ).rejects.toMatchObject({ name: "PersonalCredentialRefusedError" })
     })
     expect(proxyFetch).toHaveBeenCalledTimes(1)
-    expect(
-      await authenticatedIntegrationRequest(
+    await expect(
+      authenticatedIntegrationRequest(
         consumer,
         account.id,
         "https://issuer.test/items",
         undefined,
-        { localAuthorization: LOCAL_PERSON_RUN }
+        {
+          localAuthorization: LOCAL_PERSON_RUN,
+        }
       )
+    ).rejects.toMatchObject({ name: "PersonalSinkWithheldError" })
+    expect(proxyFetch).toHaveBeenCalledTimes(1)
+    const localRun = await startToolExecutionRun("consumer-session", {
+      localAuthorization: LOCAL_PERSON_RUN,
+    })
+    // Admitting the personal credential marks the run. Raw HTTP must still
+    // respect the final egress decision before reaching the transport.
+    await expect(
+      authenticatedIntegrationRequest(
+        consumer,
+        account.id,
+        "https://issuer.test/items",
+        undefined,
+        {
+          executionRunId: localRun.id,
+        }
+      )
+    ).rejects.toMatchObject({ name: "PersonalEgressDeniedError" })
+    expect(proxyFetch).toHaveBeenCalledTimes(1)
+    // The live connection grant still authorizes the outside-run request.
+    expect(
+      await authenticatedIntegrationRequest(consumer, account.id, "https://issuer.test/items")
     ).toMatchObject({
       data: { items: ["one"] },
     })

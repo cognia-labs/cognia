@@ -75,6 +75,26 @@ export interface HostAuthSecretOptions {
  * RPC. The standalone CLI injects its file backend before creating secrets.
  * lib/keyring's browser passphrase fallback has no headless RPC backend.
  */
+function readKeyInventory(raw: string | null): { keys: string[]; deleting?: boolean } {
+  if (raw === null) return { keys: [] }
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    /* Salvage available keys below. */
+  }
+  const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {}
+  const keys = Array.isArray(record.keys)
+    ? record.keys.filter((k): k is string => typeof k === "string")
+    : []
+  if (!Array.isArray(record.keys) || record.keys.length !== keys.length) {
+    console.warn(
+      "Host auth key inventory damaged. Unlisted credentials may require manual cleanup."
+    )
+  }
+  return { keys, ...(record.deleting === true ? { deleting: true } : {}) }
+}
+
 export class HostAuthSecrets {
   private readonly store: KeyringStore
   private readonly native: boolean
@@ -152,9 +172,7 @@ export class HostAuthSecrets {
       async () => {
         this.assertAccount()
         let raw = await this.store.load("__host_auth_keys__")
-        const record = raw
-          ? (JSON.parse(raw) as { keys: string[]; deleting?: boolean })
-          : { keys: [] }
+        const record = readKeyInventory(raw)
         return task(record, async () => {
           const next = JSON.stringify(record)
           await this.compareRaw("__host_auth_keys__", raw, next)
@@ -259,8 +277,14 @@ export class ConnectionCredentialStore {
     const raw = await this.secrets.read(ref)
     this.assertPersistent()
     if (raw === null) return { raw, revision: 0 }
-    const value = JSON.parse(raw) as Omit<CredentialSnapshot, "raw">
+    let value: Omit<CredentialSnapshot, "raw">
+    try {
+      value = JSON.parse(raw)
+    } catch {
+      throw new Error("Invalid Host auth credential record")
+    }
     if (
+      !value ||
       !Number.isSafeInteger(value.revision) ||
       value.revision < 1 ||
       (!value.tombstoned &&

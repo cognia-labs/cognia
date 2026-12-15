@@ -248,6 +248,33 @@ function selectionToCanvasSelection(
   }
 }
 
+const documentOwnerById = new Map<string, string>()
+const commentOwnerById = new Map<string, string>()
+
+function assertDocumentOwnership(pluginId: string, docId: string, op: string): void {
+  const owner = documentOwnerById.get(docId)
+  if (owner !== pluginId) {
+    throw new Error(
+      `Plugin "${pluginId}" cannot ${op} canvas document "${docId}" — document is not owned by this plugin`
+    )
+  }
+}
+
+function assertCommentOwnership(pluginId: string, commentId: string, op: string): void {
+  const owner = commentOwnerById.get(commentId)
+  if (owner !== pluginId) {
+    throw new Error(
+      `Plugin "${pluginId}" cannot ${op} canvas comment "${commentId}" — comment is not owned by this plugin`
+    )
+  }
+}
+
+/** Test-only reset for canvas ownership tracking. */
+export function __resetCanvasApiOwnershipForTesting(): void {
+  documentOwnerById.clear()
+  commentOwnerById.clear()
+}
+
 /**
  * Create the Canvas API for a plugin
  */
@@ -281,11 +308,13 @@ export function createCanvasAPI(pluginId: string): PluginCanvasAPI {
         type: options.type,
         createdBy: "agent",
       })
+      documentOwnerById.set(id, pluginId)
       logger.info(`Created canvas document: ${id}`)
       return id
     },
 
     updateDocument: (id: string, updates: Partial<PluginCanvasDocument>) => {
+      assertDocumentOwnership(pluginId, id, "update")
       const store = useArtifactStore.getState()
       store.updateCanvasDocument(id, {
         title: updates.title,
@@ -296,8 +325,10 @@ export function createCanvasAPI(pluginId: string): PluginCanvasAPI {
     },
 
     deleteDocument: (id: string) => {
+      assertDocumentOwnership(pluginId, id, "delete")
       const store = useArtifactStore.getState()
       store.deleteCanvasDocument(id)
+      documentOwnerById.delete(id)
       logger.info(`Deleted canvas document: ${id}`)
     },
 
@@ -471,12 +502,14 @@ export function createCanvasAPI(pluginId: string): PluginCanvasAPI {
       const store = useArtifactStore.getState()
       const docId = id || store.activeCanvasId
       if (!docId) return
+      assertDocumentOwnership(pluginId, docId, "set content on")
 
       store.updateCanvasDocument(docId, { content })
       logger.info("Set canvas content")
     },
 
     saveVersion: async (id: string, description?: string): Promise<string> => {
+      assertDocumentOwnership(pluginId, id, "save version on")
       const store = useArtifactStore.getState()
       const result = store.saveCanvasVersion(id, description, false)
       const versionId = typeof result === "string" ? result : result?.id || ""
@@ -485,6 +518,7 @@ export function createCanvasAPI(pluginId: string): PluginCanvasAPI {
     },
 
     restoreVersion: (documentId: string, versionId: string) => {
+      assertDocumentOwnership(pluginId, documentId, "restore version on")
       const store = useArtifactStore.getState()
       store.restoreCanvasVersion(documentId, versionId)
       logger.info(`Restored canvas version: ${versionId}`)
@@ -576,10 +610,13 @@ export function createCanvasAPI(pluginId: string): PluginCanvasAPI {
 
     addComment: async (input: AddCommentInput): Promise<CanvasComment> => {
       logger.info(`addComment doc=${input.documentId}`)
-      return canvasCommentsDb.addComment(input)
+      const created = await canvasCommentsDb.addComment(input)
+      if (created?.id) commentOwnerById.set(created.id, pluginId)
+      return created
     },
 
     updateComment: async (commentId: string, content: string): Promise<void> => {
+      assertCommentOwnership(pluginId, commentId, "update")
       logger.info(`updateComment ${commentId}`)
       return canvasCommentsDb.updateComment(commentId, content)
     },
@@ -591,12 +628,16 @@ export function createCanvasAPI(pluginId: string): PluginCanvasAPI {
 
     replyToComment: async (parentId: string, reply: ReplyInput): Promise<CanvasComment> => {
       logger.info(`replyToComment parent=${parentId}`)
-      return canvasCommentsDb.replyToComment(parentId, reply)
+      const created = await canvasCommentsDb.replyToComment(parentId, reply)
+      if (created?.id) commentOwnerById.set(created.id, pluginId)
+      return created
     },
 
     deleteComment: async (commentId: string): Promise<void> => {
+      assertCommentOwnership(pluginId, commentId, "delete")
       logger.info(`deleteComment ${commentId}`)
-      return canvasCommentsDb.deleteComment(commentId)
+      await canvasCommentsDb.deleteComment(commentId)
+      commentOwnerById.delete(commentId)
     },
 
     // Collaboration sessions -- routed through the shared CRDT singleton +

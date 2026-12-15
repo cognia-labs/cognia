@@ -297,3 +297,16 @@ describe("PythonPreparePromptHost", () => {
     expect(mockGetReadiness).not.toHaveBeenCalled()
   })
 })
+
+it("keeps the dialog code out of the idle listener", () => {
+  const loaded = jest.fn()
+  jest.isolateModules(() => {
+    jest.doMock("./python-prepare-dialog", () => {
+      loaded()
+      return {}
+    })
+    jest.requireActual("./python-prepare-prompt-host")
+  })
+  jest.dontMock("./python-prepare-dialog")
+  expect(loaded).not.toHaveBeenCalled()
+})

@@ -1,3 +1,4 @@
+import { resolveEvalSettings } from "@/lib/ai/eval/settings"
 import { createBrowserEvalOrchestrator } from "@/lib/ai/eval/browser-execution"
 import { runCalibration as runCalibrationService } from "@/lib/ai/eval/calibration/runner"
 import { loadOrCreateEvalArtifactKey } from "@/lib/ai/eval/artifact-crypto"
@@ -8,8 +9,7 @@ import { deterministicScorers } from "@cognia/eval-core"
 import { getRunDetail, listDatasetSummaries, runEvalService } from "@/lib/ai/eval/service"
 import { APP_VERSION } from "@/lib/app-version"
 import type { TargetSpec } from "@/types/eval/run-config"
-import { allRootPaths } from "@/lib/workspace/roots"
-import { useProjectStore } from "@/stores/project/project-store"
+import { openWorkspaceRoots } from "./workspace-api"
 import type {
   PluginEvalAPI,
   PluginRunDatasetArgs,
@@ -21,16 +21,37 @@ export type {
   PluginRunDatasetArgs,
 } from "@cognia/plugin-contract/lib/plugin/api/eval-api"
 
-function knownWorkspaceRoot(cwd: string): boolean {
+async function knownWorkspaceRoot(cwd: string): Promise<boolean> {
   const normalized = cwd.replace(/[\\/]+$/, "")
-  return useProjectStore
-    .getState()
-    .projects.some((project) =>
-      allRootPaths(project).some((root) => root.replace(/[\\/]+$/, "") === normalized)
-    )
+  const roots = await openWorkspaceRoots({ includeDbFallback: true })
+  return roots.some((root) => root.replace(/[\\/]+$/, "") === normalized)
 }
 
-function buildTarget(args: PluginRunDatasetArgs): TargetSpec {
+async function launchOrchestratorWithSignal(
+  service: EvalProjectService,
+  experimentId: string,
+  runtime: {
+    settings: Parameters<typeof createBrowserEvalOrchestrator>[0]["appSettings"]
+    localAccountId: string
+  },
+  signal?: AbortSignal
+): Promise<void> {
+  const runPromise = createBrowserEvalOrchestrator({
+    appSettings: runtime.settings,
+    artifactKey: await loadOrCreateEvalArtifactKey(runtime.localAccountId),
+  }).run(experimentId)
+  if (!signal) {
+    void runPromise
+    return
+  }
+  const onAbort = () => {
+    void service.cancel(experimentId).catch(() => undefined)
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+  void runPromise.finally(() => signal.removeEventListener("abort", onAbort))
+}
+
+async function buildTarget(args: PluginRunDatasetArgs): Promise<TargetSpec> {
   const kind = args.targetKind ?? "chat"
   if (kind === "team") {
     if (!args.teamId) throw new Error("eval_run_dataset: teamId is required for a team target")
@@ -40,10 +61,15 @@ function buildTarget(args: PluginRunDatasetArgs): TargetSpec {
     if (!args.workflowId) {
       throw new Error("eval_run_dataset: workflowId is required for a workflow target")
     }
-    return { kind, label: args.workflowId, workflowId: args.workflowId }
+    return {
+      kind,
+      label: args.workflowId,
+      workflowId: args.workflowId,
+      ...(args.versionId ? { versionId: args.versionId } : {}),
+    }
   }
   if (!args.model) throw new Error("eval_run_dataset: model is required for a chat target")
-  if (args.cwd !== undefined && !knownWorkspaceRoot(args.cwd)) {
+  if (args.cwd !== undefined && !(await knownWorkspaceRoot(args.cwd))) {
     throw new Error("eval_run_dataset: cwd must be a root of one of your workspaces")
   }
   return {
@@ -61,12 +87,21 @@ export function createEvalAPI(): PluginEvalAPI {
     getRun: getRunDetail,
     runDataset: async (args) => {
       if (!args.datasetId) throw new Error("eval_run_dataset: datasetId is required")
+      if (args.signal?.aborted) {
+        throw new DOMException("eval_run_dataset aborted", "AbortError")
+      }
+      const appSettings = await loadEvalAppSettings()
+      const defaults = resolveEvalSettings(appSettings)
+      const target = await buildTarget(args)
       const result = await runEvalService({
+        ...(args.forceDeterministic ? { forceDeterministic: true } : {}),
+        ...(args.judgeModel ? { judgeModel: args.judgeModel } : {}),
+        ...(args.signal ? { signal: args.signal } : {}),
         datasetId: args.datasetId,
         config: {
-          targets: [buildTarget(args)],
-          scorerIds: args.scorerIds ?? [],
-          k: typeof args.k === "number" && args.k >= 1 ? Math.floor(args.k) : 1,
+          targets: [target],
+          scorerIds: args.scorerIds ?? defaults.defaultScorerIds,
+          k: typeof args.k === "number" && args.k >= 1 ? Math.floor(args.k) : defaults.defaultK,
           ...(args.split || args.capabilities?.length
             ? {
                 subset: {
@@ -76,7 +111,7 @@ export function createEvalAPI(): PluginEvalAPI {
               }
             : {}),
         },
-        appSettings: await loadEvalAppSettings(),
+        appSettings,
       })
       const report = result.reports[0]
       if (!report) throw new Error("eval_run_dataset: produced no report")
@@ -86,6 +121,9 @@ export function createEvalAPI(): PluginEvalAPI {
         passAt1: report.passAt1,
         passHatK: report.passHatK,
         totalCostUsd: report.totalCostUsd,
+        config: report.config,
+        judgeCalls: report.judgeUsage?.calls ?? 0,
+        judgeUsage: report.judgeUsage,
         ...(result.gatePassed !== undefined ? { gatePassed: result.gatePassed } : {}),
         ...(result.gates ? { gates: result.gates } : {}),
         deterministicOnly: result.deterministicOnly,
@@ -93,10 +131,14 @@ export function createEvalAPI(): PluginEvalAPI {
     },
     runCalibration: async (args) => {
       if (!args.setId) throw new Error("eval_run_calibration: setId is required")
+      if (args.signal?.aborted) {
+        throw new DOMException("eval_run_calibration aborted", "AbortError")
+      }
       const row = await runCalibrationService({
         setId: args.setId,
         appSettings: await loadEvalAppSettings(),
         ...(args.judgeModel ? { judgeModel: args.judgeModel } : {}),
+        ...(args.signal ? { signal: args.signal } : {}),
       })
       return {
         runId: row.runId,
@@ -109,6 +151,9 @@ export function createEvalAPI(): PluginEvalAPI {
       }
     },
     runProject: async (args) => {
+      if (args.signal?.aborted) {
+        throw new DOMException("eval_project_v2 aborted", "AbortError")
+      }
       const service = new EvalProjectService()
       if (args.action === "preflight") {
         if (!args.projectId) throw new Error("eval_project_v2: projectId is required")
@@ -129,10 +174,7 @@ export function createEvalAPI(): PluginEvalAPI {
           randomSeed: crypto.getRandomValues(new Uint32Array(1))[0],
           environmentCompatibility: verified.environmentCompatibility,
         })
-        void createBrowserEvalOrchestrator({
-          appSettings: runtime.settings,
-          artifactKey: await loadOrCreateEvalArtifactKey(runtime.localAccountId),
-        }).run(experiment.id)
+        await launchOrchestratorWithSignal(service, experiment.id, runtime, args.signal)
         return { experimentId: experiment.id, state: experiment.state }
       }
       if (!args.experimentId) throw new Error("eval_project_v2: experimentId is required")
@@ -149,10 +191,7 @@ export function createEvalAPI(): PluginEvalAPI {
         if (!runtime)
           throw new Error("eval_project_v2: an unlocked account and settings are required")
         await service.resume(args.experimentId)
-        void createBrowserEvalOrchestrator({
-          appSettings: runtime.settings,
-          artifactKey: await loadOrCreateEvalArtifactKey(runtime.localAccountId),
-        }).run(args.experimentId)
+        await launchOrchestratorWithSignal(service, args.experimentId, runtime, args.signal)
       }
       return args.action === "report"
         ? service.report(args.experimentId)

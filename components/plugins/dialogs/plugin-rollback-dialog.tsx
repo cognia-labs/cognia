@@ -139,11 +139,12 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
   const apply = async (target: VersionInfo) => {
     if (!pluginId) return
     const version = target.version
-    setBusyVersion(version)
+    setBusyVersion(target.backupId ?? version)
     setActionError(null)
     try {
       // The confirmation showed this snapshot; restoring any other is refused.
       const result = await getClient().rollback(pluginId, version, {
+        ...(target.backupId ? { backupId: target.backupId } : {}),
         ...(target.data.kind === "restore"
           ? { confirmedDataSnapshot: target.data.snapshotId }
           : {}),
@@ -184,7 +185,11 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
                   {t("currentVersion", { version: info.currentVersion })}
                 </Badge>
                 {info.hasBackups && (
-                  <Badge variant="outline">{t("hasBackups", { count: versions.length })}</Badge>
+                  <Badge variant="outline">
+                    {t("hasBackups", {
+                      count: versions.filter((v) => v.source === "backup").length,
+                    })}
+                  </Badge>
                 )}
               </div>
             )}
@@ -227,7 +232,7 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
                 <ul className="divide-y">
                   {versions.map((version) => (
                     <li
-                      key={`${version.source}-${version.version}`}
+                      key={version.backupId ?? `${version.source}-${version.version}`}
                       className="flex flex-wrap items-start gap-2 px-3 py-2"
                     >
                       <HistoryIcon
@@ -260,7 +265,9 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
                         aria-label={t("rollbackAria", { version: version.version })}
                       >
                         <RotateCcwIcon className="size-3.5 mr-1.5" aria-hidden="true" />
-                        {busyVersion === version.version ? t("rollingBack") : t("rollback")}
+                        {busyVersion === (version.backupId ?? version.version)
+                          ? t("rollingBack")
+                          : t("rollback")}
                       </Button>
                     </li>
                   ))}
@@ -295,6 +302,7 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
                 to: confirmVersion?.version ?? "",
               })}
             </AlertDialogDescription>
+            {confirmVersion?.date && <VersionDate date={confirmVersion.date} />}
             <PluginDataRollbackNotice
               data={confirmVersion?.data ?? null}
               name={pluginName}
@@ -330,7 +338,7 @@ function VersionDate({ date }: { date: Date | string | number }) {
   if (Number.isNaN(value.getTime())) return null
   return (
     <time className="text-xs text-muted-foreground" dateTime={value.toISOString()}>
-      {format.dateTime(value, { dateStyle: "medium" })}
+      {format.dateTime(value, { dateStyle: "medium", timeStyle: "medium" })}
     </time>
   )
 }

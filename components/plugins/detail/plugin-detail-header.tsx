@@ -155,6 +155,7 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
           name={plugin.name}
           icon={(plugin.manifest as { icon?: string })?.icon}
           pluginRoot={plugin.path}
+          pluginId={plugin.id}
           seed={plugin.id}
           size={32}
           className="shrink-0"

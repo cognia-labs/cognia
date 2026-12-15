@@ -58,7 +58,27 @@ export type {
   PluginUserSchedulerAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/scheduler-tasks"
 
+import { isHeadlessHost } from "@/lib/platform/detect"
+
 async function store() {
+  if (isHeadlessHost()) {
+    const source = await dataSource()
+    return {
+      tasks: [] as ScheduledTask[],
+      loadTasks: async () => source.listTasks(),
+      createTask: (input: CreateScheduledTaskInput) => source.createTask(input),
+      updateTask: (taskId: string, input: UpdateScheduledTaskInput) =>
+        source.updateTask(taskId, input),
+      deleteTask: (taskId: string) => source.deleteTask(taskId),
+      pauseTask: (taskId: string) => source.pauseTask(taskId),
+      resumeTask: (taskId: string) => source.resumeTask(taskId),
+      runTaskNow: (
+        taskId: string,
+        options?: { triggerSource?: import("@/types/scheduler").TaskExecutionTriggerSource }
+      ) => source.runTaskNow(taskId, options),
+      cancelExecution: (executionId: string) => source.cancelExecution(executionId),
+    }
+  }
   const { useSchedulerStore } = await import("@/stores/scheduler/scheduler-store")
   return useSchedulerStore.getState()
 }
@@ -202,6 +222,9 @@ export async function getSchedulerPermissionPolicy(): Promise<SchedulerPermissio
  * schedule and lets a caller blow past `maxTasksPerSource`.
  */
 export async function listUserScheduledTasks(): Promise<ScheduledTask[]> {
+  if (isHeadlessHost()) {
+    return (await dataSource()).listTasks()
+  }
   const state = await store()
   await state.loadTasks().catch(() => undefined)
   return (await store()).tasks

@@ -180,15 +180,20 @@ describe("buildWasmToolDefinitions", () => {
       parametersSchema: { type: "object", properties: { source: { type: "string" } } },
     })
 
-    const result = await tools[0].execute({ source: "fn main(){}" }, {} as PluginToolContext)
+    const result = await tools[0].execute(
+      { kind: "rust", source: "fn main(){}" },
+      {} as PluginToolContext
+    )
 
-    // The guest's single `tool-execute` export dispatches by the `kind` field;
-    // the host's extract_kind reads it, so the tool name must ride in the payload.
+    // The guest receives both a dispatch name and an independent business kind.
     expect(invokeMock).toHaveBeenCalledWith("plugin_wasm_call", {
       pluginId: "demo.wasm",
       generation: "wasm-gen-1",
       exportName: "tool-execute",
-      payloadJson: JSON.stringify({ kind: "format_rust", source: "fn main(){}" }),
+      payloadJson: JSON.stringify({
+        kind: "format_rust",
+        args: { kind: "rust", source: "fn main(){}" },
+      }),
     })
     expect(result).toEqual({ formatted: "fn main() {}" })
   })
@@ -264,6 +269,39 @@ describe("buildWasmNodeDefs", () => {
       }),
     })
     expect(result).toEqual({ output: { formatted: "ok" } })
+  })
+
+  it("cancels just the active workflow call without changing its WIT payload", async () => {
+    const controller = new AbortController()
+    const [node] = buildWasmNodeDefs(nodeManifest, "wasm-gen-1")
+    invokeMock.mockClear()
+    invokeMock.mockImplementationOnce(() => {
+      controller.abort()
+      return Promise.resolve("null")
+    })
+    const ctx = {
+      params: {},
+      upstream: {},
+      signal: controller.signal,
+    } as unknown as StepExecutionContext
+    await expect(node.execute(ctx)).rejects.toMatchObject({ name: "AbortError" })
+    const [start, stop] = invokeMock.mock.calls
+    expect(start[1].execution.id).toEqual(expect.any(String))
+    expect(JSON.parse(start[1].payloadJson)).toEqual({
+      kind: "action.format",
+      params: {},
+      upstream: {},
+    })
+    expect(stop).toEqual([
+      "plugin_wasm_call",
+      expect.objectContaining({
+        pluginId: "demo.wasm",
+        generation: "wasm-gen-1",
+        execution: { id: start[1].execution.id, cancel: true },
+      }),
+    ])
+    await expect(node.execute(ctx)).rejects.toMatchObject({ name: "AbortError" })
+    expect(invokeMock).toHaveBeenCalledTimes(2)
   })
 
   it("returns an empty list when the manifest declares no workflow nodes", () => {

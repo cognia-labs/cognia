@@ -9,7 +9,7 @@
  * and reuses the same redactor the Twin / Goal / Connector paths gate on.
  */
 
-import { redactText } from "@cognia/redact"
+import { redactValueDeep } from "@/lib/plugin/api/plugin-pii-gate"
 import type {
   PluginToolPermissionFn,
   PluginToolPermissionResult,
@@ -29,30 +29,6 @@ export interface PiiRedactionGateOptions {
 }
 
 /**
- * Recursively redact every string leaf in `value`, accumulating the number of
- * placeholders introduced. Arrays and plain objects are walked; non-string
- * leaves pass through untouched. Returns a structurally-cloned value.
- */
-function redactDeep(value: unknown, nameHints: string[], counter: { count: number }): unknown {
-  if (typeof value === "string") {
-    const { redacted, map } = redactText(value, nameHints)
-    counter.count += Object.keys(map).length
-    return redacted
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactDeep(item, nameHints, counter))
-  }
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {}
-    for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = redactDeep(inner, nameHints, counter)
-    }
-    return out
-  }
-  return value
-}
-
-/**
  * Build a permission gate that redacts PII out of tool-call arguments.
  *
  * @example
@@ -64,7 +40,7 @@ export function createPiiRedactionGate(
   const nameHints = options.nameHints ?? []
   return (toolName, input): PluginToolPermissionResult => {
     const counter = { count: 0 }
-    const updated = redactDeep(input, nameHints, counter) as Record<string, unknown>
+    const updated = redactValueDeep(input, { nameHints, counter }) as Record<string, unknown>
     if (counter.count > 0) {
       options.onRedact?.(toolName, counter.count)
       return { behavior: "allow", updatedInput: updated }

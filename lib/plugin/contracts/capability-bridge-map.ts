@@ -169,6 +169,8 @@ export interface OverlayContributionEntry {
 export interface OverlayRegistrationContext {
   pluginId: string
   installRoot?: string
+  /** Plugin top-level `manifest.icon`, used as default fallback for provider entries. */
+  manifestIcon?: string
 }
 
 /**
@@ -390,7 +392,10 @@ export const OVERLAY_REGISTRY_CAPABILITIES = {
   "subscription-provider": defineOverlayCapability<PluginSubscriptionProviderDefinition>({
     manifestField: "subscriptionProviders",
     registerEntry: (definition, context) => {
-      registerPluginSubscriptionProvider(definition, context.pluginId)
+      registerPluginSubscriptionProvider(definition, context.pluginId, {
+        installRoot: context.installRoot,
+        manifestIcon: context.manifestIcon,
+      })
     },
     unregisterAllByPlugin: unregisterSubscriptionProvidersByPlugin,
   }),

@@ -80,12 +80,20 @@ export function buildWebviewCsp(input: WebviewCspInput): string {
   const imgConnect = connect === "*" ? "*" : connect
   return [
     "default-src 'none'",
-    "script-src 'unsafe-inline' 'unsafe-eval'",
+    "script-src 'unsafe-inline'",
     "style-src 'unsafe-inline'",
     `img-src data: blob: ${imgConnect}`,
     "font-src data:",
     `connect-src ${connect}`,
   ].join("; ")
+}
+
+/** Strip plugin-supplied CSP meta tags so body markup cannot weaken the host policy. */
+function sanitizeWebviewBody(body: string): string {
+  return body.replace(
+    /<meta\b[^>]*http-equiv\s*=\s*["']?\s*content-security-policy\s*["']?[^>]*>/gi,
+    ""
+  )
 }
 
 /**
@@ -117,7 +125,7 @@ export function wrapWebviewHtml(body: string, input: WebviewCspInput): string {
 <meta http-equiv="Content-Security-Policy" content="${csp}" />${tokenStyle}
 <script>${acquireCogniaWebviewApiSource()}</script>${contextPanelScript}${editorScript}${projectScript}
 </head>
-<body>${body}</body>
+<body>${sanitizeWebviewBody(body)}</body>
 </html>`
 }
 

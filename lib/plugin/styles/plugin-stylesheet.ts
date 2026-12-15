@@ -30,13 +30,25 @@ export const PLUGIN_STYLE_ATTRIBUTE = "data-plugin-styles"
 /**
  * At-rules that bind a *name* into a global namespace instead of styling an
  * element. They are invalid inside `@scope`, so they are hoisted out of it.
+ *
+ * `@import` is deliberately EXCLUDED (and stripped outright): hoisting
+ * `@import url(...)` outside `@scope` would let a plugin load arbitrary
+ * unscoped external stylesheets into the host document, bypassing both
+ * `@scope` containment and `manifest.networkAccess`.
  */
-const HOISTED_AT_RULES = ["keyframes", "font-face", "property", "counter-style", "import"]
+const HOISTED_AT_RULES = ["keyframes", "font-face", "property", "counter-style"]
+
+/** At-rules forbidden in plugin stylesheets because they bypass `@scope` or network policy. */
+const BLOCKED_AT_RULES = ["import"]
 
 /**
  * Split CSS into the chunks that must stay outside `@scope` and everything
  * else, tracking brace depth so only *top-level* at-rules are hoisted (a
  * `@keyframes` nested in `@media` is already inside a rule and stays put).
+ *
+ * `@import` rules are dropped completely, and unmatched stray `}` braces at
+ * depth 0 are stripped so a plugin stylesheet can never close the enclosing
+ * `@scope (...) { ... }` block early and inject global unscoped CSS.
  *
  * Strings and comments are skipped explicitly: a brace inside `content: "}"`
  * would otherwise unbalance the scan and split the sheet in the wrong place.
@@ -48,13 +60,21 @@ export function splitHoistedAtRules(css: string): { hoisted: string; scoped: str
   let index = 0
   let depth = 0
   let chunkStart = 0
-  let chunkIsHoisted = false
+  let chunkMode: "scoped" | "hoisted" | "blocked" = "scoped"
 
   const flush = (end: number) => {
     const chunk = css.slice(chunkStart, end)
-    if (chunk.trim()) (chunkIsHoisted ? hoisted : scoped).push(chunk.trim())
+    if (chunk.trim()) {
+      if (chunkMode === "hoisted") hoisted.push(chunk.trim())
+      else if (chunkMode === "scoped") scoped.push(chunk.trim())
+      else {
+        stylesLogger.warn("stripped blocked at-rule from plugin stylesheet", {
+          rule: chunk.trim().slice(0, 80),
+        })
+      }
+    }
     chunkStart = end
-    chunkIsHoisted = false
+    chunkMode = "scoped"
   }
 
   while (index < css.length) {
@@ -73,10 +93,16 @@ export function splitHoistedAtRules(css: string): { hoisted: string; scoped: str
 
     if (char === "@" && depth === 0) {
       // A new top-level at-rule begins: close out whatever preceded it so the
-      // hoisting decision applies to this rule alone.
+      // hoisting/blocking decision applies to this rule alone.
       flush(index)
       const name = /^@([a-zA-Z-]+)/.exec(css.slice(index))?.[1]?.toLowerCase()
-      chunkIsHoisted = name !== undefined && HOISTED_AT_RULES.includes(name)
+      if (name !== undefined && BLOCKED_AT_RULES.includes(name)) {
+        chunkMode = "blocked"
+      } else if (name !== undefined && HOISTED_AT_RULES.includes(name)) {
+        chunkMode = "hoisted"
+      } else {
+        chunkMode = "scoped"
+      }
       index += 1
       continue
     }
@@ -88,16 +114,23 @@ export function splitHoistedAtRules(css: string): { hoisted: string; scoped: str
     }
 
     if (char === "}") {
+      if (depth === 0) {
+        // Stray closing brace at top level would close `@scope (...) {` early.
+        // Flush any preceding text and drop the stray brace itself.
+        flush(index)
+        index += 1
+        chunkStart = index
+        continue
+      }
       depth -= 1
       index += 1
-      if (depth <= 0) {
-        depth = 0
+      if (depth === 0) {
         flush(index)
       }
       continue
     }
 
-    // `@import`/`@charset` are statement at-rules — they end at `;`, not `}`.
+    // Statement at-rules (`@import`, `@charset`) end at `;`, not `}`.
     if (char === ";" && depth === 0) {
       index += 1
       flush(index)
@@ -108,7 +141,13 @@ export function splitHoistedAtRules(css: string): { hoisted: string; scoped: str
   }
   flush(css.length)
 
-  return { hoisted: hoisted.join("\n"), scoped: scoped.join("\n") }
+  let joinedScoped = scoped.join("\n")
+  // Close any unclosed blocks so they cannot swallow trailing wrappers.
+  if (depth > 0) {
+    joinedScoped = `${joinedScoped}\n${"}".repeat(depth)}`
+  }
+
+  return { hoisted: hoisted.join("\n"), scoped: joinedScoped }
 }
 
 function skipString(css: string, start: number): number {
@@ -135,7 +174,11 @@ function skipString(css: string, start: number): number {
 export function scopePluginCss(css: string, pluginId: string, supportsScope = true): string {
   const { hoisted, scoped } = splitHoistedAtRules(css)
   const selector = `[${PLUGIN_ROOT_ATTRIBUTE}="${cssEscapeAttributeValue(pluginId)}"]`
-  if (!supportsScope) return scopePluginCssViaCssom(css, selector)
+  if (!supportsScope) {
+    // Pass sanitized CSS (with @import already stripped) to CSSOM fallback.
+    const sanitized = [hoisted, scoped].filter(Boolean).join("\n")
+    return sanitized ? scopePluginCssViaCssom(sanitized, selector) : ""
+  }
 
   const parts: string[] = []
   if (hoisted) {

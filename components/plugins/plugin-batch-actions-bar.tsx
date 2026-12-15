@@ -63,6 +63,7 @@ export interface PluginBatchActionsBarProps {
 export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps = {}) {
   const t = useTranslations("plugins.batchActions")
   const locale = useLocale()
+  const tUpdate = useTranslations("plugins.update")
   const tLifecycle = useTranslations("plugins.lifecycleFeedback")
   const selection = usePluginsStore((s) => s.selection)
   const clearSelection = usePluginsStore((s) => s.clearSelection)
@@ -108,6 +109,7 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
     let applied = 0
     let queued = 0
     const failed: string[] = []
+    const waiting: string[] = []
     setToggling({ done: 0, total: runnable.length })
     try {
       // Sequential rather than Promise.all: each toggle runs a real
@@ -118,17 +120,33 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
         const result = await setPluginEnabledForHost(target.id, next, "batch")
         if (!result.ok) failed.push(target.name)
         else if (result.queued) queued++
+        else if (next && result.waitingForService) waiting.push(target.name)
         else applied++
         setToggling({ done: index + 1, total: runnable.length })
       }
     } finally {
       setToggling(null)
     }
-    const summary = t("toggleResult", { applied, queued, failed: failed.length, skipped })
+    const summary = t("toggleResult", {
+      applied,
+      queued,
+      waiting: waiting.length,
+      failed: failed.length,
+      skipped,
+    })
+    const description = [
+      failed.length > 0 && t("toggleFailedNames", { names: failed.join(", ") }),
+      waiting.length > 0 && t("toggleWaitingNames", { names: waiting.join(", ") }),
+      queued > 0 && tLifecycle("queuedHint"),
+    ]
+      .filter(Boolean)
+      .join(" ")
     if (failed.length > 0) {
-      toast.error(summary, { description: t("toggleFailedNames", { names: failed.join(", ") }) })
+      toast.error(summary, { description })
+    } else if (waiting.length > 0) {
+      toast.warning(summary, { description })
     } else if (queued > 0) {
-      toast.message(summary, { description: tLifecycle("queuedHint") })
+      toast.message(summary, { description })
     } else {
       toast.success(summary)
     }
@@ -143,28 +161,49 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
     try {
       const mod = await import("@/lib/plugin/lifecycle/updater")
       const updater = mod.getPluginUpdater()
-      const updates = await updater.checkForUpdates(updatable.map((r) => r.id))
+      const { updates, failedIds, missingIds } = await updater.checkForUpdatesDetailed(
+        updatable.map((r) => r.id)
+      )
+      if (failedIds.size)
+        toast.error(tUpdate("checkFailed", { plugins: [...failedIds].join(", ") }))
+      if (missingIds.size)
+        toast.warning(tUpdate("missing", { plugins: [...missingIds].join(", ") }))
+      if (!updates.length && (failedIds.size || missingIds.size)) return
       let ok = 0
       let failed = 0
       const reviewRequiredPlugins: string[] = []
       const errors: string[] = []
+      const restarts: string[] = []
       await Promise.all(
         updates.map(async (u) => {
           try {
             const result = await updater.installUpdate(u.pluginId, u.latestVersion)
-            if (result.success) ok++
-            else if (result.reviewRequired) {
+            if (result.success) {
+              ok++
+              if (result.requiresRestart) restarts.push(u.pluginId)
+            } else if (result.reviewRequired) {
               reviewRequiredPlugins.push(u.pluginId)
             } else {
               failed++
-              if (result.error) errors.push(result.error)
+              if (result.error) errors.push(u.pluginId + " · " + result.error)
+              if (result.rollback)
+                errors.push(
+                  tUpdate(result.rollback.succeeded ? "restored" : "recoveryRequired", {
+                    name: u.pluginId,
+                  })
+                )
+              if (result.requiresRestart)
+                errors.push(tUpdate("restartRequired", { name: u.pluginId }))
             }
           } catch (error) {
             failed++
-            errors.push(error instanceof Error ? error.message : String(error))
+            errors.push(
+              u.pluginId + " · " + (error instanceof Error ? error.message : String(error))
+            )
           }
         })
       )
+      if (restarts.length) toast.warning(tUpdate("restartRequired", { name: restarts.join(", ") }))
       if (reviewRequiredPlugins.length > 0) {
         toast.warning(
           t("updateNeedsReview", {
@@ -178,6 +217,10 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
         if (failed > 0) toast.error(summary, { description: errors.join("; ") || undefined })
         else toast(summary)
       }
+    } catch (error) {
+      toast.error(tUpdate("checkFailed", { plugins: updatable.map((row) => row.id).join(", ") }), {
+        description: error instanceof Error ? error.message : String(error),
+      })
     } finally {
       setUpdating(false)
     }

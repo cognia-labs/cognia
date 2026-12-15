@@ -16,8 +16,8 @@
         },
         {
           "path": "assets/icon.png",
-          "bytes": 84721,
-          "sha256": "7a09c8e2d336f8888731107f30b003ad219c9498299e4f2e8cf00a48c3a9651e"
+          "bytes": 24154,
+          "sha256": "163674e8f074f39669149323b985e0ab149e1cd494bdc753e85319536ecdc809"
         },
         {
           "path": "main.py",
@@ -192,8 +192,8 @@
         },
         {
           "path": "assets/icon.png",
-          "bytes": 84330,
-          "sha256": "0741749ca0a60b64668d0d10abc15bbc81e6a8e592376d62aad27415fc59f22b"
+          "bytes": 22558,
+          "sha256": "20bbfd5778e2f40d1fd91e3b83066533fe43022d0fc0d3e850028976699fa95b"
         },
         {
           "path": "layaguard/__init__.py",
@@ -228,8 +228,8 @@
       "files": [
         {
           "path": "assets/icon.png",
-          "bytes": 74906,
-          "sha256": "4e622894865c459bbde7ecdc46b827149df1aeb5828cada2d358680f0934f038"
+          "bytes": 21465,
+          "sha256": "3814969df540b20a04c745b38ce376a2dce060426b015ad784cc77807ab75c0e"
         },
         {
           "path": "dist/chunks/exceljs.f58550c4d0.cjs",
@@ -253,8 +253,8 @@
         },
         {
           "path": "dist/index.js",
-          "bytes": 128278,
-          "sha256": "e128d831a1730733c8aba74aab3594794ceaca5739234bfe4f75d77c58b25fbe"
+          "bytes": 131511,
+          "sha256": "41af1e6369eda72d416de5fcf936cedf76367d1c5592a4d76611de6216c8742c"
         },
         {
           "path": "dist/plugin.css",

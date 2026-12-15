@@ -9,30 +9,41 @@
 //
 //   expr        := or
 //   or          := and ( "||" and )*
-//   and         := unary ( "&&" unary )*
+//   and         := comparison ( "&&" comparison )*
+//   comparison  := unary ( ( "==" | "!=" ) unary )?
 //   unary       := "!" unary | primary
-//   primary     := "(" expr ")" | predicate
+//   primary     := "(" expr ")" | literal | predicate
+//   literal     := STRING | NUMBER | "true" | "false"
 //   predicate   := IDENT ( "." IDENT )*
 //
 // Predicates are resolved through a caller-supplied `WhenLookup`. The tray
 // passes a nested-snapshot walker; the context-key store passes a flat-map
-// reader. Unknown predicates resolve to `false` rather than throwing — the
-// host UI still renders, the dependent item is just hidden. Parse errors
-// surface via `Error` so tests can pin down the bad input.
+// reader. Unknown predicates resolve to `false` / `undefined` rather than
+// throwing — the host UI still renders, the dependent item is just hidden.
+// Parse errors surface via `Error` so tests can pin down the bad input.
 //
 // The parsed AST is memoised across calls so repeated rebuilds (state ticks)
 // don't re-tokenize the same expressions. The cache is keyed on the raw
 // expression string and is independent of the lookup, so it is safe to share
 // between the tray and the context-key store.
 
+/** Value returned by a `WhenLookup` for a dotted predicate path. */
+export type WhenLookupValue = boolean | string | number | undefined
+
 /**
- * Resolve a dotted predicate (already split into path segments) to a boolean.
+ * Resolve a dotted predicate (already split into path segments) to a boolean or
+ * comparable primitive value (`string | number | boolean | undefined`).
  * Implementations decide how the path maps onto their state model.
  */
-export type WhenLookup = (path: string[]) => boolean
+export type WhenLookup = (path: string[]) => WhenLookupValue
 
 type Token =
   | { kind: "ident"; value: string }
+  | { kind: "string"; value: string }
+  | { kind: "number"; value: number }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "==" }
+  | { kind: "!=" }
   | { kind: "&&" }
   | { kind: "||" }
   | { kind: "!" }
@@ -47,6 +58,16 @@ function tokenize(input: string): Token[] {
     const c = input[i]
     if (c === " " || c === "\t" || c === "\n") {
       i++
+      continue
+    }
+    if (c === "!" && input[i + 1] === "=") {
+      tokens.push({ kind: "!=" })
+      i += 2
+      continue
+    }
+    if (c === "=" && input[i + 1] === "=") {
+      tokens.push({ kind: "==" })
+      i += 2
       continue
     }
     if (c === "!") {
@@ -69,10 +90,44 @@ function tokenize(input: string): Token[] {
       i += 2
       continue
     }
+    if (c === "'" || c === '"') {
+      const quote = c
+      let j = i + 1
+      let str = ""
+      while (j < input.length && input[j] !== quote) {
+        if (input[j] === "\\" && j + 1 < input.length) {
+          str += input[j + 1]
+          j += 2
+          continue
+        }
+        str += input[j]
+        j++
+      }
+      if (j >= input.length || input[j] !== quote) {
+        throw new Error(`unterminated string literal in when-expression at ${i}`)
+      }
+      tokens.push({ kind: "string", value: str })
+      i = j + 1
+      continue
+    }
+    if (/[0-9]/.test(c) || (c === "-" && /[0-9]/.test(input[i + 1] ?? ""))) {
+      let j = c === "-" ? i + 1 : i
+      let hasDot = false
+      while (j < input.length && (/[0-9]/.test(input[j]) || (!hasDot && input[j] === "."))) {
+        if (input[j] === ".") hasDot = true
+        j++
+      }
+      tokens.push({ kind: "number", value: Number(input.slice(i, j)) })
+      i = j
+      continue
+    }
     if (/[A-Za-z_]/.test(c)) {
       let j = i
-      while (j < input.length && /[A-Za-z0-9_.]/.test(input[j])) j++
-      tokens.push({ kind: "ident", value: input.slice(i, j) })
+      while (j < input.length && /[A-Za-z0-9_.-]/.test(input[j])) j++
+      const word = input.slice(i, j)
+      if (word === "true") tokens.push({ kind: "boolean", value: true })
+      else if (word === "false") tokens.push({ kind: "boolean", value: false })
+      else tokens.push({ kind: "ident", value: word })
       i = j
       continue
     }
@@ -115,11 +170,22 @@ class Parser {
   }
 
   private parseAnd(): Node {
-    let left = this.parseUnary()
+    let left = this.parseComparison()
     while (this.peek().kind === "&&") {
       this.consume()
-      const right = this.parseUnary()
+      const right = this.parseComparison()
       left = { type: "and", left, right }
+    }
+    return left
+  }
+
+  private parseComparison(): Node {
+    const left = this.parseUnary()
+    const next = this.peek()
+    if (next.kind === "==" || next.kind === "!=") {
+      this.consume()
+      const right = this.parseUnary()
+      return { type: "cmp", op: next.kind, left, right }
     }
     return left
   }
@@ -142,6 +208,9 @@ class Parser {
     if (tok.kind === "ident") {
       return { type: "ident", path: tok.value.split(".") }
     }
+    if (tok.kind === "string" || tok.kind === "number" || tok.kind === "boolean") {
+      return { type: "literal", value: tok.value }
+    }
     throw new Error(`unexpected token ${tok.kind}`)
   }
 }
@@ -149,8 +218,21 @@ class Parser {
 type Node =
   | { type: "or"; left: Node; right: Node }
   | { type: "and"; left: Node; right: Node }
+  | { type: "cmp"; op: "==" | "!="; left: Node; right: Node }
   | { type: "not"; child: Node }
   | { type: "ident"; path: string[] }
+  | { type: "literal"; value: boolean | string | number }
+
+function evalValue(node: Node, lookup: WhenLookup): WhenLookupValue {
+  switch (node.type) {
+    case "ident":
+      return lookup(node.path)
+    case "literal":
+      return node.value
+    default:
+      return evalNode(node, lookup)
+  }
+}
 
 function evalNode(node: Node, lookup: WhenLookup): boolean {
   switch (node.type) {
@@ -158,10 +240,17 @@ function evalNode(node: Node, lookup: WhenLookup): boolean {
       return evalNode(node.left, lookup) || evalNode(node.right, lookup)
     case "and":
       return evalNode(node.left, lookup) && evalNode(node.right, lookup)
+    case "cmp": {
+      const left = evalValue(node.left, lookup)
+      const right = evalValue(node.right, lookup)
+      return node.op === "==" ? left === right : left !== right
+    }
     case "not":
       return !evalNode(node.child, lookup)
     case "ident":
-      return lookup(node.path)
+      return Boolean(lookup(node.path))
+    case "literal":
+      return Boolean(node.value)
   }
 }
 

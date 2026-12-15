@@ -3,6 +3,7 @@ import type { PluginResolvedIcon } from "@/types/plugin"
 interface ResolvePluginIconOptions {
   icon?: string | null
   pluginRoot?: string | null
+  pluginId?: string | null
 }
 
 interface PathParts {
@@ -97,6 +98,7 @@ function resolveRelativePluginPath(pluginRoot: string, relativePath: string): st
 export function resolvePluginIcon({
   icon,
   pluginRoot,
+  pluginId,
 }: ResolvePluginIconOptions): PluginResolvedIcon | undefined {
   const trimmed = icon?.trim()
   if (!trimmed) {
@@ -150,11 +152,27 @@ export function resolvePluginIcon({
       }
     }
 
+    if (builtinId) {
+      return {
+        kind: "image",
+        src: resolvedPath,
+        original: trimmed,
+        transport: "public",
+      }
+    }
+
+    const normalizedEntry = trimmed
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter((segment) => segment.length > 0 && segment !== ".")
+      .join("/")
+
     return {
       kind: "image",
       src: resolvedPath,
       original: trimmed,
-      transport: builtinId ? "public" : "file",
+      transport: "file",
+      ...(pluginId ? { pluginId, pluginRoot, entry: normalizedEntry } : {}),
     }
   }
 

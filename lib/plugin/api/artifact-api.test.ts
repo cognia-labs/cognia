@@ -44,7 +44,11 @@ const mockArtifacts: Record<
 let mockActiveArtifactId: string | null = null
 let mockPanelOpen = false
 const mockSubscribers: Array<(state: unknown) => void> = []
+const mockProposeArtifactUpdate = jest.fn()
 const mockSaveArtifactVersion = jest.fn()
+jest.mock("@/stores/settings", () => ({
+  useSettingsStore: { getState: () => ({ settings: { artifacts: { reviewBeforeApply: true } } }) },
+}))
 const mockRestoreArtifactVersion = jest.fn()
 const mockGetArtifactVersions = jest.fn(() => [] as Array<Record<string, unknown>>)
 
@@ -70,6 +74,7 @@ jest.mock("@/stores/artifact/artifact-store", () => ({
           Object.assign(mockArtifacts[id], updates)
         }
       }),
+      proposeArtifactUpdate: mockProposeArtifactUpdate,
       saveArtifactVersion: mockSaveArtifactVersion,
       restoreArtifactVersion: mockRestoreArtifactVersion,
       getArtifactVersions: mockGetArtifactVersions,
@@ -346,6 +351,34 @@ describe("Artifact API", () => {
   })
 
   describe("updateArtifact", () => {
+    it("stages agent-authored revisions and detects a version conflict before writing", () => {
+      mockArtifacts.draft = {
+        id: "draft",
+        sessionId: "s",
+        title: "Draft",
+        type: "document",
+        content: "manual edit",
+        version: 2,
+        metadata: { plugin: { ownerPluginId: testPluginId } },
+      }
+      const api = createArtifactAPI(testPluginId)
+      const updates = { content: "new draft", agentAuthored: true, expectedVersion: 1 }
+      expect(() => api.updateArtifact("draft", updates)).toThrow("version conflict")
+      expect(mockProposeArtifactUpdate).not.toHaveBeenCalled()
+      mockProposeArtifactUpdate.mockReturnValueOnce({ requestId: "review" })
+      expect(api.updateArtifact("draft", { ...updates, expectedVersion: 2 })).toMatchObject({
+        staged: "review",
+        version: 2,
+      })
+      expect(mockProposeArtifactUpdate).toHaveBeenCalledWith(
+        "draft",
+        "new draft",
+        expect.any(Object)
+      )
+      expect(mockArtifacts.draft.content).toBe("manual edit")
+      expect(mockSaveArtifactVersion).not.toHaveBeenCalled()
+    })
+
     it("should update an existing artifact", () => {
       mockArtifacts["update-test"] = {
         id: "update-test",

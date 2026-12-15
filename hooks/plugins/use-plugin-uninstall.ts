@@ -74,6 +74,10 @@ export class PluginUninstallBlockedError extends Error {
 export interface UninstallPluginOptions {
   /** Also drop the plugin's stored data, permissions and analytics rows. */
   cascade?: boolean
+  /** CLI requests may arrive before startup discovery, or retry after an interrupted purge. */
+  fromCli?: boolean
+  /** A failed manifest scan must not be mistaken for an already removed package. */
+  packagePresent?: boolean
 }
 
 /**
@@ -91,8 +95,26 @@ export async function uninstallPluginForHost(
   // A row with no runtime record (an imported draft that was never installed,
   // or a row left behind by an older build) has nothing for the manager to
   // tear down, and `uninstallPlugin` would reject it as "not found".
-  if (usePluginStore.getState().plugins[pluginId]) {
+  if (options.fromCli && !usePluginStore.getState().plugins[pluginId]) {
+    await getPluginManager().scanPlugins()
+  }
+  const plugin = usePluginStore.getState().plugins[pluginId]
+  if (plugin) {
+    if (plugin.source === "builtin") throw new Error("Built-in plugins cannot be uninstalled")
     await getPluginManager().uninstallPlugin(pluginId, { purgeData: cascade })
+  }
+  if (options.fromCli && getPluginManager().hasUnresolvedActivationResources(pluginId)) {
+    throw new Error("Plugin cleanup is incomplete. Restart the app and retry uninstall.")
+  }
+  if (!plugin && options.packagePresent) {
+    throw new Error(
+      "Installed plugin could not be discovered. Repair the package before uninstall."
+    )
+  }
+  if (!plugin && cascade) {
+    // A prior uninstall may have removed the package before Dexie finished.
+    const { removePluginTables } = await import("@/lib/plugin/dexie/bridge")
+    await removePluginTables(() => getDb(), pluginId, "purge")
   }
 
   await unregisterScheduledTasksForPlugin(pluginId)

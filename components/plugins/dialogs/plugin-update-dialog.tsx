@@ -1,6 +1,6 @@
 "use client"
 
-// Update dialog — surfaces the marketplace updater's `checkForUpdates`
+// Update dialog — surfaces the marketplace updater's `checkForUpdatesDetailed`
 // output and lets the user apply singletons or batch-update everything.
 // Reads from the lazy-loaded updater singleton so this dialog can mount
 // inside a panel that doesn't always need the updater module.
@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { DownloadIcon, RefreshCcwIcon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import {
   Dialog,
   DialogContent,
@@ -26,11 +27,12 @@ import type {
   PluginUpdater,
   UpdateInfo,
   UpdateScopeReview,
+  UpdateCheckReport,
 } from "@/lib/plugin/lifecycle/updater"
 
 type UpdaterClient = Pick<
   PluginUpdater,
-  "checkForUpdates" | "installUpdate" | "cancelUpdate" | "onProgress"
+  "checkForUpdatesDetailed" | "installUpdate" | "cancelUpdate" | "onProgress"
 >
 
 let cachedClient: UpdaterClient | null = null
@@ -56,37 +58,51 @@ interface Props {
   pluginId?: string | null
 }
 
-export function PluginUpdateDialog({ open, onClose, pluginId = null }: Props) {
+export function PluginUpdateDialog(props: Props) {
+  const [attempt, setAttempt] = useState(0)
+  // Replace the session synchronously so an old row cannot be clicked while
+  // the next target (or a manual recheck) is loading.
+  if (!props.open) return null
+  return (
+    <UpdateSession
+      key={JSON.stringify([props.pluginId, attempt])}
+      {...props}
+      refresh={() => setAttempt((n) => n + 1)}
+    />
+  )
+}
+
+function UpdateSession({
+  open,
+  onClose,
+  pluginId = null,
+  refresh,
+}: Props & { refresh: () => void }) {
   const t = useTranslations("plugins.update")
   const tErrors = useTranslations("plugins.errors")
   const [updates, setUpdates] = useState<UpdateInfo[]>([])
   const [progress, setProgress] = useState<Record<string, number>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [refreshing, setRefreshing] = useState(false)
+  const [report, setReport] = useState<UpdateCheckReport | null>(null)
+  const [restartIds, setRestartIds] = useState<string[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [pendingReviews, setPendingReviews] = useState<Record<string, UpdateScopeReview>>({})
   const [checkError, setCheckError] = useState<string | null>(null)
-  const sessionGenRef = useRef(0)
+  const active = useRef(false)
+  const refreshing = !report && !checkError
 
   useEffect(() => {
-    sessionGenRef.current += 1
-    setBusyId(null)
-    setPendingReviews({})
-    setErrors({})
-    setCheckError(null)
-    if (!open) {
-      setRefreshing(false)
-      return
-    }
+    active.current = true
     let cancelled = false
     let unsubscribe: (() => void) | undefined
     void (async () => {
-      setRefreshing(true)
       try {
         const client = await loadUpdaterClient()
-        const list = await client.checkForUpdates(pluginId ? [pluginId] : undefined)
         if (cancelled) return
-        setUpdates(list)
+        const result = await client.checkForUpdatesDetailed(pluginId ? [pluginId] : undefined)
+        if (cancelled) return
+        setReport(result)
+        setUpdates(result.updates.filter((update) => !pluginId || update.pluginId === pluginId))
         unsubscribe = client.onProgress((p) =>
           setProgress((prev) => ({ ...prev, [p.pluginId]: p.progress }))
         )
@@ -94,37 +110,16 @@ export function PluginUpdateDialog({ open, onClose, pluginId = null }: Props) {
         if (!cancelled) {
           setCheckError(error instanceof Error ? error.message : String(error))
         }
-      } finally {
-        if (!cancelled) setRefreshing(false)
       }
     })()
     return () => {
+      active.current = false
       cancelled = true
       unsubscribe?.()
     }
-  }, [open, pluginId])
-
-  const refresh = async () => {
-    const gen = ++sessionGenRef.current
-    setRefreshing(true)
-    setCheckError(null)
-    setPendingReviews({})
-    setErrors({})
-    try {
-      const client = await loadUpdaterClient()
-      const list = await client.checkForUpdates(pluginId ? [pluginId] : undefined)
-      if (sessionGenRef.current === gen) setUpdates(list)
-    } catch (error) {
-      if (sessionGenRef.current === gen) {
-        setCheckError(error instanceof Error ? error.message : String(error))
-      }
-    } finally {
-      if (sessionGenRef.current === gen) setRefreshing(false)
-    }
-  }
+  }, [pluginId])
 
   const installOne = async (info: UpdateInfo, approvedScopeReview?: ApprovedUpdateScopeReview) => {
-    const gen = sessionGenRef.current
     setBusyId(info.pluginId)
     setErrors((prev) => {
       const next = { ...prev }
@@ -140,11 +135,13 @@ export function PluginUpdateDialog({ open, onClose, pluginId = null }: Props) {
     }
     try {
       const client = await loadUpdaterClient()
+      if (!active.current) return
       const result = approvedScopeReview
         ? await client.installUpdate(info.pluginId, info.latestVersion, { approvedScopeReview })
         : await client.installUpdate(info.pluginId, info.latestVersion)
-      if (sessionGenRef.current !== gen) return
+      if (!active.current) return
       if (result.success) {
+        if (result.requiresRestart) setRestartIds((ids) => [...ids, info.pluginId])
         setPendingReviews((prev) => {
           const next = { ...prev }
           delete next[info.pluginId]
@@ -159,24 +156,32 @@ export function PluginUpdateDialog({ open, onClose, pluginId = null }: Props) {
       } else {
         setErrors((prev) => ({
           ...prev,
-          [info.pluginId]: result.error || tErrors("install", { pluginName: info.pluginId }),
+          [info.pluginId]: [
+            result.error || tErrors("install", { pluginName: info.pluginId }),
+            result.rollback &&
+              t(result.rollback.succeeded ? "restored" : "recoveryRequired", {
+                name: info.pluginId,
+              }),
+            result.requiresRestart && t("restartRequired", { name: info.pluginId }),
+          ]
+            .filter(Boolean)
+            .join(" "),
         }))
       }
     } catch (error) {
-      if (sessionGenRef.current !== gen) return
+      if (!active.current) return
       setErrors((prev) => ({
         ...prev,
         [info.pluginId]: error instanceof Error ? error.message : String(error),
       }))
     } finally {
-      if (sessionGenRef.current === gen) setBusyId(null)
+      if (active.current) setBusyId(null)
     }
   }
 
   const installAll = async () => {
-    const gen = sessionGenRef.current
     for (const info of updates) {
-      if (sessionGenRef.current !== gen) break
+      if (!active.current) break
       if (pendingReviews[info.pluginId]) continue
       await installOne(info)
     }
@@ -216,14 +221,39 @@ export function PluginUpdateDialog({ open, onClose, pluginId = null }: Props) {
           </p>
         )}
 
+        {report && report.failedIds.size > 0 && (
+          <p role="alert" className="break-words text-sm text-destructive">
+            {t("checkFailed", { plugins: [...report.failedIds].join(", ") })}
+          </p>
+        )}
+        {report && report.missingIds.size > 0 && (
+          <p role="status" className="break-words text-sm text-muted-foreground">
+            {t("missing", { plugins: [...report.missingIds].join(", ") })}
+          </p>
+        )}
+        {restartIds.map((name) => (
+          <p key={name} role="status" className="text-sm">
+            {t("restartRequired", { name })}
+          </p>
+        ))}
+
         {/* A divided list between two hairlines, not a card inside the dialog:
             the dialog is already the frame. */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-y">
           <ScrollArea className="flex-1 min-h-0">
             {updates.length === 0 ? (
-              <p className="p-4 text-center text-sm text-muted-foreground">
-                {pluginId ? t("upToDateSingle") : t("upToDate")}
-              </p>
+              report &&
+              !report.failedIds.size &&
+              !report.missingIds.size &&
+              !restartIds.length && (
+                <p className="p-4 text-center text-sm text-muted-foreground">
+                  {report.checkedIds.size === (report.uncheckableIds?.size ?? 0)
+                    ? t("unavailable")
+                    : pluginId
+                      ? t("upToDateSingle")
+                      : t("upToDate")}
+                </p>
+              )
             ) : (
               <ul className="divide-y">
                 {updates.map((info) => (
@@ -240,7 +270,7 @@ export function PluginUpdateDialog({ open, onClose, pluginId = null }: Props) {
                         <Progress value={progress[info.pluginId] ?? 0} className="mt-2 h-1.5" />
                       )}
                       {pendingReviews[info.pluginId] && (
-                        <div
+                        <Surface
                           role="region"
                           aria-label={t("scopeReview.title")}
                           className="mt-2 space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5 text-xs"
@@ -321,7 +351,7 @@ export function PluginUpdateDialog({ open, onClose, pluginId = null }: Props) {
                               {t("scopeReview.cancel")}
                             </Button>
                           </div>
-                        </div>
+                        </Surface>
                       )}
                       {errors[info.pluginId] && (
                         <p role="alert" className="mt-2 text-sm text-destructive">
@@ -351,7 +381,7 @@ export function PluginUpdateDialog({ open, onClose, pluginId = null }: Props) {
           </Button>
           <Button
             onClick={() => void installAll()}
-            disabled={updates.length === 0 || busyId !== null}
+            disabled={refreshing || updates.length === 0 || busyId !== null}
           >
             {t("installAll")}
           </Button>

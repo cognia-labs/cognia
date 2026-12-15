@@ -210,6 +210,58 @@ describe("launchPluginJs", () => {
     await expect(result.invokeCallback("callback", [])).rejects.toThrow("stopped")
   })
 
+  it("forwards generation and per-request aborts, releases listeners and revives typed failures", async () => {
+    const lifecycle = new AbortController()
+    const job = new AbortController()
+    const remove = jest.spyOn(job.signal, "removeEventListener")
+    const signals: string[] = []
+    const aborted: string[] = []
+    let invocationId: string | undefined
+    const invoker = residentHost((frame, emit) => {
+      if (frame.type === "activate") {
+        const snapshot = frame.snapshot as { lifecycleSignal: { $abortSignal: { id: string } } }
+        signals.push(snapshot.lifecycleSignal.$abortSignal.id)
+        emit({ type: "activated", id: frame.id, hooks: {}, exports: {} })
+      }
+      if (frame.type === "invoke") {
+        invocationId = frame.id
+        const args = frame.args as { nested: { signal: { $abortSignal: { id: string } } } }[]
+        signals.push(args[0].nested.signal.$abortSignal.id)
+      }
+      if (frame.type === "abort") {
+        aborted.push(String(frame.signalId))
+        if (aborted.length === 2)
+          emit({
+            type: "error",
+            id: invocationId,
+            error: "busy",
+            errorDetails: { name: "StoreError", code: 42, retryable: true, private: "omit" },
+          })
+      }
+    })
+    const result = await launchPluginJs({
+      ...launchOptions,
+      context: { lifecycle: { signal: lifecycle.signal } },
+      requestTimeoutMs: 1000,
+      hostInvoker: invoker as PluginJsHostInvoker,
+    })
+    try {
+      const pending = result.invokeCallback("job", [{ nested: { signal: job.signal } }])
+      job.abort()
+      lifecycle.abort()
+      await expect(pending).rejects.toMatchObject({
+        name: "StoreError",
+        message: "busy",
+        code: 42,
+        retryable: true,
+      })
+      expect(aborted).toEqual([signals[1], signals[0]])
+      expect(remove).toHaveBeenCalled()
+    } finally {
+      await result.process.kill()
+    }
+  })
+
   it("B09 waits for pending activation host calls even after an early activated frame", async () => {
     let settle!: () => void
     const pending = new Promise<void>((resolve) => {
@@ -292,6 +344,7 @@ describe("launchPluginJs", () => {
       }
       if (frame.type === "reply") {
         expect(frame.error).toBe("read denied")
+        expect(frame.errorDetails).toEqual({ name: "StoreError", code: "DENIED", retryable: false })
         emit({ type: "result", id: invocationId, value: "fallback" })
       }
     })
@@ -300,7 +353,12 @@ describe("launchPluginJs", () => {
       context: {
         storage: {
           get: async () => {
-            throw new Error("read denied")
+            throw Object.assign(new Error("read denied"), {
+              name: "StoreError",
+              code: "DENIED",
+              retryable: false,
+              private: "omit",
+            })
           },
         },
       },
@@ -654,4 +712,100 @@ describe("launchPluginJs", () => {
     await result.process.kill()
     expect(unlisten).toHaveBeenCalledTimes(1)
   })
+})
+
+it("sends compact binary replies and revives child bytes", () => {
+  const bytes = new Uint8Array(200 * 1024)
+  bytes[0] = 255
+  const encoded = encodeNodePluginValue(bytes, jest.fn())
+  expect(JSON.stringify(encoded).length).toBeLessThan(300 * 1024)
+  expect(reviveNodePluginValue(encoded, jest.fn())).toEqual(bytes)
+  const userData = { $bytes: "literal" }
+  expect(reviveNodePluginValue(encodeNodePluginValue(userData, jest.fn()), jest.fn())).toEqual(
+    userData
+  )
+})
+
+it("pulls streams and forwards cancellation from a Node plugin to Host", async () => {
+  let completed = false
+  let signal: AbortSignal | undefined
+  async function* chat(options: { signal: AbortSignal }) {
+    signal = options.signal
+    try {
+      yield "first"
+      yield "unused"
+    } finally {
+      completed = true
+    }
+  }
+  const replies: unknown[] = []
+  const invoker = residentHost((frame, emit) => {
+    if (frame.type === "activate")
+      emit({
+        type: "call",
+        requestId: frame.id,
+        id: "stream",
+        path: "ai.chat",
+        args: [{ signal: { $abortSignal: { id: "signal", aborted: false } } }],
+      })
+    if (frame.type !== "reply") return
+    replies.push(frame.value)
+    if (frame.id === "stream")
+      emit({ type: "call", id: "pull", handle: "stream", path: "next", args: [] })
+    if (frame.id === "pull") {
+      emit({ type: "abort", signalId: "signal" })
+      emit({ type: "call", id: "close", handle: "stream", path: "return", args: [] })
+    }
+    if (frame.id === "close") emit({ type: "activated", id: "request:1", hooks: {}, exports: {} })
+  })
+  const launched = await launchPluginJs({
+    ...launchOptions,
+    context: { ai: { chat } },
+    hostInvoker: invoker as PluginJsHostInvoker,
+    requestTimeoutMs: 500,
+  })
+  await launched.process.kill()
+  expect(replies[0]).toEqual({ $stream: "stream" })
+  expect(replies[1]).toEqual({ done: false, value: "first" })
+  expect(signal?.aborted).toBe(true)
+  expect(completed).toBe(true)
+})
+
+it("splits large binary host replies and reassembles writes within the exchange limit", async () => {
+  const data = new Uint8Array(2 * 1024 * 1024)
+  data[0] = 1
+  data[data.length - 1] = 255
+  let received: Uint8Array | undefined
+  const fs = {
+    readBinary: () => data,
+    writeBinary: (_path: string, bytes: Uint8Array) => {
+      received = bytes
+    },
+  }
+  let activation: string | undefined
+  let parts = 0
+  const invoker = residentHost((frame, emit) => {
+    if (frame.type === "activate") {
+      activation = frame.id
+      emit({ type: "call", id: "read", path: "fs.readBinary", args: ["file"] })
+    }
+    if (frame.type !== "reply") return
+    if (frame.id === "read") {
+      if (frame.bytePart) {
+        parts++
+        emit({ type: "bytePart", id: "write", value: frame.bytePart })
+      } else
+        emit({ type: "call", id: "write", path: "fs.writeBinary", args: ["file", frame.value] })
+    }
+    if (frame.id === "write") emit({ type: "activated", id: activation, hooks: {}, exports: {} })
+  })
+  const result = await launchPluginJs({
+    ...launchOptions,
+    context: { fs },
+    hostInvoker: invoker as PluginJsHostInvoker,
+    requestTimeoutMs: 4000,
+  })
+  await result.process.kill()
+  expect(parts).toBeGreaterThan(0)
+  expect(Buffer.from(received!).equals(Buffer.from(data))).toBe(true)
 })

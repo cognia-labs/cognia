@@ -10,6 +10,7 @@ import type {
   IntrospectablePluginPermission,
 } from "@/types/plugin/plugin"
 import type { PluginPermission } from "@/types/plugin"
+import { CANONICAL_PLUGIN_PERMISSIONS } from "@cognia/plugin-sdk/contracts"
 import { createPluginSystemLogger } from "@/lib/plugin/core/logger"
 import { expandLegacyPermissions, getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { requestPluginPermission } from "@/lib/plugin/security/permission-requests"
@@ -33,6 +34,8 @@ import {
 // Permission grants by plugin
 const grantedPermissions = new Map<string, Set<PluginAPIPermission>>()
 
+const CANONICAL_PERMISSION_SET = new Set<string>(CANONICAL_PLUGIN_PERMISSIONS)
+
 // Permission mapping from manifest permissions to API permissions
 const permissionMapping: Record<string, PluginAPIPermission[]> = {
   "sync:run": ["sync:run"],
@@ -41,16 +44,16 @@ const permissionMapping: Record<string, PluginAPIPermission[]> = {
   "network:fetch": ["network:fetch"],
   "filesystem:read": ["filesystem:read"],
   "filesystem:write": ["filesystem:write"],
-  "fs:read": [],
-  "fs:write": [],
-  "clipboard:read": [],
-  "clipboard:write": [],
+  "fs:read": ["filesystem:read"],
+  "fs:write": ["filesystem:write"],
+  "clipboard:read": ["clipboard:read" as PluginAPIPermission],
+  "clipboard:write": ["clipboard:write" as PluginAPIPermission],
   "shell:execute": ["shell:execute"],
-  "process:spawn": [],
-  "database:read": [],
-  "database:write": [],
-  "secrets:read": [],
-  "secrets:write": [],
+  "process:spawn": ["process:spawn" as PluginAPIPermission],
+  "database:read": ["database:read" as PluginAPIPermission],
+  "database:write": ["database:write" as PluginAPIPermission],
+  "secrets:read": ["secrets:read" as PluginAPIPermission],
+  "secrets:write": ["secrets:write" as PluginAPIPermission],
   // API permissions
   "session:read": ["session:read"],
   "session:write": ["session:write"],
@@ -217,12 +220,16 @@ export function createPermissionAPI(
   )
 
   const getPermissions = () => grantedPermissions.get(pluginId) || new Set()
-  const requestablePermissions = new Set(
+  const requestablePermissions = new Set<string>(
     expandLegacyPermissions(
       [...manifestPermissions, ...optionalPermissions].flatMap(
         expandManifestPermission
       ) as PluginPermission[]
-    ).flatMap((permission) => permissionMapping[permission] ?? [])
+    ).flatMap((permission) => {
+      const mapped = permissionMapping[permission]
+      if (mapped && mapped.length > 0) return mapped
+      return CANONICAL_PERMISSION_SET.has(permission) ? [permission] : []
+    })
   )
 
   // Introspection must agree with enforcement: `ctx.git.commit()` is gated by

@@ -65,14 +65,36 @@ export async function updateWasmPluginConfig(
   })
 }
 
-async function invokeWasmHost<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function invokeWasmHost<T>(
+  command: string,
+  args?: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<T> {
   const dispatch = async () => {
-    if (isTauri()) {
-      const { invoke } = await import("@tauri-apps/api/core")
-      return invoke<T>(command, args)
+    const send = isTauri()
+      ? (await import("@tauri-apps/api/core")).invoke<T>
+      : await import("@/lib/tauri/transport-instance").then(
+          ({ transport }) =>
+            (name: string, payload?: Record<string, unknown>) =>
+              transport.call<T>(name, payload)
+        )
+    if (!signal) return send(command, args)
+    signal.throwIfAborted()
+    const id = crypto.randomUUID()
+    // Cancellation travels over the same transport and targets one generation
+    // and one call. The guest receives its original WIT payload unchanged.
+    const cancel = () => {
+      void send(command, { ...args, payloadJson: "null", execution: { id, cancel: true } }).catch(
+        (error) => wasmLoaderLogger.warn("WASM cancellation failed", { error: String(error) })
+      )
     }
-    const { transport } = await import("@/lib/tauri/transport-instance")
-    return transport.call<T>(command, args)
+    signal.addEventListener("abort", cancel, { once: true })
+    try {
+      return await send(command, { ...args, execution: { id } })
+    } finally {
+      signal.removeEventListener("abort", cancel)
+      signal.throwIfAborted()
+    }
   }
   if (typeof args?.pluginId === "string" && command === "plugin_wasm_call") {
     const pluginId = args.pluginId
@@ -222,18 +244,24 @@ export async function callWasmExport<T = unknown>(
   pluginId: string,
   exportName: string,
   payload: unknown,
-  generation?: string
+  generation?: string,
+  signal?: AbortSignal
 ): Promise<T> {
   if (!isWasmHostAvailable()) {
     throw new Error("WASM host unavailable in this runtime")
   }
   const boundGeneration = generation ?? requireWasmGeneration(pluginId)
-  const result = await invokeWasmHost<string>("plugin_wasm_call", {
-    pluginId,
-    generation: boundGeneration,
-    exportName,
-    payloadJson: JSON.stringify(payload ?? null),
-  })
+  signal?.throwIfAborted()
+  const result = await invokeWasmHost<string>(
+    "plugin_wasm_call",
+    {
+      pluginId,
+      generation: boundGeneration,
+      exportName,
+      payloadJson: JSON.stringify(payload ?? null),
+    },
+    signal
+  )
   if (typeof result === "string" && result.length > 0) {
     return JSON.parse(result) as T
   }
@@ -243,11 +271,8 @@ export async function callWasmExport<T = unknown>(
 /**
  * Project a WASM plugin's declared `manifest.tools` into runnable
  * `PluginTool`s. A WASM guest implements a single `tool-execute(tool-name,
- * args)` export that dispatches by name (the host's `extract_kind` reads the
- * `kind` field of the payload), so every declared tool routes through that one
- * export with its name carried in the payload. Without this projection a WASM
- * plugin's tools are declared in the manifest but never reachable by the agent
- * — `callWasmExport` had no production caller. Mirrors the Python tool bridge
+ * args)` export. The host unwraps the dispatch name separately so even a
+ * business argument named `kind` reaches the guest unchanged. Mirrors the Python tool bridge
  * in `loadPythonPlugin`, but the definitions are declarative (the WIT contract
  * has no tool-listing export) rather than enumerated from the runtime.
  */
@@ -273,12 +298,7 @@ export function buildWasmToolDefinitions(
           `WASM tool ${pluginId}:${toolDef.name} is not bound to a runtime generation`
         )
       }
-      return callWasmExport(
-        pluginId,
-        "tool-execute",
-        { kind: toolDef.name, ...args },
-        boundGeneration
-      )
+      return callWasmExport(pluginId, "tool-execute", { kind: toolDef.name, args }, boundGeneration)
     },
   }))
 }
@@ -330,7 +350,8 @@ export function buildWasmNodeDefs(manifest: PluginManifest, generation?: string)
           params: ctx.params,
           upstream: ctx.upstream,
         },
-        boundGeneration
+        boundGeneration,
+        ctx.signal
       )
       return { output }
     },

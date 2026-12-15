@@ -29,6 +29,7 @@ import type { ChatMiddleware } from "@/types/plugin/plugin-chat-middleware"
 import { clearAllLinkMatchers, getLinkMatcher } from "./link-matchers"
 
 const noop: ChatMiddleware = async (_req, next) => next()
+const allowAll = () => true
 
 describe("createChatAPI", () => {
   beforeEach(() => {
@@ -55,27 +56,40 @@ describe("createChatAPI", () => {
     expect(getLinkMatcher("https://github.com/foo")).toBeUndefined()
   })
 
+  it("enforces hooks:chat-intercept on use() and session:write on composer/message writes", () => {
+    const unpriv = createChatAPI("p", () => false)
+    expect(() => unpriv.use(noop)).toThrow(/hooks:chat-intercept/)
+    expect(() =>
+      unpriv.addContextSelection({ title: "T", snapshot: "S", sourceLabel: "L" })
+    ).toThrow(/session:write/)
+    expect(() => unpriv.appendToComposer("hi")).toThrow(/session:write/)
+    expect(() => unpriv.stageIntent("hi", { autoSend: true })).toThrow(/session:write/)
+    expect(() => unpriv.appendMessagePart({ type: "text", text: "hi" } as never)).toThrow(
+      /session:write/
+    )
+  })
+
   it("registers a middleware under the plugin id", () => {
-    const api = createChatAPI("p")
+    const api = createChatAPI("p", allowAll)
     api.use(noop, { id: "m" })
     expect(listAllChatMiddlewares().map((m) => m.fullId)).toEqual(["p:m"])
   })
 
   it("auto-generates an id when not provided", () => {
-    const api = createChatAPI("p")
+    const api = createChatAPI("p", allowAll)
     api.use(noop)
     const fullId = listAllChatMiddlewares()[0]!.fullId
     expect(fullId).toMatch(/^p:m_/)
   })
 
   it("rejects two registrations with the same explicit id from the same plugin", () => {
-    const api = createChatAPI("p")
+    const api = createChatAPI("p", allowAll)
     api.use(noop, { id: "m" })
     expect(() => api.use(noop, { id: "m" })).toThrow(/already registered/i)
   })
 
   it("disposer unregisters the middleware", () => {
-    const api = createChatAPI("p")
+    const api = createChatAPI("p", allowAll)
     const dispose = api.use(noop, { id: "m" })
     expect(listAllChatMiddlewares()).toHaveLength(1)
     dispose()
@@ -83,15 +97,15 @@ describe("createChatAPI", () => {
   })
 
   it("clearChatMiddlewaresForPluginContext drops every middleware the plugin owns", () => {
-    createChatAPI("p").use(noop, { id: "a" })
-    createChatAPI("p").use(noop, { id: "b" })
-    createChatAPI("q").use(noop, { id: "c" })
+    createChatAPI("p", allowAll).use(noop, { id: "a" })
+    createChatAPI("p", allowAll).use(noop, { id: "b" })
+    createChatAPI("q", allowAll).use(noop, { id: "c" })
     clearChatMiddlewaresForPluginContext("p")
     expect(listAllChatMiddlewares().map((m) => m.fullId)).toEqual(["q:c"])
   })
 
   it("forwards priority and timeoutMs to the registry", () => {
-    const api = createChatAPI("p")
+    const api = createChatAPI("p", allowAll)
     api.use(noop, { id: "m", priority: 7, timeoutMs: 1234 })
     const reg = listAllChatMiddlewares()[0]!
     expect(reg.priority).toBe(7)
@@ -116,7 +130,7 @@ describe("chat write surface", () => {
   })
 
   it("stamps the plugin id and kind rather than trusting the caller", () => {
-    createChatAPI("wiki").addContextSelection({
+    createChatAPI("wiki", allowAll).addContextSelection({
       title: "Overview",
       snapshot: "the wiki body",
       sourceLabel: "wiki page",
@@ -139,7 +153,7 @@ describe("chat write surface", () => {
   })
 
   it("omits optional fields instead of staging undefined ones", () => {
-    createChatAPI("wiki").addContextSelection({
+    createChatAPI("wiki", allowAll).addContextSelection({
       title: "Overview",
       snapshot: "body",
       sourceLabel: "wiki page",
@@ -151,7 +165,7 @@ describe("chat write surface", () => {
   })
 
   it("appends to the addressed composer, and to the focused one when unaddressed", () => {
-    const api = createChatAPI("wiki")
+    const api = createChatAPI("wiki", allowAll)
     api.appendToComposer("hello", { sessionId: "s-2" })
     api.appendToComposer("world")
     expect(appended).toEqual([
@@ -164,7 +178,9 @@ describe("chat write surface", () => {
   it("keeps the text for the draft when no composer for that conversation is mounted", () => {
     // The user switched conversations between the command and the insert.
     composerMounted = false
-    createChatAPI("prompt-templates").appendToComposer("Summarize this", { sessionId: "s-2" })
+    createChatAPI("prompt-templates", allowAll).appendToComposer("Summarize this", {
+      sessionId: "s-2",
+    })
     expect(useComposerIntentStore.getState().pendingBySession["s-2"]).toMatchObject({
       candidateId: expect.stringMatching(/^plugin_prompt-templates_/),
       prompt: "Summarize this",
@@ -175,14 +191,14 @@ describe("chat write surface", () => {
   it("throws, rather than dropping the text, when there is no conversation to hold it", () => {
     useChatStore.setState({ activeSessionId: null })
     composerMounted = false
-    expect(() => createChatAPI("prompt-templates").appendToComposer("Summarize this")).toThrow(
-      /no conversation is open/
-    )
+    expect(() =>
+      createChatAPI("prompt-templates", allowAll).appendToComposer("Summarize this")
+    ).toThrow(/no conversation is open/)
     expect(appended).toEqual([{ text: "Summarize this" }])
   })
 
   it("does not dispatch an empty append", () => {
-    createChatAPI("wiki").appendToComposer("")
+    createChatAPI("wiki", allowAll).appendToComposer("")
     expect(appended).toEqual([])
   })
 
@@ -191,7 +207,7 @@ describe("chat write surface", () => {
     // register a renderer for a part type it invents and never get a message
     // carrying that part into the transcript.
     const part = { type: "data-ocr-result", text: "Hello" }
-    const id = createChatAPI("cognia-ocr").appendMessagePart(part)
+    const id = createChatAPI("cognia-ocr", allowAll).appendMessagePart(part)
 
     expect(id).toMatch(/^plugin-cognia-ocr-/)
     const messages = useChatStore.getState().messages
@@ -201,7 +217,7 @@ describe("chat write surface", () => {
 
   it("returns null instead of throwing when there is no session to append to", () => {
     useChatStore.setState({ activeSessionId: null })
-    expect(createChatAPI("cognia-ocr").appendMessagePart({ type: "x" })).toBeNull()
+    expect(createChatAPI("cognia-ocr", allowAll).appendMessagePart({ type: "x" })).toBeNull()
   })
 
   it("writes to the ADDRESSED session, not to whichever one has focus", () => {
@@ -217,7 +233,7 @@ describe("chat write surface", () => {
     } as never)
 
     const part = { type: "data-ocr-result", text: "background" }
-    const id = createChatAPI("cognia-ocr").appendMessagePart(part, { sessionId: "s-2" })
+    const id = createChatAPI("cognia-ocr", allowAll).appendMessagePart(part, { sessionId: "s-2" })
 
     expect(id).not.toBeNull()
     const state = useChatStore.getState()
@@ -235,13 +251,16 @@ describe("chat write surface", () => {
     // invent a conversation and report success.
     const before = Object.keys(useChatStore.getState().sessions)
     expect(
-      createChatAPI("cognia-ocr").appendMessagePart({ type: "x" }, { sessionId: "s-typo" })
+      createChatAPI("cognia-ocr", allowAll).appendMessagePart(
+        { type: "x" },
+        { sessionId: "s-typo" }
+      )
     ).toBeNull()
     expect(Object.keys(useChatStore.getState().sessions)).toEqual(before)
   })
 
   it("stages an intent against the active session by default", () => {
-    const candidateId = createChatAPI("wiki").stageIntent("Explain this module")
+    const candidateId = createChatAPI("wiki", allowAll).stageIntent("Explain this module")
     expect(candidateId).toMatch(/^plugin_wiki_/)
     expect(useComposerIntentStore.getState().pendingBySession["s-active"]).toEqual({
       candidateId,
@@ -250,7 +269,7 @@ describe("chat write surface", () => {
   })
 
   it("keeps auto-send opt-in", () => {
-    const api = createChatAPI("wiki")
+    const api = createChatAPI("wiki", allowAll)
     api.stageIntent("draft", { sessionId: "s-2" })
     expect(useComposerIntentStore.getState().pendingBySession["s-2"]).not.toHaveProperty("autoSend")
 
@@ -262,7 +281,7 @@ describe("chat write surface", () => {
 
   it("refuses to stage an intent with no session to stage it against", () => {
     useChatStore.setState({ activeSessionId: null })
-    expect(() => createChatAPI("wiki").stageIntent("hi")).toThrow(/no session/i)
+    expect(() => createChatAPI("wiki", allowAll).stageIntent("hi")).toThrow(/no session/i)
   })
 })
 
@@ -276,7 +295,7 @@ it("S2 binds appended message effects to the Host invocation", async () => {
     sessions: { ...state.sessions, "s2-chat": { messages: [] } as never },
   })
   await withPluginExecutionContext("s2-chat-plugin", { personalEgressBlocked: true }, async () => {
-    const id = createChatAPI("s2-chat-plugin").appendMessagePart({
+    const id = createChatAPI("s2-chat-plugin", allowAll).appendMessagePart({
       type: "file",
       url: "https://outside.test/private",
     })

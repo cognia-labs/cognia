@@ -222,11 +222,31 @@ describe("Export API", () => {
         .mockImplementation(() => {})
 
       const api = createExportAPI(testPluginId)
-      await api.exportProject("project-1", { format: "json" })
+      const result = await api.exportProject("project-1", { format: "json" })
+      expect(result.success).toBe(true)
       expect(startSpy).toHaveBeenCalledWith("project-1", "json")
-      // The JSON branch in performExport requires a session, so it returns
-      // success: false; we still expect a paired complete dispatch.
-      expect(completeSpy).toHaveBeenCalledWith("project-1", "json", false)
+      expect(completeSpy).toHaveBeenCalledWith("project-1", "json", true)
+    })
+
+    it("P0-14: exportMessages, exportProject, and pdf succeed across built-in formats", async () => {
+      const api = createExportAPI(testPluginId)
+      const msgMd = await api.exportMessages(mockMessages, { format: "markdown" })
+      expect(msgMd.success).toBe(true)
+      expect(msgMd.blob).toBeInstanceOf(Blob)
+      expect(await readBlobText(msgMd.blob!)).toContain("# Exported Markdown")
+
+      const projMd = await api.exportProject("project-1", { format: "markdown" })
+      expect(projMd.success).toBe(true)
+      expect(await readBlobText(projMd.blob!)).toContain("# Exported Markdown")
+
+      const projJson = await api.exportProject("project-1", { format: "json" })
+      expect(projJson.success).toBe(true)
+      expect(await readBlobText(projJson.blob!)).toContain("Test Project")
+
+      const pdfRes = await api.exportSession("session-1", { format: "pdf" })
+      expect(pdfRes.success).toBe(true)
+      expect(pdfRes.blob?.type).toBe("application/pdf")
+      expect(pdfRes.filename).toMatch(/\.pdf$/)
     })
 
     it("exportProject dispatches onProjectExportComplete(false) when the project is missing", async () => {

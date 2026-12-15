@@ -13,8 +13,12 @@ jest.mock("@tauri-apps/api/core", () => ({
 }))
 
 import {
+  clearPluginIconDataUrlCache,
+  getCachedPluginIconDataUrl,
   isUnsafeRelativePath,
   joinPluginPath,
+  loadPluginIconDataUrl,
+  MAX_PLUGIN_ICON_BYTES,
   publicBuiltinAssetUrl,
   publicBuiltinScreenshotUrl,
   readContainedPluginAsset,
@@ -210,6 +214,62 @@ describe("plugin-file-path", () => {
     await expect(
       readContainedPluginAsset("demo", "/plugins/demo", "..\\outside.png", "image/png")
     ).rejects.toThrow(/unsafe plugin path/)
+    expect(mockInvoke).not.toHaveBeenCalled()
+  })
+
+  it("loads and caches plugin icon data URLs with the icon byte ceiling", async () => {
+    clearPluginIconDataUrlCache()
+    mockIsTauri.mockReturnValue(true)
+    mockInvoke.mockResolvedValue("iVBORw0KGgo=")
+
+    const first = await loadPluginIconDataUrl("demo", "/plugins/demo", "assets/icon.png")
+    const second = await loadPluginIconDataUrl("demo", "/plugins/demo", "assets/icon.png")
+
+    expect(first).toBe("data:image/png;base64,iVBORw0KGgo=")
+    expect(second).toBe(first)
+    expect(getCachedPluginIconDataUrl("demo", "/plugins/demo", "assets/icon.png")).toBe(first)
+    expect(mockInvoke).toHaveBeenCalledTimes(1)
+    expect(mockInvoke).toHaveBeenCalledWith("plugin_read_entry_base64", {
+      pluginId: "demo",
+      pluginPath: "/plugins/demo",
+      entry: "assets/icon.png",
+      maxBytes: MAX_PLUGIN_ICON_BYTES,
+    })
+
+    clearPluginIconDataUrlCache("demo")
+    expect(getCachedPluginIconDataUrl("demo", "/plugins/demo", "assets/icon.png")).toBeNull()
+  })
+
+  it("does not repopulate the resolved cache after a pending icon is invalidated", async () => {
+    clearPluginIconDataUrlCache()
+    mockIsTauri.mockReturnValue(true)
+    mockInvoke.mockResolvedValueOnce("b2xk")
+    const key = ["demo", "/plugins/demo", "icon.png"] as const
+    const stale = loadPluginIconDataUrl(...key)
+    clearPluginIconDataUrlCache("demo")
+    await stale
+    expect(getCachedPluginIconDataUrl(...key)).toBeNull()
+  })
+
+  it("keeps a replacement icon request when an invalidated read fails", async () => {
+    clearPluginIconDataUrlCache()
+    mockIsTauri.mockReturnValue(true)
+    mockInvoke.mockRejectedValueOnce(new Error("gone")).mockResolvedValueOnce("bmV3")
+    const key = ["demo", "/plugins/demo", "icon.png"] as const
+    const stale = loadPluginIconDataUrl(...key)
+    clearPluginIconDataUrlCache("demo")
+    const replacement = loadPluginIconDataUrl(...key)
+    await expect(stale).resolves.toBeNull()
+    expect(loadPluginIconDataUrl(...key)).toBe(replacement)
+    await expect(replacement).resolves.toBe("data:image/png;base64,bmV3")
+  })
+
+  it("rejects non-image icon extensions without invoking native reader", async () => {
+    clearPluginIconDataUrlCache()
+    mockIsTauri.mockReturnValue(true)
+    await expect(
+      loadPluginIconDataUrl("demo", "/plugins/demo", "dist/index.js")
+    ).resolves.toBeNull()
     expect(mockInvoke).not.toHaveBeenCalled()
   })
 })

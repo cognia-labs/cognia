@@ -1,5 +1,5 @@
-import { listAdapterInstances } from "@/lib/db/adapter-instances"
-import { listCharacters } from "@/lib/db/characters"
+import { listAdapterInstances, stripAdapterInstanceSecrets } from "@/lib/db/adapter-instances"
+import { listCharacters, listCharactersByIds } from "@/lib/db/characters"
 import { listMcpServers } from "@/lib/db/mcp-servers"
 import { listPlugins } from "@/lib/db/plugins"
 import { listSkills } from "@/lib/db/skills"
@@ -9,23 +9,53 @@ import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type { PluginResourcesAPI } from "@cognia/plugin-contract/lib/plugin/api/resources-api"
 export type { PluginResourcesAPI } from "@cognia/plugin-contract/lib/plugin/api/resources-api"
 
+function sanitizeMcpServerRow<T extends { config?: unknown }>(row: T): T {
+  if (!row || typeof row !== "object") return row
+  const config = row.config
+  if (!config || typeof config !== "object") return row
+  const sanitizedConfig: Record<string, unknown> = { ...(config as Record<string, unknown>) }
+  delete sanitizedConfig.env
+  delete sanitizedConfig.headers
+  delete sanitizedConfig.oauth
+  delete sanitizedConfig.auth
+  delete sanitizedConfig.secretRefs
+  return {
+    ...row,
+    config: sanitizedConfig,
+  }
+}
+
 /**
  * Index-level access to resources plugins may reference.
  *
- * These are verbatim Dexie readers — `listMcpServers()` returns whole rows,
- * endpoint and trust metadata included — so the inventory is the user's, not
- * the plugin's, and every method is gated on `database:read`. The contract
- * catalog carries the same requirement, but its `resources` namespace is
- * `enforcement: "shadow"` (audit-only), so the guard is what enforces it.
+ * Every reader returns sanitized plugin-safe projections:
+ * - `listCharacters` resolves through `listCharactersByIds` (applying the
+ *   ADR-0199 variant overlay instead of returning raw Dexie rows).
+ * - `listAdapterInstances` strips `credentialsRef` and `outboundRecipients`
+ *   (matching `ctx.connectors` boundary redaction).
+ * - `listMcpServers` strips `env`, `headers`, and auth/secret fields from
+ *   each server config so credentials never cross the plugin boundary.
  */
 export function createResourcesAPI(pluginId: string): PluginResourcesAPI {
   const api: PluginResourcesAPI = {
-    listCharacters,
+    listCharacters: async () => {
+      const raw = await listCharacters()
+      if (raw.length === 0) return []
+      return listCharactersByIds(raw.map((character) => character.id))
+    },
     listTeams,
     listTwins,
     listSkills,
-    listAdapterInstances,
-    listMcpServers,
+    listAdapterInstances: async () => {
+      const rows = await listAdapterInstances()
+      return rows.map((row) =>
+        stripAdapterInstanceSecrets(row as unknown as Record<string, unknown>)
+      ) as unknown as typeof rows
+    },
+    listMcpServers: async () => {
+      const rows = await listMcpServers()
+      return rows.map((row) => sanitizeMcpServerRow(row))
+    },
     listPlugins,
   }
 

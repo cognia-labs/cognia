@@ -3,14 +3,10 @@
  * Tests for Canvas Plugin API
  */
 
-import "fake-indexeddb/auto"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createCanvasAPI } from "./canvas-api"
 import { useUIStore } from "@/stores/ui"
 import { initializePluginPermissions } from "./permission-api"
-
-// Cold Dexie delete + reseed in beforeEach can exceed the default 5s hook
-// timeout under parallel-worker CPU contention (repo idiom for Dexie suites).
-jest.setTimeout(30_000)
 
 type MockCanvasEditorSelection = {
   startLineNumber: number
@@ -400,21 +396,14 @@ describe("Canvas API", () => {
   })
 
   describe("updateDocument", () => {
-    it("should update an existing document", () => {
-      const docId = "update-doc"
-      mockCanvasDocuments[docId] = {
-        id: docId,
+    it("should update an owned document and reject unowned documents", async () => {
+      const api = createCanvasAPI(testPluginId)
+      const docId = await api.createDocument({
         sessionId: "session-1",
         title: "Original",
         content: "original content",
         type: "text",
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        aiSuggestions: [],
-        versions: [],
-      }
-
-      const api = createCanvasAPI(testPluginId)
+      })
       api.updateDocument(docId, {
         title: "Updated Title",
         content: "updated content",
@@ -422,28 +411,47 @@ describe("Canvas API", () => {
 
       expect(mockCanvasDocuments[docId].title).toBe("Updated Title")
       expect(mockCanvasDocuments[docId].content).toBe("updated content")
-    })
-  })
 
-  describe("deleteDocument", () => {
-    it("should delete a document", () => {
-      const docId = "delete-doc"
-      mockCanvasDocuments[docId] = {
-        id: docId,
+      mockCanvasDocuments["user-doc"] = {
+        id: "user-doc",
         sessionId: "session-1",
-        title: "To Delete",
-        content: "",
+        title: "User Doc",
+        content: "private",
         type: "text",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         aiSuggestions: [],
         versions: [],
       }
+      expect(() => api.updateDocument("user-doc", { title: "Hijacked" })).toThrow(/not owned/)
+    })
+  })
 
+  describe("deleteDocument", () => {
+    it("should delete an owned document and reject unowned documents", async () => {
       const api = createCanvasAPI(testPluginId)
+      const docId = await api.createDocument({
+        sessionId: "session-1",
+        title: "To Delete",
+        content: "",
+        type: "text",
+      })
       api.deleteDocument(docId)
-
       expect(mockCanvasDocuments[docId]).toBeUndefined()
+
+      mockCanvasDocuments["foreign-doc"] = {
+        id: "foreign-doc",
+        sessionId: "session-1",
+        title: "Foreign",
+        content: "keep",
+        type: "text",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        aiSuggestions: [],
+        versions: [],
+      }
+      expect(() => api.deleteDocument("foreign-doc")).toThrow(/not owned/)
+      expect(mockCanvasDocuments["foreign-doc"]).toBeDefined()
     })
   })
 
@@ -538,22 +546,16 @@ describe("Canvas API", () => {
       expect(content).toBe("")
     })
 
-    it("should set content of active document", () => {
-      const docId = "set-content-doc"
-      mockCanvasDocuments[docId] = {
-        id: docId,
+    it("should set content of active owned document", async () => {
+      const api = createCanvasAPI(testPluginId)
+      const docId = await api.createDocument({
         sessionId: "session-1",
         title: "Set Content",
         content: "old content",
         type: "text",
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        aiSuggestions: [],
-        versions: [],
-      }
+      })
       mockActiveCanvasId = docId
 
-      const api = createCanvasAPI(testPluginId)
       api.setContent("new content")
 
       expect(mockCanvasDocuments[docId].content).toBe("new content")
@@ -640,20 +642,16 @@ describe("Canvas API", () => {
   })
 
   describe("Version management", () => {
-    const docId = "version-doc"
+    let docId = "version-doc"
 
-    beforeEach(() => {
-      mockCanvasDocuments[docId] = {
-        id: docId,
+    beforeEach(async () => {
+      const api = createCanvasAPI(testPluginId)
+      docId = await api.createDocument({
         sessionId: "session-1",
         title: "Version Test",
         content: "content",
         type: "text",
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        aiSuggestions: [],
-        versions: [],
-      }
+      })
     })
 
     it("should save a version", async () => {
@@ -831,7 +829,7 @@ describe("Canvas API", () => {
 // ---------------------------------------------------------------------------
 // New surface added in commit 4: executePython, executeAction(Streaming),
 // comments CRUD, collaboration sessions. These talk to real Dexie via
-// fake-indexeddb (imported at file top) plus mocked Tauri / AI library calls.
+// fake-indexeddb in the database fixture plus mocked Tauri / AI library calls.
 // ---------------------------------------------------------------------------
 
 jest.mock("@/lib/tauri/canvas", () => ({
@@ -854,7 +852,6 @@ import {
 } from "@/lib/ai/generation/canvas-actions"
 import * as canvasCommentsDb from "@/lib/db/canvas-comments"
 import * as canvasSessionsDb from "@/lib/db/canvas-sessions"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 
 const mockedRunPython = runPython as jest.MockedFunction<typeof runPython>
 const mockedExecuteCanvasAction = executeCanvasAction as jest.MockedFunction<
@@ -867,12 +864,13 @@ const mockedExecuteCanvasActionStreaming = executeCanvasActionStreaming as jest.
 const RANGE = { startLine: 1, startColumn: 1, endLine: 1, endColumn: 5 }
 
 describe("PluginCanvasAPI — new surface (commit 4)", () => {
+  const dbFixture = createDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
+
   beforeEach(async () => {
     jest.clearAllMocks()
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
-    await whenSeeded()
+    await dbFixture.restore()
   })
 
   describe("executePython", () => {

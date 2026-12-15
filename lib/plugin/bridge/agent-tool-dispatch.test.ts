@@ -202,7 +202,10 @@ jest.mock("@/lib/native/utils", () => ({
   ...jest.requireActual("@/lib/native/utils"),
   isTauri: jest.fn(() => false),
 }))
-jest.mock("@/lib/tauri/pinned-fetch", () => ({ pinnedFetch: jest.fn() }))
+jest.mock("@/lib/tauri/pinned-fetch", () => ({
+  pinnedFetch: jest.fn(),
+  nativeResponseByteLimitAttested: jest.fn(async () => false),
+}))
 jest.mock("@/lib/network/proxy-fetch", () => ({
   createProxyFetch: jest.fn(() => jest.fn()),
 }))
@@ -248,7 +251,26 @@ function makeRequest(overrides?: Partial<PluginToolExecRequest>): PluginToolExec
   }
 }
 
+const mockRunAgentPlanTool = jest.fn()
+jest.mock("@/lib/agent/plan/agent-tool-capture", () => ({
+  runAgentPlanTool: (input: PluginToolExecRequest) => mockRunAgentPlanTool(input),
+}))
+
 describe("handlePluginToolExec", () => {
+  it("waits for the Host plan receipt and surfaces persistence errors", async () => {
+    const request = makeRequest({
+      name: "create_plan",
+      args: { title: "Ship", steps: [{ title: "first" }] },
+    })
+    const receipt = { planId: "saved", persisted: true, status: "awaiting_approval", version: "g" }
+    mockRunAgentPlanTool.mockResolvedValueOnce(receipt)
+    expect((await handlePluginToolExec(request)).result).toEqual(receipt)
+    expect(mockRunAgentPlanTool).toHaveBeenCalledWith(request)
+    mockRunAgentPlanTool.mockRejectedValueOnce(new Error("Plan missing"))
+    expect((await handlePluginToolExec({ ...request, name: "update_plan" })).error).toMatch(
+      /Plan missing/
+    )
+  })
   beforeEach(() => {
     jest.mocked(resolveCallbackBinding).mockReset()
     jest.mocked(recordCallbackBinding).mockReset().mockResolvedValue(undefined)
@@ -828,12 +850,42 @@ describe("handlePluginToolExec — unified invokePluginTool path", () => {
       })
     )
     const { bindToolCallRun } = await import("@/lib/execution/acting-authority")
+    const { useChatStore } = await import("@/stores/chat/chat-store")
+    const original = useChatStore.getState().sessions
+    useChatStore.setState({
+      sessions: {
+        ...original,
+        "session-1": { activeTurnMessageId: "active-source", messages: [] } as never,
+      },
+    })
     bindToolCallRun("session-1", "plugin-turn", "exact-plugin-run", "a1")
     await handlePluginToolExec(makeRequest({ turnId: "plugin-turn", attemptId: "a1" }))
     expect(execute).toHaveBeenLastCalledWith(
       { hello: "world" },
-      expect.objectContaining({ executionRunId: "exact-plugin-run" })
+      expect.objectContaining({
+        executionRunId: "exact-plugin-run",
+        messageId: "active-source",
+        reportProgress: expect.any(Function),
+      })
     )
+    const { runEventJournal } = await import("@/lib/db/execution-runs")
+    const journal = jest.spyOn(runEventJournal, "append").mockResolvedValue(undefined as never)
+    try {
+      const callback = execute.mock.calls.at(-1)![1].reportProgress
+      for (const progress of [25, 50, 75, 100]) callback(progress, "private input")
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const events = journal.mock.calls.filter(([id]) => id === "exact-plugin-run")
+      expect(events.map(([, event]) => event.payload.progress)).toEqual([25, 50, 75, 100])
+      expect(events[0][1].payload).toMatchObject({
+        stepId: "tool:use-1",
+        summary: "25%",
+        safeSummary: true,
+      })
+      expect(JSON.stringify(events)).not.toContain("private input")
+    } finally {
+      journal.mockRestore()
+      useChatStore.setState({ sessions: original })
+    }
   })
 
   it("matches the plugin's deliveries to this call only while it runs (ADR-0239)", async () => {
@@ -1506,7 +1558,9 @@ describe("handlePluginToolExec — artifact built-ins", () => {
   let fixture: import("@/lib/db/test-fixture").DbTestFixture
   beforeAll(async () => {
     // Earlier suites reset modules; enable the DB instance the live imports use.
-    fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    fixture = (await import("@/lib/db/test-fixture")).createRecreatedDbTestFixture({
+      seeded: false,
+    })
     await fixture.initialize()
   })
   beforeEach(() => fixture.restore())
@@ -1575,18 +1629,30 @@ describe("handlePluginToolExec — team-collaboration tools", () => {
   })
 
   it("routes a team tool to the team router when a team-dispatch identity is registered", async () => {
+    const { useAgentTeamStore } = await import("@/stores/squads/agent-team-store/store")
+    const store = useAgentTeamStore.getState()
+    const team = store.createTeam({ name: "Dispatch", task: "List members" })
+    const member = store.addTeammate({ teamId: team.id, name: "Ada", role: "teammate" })
     registerTeamDispatchContext("team-sess", {
-      teamId: "team-1",
-      teammateId: "tm-a",
-      teammateName: "Ada",
+      teamId: team.id,
+      teammateId: member.id,
+      teammateName: member.name,
     })
     try {
       const response = await handlePluginToolExec(
         makeRequest({ name: TEAM_TOOL_NAMES.listMembers, args: {}, sessionId: "team-sess" })
       )
       expect(response.error).toBeUndefined()
-      expect(Array.isArray(response.result)).toBe(true)
+      expect(response.result).toEqual(
+        expect.arrayContaining([{ id: member.id, name: member.name, role: member.role }])
+      )
+      store.reset()
+      const stale = await handlePluginToolExec(
+        makeRequest({ name: TEAM_TOOL_NAMES.listMembers, args: {}, sessionId: "team-sess" })
+      )
+      expect(stale.result).toMatch(/no longer an active member/)
     } finally {
+      store.reset()
       clearTeamDispatchContext("team-sess")
     }
   })
@@ -1758,8 +1824,15 @@ describe("resolveWebToolDeps (default resolver)", () => {
     expect(deps.cache).toBeDefined()
   })
 
-  it("uses independent Reader policy and only the trimmed vendor search credential", async () => {
+  it("uses fresh Reader defaults when only legacy settings are present", async () => {
     mockSettings.webTools = { alwaysDistill: true }
+    expect((await resolveWebToolDeps()).readerPolicy?.distillation).toBe("off")
+  })
+
+  it("uses independent Reader policy and only the trimmed vendor search credential", async () => {
+    const { freshInstallWebReader } = await import("@/lib/web/reader/reader-settings")
+    mockSettings.webTools = { alwaysDistill: false }
+    mockSettings.webReader = { ...freshInstallWebReader(), distillation: "required" }
     mockSettings.searchProviders = {
       tavily: { enabled: false, apiKey: "  reader-key  " },
       exa: { enabled: true, apiKey: "   " },
@@ -1807,19 +1880,57 @@ describe("resolveWebToolDeps (default resolver)", () => {
     expect(deps.transportCancels).toBe(true)
   })
 
-  it("passes logical cancellation to Capacitor and discloses its transport limit", async () => {
+  it("disables unbounded native readers on stock Capacitor when responseByteLimit is not attested, and forwards RESPONSE_BYTE_CEILING when attested (F16)", async () => {
     const { isCapacitor } = await import("@/lib/platform/detect")
     ;(isCapacitor as jest.Mock).mockReturnValue(true)
+    const { pinnedFetch, nativeResponseByteLimitAttested } =
+      await import("@/lib/tauri/pinned-fetch")
+    const { RESPONSE_BYTE_CEILING } = await import("@cognia/web-search/operation-policy")
+
+    // Default stock CapacitorHttp: no native response byte cap -> disable unbounded readers.
+    ;(nativeResponseByteLimitAttested as jest.Mock).mockResolvedValueOnce(false)
+    const stockDeps = await resolveWebToolDeps()
+    expect(stockDeps.fetchImpl).toBeUndefined()
+    expect(stockDeps.hostReachable).toEqual({
+      direct: false,
+      jina: false,
+      fxtwitter: false,
+      platform: false,
+    })
+    expect(stockDeps.transportCancels).toBe(false)
+    expect(stockDeps.transportManualRedirects).toBe(false)
+
+    // Attested custom native bridge: forward binaryResponse + RESPONSE_BYTE_CEILING.
+    ;(nativeResponseByteLimitAttested as jest.Mock).mockResolvedValueOnce(true)
     const deps = await resolveWebToolDeps()
     const signal = new AbortController().signal
     await deps.fetchImpl!("https://example.test", { signal, redirect: "manual" })
-    const { pinnedFetch } = await import("@/lib/tauri/pinned-fetch")
     expect(pinnedFetch).toHaveBeenCalledWith(
       "https://example.test",
-      expect.objectContaining({ signal, redirect: "manual" })
+      expect.objectContaining({
+        signal,
+        redirect: "manual",
+        binaryResponse: true,
+        maxResponseBytes: RESPONSE_BYTE_CEILING,
+      })
+    )
+    await deps.fetchImpl!(
+      new Request("https://example.test/from-request", { method: "HEAD", redirect: "manual" }),
+      { signal }
+    )
+    expect(pinnedFetch).toHaveBeenCalledWith(
+      "https://example.test/from-request",
+      expect.objectContaining({
+        method: "HEAD",
+        redirect: "manual",
+        signal,
+        binaryResponse: true,
+        maxResponseBytes: RESPONSE_BYTE_CEILING,
+      })
     )
     expect(deps.hostReachable).toEqual({})
     expect(deps.transportCancels).toBe(false)
+    expect(deps.transportManualRedirects).toBe(true)
   })
 
   it("tells the executor to bypass the cache when the user disabled it", async () => {
@@ -1929,7 +2040,7 @@ describe("project_history_search routing", () => {
         moreOlderHistory: false,
         indexIncomplete: false,
       }),
-      searchResults: async () => [],
+      searchResults: async () => ({ rows: [] }),
       getSessions: async () => [],
       locateMessage: async () => null,
       buildWindow: async () => null,
@@ -2171,7 +2282,9 @@ describe("F10 verified tool declaration pin", () => {
   it.each(["scheduler_create_task", "send_session_message"])(
     "F10 marked %s is denied and clean dispatch is unchanged",
     async (name) => {
-      const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+      const fixture = (await import("@/lib/db/test-fixture")).createRecreatedDbTestFixture({
+        seeded: false,
+      })
       await fixture.initialize()
       const actual = jest.requireActual<typeof import("@/lib/execution/personal-sink")>(
         "@/lib/execution/personal-sink"

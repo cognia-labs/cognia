@@ -39,6 +39,7 @@ const sampleInfo = {
     {
       version: "1.0.0",
       source: "backup" as const,
+      backupId: "selected",
       date: new Date("2026-04-01T00:00:00.000Z"),
       size: 100,
       canRollback: true,
@@ -100,7 +101,7 @@ describe("PluginRollbackDialog", () => {
     // Rolling back replaces the installed version, so it asks first.
     expect(rollback).not.toHaveBeenCalled()
     await confirmRollback()
-    expect(rollback).toHaveBeenCalledWith("alpha", "1.0.0", {})
+    expect(rollback).toHaveBeenCalledWith("alpha", "1.0.0", { backupId: "selected" })
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -140,7 +141,10 @@ describe("PluginRollbackDialog", () => {
       '"snapshotRows":4'
     )
     await confirmRollback()
-    expect(rollback).toHaveBeenCalledWith("alpha", "1.0.0", { confirmedDataSnapshot: "snap-1" })
+    expect(rollback).toHaveBeenCalledWith("alpha", "1.0.0", {
+      backupId: "selected",
+      confirmedDataSnapshot: "snap-1",
+    })
   })
 
   it("does not offer a version that cannot read the data, and says why", async () => {

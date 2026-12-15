@@ -281,6 +281,7 @@ it("native account inventories fence deletion and retain orphan keys after a fai
       isPersistent: () => true,
     },
   })
+  rows.set("__host_auth_keys__", "{")
   await secrets.compareAndSet("ref", null, "token")
   await expect(secrets.compareAndSet("orphan", "stale", "unused")).rejects.toBeInstanceOf(
     CredentialRevisionConflict
@@ -329,4 +330,10 @@ it("serializes secret deletion with recreation so the new key remains enumerable
   await Promise.all([deleting, recreating])
   expect(await secrets.read("ref")).toBe("new")
   expect(await secrets.beginDeletion()).toEqual(["ref"])
+})
+
+it("maps malformed credential JSON to a controlled error", async () => {
+  const { rows, credentials } = fixture()
+  rows.set("ref", "{")
+  await expect(credentials.read("ref")).rejects.toThrow("Invalid Host auth credential record")
 })

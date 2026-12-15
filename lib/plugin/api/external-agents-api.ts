@@ -29,7 +29,7 @@
  *    `agent:external:manage` (every write; dangerous, consent-tier).
  */
 
-import { ENGINE_MODES } from "@cognia/agent-contracts/engine-mode"
+import { supportedEngineModes } from "@cognia/agent-contracts/engine-mode"
 import { normalizeAgentModelRoleOverrides } from "@cognia/agent-contracts/external-agent"
 import type { AgentModelRoleOverrides } from "@cognia/agent-contracts/model-binding"
 import type {
@@ -615,7 +615,7 @@ function validateCodexOptions(method: string, value: unknown): CodexAgentOptions
       method,
       "codexOptions.engineMode",
       options.engineMode,
-      ENGINE_MODES
+      supportedEngineModes("codex-app-server")
     )
   return out
 }

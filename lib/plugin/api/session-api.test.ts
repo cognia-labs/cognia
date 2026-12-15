@@ -771,6 +771,26 @@ describe("Session API", () => {
     const session = await legacyApi.createSession({ title: "Doomed" })
     await expect(legacyApi.deleteSession(session.id)).resolves.not.toThrow()
   })
+
+  it("P0-16: computes non-zero averageResponseTime from user->assistant turn deltas", async () => {
+    const api = createSessionAPI(testPluginId)
+    mockMessages["stats-session"] = [
+      {
+        id: "u1",
+        role: "user",
+        content: "Hi",
+        createdAt: new Date(1_000_000),
+      },
+      {
+        id: "a1",
+        role: "assistant",
+        content: "Hello",
+        createdAt: new Date(1_001_500),
+      },
+    ]
+    const stats = await api.getSessionStats("stats-session")
+    expect(stats.averageResponseTime).toBe(1500)
+  })
 })
 
 it("S2 binds session updates to the exact Host producer before persistence", async () => {

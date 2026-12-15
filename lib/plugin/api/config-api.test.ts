@@ -1,8 +1,14 @@
 import {
+  clearPluginConfigListeners,
   createConfigAPI,
   emitPluginConfigChange,
   __resetConfigListenersForTesting,
 } from "./config-api"
+import {
+  getPermissionGuard,
+  PermissionError,
+  resetPermissionGuard,
+} from "@/lib/plugin/security/permission-guard"
 
 jest.mock("@/stores/plugin-runtime", () => ({
   usePluginStore: { getState: jest.fn() },
@@ -45,6 +51,29 @@ describe("createConfigAPI", () => {
     mockSetPluginConfig.mockReset()
     mockSetPluginConfig.mockResolvedValue(undefined)
     __resetConfigListenersForTesting()
+    resetPermissionGuard()
+    getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin("p", [
+      "settings:read",
+      "settings:write",
+    ])
+  })
+
+  it("refuses reads without settings:read and writes without settings:write", () => {
+    mockGetState.mockReturnValue(storeWith({ a: 1 }))
+    getPermissionGuard().registerPlugin("unpriv", [])
+    const api = createConfigAPI("unpriv", manager)
+    expect(() => api.get("a")).toThrow(PermissionError)
+    expect(() => api.update("a", 2)).toThrow(PermissionError)
+  })
+
+  it("clearPluginConfigListeners removes all listeners on plugin teardown", () => {
+    mockGetState.mockReturnValue(storeWith({}))
+    const api = createConfigAPI("p", manager)
+    const seen: unknown[] = []
+    api.onChange((c) => seen.push(c))
+    clearPluginConfigListeners("p")
+    emitPluginConfigChange("p", { a: 1 })
+    expect(seen).toEqual([])
   })
 
   const manager = { notifyPluginConfigChanged: jest.fn(async () => undefined) }

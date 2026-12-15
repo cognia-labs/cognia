@@ -20,7 +20,7 @@
 import { useCallback, useSyncExternalStore } from "react"
 
 import { getPluginI18nSnapshot, subscribeToPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
-import { useSettingsStore } from "@/stores/settings/settings-store"
+import { useSettingsLanguage } from "@/stores/settings/view"
 import type { TranslationParams } from "@/types/plugin/plugin"
 
 import { translatePluginMessage } from "./i18n-api"
@@ -38,7 +38,7 @@ export type { PluginTranslate } from "@cognia/plugin-contract/lib/plugin/api/use
  *   return <ToolCard title={t("card.title", { city })} />
  */
 export function usePluginTranslations(pluginId: string): PluginTranslate {
-  const locale = useSettingsStore((state) => state.language)
+  const locale = useSettingsLanguage()
   const bundlesVersion = useSyncExternalStore(subscribeToPluginI18n, getPluginI18nSnapshot, () => 0)
   return useCallback(
     (key: string, params?: TranslationParams) => {

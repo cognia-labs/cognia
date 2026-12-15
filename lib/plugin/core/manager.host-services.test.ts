@@ -6,7 +6,7 @@ import { registerHostAuthProviderService } from "@/lib/plugin/auth/connection-ac
 import { usePluginStore } from "@/stores/plugin-runtime"
 import type { Plugin } from "@/types/plugin"
 import calendarPlugin from "@/plugins/feishu-calendar/src/index"
-import { getDb } from "@/lib/db/schema"
+import { getPluginTaskHandler } from "@/lib/plugin/scheduler/scheduler-plugin-executor"
 
 jest.mock("@/stores/plugin-runtime", () => ({
   usePluginStore: { getState: jest.fn(), setState: jest.fn() },
@@ -25,7 +25,7 @@ beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)
 
-function setup() {
+function setup(optional = false) {
   const plugin: Plugin = {
     manifest: {
       id: "host-service-consumer",
@@ -37,7 +37,9 @@ function setup() {
       description: "Test",
       capabilities: [],
       engines: { cognia: ">=0.1.0" },
-      requiresServices: { "auth.feishu": "^1.0.0" },
+      ...(optional
+        ? { optionalServices: { "auth.feishu": "^1.0.0" } }
+        : { requiresServices: { "auth.feishu": "^1.0.0" } }),
     },
     status: "installed",
     source: "builtin",
@@ -70,7 +72,7 @@ function setup() {
   const registry = new PluginServiceRegistry()
   const manager = new PluginManager({
     pluginDirectory: "/plugins",
-    lifecycleFeatures: { runtimeServices: true },
+    lifecycleFeatures: { runtimeServices: true, scopedRealms: true },
     serviceRegistry: registry,
   })
   const internals = manager as unknown as {
@@ -88,6 +90,40 @@ function setup() {
   internals.registerPluginContributions = jest.fn(async () => undefined)
   return { manager, registry, internals, activated, id: plugin.manifest.id }
 }
+
+it("notifies optional listeners only when the selected Host provider changes", async () => {
+  const f = setup(true)
+  let dispose = () => {}
+  try {
+    await f.manager.enablePlugin(f.id)
+    const api = f.manager.createPluginServicesAPI(f.id)
+    const events: Array<string | undefined> = []
+    const off = api.onOptionalServiceChange("auth.feishu", ({ provider }) => {
+      events.push(provider?.hostProviderId)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    dispose = registerHostAuthProviderService("optional-host", "auth.feishu", "2.0.0")
+    await f.internals.hostServiceUpdates
+    expect(events).toEqual([undefined])
+    dispose()
+    dispose = registerHostAuthProviderService("optional-host", "auth.feishu", "1.0.0")
+    await f.internals.hostServiceUpdates
+    expect(api.getProvider("auth.feishu")).toMatchObject({
+      hostProviderId: "optional-host",
+      rpcMethods: [],
+      moduleNames: [],
+    })
+    dispose()
+    await f.internals.hostServiceUpdates
+    expect(events).toEqual([undefined, "optional-host", undefined])
+    await off()
+  } finally {
+    dispose()
+    await f.internals.hostServiceUpdates
+    await f.manager.unloadPlugin(f.id)
+    f.manager.dispose()
+  }
+})
 
 it("resumes a waiting consumer when a matching Host service appears and quiesces it on removal", async () => {
   const f = setup()
@@ -156,7 +192,7 @@ it("fences an active consumer even when its Host service is replaced in the same
   }
 })
 
-it("activates the actual calendar consumer and migrates before Integration contributions are registered", async () => {
+it("registers the actual calendar sync handler while the Host service is available", async () => {
   const dispose = registerHostAuthProviderService("calendar-activation", "auth.feishu")
   const f = setup()
   const plugin = usePluginStore.getState().plugins[f.id]
@@ -174,16 +210,13 @@ it("activates the actual calendar consumer and migrates before Integration contr
   try {
     await f.manager.enablePlugin(f.id)
     expect((await f.manager.getPluginLifecycleState(f.id)).actual).toBe("active")
-    expect(
-      (await getDb().integrationAudit.toArray()).some(
-        (entry) => entry.kind === "migration.feishu-calendar-host-connections-v1.completed"
-      )
-    ).toBe(true)
+    expect(getPluginTaskHandler(`${f.id}:syncSubscribedCalendars`)).toEqual(expect.any(Function))
     expect(f.internals.registerPluginContributions).toHaveBeenCalled()
   } finally {
     dispose()
     await f.internals.hostServiceUpdates
     await f.manager.unloadPlugin(f.id)
+    expect(getPluginTaskHandler(`${f.id}:syncSubscribedCalendars`)).toBeUndefined()
     f.manager.dispose()
   }
 })

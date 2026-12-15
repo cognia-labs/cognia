@@ -250,6 +250,19 @@ describe("PluginMarketplace", () => {
   })
 
   describe("Plugin Details", () => {
+    it("distinguishes cached failures from missing plugins during update checks", async () => {
+      mockFetch
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce({ ok: false, status: 503 })
+        .mockResolvedValueOnce({ ok: false, status: 404 })
+      for (const id of ["offline", "unavailable"]) {
+        expect(await marketplace.getPlugin(id)).toBeNull()
+        await expect(marketplace.getPlugin(id, { strict: true })).rejects.toThrow()
+      }
+      expect(await marketplace.getPlugin("absent", { strict: true })).toBeNull()
+      expect(await marketplace.getPlugin("absent", { strict: true })).toBeNull()
+      expect(mockFetch).toHaveBeenCalledTimes(3)
+    })
     it("should fetch plugin details", async () => {
       const mockPlugin = {
         id: "test-plugin",
@@ -632,6 +645,12 @@ describe("PluginMarketplace", () => {
           latestVersion: "1.1.0",
         },
       ])
+
+      // M03: An older marketplace version must not be reported as an update.
+      const downgrades = await marketplace.checkForUpdates([
+        { id: "local-plugin", version: "2.0.0" },
+      ])
+      expect(downgrades).toEqual([])
     })
   })
 

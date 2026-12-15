@@ -28,11 +28,17 @@ type ToastDispatcher = (options: {
   message: string
   type: "info" | "success" | "warning" | "error"
   duration?: number
+  progress?: number
+  persistent?: boolean
+  operation?: "create" | "update"
   action?: { label: string; onClick: () => void }
   actions?: Array<{ label: string; action: string }>
 }) => void
 
+type ToastDismissDispatcher = (id: string, pluginId: string) => void
+
 let toastDispatcher: ToastDispatcher | null = null
+let toastDismissDispatcher: ToastDismissDispatcher | null = null
 
 /**
  * Set the toast dispatcher function. Called by the app's provider layer
@@ -40,6 +46,55 @@ let toastDispatcher: ToastDispatcher | null = null
  */
 export function setToastDispatcher(dispatcher: ToastDispatcher): void {
   toastDispatcher = dispatcher
+}
+
+/**
+ * Set the dismiss dispatcher so `ctx.notifications.dismiss()` and
+ * `dismissAll()` also dismiss the rendered toast / Notification Center entry.
+ */
+export function setToastDismissDispatcher(dispatcher: ToastDismissDispatcher | null): void {
+  toastDismissDispatcher = dispatcher
+}
+
+function assertNotificationOwnership(pluginId: string, id: string, op: "update" | "dismiss"): void {
+  if (!id.startsWith(`${pluginId}:`)) {
+    throw new Error(
+      `Plugin "${pluginId}" cannot ${op} notification "${id}" — notification is not owned by this plugin`
+    )
+  }
+}
+
+function dispatchNotificationToast(
+  pluginId: string,
+  notification: Notification,
+  opts: { operation: "create" | "update"; duration?: number }
+): boolean {
+  if (!toastDispatcher) return false
+  toastDispatcher({
+    id: notification.id,
+    pluginId,
+    title: notification.title,
+    message: notification.message,
+    type: notification.type || "info",
+    duration: notification.persistent ? undefined : (opts.duration ?? 5000),
+    progress: notification.progress,
+    persistent: notification.persistent,
+    operation: opts.operation,
+    action: notification.actions?.[0]
+      ? {
+          label: notification.actions[0].label,
+          onClick: () => {
+            dispatchPluginNotificationAction(
+              pluginId,
+              notification.id,
+              notification.actions![0].action
+            )
+          },
+        }
+      : undefined,
+    actions: notification.actions,
+  })
+  return true
 }
 
 /**
@@ -73,25 +128,12 @@ export function createNotificationCenterAPI(pluginId: string): PluginNotificatio
       }
 
       // Dispatch to toast UI if available
-      if (toastDispatcher) {
-        toastDispatcher({
-          id,
-          pluginId,
-          title: options.title,
-          message: options.message,
-          type: options.type || "info",
-          duration: options.persistent ? undefined : options.duration || 5000,
-          action: options.actions?.[0]
-            ? {
-                label: options.actions[0].label,
-                onClick: () => {
-                  dispatchPluginNotificationAction(pluginId, id, options.actions![0].action)
-                },
-              }
-            : undefined,
-          actions: options.actions,
+      if (
+        !dispatchNotificationToast(pluginId, notification, {
+          operation: "create",
+          duration: options.duration,
         })
-      } else {
+      ) {
         logger.info(`Notification: ${options.title} - ${options.message}`)
       }
 
@@ -100,28 +142,40 @@ export function createNotificationCenterAPI(pluginId: string): PluginNotificatio
 
     update: (id: string, updates: Partial<NotificationOptions>) => {
       const notification = notifications.get(id)
-      if (notification) {
-        Object.assign(notification, {
-          title: updates.title ?? notification.title,
-          message: updates.message ?? notification.message,
-          type: updates.type ?? notification.type,
-          progress: updates.progress ?? notification.progress,
-          actions: updates.actions ?? notification.actions,
-        })
-      }
+      if (!notification) return
+      assertNotificationOwnership(pluginId, id, "update")
+      Object.assign(notification, {
+        title: updates.title ?? notification.title,
+        message: updates.message ?? notification.message,
+        type: updates.type ?? notification.type,
+        progress: updates.progress ?? notification.progress,
+        actions: updates.actions ?? notification.actions,
+        persistent: updates.persistent ?? notification.persistent,
+      })
+      dispatchNotificationToast(pluginId, notification, {
+        operation: "update",
+        duration: updates.duration,
+      })
     },
 
     dismiss: (id: string) => {
-      notifications.delete(id)
+      if (notifications.has(id)) {
+        assertNotificationOwnership(pluginId, id, "dismiss")
+        notifications.delete(id)
+      } else if (!id.startsWith(`${pluginId}:`)) {
+        return
+      }
+      toastDismissDispatcher?.(id, pluginId)
       logger.info(`Dismissed notification: ${id}`)
     },
 
     dismissAll: () => {
       // Only dismiss this plugin's notifications
       const prefix = `${pluginId}:`
-      for (const key of notifications.keys()) {
+      for (const key of Array.from(notifications.keys())) {
         if (key.startsWith(prefix)) {
           notifications.delete(key)
+          toastDismissDispatcher?.(key, pluginId)
         }
       }
       logger.info("Dismissed all notifications")
@@ -155,7 +209,9 @@ export function createNotificationCenterAPI(pluginId: string): PluginNotificatio
       }
 
       notifications.set(id, notification)
-      logger.info(`Progress notification: ${title}`)
+      if (!dispatchNotificationToast(pluginId, notification, { operation: "create" })) {
+        logger.info(`Progress notification: ${title}`)
+      }
 
       return {
         id,
@@ -163,7 +219,8 @@ export function createNotificationCenterAPI(pluginId: string): PluginNotificatio
           const n = notifications.get(id)
           if (n) {
             n.progress = Math.min(100, Math.max(0, progress))
-            if (newMessage) n.message = newMessage
+            if (newMessage !== undefined) n.message = newMessage
+            dispatchNotificationToast(pluginId, n, { operation: "update" })
           }
         },
         complete: (completeMessage?: string) => {
@@ -171,11 +228,14 @@ export function createNotificationCenterAPI(pluginId: string): PluginNotificatio
           if (n) {
             n.progress = 100
             n.type = "success"
-            if (completeMessage) n.message = completeMessage
+            n.persistent = false
+            if (completeMessage !== undefined) n.message = completeMessage
+            dispatchNotificationToast(pluginId, n, { operation: "update", duration: 3000 })
 
             // Auto-dismiss after completion
             setTimeout(() => {
               notifications.delete(id)
+              toastDismissDispatcher?.(id, pluginId)
             }, 3000)
           }
         },
@@ -185,10 +245,12 @@ export function createNotificationCenterAPI(pluginId: string): PluginNotificatio
             n.type = "error"
             n.message = errorMessage
             n.persistent = false
+            dispatchNotificationToast(pluginId, n, { operation: "update", duration: 5000 })
 
             // Auto-dismiss after error
             setTimeout(() => {
               notifications.delete(id)
+              toastDismissDispatcher?.(id, pluginId)
             }, 5000)
           }
         },

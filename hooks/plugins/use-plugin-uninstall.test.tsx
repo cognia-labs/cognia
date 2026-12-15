@@ -5,6 +5,10 @@
 import { mirrorViolations } from "@/lib/plugin/lifecycle/contract"
 import { act, renderHook } from "@testing-library/react"
 
+const mockRemoveTables = jest.fn()
+jest.mock("@/lib/plugin/dexie/bridge", () => ({
+  removePluginTables: (...args: unknown[]) => mockRemoveTables(...args),
+}))
 jest.mock("@/lib/plugin/core/manager", () => ({
   getPluginManager: jest.fn(),
 }))
@@ -66,6 +70,39 @@ beforeEach(() => {
 })
 
 describe("uninstallPluginForHost", () => {
+  it("finishes interrupted CLI cleanup after restart when the package is already absent", async () => {
+    setRuntime([])
+    const scanPlugins = jest.fn(async () => [])
+    const hasUnresolvedActivationResources = jest
+      .fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValue(false)
+    ;(getPluginManager as jest.Mock).mockReturnValue({
+      scanPlugins,
+      uninstallPlugin,
+      hasUnresolvedActivationResources,
+    })
+    await expect(uninstallPluginForHost("p1", { fromCli: true, cascade: true })).rejects.toThrow(
+      "Plugin cleanup is incomplete"
+    )
+    expect(mockRemoveTables).not.toHaveBeenCalled()
+    expect(deletePlugin).not.toHaveBeenCalled()
+    await expect(
+      uninstallPluginForHost("p1", { fromCli: true, cascade: true, packagePresent: true })
+    ).rejects.toThrow("could not be discovered")
+    expect(mockRemoveTables).not.toHaveBeenCalled()
+    expect(deletePlugin).not.toHaveBeenCalled()
+    mockRemoveTables.mockRejectedValueOnce(new Error("data still present"))
+    await expect(uninstallPluginForHost("p1", { cascade: true, fromCli: true })).rejects.toThrow(
+      "data still present"
+    )
+    expect(deletePlugin).not.toHaveBeenCalled()
+    await uninstallPluginForHost("p1", { cascade: true, fromCli: true })
+    expect(scanPlugins).toHaveBeenCalledTimes(4)
+    expect(mockRemoveTables).toHaveBeenCalledWith(expect.any(Function), "p1", "purge")
+    expect(deletePlugin).toHaveBeenCalledWith("p1")
+  })
+
   it("tears the runtime down through the manager before removing the row", async () => {
     const order: string[] = []
     uninstallPlugin.mockImplementationOnce(async () => {

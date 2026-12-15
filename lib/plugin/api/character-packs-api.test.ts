@@ -5,6 +5,11 @@ import {
 } from "@/lib/plugin/registries/character-pack-registry"
 import type { PluginCharacterPackDef } from "@cognia/plugin-sdk/api/character-pack"
 import { createCharacterPacksAPI } from "./character-packs-api"
+import {
+  getPermissionGuard,
+  PermissionError,
+  resetPermissionGuard,
+} from "@/lib/plugin/security/permission-guard"
 
 const pack: PluginCharacterPackDef = {
   id: "support",
@@ -21,7 +26,16 @@ const pack: PluginCharacterPackDef = {
 }
 
 describe("createCharacterPacksAPI", () => {
+  beforeEach(() => {
+    resetPermissionGuard()
+    getPermissionGuard().registerPlugin("acme", ["extension:ui"])
+  })
   afterEach(() => __resetCharacterPacksForTesting())
+
+  it("refuses register without extension:ui", () => {
+    getPermissionGuard().registerPlugin("unpriv", [])
+    expect(() => createCharacterPacksAPI("unpriv").register(pack)).toThrow(PermissionError)
+  })
 
   it("registers, lists, reads, and unregisters a plugin-owned pack", () => {
     const api = createCharacterPacksAPI("acme")
@@ -37,6 +51,9 @@ describe("createCharacterPacksAPI", () => {
 
   it("does not remove a replacement owned by another plugin", () => {
     const registration = createCharacterPacksAPI("acme").register(pack)
+    registerCharacterPack(pack.id, { ...pack, name: "Conflict" }, { pluginId: "other" })
+    expect(getCharacterPack(pack.id)).toBe(pack)
+    registration.unregister()
     registerCharacterPack(pack.id, { ...pack, name: "Replacement" }, { pluginId: "other" })
 
     registration.unregister()
@@ -49,4 +66,17 @@ describe("createCharacterPacksAPI", () => {
       'pack id "support" is already owned by plugin "other"'
     )
   })
+})
+
+it("keeps the latest registration even if the owner reused the same object", () => {
+  __resetCharacterPacksForTesting()
+  resetPermissionGuard()
+  getPermissionGuard().registerPlugin("acme", ["extension:ui"])
+  const api = createCharacterPacksAPI("acme")
+  const first = api.register(pack)
+  const next = api.register(pack)
+  first.unregister()
+  expect(api.get(pack.id)).toBe(pack)
+  next.unregister()
+  expect(api.get(pack.id)).toBeUndefined()
 })

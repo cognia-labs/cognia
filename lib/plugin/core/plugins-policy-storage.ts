@@ -12,7 +12,7 @@
 
 import type { PluginPointGovernanceMode } from "@/lib/plugin/contracts/plugin-points"
 import type { PluginSource } from "@/types/plugin"
-import { isHeadlessHost } from "@/lib/platform/detect"
+import { isCliHost, isHeadlessHost } from "@/lib/platform/detect"
 
 export const POLICY_STORAGE_KEY = "cognia.plugins.policy"
 
@@ -57,8 +57,8 @@ export const DEFAULT_POLICY: PluginsPolicy = {
 
 function policyStorage(): Storage | undefined {
   if (typeof window !== "undefined") return window.localStorage
-  if (!isHeadlessHost()) return undefined
-  // Headless installs its own value-backed Storage. Avoid invoking Node's
+  if (!isHeadlessHost() && !isCliHost()) return undefined
+  // The CLI and headless host install value-backed Storage. Avoid invoking Node's
   // unconfigured localStorage accessor before that bootstrap has happened.
   return Object.getOwnPropertyDescriptor(globalThis, "localStorage")?.value
 }

@@ -658,7 +658,7 @@ describe("PluginLoader", () => {
       jest.useRealTimers()
       jest.resetModules()
       const invoke = jest.fn()
-      const updatePlugin = jest.fn()
+      const appendPluginManifestWarning = jest.fn()
       jest.doMock("@/lib/platform/detect", () => ({
         ...jest.requireActual("@/lib/platform/detect"),
         detectPlatform: () => "headless",
@@ -667,8 +667,7 @@ describe("PluginLoader", () => {
       }))
       jest.doMock("@tauri-apps/api/core", () => ({ invoke }))
       jest.doMock("@/lib/db/plugins", () => ({
-        getPlugin: jest.fn(),
-        updatePlugin,
+        appendPluginManifestWarning,
       }))
 
       const { PluginLoader: FreshLoader } = await import("./loader")
@@ -680,7 +679,7 @@ describe("PluginLoader", () => {
       await expect(definition.deactivate?.(deactivateContext)).resolves.toBeUndefined()
       expect(invoke).not.toHaveBeenCalled()
       expect(logger.warn).not.toHaveBeenCalled()
-      expect(updatePlugin).not.toHaveBeenCalled()
+      expect(appendPluginManifestWarning).not.toHaveBeenCalled()
 
       jest.dontMock("@/lib/platform/detect")
       jest.dontMock("@tauri-apps/api/core")
@@ -761,17 +760,13 @@ describe("PluginLoader", () => {
     it("stamps the python-runtime-unavailable marker when it hands back a stub", async () => {
       jest.useRealTimers()
       jest.resetModules()
-      const updatePlugin = jest.fn().mockResolvedValue(undefined)
-      const getPlugin = jest.fn().mockResolvedValue({
-        id: "python-warn",
-        manifest: { id: "python-warn" },
-      })
+      const appendPluginManifestWarning = jest.fn().mockResolvedValue(undefined)
       jest.doMock("@/lib/platform/detect", () => ({
         ...jest.requireActual("@/lib/platform/detect"),
         isTauri: () => false,
         isHeadlessHost: () => false,
       }))
-      jest.doMock("@/lib/db/plugins", () => ({ getPlugin, updatePlugin }))
+      jest.doMock("@/lib/db/plugins", () => ({ appendPluginManifestWarning }))
 
       const { PluginLoader: FreshLoader } = await import("./loader")
       const fresh = new FreshLoader()
@@ -783,15 +778,11 @@ describe("PluginLoader", () => {
       // never block plugin load. Flush the microtask queue before asserting.
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      expect(getPlugin).toHaveBeenCalledWith("python-warn")
-      expect(updatePlugin).toHaveBeenCalledWith(
+      expect(appendPluginManifestWarning).toHaveBeenCalledWith(
         "python-warn",
-        expect.objectContaining({
-          manifest: expect.objectContaining({
-            _cogniaWarnings: ["python-runtime-unavailable"],
-          }),
-        })
+        "python-runtime-unavailable"
       )
+      jest.dontMock("@/lib/db/plugins")
       jest.dontMock("@/lib/platform/detect")
       jest.useFakeTimers()
     })

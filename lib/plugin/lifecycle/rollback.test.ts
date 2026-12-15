@@ -63,6 +63,7 @@ jest.mock("./backup", () => ({
 
 jest.mock("../package/marketplace", () => ({
   getPluginMarketplace: () => ({
+    getRegistryUrl: () => "https://r.test",
     getVersions: (...args: unknown[]) => mockGetVersions(...args),
     installPlugin: (...args: unknown[]) => mockInstallPlugin(...args),
   }),
@@ -270,7 +271,70 @@ describe("PluginRollbackManager", () => {
     })
   })
 
+  it("keeps every snapshot selectable and pins the exact one at the retention limit", async () => {
+    mockGetBackups.mockReturnValue(
+      Array.from({ length: 5 }, (_, index) => ({
+        id: "copy-" + index,
+        pluginId: "plugin-a",
+        version: "1.0.0",
+      }))
+    )
+    const info = await manager.getRollbackInfo("plugin-a")
+    expect(info.availableVersions.map((v) => v.backupId)).toEqual([
+      "copy-0",
+      "copy-1",
+      "copy-2",
+      "copy-3",
+      "copy-4",
+    ])
+    expect(await manager.rollback("plugin-a", "1.0.0", { backupId: "copy-4" })).toMatchObject({
+      success: true,
+    })
+    expect(mockCreateBackup).toHaveBeenCalledWith(
+      "plugin-a",
+      expect.objectContaining({ preserveBackupId: "copy-4" })
+    )
+    expect(mockRestore).toHaveBeenCalledWith("copy-4", mockManager)
+  })
+
+  it.each([
+    undefined,
+    { kind: "local", via: "directory" },
+    { kind: "registry", registryUrl: "https://other.test", version: "2.0.0" },
+  ])("never requests marketplace versions for another source %j", async (origin) => {
+    mockReadOrigin.mockResolvedValue({ pluginId: "plugin-a", version: "2.0.0", origin })
+    mockGetVersions.mockResolvedValue([{ version: "1.0.0" }])
+    expect((await manager.getRollbackInfo("plugin-a")).availableVersions).toEqual([])
+    expect(await manager.rollback("plugin-a", "1.0.0")).toMatchObject({ success: false })
+    expect(mockGetVersions).not.toHaveBeenCalled()
+    expect(mockCreateBackup).not.toHaveBeenCalled()
+    expect(mockInstallPlugin).not.toHaveBeenCalled()
+  })
+
   describe("rollback", () => {
+    beforeEach(() => {
+      mockReadOrigin.mockResolvedValue({
+        pluginId: "plugin-a",
+        version: "2.0.0",
+        origin: { kind: "registry", registryUrl: "https://r.test/", version: "2.0.0" },
+      })
+      mockGetVersions.mockResolvedValue([{ version: "1.0.0" }])
+    })
+    it("rejects unavailable, newer, and vanished targets before teardown", async () => {
+      mockGetVersions.mockResolvedValue(
+        ["1.0.0", "2.0.0", "2.0.1", "2.0.0-beta.1"].map((version) => ({ version }))
+      )
+      expect(
+        (await manager.getRollbackInfo("plugin-a")).availableVersions.map((v) => v.version)
+      ).toEqual(["2.0.0-beta.1", "1.0.0"])
+      for (const version of ["2.0.1", "2.0.0", "0.9.0"])
+        expect((await manager.rollback("plugin-a", version)).success).toBe(false)
+      expect((await manager.rollback("plugin-a", "1.0.0", { backupId: "gone" })).success).toBe(
+        false
+      )
+      expect(mockManager.unloadPlugin).not.toHaveBeenCalled()
+      expect(mockInstallPlugin).not.toHaveBeenCalled()
+    })
     it("reinstalls a service provider dependency without re-entering the consumer mutation queue", async () => {
       const { PluginManager } = jest.requireActual(
         "../core/manager"
@@ -307,7 +371,11 @@ describe("PluginRollbackManager", () => {
       }
       jest.spyOn(internals, "disablePluginInner").mockResolvedValue(undefined)
       mockInstallPlugin.mockImplementationOnce(async () => {
+        // Exercise a live consumer racing the provider reinstall. An already
+        // quiesced consumer no longer needs another disable.
+        storeState.plugins["plugin-a"].status = "enabled"
         await internals.quiesceServiceConsumers("provider")
+        storeState.plugins["plugin-a"].status = "installed"
         return { success: true }
       })
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -342,11 +410,16 @@ describe("PluginRollbackManager", () => {
       expect(mockInstallPlugin).not.toHaveBeenCalled()
       mockManager.hasUnresolvedActivationResources.mockReturnValue(false)
       expect(await manager.rollback("plugin-a", "1.0.0")).toMatchObject({ success: true })
-      expect(mockRestoreToVersion).toHaveBeenCalledWith("plugin-a", "1.0.0", mockManager)
+      expect(mockRestore).toHaveBeenCalledWith("old-backup", mockManager)
+      expect(mockCreateBackup).toHaveBeenCalledWith(
+        "plugin-a",
+        expect.objectContaining({ preserveBackupId: "old-backup" })
+      )
     })
     it("should attempt rollback with backup available", async () => {
       mockGetBackups.mockReturnValue([
         {
+          id: "backup-1",
           pluginId: "plugin-a",
           version: "1.0.0",
           createdAt: new Date(),
@@ -377,6 +450,7 @@ describe("PluginRollbackManager", () => {
     it("loads the restored plugin with the manifest the host requires", async () => {
       mockGetBackups.mockReturnValue([
         {
+          id: "backup-1",
           pluginId: "plugin-a",
           version: "1.0.0",
           createdAt: new Date(),
@@ -505,6 +579,7 @@ describe("PluginRollbackManager", () => {
     let safetyRestored: boolean
 
     beforeEach(() => {
+      mockGetVersions.mockResolvedValue([{ version: "1.0.0" }])
       safetyRestored = false
       mockCreateBackup.mockResolvedValue({ success: true, backup: { id: "safety" } })
       mockReadOrigin.mockResolvedValue(registryOrigin)
@@ -616,6 +691,7 @@ describe("PluginRollbackManager", () => {
       const plugin = storeState.plugins["plugin-a"]
       plugin.status = STATUS_OF[scenario.before]
       // The store's manifest stands for the package on disk.
+      mockGetVersions.mockResolvedValue([{ version: VERSIONS.to }])
       let disk = VERSIONS.from
       let recorded = VERSIONS.from
       let dataVersion = 2

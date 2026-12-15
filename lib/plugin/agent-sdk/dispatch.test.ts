@@ -60,6 +60,10 @@ jest.mock("@/lib/plugin/registries/subagent-registry", () => {
     // Dispatch by id reads the entry (for its plugin id); it serves what
     // `getSubagent` is primed with, untagged.
     getSubagentEntry: (id: string) => {
+      const registered = jest
+        .requireActual("@/lib/plugin/registries/subagent-registry")
+        .getSubagentEntry(id)
+      if (registered) return registered
       const entry = getSubagent(id)
       return entry ? { entry } : undefined
     },
@@ -1023,14 +1027,23 @@ describe("dispatchSubagent — external backing (A2)", () => {
 function runCallerEngine() {
   mockLaunchChildRun.mockImplementation(async (input: LaunchChildRunInput) => {
     if (!("engine" in input.target)) throw new Error("expected a caller engine")
+    const { startJobExecutionRun } = jest.requireActual<
+      typeof import("@/lib/execution/acting-authority")
+    >("@/lib/execution/acting-authority")
+    const { id: runId } = await startJobExecutionRun(input.childId!)
     const outcome = input.target.engine
-      .run(new AbortController().signal, { runId: "x" })
+      .run(new AbortController().signal, { runId })
       .catch((error: unknown) => ({ status: "failed", error: String(error) }))
-    return { started: true, childId: input.childId, executionRunId: "x", outcome }
+    return { started: true, childId: input.childId, executionRunId: runId, outcome }
   })
 }
 
 describe("dispatchSubagentAsChildRun", () => {
+  const fixture = jest
+    .requireActual<typeof import("@/lib/db/test-fixture")>("@/lib/db/test-fixture")
+    .createDbTestFixture({ seeded: false })
+  beforeAll(async () => fixture.initialize())
+  afterAll(async () => fixture.dispose())
   beforeEach(() => mockLaunchChildRun.mockReset())
 
   it("launches the dispatch as a child run under the run id it reports", async () => {
@@ -1349,6 +1362,35 @@ it("does not wait for observation before running a child", async () => {
   await expect(
     dispatchSubagent(subagent, "review", { _actingAuthority: { runId: "parent", revision: 1 } })
   ).resolves.toMatchObject({ text: "reviewed" })
+})
+
+it("dispatches only the owning plugin's projected id through reload, including external checks", async () => {
+  const registry = jest.requireActual<typeof import("@/lib/plugin/registries/subagent-registry")>(
+    "@/lib/plugin/registries/subagent-registry"
+  )
+  const owner = "cognia-work-mode"
+  mockGetSubagent.mockReturnValue(undefined)
+  try {
+    for (const id of ["analyst", "researcher", "deliverable-reviewer"]) {
+      registry.registerSubagent(id, { ...subagent, id }, { pluginId: owner })
+      await expect(dispatchSubagent(owner + ":" + id, "review")).resolves.toMatchObject({
+        text: "reviewed",
+      })
+      await expect(dispatchSubagent("other:" + id, "review")).rejects.toThrow("not registered")
+    }
+    registry.unregisterSubagentsByPlugin(owner)
+    await expect(dispatchSubagent(owner + ":analyst", "review")).rejects.toThrow("not registered")
+    registry.registerSubagent(
+      "analyst",
+      { ...subagent, id: "analyst", externalPresetId: "example" },
+      { pluginId: owner }
+    )
+    await expect(resolveSubagentExternalTarget(owner + ":analyst")).resolves.toMatchObject({
+      presetId: "example",
+    })
+  } finally {
+    registry.unregisterSubagentsByPlugin(owner)
+  }
 })
 
 describe("a dispatch for a conversation in an SSH workspace (ADR-0082 D1.2)", () => {

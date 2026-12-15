@@ -14,6 +14,7 @@ import {
   generateFilename as generateExportFilename,
 } from "@/lib/export"
 import { loadExportLabels } from "@/lib/export/labels"
+import { saveExport } from "@/lib/files/save-export"
 import { createPluginSystemLogger, loggers } from "../core/logger"
 import { createApiGuardedAPI } from "./api-permission-gate"
 import type {
@@ -204,14 +205,11 @@ export function createExportAPI(pluginId: string): PluginExportAPI {
     download: (result: ExportResult, filename?: string) => {
       if (result.success && result.blob) {
         const finalFilename = filename || result.filename || "export"
-        const url = URL.createObjectURL(result.blob)
-        const a = document.createElement("a")
-        a.href = url
-        a.download = finalFilename
-        document.body.appendChild(a)
-        a.click()
-        document.body.removeChild(a)
-        URL.revokeObjectURL(url)
+        void saveExport({
+          filename: finalFilename,
+          mimeType: result.blob.type || "application/octet-stream",
+          data: result.blob,
+        })
         logger.info(`Downloaded: ${finalFilename}`)
       }
     },
@@ -284,12 +282,71 @@ async function performExport(
 
   // Resolve message-backed provenance before any exporter or plugin transform.
   // This keeps historical Twin attribution stable after character rebinding.
-  const writerSession = data.session ? toChatSession(data.session) : null
-  const writerMessages =
+  const exportedAtMs = data.exportedAt instanceof Date ? data.exportedAt.getTime() : Date.now()
+  let writerSession: ChatSession | null = data.session ? toChatSession(data.session) : null
+  let writerMessages: StoredMessage[] | null =
     data.session && data.messages ? toStoredMessages(data.messages, data.session.id) : null
-  const provenance = writerSession
-    ? await resolveSessionTwinProvenance(writerSession, writerMessages ?? [])
-    : undefined
+
+  // Support `exportMessages` (messages without a session) and `exportProject`
+  // (project without a session/messages) across every built-in format instead
+  // of rejecting them with "Session and messages required".
+  if (!writerSession && data.messages) {
+    writerSession = {
+      id: "messages-export",
+      title: data.project?.name || "Messages Export",
+      createdAt: exportedAtMs,
+      updatedAt: exportedAtMs,
+    } as ChatSession
+    writerMessages = toStoredMessages(data.messages, writerSession.id)
+  } else if (!writerSession && data.project) {
+    const project = data.project
+    const projectCreatedMs =
+      project.createdAt instanceof Date
+        ? project.createdAt.getTime()
+        : typeof project.createdAt === "number"
+          ? project.createdAt
+          : exportedAtMs
+    const projectUpdatedMs =
+      project.updatedAt instanceof Date
+        ? project.updatedAt.getTime()
+        : typeof project.updatedAt === "number"
+          ? project.updatedAt
+          : exportedAtMs
+    writerSession = {
+      id: `project-${project.id}`,
+      title: project.name || "Project Export",
+      createdAt: projectCreatedMs,
+      updatedAt: projectUpdatedMs,
+    } as ChatSession
+    const summaryLines = [
+      `# ${project.name}`,
+      ...(project.description ? ["", project.description] : []),
+      ...(project.customInstructions ? ["", "## Instructions", project.customInstructions] : []),
+      ...(project.knowledgeBase?.length
+        ? [
+            "",
+            "## Knowledge Base",
+            ...project.knowledgeBase.map((item) => `- ${item.name} (${item.type})`),
+          ]
+        : []),
+    ]
+    writerMessages = [
+      {
+        id: `project-summary-${project.id}`,
+        sessionId: writerSession.id,
+        role: "assistant",
+        parts: [
+          { type: "text", text: summaryLines.join("\n") },
+        ] as unknown as StoredMessage["parts"],
+        createdAt: projectUpdatedMs,
+      },
+    ]
+  }
+
+  const provenance =
+    data.session && writerSession
+      ? await resolveSessionTwinProvenance(writerSession, writerMessages ?? [])
+      : undefined
 
   // Check for custom exporter first
   const requestedExporterId = String(format).includes(":")
@@ -367,6 +424,19 @@ async function performExport(
       break
 
     case "json":
+      if (data.project && !data.session && !data.messages) {
+        content = JSON.stringify(
+          {
+            project: data.project,
+            exportedAt: data.exportedAt,
+          },
+          null,
+          2
+        )
+        mimeType = "application/json"
+        extension = "json"
+        break
+      }
       if (!writerSession || !activeWriterMessages) {
         return { success: false, error: "Session and messages required for JSON export" }
       }
@@ -430,6 +500,41 @@ async function performExport(
       mimeType = "text/plain"
       extension = "txt"
       break
+
+    case "pdf": {
+      if (!writerSession || !activeWriterMessages) {
+        return { success: false, error: "Session and messages required for PDF export" }
+      }
+      const markdown = exportToRichMarkdown({
+        session: writerSession,
+        messages: activeWriterMessages,
+        exportedAt: data.exportedAt,
+        labels: await loadExportLabels(),
+        includeMetadata: restOptions.includeMetadata,
+        includeTimestamps: restOptions.showTimestamps,
+        includeTokens: restOptions.showTokens,
+      })
+      const { getPluginEventHooks } = await import("../messaging/hooks-system")
+      const transformed = await getPluginEventHooks().dispatchExportTransform(markdown, "pdf")
+      const disclosed = enforceExportDisclosure(transformed, "markdown", provenance)
+      const [{ parseMarkdownBlocks }, { generatePdf }] = await Promise.all([
+        import("@/lib/files/document-writer/blocks"),
+        import("@/lib/files/document-writer"),
+      ])
+      const title = data.session?.title || data.project?.name || "Export"
+      const written = await generatePdf({ title, blocks: parseMarkdownBlocks(disclosed) })
+      const pdfBlob =
+        written.data.type === "application/pdf"
+          ? written.data
+          : new Blob([written.data], { type: "application/pdf" })
+      const pdfFilename = generateExportFilename(title, "pdf")
+      loggers.manager.info(`Exported as pdf: ${pdfFilename}`)
+      return {
+        success: true,
+        blob: pdfBlob,
+        filename: pdfFilename,
+      }
+    }
 
     default:
       return { success: false, error: `Unsupported format: ${format}` }

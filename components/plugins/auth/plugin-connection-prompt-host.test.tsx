@@ -38,7 +38,7 @@ it("dismisses an active Host setup form when the runtime unmounts", async () => 
       defaults: { issuer: "https://accounts.feishu.cn" },
     })
   })
-  expect(screen.getByRole("dialog", { name: "Configure Feishu" })).toBeInTheDocument()
+  expect(await screen.findByRole("dialog", { name: "Configure Feishu" })).toBeInTheDocument()
   expect(screen.getByLabelText("App secret")).toHaveAttribute("type", "password")
   unmount()
   await expect(pending).resolves.toEqual({ kind: "dismissed" })
@@ -63,7 +63,7 @@ it("starts Host callbacks at runtime mount and wires sign-in approval", async ()
       scopes: ["read"],
     })
   })
-  await userEvent.click(screen.getByRole("button", { name: "Sign in" }))
+  await userEvent.click(await screen.findByRole("button", { name: "Sign in" }))
   await expect(pending).resolves.toEqual({ kind: "sign-in" })
   unmount()
   expect(stop).toHaveBeenCalledTimes(1)
@@ -110,7 +110,7 @@ it.each([
       scopes: ["write"],
     })
   })
-  await userEvent.click(screen.getByRole("button", { name: label }))
+  await userEvent.click(await screen.findByRole("button", { name: label }))
   await expect(pending).resolves.toEqual({ kind })
 })
 
@@ -135,12 +135,14 @@ it("queues picker and grant prompts one at a time and wires every decision", asy
     denied = requestConnectionPrompt(grant)
     dismissed = requestConnectionPrompt(grant)
   })
-  expect(screen.getAllByRole("dialog")).toHaveLength(1)
-  await userEvent.click(screen.getByRole("button", { name: "Use Account at https://issuer.test" }))
+  expect(await screen.findAllByRole("dialog")).toHaveLength(1)
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Use Account at https://issuer.test" })
+  )
   await expect(picker).resolves.toEqual({ kind: "selected", ref: "ref" })
-  await userEvent.click(screen.getByRole("button", { name: "Allow access" }))
+  await userEvent.click(await screen.findByRole("button", { name: "Allow access" }))
   await expect(approved).resolves.toEqual({ kind: "approved" })
-  await userEvent.click(screen.getByRole("button", { name: "Decline" }))
+  await userEvent.click(await screen.findByRole("button", { name: "Decline" }))
   await expect(denied).resolves.toEqual({ kind: "denied" })
   await userEvent.keyboard("{Escape}")
   await expect(dismissed).resolves.toEqual({ kind: "dismissed" })
@@ -162,4 +164,17 @@ it("unmounting dismisses both the current and queued request", async () => {
   unmount()
   await expect(first).resolves.toEqual({ kind: "dismissed" })
   await expect(second).resolves.toEqual({ kind: "dismissed" })
+})
+
+it("keeps the dialog code out of the idle listener", () => {
+  const loaded = jest.fn()
+  jest.isolateModules(() => {
+    jest.doMock("./connection-configuration-dialog", () => {
+      loaded()
+      return {}
+    })
+    jest.requireActual("./plugin-connection-prompt-host")
+  })
+  jest.dontMock("./connection-configuration-dialog")
+  expect(loaded).not.toHaveBeenCalled()
 })

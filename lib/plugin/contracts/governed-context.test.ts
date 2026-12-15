@@ -93,22 +93,99 @@ describe("withGovernedPluginContext", () => {
     expect(audit.mock.calls[0][0]).not.toHaveProperty("args")
   })
 
-  it("keeps shadow permission decisions behavior-compatible", () => {
-    const fn = jest.fn(() => "ok")
+  it("audits the final async iterator outcome and preserves generator methods", async () => {
     const context = withGovernedPluginContext(
-      { auth: { registerProvider: fn } },
+      {
+        events: {
+          ipc: {
+            callStream: async function* () {
+              yield "chunk"
+              throw new RangeError("private")
+            },
+          },
+        },
+      },
+      { pluginId: "demo", hasPermission: () => true }
+    )
+    const stream = context.events.ipc.callStream()
+    expect(audit).not.toHaveBeenCalled()
+    await expect(stream.next()).resolves.toMatchObject({ value: "chunk" })
+    expect(audit).not.toHaveBeenCalled()
+    await expect(stream.next()).rejects.toThrow("private")
+    expect(audit).toHaveBeenCalledTimes(1)
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "error", errorCode: "RangeError" })
+    )
+    await stream.next()
+    expect(audit).toHaveBeenCalledTimes(1)
+  })
+
+  it("audits successful consumption and preserves other handle properties", async () => {
+    const context = withGovernedPluginContext(
+      {
+        agent: {
+          runStreamed: () => ({
+            agentId: "agent",
+            async *[Symbol.asyncIterator]() {
+              yield 1
+            },
+          }),
+        },
+      },
+      { pluginId: "demo", hasPermission: () => true }
+    )
+    const stream = context.agent.runStreamed()
+    expect(stream.agentId).toBe("agent")
+    expect(audit).not.toHaveBeenCalled()
+    const values = []
+    for await (const value of stream) values.push(value)
+    expect(values).toEqual([1])
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ outcome: "allowed" }))
+  })
+
+  it("preserves an agent handle's identity and audits its terminal result without iteration", async () => {
+    const run = {
+      result: Promise.reject(new RangeError("private")),
+      async *[Symbol.asyncIterator]() {
+        yield 1
+      },
+    }
+    const context = withGovernedPluginContext(
+      { agent: { runStreamed: () => run } },
+      { pluginId: "demo", hasPermission: () => true }
+    )
+    const handle = context.agent.runStreamed()
+    expect(audit).not.toHaveBeenCalled()
+    await expect(handle.result).rejects.toThrow("private")
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "error", errorCode: "RangeError" })
+    )
+    expect(handle).toBe(run)
+  })
+
+  it("keeps shadow permission decisions behavior-compatible and actively enforces auth", () => {
+    const fn = jest.fn(() => "ok")
+    const shadowCtx = withGovernedPluginContext(
+      { agent: { run: fn } },
       { pluginId: "demo", hasPermission: () => false }
     )
 
-    expect(context.auth.registerProvider()).toBe("ok")
+    expect(shadowCtx.agent.run()).toBe("ok")
     expect(fn).toHaveBeenCalled()
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({
-        methodId: "auth.registerProvider",
+        methodId: "agent.run",
         outcome: "denied",
         errorCode: "SHADOW_PERMISSION",
       })
     )
+
+    // `auth` is now actively enforced at the catalog boundary.
+    const authCtx = withGovernedPluginContext(
+      { auth: { registerProvider: jest.fn(() => "blocked") } },
+      { pluginId: "demo", hasPermission: () => false }
+    )
+    expect(() => authCtx.auth.registerProvider()).toThrow(PluginApiPolicyError)
   })
 
   it("fails closed for methods missing from the catalog", () => {
@@ -121,6 +198,21 @@ describe("withGovernedPluginContext", () => {
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({ methodId: "session.futureMethod", outcome: "denied" })
     )
+  })
+
+  it("enforces catalog timeoutMs on async methods", async () => {
+    jest.useFakeTimers()
+    try {
+      const context = withGovernedPluginContext(
+        { nodeRuntime: { status: () => new Promise(() => {}) } },
+        { pluginId: "demo", platform: "desktop", hasPermission: () => true }
+      )
+      const pending = context.nodeRuntime.status()
+      jest.advanceTimersByTime(40_000)
+      await expect(pending).rejects.toThrow("timed out after 40000ms")
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it("preserves class instances instead of proxying their methods", () => {

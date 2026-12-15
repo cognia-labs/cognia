@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { getPlugin } from "@/lib/db/plugins"
 import { getAuthConnection } from "@/lib/db/auth-connections"
@@ -31,7 +31,9 @@ jest.mock("./connection-manager", () => ({
   ...jest.requireActual("./connection-manager"),
   getConnectionManager: jest.fn(jest.requireActual("./connection-manager").getConnectionManager),
 }))
-const fixture = createDbTestFixture()
+// The attempt store captures Date.now on first use and is cached by DB
+// instance. A previous test's real or fake clock must not set this test's TTL.
+const fixture = createRecreatedDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)
@@ -356,7 +358,10 @@ it.each(["https://foreign.test/authorize", "http://issuer.test/authorize", "java
 it.each(["cancel", "timeout"])(
   "rejects a late callback after %s and cancels its attempt",
   async (reason) => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({
+      now: Date.UTC(2025, 0, 1),
+      doNotFake: ["setImmediate", "nextTick", "queueMicrotask"],
+    })
     const controller = new AbortController()
     let opened!: () => void
     const opening = new Promise<void>((resolve) => {
@@ -399,7 +404,10 @@ it("adapts a legacy provider session into a connection", async () => {
 it.each(["exchange", "describe"] as const)(
   "times out during %s and revokes a late result without storing it",
   async (stage) => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({
+      now: Date.UTC(2025, 0, 1),
+      doNotFake: ["setImmediate", "nextTick", "queueMicrotask"],
+    })
     let started!: () => void
     let resume!: () => void
     let revoked!: () => void

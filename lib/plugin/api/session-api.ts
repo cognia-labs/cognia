@@ -71,7 +71,8 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
 
     getSession: async (id: string) => {
       const store = useSessionStore.getState()
-      return store.sessions.find((s) => s.id === id) || null
+      const exposed = filterExposedSessions(store.sessions, "plugin-enumeration")
+      return exposed.find((s) => s.id === id) || null
     },
 
     createSession: async (options = {}) => {
@@ -235,6 +236,10 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
 
     updateMessage: async (sessionId: string, messageId: string, updates: Partial<UIMessage>) => {
       try {
+        const existing = await db.messages?.get?.(messageId)
+        if (existing && existing.sessionId !== sessionId) {
+          throw new Error(`Message "${messageId}" does not belong to session "${sessionId}"`)
+        }
         bindPersonalMessageEgressSource(messageId, pluginExecutionContext(pluginId))
         await messageRepository.update(messageId, updates)
         logger.info(`Updated message: ${messageId}`)
@@ -246,6 +251,10 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
 
     deleteMessage: async (sessionId: string, messageId: string) => {
       try {
+        const existing = await db.messages?.get?.(messageId)
+        if (existing && existing.sessionId !== sessionId) {
+          throw new Error(`Message "${messageId}" does not belong to session "${sessionId}"`)
+        }
         await messageRepository.delete(messageId)
 
         logger.info(`Deleted message: ${messageId}`)
@@ -331,14 +340,41 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
         const assistantMessages = messages.filter((m) => m.role === "assistant")
 
         let totalTokens = 0
-        const totalResponseTime = 0
-        const responseCount = 0
+        let totalResponseTime = 0
+        let responseCount = 0
 
-        for (const msg of assistantMessages) {
+        for (let i = 0; i < messages.length; i += 1) {
+          const msg = messages[i]
+          if (msg.role !== "assistant") continue
           if (msg.tokens) {
             totalTokens += msg.tokens.total || 0
           }
-          // Response time would need to be tracked separately
+          const meta = msg.metadata as
+            { durationMs?: unknown; latencyMs?: unknown; responseTimeMs?: unknown } | undefined
+          const recorded =
+            typeof meta?.responseTimeMs === "number"
+              ? meta.responseTimeMs
+              : typeof meta?.latencyMs === "number"
+                ? meta.latencyMs
+                : typeof meta?.durationMs === "number"
+                  ? meta.durationMs
+                  : null
+          if (recorded !== null && recorded >= 0) {
+            totalResponseTime += recorded
+            responseCount += 1
+          } else {
+            // Fall back to elapsed ms from the immediately preceding user turn.
+            const prev = messages[i - 1]
+            const prevTime = prev?.role === "user" ? toComparableTime(prev.createdAt) : null
+            const currTime = toComparableTime(msg.createdAt)
+            if (prevTime !== null && currTime !== null) {
+              const delta = currTime - prevTime
+              if (delta >= 0 && delta <= 3_600_000) {
+                totalResponseTime += delta
+                responseCount += 1
+              }
+            }
+          }
         }
 
         const attachmentCount = messages.reduce((count, msg) => {

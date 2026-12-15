@@ -60,7 +60,8 @@ type ScopePhase = "open" | "draining" | "sweeping" | "closed"
 /** Lifecycle ledger for resources returned by a plugin's ctx.* registrations. */
 export class PluginDisposableScope {
   private readonly entries: LedgerEntry[] = []
-  private readonly children: PluginDisposableScope[] = []
+  private readonly children = new Map<string, PluginDisposableScope>()
+  private parent?: PluginDisposableScope
   private readonly pendingRegistrations = new Set<Promise<void>>()
   private readonly pendingLabels = new Map<Promise<void>, string>()
   private phase: ScopePhase = "open"
@@ -127,7 +128,7 @@ export class PluginDisposableScope {
   }
 
   createChildScope(scopeId: string, realmId: PluginRealmId = this.realmId): PluginDisposableScope {
-    if (!scopeId || this.children.some((child) => child.scopeId === scopeId)) {
+    if (!scopeId || this.children.has(scopeId)) {
       throw new Error(`Duplicate or empty child scope id for ${this.pluginId}: ${scopeId}`)
     }
     const child = new PluginDisposableScope(this.pluginId, this.generation, {
@@ -135,7 +136,8 @@ export class PluginDisposableScope {
       realmId,
       scopeId,
     })
-    this.children.push(child)
+    this.children.set(scopeId, child)
+    child.parent = this
     // Child disposal iterates over a snapshot. Once parent teardown starts, a
     // child created while an earlier child is still disposing would otherwise
     // miss that snapshot and survive the generation.
@@ -204,7 +206,7 @@ export class PluginDisposableScope {
     }
     let disposed = 0
     const failures: PluginDisposalFailure[] = []
-    for (const child of [...this.children].reverse()) {
+    for (const child of [...this.children.values()].reverse()) {
       const report = await child.dispose()
       disposed += report.disposed
       failures.push(
@@ -239,6 +241,10 @@ export class PluginDisposableScope {
         ),
       })
     }
+    if (this.parent && !this.hasUnresolvedResources()) {
+      this.parent.children.delete(this.scopeId)
+      this.parent = undefined
+    }
     return { disposed, failures }
   }
 
@@ -246,7 +252,7 @@ export class PluginDisposableScope {
     return (
       this.pendingRegistrations.size > 0 ||
       this.entries.some((entry) => entry.state !== "disposed") ||
-      this.children.some((child) => child.hasUnresolvedResources())
+      [...this.children.values()].some((child) => child.hasUnresolvedResources())
     )
   }
 
@@ -256,7 +262,7 @@ export class PluginDisposableScope {
       .map((entry) => entry.label.slice(0, 128))
       .concat([...this.pendingLabels.values()].map((label) => label.slice(0, 128)))
       .concat(
-        this.children.flatMap((child) =>
+        [...this.children.values()].flatMap((child) =>
           child
             .getUnresolvedLabels(limit)
             .map((label) => `child:${child.scopeId}/${label}`.slice(0, 128))
@@ -266,7 +272,7 @@ export class PluginDisposableScope {
   }
 
   getDiagnostics(limit = 20): PluginDisposableScopeDiagnostics {
-    const childDiagnostics = this.children.map((child) => child.getDiagnostics(limit))
+    const childDiagnostics = [...this.children.values()].map((child) => child.getDiagnostics(limit))
     return {
       active:
         this.entries.filter((entry) => entry.state === "active" || entry.state === "disposing")

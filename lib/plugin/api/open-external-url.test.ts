@@ -195,7 +195,6 @@ describe("openPluginExternalUrl", () => {
         api: "ui:openExternalUrl",
         payload: {
           url: "feishu://applink.feishu.cn/client/vc/join",
-          remoteHostAllowedSchemes: ["https", "feishu"],
         },
       }),
     })

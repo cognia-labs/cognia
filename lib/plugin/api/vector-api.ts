@@ -147,10 +147,18 @@ export function createVectorAPI(pluginId: string): PluginVectorAPI {
     }))
 
   const api: PluginVectorAPI = {
-    createCollection: async (name: string, _options?: CollectionOptions) => {
+    createCollection: async (name: string, options?: CollectionOptions) => {
       const vs = await getStore()
       const prefixedName = prefixCollection(name)
-      await vs.createCollection(prefixedName)
+      const createFn = vs.createCollection as (
+        collectionName: string,
+        collectionOptions?: CollectionOptions
+      ) => Promise<unknown>
+      if (options !== undefined) {
+        await createFn.call(vs, prefixedName, options)
+      } else {
+        await createFn.call(vs, prefixedName)
+      }
       logger.info(`Created collection: ${name}`)
       return prefixedName
     },
@@ -240,10 +248,24 @@ export function createVectorAPI(pluginId: string): PluginVectorAPI {
       if (vs.updateDocuments) {
         await vs.updateDocuments(prefixedCollection, libDocs)
       } else {
-        // Fallback: delete and re-add
+        // Fallback when the backend lacks native upsert: snapshot prior rows
+        // when readable so a failed re-add can roll back instead of losing data.
         const ids = libDocs.map((d) => d.id)
+        const storeWithGet = vs as typeof vs & {
+          getDocuments?: (col: string, docIds: string[]) => Promise<LibVectorDocument[]>
+        }
+        const previousDocs = storeWithGet.getDocuments
+          ? await storeWithGet.getDocuments(prefixedCollection, ids).catch(() => null)
+          : null
         await vs.deleteDocuments(prefixedCollection, ids)
-        await vs.addDocuments(prefixedCollection, libDocs)
+        try {
+          await vs.addDocuments(prefixedCollection, libDocs)
+        } catch (error) {
+          if (previousDocs && previousDocs.length > 0) {
+            await vs.addDocuments(prefixedCollection, previousDocs).catch(() => undefined)
+          }
+          throw error
+        }
       }
 
       logger.info(`Updated ${docs.length} documents in ${collection}`)

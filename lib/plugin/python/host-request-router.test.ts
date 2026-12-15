@@ -1,10 +1,14 @@
 import type { PluginContext } from "@/types/plugin/plugin"
+import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
+import { createIPCAPI, getPluginIPC, resetPluginIPC } from "../messaging/ipc"
 
 import {
   routePythonHostRequest,
   unpackHostCallArgs,
   type PythonHostRequestFrame,
 } from "./host-request-router"
+
+jest.mock("@/lib/plugin/api/permission-api", () => ({ pluginHasApiPermission: jest.fn() }))
 
 function frame(method: string, params: unknown = {}): PythonHostRequestFrame {
   return { pluginId: "demo", generation: "gen-1", requestId: 1, method, params }
@@ -178,8 +182,21 @@ describe("routePythonHostRequest", () => {
     }
   )
 
+  it("returns streaming descriptors from the guarded service discovery method", async () => {
+    const methods = [{ name: "watch", streaming: true }]
+    const describeExposedMethods = jest.fn(() => methods)
+    const context = contextWith({ services: { describeExposedMethods } })
+    const result = await routePythonHostRequest(
+      frame("services.describeExposedMethods", { args: ["weather"] }),
+      { getContext: () => context }
+    )
+    expect(result).toEqual({ ok: true, result: methods })
+    expect(describeExposedMethods).toHaveBeenCalledWith("weather")
+  })
+
   it.each([
     "events.ipc.expose",
+    "events.ipc.exposeStream",
     "events.ipc.expose.call",
     "events.bus.on",
     "events.bus.getHistory.apply",
@@ -277,5 +294,186 @@ describe("routePythonHostRequest", () => {
     })
     expect(outcome).toEqual({ ok: true, result: [[0.1, 0.2], [0.3]] })
     expect(embed).toHaveBeenCalledWith(["a", "b"])
+  })
+})
+
+it("round-trips Python file bytes and rejects malformed writes before touching storage", async () => {
+  const bytes = Uint8Array.of(1, 2, 255)
+  const writeBinary = jest.fn()
+  const deps = {
+    getContext: () => contextWith({ fs: { readBinary: async () => bytes, writeBinary } }),
+  }
+  const read = await routePythonHostRequest(frame("fs.readBinary", { args: ["a"] }), deps)
+  expect(read).toEqual({ ok: true, result: { $bytes: "AQL/" } })
+  for (const value of [{ $bytes: "AQL/" }, [1, 2, 255]]) {
+    expect(
+      await routePythonHostRequest(frame("fs.writeBinary", { args: ["b", value] }), deps)
+    ).toEqual({ ok: true, result: null })
+    expect(writeBinary).toHaveBeenLastCalledWith("b", bytes)
+  }
+  for (const value of [{ 0: 1 }, [256], [1.1]]) {
+    expect(
+      await routePythonHostRequest(frame("fs.writeBinary", { args: ["b", value] }), deps)
+    ).toMatchObject({ ok: false })
+  }
+  expect(writeBinary).toHaveBeenCalledTimes(2)
+})
+
+it("pulls Python chat one chunk at a time and cancels the underlying stream", async () => {
+  const events: string[] = []
+  async function* chat(messages: string[], options: { signal: AbortSignal }) {
+    expect(messages).toEqual(["hello"])
+    options.signal.addEventListener("abort", () => events.push("aborted"))
+    try {
+      events.push("first")
+      yield "one"
+      events.push("second")
+      yield "two"
+    } finally {
+      events.push("closed")
+    }
+  }
+  const context = contextWith({ ai: { chat }, lifecycle: { signal: new AbortController().signal } })
+  const invoke = (action: string, generation = "gen-1") =>
+    routePythonHostRequest(
+      {
+        ...frame("ai.chat", { $stream: { action, id: "1" }, args: [["hello"]] }),
+        generation,
+      },
+      { getContext: () => context }
+    )
+  expect(await invoke("open")).toEqual({ ok: true, result: null })
+  expect(events).toEqual([])
+  expect(await invoke("next", "other")).toMatchObject({ ok: false })
+  expect(await invoke("next")).toEqual({ ok: true, result: { done: false, value: "one" } })
+  expect(events).toEqual(["first"])
+  expect(await invoke("close")).toEqual({ ok: true, result: null })
+  expect(events).toEqual(["first", "aborted", "closed"])
+  expect(await invoke("next")).toMatchObject({ ok: false })
+})
+
+describe("Python streaming RPC", () => {
+  const request = (context: PluginContext, method: string, action: string) =>
+    routePythonHostRequest(
+      frame(method, {
+        $stream: { action, id: "1" },
+        ...(action === "open" && {
+          args: ["provider", "watch", [42], { timeoutMs: 5000, callerId: "spoof" }],
+        }),
+      }),
+      { getContext: () => context }
+    )
+
+  it("uses the guarded IPC caller, preserves JSON chunks and cancels on close", async () => {
+    const ipc = getPluginIPC()
+    const context = contextWith({ events: { ipc: createIPCAPI("demo") } })
+    const invoke = (action: string) => request(context, "events.ipc.callStream", action)
+    const closed = jest.fn()
+    try {
+      ipc.registerPlugin("provider", ["ipc:expose"])
+      ipc.registerPlugin("demo", ["ipc:call"])
+      ipc.exposeStream("provider", {
+        watch: async function* (args, ctx) {
+          try {
+            yield { caller: ctx.callerId, content: args[0] }
+            yield "later"
+          } finally {
+            closed(ctx.signal?.aborted)
+          }
+        },
+      })
+      jest.mocked(pluginHasApiPermission).mockReturnValue(false)
+      expect(await invoke("open")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("ipc:call"),
+      })
+      jest.mocked(pluginHasApiPermission).mockReturnValue(true)
+      expect(await invoke("open")).toEqual({ ok: true, result: null })
+      expect(await invoke("next")).toEqual({
+        ok: true,
+        result: { done: false, value: { caller: "demo", content: 42 } },
+      })
+      expect(closed).not.toHaveBeenCalled()
+      expect(await invoke("close")).toEqual({ ok: true, result: null })
+      expect(closed).toHaveBeenCalledWith(true)
+      expect(await invoke("next")).toMatchObject({ ok: false })
+    } finally {
+      resetPluginIPC()
+    }
+  })
+
+  it("isolates methods and releases completed and failed streams", async () => {
+    const services = {
+      async *callStream(target: string, method: string, args: unknown[], options: unknown) {
+        expect(this).toBe(services)
+        expect([target, method, args]).toEqual(["provider", "watch", [42]])
+        expect(options).toEqual({ timeoutMs: 5000, signal: expect.any(AbortSignal) })
+        yield "one"
+      },
+    }
+    const libraries = {
+      callStream: async function* () {
+        yield "two"
+        throw new Error("stream failed")
+      },
+    }
+    const context = contextWith({ services, libraries })
+    const service = (action: string) => request(context, "services.callStream", action)
+    const library = (action: string) => request(context, "libraries.callStream", action)
+    expect(await service("open")).toMatchObject({ ok: true })
+    expect(await library("next")).toMatchObject({ ok: false })
+    expect(await library("open")).toMatchObject({ ok: true })
+    expect(await service("next")).toMatchObject({ result: { value: "one" } })
+    expect(await library("next")).toMatchObject({ result: { value: "two" } })
+    expect(await service("next")).toMatchObject({ result: { done: true } })
+    expect(await library("next")).toEqual({ ok: false, error: "stream failed" })
+    expect(await service("next")).toMatchObject({ ok: false })
+    expect(await library("next")).toMatchObject({ ok: false })
+  })
+
+  it("refuses raw callStream requests without a pull command", async () => {
+    const callStream = jest.fn()
+    const context = contextWith({ libraries: { callStream } })
+    expect(
+      await routePythonHostRequest(frame("libraries.callStream", { args: ["a", "b"] }), {
+        getContext: () => context,
+      })
+    ).toMatchObject({ ok: false })
+    expect(callStream).not.toHaveBeenCalled()
+  })
+
+  it("allows one read at a time and cancels pending reads on plugin disposal", async () => {
+    const lifetime = new AbortController()
+    const closed = jest.fn()
+    const context = contextWith({
+      lifecycle: { signal: lifetime.signal },
+      services: {
+        async *callStream(
+          _target: string,
+          _method: string,
+          _args: unknown[],
+          options: { signal: AbortSignal }
+        ) {
+          try {
+            yield await new Promise((_, reject) => {
+              options.signal.addEventListener("abort", () => reject(new Error("disposed")))
+            })
+          } finally {
+            closed()
+          }
+        },
+      },
+    })
+    const invoke = (action: string) => request(context, "services.callStream", action)
+    expect(await invoke("open")).toMatchObject({ ok: true })
+    const pending = invoke("next")
+    expect(await invoke("next")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("pending read"),
+    })
+    lifetime.abort()
+    expect(await pending).toEqual({ ok: false, error: "disposed" })
+    expect(await invoke("next")).toMatchObject({ ok: false })
+    expect(closed).toHaveBeenCalledTimes(1)
   })
 })

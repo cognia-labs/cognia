@@ -510,3 +510,17 @@ describe("plugin-defined extension points (G02)", () => {
     )
   })
 })
+
+it("retiring the prior definition and contribution leaves replacements registered", () => {
+  const api = createExtensionAPI("plugin-a")
+  const old = api.defineExtensionPoint("items")
+  const remove = api.contributeToExtensionPoint(old.id, "first", { id: "same" })
+  const current = api.defineExtensionPoint("items")
+  const cleanup = api.contributeToExtensionPoint(current.id, "second", { id: "same" })
+  old.dispose()
+  remove()
+  expect(api.listExtensionPoints()).toContainEqual(expect.objectContaining({ id: current.id }))
+  expect(current.getContributions().map((c) => c.value)).toEqual(["second"])
+  cleanup()
+  current.dispose()
+})

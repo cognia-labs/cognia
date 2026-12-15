@@ -11,6 +11,8 @@ export interface PluginToolExecRequest {
   type: "plugin_tool_exec"
   sessionId: string
   toolUseId: string
+  /** Logical plan operation, stable across separate IPC attempts. */
+  planCallId?: string
   name: string
   args: Record<string, unknown>
   turnId?: string

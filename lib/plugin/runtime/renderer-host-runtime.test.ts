@@ -72,6 +72,7 @@ const mockModel = createFeatureProviderModel as jest.Mock
 
 function textStream(chunks: string[]) {
   return {
+    finishReason: Promise.resolve("stop"),
     textStream: (async function* () {
       for (const chunk of chunks) yield chunk
     })(),
@@ -102,6 +103,18 @@ describe("chat", () => {
       completionTokens: 3,
       totalTokens: 10,
     })
+  })
+
+  it("publishes length even without reported usage", async () => {
+    mockStreamText.mockReturnValue({
+      ...textStream(["hi"]),
+      finishReason: Promise.resolve("length"),
+      usage: undefined,
+    })
+    const runtime = createRendererHostRuntime({ pluginId: "p" })
+    const chunks = []
+    for await (const part of runtime.chat([{ role: "user", content: "hi" }])) chunks.push(part)
+    expect(chunks).toEqual([{ content: "hi" }, { content: "", finishReason: "length" }])
   })
 
   it("maps the plugin-facing option names onto the AI SDK's", async () => {
@@ -159,18 +172,23 @@ describe("chat", () => {
     })
 
     it("ends a stream cut off mid-response without leaking an unhandled rejection", async () => {
-      // The SDK's default `onError` logs the stream error.
+      // The terminal observer consumes errors without dumping provider payloads.
       const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
       mockModel.mockReturnValue(truncatedStreamModel())
       const runtime = createRendererHostRuntime({ pluginId: "p" })
 
-      const chunks = []
-      for await (const chunk of runtime.chat([{ role: "user", content: "hi" }])) chunks.push(chunk)
+      const chunks: unknown[] = []
+      await expect(
+        (async () => {
+          for await (const chunk of runtime.chat([{ role: "user", content: "hi" }]))
+            chunks.push(chunk)
+        })()
+      ).rejects.toThrow("No output generated")
       await drainRejectionReports()
 
       // No usage was reported, so no trailing usage chunk either.
       expect(chunks).toEqual([])
-      expect(consoleError).toHaveBeenCalled()
+      expect(consoleError).not.toHaveBeenCalled()
       consoleError.mockRestore()
     })
 
@@ -179,13 +197,17 @@ describe("chat", () => {
       const runtime = createRendererHostRuntime({ pluginId: "p" })
       const abort = new AbortController()
 
-      const chunks = []
-      for await (const chunk of runtime.chat([{ role: "user", content: "hi" }], {
-        signal: abort.signal,
-      })) {
-        chunks.push(chunk)
-        abort.abort()
-      }
+      const chunks: unknown[] = []
+      await expect(
+        (async () => {
+          for await (const chunk of runtime.chat([{ role: "user", content: "hi" }], {
+            signal: abort.signal,
+          })) {
+            chunks.push(chunk)
+            abort.abort()
+          }
+        })()
+      ).rejects.toMatchObject({ name: "AbortError" })
       await drainRejectionReports()
 
       expect(abort.signal.aborted).toBe(true)
@@ -195,6 +217,27 @@ describe("chat", () => {
 })
 
 describe("embed", () => {
+  it("does not dispatch cancelled inputs and propagates the signal for live requests", async () => {
+    const runtime = createRendererHostRuntime({ pluginId: "p" })
+    const cancelled = new AbortController()
+    cancelled.abort()
+    await expect(runtime.embed(["a"], { signal: cancelled.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(mockEmbeddings).not.toHaveBeenCalled()
+    const controller = new AbortController()
+    await runtime.embed(["a"], { signal: controller.signal })
+    expect(mockResolve).toHaveBeenCalledWith(
+      expect.objectContaining({ routeProfile: "embedding" }),
+      expect.anything()
+    )
+    expect(mockEmbeddings).toHaveBeenCalledWith(
+      ["a"],
+      expect.objectContaining({ abortSignal: controller.signal }),
+      "sk-openai"
+    )
+  })
+
   it("uses the resolved provider's default embedding model", async () => {
     const runtime = createRendererHostRuntime({ pluginId: "p" })
     await expect(runtime.embed(["a"])).resolves.toEqual([[0.1, 0.2]])
@@ -275,4 +318,35 @@ describe("runHostTool", () => {
       code: "not-author-callable",
     })
   })
+})
+
+const mockReserve = jest.fn()
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () =>
+    mockReserve.getMockImplementation()
+      ? { routerFusion: { enabled: true, surfaces: { utilityLedger: true } } }
+      : null,
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  loadRouterFusionHost: async () => ({ beginLedgeredUtilityCall: mockReserve }),
+}))
+
+it("holds the reservation when a plugin abandons a stream after one chunk", async () => {
+  const unknown = jest.fn()
+  mockReserve.mockResolvedValue({ kind: "granted", handle: { maxOutputTokens: 20, unknown } })
+  mockResolve.mockReturnValue({ kind: "resolved", providerId: "openai", model: "fixture" })
+  mockStreamText.mockReturnValue(textStream(["a", "b"]))
+  const runtime = createRendererHostRuntime({ pluginId: "p" })
+  for await (const chunk of runtime.chat([{ role: "user", content: "hi" }], { maxTokens: 50 })) {
+    expect(chunk.content).toBe("a")
+    break
+  }
+  expect(mockReserve).toHaveBeenCalledWith(
+    expect.objectContaining({ providerId: "openai", modelId: "fixture", maxOutputTokens: 50 })
+  )
+  expect(mockStreamText).toHaveBeenCalledWith(
+    expect.objectContaining({ maxOutputTokens: 20, maxRetries: 0 })
+  )
+  expect(unknown).toHaveBeenCalledWith("stream_abandoned")
+  expect(mockStreamText.mock.calls[0][0].abortSignal.aborted).toBe(true)
 })

@@ -94,11 +94,7 @@ type PluginOpenExternalUrlResponse = {
   error?: { code?: string; message?: string }
 }
 
-async function invokeLocalTauriOpenExternalUrl(
-  pluginId: string,
-  url: string,
-  allowedSchemes?: readonly string[]
-): Promise<boolean> {
+async function invokeLocalTauriOpenExternalUrl(pluginId: string, url: string): Promise<boolean> {
   const makeRequestId = () =>
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
@@ -108,7 +104,6 @@ async function invokeLocalTauriOpenExternalUrl(
   // and declared schemes against the remote Host first; only open locally on
   // the desktop shell when the headless Host validates and returns NOT_SUPPORTED.
   const remoteTransport = getActiveRemoteTransport()
-  let remoteHostAllowedSchemes: string[] | undefined
   if (remoteTransport) {
     const remoteResponse = await remoteTransport.call<PluginOpenExternalUrlResponse>(
       "plugin_api_invoke",
@@ -130,12 +125,10 @@ async function invokeLocalTauriOpenExternalUrl(
         remoteResponse.error?.message ?? "Remote host denied external URL open request"
       )
     }
-    remoteHostAllowedSchemes = [...normalizeAllowedExternalSchemes(allowedSchemes)]
   }
 
-  // Target the LOCAL Tauri desktop shell via `@tauri-apps/api/core` so custom
-  // app schemes launch on the user's desktop even when attached to a headless
-  // remote Host (F2-3).
+  // The local Host must independently confirm the active plugin and allowed
+  // schemes. A remote approval cannot grant local OS permissions.
   const { invoke } = await import("@tauri-apps/api/core")
   const response = await invoke<PluginOpenExternalUrlResponse>("plugin_api_invoke", {
     request: {
@@ -143,7 +136,7 @@ async function invokeLocalTauriOpenExternalUrl(
       pluginId,
       requestId: makeRequestId(),
       api: "ui:openExternalUrl",
-      payload: remoteHostAllowedSchemes ? { url, remoteHostAllowedSchemes } : { url },
+      payload: { url },
     },
   })
   if (response?.success === false) {
@@ -155,9 +148,8 @@ async function invokeLocalTauriOpenExternalUrl(
 /**
  * Open a validated external URL through the Host's cross-shell opener:
  * - Tauri: `https://` uses local `plugin-opener` (`openExternal`); declared
- *   custom app schemes invoke the local desktop `ui:openExternalUrl` handler so
- *   `src-tauri/capabilities/default.json` stays narrow and detached remote UI
- *   still opens locally.
+ *   custom schemes also require the plugin to be installed and authorized on
+ *   the local desktop, even when attached to a remote Host.
  * - Capacitor: `https://` uses `@capacitor/browser`; custom schemes return
  *   `false` (because SFSafariViewController / CustomTabs reject non-HTTP(S))
  *   so plugins cleanly surface a copy-link fallback instead of silently failing.
@@ -184,7 +176,7 @@ export async function openPluginExternalUrl(
       return true
     }
     if (!options.pluginId) return false
-    return invokeLocalTauriOpenExternalUrl(options.pluginId, parsed.href, options.allowedSchemes)
+    return invokeLocalTauriOpenExternalUrl(options.pluginId, parsed.href)
   }
   if (isCapacitor()) {
     if (scheme !== "https") {

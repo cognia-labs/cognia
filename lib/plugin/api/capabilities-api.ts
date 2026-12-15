@@ -18,16 +18,32 @@ import { getSecretsBackendKind } from "./secrets-api"
 import type { PluginCapabilitiesAPI } from "@cognia/plugin-contract/lib/plugin/api/capabilities-api"
 export type { PluginCapabilitiesAPI } from "@cognia/plugin-contract/lib/plugin/api/capabilities-api"
 
-export function createCapabilitiesAPI(): PluginCapabilitiesAPI {
-  const platform = detectNativePlatform()
-  const tauri = isTauri()
+export function createCapabilitiesAPI({
+  shellSpawn = false,
+}: { shellSpawn?: boolean } = {}): PluginCapabilitiesAPI {
+  // Use live enumerable getters so dynamic remote/companion host transitions
+  // reflect immediately on `ctx.capabilities.secretsBackend` / `tauri` /
+  // `platform` while keeping object spread and destructuring fully compatible.
   return {
-    tauri,
-    mobile: platform === "mobile",
-    web: platform === "web" && !tauri,
-    browser: typeof window !== "undefined",
-    platform,
-    secretsBackend: getSecretsBackendKind(),
+    get tauri() {
+      return isTauri()
+    },
+    shellSpawn,
+    get mobile() {
+      return detectNativePlatform() === "mobile"
+    },
+    get web() {
+      return detectNativePlatform() === "web" && !isTauri()
+    },
+    get browser() {
+      return typeof window !== "undefined"
+    },
+    get platform() {
+      return detectNativePlatform()
+    },
+    get secretsBackend() {
+      return getSecretsBackendKind()
+    },
   }
 }
 

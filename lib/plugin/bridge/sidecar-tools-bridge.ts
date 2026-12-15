@@ -170,3 +170,31 @@ export function buildPluginToolsManifest(
   result.push(...buildDispatchAgentManifestEntries(opts))
   return result
 }
+
+/** Prefer tools only within the already-admitted catalog. The mode id belongs
+ * to the declaring plugin. Other modes continue to use normal tool search. */
+export function preferredPluginToolNames(
+  available: readonly PluginToolManifestEntry[],
+  modeId?: string | null,
+  prompt?: string
+): string[] {
+  const mentioned = new Set(prompt?.match(/[a-zA-Z0-9_-]+/g))
+  const preferred = new Set<string>()
+  const plugin = modeId?.includes(":")
+    ? usePluginStore.getState().plugins[modeId.split(":")[0]]
+    : undefined
+  if (plugin?.status === "enabled") {
+    for (const tool of plugin.tools ?? []) {
+      if (tool.definition.preferredModes?.some((id) => modeId === plugin.manifest.id + ":" + id))
+        preferred.add(tool.name)
+    }
+  }
+  return available
+    .filter(
+      (tool) =>
+        (plugin?.manifest.id === tool.pluginId && preferred.has(tool.name)) ||
+        mentioned.has(tool.name) ||
+        mentioned.has("mcp__cognia-plugin-tools__" + tool.name)
+    )
+    .map((tool) => tool.name)
+}

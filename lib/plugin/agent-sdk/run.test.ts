@@ -117,6 +117,86 @@ beforeEach(() => {
 })
 
 describe("runPluginAgent", () => {
+  it("repairs an invalid plugin result once on the served deployment without replaying tools", async () => {
+    const outputFormat = {
+      type: "json_schema" as const,
+      schema: { type: "object", required: ["fruit"] },
+    }
+    const usage = { inputTokens: 3, outputTokens: 2, totalTokens: 5 }
+    mockRendererTurn
+      .mockResolvedValueOnce({
+        channel: "sidecar",
+        toolsAvailable: true,
+        text: '{"wrong":1}',
+        parseError: "missing fruit",
+        finishReason: "stop",
+        servedBy: { providerId: "p1", modelId: "m1" },
+        usage,
+      })
+      .mockResolvedValueOnce({
+        ...baseResult,
+        text: '{"fruit":"pear"}',
+        object: { fruit: "pear" },
+        finishReason: "stop",
+        usage,
+      })
+    const result = await runPluginAgent("do useful work", {
+      outputFormat,
+      toolsEnabled: true,
+      tools: [{ name: "write", execute: jest.fn() }],
+      fallbackModel: "spare",
+    })
+    expect(mockRendererTurn).toHaveBeenCalledTimes(2)
+    const [prompt, cfg] = mockRendererTurn.mock.calls[1]
+    expect(prompt).toContain('{"wrong":1}')
+    expect(prompt).not.toContain("do useful work")
+    expect(cfg).toMatchObject({
+      provider: "p1",
+      model: "m1",
+      toolsEnabled: false,
+      outputFormat,
+      executionIdentity: mockRendererTurn.mock.calls[0][1].executionIdentity,
+    })
+    expect(cfg.tools).toBeUndefined()
+    expect(result).toMatchObject({
+      channel: "sidecar",
+      toolsAvailable: true,
+      object: { fruit: "pear" },
+      usage: { totalTokens: 10 },
+    })
+    expect(result.parseError).toBeUndefined()
+  })
+
+  it("does not repeat the original action if the one repair still fails", async () => {
+    const invalid = {
+      ...baseResult,
+      parseError: "missing fruit",
+      finishReason: "stop",
+      servedBy: { providerId: "p1", modelId: "m1" },
+    }
+    mockRendererTurn.mockResolvedValueOnce(invalid).mockResolvedValueOnce(invalid)
+    const result = await runPluginAgent("run once", {
+      outputFormat: { type: "json_schema", schema: { required: ["fruit"] } },
+      fallbackModel: "spare",
+    })
+    expect(mockRendererTurn).toHaveBeenCalledTimes(2)
+    expect(result.parseError).toBe("missing fruit")
+    expect(result.object).toBeUndefined()
+  })
+
+  it("never sends a rejected draft to a new provider when the original deployment is unknown", async () => {
+    mockRendererTurn.mockResolvedValueOnce({
+      ...baseResult,
+      parseError: "invalid",
+      finishReason: "stop",
+    })
+    const result = await runPluginAgent("hi", {
+      outputFormat: { type: "json_schema", schema: { type: "object" } },
+    })
+    expect(result.parseError).toBe("invalid")
+    expect(mockRendererTurn).toHaveBeenCalledTimes(1)
+  })
+
   it("uses the personal fence for an ambiguous marked invocation instead of an authority refusal", async () => {
     await expect(
       withPluginExecutionContext(
@@ -391,6 +471,45 @@ describe("runPluginAgent", () => {
 })
 
 describe("runPluginAgentStreamed", () => {
+  it("withholds schema drafts while forwarding tool activity before the repaired result", async () => {
+    mockRendererTurn
+      .mockImplementationOnce(async (_prompt, cfg) => {
+        cfg.onEvent({ type: "tool-call", toolName: "read", input: {} })
+        cfg.onEvent({ type: "text-delta", delta: "wrong" })
+        return {
+          ...baseResult,
+          text: "wrong",
+          parseError: "missing fruit",
+          finishReason: "stop",
+          servedBy: { providerId: "p1", modelId: "m1" },
+        }
+      })
+      .mockResolvedValueOnce({ ...baseResult, text: '{"fruit":"pear"}', object: { fruit: "pear" } })
+    const run = runPluginAgentStreamed("hi", {
+      outputFormat: { type: "json_schema", schema: { required: ["fruit"] } },
+    })
+    const events: PluginAgentStreamEvent[] = []
+    for await (const event of run) events.push(event)
+    expect(events.map((e) => e.type)).toEqual(["tool-call", "text-delta", "result"])
+    expect(events[1]).toEqual({ type: "text-delta", delta: '{"fruit":"pear"}' })
+    expect(mockRendererTurn).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not send a private draft for repair", async () => {
+    mockRendererTurn.mockResolvedValueOnce({
+      ...baseResult,
+      text: "Contact alice@example.com",
+      parseError: "missing fruit",
+      finishReason: "stop",
+      servedBy: { providerId: "p1", modelId: "m1" },
+    })
+    const run = runPluginAgentStreamed("hi", {
+      outputFormat: { type: "json_schema", schema: { required: ["fruit"] } },
+    })
+    await expect(run.result).resolves.toMatchObject({ parseError: "missing fruit" })
+    expect(mockRendererTurn).toHaveBeenCalledTimes(1)
+  })
+
   it("fails closed before streamed execution when the outbound input contains PII", async () => {
     const run = runPluginAgentStreamed("Email alice@example.com", {})
 

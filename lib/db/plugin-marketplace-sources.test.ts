@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "./test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   listMarketplaceSources,
   addMarketplaceSource,
@@ -8,10 +8,8 @@ import {
   recordSourceSync,
 } from "@/lib/db/plugin-marketplace-sources"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 afterEach(async () => {
   await getDb().pluginMarketplaceSources.clear()

@@ -124,6 +124,7 @@ export const PluginCard = memo(function PluginCard({
           name={plugin.name}
           icon={(plugin.manifest as { icon?: string })?.icon}
           pluginRoot={plugin.path}
+          pluginId={plugin.id}
           seed={plugin.id}
           size={28}
           className="mt-0.5"

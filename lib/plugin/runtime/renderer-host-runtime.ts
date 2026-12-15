@@ -16,7 +16,10 @@
 
 import { streamText, type ModelMessage } from "ai"
 
+import { beginLedgeredGeneration, usageOfResult } from "@/lib/ai/ledgered-model-call"
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
+import { createTextStreamTerminal } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import {
   createFeatureProviderModel,
@@ -91,9 +94,13 @@ export function createNoProviderAvailableError(
   })
 }
 
-function resolveBuiltInProviderFallback() {
+function resolveBuiltInProviderFallback(
+  routeProfile: "general-text" | "embedding" = "general-text"
+) {
   const settings = useSettingsStore.getState()
-  const builtInProviderIds = Object.keys(settings.providerSettings || {})
+  const builtInProviderIds = Object.keys(settings.providerSettings || {}).filter(
+    (id) => routeProfile !== "embedding" || embeddingProviderId(id) !== null
+  )
   const preferredBuiltInProvider = builtInProviderIds.includes(settings.defaultProvider)
     ? settings.defaultProvider
     : undefined
@@ -101,7 +108,7 @@ function resolveBuiltInProviderFallback() {
   const resolution = resolveFeatureProvider(
     {
       featureId: "plugin-ai-provider-fallback",
-      routeProfile: "general-text",
+      routeProfile,
       selectionMode: preferredBuiltInProvider ? "explicit-provider" : "supported-providers",
       providerId: preferredBuiltInProvider,
       supportedProviders: builtInProviderIds,
@@ -135,7 +142,9 @@ async function* streamBuiltInChat(
   // Plugin-supplied histories routinely lead with a system turn; AI SDK 7
   // rejects `{ role: "system" }` inside `messages`, so hoist it into the
   // top-level instructions option.
+  const terminal = createTextStreamTerminal()
   const streamOptions: Record<string, unknown> = {
+    onError: terminal.onError,
     model,
     ...partitionPrompt(messages as ModelMessage[]),
     // A failed or stopped plugin chat must not leak the SDK's tracing promise
@@ -161,33 +170,80 @@ async function* streamBuiltInChat(
     streamOptions.abortSignal = options.signal
   }
 
-  const result = streamText(streamOptions as Parameters<typeof streamText>[0])
-  for await (const chunk of result.textStream) {
-    yield { content: chunk }
-  }
+  if (!hasNoLeakingPiiDeep(messages)) throw new Error("Plugin chat blocked by PII gate")
+  const lease = await beginLedgeredGeneration({
+    binding: {
+      surface: "utilityLedger",
+      origin: "utility",
+      featureId: "plugin-ai-provider-fallback",
+      providerId: resolution.providerId,
+      modelId: resolution.model ?? model.modelId,
+      workspaceId: null,
+    },
+    prompt: messages.map((message) => message.content).join("\n"),
+    signal: options?.signal,
+    maxOutputTokens: options?.maxTokens,
+  })
+  // Closing a plugin iterator must also stop an in-flight billable request.
+  const cancellation = lease ? new AbortController() : undefined
+  if (cancellation)
+    streamOptions.abortSignal = options?.signal
+      ? AbortSignal.any([options.signal, cancellation.signal])
+      : cancellation.signal
+  let settled = false
+  let received = false
+  try {
+    const result = streamText({ ...streamOptions, ...lease?.options } as Parameters<
+      typeof streamText
+    >[0])
+    for await (const chunk of result.textStream) {
+      received = true
+      yield { content: chunk }
+    }
 
-  // Surface end-of-stream token usage on a trailing chunk so plugins can
-  // track cost. `streamText` resolves `.usage` after the stream drains;
-  // only emit when the provider actually reported counts. Tolerates both
-  // the AI-SDK field naming (`inputTokens`/`outputTokens`) and the legacy
-  // `promptTokens`/`completionTokens` shape.
-  const usage = (await Promise.resolve(result.usage).catch(() => undefined)) as
-    Record<string, number | undefined> | undefined
-  const promptTokens = usage?.inputTokens ?? usage?.promptTokens
-  const completionTokens = usage?.outputTokens ?? usage?.completionTokens
-  if (typeof promptTokens === "number" || typeof completionTokens === "number") {
-    const p = promptTokens ?? 0
-    const c = completionTokens ?? 0
+    // The terminal event belongs to every successful call, including an
+    // unmetered one. Failures reject the iterator instead of emitting "stop".
+    const finishReason = await terminal.finish(result, options?.signal)
+    const usage = (await Promise.resolve(result.usage).catch(() => undefined)) as
+      Record<string, number | undefined> | undefined
+    await lease?.succeeded(usageOfResult(usage, await result.providerMetadata))
+    settled = true
+    const promptTokens = usage?.inputTokens ?? usage?.promptTokens
+    const completionTokens = usage?.outputTokens ?? usage?.completionTokens
     yield {
       content: "",
-      finishReason: "stop",
-      usage: { promptTokens: p, completionTokens: c, totalTokens: usage?.totalTokens ?? p + c },
+      finishReason,
+      ...(typeof promptTokens === "number" && typeof completionTokens === "number"
+        ? {
+            usage: {
+              promptTokens,
+              completionTokens,
+              totalTokens: usage?.totalTokens ?? promptTokens + completionTokens,
+            },
+          }
+        : {}),
+    }
+  } catch (error) {
+    if (!settled) {
+      settled = true
+      if (received) await lease?.unknown("stream_interrupted")
+      else await lease?.failed(error)
+    }
+    throw error
+  } finally {
+    if (!settled) {
+      cancellation?.abort()
+      await lease?.unknown("stream_abandoned")
     }
   }
 }
 
-async function embedWithBuiltInProvider(texts: string[]): Promise<number[][]> {
-  const resolution = resolveBuiltInProviderFallback()
+async function embedWithBuiltInProvider(
+  texts: string[],
+  options?: AIEmbedOptions
+): Promise<number[][]> {
+  options?.signal?.throwIfAborted()
+  const resolution = resolveBuiltInProviderFallback("embedding")
   const embeddingProvider = embeddingProviderId(resolution.providerId)
   if (!embeddingProvider) {
     throw createNoProviderAvailableError(
@@ -204,6 +260,7 @@ async function embedWithBuiltInProvider(texts: string[]): Promise<number[][]> {
       provider: embeddingProvider,
       model: defaults.model,
       dimensions: defaults.dimensions,
+      abortSignal: options?.signal,
       baseURL: resolution.baseURL,
       bedrock: resolution.bedrock,
     },
@@ -245,7 +302,7 @@ export function createRendererHostRuntime(_request: PluginHostRuntimeRequest): P
     },
     chat: (messages: AIChatMessage[], options?: AIChatOptions) =>
       streamBuiltInChat(messages, options),
-    embed: (texts: string[], _options?: AIEmbedOptions) => embedWithBuiltInProvider(texts),
+    embed: embedWithBuiltInProvider,
     getDefaultProvider: () => useSettingsStore.getState().defaultProvider,
     getDefaultModel: () => {
       const settings = useSettingsStore.getState()

@@ -104,6 +104,22 @@ describe("applyPluginTables", () => {
     delete (navigator as unknown as { locks?: unknown }).locks
   })
 
+  it.each(["apply", "restore"])(
+    "retains removed tables for rollback and purge on %s",
+    async (mode) => {
+      const first = { tables: [{ name: "old", schema: "&id" }] },
+        next = { tables: [{ name: "next", schema: "&id" }] }
+      await applyPluginTables(db, "vendor", first)
+      if (mode === "apply") await applyPluginTables(db, "vendor", next)
+      else await restorePluginTables(db, new Map([["vendor", next]]))
+      expect((await getPluginDexieMeta("vendor"))?.tableNames).toEqual([
+        "vendor:old",
+        "vendor:next",
+      ])
+      await removePluginTables(db, "vendor", "purge")
+      expect(db.tables.some((t) => t.name.startsWith("vendor:"))).toBe(false)
+    }
+  )
   it("registers plugin tables with the namespace prefix", async () => {
     await applyPluginTables(db, "github-delivery", {
       tables: [{ name: "repos", schema: "++id, fullName" }],
@@ -919,6 +935,113 @@ it.each([false, true])(
     } finally {
       old.close()
       await (repaired ?? old).delete()
+    }
+  }
+)
+
+it.each([false, true])(
+  "drops only retired core stores at a higher native version (plugin installed=%s)",
+  async (installed) => {
+    const name = `retired-core-${Math.random().toString(36).slice(2)}`
+    const previous = new Dexie(name)
+    previous.version(CURRENT_SCHEMA_VERSION + 3).stores({
+      ...CURRENT_SCHEMA,
+      sessionState: installed ? "sessionId, lastReadAt" : CURRENT_SCHEMA.sessionState,
+      opticalArchives: "id",
+      bestOfNRuns: "id",
+      agentCanonicalSessions: "id",
+      collabWorkspaces: "id",
+      "installed:items": "id, createdAt",
+      "disabled:opticalArchives": "++id, &[foo+bar], *tags",
+      unknownStore: "id",
+    })
+    await previous
+      .table("storageLayout")
+      .put({ id: "singleton", layout: "single-database", schemaVersion: 240, writtenAt: 1 })
+    await previous.table("sessionState").put({ sessionId: "s", unreadCount: 3 })
+    await previous.table("sessions").put({ id: "s", title: "Kept", updatedAt: 1 })
+    await previous.table("installed:items").put({ id: "installed", createdAt: 3 })
+    await previous
+      .table("disabled:opticalArchives")
+      .put({ foo: "old", bar: "record", tags: ["kept"] })
+    await previous.table("unknownStore").put({ id: "future" })
+    const nativeBefore = previous.backendDB().version
+    previous.close()
+    let active = new CogniaDB(name)
+    __setTestDb(active)
+    const boot = () =>
+      ensureActiveDatabaseReady({
+        getDatabase: () => active,
+        getBuiltinPluginManifests: () =>
+          installed
+            ? new Map([["installed", { tables: [{ name: "items", schema: "id, createdAt" }] }]])
+            : new Map(),
+        restorePluginSchema: restorePluginTables,
+        recreateDatabase: () => {
+          active = new CogniaDB(name)
+          __setTestDb(active)
+          return active
+        },
+        verifySchema: assertPluginSchemaReady,
+        assertLayoutSupported: assertStorageLayoutSupported,
+        markLayout: writeStorageLayoutMarker,
+        prepareSessionList: ensureSessionListReady,
+        seed: async () => {},
+      })
+    try {
+      const result = await boot()
+      const backend = active.backendDB()
+      const nativeAfter = backend.version
+      for (const retired of [
+        "opticalArchives",
+        "bestOfNRuns",
+        "agentCanonicalSessions",
+        "collabWorkspaces",
+      ]) {
+        expect(Array.from(backend.objectStoreNames)).not.toContain(retired)
+      }
+      expect(nativeAfter).toBeGreaterThan(nativeBefore)
+      expect(result.restoredPluginTables).toEqual(installed ? ["installed:items"] : [])
+      if (installed)
+        expect(await active.table("installed:items").get("installed")).toMatchObject({
+          createdAt: 3,
+        })
+      expect(
+        Array.from(backend.transaction("sessionState").objectStore("sessionState").indexNames)
+      ).toContain("unreadCount")
+      expect(await active.sessionState.where("unreadCount").equals(3).count()).toBe(1)
+      expect(await active.sessionList.get("s")).toMatchObject({ title: "Kept" })
+      active.close()
+      active = new CogniaDB(name)
+      __setTestDb(active)
+      await boot()
+      expect(active.backendDB().version).toBe(nativeAfter)
+      const physical = new Dexie(name)
+      await physical.open()
+      try {
+        expect(await physical.table("installed:items").get("installed")).toMatchObject({
+          createdAt: 3,
+        })
+        expect(
+          await physical
+            .table("disabled:opticalArchives")
+            .where("tags")
+            .equals("kept")
+            .primaryKeys()
+        ).toEqual([1])
+        expect(
+          await physical
+            .table("disabled:opticalArchives")
+            .where("[foo+bar]")
+            .equals(["old", "record"])
+            .count()
+        ).toBe(1)
+        expect(await physical.table("unknownStore").get("future")).toEqual({ id: "future" })
+      } finally {
+        physical.close()
+      }
+    } finally {
+      await active.delete()
     }
   }
 )

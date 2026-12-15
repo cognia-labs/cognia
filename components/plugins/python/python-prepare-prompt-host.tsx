@@ -18,7 +18,7 @@
  * is started again by the manager, and the toast says so.
  */
 
-import { useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -38,7 +38,9 @@ import {
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { usePythonReadinessStore } from "@/stores/plugin-runtime/python-readiness-store"
 
-import { PythonPrepareDialog } from "./python-prepare-dialog"
+const PythonPrepareDialog = lazy(() =>
+  import("./python-prepare-dialog").then((m) => ({ default: m.PythonPrepareDialog }))
+)
 
 const EMPTY: PythonPreparePromptState = { current: null, queue: [] }
 /** How long to wait for an installed plugin's row to reach the store. */
@@ -168,16 +170,19 @@ export function PythonPreparePromptHost() {
     })()
   }
 
+  if (!asking) return null
   return (
-    <PythonPrepareDialog
-      open={asking !== null}
-      pluginName={name}
-      dependencies={asking?.packages ?? []}
-      installer={asking?.installer ?? null}
-      lock={asking?.lock ?? null}
-      needsUv={asking?.needsUv ?? false}
-      onConfirm={prepare}
-      onLater={later}
-    />
+    <Suspense fallback={null}>
+      <PythonPrepareDialog
+        open
+        pluginName={name}
+        dependencies={asking.packages}
+        installer={asking.installer}
+        lock={asking.lock}
+        needsUv={asking.needsUv}
+        onConfirm={prepare}
+        onLater={later}
+      />
+    </Suspense>
   )
 }

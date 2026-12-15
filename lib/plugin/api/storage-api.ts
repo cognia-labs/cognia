@@ -50,19 +50,6 @@ const ACCOUNT_STORAGE_PREFIX = "cognia:plugin:account-storage:"
 const mutations = new Map<string, Promise<void>>()
 const purgeRevisions = new Map<string, number>()
 
-interface CachedUsageEntry {
-  storageRef: Storage
-  storageLength: number
-  bytes: number
-}
-const browserUsageCache = new Map<string, CachedUsageEntry>()
-
-function invalidateUsageByPrefix(prefixRoot: string): void {
-  for (const key of browserUsageCache.keys()) {
-    if (key.startsWith(prefixRoot)) browserUsageCache.delete(key)
-  }
-}
-
 class PluginStorageAccountError extends Error {
   constructor() {
     super("Plugin storage requires the same active runtime account.")
@@ -121,33 +108,17 @@ function readBrowserValue(scope: BrowserStorageScope, key: string): string | nul
 function clearBrowserStorage(scope: BrowserStorageScope): number {
   const keys = storageKeys(scope.prefix)
   for (const key of keys) localStorage.removeItem(key)
-  browserUsageCache.set(scope.prefix, {
-    storageRef: localStorage,
-    storageLength: localStorage.length,
-    bytes: 0,
-  })
   return keys.length
 }
 
 function browserUsage(prefix: string): number {
-  const cached = browserUsageCache.get(prefix)
-  if (
-    cached &&
-    cached.storageRef === localStorage &&
-    cached.storageLength === localStorage.length
-  ) {
-    return cached.bytes
-  }
-  const bytes = storageKeys(prefix).reduce(
+  // Compute directly from live localStorage entries instead of caching only on
+  // `localStorage.length`, which misses external overwrites that change an
+  // existing key's value length without changing key count.
+  return storageKeys(prefix).reduce(
     (total, key) => total + 2 * (key.length + (localStorage.getItem(key)?.length ?? 0)),
     0
   )
-  browserUsageCache.set(prefix, {
-    storageRef: localStorage,
-    storageLength: localStorage.length,
-    bytes,
-  })
-  return bytes
 }
 
 function writeBrowserValue(scope: BrowserStorageScope, key: string, serialized: string): void {
@@ -165,34 +136,11 @@ function writeBrowserValue(scope: BrowserStorageScope, key: string, serialized: 
     )
   }
   localStorage.setItem(storageKey, serialized)
-  browserUsageCache.set(scope.prefix, {
-    storageRef: localStorage,
-    storageLength: localStorage.length,
-    bytes: nextUsage,
-  })
 }
 
 function removeBrowserValue(scope: BrowserStorageScope, key: string): void {
   const storageKey = scope.prefix + key
-  const existingRaw = localStorage.getItem(storageKey)
-  if (existingRaw === null) {
-    localStorage.removeItem(storageKey)
-    return
-  }
-  const cached = browserUsageCache.get(scope.prefix)
-  const hadValidCache =
-    cached && cached.storageRef === localStorage && cached.storageLength === localStorage.length
-  const removedSize = 2 * (storageKey.length + existingRaw.length)
   localStorage.removeItem(storageKey)
-  if (hadValidCache) {
-    browserUsageCache.set(scope.prefix, {
-      storageRef: localStorage,
-      storageLength: localStorage.length,
-      bytes: Math.max(0, cached.bytes - removedSize),
-    })
-  } else {
-    browserUsageCache.delete(scope.prefix)
-  }
 }
 
 function mutateBrowserStorage<T>(scope: BrowserStorageScope, fn: () => T | Promise<T>): Promise<T> {
@@ -411,7 +359,6 @@ export function purgePluginAccountData(localAccountId: string): void {
   purgeRevisions.set(localAccountId, (purgeRevisions.get(localAccountId) ?? 0) + 1)
   const accountPrefix = accountStoragePrefix(localAccountId)
   for (const key of storageKeys(accountPrefix)) localStorage.removeItem(key)
-  invalidateUsageByPrefix(accountPrefix)
 }
 
 /**

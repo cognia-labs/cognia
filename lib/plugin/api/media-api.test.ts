@@ -1326,3 +1326,28 @@ describe("image processing delegates to the shared engine", () => {
     expect([...api().image.adjust(image, {}).data]).toEqual([...image.data])
   })
 })
+
+describe("P0-05 media security & isolation regressions", () => {
+  it("isolates localVideoClipRegistry per pluginId and cleans up on unload", async () => {
+    const { clearPluginVideoClips } = await import("./media-api")
+    const { initializePluginPermissions } = await import("./permission-api")
+    initializePluginPermissions("plugin-owner", [
+      "media:video:read",
+      "media:video:write",
+      "media:video:export",
+    ])
+    initializePluginPermissions("plugin-intruder", [
+      "media:video:read",
+      "media:video:write",
+      "media:video:export",
+    ])
+    const owner = createMediaAPI("plugin-owner", {} as never)
+    const intruder = createMediaAPI("plugin-intruder", {} as never)
+
+    const clip = await owner.video.loadClip("/tmp/demo.mp4")
+    await expect(intruder.video.getFrame(clip.id, 0)).rejects.toThrow(/does not own video clip/)
+
+    clearPluginVideoClips("plugin-owner")
+    await expect(owner.video.getFrame(clip.id, 0)).rejects.toThrow(/Video clip not found/)
+  })
+})

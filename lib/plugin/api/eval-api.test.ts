@@ -122,3 +122,19 @@ describe("createEvalAPI", () => {
     )
   })
 })
+
+it("accepts a pinned version and an explicit judge override", async () => {
+  await createEvalAPI().runDataset({
+    datasetId: "d",
+    workflowId: "wf",
+    versionId: "v1",
+    targetKind: "workflow",
+    judgeModel: "judge-2",
+  })
+  expect(runEvalService).toHaveBeenCalledWith(
+    expect.objectContaining({
+      judgeModel: "judge-2",
+      config: expect.objectContaining({ targets: [expect.objectContaining({ versionId: "v1" })] }),
+    })
+  )
+})

@@ -53,17 +53,20 @@ let liveNext: ((spans: AgentTraceSpan[]) => void) | null = null
 let liveError: ((error: unknown) => void) | null = null
 const unsubscribe = jest.fn()
 jest.mock("dexie", () => ({
-  liveQuery: (query: () => Promise<AgentTraceSpan[]>) => ({
-    subscribe: (observer: {
-      next: (spans: AgentTraceSpan[]) => void
-      error: (error: unknown) => void
-    }) => {
-      void query()
-      liveNext = observer.next
-      liveError = observer.error
-      return { unsubscribe }
-    },
-  }),
+  __esModule: true,
+  default: class extends jest.requireActual("dexie").default {
+    static liveQuery = (query: () => Promise<AgentTraceSpan[]>) => ({
+      subscribe: (observer: {
+        next: (spans: AgentTraceSpan[]) => void
+        error: (error: unknown) => void
+      }) => {
+        void query()
+        liveNext = observer.next
+        liveError = observer.error
+        return { unsubscribe }
+      },
+    })
+  },
 }))
 
 import { createLogsAPI, resetPluginLogsTransport } from "./logs-api"
@@ -282,6 +285,26 @@ describe("createLogsAPI", () => {
 
       dispose()
       expect(unsubscribe).toHaveBeenCalled()
+    })
+
+    it("M11: redacts PII from logs.query and logs.export", async () => {
+      getLogs.mockResolvedValueOnce([
+        {
+          id: "log-pii",
+          timestamp: Date.now(),
+          level: "info",
+          module: "auth",
+          message: "Contact alice@example.com for details",
+          data: { email: "bob@example.com" },
+        },
+      ])
+      exportLogs.mockResolvedValueOnce("email=alice@example.com")
+      const api = createLogsAPI(PLUGIN)
+      const rows = await api.query()
+      expect(rows[0].message).not.toContain("alice@example.com")
+      expect(JSON.stringify(rows[0].data)).not.toContain("bob@example.com")
+      const exported = await api.export()
+      expect(exported).not.toContain("alice@example.com")
     })
 
     it("survives a failing live query without throwing at the plugin", () => {

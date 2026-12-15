@@ -1251,7 +1251,7 @@ it("keeps legacy sessions for one account in separate rows", async () => {
 })
 
 it("times out and aborts hung refreshes, releases the lineage, and revokes late results", async () => {
-  jest.useFakeTimers()
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   try {
     const f = fixture()
     const manager = f.makeManager(false, (name, task) =>
@@ -1421,7 +1421,7 @@ it("revokes refreshed credentials if profile deletion fences the commit", async 
 })
 
 it("startup sweep bounds a service-token revoke and discards tombstone secrets", async () => {
-  jest.useFakeTimers()
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   const release = deferred<void>()
   try {
     const f = fixture()

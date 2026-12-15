@@ -5,6 +5,7 @@ import {
   registerCharacterPack,
   unregisterCharacterPackById,
 } from "@/lib/plugin/registries/character-pack-registry"
+import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type { PluginCharacterPacksAPI } from "@cognia/plugin-contract/lib/plugin/api/character-packs-api"
 export type {
   PluginCharacterPackRegistration,
@@ -12,7 +13,7 @@ export type {
 } from "@cognia/plugin-contract/lib/plugin/api/character-packs-api"
 
 export function createCharacterPacksAPI(pluginId: string): PluginCharacterPacksAPI {
-  return {
+  const api: PluginCharacterPacksAPI = {
     register(pack) {
       const current = getCharacterPackEntry(pack.id)
       if (current && current.pluginId !== pluginId) {
@@ -21,10 +22,11 @@ export function createCharacterPacksAPI(pluginId: string): PluginCharacterPacksA
         )
       }
       registerCharacterPack(pack.id, pack, { pluginId })
+      const registration = getCharacterPackEntry(pack.id)
       return {
         packId: pack.id,
         unregister: () => {
-          if (getCharacterPackEntry(pack.id)?.pluginId === pluginId) {
+          if (registration && getCharacterPackEntry(pack.id) === registration) {
             unregisterCharacterPackById(pack.id)
           }
         },
@@ -36,4 +38,16 @@ export function createCharacterPacksAPI(pluginId: string): PluginCharacterPacksA
         .filter((entry) => entry.pluginId === pluginId)
         .map((entry) => entry.id),
   }
+
+  return createGuardedAPI(
+    pluginId,
+    api,
+    {
+      register: "extension:ui",
+    },
+    {
+      unguarded: ["get", "listRegistered"],
+      consentExempt: ["register"],
+    }
+  )
 }

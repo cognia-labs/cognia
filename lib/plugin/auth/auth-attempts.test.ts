@@ -23,7 +23,7 @@ jest.mock("@/lib/credentials/keyring-store", () => {
 })
 import { accountAuthSecrets } from "./connection-credentials"
 import { getAuthAttemptStore } from "./auth-attempts"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import {
   activateAccountDatabase,
   clearAccountDatabaseSelection,
@@ -197,7 +197,7 @@ it("cancellation losing CAS cannot overwrite the consumer's receipt", async () =
 })
 
 it("default attempt expiry sweeping touches only the active account namespace", async () => {
-  const databaseFixture = createDbTestFixture()
+  const databaseFixture = createRecreatedDbTestFixture()
   await databaseFixture.initialize()
   const names: string[] = []
   const clock = jest.spyOn(Date, "now").mockReturnValue(1_800_000_000_000)
@@ -234,4 +234,13 @@ it("default attempt expiry sweeping touches only the active account namespace", 
     await databaseFixture.dispose()
     for (const name of names) await Dexie.delete(name)
   }
+})
+
+it("cleans up malformed pending attempts", async () => {
+  const f = fixture()
+  const { state } = await f.attempts.createAttempt(input)
+  f.secrets.set(state, "{")
+  await f.attempts.cancelAttempt(state)
+  expect(f.secrets.has(state)).toBe(false)
+  expect(f.rows.get(state)?.outcome).toBe("cancelled")
 })

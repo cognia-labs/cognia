@@ -135,6 +135,35 @@ export function assertNoLeakingPiiDeep(
   }
 }
 
+/**
+ * Cycle-safe recursive PII redactor for structured plugin payloads (logs,
+ * tool-call arguments, metadata). Walks arrays and plain objects via
+ * `@cognia/redact`'s `redactText`, optionally accumulating placeholder counts
+ * into `options.counter`.
+ */
+export function redactValueDeep(
+  value: unknown,
+  options?: { nameHints?: Iterable<string>; counter?: { count: number } },
+  seen = new WeakSet<object>()
+): unknown {
+  if (typeof value === "string") {
+    const { redacted, map } = redactText(value, options?.nameHints)
+    if (options?.counter) options.counter.count += Object.keys(map).length
+    return redacted
+  }
+  if (!value || typeof value !== "object") return value
+  if (seen.has(value)) return value
+  seen.add(value)
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValueDeep(item, options, seen))
+  }
+  const out: Record<string, unknown> = {}
+  for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = redactValueDeep(inner, options, seen)
+  }
+  return out
+}
+
 function sanitizeString(
   pluginId: string,
   site: string,

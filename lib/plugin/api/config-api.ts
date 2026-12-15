@@ -15,6 +15,7 @@ import { applyPluginConfig } from "@/lib/plugin/core/apply-plugin-config"
 import { validatePluginConfig } from "@/lib/plugin/core/validation"
 import { seedPluginConfigDefaults } from "@/lib/plugin/core/config-defaults"
 import { loggers } from "../core/logger"
+import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type { PluginConfigAPI } from "@/types/plugin/plugin"
 
 /** Minimal manager surface the config API depends on (avoids a type cycle). */
@@ -60,6 +61,11 @@ export function emitPluginConfigChange(pluginId: string, config: Record<string, 
   }
 }
 
+/** Plugin-disable hook: drop every `ctx.configuration.onChange` listener registered by `pluginId`. */
+export function clearPluginConfigListeners(pluginId: string): void {
+  listeners.delete(pluginId)
+}
+
 /** Test-only: clear all registered config listeners. */
 export function __resetConfigListenersForTesting(): void {
   listeners.clear()
@@ -74,7 +80,7 @@ export function createConfigAPI(pluginId: string, manager: ConfigManager): Plugi
     return seedPluginConfigDefaults(plugin.manifest, plugin.config)
   }
 
-  return {
+  const api: PluginConfigAPI = {
     get: <T = unknown>(key: string): T | undefined => liveConfig()[key] as T | undefined,
 
     getOrDefault: <T = unknown>(key: string, fallback: T): T => {
@@ -114,4 +120,19 @@ export function createConfigAPI(pluginId: string, manager: ConfigManager): Plugi
       }
     },
   }
+
+  return createGuardedAPI(
+    pluginId,
+    api,
+    {
+      get: "settings:read",
+      getOrDefault: "settings:read",
+      getAll: "settings:read",
+      onChange: "settings:read",
+      update: "settings:write",
+    },
+    {
+      consentExempt: ["get", "getOrDefault", "getAll", "onChange"],
+    }
+  )
 }

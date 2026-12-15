@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { completeBotRunStep } from "@/lib/db/bot-run-steps"
 import { registerBot, __resetBotsForTesting } from "@/lib/plugin/registries/bot-registry"
 import {
@@ -42,9 +42,9 @@ const definition: PluginBotDef = {
   configSchema: { properties: { repository: { default: "Owner/Repo" } } },
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetBotsForTesting()
   __resetIntegrationRegistryForTesting()
   mockPlugins.bot.manifest.dependencies = { "github-delivery": "*" }

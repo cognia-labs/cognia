@@ -52,6 +52,7 @@ jest.mock("@/stores/plugin-runtime", () => {
 })
 jest.mock("@/lib/plugin/security/signature", () => ({ getPluginSignatureVerifier: jest.fn() }))
 jest.mock("@/lib/plugin/security/permission-guard", () => ({
+  ...jest.requireActual("@/lib/plugin/security/permission-guard"),
   getPermissionGuard: jest.fn(),
   createGuardedAPI: jest.fn((_pluginId: string, api: unknown) => api),
 }))
@@ -72,6 +73,10 @@ jest.mock("@/lib/slash-commands/registry", () => ({
   getSlashCommand: jest.fn(),
   registerSlashCommand: jest.fn(),
   unregisterSlashCommand: jest.fn(),
+}))
+jest.mock("@/lib/plugin/dexie/migration-runner", () => ({
+  ...jest.requireActual("@/lib/plugin/dexie/migration-runner"),
+  runPluginMigrations: jest.fn(async () => undefined),
 }))
 jest.mock("@/lib/plugin/dexie/bridge", () => ({
   applyPluginTables: jest.fn(async () => undefined),

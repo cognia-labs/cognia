@@ -33,6 +33,21 @@ import {
   getTransportHealthSnapshot,
 } from "@cognia/logging"
 import type { LogFilter, StructuredLogEntry } from "@cognia/logging"
+import { redactText } from "@cognia/redact"
+import { redactValueDeep } from "./plugin-pii-gate"
+
+function redactLogEntry(entry: StructuredLogEntry): StructuredLogEntry {
+  return {
+    ...entry,
+    message: typeof entry.message === "string" ? redactText(entry.message).redacted : entry.message,
+    ...(entry.data !== undefined
+      ? { data: redactValueDeep(entry.data) as StructuredLogEntry["data"] }
+      : {}),
+    ...(entry.stack !== undefined
+      ? { stack: typeof entry.stack === "string" ? redactText(entry.stack).redacted : entry.stack }
+      : {}),
+  }
+}
 
 import {
   aggregateStatsAll,
@@ -172,14 +187,19 @@ export function createLogsAPI(pluginId: string): PluginLogsAPI {
   const traces = createTraceAPI(pluginId)
 
   const api = {
-    query: (filter?: LogFilter) =>
-      transport().getLogs({
+    query: async (filter?: LogFilter) => {
+      const entries = await transport().getLogs({
         ...filter,
         limit: clampLimit(filter?.limit, 500, MAX_QUERY_LIMIT),
-      }),
+      })
+      return entries.map(redactLogEntry)
+    },
     stats: () => transport().getStats(),
     modules: () => getRegisteredModules(),
-    export: (filter?: LogFilter) => transport().export(filter),
+    export: async (filter?: LogFilter) => {
+      const raw = await transport().export(filter)
+      return typeof raw === "string" ? redactText(raw).redacted : raw
+    },
     subscribe(handler: (entries: StructuredLogEntry[]) => void) {
       // The transport broadcasts a flush count, not the entries; re-read the
       // tail and hand over only what the subscriber has not seen.
@@ -201,7 +221,7 @@ export function createLogsAPI(pluginId: string): PluginLogsAPI {
               seen.clear()
               for (const entry of entries) seen.add(entry.id)
             }
-            handler(fresh)
+            handler(fresh.map(redactLogEntry))
           })
           .catch(() => {
             // A read failure between flushes is not the plugin's problem.

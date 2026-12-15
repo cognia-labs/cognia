@@ -23,6 +23,7 @@ import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
 import catalog from "@/packages/plugin-contract/contract/catalog.json"
 import type { PluginManifest } from "@/types/plugin"
 import { getPermissionGuard } from "../security/permission-guard"
+import { PluginServiceRegistry } from "../core/service-registry"
 
 jest.mock("../contracts/diagnostics-store", () => ({
   recordSilentFailure: jest.fn(),
@@ -490,17 +491,26 @@ describe("PluginIPC", () => {
     })
 
     it("rejects mid-flight when the signal fires during the call", async () => {
+      let start!: () => void
+      let finish!: (result: string) => void
+      const started = new Promise<void>((resolve) => {
+        start = resolve
+      })
+      const response = new Promise<string>((resolve) => {
+        finish = resolve
+      })
       ipc.expose("plugin-a", {
-        slow: async () => {
-          await new Promise((r) => setTimeout(r, 1000))
-          return "late"
+        slow: () => {
+          start()
+          return response
         },
       })
       const controller = new AbortController()
       const pending = ipc.call("plugin-b", "plugin-a", "slow", [], { signal: controller.signal })
-      // Fire abort on the next tick so the listener is wired before we cancel.
-      setTimeout(() => controller.abort(), 0)
+      await started
+      controller.abort()
       await expect(pending).rejects.toBeInstanceOf(IPCAbortError)
+      finish("late")
     })
 
     it("does not charge the breaker for caller-aborted calls", async () => {
@@ -924,6 +934,105 @@ describe("declarative library RPC", () => {
     ipc.completeLibraryActivation("library")
   })
 
+  it("discovers both RPC modes via only the selected service and rechecks grants", () => {
+    const serviceRegistry = new PluginServiceRegistry()
+    const serviceId = "workspace.backend"
+    const serviceRealm = { realmId: "session:s", projectId: "p" } as const
+    const access = { serviceRegistry, serviceId, serviceRealm }
+    mockPluginRecords.value.stranger.manifest!.optionalServices = { [serviceId]: "^1.0.0" }
+    serviceRegistry.beginProvider("library", 2, { [serviceId]: "1.2.0" }, "project:p")
+    serviceRegistry.publishProvider("library", 2)
+    ipc.exposeStream("library", {
+      increment: async function* () {
+        yield { x: 2 }
+      },
+    })
+    const describe = () => ipc.describeExposedMethods("library", "stranger", access)
+    expect(ipc.describeExposedMethods("library", "stranger")).toEqual([])
+    expect(describe()).toMatchObject([
+      { name: "increment", library: { risk: "read", version: "1.2.0" } },
+      { name: "increment", streaming: true, library: { outputSchema: { type: "object" } } },
+    ])
+    expect(handler).not.toHaveBeenCalled()
+    getPermissionGuard().revoke("stranger", "filesystem:read")
+    expect(describe()).toEqual([])
+  })
+
+  it("reports unavailable for a missing optional library without dispatching ordinary IPC", async () => {
+    mockPluginRecords.value.consumer.manifest!.optionalDependencies = { absent: "*" }
+    await expect(
+      ipc.call("consumer", "absent", "ping", [], {}, { allowOptional: true })
+    ).rejects.toMatchObject({ code: "unavailable" })
+    const handler = jest.fn()
+    ipc.expose("absent", { ping: handler })
+    await expect(
+      ipc.call("consumer", "absent", "ping", [], {}, { allowOptional: true })
+    ).rejects.toMatchObject({ code: "unavailable" })
+    expect(handler).not.toHaveBeenCalled()
+    await expect(ipc.call("consumer", "absent", "ping")).resolves.toBeUndefined()
+  })
+
+  it("admits a stream-only library and audits failures and completion without retaining chunks", async () => {
+    ipc.registerPlugin("library", manifest.permissions, manifest)
+    ipc.exposeStream("library", {
+      increment: async function* () {
+        yield { x: 2 }
+      },
+    })
+    expect(ipc.getExposedMethods("library", "consumer")).toEqual([])
+    ipc.completeLibraryActivation("library")
+    expect(ipc.getExposedMethods("library", "stranger")).toEqual([])
+    expect(ipc.describeExposedMethods("library", "consumer")).toMatchObject([
+      { name: "increment", streaming: true, library: { risk: "read" } },
+    ])
+    const read = () =>
+      ipc.callStream("consumer", "library", "increment", [{ x: 1 }])[Symbol.asyncIterator]()
+    const iter = read()
+    await expect(iter.next()).resolves.toMatchObject({ value: { x: 2 } })
+    expect(ipc.getLibraryCallHistory()).toEqual([])
+    await expect(iter.next()).resolves.toMatchObject({ done: true })
+    ipc.exposeStream("library", {
+      increment: async function* () {
+        yield { x: "private" }
+      },
+    })
+    await expect(read().next()).rejects.toThrow("schema violation")
+    expect(ipc.getLibraryCallHistory()).toMatchObject([
+      { method: "increment", outcome: "success", streaming: true },
+      { method: "increment", outcome: "failure", streaming: true },
+    ])
+    expect(JSON.stringify(ipc.getLibraryCallHistory())).not.toContain("private")
+  })
+
+  it("rejects late chunks from a replaced stream", async () => {
+    const stream = async function* () {
+      yield { x: 1 }
+      yield { x: 2 }
+    }
+    ipc.exposeStream("library", { increment: stream })
+    const iter = ipc
+      .callStream("consumer", "library", "increment", [{ x: 1 }])
+      [Symbol.asyncIterator]()
+    await iter.next()
+    ipc.exposeStream("library", { increment: stream })
+    await expect(iter.next()).rejects.toThrow(/unavailable/)
+  })
+
+  it("records a clean consumer return as a successful stream", async () => {
+    ipc.exposeStream("library", {
+      increment: async function* () {
+        yield { x: 2 }
+        yield { x: 3 }
+      },
+    })
+    const iter = ipc
+      .callStream("consumer", "library", "increment", [{ x: 1 }])
+      [Symbol.asyncIterator]()
+    await iter.next()
+    await iter.return?.()
+    expect(ipc.getLibraryCallHistory()).toMatchObject([{ outcome: "success", streaming: true }])
+  })
+
   it("derives eligibility from dependencies rather than handwritten allowedCallers", async () => {
     await expect(ipc.call("consumer", "library", "increment", [{ x: 1 }])).resolves.toEqual({
       x: 2,
@@ -1120,6 +1229,65 @@ it("R11 IPC subscriber tags its synchronous filter contract", async () => {
 })
 
 describe("IPC call context forwarding and streaming RPC (G04)", () => {
+  it("aborts the handler signal on timeout without aborting the caller", async () => {
+    const ipc = new PluginIPC()
+    const parent = new AbortController()
+    let observed: AbortSignal | undefined
+    ipc.expose("provider", {
+      slow: {
+        withContext: true,
+        handler: (args, ctx) => {
+          expect(args).toEqual(["input"])
+          observed = ctx.signal
+          return new Promise(() => {})
+        },
+      },
+    })
+    await expect(
+      ipc.call("caller", "provider", "slow", ["input"], { timeoutMs: 10, signal: parent.signal })
+    ).rejects.toBeInstanceOf(TimeoutError)
+    expect(observed?.aborted).toBe(true)
+    expect(parent.signal.aborted).toBe(false)
+  })
+
+  it("preserves a replacement when disposing a stream and filters discovery by caller", async () => {
+    const ipc = new PluginIPC()
+    const stream = {
+      watch: {
+        allowedCallers: ["caller"],
+        handler: async function* () {
+          yield "new"
+        },
+      },
+    }
+    const off = ipc.exposeStream("provider", stream)
+    ipc.exposeStream("provider", stream)
+    off()
+    expect(ipc.getExposedMethods("provider", "stranger")).toEqual([])
+    expect(ipc.getExposedMethods("provider", "caller")).toEqual(["watch"])
+    expect(ipc.getAllExposedMethods().get("provider")).toEqual(["watch"])
+    const iter = ipc.callStream("caller", "provider", "watch")[Symbol.asyncIterator]()
+    await expect(iter.next()).resolves.toMatchObject({ value: "new" })
+    await iter.return?.()
+  })
+
+  it("includes iterator cleanup in the stream deadline", async () => {
+    const ipc = new PluginIPC()
+    ipc.exposeStream("provider", {
+      hang: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: async () => ({ done: false, value: 1 }),
+          return: () => new Promise<IteratorResult<number>>(() => {}),
+        }),
+      }),
+    })
+    const iter = ipc
+      .callStream("caller", "provider", "hang", [], { timeoutMs: 20 })
+      [Symbol.asyncIterator]()
+    await iter.next()
+    await expect(iter.return?.()).rejects.toBeInstanceOf(TimeoutError)
+  }, 1000)
+
   it("exposes callerId and AbortSignal via getCurrentIpcCallContext during call()", async () => {
     const ipc = new PluginIPC()
     ipc.registerPlugin("provider", ["ipc:expose"])

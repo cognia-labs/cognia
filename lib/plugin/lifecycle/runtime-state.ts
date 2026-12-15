@@ -38,6 +38,8 @@ export function runtimeResumeStateOf(
 
 /** The lifecycle methods these helpers drive; `PluginManager` satisfies it. */
 export interface RuntimeStateOwner {
+  statusOf?(pluginId: string): string | undefined
+  getPlugin?(pluginId: string): { status: string } | undefined
   enablePlugin(pluginId: string, reason?: string): Promise<void>
   disablePlugin(pluginId: string, reason?: string): Promise<void>
   suspendPlugin(pluginId: string, reason?: string): Promise<void>
@@ -67,18 +69,24 @@ export async function restoreRuntimeState(
   switch (state) {
     case "enabled":
       await owner.enablePlugin(pluginId, reason)
-      return
+      break
     case "suspended":
       // A suspended plugin is enabled in intent; suspension tears its
       // contributions down again, as the idle sweep would have.
       await owner.enablePlugin(pluginId, reason)
       await owner.suspendPlugin(pluginId, reason)
-      return
+      break
     case "loaded":
       await owner.loadPlugin(pluginId)
-      return
+      break
     case "stopped":
       return
+  }
+  if (owner.statusOf || owner.getPlugin) {
+    const status = owner.statusOf ? owner.statusOf(pluginId) : owner.getPlugin?.(pluginId)?.status
+    if (status !== state) {
+      throw new Error(`Plugin ${pluginId} did not restore ${state} runtime (status: ${status})`)
+    }
   }
 }
 

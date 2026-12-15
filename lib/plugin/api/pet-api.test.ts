@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 /**
  * Tests for the Pet Plugin API (`ctx.pet`).
  *
@@ -44,7 +44,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 import { detectPlatform, isTauri } from "@/lib/platform/detect"
 import { useSettingsStore } from "@/stores/settings"
 import { petSettingsView } from "@/lib/pet/settings"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { getPetInventoryItem, upsertPetProfile } from "@/lib/db/pet"
 import { __resetPetEventBusForTesting, getPetEventBus } from "@/lib/pet/events/pet-event-bus"
 import {
@@ -129,12 +129,13 @@ function grantedApi() {
   return createPetAPI({ pluginId: PLUGIN, capabilities: ["pet"] })
 }
 
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+
 beforeEach(async () => {
   unsubscribeRecorder?.()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   __resetPetEventBusForTesting()
   jest.clearAllMocks()
   setMockPlatform("tauri")

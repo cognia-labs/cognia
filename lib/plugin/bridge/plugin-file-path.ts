@@ -120,12 +120,141 @@ export async function readContainedPluginFile(
   return readTextFile(joinPluginPath(baseDir, relative))
 }
 
+/** Maximum byte size for a plugin identity/provider icon read via IPC (256 KiB). */
+export const MAX_PLUGIN_ICON_BYTES = 256 * 1024
+
+const ICON_IMAGE_MIME_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  avif: "image/avif",
+  ico: "image/x-icon",
+}
+
+const MAX_ICON_CACHE_ENTRIES = 256
+const iconDataUrlCache = new Map<string, Promise<string | null>>()
+const iconDataUrlResolvedCache = new Map<string, string>()
+let iconCacheVersion = 0
+const iconCacheListeners = new Set<() => void>()
+
+export function subscribePluginIconCache(listener: () => void): () => void {
+  iconCacheListeners.add(listener)
+  return () => {
+    iconCacheListeners.delete(listener)
+  }
+}
+
+export function getPluginIconCacheVersion(): number {
+  return iconCacheVersion
+}
+
+function notifyIconCacheCleared(): void {
+  iconCacheVersion += 1
+  for (const listener of [...iconCacheListeners]) {
+    try {
+      listener()
+    } catch {
+      /* Isolate failing subscribers. */
+    }
+  }
+}
+
+function iconCacheKey(pluginId: string, pluginRoot: string, entry: string): string {
+  return `${pluginId}\0${pluginRoot}\0${entry}`
+}
+
+/** Synchronous cache lookup for already-loaded plugin icon data URLs (avoids mount flicker). */
+export function getCachedPluginIconDataUrl(
+  pluginId: string,
+  pluginRoot: string,
+  entry: string
+): string | null {
+  return iconDataUrlResolvedCache.get(iconCacheKey(pluginId, pluginRoot, entry)) ?? null
+}
+
+/** Drop cached icon data URLs (for one plugin on disable/uninstall, or all in tests). */
+export function clearPluginIconDataUrlCache(pluginId?: string): void {
+  if (!pluginId) {
+    iconDataUrlCache.clear()
+    iconDataUrlResolvedCache.clear()
+    notifyIconCacheCleared()
+    return
+  }
+  const prefix = `${pluginId}\0`
+  let cleared = false
+  for (const key of [...iconDataUrlCache.keys()]) {
+    if (key.startsWith(prefix)) {
+      iconDataUrlCache.delete(key)
+      cleared = true
+    }
+  }
+  for (const key of [...iconDataUrlResolvedCache.keys()]) {
+    if (key.startsWith(prefix)) {
+      iconDataUrlResolvedCache.delete(key)
+      cleared = true
+    }
+  }
+  if (cleared) notifyIconCacheCleared()
+}
+
+/**
+ * Load a plugin-owned image icon as a CSP-safe `data:image/...;base64,...` URL
+ * (on Tauri) or public mirror URL (for `builtin://`), with a hard 256 KiB cap
+ * enforced in Rust and an in-memory deduplicating cache.
+ */
+export function loadPluginIconDataUrl(
+  pluginId: string,
+  pluginRoot: string,
+  entry: string
+): Promise<string | null> {
+  const ext = entry.split(".").pop()?.toLowerCase()
+  const mime = ext ? ICON_IMAGE_MIME_TYPES[ext] : undefined
+  if (!mime || isUnsafeRelativePath(entry)) {
+    return Promise.resolve(null)
+  }
+  const key = iconCacheKey(pluginId, pluginRoot, entry)
+  const cached = iconDataUrlCache.get(key)
+  if (cached) return cached
+
+  if (iconDataUrlCache.size >= MAX_ICON_CACHE_ENTRIES) {
+    const oldest = iconDataUrlCache.keys().next().value
+    if (oldest !== undefined) {
+      iconDataUrlCache.delete(oldest)
+      iconDataUrlResolvedCache.delete(oldest)
+    }
+  }
+
+  const pending = readContainedPluginAsset(pluginId, pluginRoot, entry, mime, {
+    maxBytes: MAX_PLUGIN_ICON_BYTES,
+  })
+    .then((url) => {
+      if (iconDataUrlCache.get(key) !== pending) return null
+      if (url.startsWith("data:image/") || url.startsWith("/")) {
+        iconDataUrlResolvedCache.set(key, url)
+        return url
+      }
+      iconDataUrlCache.delete(key)
+      return null
+    })
+    .catch(() => {
+      if (iconDataUrlCache.get(key) === pending) iconDataUrlCache.delete(key)
+      return null
+    })
+
+  iconDataUrlCache.set(key, pending)
+  return pending
+}
+
 /** Resolve a binary asset through the same native no-follow read operation. */
 export async function readContainedPluginAsset(
   pluginId: string,
   baseDir: string,
   relative: string,
-  mime = "application/octet-stream"
+  mime = "application/octet-stream",
+  options?: { maxBytes?: number }
 ): Promise<string> {
   if (isUnsafeRelativePath(relative)) {
     throw new Error(`unsafe plugin path "${relative}"`)
@@ -140,6 +269,7 @@ export async function readContainedPluginAsset(
       pluginId,
       pluginPath: baseDir,
       entry: relative,
+      ...(options?.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
     })
     return `data:${mime};base64,${base64}`
   }

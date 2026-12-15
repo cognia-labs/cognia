@@ -95,6 +95,8 @@ export interface InvokePluginToolOptions {
   signal?: AbortSignal
   /** Chat/workflow session id surfaced to the tool. */
   sessionId?: string
+  /** Host-owned reporter for the exact calling turn. */
+  reportProgress?: PluginToolContext["reportProgress"]
   /** Message id surfaced to the tool. */
   messageId?: string
   /** Immutable sandbox placement binding surfaced to the tool. */
@@ -134,8 +136,9 @@ export interface InvokePluginToolDeps {
     getRegistry: () => { getTool: (name: string) => PluginTool | undefined }
     handleActivationEvent: (
       event: `onTool:${string}`,
-      options?: { initiatorPluginId?: string }
+      options?: { initiatorPluginId?: string; targetPluginId?: string }
     ) => Promise<void>
+    isPluginActivating?: (pluginId: string) => boolean
     /** Refresh the plugin's idle-suspend clock on tool use (optional so test
      * fixtures may omit it). */
     recordPluginToolUse?: (pluginId: string) => void
@@ -296,8 +299,14 @@ async function invokeBoundPluginTool(
   // `onTool:`-style activation event gets enabled on demand. The manager
   // skips enabled plugins and guards in-flight activations, so calling
   // unconditionally is safe + idempotent.
-  if (plugin.status !== "enabled" && options.autoActivate !== false) {
-    await manager.handleActivationEvent(`onTool:${toolName}`, { initiatorPluginId: pluginId })
+  if (
+    (plugin.status !== "enabled" || manager.isPluginActivating?.(pluginId)) &&
+    options.autoActivate !== false
+  ) {
+    await manager.handleActivationEvent(`onTool:${toolName}`, {
+      targetPluginId: pluginId,
+      initiatorPluginId: options.callerPluginId,
+    })
     plugin = manager.getPlugin(pluginId) ?? plugin
   }
   if (plugin.status !== "enabled") {
@@ -447,13 +456,13 @@ async function invokeBoundPluginTool(
     )
   }
 
-  const context: PluginToolContext = copyPersonalOperation(options, {
+  const context: Omit<PluginToolContext, "config"> = copyPersonalOperation(options, {
     invocationId: operationId,
     executionRunId: options.executionRunId,
     sessionId: options.sessionId,
     messageId: options.messageId,
+    ...(options.reportProgress ? { reportProgress: options.reportProgress } : {}),
     sandboxRuntimeRef,
-    config: plugin.config ?? {},
     signal: options.signal,
     ...(options.project ? { project: options.project } : {}),
   })
@@ -502,8 +511,28 @@ async function invokeBoundPluginTool(
                 options,
                 (operation) => {
                   const bound = copyPersonalOperation(operation, { ...context })
-                  return withPluginContentDispatch(pluginId, bound, () =>
-                    tool.execute(finalArgs, { ...bound, signal: attemptSignal })
+                  return withPluginContentDispatch(
+                    pluginId,
+                    bound,
+                    () => {
+                      // Preparation, consent and retries may outlive a privacy
+                      // setting change. Read the live config at each handoff.
+                      const current = manager.getPlugin(pluginId)
+                      if (current?.status !== "enabled") {
+                        throw new PluginToolInvocationError(
+                          current ? "plugin-disabled" : "plugin-not-found",
+                          pluginId,
+                          toolName,
+                          `plugin ${pluginId} is no longer enabled`
+                        )
+                      }
+                      return tool.execute(finalArgs, {
+                        ...bound,
+                        config: current.config ?? {},
+                        signal: attemptSignal,
+                      })
+                    },
+                    attemptSignal
                   )
                 },
                 false,

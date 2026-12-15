@@ -21,11 +21,48 @@ import { assertPersonalSink, personalSinkContextForRun } from "@/lib/execution/p
 import type { PluginShareAPI } from "@cognia/plugin-contract/lib/plugin/api/share-api"
 export type { PluginShareAPI } from "@cognia/plugin-contract/lib/plugin/api/share-api"
 
+const shareOwnerByCode = new Map<string, string>()
+
+const pluginOwnerScope = (pluginId: string) => `plugin:${pluginId}`
+
+async function isShareOwnedByPlugin(pluginId: string, code: string): Promise<boolean> {
+  if (shareOwnerByCode.get(code) === pluginId) return true
+  // Fallback to durable Dexie `ownerScope` so plugin-owned shares remain
+  // manageable across app restarts without requiring a schema migration.
+  const row = await getSharedLinkByCode(code)
+  if (row?.ownerScope === pluginOwnerScope(pluginId)) {
+    shareOwnerByCode.set(code, pluginId)
+    return true
+  }
+  return false
+}
+
+async function assertShareOwnership(
+  pluginId: string,
+  code: string,
+  op: "revoke" | "delete" | "read stats for"
+): Promise<void> {
+  if (!(await isShareOwnedByPlugin(pluginId, code))) {
+    throw new Error(
+      `Plugin "${pluginId}" cannot ${op} share link "${code}" — link is not owned by this plugin`
+    )
+  }
+}
+
+/** Test-only reset for share ownership tracking. */
+export function __resetShareApiOwnershipForTesting(): void {
+  shareOwnerByCode.clear()
+}
+
 /**
  * Create the Share API for a plugin. `list`/`getByCode`/`getStats` need
  * `share:read`; `create`/`revoke`/`delete` need `share:create`.
+ * Ownership is enforced per `pluginId` both in-memory and via the durable
+ * `SharedLinkRow.ownerScope` field in Dexie so plugins only manage shares they
+ * created (including across app restarts).
  */
 export function createShareAPI(pluginId: string): PluginShareAPI {
+  const scope = pluginOwnerScope(pluginId)
   const api: PluginShareAPI = {
     create: async (input) => {
       const source = pluginExecutionContext(pluginId) ?? {}
@@ -37,13 +74,37 @@ export function createShareAPI(pluginId: string): PluginShareAPI {
         undefined,
         { kind: "public-share", pluginId }
       )
-      return createShareLink(input, undefined, source)
+      const created = await createShareLink({ ...input, ownerScope: scope }, undefined, source)
+      if (created?.code) {
+        shareOwnerByCode.set(created.code, pluginId)
+      }
+      return created
     },
-    revoke: (code) => revokeShareLink(code, undefined, pluginExecutionContext(pluginId)),
-    list: (opts) => listSharedLinks(opts),
-    getByCode: async (code) => (await getSharedLinkByCode(code)) ?? null,
-    getStats: (code) => getShareStats(code, undefined, pluginExecutionContext(pluginId)),
-    delete: (code) => deleteSharedLink(code),
+    revoke: async (code) => {
+      await assertShareOwnership(pluginId, code, "revoke")
+      return revokeShareLink(code, undefined, pluginExecutionContext(pluginId))
+    },
+    list: async (opts) => {
+      const rows = await listSharedLinks(opts)
+      return rows.filter(
+        (row) => shareOwnerByCode.get(row.code) === pluginId || row.ownerScope === scope
+      )
+    },
+    getByCode: async (code) => {
+      const row = await getSharedLinkByCode(code)
+      if (!row) return null
+      if (shareOwnerByCode.get(code) !== pluginId && row.ownerScope !== scope) return null
+      return row
+    },
+    getStats: async (code) => {
+      await assertShareOwnership(pluginId, code, "read stats for")
+      return getShareStats(code, undefined, pluginExecutionContext(pluginId))
+    },
+    delete: async (code) => {
+      await assertShareOwnership(pluginId, code, "delete")
+      await deleteSharedLink(code)
+      shareOwnerByCode.delete(code)
+    },
   }
 
   return createGuardedAPI(

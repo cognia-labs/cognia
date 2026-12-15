@@ -99,16 +99,19 @@ export function createImportAPI(pluginId: string): PluginImportAPI {
     },
   }
 
-  // Every current method only operates on the plugin's OWN registered
-  // importers/adapters (no user-data access) — the wrap exists so any future
-  // method added without a mapping fails closed instead of shipping ungated.
+  // `registerImporter` opts the plugin into `getCustomImporterOwnersForFile`,
+  // which authorizes chat-attachment bytes to the importer's owner — require
+  // `filesystem:read` so zero-permission plugins cannot silently receive user
+  // attachment handles.
   return createApiGuardedAPI(
     pluginId,
     api,
-    {},
     {
+      registerImporter: "filesystem:read",
+    },
+    {
+      callKinds: { registerImporter: "read" },
       unguarded: [
-        "registerImporter",
         "getCustomImporters",
         "registerSessionSource",
         "registerChatImporter",

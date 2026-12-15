@@ -7,6 +7,7 @@ import {
   clearCustomImportersByPlugin,
   getCustomImporterOwnersForFile,
 } from "./import-api"
+import { initializePluginPermissions, revokePluginPermissions } from "./permission-api"
 import { getSessionSource } from "@/lib/session-import/registry"
 import type { AgentSessionSourceAdapter } from "@/lib/session-import/types"
 import {
@@ -38,7 +39,27 @@ function fakeSessionSource(id: string): AgentSessionSourceAdapter {
 }
 
 describe("createImportAPI", () => {
-  beforeEach(() => clearCustomImporters())
+  beforeEach(() => {
+    clearCustomImporters()
+    for (const id of ["p1", "p2", "a", "b", "office", "docs", "pdf", "leaky"]) {
+      initializePluginPermissions(id, ["filesystem:read"])
+    }
+    revokePluginPermissions("unpriv")
+  })
+
+  it("refuses registerImporter when plugin lacks filesystem:read", () => {
+    const api = createImportAPI("unpriv")
+    expect(() =>
+      api.registerImporter({
+        id: "md",
+        name: "Markdown",
+        description: "md",
+        format: "markdown",
+        extensions: ["md"],
+        import: () => ({ success: true }),
+      })
+    ).toThrow(/filesystem:read/)
+  })
 
   it("registers an importer namespaced by plugin id and lists it", () => {
     const api = createImportAPI("p1")

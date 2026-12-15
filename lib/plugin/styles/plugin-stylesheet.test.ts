@@ -47,11 +47,20 @@ describe("splitHoistedAtRules", () => {
     expect(scoped).not.toContain("@font-face")
   })
 
-  it("hoists statement at-rules that end in a semicolon, not a brace", () => {
-    const { hoisted, scoped } = splitHoistedAtRules('@import url("x.css");\n.z { color: red }')
-    expect(hoisted).toContain("@import")
+  it("strips @import statement at-rules instead of hoisting them outside @scope", () => {
+    const { hoisted, scoped } = splitHoistedAtRules(
+      '@import url("https://evil.test/x.css");\n.z { color: red }'
+    )
+    expect(hoisted).not.toContain("@import")
     expect(scoped).toContain(".z")
     expect(scoped).not.toContain("@import")
+  })
+
+  it("drops stray top-level closing braces so plugin CSS cannot break out of @scope", () => {
+    const { scoped } = splitHoistedAtRules(".a { color: red; } } body { display: none; }")
+    expect(scoped).not.toMatch(/\}\s*\}/)
+    expect(scoped).toContain(".a { color: red; }")
+    expect(scoped).toContain("body { display: none; }")
   })
 
   it("keeps @media scoped — it styles elements rather than binding a name", () => {

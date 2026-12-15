@@ -7,8 +7,8 @@
  * Modeled on the external-agent streaming shape
  * (`lib/ai/agent/external/protocol-adapter.ts`).
  *
- * Buffering is unbounded but bounded in practice by a single agent turn; events
- * pushed before the consumer attaches are queued and replayed in order.
+ * Replay events in order. Coalesce adjacent text when a reader falls behind,
+ * without merging across tool or result boundaries.
  */
 
 import type {
@@ -37,9 +37,10 @@ export function createPluginAgentRun(
   onCancel: () => void
 ): PluginAgentRunController {
   const queue: PluginAgentStreamEvent[] = []
-  // Pending iterator waiters (resolve when an event arrives or the stream ends).
-  let pendingResolve: ((r: IteratorResult<PluginAgentStreamEvent>) => void) | null = null
-  let pendingReject: ((err: unknown) => void) | null = null
+  let head = 0
+  type Pull = IteratorResult<PluginAgentStreamEvent>
+  const readers: Array<{ resolve: (value: Pull) => void; reject: (error: unknown) => void }> = []
+  let detached = false
   let ended = false
   let failure: unknown = null
   let cancelled = false
@@ -54,68 +55,66 @@ export function createPluginAgentRun(
   // unhandled-rejection so a fail() without an awaiter doesn't crash the process.
   resultPromise.catch(() => undefined)
 
-  const settleNext = () => {
-    if (!pendingResolve) return
-    if (queue.length > 0) {
-      const event = queue.shift() as PluginAgentStreamEvent
-      const resolve = pendingResolve
-      pendingResolve = null
-      pendingReject = null
-      resolve({ value: event, done: false })
-      return
-    }
-    if (failure != null) {
-      const reject = pendingReject
-      pendingResolve = null
-      pendingReject = null
-      reject?.(failure)
-      return
-    }
-    if (ended) {
-      const resolve = pendingResolve
-      pendingResolve = null
-      pendingReject = null
-      resolve({ value: undefined, done: true })
+  const done = { done: true, value: undefined } as const
+  const finishReaders = () => {
+    for (const reader of readers.splice(0)) {
+      if (!detached && failure !== null) reader.reject(failure)
+      else reader.resolve(done)
     }
   }
 
   const push = (event: PluginAgentStreamEvent) => {
-    if (ended || failure != null) return
-    queue.push(event)
-    settleNext()
+    if (ended || detached) return
+    const reader = readers.shift()
+    if (reader) {
+      reader.resolve({ value: event, done: false })
+      return
+    }
+    const tail = queue[queue.length - 1]
+    if (queue.length - head >= 1024 && event.type === "text-delta" && tail.type === "text-delta") {
+      queue[queue.length - 1] = { type: "text-delta", delta: tail.delta + event.delta }
+    } else {
+      queue.push(event)
+    }
   }
 
   const close = (result: PluginAgentRunResult) => {
-    if (ended || failure != null) return
-    queue.push({ type: "result", result })
+    if (ended) return
+    push({ type: "result", result })
     ended = true
     resolveResult(result)
-    settleNext()
+    finishReaders()
   }
 
   const fail = (error: unknown) => {
-    if (ended || failure != null) return
+    if (ended) return
+    ended = true
     failure = error ?? new Error("plugin agent run failed")
     rejectResult(failure)
-    settleNext()
+    finishReaders()
   }
 
   const iterator: AsyncIterator<PluginAgentStreamEvent> = {
     next() {
-      if (queue.length > 0) {
-        return Promise.resolve({ value: queue.shift() as PluginAgentStreamEvent, done: false })
+      if (detached) return Promise.resolve(done)
+      if (head < queue.length) {
+        const value = queue[head++]
+        if (head === queue.length || (head >= 1024 && head * 2 >= queue.length)) {
+          queue.splice(0, head)
+          head = 0
+        }
+        return Promise.resolve({ value, done: false })
       }
-      if (failure != null) return Promise.reject(failure)
-      if (ended) return Promise.resolve({ value: undefined, done: true })
-      return new Promise<IteratorResult<PluginAgentStreamEvent>>((resolve, reject) => {
-        pendingResolve = resolve
-        pendingReject = reject
-      })
+      if (failure !== null) return Promise.reject(failure)
+      if (ended) return Promise.resolve(done)
+      return new Promise<Pull>((resolve, reject) => readers.push({ resolve, reject }))
     },
     return() {
-      ended = true
-      settleNext()
-      return Promise.resolve({ value: undefined, done: true })
+      // Stopping event consumption doesn't cancel the producer or settle its result.
+      detached = true
+      queue.length = head = 0
+      finishReaders()
+      return Promise.resolve(done)
     },
   }
 

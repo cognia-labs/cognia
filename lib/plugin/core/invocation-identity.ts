@@ -156,17 +156,37 @@ async function explicitContentExposure(context: PersonalCredentialContext): Prom
   return personalContentExposed(context)
 }
 
+// A child can carry the exact Host-created signal even across awaits. Only
+// use this association for lineage, never to select credential authority.
+const toolAttempts = new WeakMap<PersonalCredentialContext, AbortSignal>()
+
+export function pluginChildRunOrigin(pluginId: string, signal?: AbortSignal) {
+  if (signal) {
+    const matches = [...(invocations.get(pluginId) ?? [])].filter(
+      (binding) => toolAttempts.get(binding) === signal
+    )
+    if (matches.length === 1) {
+      const { sessionId, executionRunId } = matches[0]!
+      return { sessionId, executionRunId }
+    }
+  }
+  return pluginExecutionContext(pluginId)
+}
+
 /** Snapshot before content handoff. Later marks cannot retroactively taint a delivery. */
 export function withPluginContentDispatch<T>(
   pluginId: string,
   context: PersonalCredentialContext,
-  task: () => T | Promise<T>
+  task: () => T | Promise<T>,
+  attemptSignal?: AbortSignal
 ): Promise<T> {
   const instance = pluginExposure(pluginId)
   const dispatch = (fenced: boolean): Promise<T> => {
     if (fenced) instance.sources.add({ personalEgressBlocked: true })
     try {
-      return Promise.resolve(withPluginExecutionContext(pluginId, context, task)) as Promise<T>
+      return Promise.resolve(
+        bindPluginExecutionContext(pluginId, context, task, undefined, attemptSignal)
+      ) as Promise<T>
     } catch (error) {
       return Promise.reject(error)
     }
@@ -179,7 +199,8 @@ function bindPluginExecutionContext<T>(
   pluginId: string,
   context: PersonalCredentialContext,
   task: () => T,
-  ancestors?: ReadonlySet<string>
+  ancestors?: ReadonlySet<string>,
+  attemptSignal?: AbortSignal
 ): T {
   const binding = copyPersonalOperation(context, {
     ...context,
@@ -191,6 +212,7 @@ function bindPluginExecutionContext<T>(
   const same = [...active].find((item) => contextKey(item) === contextKey(binding))
   const inherited = ancestors ?? (same && delegatedAncestors.get(same))
   if (inherited) delegatedAncestors.set(binding, inherited)
+  if (attemptSignal) toolAttempts.set(binding, attemptSignal)
   active.add(binding)
   invocations.set(pluginId, active)
   const release = () => {

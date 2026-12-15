@@ -217,6 +217,9 @@ export async function resyncUnpackedSource(
   await deps.install(sourceDir, {
     pluginName: manifest.name ?? pluginId,
     version: manifest.version,
-    ...(inspection.native ? {} : { generatedFiles: inspection.generatedFiles }),
+    expectedPluginId: pluginId,
+    ...(inspection.native
+      ? { expectedManifest: manifest }
+      : { generatedFiles: inspection.generatedFiles }),
   })
 }

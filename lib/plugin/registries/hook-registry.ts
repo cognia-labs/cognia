@@ -216,13 +216,22 @@ export function listEnabledHookPlugins(): string[] {
     .map(({ id }) => id)
 }
 
+// Rebuild only when contributions change. Enablement remains a live store lookup.
+let registrations: ReturnType<typeof registry.entries> | undefined
+registry.subscribe(() => {
+  registrations = undefined
+})
+function currentRegistrations() {
+  return (registrations ??= registry.entries())
+}
+
 /**
  * Zero-allocation existence check: is at least one ENABLED plugin contributing
  * `hookName`? Powers hot-path short circuits (`onStreamChunk`, etc.) without
  * allocating arrays or sorting every contributor.
  */
 export function hasHookContributor(hookName: keyof PluginHooksAll): boolean {
-  for (const { id, entry } of registry.entries()) {
+  for (const { id, entry } of currentRegistrations()) {
     if (typeof entry.hooks?.[hookName] === "function" && isPluginHooksEnabled(id)) {
       return true
     }
@@ -235,8 +244,7 @@ export function hasHookContributor(hookName: keyof PluginHooksAll): boolean {
  * priority descending, then plugin id ascending for a deterministic tie-break.
  */
 export function listHookContributors(hookName: keyof PluginHooksAll): string[] {
-  return registry
-    .entries()
+  return currentRegistrations()
     .filter(({ id, entry }) => {
       if (typeof entry.hooks?.[hookName] !== "function") return false
       return isPluginHooksEnabled(id)

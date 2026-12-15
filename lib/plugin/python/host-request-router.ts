@@ -17,6 +17,7 @@
  */
 
 import { PLUGIN_API_NAMESPACE_CONTRACTS } from "@cognia/plugin-contract/contracts/catalog"
+import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import type { PluginContext } from "@/types/plugin/plugin"
 
 /** One plugin → host RPC frame, as it arrives from the Rust runtime. */
@@ -71,6 +72,98 @@ export function unpackHostCallArgs(params: unknown): unknown[] {
     return record.args
   }
   return [record]
+}
+
+interface PythonStream {
+  iterator: AsyncIterator<unknown>
+  close: () => Promise<void>
+  release: () => void
+  pulling: boolean
+}
+
+const pythonStreams = new WeakMap<PluginContext, Map<string, PythonStream>>()
+
+// Chat and streaming RPC share one pull protocol. Only chat also supports
+// aggregation. Each stream allows one pending read and an explicit close.
+async function streamCall(
+  context: PluginContext,
+  generation: string,
+  method: string,
+  params: unknown,
+  invoke: (...args: unknown[]) => AsyncIterable<unknown>
+) {
+  if (!isTraversable(params)) throw new Error("Missing Python stream command")
+  const command = params.$stream
+  if (!isTraversable(command) || typeof command.id !== "string" || !command.id)
+    throw new Error("Invalid Python stream command")
+  const key = JSON.stringify([generation, method, command.id])
+  const streams = pythonStreams.get(context) ?? new Map<string, PythonStream>()
+  if (command.action === "open") {
+    if (streams.has(key)) throw new Error("Python stream already open")
+    const signal = context.lifecycle?.signal
+    signal?.throwIfAborted()
+    if (!Array.isArray(params.args)) throw new Error("Missing Python stream arguments")
+    const controller = new AbortController()
+    let source: AsyncIterable<unknown>
+    if (method === "ai.chat") {
+      const [messages, options] = params.args
+      source = invoke(messages, { ...options, signal: controller.signal })
+    } else {
+      const [target, name, args = [], options] = params.args
+      if (typeof target !== "string" || typeof name !== "string" || !Array.isArray(args))
+        throw new Error("Invalid Python streaming RPC arguments")
+      const timeoutMs = options?.timeoutMs
+      if (timeoutMs !== undefined && !Number.isFinite(timeoutMs))
+        throw new Error("Invalid Python streaming RPC timeout")
+      source = invoke(target, name, args, { timeoutMs, signal: controller.signal })
+    }
+    const iterator = source[Symbol.asyncIterator]()
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      streams.delete(key)
+      signal?.removeEventListener("abort", cancel)
+    }
+    const close = async () => {
+      if (released) return
+      release()
+      controller.abort()
+      await iterator.return?.()
+    }
+    const cancel = () =>
+      void close().catch(() => {
+        // The plugin is gone and cannot receive the provider's close error.
+      })
+    signal?.addEventListener("abort", cancel, { once: true })
+    streams.set(key, { iterator, close, pulling: false, release })
+    pythonStreams.set(context, streams)
+    return null
+  }
+  const stream = streams.get(key)
+  if (command.action === "close") {
+    await stream?.close()
+    return null
+  }
+  if (!stream || command.action !== "next") throw new Error("Unknown Python stream")
+  if (stream.pulling) throw new Error("Python stream already has a pending read")
+  stream.pulling = true
+  try {
+    const item = await stream.iterator.next()
+    if (item.done) {
+      stream.release()
+      return { done: true }
+    }
+    return { done: false, value: toWireValue(item.value) }
+  } catch (error) {
+    // A failed serialization can leave the provider suspended at a yield.
+    await stream.close().catch(() => {
+      // Preserve the original read error.
+    })
+    throw error
+  } finally {
+    stream.pulling = false
+  }
 }
 
 /**
@@ -149,10 +242,39 @@ export async function routePythonHostRequest(
   }
 
   try {
-    const result = await (fn as (...args: unknown[]) => unknown).apply(
-      holder,
-      unpackHostCallArgs(frame.params)
-    )
+    if (
+      contract?.id.endsWith(".callStream") ||
+      (contract?.id === "ai.chat" && isTraversable(frame.params) && "$stream" in frame.params)
+    ) {
+      const result = await streamCall(
+        context,
+        frame.generation,
+        contract.id,
+        frame.params,
+        (...args) => fn.apply(holder, args)
+      )
+      return { ok: true, result }
+    }
+    const args = [...unpackHostCallArgs(frame.params)]
+    if (frame.method === "fs.writeBinary") {
+      const content = args[1]
+      if (
+        Array.isArray(content) &&
+        content.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+      )
+        args[1] = Uint8Array.from(content)
+      else if (
+        content &&
+        typeof content === "object" &&
+        "$bytes" in content &&
+        typeof content.$bytes === "string"
+      )
+        args[1] = decodeBase64(content.$bytes)
+      else throw new TypeError("fs.writeBinary requires a byte sequence")
+    }
+    const result = await (fn as (...args: unknown[]) => unknown).apply(holder, args)
+    if (frame.method === "fs.readBinary" && result instanceof Uint8Array)
+      return { ok: true, result: { $bytes: encodeBase64(result) } }
     return { ok: true, result: toWireValue(await collapseAsyncIterable(result)) }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }

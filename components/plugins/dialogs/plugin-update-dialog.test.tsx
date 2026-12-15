@@ -29,7 +29,12 @@ function makeClient(
   }> = []
 ) {
   return {
-    checkForUpdates: jest.fn(async () => updates),
+    checkForUpdatesDetailed: jest.fn(async () => ({
+      updates,
+      checkedIds: new Set<string>(["gamma"]),
+      failedIds: new Set<string>(),
+      missingIds: new Set<string>(),
+    })),
     installUpdate: jest.fn(async (pluginId: string, newVersion: string): Promise<UpdateResult> => ({
       success: true,
       pluginId,
@@ -43,6 +48,58 @@ function makeClient(
 }
 
 describe("PluginUpdateDialog", () => {
+  it("drops the previous target immediately and keeps installation disabled after a failed check", async () => {
+    const client = makeClient([
+      { pluginId: "first", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+    ])
+    __resetPluginUpdateClientForTests(client)
+    const { rerender } = render(<PluginUpdateDialog open pluginId="first" onClose={() => {}} />)
+    await screen.findByRole("button", { name: "install" })
+    client.checkForUpdatesDetailed.mockRejectedValueOnce(new Error("offline"))
+    rerender(<PluginUpdateDialog open pluginId="second" onClose={() => {}} />)
+    expect(screen.queryByRole("button", { name: "install" })).toBeNull()
+    expect(screen.getByRole("button", { name: "installAll" })).toBeDisabled()
+    expect(await screen.findByRole("alert")).toHaveTextContent("offline")
+    expect(screen.queryByText("upToDateSingle")).toBeNull()
+    expect(client.installUpdate).not.toHaveBeenCalled()
+  })
+
+  it("separates unavailable and missing registry entries from up-to-date results", async () => {
+    const client = makeClient()
+    client.checkForUpdatesDetailed.mockResolvedValueOnce({
+      updates: [],
+      checkedIds: new Set(["gone"]),
+      failedIds: new Set(["down"]),
+      missingIds: new Set(["gone"]),
+    })
+    __resetPluginUpdateClientForTests(client)
+    render(<PluginUpdateDialog open onClose={() => {}} />)
+    expect(await screen.findByText("checkFailed")).toBeVisible()
+    expect(screen.getByText("missing")).toBeVisible()
+    expect(screen.queryByText("upToDate")).toBeNull()
+  })
+
+  it("shows restoration and restart requirements for the affected plugin", async () => {
+    const client = makeClient([
+      { pluginId: "first", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+    ])
+    client.installUpdate.mockResolvedValueOnce({
+      pluginId: "first",
+      previousVersion: "1.0.0",
+      newVersion: "2.0.0",
+      success: false,
+      error: "activation failed",
+      duration: 1,
+      rollback: { attempted: true, succeeded: true },
+      requiresRestart: true,
+    })
+    __resetPluginUpdateClientForTests(client)
+    render(<PluginUpdateDialog open onClose={() => {}} />)
+    fireEvent.click(await screen.findByRole("button", { name: "install" }))
+    expect(await screen.findByText(/restored/)).toBeVisible()
+    expect(screen.getByText(/restartRequired/)).toBeVisible()
+  })
+
   it("clears the previous error as soon as a retry starts", async () => {
     const client = makeClient([
       { pluginId: "retry", currentVersion: "1.0.0", latestVersion: "2.0.0" },
@@ -126,7 +183,7 @@ describe("PluginUpdateDialog", () => {
     const client = makeClient([])
     __resetPluginUpdateClientForTests(client)
     render(<PluginUpdateDialog open onClose={() => {}} />)
-    await waitFor(() => expect(client.checkForUpdates).toHaveBeenCalled())
+    await waitFor(() => expect(client.checkForUpdatesDetailed).toHaveBeenCalled())
     expect(screen.getByText("upToDate")).toBeInTheDocument()
   })
 
@@ -180,7 +237,7 @@ describe("PluginUpdateDialog", () => {
     const client = makeClient([])
     __resetPluginUpdateClientForTests(client)
     render(<PluginUpdateDialog open onClose={() => {}} />)
-    await waitFor(() => expect(client.checkForUpdates).toHaveBeenCalled())
+    await waitFor(() => expect(client.checkForUpdatesDetailed).toHaveBeenCalled())
     const dialog = screen.getByRole("dialog")
     expect(dialog).toHaveClass("flex", "flex-col", "max-h-[85dvh]")
     expect(dialog).not.toHaveClass("max-h-[85vh]")
@@ -213,10 +270,10 @@ describe("PluginUpdateDialog", () => {
     const client = makeClient([])
     __resetPluginUpdateClientForTests(client)
     render(<PluginUpdateDialog open pluginId="gamma" onClose={() => {}} />)
-    await waitFor(() => expect(client.checkForUpdates).toHaveBeenCalledWith(["gamma"]))
+    await waitFor(() => expect(client.checkForUpdatesDetailed).toHaveBeenCalledWith(["gamma"]))
     fireEvent.click(screen.getByRole("button", { name: "recheck" }))
-    await waitFor(() => expect(client.checkForUpdates).toHaveBeenCalledTimes(2))
-    expect(client.checkForUpdates).toHaveBeenLastCalledWith(["gamma"])
+    await waitFor(() => expect(client.checkForUpdatesDetailed).toHaveBeenCalledTimes(2))
+    expect(client.checkForUpdatesDetailed).toHaveBeenLastCalledWith(["gamma"])
     expect(screen.getByText("titleSingle:gamma")).toBeInTheDocument()
     expect(screen.getByText("descriptionSingle")).toBeInTheDocument()
     expect(screen.getByText("upToDateSingle")).toBeInTheDocument()
@@ -226,7 +283,7 @@ describe("PluginUpdateDialog", () => {
     const client = makeClient([])
     __resetPluginUpdateClientForTests(client)
     render(<PluginUpdateDialog open onClose={() => {}} />)
-    await waitFor(() => expect(client.checkForUpdates).toHaveBeenCalledWith(undefined))
+    await waitFor(() => expect(client.checkForUpdatesDetailed).toHaveBeenCalledWith(undefined))
     expect(screen.getByText("title")).toBeInTheDocument()
   })
 

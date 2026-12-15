@@ -3,7 +3,7 @@
  * Tests for the WASM capability grant writer.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import {
   defaultWasmGrantDecision,
@@ -17,18 +17,17 @@ import {
 import { listWasmGrantRecords } from "@/lib/db/wasm-grant-ledger"
 import { listPermissionDecisions } from "@/lib/db/plugin-permissions"
 import { loadPermissionDecisions } from "./permission-decisions"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   getPermissionGuard,
   resetPermissionGuard,
   WASM_UNIMPLEMENTED_PERMISSIONS,
 } from "./permission-guard"
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   resetPermissionGuard()
   if (typeof localStorage !== "undefined") localStorage.clear()
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
 })
 
 describe("defaultWasmGrantDecision", () => {

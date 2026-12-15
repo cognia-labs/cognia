@@ -114,3 +114,46 @@ describe("createPluginAgentRun", () => {
     await expect(pending).resolves.toEqual({ value: undefined, done: true })
   })
 })
+
+it.each(["close", "fail"])(
+  "settles %s after an early break without replaying stale events",
+  async (terminal) => {
+    const { run, push, close, fail } = createPluginAgentRun("a1", () => {})
+    push({ type: "text-delta", delta: "a" })
+    push({ type: "text-delta", delta: "b" })
+    for await (const event of run) {
+      expect(event).toMatchObject({ delta: "a" })
+      break
+    }
+    if (terminal === "close") close(RESULT)
+    else fail(new Error("late failure"))
+    await expect(run[Symbol.asyncIterator]().next()).resolves.toMatchObject({ done: true })
+    if (terminal === "close") await expect(run.result).resolves.toEqual(RESULT)
+    else await expect(run.result).rejects.toThrow("late failure")
+  }
+)
+
+it("resolves concurrent pulls in order and releases all waiters on close", async () => {
+  const { run, push, close } = createPluginAgentRun("a1", () => {})
+  const it = run[Symbol.asyncIterator]()
+  const pending = [it.next(), it.next(), it.next()]
+  push({ type: "text-delta", delta: "a" })
+  close(RESULT)
+  await expect(Promise.all(pending)).resolves.toMatchObject([
+    { value: { delta: "a" } },
+    { value: { type: "result" } },
+    { done: true },
+  ])
+})
+
+it("coalesces backlogged text without losing content or crossing a tool boundary", async () => {
+  const { run, push, close } = createPluginAgentRun("a1", () => {})
+  for (let i = 0; i < 30_000; i++) push({ type: "text-delta", delta: "x" })
+  push({ type: "tool-call", toolName: "echo", input: {} })
+  push({ type: "text-delta", delta: "y" })
+  close(RESULT)
+  const seen: string[] = []
+  for await (const e of run) seen.push(e.type === "text-delta" ? e.delta : e.type)
+  expect(seen.length).toBeLessThan(1100)
+  expect(seen.join("")).toBe("x".repeat(30_000) + "tool-callyresult")
+})

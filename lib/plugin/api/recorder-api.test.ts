@@ -33,9 +33,31 @@ import {
 import { recordStatus } from "@/lib/skills/recording/recorder-client"
 import { openRecorder } from "@/stores/skills/recorder-store"
 import { createRecorderAPI } from "./recorder-api"
+import {
+  getPermissionGuard,
+  PermissionError,
+  resetPermissionGuard,
+} from "@/lib/plugin/security/permission-guard"
 
 describe("createRecorderAPI", () => {
-  beforeEach(() => jest.clearAllMocks())
+  beforeEach(() => {
+    jest.clearAllMocks()
+    resetPermissionGuard()
+    getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin("plugin-a", [
+      "native:input",
+      "native:screen",
+      "media:image:read",
+      "media:image:write",
+    ])
+  })
+
+  it("refuses publishAvailability and native recorder methods without required permissions", () => {
+    getPermissionGuard().registerPlugin("unpriv", [])
+    const unpriv = createRecorderAPI("unpriv")
+    expect(() => unpriv.publishAvailability()).toThrow(PermissionError)
+    expect(() => unpriv.status()).toThrow(PermissionError)
+    expect(() => unpriv.start({} as never)).toThrow(PermissionError)
+  })
 
   it("publishes ownership and only clears its own availability", () => {
     const dispose = createRecorderAPI("plugin-a").publishAvailability()

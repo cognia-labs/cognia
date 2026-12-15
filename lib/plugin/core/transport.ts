@@ -237,7 +237,13 @@ export async function invokePluginApi<T = unknown>(
   options: InvokePluginApiOptions = {}
 ): Promise<T> {
   const source = pluginEgressContext(pluginId)
-  return ["shell:execute", "shell:open", "shell:showInFolder"].includes(api)
+  return [
+    "shell:execute",
+    "shell:open",
+    "shell:showInFolder",
+    "shell:spawn",
+    "shell:write",
+  ].includes(api)
     ? invokePluginShellApi<T>(source, pluginId, api, payload, options)
     : invokeBoundPluginApi<T>(pluginId, api, payload, options)
 }

@@ -5,6 +5,7 @@
 
 import {
   buildPluginToolsManifest,
+  preferredPluginToolNames,
   prepareVscodeLanguageModelTools,
   buildDispatchAgentManifestEntries,
   type PluginToolManifestEntry,
@@ -361,4 +362,15 @@ it("activates declared model tools before taking the synchronous tool catalog sn
   })
   await prepareVscodeLanguageModelTools()
   expect(mockActivateToolCatalog).toHaveBeenCalledWith("onLanguageModelTool:*")
+})
+
+it("prefers active plugin mode tools or explicit names only after capability filtering", () => {
+  const work = makeTool("work_run")
+  work.definition.preferredModes = ["work"]
+  setStore({ owner: makePlugin("owner", { tools: [work, makeTool("other")] }) })
+  const catalog = buildPluginToolsManifest()
+  expect(preferredPluginToolNames(catalog, "owner:work")).toEqual(["work_run"])
+  expect(preferredPluginToolNames(catalog, "foreign:work", "work_runner")).toEqual([])
+  expect(preferredPluginToolNames(catalog, undefined, "use work_run now")).toEqual(["work_run"])
+  expect(preferredPluginToolNames([], "owner:work", "work_run")).toEqual([])
 })

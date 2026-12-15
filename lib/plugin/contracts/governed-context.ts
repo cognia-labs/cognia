@@ -18,16 +18,66 @@ export class PluginApiPolicyError extends Error {
   constructor(
     readonly pluginId: string,
     readonly methodId: string,
-    readonly reason: "unmapped" | "runtime" | "platform" | "permission"
+    readonly reason: "unmapped" | "runtime" | "platform" | "permission",
+    readonly requiredPermissions?: readonly PluginPermission[]
   ) {
-    super(`Plugin "${pluginId}" cannot call "${methodId}": ${reason}`)
+    super(
+      reason === "permission" && requiredPermissions?.length
+        ? `Plugin "${pluginId}" cannot call "${methodId}": permission (${requiredPermissions.join(", ")})`
+        : `Plugin "${pluginId}" cannot call "${methodId}": ${reason}`
+    )
     this.name = "PluginApiPolicyError"
+  }
+}
+
+export class PluginApiTimeoutError extends Error {
+  constructor(
+    readonly pluginId: string,
+    readonly methodId: string,
+    readonly timeoutMs: number
+  ) {
+    super(`Plugin "${pluginId}" call "${methodId}" timed out after ${timeoutMs}ms`)
+    this.name = "PluginApiTimeoutError"
   }
 }
 
 function isPlainObject(value: object): boolean {
   const prototype = Object.getPrototypeOf(value)
   return prototype === Object.prototype || prototype === null
+}
+
+/** Keep generator methods and stream handle fields visible while observing consumption. */
+function observeStream(source: object, succeed: () => void, fail: (error: unknown) => never) {
+  const wrap = (value: object): object => {
+    const proxy: object = new Proxy(value, {
+      get(target, key) {
+        const member = Reflect.get(target, key, target)
+        if (typeof member !== "function") return member
+        if (key === Symbol.asyncIterator) {
+          return () => {
+            try {
+              const iterator = member.call(target)
+              return iterator === target ? proxy : wrap(iterator)
+            } catch (error) {
+              return fail(error)
+            }
+          }
+        }
+        if (key !== "next" && key !== "return" && key !== "throw") return member.bind(target)
+        return async (...args: unknown[]) => {
+          try {
+            const step = await member.apply(target, args)
+            if (step.done) succeed()
+            return step
+          } catch (error) {
+            return fail(error)
+          }
+        }
+      },
+    })
+    return proxy
+  }
+  return wrap(source)
 }
 
 export interface GovernedPluginContextOptions {
@@ -68,7 +118,10 @@ export function withGovernedPluginContext<T extends object>(
             platform: options.platform ?? resolvePluginApiPlatform(),
             hasPermission: options.hasPermission,
           })
+          let finished = false
           const finish = (outcome: "allowed" | "denied" | "error", errorCode?: string) => {
+            if (finished) return
+            finished = true
             const finishedAt = globalThis.performance?.now() ?? Date.now()
             recordPluginApiAudit({
               pluginId: options.pluginId,
@@ -83,7 +136,12 @@ export function withGovernedPluginContext<T extends object>(
 
           if (!decision.allowed && (decision.mode === "active" || decision.reason === "unmapped")) {
             finish("denied", decision.reason.toUpperCase())
-            throw new PluginApiPolicyError(options.pluginId, methodId, decision.reason)
+            throw new PluginApiPolicyError(
+              options.pluginId,
+              methodId,
+              decision.reason,
+              decision.missingPermissions
+            )
           }
 
           const shadowDenialCode = !decision.allowed
@@ -97,25 +155,57 @@ export function withGovernedPluginContext<T extends object>(
             }
           }
 
-          try {
-            const result = member.apply(target, args)
-            if (result instanceof Promise) {
-              return result.then(
-                (resolved) => {
-                  finishSuccess()
-                  return resolved
-                },
-                (error: unknown) => {
-                  finish("error", error instanceof Error ? error.name : "UNKNOWN")
-                  throw error
-                }
-              )
+          const recordFailure = (error: unknown) =>
+            finish("error", error instanceof Error ? error.name : "UNKNOWN")
+          const fail = (error: unknown): never => {
+            recordFailure(error)
+            throw error
+          }
+          const observe = (result: unknown) => {
+            if (result && typeof result === "object" && Symbol.asyncIterator in result) {
+              // Agent runs own their execution binding and can complete without
+              // ever being iterated. Observe the terminal promise in place.
+              if (
+                methodId === "agent.runStreamed" &&
+                "result" in result &&
+                result.result instanceof Promise
+              ) {
+                void result.result.then(finishSuccess, recordFailure)
+                return result
+              }
+              return observeStream(result, finishSuccess, fail)
             }
             finishSuccess()
             return result
+          }
+          try {
+            const result = member.apply(target, args)
+            if (!(result instanceof Promise)) return observe(result)
+
+            const timeoutMs = decision.descriptor?.namespace.timeoutMs
+            if (typeof timeoutMs !== "number" || timeoutMs <= 0) {
+              return result.then(observe, fail)
+            }
+
+            let timer: ReturnType<typeof setTimeout> | undefined
+            const bounded = new Promise<unknown>((resolve, reject) => {
+              timer = setTimeout(() => {
+                reject(new PluginApiTimeoutError(options.pluginId, methodId, timeoutMs))
+              }, timeoutMs)
+              result.then(
+                (value) => {
+                  if (timer !== undefined) clearTimeout(timer)
+                  resolve(value)
+                },
+                (err) => {
+                  if (timer !== undefined) clearTimeout(timer)
+                  reject(err)
+                }
+              )
+            })
+            return bounded.then(observe, fail)
           } catch (error) {
-            finish("error", error instanceof Error ? error.name : "UNKNOWN")
-            throw error
+            return fail(error)
           }
         }
       },

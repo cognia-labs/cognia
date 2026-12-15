@@ -77,6 +77,15 @@ describe("PluginToolsBridge", () => {
     bridge = new PluginToolsBridge({ registry: mockRegistry })
   })
 
+  it.each([{ pattern: "[" }, { enum: [] }, { enum: [1] }])("isolates invalid schema %j", (bad) => {
+    const tool = createMockTool("bad")
+    tool.definition.parametersSchema = {
+      type: "object",
+      properties: { x: { type: "string", ...bad } },
+    }
+    mockRegistry.getAllTools.mockReturnValue([tool, createMockTool()])
+    expect(bridge.convertAllToAgentTools()).toHaveLength(1)
+  })
   describe("registerTool", () => {
     it("does not project a rejected tool into the runtime store", () => {
       const incumbent = createMockTool()

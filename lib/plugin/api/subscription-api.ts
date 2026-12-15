@@ -16,25 +16,95 @@
  */
 
 import { listSubscriptionProviders } from "@/lib/subscription/core/provider-registry"
+import { useAccountStore } from "@/stores/account/account-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { listAccounts, getActiveAccount } from "@/lib/subscription/core/transport"
 import { getDb } from "@/lib/db/schema"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
-import type { SubscriptionUsageRow, UsageSnapshot } from "@/types/subscription"
+import type { ProviderLimitsRow, SubscriptionUsageRow, UsageSnapshot } from "@/types/subscription"
 import type {
+  PluginProviderLimits,
   PluginSubscriptionAPI,
   PluginUsageSnapshot,
 } from "@cognia/plugin-contract/lib/plugin/api/subscription-api"
 export type {
+  PluginProviderLimits,
   PluginSubscriptionAPI,
   PluginUsageSnapshot,
 } from "@cognia/plugin-contract/lib/plugin/api/subscription-api"
 
-/** Drop the sensitive `rawHeaders` + internal `localId` from a usage row. */
+/** Drop the sensitive `rawHeaders` + internal `localId` and deep-clone so plugins cannot mutate Dexie rows. */
 function sanitizeUsage(row: SubscriptionUsageRow | UsageSnapshot): PluginUsageSnapshot {
   const { rawHeaders: _rawHeaders, ...rest } = row as SubscriptionUsageRow
   delete (rest as { localId?: number }).localId
-  return rest
+  return structuredClone(rest)
+}
+
+/** Drop the internal Dexie `localId` and deep-clone so plugins cannot mutate Dexie rows in place. */
+function sanitizeLimits(row: ProviderLimitsRow): PluginProviderLimits {
+  const { localId: _localId, ...rest } = row
+  return structuredClone(rest)
+}
+
+function subscribeScopedTable<TRow>(
+  selectTable: (db: ReturnType<typeof getDb>) => {
+    hook: (event: "creating", fn?: (pk: unknown, row: TRow) => void) => unknown
+  },
+  onRow: (row: TRow) => void
+): () => void {
+  let disposed = false
+  let boundAccountId: string | null = useAccountStore.getState().unlockedAccountId
+  let attachedDb: ReturnType<typeof getDb> | null = null
+  let unsubAccountStore: (() => void) | null = null
+
+  const onCreate = (_pk: unknown, row: TRow) => {
+    if (
+      disposed ||
+      useAccountStore.getState().unlockedAccountId !== boundAccountId ||
+      getDb() !== attachedDb
+    ) {
+      return
+    }
+    try {
+      onRow(row)
+    } catch {
+      // A throwing plugin handler must not break the Dexie write.
+    }
+  }
+
+  const attach = (accountId: string | null) => {
+    if (disposed || attachedDb) return
+    boundAccountId = accountId
+    attachedDb = getDb()
+    selectTable(attachedDb).hook("creating", onCreate)
+  }
+
+  if (boundAccountId !== null || typeof useAccountStore.subscribe !== "function") {
+    attach(boundAccountId)
+  } else {
+    // Registered at startup before an account unlocked: defer hook attachment
+    // until the first local account unlocks, then pin strictly to that account.
+    unsubAccountStore = useAccountStore.subscribe((state) => {
+      if (state.unlockedAccountId !== null) {
+        unsubAccountStore?.()
+        unsubAccountStore = null
+        attach(state.unlockedAccountId)
+      }
+    })
+  }
+
+  return () => {
+    disposed = true
+    unsubAccountStore?.()
+    unsubAccountStore = null
+    if (attachedDb) {
+      const hook = selectTable(attachedDb).hook("creating") as {
+        unsubscribe?: (fn: (pk: unknown, row: TRow) => void) => void
+      }
+      hook?.unsubscribe?.(onCreate)
+      attachedDb = null
+    }
+  }
 }
 
 /**
@@ -59,30 +129,47 @@ export function createSubscriptionAPI(pluginId: string): PluginSubscriptionAPI {
       const accounts = await listAccounts(provider)
       return accounts.find((a) => a.id === snapshot.activeAccountId) ?? null
     },
+    getLimits: async (provider, accountId) => {
+      const scopeAccountId = useAccountStore.getState().unlockedAccountId
+      const db = getDb()
+      const rows = await db.providerLimits.orderBy("fetchedAt").reverse().toArray()
+      if (useAccountStore.getState().unlockedAccountId !== scopeAccountId || getDb() !== db) {
+        return null
+      }
+      const match = rows.find(
+        (row) =>
+          row.provider === provider && (accountId === undefined || row.accountId === accountId)
+      )
+      return match ? sanitizeLimits(match) : null
+    },
+    onLimitsUpdate: (handler) =>
+      subscribeScopedTable<ProviderLimitsRow>(
+        (db) => db.providerLimits,
+        (row) => handler(sanitizeLimits(row))
+      ),
     getUsage: async (limit = 200) => {
-      const rows = await getDb()
-        .subscriptionUsage.orderBy("fetchedAt")
-        .reverse()
-        .limit(limit)
-        .toArray()
+      const scopeAccountId = useAccountStore.getState().unlockedAccountId
+      const db = getDb()
+      const rows = await db.subscriptionUsage.orderBy("fetchedAt").reverse().limit(limit).toArray()
+      if (useAccountStore.getState().unlockedAccountId !== scopeAccountId || getDb() !== db) {
+        return []
+      }
       return rows.map(sanitizeUsage)
     },
     getLatestUsage: async () => {
-      const rows = await getDb().subscriptionUsage.orderBy("fetchedAt").reverse().limit(1).toArray()
+      const scopeAccountId = useAccountStore.getState().unlockedAccountId
+      const db = getDb()
+      const rows = await db.subscriptionUsage.orderBy("fetchedAt").reverse().limit(1).toArray()
+      if (useAccountStore.getState().unlockedAccountId !== scopeAccountId || getDb() !== db) {
+        return null
+      }
       return rows.length > 0 ? sanitizeUsage(rows[0]) : null
     },
-    onUsageUpdate: (handler) => {
-      const table = getDb().subscriptionUsage
-      const onCreate = (_pk: unknown, row: SubscriptionUsageRow) => {
-        try {
-          handler(sanitizeUsage(row))
-        } catch {
-          // A throwing plugin handler must not break the Dexie write.
-        }
-      }
-      table.hook("creating", onCreate)
-      return () => table.hook("creating").unsubscribe(onCreate)
-    },
+    onUsageUpdate: (handler) =>
+      subscribeScopedTable<SubscriptionUsageRow>(
+        (db) => db.subscriptionUsage,
+        (row) => handler(sanitizeUsage(row))
+      ),
   }
 
   return createGuardedAPI(pluginId, api, {
@@ -90,6 +177,8 @@ export function createSubscriptionAPI(pluginId: string): PluginSubscriptionAPI {
     listAccounts: "subscription:read",
     getActiveAccountId: "subscription:read",
     getActiveAccountSummary: "subscription:read",
+    getLimits: "subscription:read",
+    onLimitsUpdate: "subscription:read",
     getUsage: "subscription:read",
     getLatestUsage: "subscription:read",
     onUsageUpdate: "subscription:read",

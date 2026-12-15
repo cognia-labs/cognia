@@ -1068,12 +1068,13 @@ export class PluginEventHooks {
     hookName: keyof PluginHooksAll,
     executor: (hooks: PluginHooksAll, pluginId: string) => T | Promise<T>,
     timeoutMs: number = PluginEventHooks.HOOK_TIMEOUT_MS,
-    execution?: PersonalCredentialContext
+    execution?: PersonalCredentialContext,
+    recipients?: ReadonlyMap<string, ReturnType<typeof getPluginHookContribution>>
   ): Promise<HookSandboxExecutionResult<T>[]> {
     if (!hasHookContributor(hookName)) return []
     const binding = execution && copyPersonalOperation(execution, { ...execution })
     const store = usePluginStore.getState()
-    const pluginIds = this.getPluginsByPriority(hookName)
+    const pluginIds = recipients?.keys() ?? this.getPluginsByPriority(hookName)
     const results: HookSandboxExecutionResult<T>[] = []
     // A hook whose payload a plugin API guards with a permission is delivered
     // only to plugins granted it (`HOOK_POINT_PERMISSIONS`); the contract
@@ -1111,6 +1112,8 @@ export class PluginEventHooks {
           continue
         }
       }
+      // A plugin reactivated while a stream was queued must not inherit earlier chunks.
+      if (recipients && recipients.get(pluginId) !== getPluginHookContribution(pluginId)) continue
       const startTime = performance.now()
       // The timeout timer must be cleared on the fast path (W3.7): per-chunk
       // dispatchers (dispatchStreamChunk) call executeHook thousands of times
@@ -1483,11 +1486,37 @@ export class PluginEventHooks {
     return value
   }
 
+  private readonly streamTails = new Map<string, Promise<void>>()
+
+  /** Preserve notification order without blocking the transport or unrelated sessions. */
+  private enqueueStreamHook(
+    sessionId: string,
+    name: "onStreamStart" | "onStreamChunk" | "onStreamEnd",
+    invoke: (hooks: PluginHooksAll) => void,
+    execution?: PersonalCredentialContext
+  ): void {
+    if (!hasHookContributor(name)) return
+    const recipients = new Map(
+      this.getPluginsByPriority(name).map((id) => [id, getPluginHookContribution(id)] as const)
+    )
+    const previous = this.streamTails.get(sessionId)
+    const deliver = async () => {
+      await this.executeHook(name, invoke, undefined, execution, recipients)
+    }
+    const tail = (previous ? previous.then(deliver) : deliver()).catch((error) => {
+      loggers.hooks.error("Stream hook dispatch failed", { name, error })
+    })
+    this.streamTails.set(sessionId, tail)
+    void tail.then(() => {
+      if (this.streamTails.get(sessionId) === tail) this.streamTails.delete(sessionId)
+    })
+  }
+
   dispatchStreamStart(sessionId: string, execution?: PersonalCredentialContext) {
-    this.executeHook(
+    this.enqueueStreamHook(
+      sessionId,
       "onStreamStart",
       (hooks) => hooks.onStreamStart?.(sessionId),
-      undefined,
       execution
     )
   }
@@ -1498,10 +1527,10 @@ export class PluginEventHooks {
     fullContent: string,
     execution?: PersonalCredentialContext
   ) {
-    this.executeHook(
+    this.enqueueStreamHook(
+      sessionId,
       "onStreamChunk",
       (hooks) => hooks.onStreamChunk?.(sessionId, chunk, fullContent),
-      undefined,
       execution
     )
   }
@@ -1511,10 +1540,10 @@ export class PluginEventHooks {
     finalContent: string,
     execution?: PersonalCredentialContext
   ) {
-    this.executeHook(
+    this.enqueueStreamHook(
+      sessionId,
       "onStreamEnd",
       (hooks) => hooks.onStreamEnd?.(sessionId, finalContent),
-      undefined,
       execution
     )
   }
@@ -1827,7 +1856,11 @@ export class PluginEventHooks {
   async dispatchTerminalWillSpawn(
     initial: PluginTerminalSpawnRequest
   ): Promise<{ decision: "allow" | "deny"; req: PluginTerminalSpawnRequest }> {
-    let req = { ...initial }
+    let req: PluginTerminalSpawnRequest = {
+      ...initial,
+      ...(initial.args ? { args: [...initial.args] } : {}),
+      ...(initial.env ? { env: { ...initial.env } } : {}),
+    }
     const results = await this.executeHook("onTerminalWillSpawn", (hooks) =>
       hooks.onTerminalWillSpawn?.(req)
     )

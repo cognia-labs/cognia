@@ -76,6 +76,19 @@ describe("replacePluginPackage", () => {
     }
   })
 
+  it("does not report a loaded runtime when activation returned waiting", async () => {
+    const o = owner({ demo: "loaded" })
+    o.loadPlugin = jest.fn().mockResolvedValue(undefined)
+    await expect(
+      replacePluginPackage(o, {
+        pluginId: "demo",
+        commit: async () => "v2",
+        register: () => register(o)("demo"),
+        reason: "test",
+      })
+    ).rejects.toThrow(/loaded/)
+  })
+
   it("never starts a plugin whose durable intent is disabled", async () => {
     const o = owner({ demo: "enabled" }, { demo: "disabled" })
     const outcome = await replacePluginPackage(o, {

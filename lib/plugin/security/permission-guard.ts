@@ -87,8 +87,7 @@ export interface PermissionGuardConfig {
   /**
    * When true, any `DANGEROUS_PERMISSIONS` a plugin declares are stamped with
    * the "confirm" tier at registration time, so they prompt for consent
-   * instead of being silently allowed. Default false to preserve the
-   * historical silent-grant behavior — opt in for a hardened posture (C4).
+   * instead of being silently allowed. Defaults to `true` (hardened posture).
    */
   confirmDangerousByDefault: boolean
 }

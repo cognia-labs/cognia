@@ -273,11 +273,13 @@ describe("invokePluginTool", () => {
     )
     const controller = new AbortController()
 
+    const reportProgress = jest.fn()
     await invokePluginTool(
       "plug-a",
       "demo_tool",
       {},
       {
+        reportProgress,
         signal: controller.signal,
         sessionId: "sess-1",
         messageId: "msg-1",
@@ -296,6 +298,7 @@ describe("invokePluginTool", () => {
         signal: expect.any(AbortSignal),
       })
     )
+    expect(execute.mock.calls[0][1].reportProgress).toBe(reportProgress)
     const forwardedSignal = execute.mock.calls[0][1].signal as AbortSignal
     controller.abort()
     expect(forwardedSignal.aborted).toBe(true)
@@ -348,6 +351,45 @@ describe("invokePluginTool", () => {
       invokePluginTool("plug-a", "demo_tool", {}, { sessionId: "released-session" })
     ).rejects.toMatchObject({ code: "placement-unavailable" })
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it("reads the current privacy setting after the consent prompt", async () => {
+    const state: FakePluginState = {
+      status: "enabled",
+      config: { persist: true },
+      permissions: ["shell:execute"],
+    }
+    const execute = jest.fn().mockResolvedValue("ok")
+    const deps = makeDeps({
+      plugins: { "plug-a": state },
+      tools: [makeTool({ execute })],
+      tiers: { "shell:execute": "confirm" },
+    })
+    deps.getBroker = () => ({
+      request: async () => {
+        state.config = { persist: false }
+        return true
+      },
+    })
+    __setInvokePluginToolDepsForTesting(deps)
+    await invokePluginTool("plug-a", "demo_tool", {})
+    expect(execute).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ config: { persist: false } })
+    )
+  })
+
+  it("targets the tool owner without identifying it as a recursive caller", async () => {
+    const state = { status: "installed" }
+    const deps = makeDeps({ plugins: { "plug-a": state } })
+    const manager = deps.getManager()
+    const activate = jest.spyOn(manager, "handleActivationEvent").mockImplementation(async () => {
+      state.status = "enabled"
+    })
+    deps.getManager = () => manager
+    __setInvokePluginToolDepsForTesting(deps)
+    await invokePluginTool("plug-a", "demo_tool", {})
+    expect(activate).toHaveBeenCalledWith("onTool:demo_tool", { targetPluginId: "plug-a" })
   })
 
   it("defaults config to {} when the plugin has none", async () => {
@@ -890,7 +932,7 @@ it("binds Host execution before lazy activation and ignores tool/model identity 
     )
     expect(execute).toHaveBeenCalledTimes(1)
     expect(activate).toHaveBeenCalledWith("onTool:demo_tool", {
-      initiatorPluginId: "bound-provider",
+      targetPluginId: "bound-provider",
     })
   } finally {
     __setInvokePluginToolDepsForTesting(null)
@@ -1005,4 +1047,33 @@ describe("cross-plugin callerPluginId dual-principal gate (P01)", () => {
     })
     expect(tool.execute).toHaveBeenCalledTimes(1)
   })
+})
+
+it("forwards the active attempt identity when tool executions overlap", async () => {
+  const { pluginChildRunOrigin } = await import("./invocation-identity")
+  const seen: string[] = []
+  let release!: () => void
+  const both = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let count = 0
+  const tool = makeTool({
+    execute: async (_args, context) => {
+      if (++count === 2) release()
+      await both
+      seen.push(pluginChildRunOrigin("plug-a", context.signal)?.executionRunId ?? "")
+      return { ok: true }
+    },
+  })
+  __setInvokePluginToolDepsForTesting(makeDeps({ tools: [tool] }))
+  try {
+    await Promise.all(
+      ["one", "two"].map((executionRunId) =>
+        invokePluginTool("plug-a", "demo_tool", {}, { executionRunId })
+      )
+    )
+    expect(seen.sort()).toEqual(["one", "two"])
+  } finally {
+    __setInvokePluginToolDepsForTesting(null)
+  }
 })

@@ -132,6 +132,7 @@ describe("useCliBridgeEvents", () => {
       payload: { plugin_id: "demo-plugin", source: "load-unpacked" },
     })
     expect(useHotReloadHistoryStore.getState().entries[0].source).toBe("app")
+    expect(mockScan).not.toHaveBeenCalled()
   })
 
   it("records CLI build events in the canonical dev session store", async () => {

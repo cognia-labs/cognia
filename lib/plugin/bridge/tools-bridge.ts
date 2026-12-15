@@ -2,6 +2,7 @@
  * Plugin Tools Bridge - Connects plugin tools with the agent system
  */
 
+import { compileSafePattern } from "@/lib/utils/safe-pattern"
 import { z } from "zod"
 import type { PluginTool, PluginToolDef, PluginToolContext } from "@/types/plugin"
 import type { AgentTool } from "@/lib/ai/agent/agent-executor"
@@ -157,7 +158,7 @@ export class PluginToolsBridge {
    */
   convertAllToAgentTools(): AgentTool[] {
     const pluginTools = this.config.registry.getAllTools()
-    return pluginTools.map((tool) => this.convertToAgentTool(tool))
+    return this.convertTools(pluginTools)
   }
 
   /**
@@ -165,7 +166,7 @@ export class PluginToolsBridge {
    */
   getPluginAgentTools(pluginId: string): AgentTool[] {
     const pluginTools = this.config.registry.getToolsByPlugin(pluginId)
-    return pluginTools.map((tool) => this.convertToAgentTool(tool))
+    return this.convertTools(pluginTools)
   }
 
   // ===========================================================================
@@ -175,6 +176,22 @@ export class PluginToolsBridge {
   /**
    * Convert JSON Schema to Zod schema
    */
+  private convertTools(tools: PluginTool[]): AgentTool[] {
+    return tools.flatMap((tool) => {
+      try {
+        return [this.convertToAgentTool(tool)]
+      } catch (error) {
+        console.warn(
+          "Skipping invalid plugin tool",
+          tool.pluginId,
+          tool.name,
+          error instanceof Error ? error.name : "Invalid schema"
+        )
+        return []
+      }
+    })
+  }
+
   private jsonSchemaToZod(schema: Record<string, unknown>): z.ZodType {
     const type = schema.type as string
     const properties = schema.properties as Record<string, unknown> | undefined
@@ -219,7 +236,13 @@ export class PluginToolsBridge {
       case "string": {
         let stringSchema = z.string()
 
-        if (schema.enum) {
+        if (schema.enum !== undefined) {
+          if (
+            !Array.isArray(schema.enum) ||
+            !schema.enum.length ||
+            schema.enum.some((value) => typeof value !== "string")
+          )
+            throw new Error("Invalid string enum")
           return z.enum(schema.enum as [string, ...string[]])
         }
         if (schema.minLength !== undefined) {
@@ -228,8 +251,11 @@ export class PluginToolsBridge {
         if (schema.maxLength !== undefined) {
           stringSchema = stringSchema.max(schema.maxLength as number)
         }
-        if (schema.pattern) {
-          stringSchema = stringSchema.regex(new RegExp(schema.pattern as string))
+        if (schema.pattern !== undefined) {
+          const pattern =
+            typeof schema.pattern === "string" ? compileSafePattern(schema.pattern, false) : null
+          if (!pattern) throw new Error("Invalid string pattern")
+          stringSchema = stringSchema.regex(pattern)
         }
 
         return stringSchema

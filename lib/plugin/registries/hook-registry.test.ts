@@ -14,6 +14,7 @@ import {
 import {
   getPluginHookContribution,
   getPluginHookHandler,
+  hasHookContributor,
   isPluginHooksEnabled,
   listEnabledHookPlugins,
   listHookContributors,
@@ -248,4 +249,16 @@ it("delivers an asynchronous chat-error notification from a cold reserved contex
   } finally {
     restore()
   }
+})
+
+it("refreshes cached contributors on replacement and reads enablement live", () => {
+  registerPluginHookContribution("p", hooks({ onStreamChunk: jest.fn() }))
+  setPlugins({ p: { status: "enabled" } })
+  expect(hasHookContributor("onStreamChunk")).toBe(true)
+  setPlugins({ p: { status: "disabled" } })
+  expect(hasHookContributor("onStreamChunk")).toBe(false)
+  setPlugins({ p: { status: "enabled" } })
+  expect(listHookContributors("onStreamChunk")).toEqual(["p"])
+  registerPluginHookContribution("p", hooks())
+  expect(hasHookContributor("onStreamChunk")).toBe(false)
 })

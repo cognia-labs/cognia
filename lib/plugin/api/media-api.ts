@@ -9,10 +9,14 @@
  */
 
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
+import { nanoid } from "nanoid"
 import { transport } from "@/lib/tauri"
+import { saveExport } from "@/lib/files/save-export"
+import { invokePluginApi } from "@/lib/plugin/core/transport"
+import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { callMediaBinary } from "@/lib/media/transport"
 import { getActiveRemoteEndpoint } from "@/lib/tauri/transport-routing"
-import { encodeBase64 } from "@/lib/share/encoding"
+import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
@@ -304,6 +308,7 @@ interface NativeVideoProgressEvent {
 }
 
 interface LocalVideoClipEntry {
+  pluginId: string
   sourcePath: string
   sourceToken?: string
   clip: VideoClip
@@ -338,10 +343,7 @@ const MEDIA_AI_TIMEOUT_MS = 30_000
 const localVideoClipRegistry = new Map<string, LocalVideoClipEntry>()
 
 function createClipId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID()
-  }
-  return `clip-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  return `clip-${nanoid()}`
 }
 
 function ensurePathSource(source: string | Blob | File): string {
@@ -372,13 +374,22 @@ function buildVideoClip(sourcePath: string, info: NativeVideoInfo): VideoClip {
   }
 }
 
-function persistClip(clip: VideoClip, sourcePath: string, sourceToken?: string): VideoClip {
-  localVideoClipRegistry.set(clip.id, { clip, sourcePath, sourceToken, effects: [] })
+function persistClip(
+  pluginId: string,
+  clip: VideoClip,
+  sourcePath: string,
+  sourceToken?: string
+): VideoClip {
+  localVideoClipRegistry.set(clip.id, { pluginId, clip, sourcePath, sourceToken, effects: [] })
   return clip
 }
 
-function updatePersistedClip(clipId: string, updater: (clip: VideoClip) => VideoClip): VideoClip {
-  const entry = requireClip(clipId)
+function updatePersistedClip(
+  pluginId: string,
+  clipId: string,
+  updater: (clip: VideoClip) => VideoClip
+): VideoClip {
+  const entry = requireClip(pluginId, clipId)
   const updated = updater(entry.clip)
   localVideoClipRegistry.set(clipId, {
     ...entry,
@@ -405,12 +416,29 @@ function toNativeVideoClip(entry: LocalVideoClipEntry): NativeVideoClipInput {
   }
 }
 
-function requireClip(clipId: string): LocalVideoClipEntry {
+function requireClip(pluginId: string, clipId: string): LocalVideoClipEntry {
   const entry = localVideoClipRegistry.get(clipId)
   if (!entry) {
     throw new Error(`Video clip not found: ${clipId}`)
   }
+  if (entry.pluginId !== pluginId) {
+    throw new Error(`Plugin "${pluginId}" does not own video clip "${clipId}"`)
+  }
   return entry
+}
+
+/** Release every video clip registered by `pluginId` when the plugin unloads. */
+export function clearPluginVideoClips(pluginId: string): void {
+  for (const [clipId, entry] of localVideoClipRegistry) {
+    if (entry.pluginId === pluginId) {
+      localVideoClipRegistry.delete(clipId)
+    }
+  }
+}
+
+/** Test-only reset for local video clip registry. */
+export function __resetPluginVideoClipsForTesting(): void {
+  localVideoClipRegistry.clear()
 }
 
 function frameResponseToImageData(response: ArrayBuffer | Uint8Array | number[]): ImageData {
@@ -480,7 +508,7 @@ function createMediaAIError(
 }
 
 function getMediaAIProviderSuggestion(): string {
-  return "在 Settings -> Providers 中配置并启用支持图像的 provider（OpenAI、xAI、Together AI、Fireworks 或 DeepInfra）。"
+  return "Configure and enable an image-capable provider (OpenAI, xAI, Together AI, Fireworks, or DeepInfra) in Settings -> Providers."
 }
 
 function currentProviderSettingsSnapshot() {
@@ -545,23 +573,38 @@ async function imageDataToPngFile(imageData: ImageData, filename: string): Promi
 
 async function withMediaAITimeout<T>(
   runner: (signal: AbortSignal) => Promise<T>,
-  timeoutMs = MEDIA_AI_TIMEOUT_MS
+  timeoutMs = MEDIA_AI_TIMEOUT_MS,
+  callerSignal?: AbortSignal
 ): Promise<T> {
+  if (callerSignal?.aborted) {
+    throw callerSignal.reason instanceof Error
+      ? callerSignal.reason
+      : new DOMException("Image AI request was aborted.", "AbortError")
+  }
   const controller = new AbortController()
+  let timedOut = false
+  const onCallerAbort = () => controller.abort(callerSignal?.reason)
+  callerSignal?.addEventListener("abort", onCallerAbort, { once: true })
 
   return new Promise<T>((resolve, reject) => {
     let settled = false
+    const cleanup = () => {
+      clearTimeout(timeoutId)
+      callerSignal?.removeEventListener("abort", onCallerAbort)
+    }
     const timeoutId = setTimeout(() => {
+      timedOut = true
       controller.abort()
       if (settled) {
         return
       }
       settled = true
+      cleanup()
       reject(
         createMediaAIError(
           "TIMEOUT",
           `Image AI request timed out after ${timeoutMs}ms.`,
-          "请检查 provider 连通性，或在重试前缩小图片尺寸。"
+          "Check provider connectivity or reduce the image size before retrying."
         )
       )
     }, timeoutMs)
@@ -572,7 +615,7 @@ async function withMediaAITimeout<T>(
           return
         }
         settled = true
-        clearTimeout(timeoutId)
+        cleanup()
         resolve(value)
       })
       .catch((error) => {
@@ -580,13 +623,13 @@ async function withMediaAITimeout<T>(
           return
         }
         settled = true
-        clearTimeout(timeoutId)
-        if (error instanceof DOMException && error.name === "AbortError") {
+        cleanup()
+        if (timedOut && error instanceof DOMException && error.name === "AbortError") {
           reject(
             createMediaAIError(
               "TIMEOUT",
               `Image AI request timed out after ${timeoutMs}ms.`,
-              "请检查 provider 连通性，或在重试前缩小图片尺寸。"
+              "Check provider connectivity or reduce the image size before retrying."
             )
           )
           return
@@ -641,100 +684,108 @@ async function runGeneratedMediaAi<T>(
 async function executeProviderImageEdit(
   prompt: string,
   imageData: ImageData,
-  mask?: ImageData
+  mask?: ImageData,
+  callerSignal?: AbortSignal
 ): Promise<ImageData> {
   const provider = resolveConfiguredImageProvider()
 
-  return withMediaAITimeout(async (signal) => {
-    const response =
-      provider.providerId === "xai"
-        ? await (async () => {
-            if (mask) {
-              throw createMediaAIError(
-                "PROVIDER_ERROR",
-                "xAI image edit requests do not support mask uploads.",
-                "请切换到支持蒙版编辑的 provider（如 OpenAI），或去掉蒙版后重试。",
-                {
-                  providerId: provider.providerId,
-                  capability: "mask-edit",
-                }
-              )
-            }
+  return withMediaAITimeout(
+    async (signal) => {
+      const response =
+        provider.providerId === "xai"
+          ? await (async () => {
+              if (mask) {
+                throw createMediaAIError(
+                  "PROVIDER_ERROR",
+                  "xAI image edit requests do not support mask uploads.",
+                  "Switch to a provider that supports mask editing (such as OpenAI), or retry without a mask.",
+                  {
+                    providerId: provider.providerId,
+                    capability: "mask-edit",
+                  }
+                )
+              }
 
-            return proxyFetch(`${provider.baseURL}/images/edits`, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${provider.apiKey}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                model: provider.model,
-                prompt,
-                image: {
-                  type: "image_url",
-                  url: imageDataToDataUrl(imageData),
+              return proxyFetch(`${provider.baseURL}/images/edits`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${provider.apiKey}`,
+                  "Content-Type": "application/json",
                 },
-              }),
-              signal,
-            })
-          })()
-        : await (async () => {
-            const formData = new FormData()
-            formData.append("model", provider.model)
-            formData.append("image", await imageDataToPngFile(imageData, "plugin-media-input.png"))
-            formData.append("prompt", prompt)
-            formData.append("n", "1")
-            formData.append("response_format", "b64_json")
+                body: JSON.stringify({
+                  model: provider.model,
+                  prompt,
+                  image: {
+                    type: "image_url",
+                    url: imageDataToDataUrl(imageData),
+                  },
+                }),
+                signal,
+              })
+            })()
+          : await (async () => {
+              const formData = new FormData()
+              formData.append("model", provider.model)
+              formData.append(
+                "image",
+                await imageDataToPngFile(imageData, "plugin-media-input.png")
+              )
+              formData.append("prompt", prompt)
+              formData.append("n", "1")
+              formData.append("response_format", "b64_json")
 
-            if (mask) {
-              formData.append("mask", await imageDataToPngFile(mask, "plugin-media-mask.png"))
-            }
+              if (mask) {
+                formData.append("mask", await imageDataToPngFile(mask, "plugin-media-mask.png"))
+              }
 
-            return proxyFetch(`${provider.baseURL}/images/edits`, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${provider.apiKey}`,
-              },
-              body: formData,
-              signal,
-            })
-          })()
+              return proxyFetch(`${provider.baseURL}/images/edits`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${provider.apiKey}`,
+                },
+                body: formData,
+                signal,
+              })
+            })()
 
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => "")
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => "")
+        throw createMediaAIError(
+          "PROVIDER_ERROR",
+          `Image provider request failed with status ${response.status}.`,
+          errorText || "Verify that the selected model supports image editing.",
+          {
+            providerId: provider.providerId,
+            status: response.status,
+          }
+        )
+      }
+
+      const payload = (await response.json()) as {
+        data?: Array<{ b64_json?: string; url?: string }>
+      }
+      const generated = payload.data?.[0]
+
+      if (generated?.b64_json) {
+        return dataUrlToImageData(`data:image/png;base64,${generated.b64_json}`)
+      }
+
+      if (generated?.url) {
+        return loadImage(generated.url)
+      }
+
       throw createMediaAIError(
-        "PROVIDER_ERROR",
-        `Image provider request failed with status ${response.status}.`,
-        errorText || "请确认当前模型支持图像编辑能力。",
+        "NO_IMAGE_RESULT",
+        "The image provider did not return any image output.",
+        "Verify that the selected model supports image editing and inspect the provider response.",
         {
           providerId: provider.providerId,
-          status: response.status,
         }
       )
-    }
-
-    const payload = (await response.json()) as {
-      data?: Array<{ b64_json?: string; url?: string }>
-    }
-    const generated = payload.data?.[0]
-
-    if (generated?.b64_json) {
-      return dataUrlToImageData(`data:image/png;base64,${generated.b64_json}`)
-    }
-
-    if (generated?.url) {
-      return loadImage(generated.url)
-    }
-
-    throw createMediaAIError(
-      "NO_IMAGE_RESULT",
-      "The image provider did not return any image output.",
-      "请确认当前模型支持图像编辑能力，并检查 provider 返回值。",
-      {
-        providerId: provider.providerId,
-      }
-    )
-  })
+    },
+    MEDIA_AI_TIMEOUT_MS,
+    callerSignal
+  )
 }
 
 async function withTimelineProgress<T>(
@@ -926,11 +977,11 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
       loadClip: async (source: string | Blob | File): Promise<VideoClip> => {
         const sourcePath = ensurePathSource(source)
         const info = await getNativeVideoInfo(sourcePath)
-        return persistClip(buildVideoClip(sourcePath, info), sourcePath, info.sourceToken)
+        return persistClip(pluginId, buildVideoClip(sourcePath, info), sourcePath, info.sourceToken)
       },
 
       getFrame: async (clipId: string, time: number): Promise<ImageData> => {
-        const entry = requireClip(clipId)
+        const entry = requireClip(pluginId, clipId)
         if (!entry.sourceToken) {
           throw new Error(`Video clip is not backed by an authorized local source: ${clipId}`)
         }
@@ -1005,7 +1056,7 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
       },
 
       trim: async (clipId: string, startTime: number, endTime: number): Promise<VideoClip> => {
-        const entry = requireClip(clipId)
+        const entry = requireClip(pluginId, clipId)
         if (!entry.sourceToken) {
           throw new Error(`Video clip is not backed by an authorized local source: ${clipId}`)
         }
@@ -1021,7 +1072,12 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
         })
         const trimmedPath = result.outputPath
         const info = await getNativeVideoInfo(trimmedPath)
-        return persistClip(buildVideoClip(trimmedPath, info), trimmedPath, info.sourceToken)
+        return persistClip(
+          pluginId,
+          buildVideoClip(trimmedPath, info),
+          trimmedPath,
+          info.sourceToken
+        )
       },
 
       concatenate: async (clipIds: string[]): Promise<VideoClip> => {
@@ -1031,11 +1087,12 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
         const result = await transport.call<{ outputPath: string }>(
           "plugin_media_concatenate_videos",
           {
-            clips: clipIds.map((clipId) => toNativeVideoClip(requireClip(clipId))),
+            clips: clipIds.map((clipId) => toNativeVideoClip(requireClip(pluginId, clipId))),
           }
         )
         const info = await getNativeVideoInfo(result.outputPath)
         return persistClip(
+          pluginId,
           buildVideoClip(result.outputPath, info),
           result.outputPath,
           info.sourceToken
@@ -1047,7 +1104,7 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
         effectId: string,
         params?: Record<string, unknown>
       ): Promise<void> => {
-        const entry = requireClip(clipId)
+        const entry = requireClip(pluginId, clipId)
         if (!entry.sourceToken) {
           throw new Error(`Video clip is not backed by an authorized local source: ${clipId}`)
         }
@@ -1058,7 +1115,7 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
         })
 
         entry.effects.push(effect)
-        updatePersistedClip(clipId, (clip) => {
+        updatePersistedClip(pluginId, clipId, (clip) => {
           const nextFilters = clip.filters ? [...clip.filters] : []
           if (!nextFilters.includes(effectId)) {
             nextFilters.push(effectId)
@@ -1075,15 +1132,15 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
         toClipId: string,
         transition: VideoTransition
       ): Promise<void> => {
-        const fromEntry = requireClip(fromClipId)
-        const toEntry = requireClip(toClipId)
+        const fromEntry = requireClip(pluginId, fromClipId)
+        const toEntry = requireClip(pluginId, toClipId)
         await transport.call<void>("plugin_media_add_transition", {
           fromClip: toNativeVideoClip(fromEntry),
           toClip: toNativeVideoClip(toEntry),
           transition,
         })
 
-        updatePersistedClip(fromClipId, (clip) => ({
+        updatePersistedClip(pluginId, fromClipId, (clip) => ({
           ...clip,
           transitions: {
             ...(clip.transitions ?? {}),
@@ -1098,11 +1155,20 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
         }
 
         const localDesktop = isTauri() && !getActiveRemoteEndpoint()
+        if (localDesktop && options.destinationPath) {
+          // Writing an exported video to disk requires explicit filesystem:write
+          // and must stay confined inside the plugin's sandboxed data directory.
+          getPermissionGuard().require(
+            pluginId,
+            "filesystem:write",
+            "ctx.media.video.export destinationPath"
+          )
+        }
         const bytes = await withTimelineProgress(options.onProgress, async () =>
           callMediaBinary(
             "plugin_media_export_video",
             {
-              clips: clipIds.map((clipId) => toNativeVideoClip(requireClip(clipId))),
+              clips: clipIds.map((clipId) => toNativeVideoClip(requireClip(pluginId, clipId))),
               options: {
                 format: options.format,
                 resolution: options.resolution,
@@ -1127,12 +1193,18 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
         const blob = new Blob([toBlobPart(payload)], { type: `video/${options.format}` })
 
         if (localDesktop && options.destinationPath) {
-          const { writeFile, exists } = await import("@tauri-apps/plugin-fs")
-          const fileExists = await exists(options.destinationPath).catch(() => false)
-          if (fileExists && options.overwrite === false) {
-            throw new Error(`File already exists: ${options.destinationPath}`)
+          if (options.overwrite === false) {
+            const fileExists = await invokePluginApi<boolean>(pluginId, "fs:exists", {
+              path: options.destinationPath,
+            }).catch(() => false)
+            if (fileExists) {
+              throw new Error(`File already exists: ${options.destinationPath}`)
+            }
           }
-          await writeFile(options.destinationPath, payload)
+          await invokePluginApi<void>(pluginId, "fs:writeBinary", {
+            path: options.destinationPath,
+            contentBase64: encodeBase64(payload),
+          })
         }
 
         return blob
@@ -1271,16 +1343,25 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
         })
       },
 
-      upscale: async (imageData: ImageData, factor: 2 | 4): Promise<ImageData> => {
+      upscale: async (
+        imageData: ImageData,
+        factor: 2 | 4,
+        options?: { signal?: AbortSignal; abortSignal?: AbortSignal }
+      ): Promise<ImageData> => {
         return runImageAi(pluginId, "ai.upscale", () =>
           executeProviderImageEdit(
             `Upscale this image by ${factor}x while preserving composition, colors, and fine details.`,
-            imageData
+            imageData,
+            undefined,
+            options?.signal ?? options?.abortSignal
           )
         )
       },
 
-      removeBackground: async (imageData: ImageData): Promise<ImageData> => {
+      removeBackground: async (
+        imageData: ImageData,
+        options?: { signal?: AbortSignal; abortSignal?: AbortSignal }
+      ): Promise<ImageData> => {
         return runImageAi(pluginId, "ai.removeBackground", async () =>
           // Resolved from the one shared definition rather than duplicated. The
           // chat workbench's own background-removal button used to carry a
@@ -1289,24 +1370,33 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
           // reaches both.
           executeProviderImageEdit(
             (await resolvePromptAsync(REMOVE_BACKGROUND_PROMPT)).text,
-            imageData
+            imageData,
+            undefined,
+            options?.signal ?? options?.abortSignal
           )
         )
       },
 
       enhanceImage: async (
         imageData: ImageData,
-        type: "denoise" | "sharpen" | "restore"
+        type: "denoise" | "sharpen" | "restore",
+        options?: { signal?: AbortSignal; abortSignal?: AbortSignal }
       ): Promise<ImageData> => {
         return runImageAi(pluginId, "ai.enhanceImage", () =>
           executeProviderImageEdit(
             `Enhance this image with a ${type} pass while preserving the original subject and composition.`,
-            imageData
+            imageData,
+            undefined,
+            options?.signal ?? options?.abortSignal
           )
         )
       },
 
-      generateVariation: async (imageData: ImageData, prompt?: string): Promise<ImageData> => {
+      generateVariation: async (
+        imageData: ImageData,
+        prompt?: string,
+        options?: { signal?: AbortSignal; abortSignal?: AbortSignal }
+      ): Promise<ImageData> => {
         // PII red-line: the free-form prompt goes verbatim to the image
         // provider (executeProviderImageEdit → /images/edits).
         assertNoLeakingPii(pluginId, "ctx.media.ai.generateVariation", [prompt])
@@ -1315,7 +1405,9 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
             prompt
               ? `Create a variation of this image. ${prompt}`
               : "Create a faithful variation of this image while preserving the core subject.",
-            imageData
+            imageData,
+            undefined,
+            options?.signal ?? options?.abortSignal
           )
         )
       },
@@ -1323,14 +1415,16 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
       inpaint: async (
         imageData: ImageData,
         mask: ImageData,
-        prompt: string
+        prompt: string,
+        options?: { signal?: AbortSignal; abortSignal?: AbortSignal }
       ): Promise<ImageData> => {
         assertNoLeakingPii(pluginId, "ctx.media.ai.inpaint", [prompt])
         return runImageAi(pluginId, "ai.inpaint", () =>
           executeProviderImageEdit(
             `Modify only the masked region of this image. ${prompt}`,
             imageData,
-            mask
+            mask,
+            options?.signal ?? options?.abortSignal
           )
         )
       },
@@ -1366,24 +1460,16 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
       },
 
       base64ToBlob: (base64: string, mimeType: string): Blob => {
-        const byteString = atob(base64.split(",")[1] || base64)
-        const arrayBuffer = new ArrayBuffer(byteString.length)
-        const uint8Array = new Uint8Array(arrayBuffer)
-        for (let i = 0; i < byteString.length; i++) {
-          uint8Array[i] = byteString.charCodeAt(i)
-        }
-        return new Blob([arrayBuffer], { type: mimeType })
+        const bytes = decodeBase64(base64.split(",")[1] || base64)
+        return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeType })
       },
 
       downloadFile: (blob: Blob, filename: string): void => {
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement("a")
-        a.href = url
-        a.download = filename
-        document.body.appendChild(a)
-        a.click()
-        document.body.removeChild(a)
-        URL.revokeObjectURL(url)
+        void saveExport({
+          filename,
+          mimeType: blob.type || "application/octet-stream",
+          data: blob,
+        })
       },
 
       registerCatalogAsset: (

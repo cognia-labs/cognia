@@ -23,7 +23,10 @@ const setPluginEnabledForHostMock = jest.fn(
   async (
     _id: string,
     _enabled: boolean
-  ): Promise<{ ok: boolean; queued: boolean; error?: string }> => ({ ok: true, queued: false })
+  ): Promise<{ ok: boolean; queued: boolean; waitingForService?: boolean; error?: string }> => ({
+    ok: true,
+    queued: false,
+  })
 )
 const mockRows: PluginRow[] = [
   {
@@ -94,6 +97,8 @@ const installUpdateMock = jest.fn(
   ): Promise<{
     success: boolean
     error?: string
+    requiresRestart?: boolean
+    rollback?: { attempted: boolean; succeeded: boolean }
     reviewRequired?: Record<string, unknown>
   }> => ({
     success: true,
@@ -102,7 +107,11 @@ const installUpdateMock = jest.fn(
 )
 jest.mock("@/lib/plugin/lifecycle/updater", () => ({
   getPluginUpdater: () => ({
-    checkForUpdates: (ids?: string[]) => checkForUpdatesMock(ids),
+    checkForUpdatesDetailed: async (ids?: string[]) => ({
+      updates: await checkForUpdatesMock(ids),
+      failedIds: new Set(),
+      missingIds: new Set(),
+    }),
     installUpdate: (id: string, v: string) => installUpdateMock(id, v),
   }),
 }))
@@ -138,6 +147,35 @@ beforeEach(() => {
 })
 
 describe("PluginBatchActionsBar", () => {
+  it("counts and names plugins waiting for services separately", async () => {
+    mockRows[0].enabled = false
+    setPluginEnabledForHostMock.mockResolvedValueOnce({
+      ok: true,
+      queued: false,
+      waitingForService: true,
+    })
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByText("enableAll"))
+    await waitFor(() =>
+      expect(toastWarning).toHaveBeenCalledWith(
+        'toggleResult:{"applied":1,"queued":0,"waiting":1,"failed":0,"skipped":0}',
+        expect.objectContaining({ description: expect.stringContaining("A") })
+      )
+    )
+  })
+  it("names the update requiring recovery in batch results", async () => {
+    mockRows[0].manifest = { id: "a", updateAvailable: true }
+    installUpdateMock.mockResolvedValueOnce({
+      success: false,
+      requiresRestart: true,
+      rollback: { attempted: true, succeeded: false },
+    })
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByRole("button", { name: "updateAll:1" }))
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    expect(toastError.mock.calls[0][1].description).toMatch(/recoveryRequired.*a/)
+    expect(toastError.mock.calls[0][1].description).toMatch(/restartRequired.*a/)
+  })
   it("returns null when selection is empty", () => {
     usePluginsStore.setState({ selection: new Set() })
     const { container } = render(<PluginBatchActionsBar />)
@@ -168,7 +206,7 @@ describe("PluginBatchActionsBar", () => {
     fireEvent.click(screen.getByText("disableAll"))
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1))
     expect(toastSuccess.mock.calls[0][0]).toBe(
-      'toggleResult:{"applied":2,"queued":0,"failed":0,"skipped":0}'
+      'toggleResult:{"applied":2,"queued":0,"waiting":0,"failed":0,"skipped":0}'
     )
   })
 
@@ -180,7 +218,7 @@ describe("PluginBatchActionsBar", () => {
     fireEvent.click(screen.getByText("disableAll"))
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
     expect(toastError.mock.calls[0][0]).toBe(
-      'toggleResult:{"applied":1,"queued":0,"failed":1,"skipped":0}'
+      'toggleResult:{"applied":1,"queued":0,"waiting":0,"failed":1,"skipped":0}'
     )
     expect(toastError.mock.calls[0][1].description).toBe('toggleFailedNames:{"names":"B"}')
   })
@@ -214,7 +252,7 @@ describe("PluginBatchActionsBar", () => {
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1))
     expect(setPluginEnabledForHostMock).not.toHaveBeenCalled()
     expect(toastSuccess.mock.calls[0][0]).toBe(
-      'toggleResult:{"applied":0,"queued":0,"failed":0,"skipped":2}'
+      'toggleResult:{"applied":0,"queued":0,"waiting":0,"failed":0,"skipped":2}'
     )
   })
 
@@ -270,7 +308,7 @@ describe("PluginBatchActionsBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "updateAll:1" }))
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith('updateResult:{"ok":0,"failed":1}', {
-        description: "Restart required",
+        description: "a · Restart required",
       })
     )
   })

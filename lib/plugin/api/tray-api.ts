@@ -17,6 +17,7 @@
 
 import { invoke } from "@tauri-apps/api/core"
 import { loggers } from "@cognia/logging"
+import { isTauri } from "@/lib/tauri"
 import {
   withLogEgressSource,
   captureLogFailureSource,
@@ -36,8 +37,6 @@ interface CreateTrayAPIArgs {
 export function createTrayAPI({ pluginId, capabilities }: CreateTrayAPIArgs): PluginTrayAPI {
   if (!capabilities.includes("tray")) return noopTrayAPI(pluginId)
 
-  const handlers = new Map<string, () => void>()
-
   function registerOne(item: PluginTrayItemInput): () => void {
     const source = personalLogEgressSource(pluginExecutionContext(pluginId))
     const warn = (message: string, error: unknown) =>
@@ -50,30 +49,31 @@ export function createTrayAPI({ pluginId, capabilities }: CreateTrayAPIArgs): Pl
         () => loggers.tray.warn(message, { pluginId, itemId: fullId, error: String(error) })
       )
     const fullId = `${pluginId}:${item.id}`
-    handlers.set(fullId, item.onClick)
 
-    invoke("plugin_tray_item_register", {
-      pluginId,
-      item: {
-        id: fullId,
-        label: item.label,
-        icon: item.icon,
-        when: item.when,
-        category: item.category,
-        accelerator: item.accelerator,
-      },
-    }).catch((error) => {
-      warn("plugin_tray_item_register failed", error)
-      recordSilentFailure(
+    if (isTauri()) {
+      invoke("plugin_tray_item_register", {
         pluginId,
-        {
-          site: "tray.register",
-          message: `Failed to register tray item ${fullId}`,
-          expected: false,
+        item: {
+          id: fullId,
+          label: item.label,
+          icon: item.icon,
+          when: item.when,
+          category: item.category,
+          accelerator: item.accelerator,
         },
-        error
-      )
-    })
+      }).catch((error) => {
+        warn("plugin_tray_item_register failed", error)
+        recordSilentFailure(
+          pluginId,
+          {
+            site: "tray.register",
+            message: `Failed to register tray item ${fullId}`,
+            expected: false,
+          },
+          error
+        )
+      })
+    }
 
     // Mirror into the renderer-side registry so `all-commands.ts` picks it
     // up without a round-trip to Rust.
@@ -99,21 +99,22 @@ export function createTrayAPI({ pluginId, capabilities }: CreateTrayAPIArgs): Pl
     window.addEventListener(`plugin-tray-item:${fullId}`, listener)
 
     return () => {
-      handlers.delete(fullId)
       window.removeEventListener(`plugin-tray-item:${fullId}`, listener)
       unregisterTrayItem(fullId)
-      invoke("plugin_tray_item_unregister", { pluginId, itemId: fullId }).catch((error) => {
-        warn("plugin_tray_item_unregister failed", error)
-        recordSilentFailure(
-          pluginId,
-          {
-            site: "tray.unregister",
-            message: `Failed to unregister tray item ${fullId}`,
-            expected: false,
-          },
-          error
-        )
-      })
+      if (isTauri()) {
+        invoke("plugin_tray_item_unregister", { pluginId, itemId: fullId }).catch((error) => {
+          warn("plugin_tray_item_unregister failed", error)
+          recordSilentFailure(
+            pluginId,
+            {
+              site: "tray.unregister",
+              message: `Failed to unregister tray item ${fullId}`,
+              expected: false,
+            },
+            error
+          )
+        })
+      }
     }
   }
 

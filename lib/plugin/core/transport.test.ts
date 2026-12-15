@@ -568,3 +568,19 @@ it("S2 shell callback rejects marked invocations before IPC and keeps clear disp
   expect(mockTransportCall).not.toHaveBeenCalled()
   expect(mockDirectInvoke).not.toHaveBeenCalled()
 })
+
+it.each(["shell:spawn", "shell:write"])(
+  "checks the current personal egress context before %s",
+  async (api) => {
+    const { withPluginExecutionContext } = await import("./invocation-identity")
+    mockTransportCall.mockClear()
+    mockDirectInvoke.mockClear()
+    await expect(
+      withPluginExecutionContext("shell-consumer", { personalEgressBlocked: true }, () =>
+        invokePluginApi("shell-consumer", api, {})
+      )
+    ).rejects.toMatchObject({ code: "personal-egress-denied" })
+    expect(mockTransportCall).not.toHaveBeenCalled()
+    expect(mockDirectInvoke).not.toHaveBeenCalled()
+  }
+)

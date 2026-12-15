@@ -119,3 +119,23 @@ it("R8: public sandbox options cannot replace the Host caller run", async () => 
     await fixture.dispose()
   }
 })
+
+it("M11: prevents another plugin from overwriting an active MicroVM adapter", async () => {
+  const { __resetSandboxAdapterOwnerForTesting, createSandboxAPI } = await import("./sandbox-api")
+  const { getPermissionGuard, resetPermissionGuard } =
+    await import("@/lib/plugin/security/permission-guard")
+  __resetSandboxAdapterOwnerForTesting()
+  resetPermissionGuard()
+  const guard = getPermissionGuard({ confirmDangerousByDefault: false })
+  guard.registerPlugin("owner-vm", ["native:process"])
+  guard.registerPlugin("intruder-vm", ["native:process"])
+
+  const owner = createSandboxAPI("owner-vm")
+  const intruder = createSandboxAPI("intruder-vm")
+  const dispose = owner.registerMicrovmAdapter(jest.fn() as never)
+  expect(() => intruder.registerMicrovmAdapter(jest.fn() as never)).toThrow(/owned by "owner-vm"/)
+  dispose()
+  // After release, another plugin may register cleanly.
+  const dispose2 = intruder.registerMicrovmAdapter(jest.fn() as never)
+  dispose2()
+})

@@ -60,7 +60,7 @@ import {
   replaceApprovedWasmPreopens,
 } from "../security/wasm-grant"
 import { getDb } from "@/lib/db/schema"
-import { getInstallOrigin } from "@/lib/db/plugin-install-origins"
+import { getInstallOrigin, getInstallOrigins } from "@/lib/db/plugin-install-origins"
 import { baselinePluginMigrationVersion, getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
 import { assertPluginDataVersion } from "@/lib/plugin/dexie/migration-runner"
 import { restoreDataTakenSince } from "@/lib/plugin/dexie/data-rollback"
@@ -136,6 +136,13 @@ class PluginUpdateScopeReviewError extends Error {
   }
 }
 
+interface PluginUpdateOptions {
+  version?: string
+  backup?: boolean
+  force?: boolean
+  approvedScopeReview?: ApprovedUpdateScopeReview
+}
+
 export interface UpdateResult {
   success: boolean
   pluginId: string
@@ -176,6 +183,10 @@ export interface UpdateCheckReport {
   checkedIds: Set<string>
   /** Plugin IDs whose origin or upstream lookup failed (e.g. offline/5xx); existing badge must be kept. */
   failedIds: Set<string>
+  /** Registry authoritatively has no entry, distinct from no new version. */
+  missingIds: Set<string>
+  /** Plugins updated outside the supported registries. */
+  uncheckableIds?: Set<string>
 }
 
 export interface UpdaterConfig {
@@ -212,15 +223,8 @@ interface InstalledPluginRef {
  * registry's `x-ratelimit-limit: 10800`.
  */
 export const OPEN_VSX_CHECK_CONCURRENCY = 4
+const REGISTRY_CHECK_CONCURRENCY = 4
 
-/**
- * Run `task` over `items` with at most `limit` concurrent executions,
- * preserving input order in the result.
- *
- * Workers pull from a shared cursor rather than the list being pre-sliced into
- * `limit` chunks: with chunking, one slow lookup stalls its whole chunk while
- * other workers sit idle.
- */
 /**
  * Read the routing facts off an installed plugin's manifest.
  *
@@ -239,6 +243,14 @@ function toInstalledRef(id: string, manifest: PluginManifest): InstalledPluginRe
   }
 }
 
+/**
+ * Run `task` over `items` with at most `limit` concurrent executions,
+ * preserving input order in the result.
+ *
+ * Workers pull from a shared cursor rather than the list being pre-sliced into
+ * `limit` chunks: with chunking, one slow lookup stalls its whole chunk while
+ * other workers sit idle.
+ */
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
@@ -290,6 +302,7 @@ export class PluginUpdater {
   private autoUpdateConfig: AutoUpdateConfig | null = null
   private progressHandlers: Set<ProgressHandler> = new Set()
   private pendingUpdates: Map<string, UpdateInfo> = new Map()
+  private readonly activeUpdates = new Map<string, AbortController>()
   private updateHistory: UpdateResult[] = []
   private checkInterval: ReturnType<typeof setInterval> | null = null
   private isChecking = false
@@ -365,8 +378,10 @@ export class PluginUpdater {
         failedIds.add(id)
       }
 
-      const cognia = await this.checkCogniaUpdates(routed.registry, allowPrerelease)
-      const openVsx = await this.checkOpenVsxUpdates(routed.openVsx, allowPrerelease)
+      const [cognia, openVsx] = await Promise.all([
+        this.checkCogniaUpdates(routed.registry, allowPrerelease),
+        this.checkOpenVsxUpdates(routed.openVsx, allowPrerelease),
+      ])
 
       for (const id of [...cognia.checkedIds, ...openVsx.checkedIds]) {
         checkedIds.add(id)
@@ -376,7 +391,16 @@ export class PluginUpdater {
       }
       updates.push(...cognia.updates, ...openVsx.updates)
 
-      return { updates, checkedIds, failedIds }
+      for (const id of pluginIds ?? []) {
+        if (!checkedIds.has(id)) failedIds.add(id)
+      }
+      return {
+        updates,
+        checkedIds,
+        failedIds,
+        missingIds: new Set([...cognia.missingIds, ...openVsx.missingIds]),
+        uncheckableIds: routed.uncheckableIds,
+      }
     } finally {
       this.isChecking = false
     }
@@ -394,15 +418,31 @@ export class PluginUpdater {
     const openVsx: InstalledPluginRef[] = []
     const uncheckableIds = new Set<string>()
     const failedOriginIds = new Set<string>()
-    for (const plugin of plugins) {
-      let origin: PluginInstallOrigin | undefined
+    let origins: (PluginInstallOrigin | undefined)[] | undefined
+    if (plugins.length && this.resolveInstallOrigin === resolveRecordedInstallOrigin) {
       try {
-        origin = await this.resolveInstallOrigin(plugin.id)
+        const records = await getInstallOrigins(plugins.map((plugin) => plugin.id))
+        const installed = usePluginStore.getState().plugins
+        origins = records.map((record, index) =>
+          resolvePluginOrigin({ path: installed[plugins[index].id]?.path }, record)
+        )
+      } catch (error) {
+        // A bulk read failure must not mark every row as local or drop its badge.
+        loggers.manager.warn("[Updater] Retrying install origin reads individually", error)
+      }
+    }
+    origins ??= await mapWithConcurrency(plugins, REGISTRY_CHECK_CONCURRENCY, async (plugin) => {
+      try {
+        return await this.resolveInstallOrigin(plugin.id)
       } catch (error) {
         loggers.manager.warn(`[Updater] Install origin of ${plugin.id} is unreadable:`, error)
         failedOriginIds.add(plugin.id)
-        continue
+        return undefined
       }
+    })
+    for (const [index, plugin] of plugins.entries()) {
+      if (failedOriginIds.has(plugin.id)) continue
+      const origin = origins[index]
       if (plugin.type === "vscode-extension") {
         if (origin?.kind === "openvsx") openVsx.push(plugin)
         else uncheckableIds.add(plugin.id)
@@ -425,60 +465,69 @@ export class PluginUpdater {
     const updates: UpdateInfo[] = []
     const checkedIds = new Set<string>()
     const failedIds = new Set<string>()
-    if (plugins.length === 0) return { updates, checkedIds, failedIds }
+    const missingIds = new Set<string>()
+    if (plugins.length === 0) return { updates, checkedIds, failedIds, missingIds }
     const marketplace = getPluginMarketplace()
 
-    for (const { id, version } of plugins) {
-      this.emitProgress({
-        pluginId: id,
-        stage: "checking",
-        progress: 0,
-        message: `Checking ${id} for updates...`,
-      })
+    const resolved = await mapWithConcurrency(
+      plugins,
+      REGISTRY_CHECK_CONCURRENCY,
+      async ({ id, version }): Promise<UpdateInfo | null> => {
+        this.emitProgress({
+          pluginId: id,
+          stage: "checking",
+          progress: 0,
+          message: `Checking ${id} for updates...`,
+        })
 
-      try {
-        const latestInfo = await marketplace.getPlugin(id)
-        if (!latestInfo) {
-          this.pendingUpdates.delete(id)
-          checkedIds.add(id)
-          continue
-        }
-        let latestVersion = latestInfo.latestVersion
-        let releaseDate = latestInfo.updatedAt
-        if (!allowPrerelease && prerelease(latestVersion)) {
-          const stable = (await marketplace.getVersions(id))
-            .filter((candidate) => valid(candidate.version) && !prerelease(candidate.version))
-            .sort((a, b) => compareVersions(b.version, a.version))[0]
-          if (!stable) {
+        try {
+          const latestInfo = await marketplace.getPlugin(id, { strict: true })
+          if (!latestInfo) {
+            missingIds.add(id)
             this.pendingUpdates.delete(id)
             checkedIds.add(id)
-            continue
+            return null
           }
-          latestVersion = stable.version
-          releaseDate = stable.publishedAt
-        }
-        checkedIds.add(id)
-        if (this.isNewerVersion(version, latestVersion)) {
-          const updateInfo: UpdateInfo = {
-            pluginId: id,
-            currentVersion: version,
-            latestVersion,
-            releaseDate,
-            breaking: this.isMajorUpdate(version, latestVersion),
+          let latestVersion = latestInfo.latestVersion
+          let releaseDate = latestInfo.updatedAt
+          if (!allowPrerelease && prerelease(latestVersion)) {
+            const stable = (await marketplace.getVersions(id, { strict: true }))
+              .filter((candidate) => valid(candidate.version) && !prerelease(candidate.version))
+              .sort((a, b) => compareVersions(b.version, a.version))[0]
+            if (!stable) {
+              this.pendingUpdates.delete(id)
+              checkedIds.add(id)
+              return null
+            }
+            latestVersion = stable.version
+            releaseDate = stable.publishedAt
           }
+          const newer = this.isNewerVersion(version, latestVersion)
+          checkedIds.add(id)
+          if (newer) {
+            const updateInfo: UpdateInfo = {
+              pluginId: id,
+              currentVersion: version,
+              latestVersion,
+              releaseDate,
+              breaking: this.isMajorUpdate(version, latestVersion),
+            }
 
-          updates.push(updateInfo)
-          this.pendingUpdates.set(id, updateInfo)
-        } else {
-          this.pendingUpdates.delete(id)
+            this.pendingUpdates.set(id, updateInfo)
+            return updateInfo
+          } else {
+            this.pendingUpdates.delete(id)
+          }
+        } catch (error) {
+          loggers.manager.warn(`[Updater] Failed to check ${id}:`, error)
+          failedIds.add(id)
         }
-      } catch (error) {
-        loggers.manager.warn(`[Updater] Failed to check ${id}:`, error)
-        failedIds.add(id)
+        return null
       }
-    }
+    )
+    for (const item of resolved) if (item) updates.push(item)
 
-    return { updates, checkedIds, failedIds }
+    return { updates, checkedIds, failedIds, missingIds }
   }
 
   /**
@@ -496,7 +545,8 @@ export class PluginUpdater {
     const updates: UpdateInfo[] = []
     const checkedIds = new Set<string>()
     const failedIds = new Set<string>()
-    if (extensions.length === 0) return { updates, checkedIds, failedIds }
+    const missingIds = new Set<string>()
+    if (extensions.length === 0) return { updates, checkedIds, failedIds, missingIds }
 
     // Lazy: the Open VSX client + cache are desktop-install concerns and have
     // no business loading for a user who has never installed an extension.
@@ -523,8 +573,10 @@ export class PluginUpdater {
             cache,
             resolveVersion,
           })
+          if (!latestVersion) missingIds.add(ref.id)
+          const newer = latestVersion && this.isNewerVersion(ref.version, latestVersion)
           checkedIds.add(ref.id)
-          if (!latestVersion || !this.isNewerVersion(ref.version, latestVersion)) {
+          if (!latestVersion || !newer) {
             this.pendingUpdates.delete(ref.id)
             return null
           }
@@ -548,7 +600,7 @@ export class PluginUpdater {
     for (const item of resolved) {
       if (item !== null) updates.push(item)
     }
-    return { updates, checkedIds, failedIds }
+    return { updates, checkedIds, failedIds, missingIds }
   }
 
   /**
@@ -623,14 +675,30 @@ export class PluginUpdater {
   // Update Installation
   // ===========================================================================
 
-  async update(
+  async update(pluginId: string, options: PluginUpdateOptions = {}): Promise<UpdateResult> {
+    if (this.activeUpdates.has(pluginId)) {
+      return {
+        success: false,
+        pluginId,
+        previousVersion: this.getPluginVersion(pluginId) ?? "",
+        newVersion: options.version ?? this.pendingUpdates.get(pluginId)?.latestVersion ?? "",
+        duration: 0,
+        error: `An update is already in progress for ${pluginId}`,
+      }
+    }
+    const controller = new AbortController()
+    this.activeUpdates.set(pluginId, controller)
+    try {
+      return await this.applyUpdate(pluginId, options, controller.signal)
+    } finally {
+      this.activeUpdates.delete(pluginId)
+    }
+  }
+
+  private async applyUpdate(
     pluginId: string,
-    options: {
-      version?: string
-      backup?: boolean
-      force?: boolean
-      approvedScopeReview?: ApprovedUpdateScopeReview
-    } = {}
+    options: PluginUpdateOptions,
+    signal: AbortSignal
   ): Promise<UpdateResult> {
     const startTime = Date.now()
     const marketplace = getPluginMarketplace()
@@ -710,12 +778,13 @@ export class PluginUpdater {
     let lifecycleManager: ReturnType<typeof getPluginManager> | undefined
     let graphReservation: PluginGraphReservation | undefined
     let priorWasmPreopens: string[] | undefined
-    if (!targetVersion) {
-      const latest = await marketplace.getPlugin(pluginId)
-      targetVersion = latest?.latestVersion || ""
-    }
-
     try {
+      signal.throwIfAborted()
+      if (!targetVersion) {
+        const latest = await marketplace.getPlugin(pluginId)
+        targetVersion = latest?.latestVersion || ""
+        signal.throwIfAborted()
+      }
       if (!targetVersion) {
         throw new Error(`No target version available for plugin ${pluginId}`)
       }
@@ -730,11 +799,13 @@ export class PluginUpdater {
       })
 
       const availableVersions = await marketplace.getVersions(pluginId)
+      signal.throwIfAborted()
       const matchedVersion = availableVersions.find((version) => version.version === targetVersion)
       if (!matchedVersion) {
         throw new Error(`Version ${targetVersion} is not available in marketplace`)
       }
       stagedUpdate = await marketplace.stagePluginUpdate(pluginId, matchedVersion)
+      signal.throwIfAborted()
       if (
         stagedUpdate.version !== targetVersion ||
         stagedUpdate.manifest.version !== targetVersion
@@ -750,6 +821,7 @@ export class PluginUpdater {
         manifest: stagedUpdate.manifest,
         path: stagedUpdate.stagedPath,
       } as Plugin)
+      signal.throwIfAborted()
 
       // Step 2: Snapshot package + host-owned state only after package/proxy
       // validation and the declarative migration dry run succeed.
@@ -772,6 +844,7 @@ export class PluginUpdater {
         throw new Error(backupResult.error || "Backup creation failed")
       }
       backupId = backupResult.backup.id
+      signal.throwIfAborted()
 
       // Step 3: Quiesce the old runtime before the host atomically replaces
       // its package tree. This also tears down the old managed proxy providers.
@@ -781,6 +854,7 @@ export class PluginUpdater {
       resumeState = runtimeResumeStateOf(usePluginStore.getState().plugins[pluginId]?.status)
       quiesced = true
       await quiesceRuntime(manager, pluginId, resumeState, "transactional-update")
+      signal.throwIfAborted()
 
       // Step 4: Commit the exact staged tree with a same-filesystem rename.
       this.emitProgress({
@@ -807,6 +881,8 @@ export class PluginUpdater {
             `Plugin ${pluginId} still has live or unresolved runtime resources; a restart is required before updating`
           )
         }
+        // Once recovery is armed, finish the transaction or roll it back.
+        signal.throwIfAborted()
         getPluginBackupManager().beginUpdateRecovery(backupId!)
         packageMutationStarted = true
         await marketplace.commitStagedPluginUpdate(staged)
@@ -1082,11 +1158,11 @@ export class PluginUpdater {
   }
 
   /**
-   * Drop the pending-update record for a plugin. The updater applies updates
-   * atomically (no partial in-flight state to unwind), so cancellation just
-   * clears the queued marker so the surfaces stop offering it.
+   * Cancel before commit at the next transaction boundary. In-flight host
+   * operations finish so staged artifacts and the previous runtime can be restored.
    */
   cancelUpdate(pluginId: string): void {
+    this.activeUpdates.get(pluginId)?.abort(new Error(`Update cancelled for ${pluginId}`))
     this.clearPendingUpdate(pluginId)
   }
 
@@ -1405,6 +1481,7 @@ export class PluginUpdater {
 
   dispose(): void {
     this.stopAutoUpdate()
+    for (const id of this.activeUpdates.keys()) this.cancelUpdate(id)
     this.progressHandlers.clear()
     this.pendingUpdates.clear()
   }

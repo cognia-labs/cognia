@@ -19,6 +19,7 @@ import {
   postMessageToWebview,
   onWebviewMessage,
 } from "@/lib/plugin/registries/webview-registry"
+import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type { PluginWebviewAPI } from "@cognia/plugin-contract/lib/plugin/api/webview-api"
 export type {
   CreateWebviewInput,
@@ -34,7 +35,7 @@ export function createWebviewAPI(
   pluginId: string,
   networkAccess: NetworkAccess | undefined
 ): PluginWebviewAPI {
-  return {
+  const api: PluginWebviewAPI = {
     create(input) {
       const viewId = input.id ?? `wv-${nanoid(8)}`
       const fullId = `${pluginId}:${viewId}`
@@ -57,4 +58,6 @@ export function createWebviewAPI(
       }
     },
   }
+
+  return createGuardedAPI(pluginId, api, { create: "extension:ui" }, { consentExempt: ["create"] })
 }

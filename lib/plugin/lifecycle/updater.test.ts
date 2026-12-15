@@ -817,6 +817,36 @@ describe("PluginUpdater", () => {
         expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
       }
     )
+    it("cancels a staged update before commit and discards its staged files", async () => {
+      stagePluginUpdate.mockImplementationOnce(async () => {
+        updater.cancelUpdate("plugin-a")
+        return {
+          transactionId: "cancel-before-commit",
+          pluginId: "plugin-a",
+          version: "2.0.0",
+          stagedPath: "/staged",
+          manifest: { ...mockGetStoreState().plugins["plugin-a"].manifest, version: "2.0.0" },
+        }
+      })
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({
+        success: false,
+        error: expect.stringMatching(/cancelled/i),
+      })
+      expect(discardStagedPluginUpdate).toHaveBeenCalledTimes(1)
+      expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
+      expect(backupModule.__beginRecoverySpy).not.toHaveBeenCalled()
+    })
+
+    it("finishes and finalizes an update cancelled after commit began", async () => {
+      commitStagedPluginUpdate.mockImplementationOnce(async () => {
+        updater.cancelUpdate("plugin-a")
+        mockGetStoreState().plugins["plugin-a"].manifest.version = "2.0.0"
+      })
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({ success: true })
+      expect(finalizeStagedPluginUpdate).toHaveBeenCalledTimes(1)
+      expect(discardStagedPluginUpdate).not.toHaveBeenCalled()
+    })
+
     it("refuses package mutation if the durable recovery obligation cannot be armed", async () => {
       backupModule.__beginRecoverySpy.mockImplementationOnce(() => {
         throw new Error("recovery record unavailable")
@@ -2055,6 +2085,74 @@ describe("PluginUpdater", () => {
   })
 
   describe("checkForUpdatesDetailed serialization & offline attribution (M03)", () => {
+    it("uses a single Dexie bulk read for the default origin resolver", async () => {
+      const db = getDb()
+      const bulk = jest.spyOn(db.pluginInstallOrigins, "bulkGet")
+      const ids = Array.from({ length: 60 }, (_, i) => "check-" + i)
+      mockGetStoreState.mockReturnValue({
+        plugins: Object.fromEntries(ids.map((id) => [id, storePlugin({ id, version: "1.0.0" })])),
+      } as never)
+      try {
+        const report = await new PluginUpdater().checkForUpdatesDetailed(ids)
+        expect(bulk).toHaveBeenCalledTimes(1)
+        expect(bulk).toHaveBeenCalledWith(ids)
+        expect(report.failedIds.size).toBe(0)
+        expect(report.uncheckableIds?.size).toBe(ids.length)
+      } finally {
+        bulk.mockRestore()
+      }
+    })
+
+    it("keeps a pending update through a failed check, then clears it for an authoritative 404", async () => {
+      await updater.checkForUpdatesDetailed(["plugin-a"])
+      cogniaGetPlugin.mockRejectedValueOnce(new Error("HTTP 503"))
+      const failure = await updater.checkForUpdatesDetailed(["plugin-a"])
+      expect(failure.checkedIds.size).toBe(0)
+      expect(failure.failedIds.has("plugin-a")).toBe(true)
+      expect(updater.getPendingUpdates()).toHaveLength(1)
+      cogniaGetPlugin.mockResolvedValueOnce(null)
+      const absent = await updater.checkForUpdatesDetailed(["plugin-a"])
+      expect(absent.missingIds.has("plugin-a")).toBe(true)
+      expect(updater.getPendingUpdates()).toHaveLength(0)
+    })
+
+    it("bounds concurrent origin reads and registry lookups and keeps partial results ordered", async () => {
+      const ids = Array.from({ length: 10 }, (_, i) => "id-" + i)
+      mockGetStoreState.mockReturnValue({
+        plugins: Object.fromEntries(ids.map((id) => [id, storePlugin({ id, version: "1.0.0" })])),
+      } as never)
+      let reads = 0,
+        lookups = 0,
+        peakReads = 0,
+        peakLookups = 0
+      const parallel = makeUpdater({
+        resolveInstallOrigin: async (id) => {
+          peakReads = Math.max(peakReads, ++reads)
+          await Promise.resolve()
+          reads--
+          if (id === "id-9") throw new Error("origin")
+          return testInstallOrigin(id)
+        },
+      })
+      cogniaGetPlugin.mockImplementation(async (id: string) => {
+        peakLookups = Math.max(peakLookups, ++lookups)
+        await Promise.resolve()
+        lookups--
+        if (id === "id-7") return null
+        if (id === "id-8") throw new Error("network")
+        return { latestVersion: "2.0.0" }
+      })
+      const report = await parallel.checkForUpdatesDetailed(ids)
+      for (const peak of [peakReads, peakLookups]) {
+        expect(peak).toBeGreaterThan(1)
+        expect(peak).toBeLessThanOrEqual(4)
+      }
+      expect(report.failedIds).toEqual(new Set(["id-8", "id-9"]))
+      expect(report.missingIds).toEqual(new Set(["id-7"]))
+      expect(report.updates.map((u) => u.pluginId)).toEqual(ids.slice(0, 7))
+      expect(cogniaGetPlugin).toHaveBeenCalledWith("id-0", { strict: true })
+    })
+
     it("serializes overlapping checks instead of returning [] and marks offline failures separately", async () => {
       mockGetStoreState.mockReturnValue({
         plugins: {

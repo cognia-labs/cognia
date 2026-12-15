@@ -96,6 +96,21 @@ function externalTargetOf(
   return { presetId, ...(configId ? { configId } : {}) }
 }
 
+/** A projected id is valid only for the owner that won registration. Both the
+ * permission check and execution must resolve the same definition. */
+async function registeredSubagent(id: string) {
+  const { getSubagentEntry } = await import("@/lib/plugin/registries/subagent-registry")
+  const separator = id.indexOf(":")
+  if (separator > 0) {
+    const local = getSubagentEntry(id.slice(separator + 1))
+    if (local?.pluginId === id.slice(0, separator)) return local
+  }
+  const exact = getSubagentEntry(id)
+  if (separator > 0 && exact?.pluginId && exact.pluginId !== id.slice(0, separator))
+    return undefined
+  return exact
+}
+
 /**
  * Where a dispatch of `idOrDef` would run: an external agent, or `undefined`
  * for an in-process subagent (or an id that names no registered subagent —
@@ -113,8 +128,7 @@ export async function resolveSubagentExternalTarget(
 ): Promise<SubagentExternalTarget | undefined> {
   let def: PluginSubagentDef | undefined
   if (typeof idOrDef === "string") {
-    const { getSubagent } = await import("@/lib/plugin/registries/subagent-registry")
-    def = getSubagent(idOrDef)
+    def = (await registeredSubagent(idOrDef))?.entry
   } else {
     def = idOrDef
   }
@@ -159,11 +173,10 @@ export async function dispatchSubagent(
   let def: PluginSubagentDef | undefined
   let thisId: string
   if (typeof idOrDef === "string") {
-    const [{ getSubagentEntry }, { resolvePluginSubagentPrompt }] = await Promise.all([
-      import("@/lib/plugin/registries/subagent-registry"),
+    const [registered, { resolvePluginSubagentPrompt }] = await Promise.all([
+      registeredSubagent(idOrDef),
       import("@/lib/prompts/plugin-subagent-prompts"),
     ])
-    const registered = getSubagentEntry(idOrDef)
     if (!registered) {
       throw new Error(`dispatchSubagent: subagent "${idOrDef}" is not registered`)
     }

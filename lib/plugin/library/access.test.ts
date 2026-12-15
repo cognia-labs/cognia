@@ -147,6 +147,24 @@ describe("library access", () => {
     )
   })
 
+  it("uses the activation realm for lookup and post-dispatch rechecks", () => {
+    plugins.consumer.manifest.requiresServices = { "workspace.backend": "*" }
+    const registry = new PluginServiceRegistry()
+    registry.beginProvider("library", 1, { "workspace.backend": "1.0.0" }, "project:p")
+    registry.publishProvider("library", 1)
+    const options = {
+      serviceRegistry: registry,
+      serviceRealm: { realmId: "session:s" as const, projectId: "p" },
+    }
+    expect(
+      resolveLibraryServiceProvider("consumer", "workspace.backend", options)?.providerId
+    ).toBe("library")
+    expect(
+      assertLibraryAccess("consumer", "library", { ...options, serviceId: "workspace.backend" })
+        .provider
+    ).toBe(plugins.library)
+  })
+
   it("authorizes service-interface library access via requiresServices or optionalServices", () => {
     delete plugins.consumer.manifest.dependencies
     plugins.consumer.manifest.requiresServices = { "formatter.markdown": "^1.0.0" }

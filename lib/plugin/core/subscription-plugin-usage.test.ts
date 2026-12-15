@@ -3,11 +3,33 @@ import { join } from "node:path"
 import type { PluginManifest } from "@cognia/plugin-sdk"
 import { descriptorToSource } from "@/lib/subscription/limits/descriptor/engine"
 import type { Account, LimitsSourceContext } from "@/types/subscription"
+import {
+  expandPluginSubscriptionProviders,
+  isDescriptorUsageDefinition,
+  isVolcengineUsageDefinition,
+  type SubscriptionDescriptorUsageDefinition,
+  type SubscriptionUsageDefinition,
+} from "@/types/subscription/provider-definition"
 import { OVERLAY_REGISTRY_CAPABILITIES } from "@/lib/plugin/contracts/capability-bridge-map"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { getAllProviders, getProviderConfig } from "@cognia/provider-types/provider"
 import { collectModelOptions } from "@/lib/ai/model-options"
 import { queryAccountLimits } from "@/lib/subscription/limits/runner"
+
+function expandedProviders(manifest: PluginManifest) {
+  return (manifest.subscriptionProviders ?? []).flatMap((entry) =>
+    expandPluginSubscriptionProviders(entry)
+  )
+}
+
+function requireDescriptorUsage(
+  usage: SubscriptionUsageDefinition | undefined
+): SubscriptionDescriptorUsageDefinition {
+  if (!isDescriptorUsageDefinition(usage)) {
+    throw new Error("Expected declarative GET usage descriptor")
+  }
+  return usage
+}
 
 // Only replace default I/O: integration queries inject their account and HTTP dependencies.
 jest.mock("@/lib/subscription/core/transport", () => ({
@@ -15,6 +37,7 @@ jest.mock("@/lib/subscription/core/transport", () => ({
   listPresets: jest.fn(),
   getProviderPreset: jest.fn(),
   authedRequest: jest.fn(),
+  volcengineUsage: jest.fn(),
 }))
 jest.mock("@/stores/account/account-store", () => ({
   useAccountStore: { getState: () => ({ unlockedAccountId: "local-account" }) },
@@ -28,8 +51,8 @@ describe("kimi plugin usage declaration", () => {
       readFileSync(join(__dirname, "../../../plugins/kimi-subscription/plugin.json"), "utf8")
     ) as PluginManifest
   test("declared usage resolves the matching region and extracts the documented quota", async () => {
-    for (const provider of readManifest().subscriptionProviders ?? []) {
-      const usage = provider.usage!
+    for (const provider of expandedProviders(readManifest())) {
+      const usage = requireDescriptorUsage(provider.usage)
       const source = descriptorToSource({
         id: provider.id,
         match: { providerKey: provider.id },
@@ -67,11 +90,11 @@ describe("kimi plugin usage declaration", () => {
   })
 
   test("Kimi aggregate accepts remaining counters without guessing a quota period", async () => {
-    const provider = readManifest().subscriptionProviders![0]
+    const provider = expandedProviders(readManifest())[0]
     const source = descriptorToSource({
       id: provider.id,
       match: { providerKey: provider.id },
-      ...provider.usage!,
+      ...requireDescriptorUsage(provider.usage),
     })
     const snapshot = await source.fetch({
       provider: "cognia-kimi-subscription:kimi-code",
@@ -99,8 +122,8 @@ describe("zhipu plugin usage declaration", () => {
       readFileSync(join(__dirname, "../../../plugins/zhipu-subscription/plugin.json"), "utf8")
     ) as PluginManifest
   test("declared usage resolves the matching region and extracts the documented quota", async () => {
-    for (const provider of readManifest().subscriptionProviders ?? []) {
-      const usage = provider.usage!
+    for (const provider of expandedProviders(readManifest())) {
+      const usage = requireDescriptorUsage(provider.usage)
       const source = descriptorToSource({
         id: provider.id,
         match: { providerKey: provider.id },
@@ -150,8 +173,8 @@ describe("minimax plugin usage declaration", () => {
       readFileSync(join(__dirname, "../../../plugins/minimax-subscription/plugin.json"), "utf8")
     ) as PluginManifest
   test("declared usage resolves the matching region and extracts the documented quota", async () => {
-    for (const provider of readManifest().subscriptionProviders ?? []) {
-      const usage = provider.usage!
+    for (const provider of expandedProviders(readManifest())) {
+      const usage = requireDescriptorUsage(provider.usage)
       const source = descriptorToSource({
         id: provider.id,
         match: { providerKey: provider.id },
@@ -199,21 +222,114 @@ describe("minimax plugin usage declaration", () => {
   })
 })
 
+describe("mimo plugin usage declaration", () => {
+  const readManifest = () =>
+    JSON.parse(
+      readFileSync(join(__dirname, "../../../plugins/mimo-subscription/plugin.json"), "utf8")
+    ) as PluginManifest
+  test("declared usage resolves all three regional clusters and extracts Token Plan credits", async () => {
+    for (const provider of expandedProviders(readManifest())) {
+      const usage = requireDescriptorUsage(provider.usage)
+      const source = descriptorToSource({
+        id: provider.id,
+        match: { providerKey: provider.id },
+        request: usage.request,
+        extract: usage.extract,
+      })
+      let requestedUrl = ""
+      let requestedHeaders: Record<string, string> | undefined
+      const context: LimitsSourceContext = {
+        provider: "cognia-mimo-subscription:" + provider.id,
+        accountId: "account",
+        accountLabel: "Account",
+        providerKey: provider.id,
+        token: "tp-test-key",
+        baseUrl: usage.baseUrl ?? provider.baseUrl,
+        now: Date.parse("2026-10-18T12:00:00Z"),
+        authedGet: async (url, headers) => {
+          requestedUrl = url
+          requestedHeaders = headers
+          return JSON.stringify({
+            object: "token_plan",
+            plan_code: "pro",
+            period: { start_at: "2026-09-18 13:00:00", end_at: "2026-10-18 13:00:00" },
+            quota: {
+              total_credits: 38_000_000_000,
+              used_credits: 9_500_000_000,
+              remaining_credits: 28_500_000_000,
+            },
+            auto_renew: true,
+            claw_enabled: false,
+          })
+        },
+      }
+      const snapshot = await source.fetch(context)
+      const expectedOrigin = provider.id.includes("-sgp")
+        ? "https://token-plan-sgp.xiaomimimo.com"
+        : provider.id.includes("-ams")
+          ? "https://token-plan-ams.xiaomimimo.com"
+          : "https://token-plan-cn.xiaomimimo.com"
+      expect(requestedUrl).toBe(`${expectedOrigin}/v1/platform/token_plan`)
+      expect(requestedHeaders?.Authorization).toBe("Bearer tp-test-key")
+      expect(snapshot?.meters.map((meter) => meter.id)).toEqual(["plan"])
+      expect(snapshot?.meters[0]).toMatchObject({
+        id: "plan",
+        labelKey: "subscription.limits.meter.plan",
+        usedPct: 25,
+        resetAt: 1792328400000,
+      })
+    }
+  })
+
+  test("MiMo Token Plan falls back to remaining_credits when used_credits is omitted", async () => {
+    const provider = expandedProviders(readManifest())[0]
+    const source = descriptorToSource({
+      id: provider.id,
+      match: { providerKey: provider.id },
+      ...requireDescriptorUsage(provider.usage),
+    })
+    const snapshot = await source.fetch({
+      provider: "cognia-mimo-subscription:mimo-token-plan-cn",
+      accountId: "account",
+      accountLabel: "Account",
+      token: "tp-test-key",
+      baseUrl: provider.baseUrl,
+      now: 0,
+      authedGet: async () =>
+        JSON.stringify({
+          object: "token_plan",
+          period: { end_at: "2026-10-18 13:00:00" },
+          quota: { total_credits: 100, remaining_credits: 40 },
+        }),
+    })
+    expect(snapshot?.meters[0]).toMatchObject({
+      id: "plan",
+      labelKey: "subscription.limits.meter.plan",
+      usedPct: 60,
+      resetAt: 1792328400000,
+    })
+  })
+})
+
 const subscriptionBridge = OVERLAY_REGISTRY_CAPABILITIES["subscription-provider"]
 const pluginCases = [
   {
     vendor: "kimi",
+    brandId: "kimi",
     paygIds: ["moonshot"],
     usagePath: "/coding/v1/usages",
-    usageOrigins: ["https://api.kimi.com", "https://api.kimi.ai"],
+    usageOriginFor: (entryId: string) =>
+      entryId.endsWith("-intl") ? "https://api.kimi.ai" : "https://api.kimi.com",
     fixture: { usage: { limit: "100", used: "25", resetTime: "2026-10-18T13:00:00Z" } },
     expectedMeters: [{ id: "plan", usedPct: 25, resetAt: 1792328400000 }],
   },
   {
     vendor: "zhipu",
+    brandId: "zhipu",
     paygIds: ["zhipu", "glm4"],
     usagePath: "/api/monitor/usage/quota/limit",
-    usageOrigins: ["https://open.bigmodel.cn", "https://api.z.ai"],
+    usageOriginFor: (entryId: string) =>
+      entryId.endsWith("-intl") ? "https://api.z.ai" : "https://open.bigmodel.cn",
     fixture: {
       data: {
         limits: [
@@ -229,9 +345,11 @@ const pluginCases = [
   },
   {
     vendor: "minimax",
+    brandId: "minimax",
     paygIds: ["minimax"],
     usagePath: "/v1/token_plan/remains",
-    usageOrigins: ["https://www.minimax.cn", "https://www.minimax.io"],
+    usageOriginFor: (entryId: string) =>
+      entryId.endsWith("-intl") ? "https://www.minimax.io" : "https://www.minimax.cn",
     fixture: {
       model_remains: [
         { model_name: "video", current_interval_remaining_percent: 5 },
@@ -249,11 +367,36 @@ const pluginCases = [
       { id: "weekly", usedPct: 20, resetAt: 1792328400000 },
     ],
   },
+  {
+    vendor: "mimo",
+    brandId: "xiaomi-mimo",
+    paygIds: ["xiaomi-mimo", "xiaomi-mimo-anthropic"],
+    usagePath: "/v1/platform/token_plan",
+    usageOriginFor: (entryId: string) =>
+      entryId.includes("-sgp")
+        ? "https://token-plan-sgp.xiaomimimo.com"
+        : entryId.includes("-ams")
+          ? "https://token-plan-ams.xiaomimimo.com"
+          : "https://token-plan-cn.xiaomimimo.com",
+    fixture: {
+      object: "token_plan",
+      plan_code: "pro",
+      period: { start_at: "2026-09-18 13:00:00", end_at: "2026-10-18 13:00:00" },
+      quota: {
+        total_credits: 38_000_000_000,
+        used_credits: 9_500_000_000,
+        remaining_credits: 28_500_000_000,
+      },
+      auto_renew: true,
+      claw_enabled: false,
+    },
+    expectedMeters: [{ id: "plan", usedPct: 25, resetAt: 1792328400000 }],
+  },
 ]
 
 describe.each(pluginCases)(
   "$vendor plugin host integration",
-  ({ vendor, paygIds, fixture, usageOrigins, usagePath, expectedMeters }) => {
+  ({ vendor, brandId, paygIds, fixture, usageOriginFor, usagePath, expectedMeters }) => {
     const pluginId = "cognia-" + vendor + "-subscription"
     const readActualManifest = () =>
       JSON.parse(
@@ -266,7 +409,8 @@ describe.each(pluginCases)(
 
     test("bridge registration reaches account setup and model selectors without changing PAYG providers", () => {
       const manifest = readActualManifest()
-      const entries = manifest.subscriptionProviders!
+      const rawEntries = manifest.subscriptionProviders!
+      const entries = expandedProviders(manifest)
       const paygBefore = Object.fromEntries(
         paygIds.map((id) => [id, JSON.parse(JSON.stringify(getProviderConfig(id)))])
       )
@@ -277,7 +421,7 @@ describe.each(pluginCases)(
           return [providerId, { providerId, enabled: true, defaultModel: "" }]
         })
       )
-      for (const entry of entries) subscriptionBridge.registerEntry({ ...entry }, { pluginId })
+      for (const entry of rawEntries) subscriptionBridge.registerEntry({ ...entry }, { pluginId })
       const catalog = getAllProviders()
       const options = collectModelOptions(settings, [], new Set())
       for (const entry of entries) {
@@ -289,7 +433,7 @@ describe.each(pluginCases)(
           source: "plugin",
           pluginId,
           billingMode: "subscription",
-          brandId: vendor,
+          brandId,
           authMode: "api-key",
           relatedProviderIds: paygIds,
           usage: entry.usage,
@@ -330,7 +474,7 @@ describe.each(pluginCases)(
         const manifest = readActualManifest()
         for (const entry of manifest.subscriptionProviders!)
           subscriptionBridge.registerEntry({ ...entry }, { pluginId })
-        for (const entry of manifest.subscriptionProviders!) {
+        for (const entry of expandedProviders(manifest)) {
           const providerId = pluginId + ":" + entry.id
           const account: Account = {
             id: "plan-account",
@@ -375,13 +519,10 @@ describe.each(pluginCases)(
           expect(listPresets).not.toHaveBeenCalled()
           expect(getProviderPreset).not.toHaveBeenCalled()
           expect(authedGet).toHaveBeenCalledTimes(1)
-          expect(authedGet).toHaveBeenCalledWith(
-            usageOrigins[entry.id.endsWith("-intl") ? 1 : 0] + usagePath,
-            {
-              Accept: "application/json",
-              Authorization: vendor === "zhipu" ? "subscription-key" : "Bearer subscription-key",
-            }
-          )
+          expect(authedGet).toHaveBeenCalledWith(usageOriginFor(entry.id) + usagePath, {
+            Accept: "application/json",
+            Authorization: vendor === "zhipu" ? "subscription-key" : "Bearer subscription-key",
+          })
           expect(result).toMatchObject({
             provider: providerId,
             accountId: account.id,
@@ -394,7 +535,7 @@ describe.each(pluginCases)(
         const authedGet = jest.fn(async () => JSON.stringify(fixture))
         expect(
           await queryAccountLimits(
-            pluginId + ":" + manifest.subscriptionProviders![0].id,
+            pluginId + ":" + expandedProviders(manifest)[0].id,
             "plan-account",
             { authedGet, getLocalAccountId: () => "local-account" }
           )
@@ -404,3 +545,152 @@ describe.each(pluginCases)(
     )
   }
 )
+
+describe("volcengine plugin host integration", () => {
+  const pluginId = "cognia-volcengine-subscription"
+  const paygIds = ["volcengine", "doubao"]
+  const readActualManifest = () =>
+    JSON.parse(
+      readFileSync(join(__dirname, "../../../plugins/volcengine-subscription/plugin.json"), "utf8")
+    ) as PluginManifest
+
+  afterEach(() => subscriptionBridge.unregisterAllByPlugin(pluginId))
+
+  test("registers all plan entries into account/model registries without altering PAYG providers", () => {
+    const manifest = readActualManifest()
+    const rawEntries = manifest.subscriptionProviders!
+    const entries = expandedProviders(manifest)
+    const paygBefore = Object.fromEntries(
+      paygIds.map((id) => [id, JSON.parse(JSON.stringify(getProviderConfig(id)))])
+    )
+    const settings = Object.fromEntries(
+      entries.map((entry) => {
+        const providerId = pluginId + ":" + entry.id
+        expect(getSubscriptionProvider(providerId)).toBeUndefined()
+        return [providerId, { providerId, enabled: true, defaultModel: "" }]
+      })
+    )
+    for (const entry of rawEntries) subscriptionBridge.registerEntry({ ...entry }, { pluginId })
+    const catalog = getAllProviders()
+    const options = collectModelOptions(settings, [], new Set())
+
+    for (const entry of entries) {
+      const providerId = pluginId + ":" + entry.id
+      const modelIds = entry.models.map((model) => (typeof model === "string" ? model : model.id))
+      const definition = getSubscriptionProvider(providerId)!
+      expect(definition).toMatchObject({
+        id: providerId,
+        source: "plugin",
+        pluginId,
+        billingMode: "subscription",
+        ...(entry.id.startsWith("byteplus-")
+          ? { icon: "assets/byteplus.svg" }
+          : { brandId: "volcengine", icon: "assets/icon.png" }),
+        authMode: "api-key",
+        relatedProviderIds: paygIds,
+        usage: entry.usage,
+      })
+      expect(isVolcengineUsageDefinition(definition.usage)).toBe(true)
+      expect(catalog[providerId]).toMatchObject({
+        id: providerId,
+        protocol: entry.protocol,
+        defaultBaseURL: entry.baseUrl,
+        defaultModel: modelIds[0],
+      })
+      expect(
+        options.filter((option) => option.providerId === providerId).map((option) => option.modelId)
+      ).toEqual(modelIds)
+    }
+
+    for (const id of paygIds) expect(getProviderConfig(id)).toEqual(paygBefore[id])
+    expect(subscriptionBridge.unregisterAllByPlugin(pluginId)).toBe(entries.length)
+    for (const entry of entries) {
+      const providerId = pluginId + ":" + entry.id
+      expect(getSubscriptionProvider(providerId)).toBeUndefined()
+      expect(getAllProviders()[providerId]).toBeUndefined()
+    }
+    for (const id of paygIds) expect(getProviderConfig(id)).toEqual(paygBefore[id])
+  })
+
+  test("routes quota queries through the host SigV4 adapter with explicit product and vault credentials", async () => {
+    const manifest = readActualManifest()
+    for (const entry of manifest.subscriptionProviders!) {
+      subscriptionBridge.registerEntry({ ...entry }, { pluginId })
+    }
+
+    for (const entry of expandedProviders(manifest)) {
+      const providerId = pluginId + ":" + entry.id
+      if (!isVolcengineUsageDefinition(entry.usage)) throw new Error("Expected volcengine adapter")
+      const isTeam = entry.usage.product === "agent-plan-team"
+      const account: Account = {
+        id: "volc-account",
+        label: "My Ark Plan",
+        createdAtMs: 0,
+        lastUsedAtMs: 0,
+        presetId: "legacy-preset",
+        credential: {
+          provider: "api-key",
+          providerId,
+          accessToken: "ark-inference-key",
+          storedAtMs: 0,
+          baseUrl: "https://legacy-relay.example/v3",
+          usageCredentials: {
+            accessKeyId: "AK-VAULT",
+            secretAccessKey: "SK-VAULT",
+            ...(isTeam ? { seatId: "seat-42" } : {}),
+          },
+        },
+      }
+      const listPresets = jest.fn(async () => [])
+      const getProviderPreset = jest.fn(async () => null)
+      const volcengineUsage = jest.fn(async () => ({
+        ok: true,
+        plan: isTeam ? "Agent Plan Team Max" : "Agent Plan Large",
+        auth_error: false,
+        tiers: [
+          {
+            name: "session",
+            utilization: 30,
+            resets_at: "2026-10-18T17:00:00.000Z",
+            used: 300,
+            quota: 1000,
+            unit: "AFP",
+          },
+        ],
+      }))
+      const result = await queryAccountLimits(providerId, account.id, {
+        getAccount: async () => account,
+        listPresets,
+        getProviderPreset,
+        volcengineUsage,
+        getLocalAccountId: () => "local-account",
+        now: () => Date.parse("2026-10-18T12:00:00Z"),
+      })
+      expect(listPresets).not.toHaveBeenCalled()
+      expect(getProviderPreset).not.toHaveBeenCalled()
+      expect(volcengineUsage).toHaveBeenCalledWith(
+        "AK-VAULT",
+        "SK-VAULT",
+        entry.protocol === "anthropic" ? `${entry.baseUrl}/v1` : entry.baseUrl,
+        {
+          product: entry.usage.product,
+          ...(isTeam ? { seatId: "seat-42" } : {}),
+        }
+      )
+      expect(result).toMatchObject({
+        provider: providerId,
+        sourceId: "volcengine",
+        accountId: account.id,
+        accountLabel: account.label,
+        notice: isTeam ? "Agent Plan Team Max" : "Agent Plan Large",
+      })
+      expect(result?.meters[0]).toMatchObject({
+        id: "session",
+        usedPct: 30,
+        used: 300,
+        total: 1000,
+        unit: "AFP",
+      })
+    }
+  })
+})

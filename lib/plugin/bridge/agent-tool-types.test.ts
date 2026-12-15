@@ -10,7 +10,8 @@ describe("plugin-tool exec wire types", () => {
       type: "plugin_tool_exec",
       sessionId: "s",
       toolUseId: "t",
-      name: "tool",
+      planCallId: "provider-call",
+      name: "create_plan",
       args: {},
     }
     const response: PluginToolExecResponse = {
@@ -21,6 +22,8 @@ describe("plugin-tool exec wire types", () => {
     }
     expect(request.type).toBe("plugin_tool_exec")
     expect(response.type).toBe("plugin_tool_response")
+    expect(response.toolUseId).toBe("t")
+    expect(response.toolUseId).not.toBe(request.planCallId)
   })
 
   it("lets a resolver report an unknown tool and omit plugin config", async () => {

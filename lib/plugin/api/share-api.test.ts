@@ -2,7 +2,7 @@
  * Tests for the Share Plugin API (`ctx.share`).
  */
 
-import { createShareAPI } from "./share-api"
+import { __resetShareApiOwnershipForTesting, createShareAPI } from "./share-api"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { assertPersonalSink } from "@/lib/execution/personal-sink"
@@ -46,6 +46,7 @@ describe("createShareAPI", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    __resetShareApiOwnershipForTesting()
     resetPermissionGuard()
     guard = getPermissionGuard({ confirmDangerousByDefault: false })
   })
@@ -57,25 +58,37 @@ describe("createShareAPI", () => {
       expect(() => api.list()).toThrow(PermissionError)
     })
 
-    it("create needs share:create (read alone insufficient)", () => {
-      guard.registerPlugin(PLUGIN, ["share:read"])
+    it("create needs share:create (read alone insufficient)", async () => {
+      guard.registerPlugin(PLUGIN, ["share:read", "share:create"])
       const api = createShareAPI(PLUGIN)
+      await api.create({ payload: { kind: "chat-md" } } as never)
+      guard.revoke(PLUGIN, "share:create")
       expect(() => api.getStats("c1")).not.toThrow()
       expect(() => api.create({} as never)).toThrow(PermissionError)
-      expect(createShareLink).not.toHaveBeenCalled()
+      expect(createShareLink).toHaveBeenCalledTimes(1)
     })
   })
 
   describe("reads", () => {
-    beforeEach(() => guard.registerPlugin(PLUGIN, ["share:read"]))
+    beforeEach(() => guard.registerPlugin(PLUGIN, ["share:read", "share:create"]))
 
-    it("list / getByCode / getStats forward", async () => {
+    it("list / getByCode / getStats forward only for shares owned by this plugin", async () => {
       const api = createShareAPI(PLUGIN)
+      await api.create({ payload: { kind: "chat-md" } } as never)
       expect(await api.list({ includeRevoked: true })).toHaveLength(1)
       expect(listSharedLinks).toHaveBeenCalledWith({ includeRevoked: true })
       expect(await api.getByCode("c1")).toEqual({ code: "c1" })
       expect(await api.getByCode("miss")).toBeNull()
       expect(await api.getStats("c1")).toEqual({ viewCount: 3, revoked: false })
+
+      // Another plugin cannot read, list, revoke, or delete PLUGIN's share link.
+      guard.registerPlugin("other-plugin", ["share:read", "share:create"])
+      const intruder = createShareAPI("other-plugin")
+      expect(await intruder.list()).toEqual([])
+      expect(await intruder.getByCode("c1")).toBeNull()
+      await expect(intruder.getStats("c1")).rejects.toThrow(/not owned/)
+      await expect(intruder.revoke("c1")).rejects.toThrow(/not owned/)
+      await expect(intruder.delete("c1")).rejects.toThrow(/not owned/)
     })
   })
 
@@ -99,6 +112,33 @@ describe("createShareAPI", () => {
       expect(deleteSharedLink).toHaveBeenCalledWith("c1")
     })
 
+    it("persists ownership via ownerScope across simulated app restarts", async () => {
+      const api = createShareAPI(PLUGIN)
+      await api.create({ payload: { kind: "chat-md" } } as never)
+      expect(createShareLink).toHaveBeenCalledWith(
+        expect.objectContaining({ ownerScope: `plugin:${PLUGIN}` }),
+        undefined,
+        expect.any(Object)
+      )
+
+      // Simulate restart by wiping in-memory map while Dexie row retains ownerScope.
+      __resetShareApiOwnershipForTesting()
+      getSharedLinkByCode.mockResolvedValueOnce({
+        code: "c1",
+        ownerScope: `plugin:${PLUGIN}`,
+      } as never)
+      await expect(api.revoke("c1")).resolves.toBeUndefined()
+
+      // Another plugin cannot revoke a share whose persisted ownerScope belongs to PLUGIN.
+      guard.registerPlugin("other-plugin", ["share:read", "share:create"])
+      const other = createShareAPI("other-plugin")
+      getSharedLinkByCode.mockResolvedValueOnce({
+        code: "c1",
+        ownerScope: `plugin:${PLUGIN}`,
+      } as never)
+      await expect(other.revoke("c1")).rejects.toThrow(/not owned/)
+    })
+
     it("withholds before publishing and obtains execution only from Host invocation state", async () => {
       jest.mocked(assertPersonalSink).mockRejectedValueOnce(new Error("personal content withheld"))
       const api = createShareAPI(PLUGIN)
@@ -115,6 +155,7 @@ it("S2 share callbacks deny marked revoke/stats and preserve clear requests", as
   const { withPluginExecutionContext, beginPluginEgressInstance } =
     await import("@/lib/plugin/core/invocation-identity")
   beginPluginEgressInstance(PLUGIN)
+  __resetShareApiOwnershipForTesting()
   resetPermissionGuard()
   getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin(PLUGIN, [
     "share:read",
@@ -122,6 +163,7 @@ it("S2 share callbacks deny marked revoke/stats and preserve clear requests", as
   ])
   jest.mocked(pluginExecutionContext).mockReturnValue({})
   const api = createShareAPI(PLUGIN)
+  await api.create({ payload: { kind: "chat-md" } } as never)
   await expect(api.getStats("c1")).resolves.toMatchObject({ viewCount: 3 })
   const before = getShareStats.mock.calls.length
   await withPluginExecutionContext(PLUGIN, { personalEgressBlocked: true }, async () => {

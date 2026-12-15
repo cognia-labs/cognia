@@ -1,6 +1,7 @@
 import type { Plugin, PluginManifest, PluginPermission } from "@/types/plugin"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { satisfiesConstraint } from "../package/dependency-resolver"
+import type { PluginRealmContext } from "../core/realm"
 import { pluginServiceRegistry, type PluginServiceRegistry } from "../core/service-registry"
 import { pluginRuntimeAccountAvailable } from "../security/account-runtime-gate"
 import { getPermissionGuard } from "../security/permission-guard"
@@ -30,6 +31,7 @@ export interface LibraryAccessOptions {
    */
   serviceId?: string
   serviceRegistry?: PluginServiceRegistry
+  serviceRealm?: PluginRealmContext
 }
 
 export function supportsPluginLibraries(manifest: PluginManifest): boolean {
@@ -47,6 +49,16 @@ function readDeclaredRange(
   return record && Object.hasOwn(record, key) ? record[key] : undefined
 }
 
+export function declaredServiceRange(
+  manifest: PluginManifest,
+  serviceId: string
+): string | undefined {
+  return (
+    readDeclaredRange(manifest.requiresServices, serviceId) ??
+    readDeclaredRange(manifest.optionalServices, serviceId)
+  )
+}
+
 /**
  * Resolve the active provider plugin for a declared required or optional service.
  * Returns `undefined` when the service is currently unavailable and `allowMissing` is true.
@@ -56,6 +68,7 @@ export function resolveLibraryServiceProvider(
   serviceId: string,
   options: {
     serviceRegistry?: PluginServiceRegistry
+    serviceRealm?: PluginRealmContext
     allowMissing?: boolean
   } = {}
 ): { providerId: string; serviceVersion: string } | undefined {
@@ -65,9 +78,7 @@ export function resolveLibraryServiceProvider(
     if (options.allowMissing) return undefined
     throw new PluginLibraryError("unavailable", "Calling plugin is unavailable")
   }
-  const requiredRange = readDeclaredRange(caller.manifest.requiresServices, serviceId)
-  const optionalRange = readDeclaredRange(caller.manifest.optionalServices, serviceId)
-  const range = requiredRange ?? optionalRange
+  const range = declaredServiceRange(caller.manifest, serviceId)
   if (!range) {
     throw new PluginLibraryError(
       "dependency",
@@ -75,7 +86,7 @@ export function resolveLibraryServiceProvider(
     )
   }
   const registry = options.serviceRegistry ?? pluginServiceRegistry
-  const record = registry.getProvider(serviceId, "global", range)
+  const record = registry.getProvider(serviceId, options.serviceRealm, range)
   if (!record || record.hostProviderId) {
     if (options.allowMissing) return undefined
     throw new PluginLibraryError(
@@ -106,11 +117,11 @@ export function assertLibraryAccess(
   }
   if (callerId !== providerId) {
     if (options.serviceId) {
-      const requiredRange = readDeclaredRange(caller.manifest.requiresServices, options.serviceId)
-      const optionalRange = readDeclaredRange(caller.manifest.optionalServices, options.serviceId)
-      const range = requiredRange ?? optionalRange
+      const range = declaredServiceRange(caller.manifest, options.serviceId)
       const registry = options.serviceRegistry ?? pluginServiceRegistry
-      const record = range ? registry.getProvider(options.serviceId, "global", range) : undefined
+      const record = range
+        ? registry.getProvider(options.serviceId, options.serviceRealm, range)
+        : undefined
       if (
         !range ||
         !record ||

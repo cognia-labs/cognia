@@ -3,6 +3,7 @@ import { __makeCapabilitiesForTesting, createCapabilitiesAPI } from "./capabilit
 describe("createCapabilitiesAPI", () => {
   it("returns a fully-populated structural object", () => {
     const caps = createCapabilitiesAPI()
+    expect(caps.shellSpawn).toBe(false)
     expect(typeof caps.tauri).toBe("boolean")
     expect(typeof caps.mobile).toBe("boolean")
     expect(typeof caps.web).toBe("boolean")
@@ -27,4 +28,19 @@ describe("createCapabilitiesAPI", () => {
     expect(caps.tauri).toBe(true)
     expect(caps.mobile).toBe(false)
   })
+})
+
+it("reports shellSpawn only when the host advertised a managed backend", () => {
+  expect(createCapabilitiesAPI({ shellSpawn: true }).shellSpawn).toBe(true)
+})
+
+it("exposes live enumerable getters so dynamic host transitions reflect immediately", () => {
+  const caps = createCapabilitiesAPI()
+  const desc = Object.getOwnPropertyDescriptor(caps, "secretsBackend")
+  expect(typeof desc?.get).toBe("function")
+  expect(desc?.enumerable).toBe(true)
+  // Spread / destructuring stays supported for existing callers.
+  const copy = { ...caps }
+  expect(copy.platform).toBe(caps.platform)
+  expect(copy.secretsBackend).toBe(caps.secretsBackend)
 })

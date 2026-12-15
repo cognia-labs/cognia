@@ -21,6 +21,7 @@ import { getPlanRuntime } from "@/lib/agent/plan/runtime"
 import { buildPlanRepairClient } from "@/lib/agent/plan/repair-client"
 import { getPlan, listAllPlans, listPlanEvents, listPlansBySession } from "@/lib/db/plans"
 import { getSession } from "@/lib/db/sessions"
+import { getSettings } from "@/lib/db/settings"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
@@ -75,9 +76,13 @@ export function createPlanAPI(pluginId: string): PluginPlanAPI {
       const plan = await getPlan(planId)
       if (!plan) return null
       const session = await getSession(plan.sessionId)
+      // Headless / CLI hosts do not hydrate the renderer settings store;
+      // fall back to loading persisted AppSettings directly from Dexie.
+      const appSettings =
+        useSettingsStore.getState?.()?.settings ?? (await getSettings().catch(() => null))
       const client = buildRendererLlmClient({
         session,
-        appSettings: useSettingsStore.getState().settings,
+        appSettings,
         featureId: "plan-refine",
       })
       if (!client) throw new NoPlannerModelError()

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
+import { getPluginApiMethodContract } from "./interface-catalog"
 import { REPO_ROOT } from "./contract-path-audit"
 import { PLUGIN_CAPABILITY_CONTRACTS, getPluginCapabilityContract } from "./plugin-capabilities"
 import { OVERLAY_REGISTRY_CAPABILITY_KEYS } from "./capability-bridge-map"
@@ -123,12 +124,26 @@ describe("reverse SDK parity (W6.8)", () => {
     "define-workspace-backend.ts",
   ])
 
-  it("every define-* helper is bound by a capability contract", () => {
+  // Imperative registrations have a catalog method without a manifest capability.
+  const methodHelpers = [
+    ["remoteDesktop.registerProvider", "define-remote-desktop-provider.ts"],
+  ] as const
+
+  it.each(methodHelpers)("binds %s to its public SDK export", (id, file) => {
+    expect(getPluginApiMethodContract(id)?.id).toBe(id)
+    const sdk = join(REPO_ROOT, "packages/plugin-sdk/src")
+    const symbol = kebabToCamel(file.slice(0, -3))
+    expect(readFileSync(join(sdk, "define", file), "utf8")).toContain(symbol)
+    expect(readFileSync(join(sdk, "index.ts"), "utf8")).toContain(symbol)
+  })
+
+  it("every define-* helper is bound by a capability or catalog method", () => {
     const bound = new Set(
       PLUGIN_CAPABILITY_CONTRACTS.flatMap((c) => c.typescriptSdk).map((rel) =>
         rel.replace(/\\/g, "/").split("/").pop()
       )
     )
+    for (const [, file] of methodHelpers) bound.add(file)
     const orphans = defineFiles.filter((f) => !bound.has(f) && !KNOWN_UNBOUND_DEFINE_HELPERS.has(f))
     expect(orphans).toEqual([])
   })

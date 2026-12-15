@@ -22,14 +22,36 @@ export type { PluginSandboxAPI } from "@cognia/plugin-contract/lib/plugin/api/sa
  * signatures stay synchronous (`registerMicrovmAdapter` returns its disposer
  * inline, `clampRequest` returns the clamped request).
  */
+/** Track the owning plugin of the process-global MicroVM adapter to prevent cross-plugin clobbering. */
+let microvmAdapterOwner: string | null = null
+let microvmAdapterRef: unknown = null
+
+/** Test-only reset for MicroVM adapter ownership. */
+export function __resetSandboxAdapterOwnerForTesting(): void {
+  microvmAdapterOwner = null
+  microvmAdapterRef = null
+  setMicrovmExec(null)
+}
+
 export function createSandboxAPI(pluginId: string): PluginSandboxAPI {
   const egressContext = pluginEgressContextResolver(pluginId)
   const api: PluginSandboxAPI = {
     hostFallbackRuntimeRef: HOST_FALLBACK_RUNTIME_REF,
     registerMicrovmAdapter: (adapter) => {
+      if (microvmAdapterOwner && microvmAdapterOwner !== pluginId) {
+        throw new Error(
+          `Plugin "${pluginId}" cannot overwrite MicroVM adapter owned by "${microvmAdapterOwner}"`
+        )
+      }
+      microvmAdapterOwner = pluginId
+      microvmAdapterRef = adapter
       setMicrovmExec(adapter)
       return () => {
-        if (getMicrovmExec() === adapter) setMicrovmExec(null)
+        if (microvmAdapterOwner === pluginId && microvmAdapterRef === adapter) {
+          microvmAdapterOwner = null
+          microvmAdapterRef = null
+          if (getMicrovmExec() === adapter) setMicrovmExec(null)
+        }
       }
     },
     activeRefForSession: (sessionId) => sandboxSessionRuntime.activeRefForSession(sessionId),

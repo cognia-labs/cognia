@@ -35,6 +35,9 @@ it("delivers real registry changes with ownership and stops after cleanup", asyn
   await Promise.resolve()
   unregisterNodeExecutor("ai.prompt", 1)
   await Promise.resolve()
+  expect(dispatch.dispatchWorkflowNodeUnregister).not.toHaveBeenCalled()
+  unregisterNodeExecutor("ai.prompt", 2)
+  await Promise.resolve()
   expect(dispatch.dispatchWorkflowNodeRegister).toHaveBeenCalledWith({
     kind: "ai.prompt",
     typeVersion: 2,

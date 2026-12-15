@@ -342,16 +342,15 @@ describe("AI Provider API", () => {
       api.registerProvider(provider)
 
       const models = api.getAvailableModels()
-      expect(models.length).toBe(2)
-      expect(models[0].id).toBe("model-a")
-      expect(models[1].id).toBe("model-b")
+      expect(models.map((m) => m.id)).toEqual(expect.arrayContaining(["model-a", "model-b"]))
     })
 
-    it("should return empty array when no providers registered", () => {
+    it("should return host-configured models even when no custom plugin providers are registered", () => {
       const api = createAIProviderAPI(testPluginId)
 
       const models = api.getAvailableModels()
-      expect(models).toEqual([])
+      expect(Array.isArray(models)).toBe(true)
+      expect(models.length).toBeGreaterThan(0)
     })
   })
 
@@ -617,14 +616,22 @@ describe("AI Provider API", () => {
       )
     })
 
-    it("should use custom provider embedding function when available", async () => {
+    it("should route embed to custom provider only when requested model matches and not hijack host embeddings", async () => {
       const api = createAIProviderAPI(testPluginId)
 
       const provider: AIProviderDefinition = {
         id: "embed-provider",
         name: "Embed Provider",
         description: "Embed provider description",
-        models: [],
+        models: [
+          {
+            id: "custom-embed-v1",
+            name: "Custom Embed",
+            provider: "embed-provider",
+            contextLength: 2048,
+            capabilities: ["embed"],
+          },
+        ],
         chat: async function* () {
           yield { content: "test" }
         },
@@ -635,11 +642,21 @@ describe("AI Provider API", () => {
 
       api.registerProvider(provider)
 
-      const result = await api.embed(["text1", "text2"])
-
-      expect(result.length).toBe(2)
-      expect(result[0]).toEqual([0.1, 0.2, 0.3])
+      // Matching model routes to custom provider without hitting host embeddings.
+      const customResult = await api.embed(["text1", "text2"], { model: "custom-embed-v1" })
+      expect(customResult).toEqual([
+        [0.1, 0.2, 0.3],
+        [0.1, 0.2, 0.3],
+      ])
       expect(mockGenerateEmbeddings).not.toHaveBeenCalled()
+
+      // Unspecified model must NOT be hijacked by the custom provider.
+      const hostResult = await api.embed(["text1", "text2"])
+      expect(hostResult).toEqual([
+        [0.1, 0.2, 0.3],
+        [0.4, 0.5, 0.6],
+      ])
+      expect(mockGenerateEmbeddings).toHaveBeenCalledTimes(1)
     })
 
     it("uses the canonical Bedrock embedding adapter for default-chain credentials", async () => {

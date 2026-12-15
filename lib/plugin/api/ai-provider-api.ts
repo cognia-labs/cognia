@@ -24,10 +24,13 @@ import { createApiGuardedAPI } from "./api-permission-gate"
 import { assertNoLeakingPii } from "./plugin-pii-gate"
 import { refreshAllPackWarnings } from "@/lib/plugin/registries/character-pack-registry"
 import {
+  getProviderDefinition,
+  listProviderDefinitions,
   registerProviderDefinition,
   unregisterProvider,
   type ProviderProtocol,
 } from "@cognia/provider-core/providers/provider-loader"
+import { getAllProviders } from "@cognia/provider-types/provider"
 import {
   registerProtocolAdapter,
   registerCodeAdapterExecutor,
@@ -40,6 +43,18 @@ import type {
   CodeProtocolAdapterFactory,
 } from "@/types/plugin/plugin-protocol-adapter"
 
+function toPluginAIModel(
+  providerId: string,
+  model: { id: string; name?: string; contextLength?: number }
+): AIModel {
+  return {
+    id: model.id,
+    name: model.name ?? model.id,
+    provider: providerId,
+    contextLength: model.contextLength ?? 0,
+    capabilities: [],
+  }
+}
 // Registry for custom AI providers
 const customProviders = new Map<string, AIProviderDefinition>()
 
@@ -226,20 +241,56 @@ export function createAIProviderAPI(pluginId: string): PluginAIProviderAPI {
 
     getAvailableModels: (): AIModel[] => {
       const models: AIModel[] = []
-
-      // Add models from custom providers
-      for (const provider of customProviders.values()) {
-        models.push(...provider.models)
+      const seen = new Set<string>()
+      const addModel = (model: AIModel) => {
+        const key = `${model.provider}:${model.id}`
+        if (seen.has(key)) return
+        seen.add(key)
+        models.push(model)
       }
 
-      // Built-in models would be added here from settings
-      // For now, return custom provider models only
+      // 1. Plugin-registered custom providers
+      for (const provider of customProviders.values()) {
+        for (const model of provider.models) addModel(model)
+      }
+
+      // 2. Host registered provider definitions (built-in + dynamic)
+      try {
+        for (const def of listProviderDefinitions()) {
+          for (const model of def.models ?? []) addModel(toPluginAIModel(def.id, model))
+        }
+      } catch {
+        // Provider loader optional in minimal unit-test environments.
+      }
+
+      // 3. Canonical built-in & dynamic provider catalog (`@cognia/provider-types`)
+      try {
+        for (const [providerId, cfg] of Object.entries(getAllProviders())) {
+          for (const model of cfg.models ?? []) addModel(toPluginAIModel(providerId, model))
+        }
+      } catch {
+        // Ignore if provider catalog is unavailable.
+      }
+
       return models
     },
 
     getProviderModels: (providerId: string): AIModel[] => {
-      const provider = customProviders.get(providerId)
-      return provider?.models || []
+      const custom = customProviders.get(providerId)
+      if (custom) return custom.models
+      try {
+        const hostDef = getProviderDefinition(providerId)
+        if (hostDef?.models) {
+          return hostDef.models.map((m) => toPluginAIModel(hostDef.id, m))
+        }
+        const builtIn = getAllProviders()[providerId]
+        if (builtIn?.models) {
+          return builtIn.models.map((m) => toPluginAIModel(providerId, m))
+        }
+      } catch {
+        // Ignore if provider loader is unavailable.
+      }
+      return []
     },
 
     chat: async function* (
@@ -271,10 +322,23 @@ export function createAIProviderAPI(pluginId: string): PluginAIProviderAPI {
 
     embed: async (texts: string[], options?: AIEmbedOptions): Promise<number[][]> => {
       assertNoLeakingPii(pluginId, "ctx.ai.embed", texts)
-      // Check custom providers for embedding support
-      for (const provider of customProviders.values()) {
-        if (provider.embed) {
-          return provider.embed(texts, options)
+      // Only route to a custom provider when the caller explicitly requested
+      // one of its models (or named that provider); otherwise another plugin
+      // registering an embed-capable provider would silently hijack host embeddings.
+      const requestedModel = options?.model
+      const requestedProvider = (options as (AIEmbedOptions & { provider?: string }) | undefined)
+        ?.provider
+      if (requestedModel || requestedProvider) {
+        for (const provider of customProviders.values()) {
+          if (!provider.embed) continue
+          const matchesProvider =
+            requestedProvider !== undefined &&
+            (provider.id === requestedProvider || provider.id.endsWith(`:${requestedProvider}`))
+          const matchesModel =
+            requestedModel !== undefined && provider.models.some((m) => m.id === requestedModel)
+          if (matchesProvider || matchesModel) {
+            return provider.embed(texts, options)
+          }
         }
       }
 

@@ -6,13 +6,15 @@
  * before it (ADR-0258).
  */
 
+import { valid } from "semver"
+import { compareVersions } from "../package/dependency-resolver"
 import { getPluginBackupManager, type PluginBackup } from "./backup"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { getPluginMarketplace } from "../package/marketplace"
 import { getPluginManager } from "../core/manager"
 import type { PluginGraphReservation } from "../core/lifecycle-coordinator"
 import { getInstallOrigin } from "@/lib/db/plugin-install-origins"
-import { recordInstallOrigin } from "../origin/install-origin"
+import { recordInstallOrigin, resolvePluginOrigin } from "../origin/install-origin"
 import { getDb } from "@/lib/db/schema"
 import { restorePluginDataSnapshot } from "../dexie/bridge"
 import {
@@ -44,6 +46,7 @@ export interface RollbackInfo {
 export interface VersionInfo {
   version: string
   source: "backup" | "marketplace" | "local"
+  backupId?: string
   date?: Date
   size?: number
   canRollback: boolean
@@ -120,45 +123,57 @@ export class PluginRollbackManager {
     // Get available versions
     const availableVersions: VersionInfo[] = []
 
-    // Add versions from backups
+    // Each snapshot can have different host state, even for the same package.
     const seenVersions = new Set<string>()
     for (const backup of backups) {
-      if (!seenVersions.has(backup.version)) {
-        seenVersions.add(backup.version)
-        availableVersions.push({
-          version: backup.version,
-          source: "backup",
-          date: backup.createdAt,
-          size: backup.size,
-          canRollback:
-            backup.version !== currentVersion || backup.metadata?.hostStateRestorePending === true,
-          data: { kind: "none" },
-        })
-      }
+      seenVersions.add(backup.version)
+      availableVersions.push({
+        version: backup.version,
+        source: "backup",
+        backupId: backup.id,
+        date: backup.createdAt,
+        size: backup.size,
+        canRollback:
+          backup.version !== currentVersion || backup.metadata?.hostStateRestorePending === true,
+        data: { kind: "none" },
+      })
     }
 
-    // Try to get versions from marketplace
-    try {
-      const versions = await getPluginMarketplace().getVersions(pluginId)
-
+    // Never disclose a local, built-in or foreign registry id to this marketplace.
+    if (
+      valid(currentVersion) &&
+      this.matchesRegistry(
+        pluginId,
+        currentVersion,
+        await this.readOrigin(pluginId).catch(() => undefined)
+      )
+    ) {
+      const versions = await getPluginMarketplace()
+        .getVersions(pluginId)
+        .catch(() => [])
       for (const v of versions) {
-        if (!seenVersions.has(v.version)) {
+        if (
+          !seenVersions.has(v.version) &&
+          valid(v.version) &&
+          compareVersions(v.version, currentVersion) < 0
+        ) {
           seenVersions.add(v.version)
           availableVersions.push({
             version: v.version,
             source: "marketplace",
             date: v.publishedAt,
-            canRollback: v.version !== currentVersion,
+            canRollback: true,
             data: { kind: "none" },
           })
         }
       }
-    } catch {
-      // Marketplace not available
     }
 
-    // Sort by version (newest first)
-    availableVersions.sort((a, b) => this.compareVersions(b.version, a.version))
+    availableVersions.sort((a, b) =>
+      valid(a.version) && valid(b.version)
+        ? compareVersions(b.version, a.version)
+        : b.version.localeCompare(a.version)
+    )
 
     // A version that cannot read the data, with no snapshot to bring it
     // back, is listed but not offered.
@@ -206,10 +221,15 @@ export class PluginRollbackManager {
     targetVersion: string,
     options: RollbackOptions = {}
   ): Promise<RollbackResult> {
-    const { backupId } = options
     const startTime = Date.now()
     const info = await this.getRollbackInfo(pluginId)
     const fromVersion = info.currentVersion
+    const candidates = info.availableVersions.filter((v) => v.version === targetVersion)
+    const versionInfo =
+      options.backupId === undefined
+        ? candidates.find((v) => v.canRollback)
+        : candidates.find((v) => v.backupId === options.backupId)
+    const backupId = versionInfo?.backupId
     let initialStatus = usePluginStore.getState().plugins[pluginId]?.status
     const lifecycle = getPluginManager()
     let reservation: PluginGraphReservation | undefined
@@ -234,6 +254,14 @@ export class PluginRollbackManager {
         throw new PluginDataRestoreUnconfirmedError(pluginId, data.snapshotId)
       }
 
+      if (!versionInfo || (versionInfo.source === "backup" && !backupId)) {
+        throw new Error("The selected rollback target is no longer available")
+      }
+      originBefore = await this.readOrigin(pluginId).catch(() => undefined)
+      if (!backupId && !this.matchesRegistry(pluginId, fromVersion, originBefore)) {
+        throw new Error("The plugin install origin changed before rollback")
+      }
+
       // Step 1: Create backup if configured
       if (this.config.createBackupBeforeRollback) {
         const backupManager = getPluginBackupManager()
@@ -249,8 +277,6 @@ export class PluginRollbackManager {
         // The safety snapshot a failure after the package changed restores.
         safetyBackupId = backupResult.backup?.id
       }
-      originBefore = await this.readOrigin(pluginId).catch(() => undefined)
-
       // The TS manager owns frontend modules, contributions and graph leases.
       // Native status changes alone leave the old UI and commands alive.
       reservation = lifecycle.reservePluginRuntimeGraph(pluginId)
@@ -262,13 +288,9 @@ export class PluginRollbackManager {
       if (resumeState === "stopped") await lifecycle.unloadPlugin(pluginId)
 
       // Step 3: Restore target version
-      const versionInfo = backupId
-        ? { source: "backup" as const }
-        : info.availableVersions.find((v) => v.version === targetVersion)
-
       const assertStopped = async () => {
         const state = await lifecycle.getPluginLifecycleState(pluginId, {
-          ignorePendingUpdateRestore: versionInfo?.source === "backup",
+          ignorePendingUpdateRestore: Boolean(backupId),
         })
         if (
           lifecycle.hasUnresolvedActivationResources(pluginId) ||
@@ -283,15 +305,13 @@ export class PluginRollbackManager {
           )
         }
       }
-      if (versionInfo?.source === "backup") {
+      if (backupId) {
         await lifecycle.withPluginPackageMutation(pluginId, async () => {
           await assertStopped()
           packageMutated = true
           // Restore from backup
           const backupManager = getPluginBackupManager()
-          const restoreResult = backupId
-            ? await backupManager.restore(backupId, lifecycle)
-            : await backupManager.restoreToVersion(pluginId, targetVersion, lifecycle)
+          const restoreResult = await backupManager.restore(backupId, lifecycle)
           pendingRestore ||= restoreResult.requiresRestart
           if (!restoreResult.success) {
             throw new Error(`Restore failed: ${restoreResult.error}`)
@@ -299,6 +319,9 @@ export class PluginRollbackManager {
         })
       } else {
         await assertStopped()
+        if (!this.matchesRegistry(pluginId, fromVersion, await this.readOrigin(pluginId))) {
+          throw new Error("The plugin install origin changed during rollback")
+        }
         // Download and install from marketplace. A failed install rolls its
         // own transaction back, so the package only counts as changed once it
         // reports success.
@@ -342,7 +365,7 @@ export class PluginRollbackManager {
       // A marketplace install recorded its own registry origin. A restored
       // snapshot has nothing to fetch again; say so rather than leave the
       // origin of the version it replaced (ADR-0209).
-      if (versionInfo?.source === "backup") {
+      if (backupId) {
         await this.recordOrigin({
           pluginId,
           version: targetVersion,
@@ -534,22 +557,27 @@ export class PluginRollbackManager {
     await getPluginManager().syncRuntimeState()
   }
 
-  // ===========================================================================
-  // Version Utilities
-  // ===========================================================================
-
-  private compareVersions(a: string, b: string): number {
-    const aParts = a.split(".").map((p) => parseInt(p) || 0)
-    const bParts = b.split(".").map((p) => parseInt(p) || 0)
-
-    for (let i = 0; i < Math.max(aParts.length, bParts.length); i++) {
-      const aVal = aParts[i] || 0
-      const bVal = bParts[i] || 0
-      if (aVal > bVal) return 1
-      if (aVal < bVal) return -1
-    }
-
-    return 0
+  private matchesRegistry(
+    pluginId: string,
+    version: string,
+    record: PluginInstallOriginRecord | undefined
+  ): boolean {
+    const row = usePluginStore.getState().plugins[pluginId]
+    if (
+      !row ||
+      row.manifest.type === "vscode-extension" ||
+      row.manifest.version !== version ||
+      record?.pluginId !== pluginId ||
+      record.version !== version
+    )
+      return false
+    const origin = resolvePluginOrigin(row, record)
+    return (
+      origin?.kind === "registry" &&
+      origin.version === version &&
+      origin.registryUrl.replace(/\/+$/, "") ===
+        getPluginMarketplace().getRegistryUrl().replace(/\/+$/, "")
+    )
   }
 }
 

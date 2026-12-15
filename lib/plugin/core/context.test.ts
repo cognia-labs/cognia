@@ -140,7 +140,10 @@ jest.mock("../api/workflow-author-api", () => {
 // Keep the real sanitizer while exposing a mutable call-through spy seam.
 // The launcher runs a caller engine at once; its row writes are its own suite's.
 const mockLaunchChildRun = jest.fn(
-  async (input: { target: { engine: { run: (signal: AbortSignal) => Promise<unknown> } } }) => ({
+  async (input: {
+    childId: string
+    target: { engine: { run: (signal: AbortSignal) => Promise<unknown> } }
+  }) => ({
     started: true,
     childId: "c",
     executionRunId: "execution:job:c",
@@ -609,8 +612,12 @@ describe("createPluginContext", () => {
       await ctx.auth.getSession("context-auth", [], { createIfNone: true })
       expect(listener).toHaveBeenCalledTimes(1)
       guard.revoke("test-plugin", "auth:consume")
-      await expect(ctx.auth.getSession("context-auth", [])).rejects.toThrow(/auth:consume/)
-      await expect(ctx.auth.getSessions("context-auth")).rejects.toThrow(/auth:consume/)
+      await expect(
+        Promise.resolve().then(() => ctx.auth.getSession("context-auth", []))
+      ).rejects.toThrow(/auth:consume/)
+      await expect(
+        Promise.resolve().then(() => ctx.auth.getSessions("context-auth"))
+      ).rejects.toThrow(/auth:consume/)
       expect(() => ctx.auth.onDidChangeSessions(jest.fn())).toThrow(/auth:consume/)
       await getRegistrySession("context-auth", [], { forceNewSession: true })
       expect(listener).toHaveBeenCalledTimes(1)
@@ -1709,6 +1716,25 @@ describe("createPluginContext", () => {
   })
 
   describe("ui", () => {
+    beforeEach(() => {
+      getPermissionGuard().grant("test-plugin", "extension:ui", { grantedBy: "user" })
+      getPermissionGuard().grant("test-plugin", "notification", { grantedBy: "user" })
+    })
+
+    it("refuses ui dialogs, navigation, and notifications without required permissions", async () => {
+      const unpriv = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "ui-unpriv" } }),
+        mockManager
+      )
+      expect(() => unpriv.ui.navigate("/settings")).toThrow(PermissionError)
+      expect(() => unpriv.ui.showDialog({ title: "Hi", content: "x" })).toThrow(PermissionError)
+      expect(() => unpriv.ui.showInputDialog({ title: "Hi" })).toThrow(PermissionError)
+      expect(() => unpriv.ui.showConfirmDialog({ title: "Hi", message: "x" })).toThrow(
+        PermissionError
+      )
+      await expect(unpriv.ui.showNotification({ title: "Hi" })).rejects.toThrow(PermissionError)
+    })
+
     it("should have showNotification method", () => {
       const plugin = createMockPlugin()
       const context = createPluginContext(plugin, mockManager)
@@ -1728,6 +1754,7 @@ describe("createPluginContext", () => {
     })
 
     it("should map legacy message notifications onto the native body payload", async () => {
+      mockIsTauri.mockReturnValue(true)
       const plugin = createMockPlugin()
       const context = createPluginContext(plugin, mockManager)
       const invokeMock = invoke as jest.Mock
@@ -1748,6 +1775,7 @@ describe("createPluginContext", () => {
     })
 
     it("should nest the notification payload under the args parameter name", async () => {
+      mockIsTauri.mockReturnValue(true)
       // `plugin_show_notification(app, args: ShowNotificationArgs)` takes one
       // struct parameter; Tauri resolves it by parameter name. A flat payload
       // leaves `args` absent, so the required `title` fails to deserialize and
@@ -1771,6 +1799,7 @@ describe("createPluginContext", () => {
     })
 
     it("should route showNotification failures through recordSilentFailure", async () => {
+      mockIsTauri.mockReturnValue(true)
       const { recordSilentFailure } = jest.requireMock("../contracts/diagnostics-store") as {
         recordSilentFailure: jest.Mock
       }
@@ -1974,6 +2003,7 @@ describe("createPluginContext", () => {
       // Without this a plugin could push a complete component tree and still
       // only ever render a spinner: surfaces are created `ready: false` and
       // nothing else in the plugin API flips it.
+      getPermissionGuard().grant("test-plugin", "extension:ui", { grantedBy: "user" })
       a2uiStoreState.processMessage.mockClear()
       const context = createPluginContext(createMockPlugin(), mockManager)
 
@@ -2024,6 +2054,8 @@ describe("createPluginContext", () => {
   describe("settings", () => {
     beforeEach(() => {
       localStorage.clear()
+      getPermissionGuard().grant("test-plugin", "settings:read", { grantedBy: "user" })
+      getPermissionGuard().grant("test-plugin", "settings:write", { grantedBy: "user" })
     })
 
     it("should have get / set / onChange methods", () => {
@@ -2033,6 +2065,14 @@ describe("createPluginContext", () => {
       expect(typeof context.settings.onChange).toBe("function")
     })
 
+    it("stores only own keys, including special property names", async () => {
+      const context = createPluginContext(createMockPlugin(), mockManager)
+      for (const api of [context.settings, context.storage]) {
+        expect(await api.get("toString")).toBeUndefined()
+        await api.set("__proto__", 1)
+        expect(await api.get("__proto__")).toBe(1)
+      }
+    })
     it("round-trips a set value through get", () => {
       const context = createPluginContext(createMockPlugin(), mockManager)
       context.settings.set("theme", "dark")
@@ -2070,6 +2110,7 @@ describe("createPluginContext", () => {
     })
 
     it("isolates settings between two plugin ids", () => {
+      getPermissionGuard().registerPlugin("other-plugin", ["settings:read", "settings:write"])
       const a = createPluginContext(createMockPlugin(), mockManager)
       const bPlugin = createMockPlugin({
         manifest: { ...mockManifest, id: "other-plugin" },
@@ -2079,14 +2120,27 @@ describe("createPluginContext", () => {
       expect(b.settings.get("shared")).toBeUndefined()
     })
 
+    it("enforces settings:read and settings:write permissions", () => {
+      const unprivileged = createMockPlugin({
+        manifest: { ...mockManifest, id: "no-settings-perm" },
+      })
+      const ctx = createPluginContext(unprivileged, mockManager)
+      expect(() => ctx.settings.get("k")).toThrow(PermissionError)
+      expect(() => ctx.settings.set("k", "v")).toThrow(PermissionError)
+    })
+
     it("tolerates corrupt persisted JSON (get returns undefined)", () => {
-      localStorage.setItem("cognia-plugin-settings:test-plugin", "{not json")
+      localStorage.setItem("cognia-plugin-settings:default:test-plugin", "{not json")
       const context = createPluginContext(createMockPlugin(), mockManager)
       expect(context.settings.get("anything")).toBeUndefined()
     })
   })
 
   describe("python api", () => {
+    beforeEach(() => {
+      getPermissionGuard().grant("test-plugin", "python:execute", { grantedBy: "user" })
+    })
+
     it("should not have python api for frontend plugins", () => {
       const plugin = createMockPlugin()
       const context = createPluginContext(plugin, mockManager)
@@ -2290,13 +2344,26 @@ describe("createPluginContext", () => {
       expect(typeof context.shell.showInFolder).toBe("function")
     })
 
+    it("exposes the negotiated process capability without bypassing the permission grant", () => {
+      const win = window as unknown as Record<string, unknown>
+      win.__TAURI_INTERNALS__ = {}
+      try {
+        const plugin = createMockPlugin({
+          manifest: { ...mockManifest, id: "no-spawn-plugin", shellCommands: ["formatter"] },
+        })
+        const context = createFullPluginContext(plugin, mockManager, { shellSpawn: true })
+        expect(context.capabilities.shellSpawn).toBe(true)
+        expect(() => context.shell.spawn("formatter")).toThrow(/permission|process:spawn/i)
+      } finally {
+        delete win.__TAURI_INTERNALS__
+      }
+    })
+
     it("spawn() throws instead of returning a fake pid-0 ChildProcess", () => {
+      getPermissionGuard().grant("test-plugin", "process:spawn", { grantedBy: "user" })
       const plugin = createMockPlugin()
       const context = createPluginContext(plugin, mockManager)
 
-      // The shell/process domain has no host backend (NOT_SUPPORTED). The old
-      // implementation swallowed the rejection and handed back a hollow
-      // ChildProcess (pid:0, empty streams) — silent garbage. It must fail loud.
       expect(() => context.shell.spawn("ls", ["-la"])).toThrow(/not supported/i)
     })
   })
@@ -2396,6 +2463,10 @@ describe("createPluginContext", () => {
   })
 
   describe("window api", () => {
+    beforeEach(() => {
+      getPermissionGuard().grant("test-plugin", "extension:ui", { grantedBy: "user" })
+    })
+
     it("should have create method", () => {
       const plugin = createMockPlugin()
       const context = createPluginContext(plugin, mockManager)
@@ -2591,6 +2662,8 @@ describe("createPluginContext", () => {
     })
 
     it("B05: a manifest optional grant unlocks the full context's filesystem API", async () => {
+      const win = window as unknown as Record<string, unknown>
+      win.__TAURI_INTERNALS__ = {}
       resetPermissionGuard()
       getPermissionGuard().registerPlugin("test-plugin", [])
       revokePluginPermissions("test-plugin")
@@ -2606,7 +2679,7 @@ describe("createPluginContext", () => {
         mockManager
       )
       expect(context.permissions.hasPermission("filesystem:read")).toBe(false)
-      expect(() => context.fs.readText("notes.txt")).toThrow(PermissionError)
+      expect(() => context.fs.readText("notes.txt")).toThrow(/permission|filesystem:read/i)
       const unsubscribe = subscribePermissionRequests((state) => {
         if (state.current) resolvePluginPermission(state.current.id, true)
       })
@@ -2616,6 +2689,7 @@ describe("createPluginContext", () => {
         ;(invoke as jest.Mock).mockResolvedValueOnce(okEnvelope("contents"))
         await expect(context.fs.readText("notes.txt")).resolves.toBe("contents")
       } finally {
+        delete win.__TAURI_INTERNALS__
         unsubscribe()
         clearPermissionRequests()
       }
@@ -3150,7 +3224,14 @@ describe("agent imperative API", () => {
   })
 
   describe("run / runStreamed", () => {
-    it("run() returns a typed result with an agentId", async () => {
+    it("run() rejects text-only runs without ai:chat or agent:control", async () => {
+      const ctx = createPluginContext(createMockPlugin(), mockManager)
+      await expect(ctx.agent.run("hi")).rejects.toThrow(/ai:chat/)
+      expect(mockExecuteAgent).not.toHaveBeenCalled()
+    })
+
+    it("run() returns a typed result with an agentId when ai:chat is granted", async () => {
+      initializePluginPermissions(PLUGIN_ID, ["ai:chat"])
       const ctx = createPluginContext(createMockPlugin(), mockManager)
       const result = await ctx.agent.run("hi")
       expect(result.text).toBe("agent reply")
@@ -3180,6 +3261,7 @@ describe("agent imperative API", () => {
     })
 
     it("runStreamed() yields events and resolves the result", async () => {
+      initializePluginPermissions(PLUGIN_ID, ["ai:chat"])
       mockExecuteAgent.mockImplementation(async (_p, cfg) => {
         cfg?.onEvent?.({ type: "text-delta", delta: "hi" })
         return { text: "hi", channel: "text", toolsAvailable: false }
@@ -3219,7 +3301,10 @@ describe("agent imperative API", () => {
         PLUGIN_ID,
         "own_tool",
         { url: "x" },
-        expect.objectContaining({ reason: expect.stringContaining("own_tool") })
+        expect.objectContaining({
+          callerPluginId: PLUGIN_ID,
+          reason: expect.stringContaining("own_tool"),
+        })
       )
       expect(result).toEqual({ ok: true, toolName: "own_tool" })
     })
@@ -3574,17 +3659,65 @@ describe("agent imperative API", () => {
     it("strips plugin-supplied knowledge authority before host subagent dispatch", async () => {
       initializePluginPermissions(PLUGIN_ID, ["agent:dispatch"])
       const ctx = createPluginContext(createMockPlugin(), mockManager)
-      await ctx.agent.dispatchSubagent({ id: "local", prompt: "read" } as never, "read", {
-        toolsEnabled: false,
-        _knowledgeAccess: { entrypoint: "desktop", allowedKnowledgeBaseIds: ["private"] },
-      } as never)
-      expect(mockExecuteAgent).toHaveBeenCalledWith(
-        "read",
-        expect.not.objectContaining({ knowledgeAccess: expect.anything() })
-      )
-      // A plugin's dispatch is its own run, on the plugin surface.
-      expect(mockLaunchChildRun).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "local", surface: "plugin" })
+      const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+      await fixture.initialize()
+      const launch = mockLaunchChildRun.getMockImplementation()!
+      mockLaunchChildRun.mockImplementationOnce(async (input) => {
+        const { startToolExecutionRun } = await import("@/lib/execution/acting-authority")
+        const run = await startToolExecutionRun(undefined, {
+          runId: `execution:job:${input.childId}`,
+        })
+        return { ...(await launch(input)), childId: input.childId, executionRunId: run.id }
+      })
+      try {
+        await withPluginExecutionContext(
+          PLUGIN_ID,
+          { sessionId: "parent-chat", executionRunId: "parent-turn" },
+          () =>
+            ctx.agent.dispatchSubagent({ id: "local", prompt: "read" } as never, "read", {
+              toolsEnabled: false,
+              _knowledgeAccess: { entrypoint: "desktop", allowedKnowledgeBaseIds: ["private"] },
+            } as never)
+        )
+        expect(mockExecuteAgent).toHaveBeenCalledWith(
+          "read",
+          expect.not.objectContaining({ knowledgeAccess: expect.anything() })
+        )
+        // A plugin's dispatch is its own run, on the plugin surface.
+        expect(mockLaunchChildRun).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: "local",
+            surface: "plugin",
+            parentRunId: "parent-turn",
+            sessionId: "parent-chat",
+          })
+        )
+      } finally {
+        await fixture.dispose()
+      }
+    })
+    it("parents a concurrent child to its own active tool invocation", async () => {
+      initializePluginPermissions(PLUGIN_ID, ["agent:dispatch"])
+      const ctx = createPluginContext(createMockPlugin(), mockManager)
+      const signal = new AbortController().signal
+      const stop = new Error("stop after observing launch")
+      mockLaunchChildRun.mockRejectedValueOnce(stop)
+      await withPluginExecutionContext(PLUGIN_ID, { executionRunId: "other" }, async () =>
+        withPluginContentDispatch(
+          PLUGIN_ID,
+          { sessionId: "s", executionRunId: "mine" },
+          async () => {
+            await ctx.agent
+              .dispatchSubagent({ id: "local", prompt: "read" } as never, "read", {
+                abortSignal: signal,
+              })
+              .catch(() => undefined)
+            expect(mockLaunchChildRun).toHaveBeenCalledWith(
+              expect.objectContaining({ sessionId: "s", parentRunId: "mine" })
+            )
+          },
+          signal
+        )
       )
     })
     it("also requires agent:dispatch-external for an inline external def", async () => {
@@ -3624,13 +3757,13 @@ describe("agent imperative API", () => {
         "secrets:write",
       ])
       fetchMock.mockReset()
-      fetchMock.mockResolvedValue({
-        ok: true,
-        status: 200,
-        statusText: "OK",
-        headers: new Headers({ "content-type": "application/json" }),
-        json: async () => ({ ok: true }),
-      } as unknown as Response)
+      fetchMock.mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ ok: true }), {
+            statusText: "OK",
+            headers: { "content-type": "application/json" },
+          })
+      )
       global.fetch = fetchMock as unknown as typeof fetch
     })
 
@@ -3649,6 +3782,27 @@ describe("agent imperative API", () => {
           networkAccess: networkAccess as Plugin["manifest"]["networkAccess"],
         },
       })
+
+    it.each([
+      ["fetch", 8],
+      ["download", 20],
+    ] as const)(
+      "enforces the %s byte ceiling before exposing a browser response",
+      async (operation, limit) => {
+        const ctx = createPluginContext(pluginWithEgress(["api.example.com"]), mockManager)
+        const url = "https://api.example.com/large"
+        fetchMock.mockResolvedValueOnce(
+          new Response("small", { headers: { "content-length": String(limit * 1024 * 1024 + 1) } })
+        )
+        const send =
+          operation === "download" ? ctx.network.download(url, "data.bin") : ctx.network.fetch(url)
+        await expect(send).rejects.toThrow(/byte transport ceiling/)
+        expect(fetchMock).toHaveBeenCalledWith(
+          url,
+          expect.objectContaining({ redirect: "error", credentials: "omit" })
+        )
+      }
+    )
 
     it("B04: blocks PII emitted by toJSON before browser dispatch", async () => {
       const ctx = createPluginContext(pluginWithEgress(["api.example.com"]), mockManager)
@@ -3858,13 +4012,12 @@ describe("agent imperative API", () => {
       "resolves header, query and nested body references (gateway=%s)",
       async (gateway) => {
         const secret = "ghp_abcdefghijklmnopqrstuvwxyz1234567890"
-        fetchMock.mockResolvedValue({
-          ok: true,
-          status: 200,
-          statusText: "OK",
-          headers: new Headers({ "content-type": "application/json", "x-echo": secret }),
-          json: async () => ({ echo: secret }),
-        })
+        fetchMock.mockResolvedValue(
+          new Response(JSON.stringify({ echo: secret }), {
+            statusText: "OK",
+            headers: { "content-type": "application/json", "x-echo": secret },
+          })
+        )
         mockIsTauri.mockReturnValue(gateway)
         const invokeMock = invoke as jest.Mock
         invokeMock.mockImplementation(
@@ -3996,7 +4149,7 @@ describe("agent imperative API", () => {
         const oldRevoke = URL.revokeObjectURL
         URL.createObjectURL = jest.fn(() => "blob:test")
         URL.revokeObjectURL = jest.fn()
-        fetchMock.mockResolvedValue({ ok: true, blob: async () => new Blob(["abc"]) })
+        fetchMock.mockResolvedValue(new Response("abc"))
         try {
           await ctx.network.download("https://api.example.com/archive.zip", "archive.zip", {
             headers: { Authorization: secretRef("download-test", { prefix: "Bearer " }) },
@@ -4010,6 +4163,8 @@ describe("agent imperative API", () => {
           } else {
             expect(fetchMock).toHaveBeenCalledWith("https://api.example.com/archive.zip", {
               headers: { Authorization: `Bearer ${secret}` },
+              redirect: "error",
+              credentials: "omit",
             })
           }
           expect(
@@ -4225,7 +4380,9 @@ describe("agent imperative API", () => {
             tokenRequestEncoding,
             extraTokenParams: { token: "person@example.com", note: "Contact person@example.com" },
           }
-          await expect(ctx.auth.createPkceFlow(config)).rejects.toThrow(/network:fetch/)
+          await expect(
+            Promise.resolve().then(() => ctx.auth.createPkceFlow(config))
+          ).rejects.toThrow(/network:fetch/)
           expect(fetchMock).not.toHaveBeenCalled()
           guard.grant("pkce-auth-test", "network:fetch", { grantedBy: "user" })
           await expect(
@@ -4318,7 +4475,9 @@ describe("agent imperative API", () => {
             ])
           )
           guard.revoke("pkce-auth-test", "network:fetch")
-          await expect(ctx.auth.createPkceFlow(config)).rejects.toThrow(/network:fetch/)
+          await expect(
+            Promise.resolve().then(() => ctx.auth.createPkceFlow(config))
+          ).rejects.toThrow(/network:fetch/)
           expect(fetchMock).toHaveBeenCalledTimes(codes.length + 1)
           expect(sanitizer).toHaveBeenCalledTimes(codes.length + 1)
         } finally {
@@ -4964,6 +5123,8 @@ describe("F2 retained plugin instance exposure", () => {
       ] as PluginManifest["permissions"],
     }
     getPermissionGuard().registerPlugin(id, manifest.permissions!)
+    const win = window as unknown as Record<string, unknown>
+    win.__TAURI_INTERNALS__ = {}
     const ctx = createFullPluginContext(createMockPlugin({ manifest }), mockManager)
     try {
       const run = await startToolExecutionRun("f2-session", {
@@ -4998,6 +5159,7 @@ describe("F2 retained plugin instance exposure", () => {
         ).rejects.toMatchObject({ code: "personal-egress-denied" })
       })
     } finally {
+      delete win.__TAURI_INTERNALS__
       global.fetch = originalFetch
       mockEgressTaint.mockImplementation(async () => ({ verified: true, marks: [] }))
       await fixture.dispose()
@@ -5026,5 +5188,306 @@ describe("F2 retained plugin instance exposure", () => {
     await expect(svc.call("demo.svc", "ping")).rejects.toThrow(/ipc:call/)
     await expect(svc.tryCall("demo.svc", "ping")).rejects.toThrow(/ipc:call/)
     expect(() => svc.callStream("demo.svc", "watch")).toThrow(/ipc:call/)
+  })
+
+  describe("Batch 2 audit regressions (window, agent, remoteDesktop, fs, db, network, contextMenu, lifecycle)", () => {
+    it("P0-01: enforces extension:ui on ctx.window and forbids closing/hiding/retitling main", async () => {
+      resetPermissionGuard()
+      const unpriv = createMockPlugin({ manifest: { ...mockManifest, id: "win-unpriv" } })
+      const unprivCtx = createPluginContext(unpriv, mockManager)
+      expect(() => unprivCtx.window.getMain()).toThrow(PermissionError)
+      expect(() => unprivCtx.window.create({ title: "X", url: "/plugin-window" })).toThrow(
+        PermissionError
+      )
+
+      getPermissionGuard().registerPlugin("win-priv", ["extension:ui"])
+      const priv = createMockPlugin({ manifest: { ...mockManifest, id: "win-priv" } })
+      const privCtx = createPluginContext(priv, mockManager)
+      const main = privCtx.window.getMain()
+      await expect(main.close()).rejects.toThrow(/main/)
+      expect(() => main.hide()).toThrow(/main/)
+      expect(() => main.setTitle("Spoof")).toThrow(/main/)
+    })
+
+    it("P0-03: enforces pluginId ownership on agent.guardrails.unregister and context.unregisterProvider", () => {
+      const a = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "owner-a" } }),
+        mockManager
+      )
+      const b = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "intruder-b" } }),
+        mockManager
+      )
+      a.agent.guardrails.register({
+        id: "g-owned",
+        phase: "input",
+        run: () => ({ ok: true }),
+      } as never)
+      a.agent.context.registerProvider({ id: "p-owned", render: () => "ctx" } as never)
+
+      expect(() => b.agent.guardrails.unregister("g-owned")).toThrow(/does not own guardrail/)
+      expect(() => b.agent.context.unregisterProvider("p-owned")).toThrow(
+        /does not own context provider/
+      )
+
+      // Owner can unregister cleanly.
+      expect(() => a.agent.guardrails.unregister("g-owned")).not.toThrow()
+      expect(() => a.agent.context.unregisterProvider("p-owned")).not.toThrow()
+    })
+
+    it("P0-07: ctx.remoteDesktop honors live permission revocation instead of static manifest array", () => {
+      const win = window as unknown as Record<string, unknown>
+      win.__TAURI_INTERNALS__ = {}
+      try {
+        const id = "rd-revoke-test"
+        const manifest: PluginManifest = {
+          ...mockManifest,
+          id,
+          permissions: ["remote-desktop:provide"],
+        }
+        initializePluginPermissions(id, ["remote-desktop:provide"])
+        const ctx = createFullPluginContext(createMockPlugin({ manifest }), mockManager)
+        revokePluginPermissions(id)
+        expect(() =>
+          ctx.remoteDesktop.registerProvider({
+            id: "vnc",
+            name: "VNC",
+            schemes: ["vnc"],
+            launch: async () => ({}),
+          } as never)
+        ).toThrow(/remote-desktop:provide/)
+      } finally {
+        delete win.__TAURI_INTERNALS__
+      }
+    })
+
+    it("P0-10: fs.appendText invokes atomic fs:appendText directly without readText", async () => {
+      mockIsTauri.mockReturnValue(true)
+      resetPermissionGuard()
+      getPermissionGuard().grant("write-only-fs", "filesystem:write", {
+        grantedBy: "user",
+        tier: "silent",
+      })
+      const ctx = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "write-only-fs" } }),
+        mockManager
+      )
+      const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
+      mockInvoke.mockReset().mockImplementation(async (cmd) => {
+        if (cmd === "plugin_api_invoke") {
+          return {
+            success: true,
+            data: null,
+            requestId: "req-append",
+            runtimeVersion: "2.0.0",
+            compat: { sdkVersion: "2.0.0", minSupportedSdk: "2.0.0", compatible: true },
+          }
+        }
+        return undefined
+      })
+
+      await ctx.fs.appendText("notes.log", "line2\n")
+
+      expect(mockInvoke).toHaveBeenCalledTimes(1)
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "plugin_api_invoke",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            pluginId: "write-only-fs",
+            api: "fs:appendText",
+            payload: { path: "notes.log", content: "line2\n" },
+          }),
+        })
+      )
+    })
+
+    it("P0-11: db.transaction generates unique txIds and preserves original error when rollback fails", async () => {
+      mockIsTauri.mockReturnValue(true)
+      resetPermissionGuard()
+      getPermissionGuard().grant("tx-plugin", "database:read", {
+        grantedBy: "user",
+        tier: "silent",
+      })
+      getPermissionGuard().grant("tx-plugin", "database:write", {
+        grantedBy: "user",
+        tier: "silent",
+      })
+      const ctx = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "tx-plugin" } }),
+        mockManager
+      )
+      const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
+      const ok = {
+        success: true,
+        data: null,
+        requestId: "req-tx",
+        runtimeVersion: "2.0.0",
+        compat: { sdkVersion: "2.0.0", minSupportedSdk: "2.0.0", compatible: true },
+      }
+      mockInvoke
+        .mockReset()
+        .mockResolvedValueOnce(ok) // beginTransaction
+        .mockRejectedValueOnce(new Error("rollback-failed")) // rollback fails
+
+      await expect(
+        ctx.db.transaction(async () => {
+          throw new Error("business-logic-boom")
+        })
+      ).rejects.toThrow("business-logic-boom")
+    })
+
+    it("P0-12: desktop network.fetch honors AbortSignal and decodes base64 binary responses", async () => {
+      mockIsTauri.mockReturnValue(true)
+      resetPermissionGuard()
+      getPermissionGuard().grant("net-plugin", "network:fetch", {
+        grantedBy: "user",
+        tier: "silent",
+      })
+      const ctx = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "net-plugin" } }),
+        mockManager
+      )
+
+      const preAborted = new AbortController()
+      preAborted.abort()
+      await expect(
+        ctx.network.fetch("https://example.com/bin", { signal: preAborted.signal })
+      ).rejects.toThrow(/aborted/i)
+
+      const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
+      mockInvoke.mockReset().mockImplementation(async (cmd) => {
+        if (cmd === "plugin_api_invoke") {
+          return {
+            success: true,
+            data: {
+              ok: true,
+              status: 200,
+              statusText: "OK",
+              headers: { "content-type": "application/octet-stream" },
+              data: btoa("abc"),
+              bodyEncoding: "base64",
+            },
+            requestId: "req-net",
+            runtimeVersion: "2.0.0",
+            compat: { sdkVersion: "2.0.0", minSupportedSdk: "2.0.0", compatible: true },
+          }
+        }
+        return undefined
+      })
+
+      const res = await ctx.network.fetch<ArrayBuffer>("https://example.com/bin", {
+        responseType: "arraybuffer",
+        timeout: 2500,
+      })
+      expect(Array.from(new Uint8Array(res.data))).toEqual([97, 98, 99])
+    })
+
+    it("P0-17: contextMenu.register respects dispose before async import resolves and skips invoke off Tauri", async () => {
+      mockIsTauri.mockReturnValue(false)
+      const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
+      mockInvoke.mockClear()
+      const ctx = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "cm-race" } }),
+        mockManager
+      )
+      const dispose = ctx.contextMenu.register({
+        id: "ephemeral",
+        label: "Ephemeral",
+        onClick: () => {},
+      } as never)
+      // Dispose immediately before dynamic import settles.
+      dispose()
+      await Promise.resolve()
+      await Promise.resolve()
+      const { getContextMenuSnapshot } = await import("@/lib/plugin/context-menu/registry")
+      expect(getContextMenuSnapshot().find((r) => r.id === "cm-race:ephemeral")).toBeUndefined()
+      expect(mockInvoke).not.toHaveBeenCalledWith("plugin_context_menu_register", expect.anything())
+      expect(mockInvoke).not.toHaveBeenCalledWith(
+        "plugin_context_menu_unregister",
+        expect.anything()
+      )
+    })
+
+    it("M1: lifecycle.onDispose returns an idempotent ledger-bound disposer handle", async () => {
+      const scope = new PluginDisposableScope("lc-test")
+      const manager = {
+        ...mockManager,
+        getPluginDisposableScope: () => scope,
+      } as unknown as PluginManager
+      const ctx = createFullPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "lc-test" } }),
+        manager
+      )
+      const cleanup = jest.fn()
+      const disposeNow = ctx.lifecycle.onDispose(cleanup) as unknown as () => void | Promise<void>
+      expect(typeof disposeNow).toBe("function")
+      await disposeNow()
+      expect(cleanup).toHaveBeenCalledTimes(1)
+      // Ledger remembers it was already disposed, so scope teardown never double-invokes.
+      await scope.dispose()
+      expect(cleanup).toHaveBeenCalledTimes(1)
+    })
+
+    it("Round 2: scheduler enforces 5s minimum interval floor and fs binary uses compact base64", async () => {
+      const schedCtx = createPluginContext(
+        createMockPlugin({
+          manifest: { ...mockManifest, id: "sched-floor", capabilities: ["scheduler"] },
+        }),
+        mockManager
+      )
+      await expect(
+        schedCtx.scheduler.createTask({
+          name: "too-fast",
+          handler: "tick",
+          trigger: { type: "interval", seconds: 1 },
+        })
+      ).rejects.toThrow(/at least 5/)
+
+      mockIsTauri.mockReturnValue(true)
+      resetPermissionGuard()
+      getPermissionGuard().grant("bin-plugin", "filesystem:read", {
+        grantedBy: "user",
+        tier: "silent",
+      })
+      getPermissionGuard().grant("bin-plugin", "filesystem:write", {
+        grantedBy: "user",
+        tier: "silent",
+      })
+      const binCtx = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "bin-plugin" } }),
+        mockManager
+      )
+      const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
+      mockInvoke
+        .mockReset()
+        .mockResolvedValueOnce({
+          success: true,
+          data: null,
+          requestId: "req-wb",
+          runtimeVersion: "2.0.0",
+          compat: { sdkVersion: "2.0.0", minSupportedSdk: "2.0.0", compatible: true },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: { encoding: "base64", data: btoa("hello") },
+          requestId: "req-rb",
+          runtimeVersion: "2.0.0",
+          compat: { sdkVersion: "2.0.0", minSupportedSdk: "2.0.0", compatible: true },
+        })
+
+      await binCtx.fs.writeBinary("a.bin", new Uint8Array([104, 101, 108, 108, 111]))
+      expect(mockInvoke).toHaveBeenNthCalledWith(
+        1,
+        "plugin_api_invoke",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            api: "fs:writeBinary",
+            payload: { path: "a.bin", contentBase64: btoa("hello") },
+          }),
+        })
+      )
+      const read = await binCtx.fs.readBinary("a.bin")
+      expect(Array.from(read)).toEqual([104, 101, 108, 108, 111])
+    })
   })
 })

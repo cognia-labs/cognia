@@ -854,7 +854,7 @@ describe("scheduler and registry hook delivery", () => {
   })
 
   it("fails closed on a pre-run handler error or timeout", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       seedPlugins({
         plugins: {
@@ -1730,7 +1730,7 @@ describe("PluginEventHooks - dispatchConnectorDecision (plugin⇄IM)", () => {
 // ── W3.7: the executeHook timeout racer must not leak timers ─────────────────
 describe("executeHook timer hygiene", () => {
   it("clears the timeout racer once the hook settles", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       seedPlugins({
         plugins: {
@@ -2338,4 +2338,59 @@ it("F7 native dispatch refusal after the hook precheck still denies PreToolUse",
     seedPlugins({ plugins: {} })
     await fixture.dispose()
   }
+})
+
+it("serializes chunks and end notifications per stream without blocking other sessions", async () => {
+  let release!: () => void
+  const gate = new Promise<void>((r) => {
+    release = r
+  })
+  const history: string[] = []
+  seedPlugins({
+    plugins: {
+      observer: {
+        status: "enabled",
+        hooks: {
+          onStreamChunk: async (id: string, chunk: string) => {
+            history.push(id + chunk)
+            if (chunk === "a") await gate
+          },
+          onStreamEnd: (id: string) => {
+            history.push(id + "end")
+          },
+        },
+      },
+    },
+  })
+  const hooks = getPluginEventHooks()
+  hooks.dispatchStreamChunk("one", "a", "a")
+  hooks.dispatchStreamChunk("one", "b", "ab")
+  hooks.dispatchStreamEnd("one", "ab")
+  hooks.dispatchStreamChunk("two", "z", "z")
+  await new Promise((r) => setTimeout(r, 0))
+  expect(history).toEqual(["onea", "twoz"])
+  release()
+  await new Promise((r) => setTimeout(r, 0))
+  expect(history).toEqual(["onea", "twoz", "oneb", "oneend"])
+  seedPlugins({ plugins: {} })
+})
+
+it("does not deliver queued stream chunks to a replacement activation", async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  seedPlugins({
+    plugins: { observer: { status: "enabled", hooks: { onStreamChunk: () => gate } } },
+  })
+  const hooks = getPluginEventHooks()
+  hooks.dispatchStreamChunk("reload", "a", "a")
+  hooks.dispatchStreamChunk("reload", "b", "ab")
+  const next = jest.fn()
+  seedPlugins({ plugins: { observer: { status: "enabled", hooks: { onStreamChunk: next } } } })
+  release()
+  hooks.dispatchStreamChunk("reload", "c", "abc")
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(next.mock.calls.map((call) => call[1])).toEqual(["c"])
+  seedPlugins({ plugins: {} })
 })

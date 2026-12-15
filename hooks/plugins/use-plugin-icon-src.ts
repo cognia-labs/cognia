@@ -12,9 +12,15 @@
  * rendering a broken image.
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 
 import { canUseTauriInvoke } from "@/lib/native/utils"
+import {
+  getCachedPluginIconDataUrl,
+  getPluginIconCacheVersion,
+  loadPluginIconDataUrl,
+  subscribePluginIconCache,
+} from "@/lib/plugin/bridge/plugin-file-path"
 import {
   pluginIconRender,
   type FileSrcConverter,
@@ -73,8 +79,41 @@ export function usePluginFileSrcConverter(enabled: boolean): FileSrcConverter | 
 }
 
 export function usePluginIconSrc(resolved: PluginResolvedIcon | undefined): PluginIconRender {
-  const converter = usePluginFileSrcConverter(
-    resolved?.kind === "image" && resolved.transport === "file"
+  const cacheVersion = useSyncExternalStore(
+    subscribePluginIconCache,
+    getPluginIconCacheVersion,
+    () => 0
   )
+  const fileResolved =
+    resolved?.kind === "image" && resolved.transport === "file" ? resolved : undefined
+  const pluginId = fileResolved?.pluginId
+  const pluginRoot = fileResolved?.pluginRoot
+  const entry = fileResolved?.entry
+  const canReadContained = Boolean(pluginId && pluginRoot && entry)
+  const converter = usePluginFileSrcConverter(Boolean(fileResolved) && !canReadContained)
+  const cacheKey = canReadContained ? `${cacheVersion}\0${pluginId}\0${pluginRoot}\0${entry}` : null
+  const syncCached =
+    canReadContained && canUseTauriInvoke()
+      ? getCachedPluginIconDataUrl(pluginId!, pluginRoot!, entry!)
+      : null
+  const [loaded, setLoaded] = useState<{ key: string; src: string | null } | null>(null)
+
+  useEffect(() => {
+    if (!canReadContained || !cacheKey || syncCached || !canUseTauriInvoke()) return
+    let cancelled = false
+    void loadPluginIconDataUrl(pluginId!, pluginRoot!, entry!).then((src) => {
+      if (!cancelled) setLoaded({ key: cacheKey, src })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [canReadContained, cacheKey, syncCached, pluginId, pluginRoot, entry])
+
+  if (canReadContained) {
+    if (!canUseTauriInvoke()) return null
+    const src = syncCached ?? (loaded?.key === cacheKey ? loaded.src : null)
+    return src ? { kind: "image", src } : null
+  }
+
   return pluginIconRender(resolved, converter)
 }

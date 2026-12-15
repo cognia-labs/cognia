@@ -1,4 +1,5 @@
 import { satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
+import { findCrossGraphCycles } from "./load-order"
 import { REALM_OVERRIDABLE_PLUGIN_SERVICES } from "./service-catalog"
 import {
   realmLookupOrder,
@@ -274,49 +275,23 @@ export class PluginServiceRegistry {
       .sort()
   }
 
-  findRequiredCycles(manifests: Iterable<PluginServiceManifest>): string[][] {
-    const entries = Array.from(manifests)
-    const providers = new Map<string, string[]>()
-    for (const manifest of entries) {
-      for (const serviceId of Object.keys(manifest.providesServices ?? {})) {
-        const ids = providers.get(serviceId) ?? []
-        ids.push(manifest.id)
-        providers.set(serviceId, ids)
-      }
+  hostSatisfiesService(serviceId: string, constraint: string): boolean {
+    for (const host of this.hostRecords.values()) {
+      if (host.serviceId === serviceId && satisfiesConstraint(host.version, constraint)) return true
     }
-    const edges = new Map<string, Set<string>>()
-    for (const manifest of entries) {
-      const targets = new Set<string>()
-      for (const serviceId of Object.keys(manifest.requiresServices ?? {})) {
-        if (
-          [...this.hostRecords.values()].some(
-            (host) =>
-              host.serviceId === serviceId &&
-              satisfiesConstraint(host.version, manifest.requiresServices![serviceId])
-          )
-        )
-          continue
-        const candidates = providers.get(serviceId) ?? []
-        if (candidates.length === 1) targets.add(candidates[0])
-      }
-      edges.set(manifest.id, targets)
-    }
+    return false
+  }
 
-    const cycles = new Map<string, string[]>()
-    const visit = (start: string, node: string, path: string[], seen: Set<string>): void => {
-      if (seen.has(node)) return
-      seen.add(node)
-      for (const next of edges.get(node) ?? []) {
-        if (next === start) {
-          const cycle = [...path, node].sort()
-          cycles.set(cycle.join("\u0000"), cycle)
-        } else {
-          visit(start, next, [...path, node], new Set(seen))
-        }
-      }
-    }
-    for (const id of edges.keys()) visit(id, id, [], new Set())
-    return Array.from(cycles.values()).sort((a, b) => a.join(":").localeCompare(b.join(":")))
+  findRequiredCycles(manifests: Iterable<PluginServiceManifest>): string[][] {
+    // Keep the service-only view independent of package dependency edges.
+    const services = Array.from(manifests, ({ id, providesServices, requiresServices }) => ({
+      id,
+      providesServices,
+      requiresServices,
+    }))
+    return findCrossGraphCycles(services, (id, range) => this.hostSatisfiesService(id, range))
+      .map((cycle) => cycle.sort())
+      .sort((a, b) => a.join(":").localeCompare(b.join(":")))
   }
 
   snapshot(): PluginServiceRecord[] {

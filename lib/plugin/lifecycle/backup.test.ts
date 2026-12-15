@@ -50,6 +50,31 @@ describe("PluginBackupManager", () => {
   })
 
   describe("Backup Creation", () => {
+    it("pins the oldest selected backup when creating a sixth copy", async () => {
+      for (let index = 0; index < 6; index++) {
+        mockInvoke.mockResolvedValueOnce({
+          backupId: "plugin-a-" + index,
+          pluginId: "plugin-a",
+          createdAt: new Date(1700000000000 + index).toISOString(),
+          label: "manual",
+          sizeBytes: 1,
+          path: "/backups/" + index,
+        })
+        const result = await manager.createBackup(
+          "plugin-a",
+          index === 5 ? { preserveBackupId: "plugin-a-0" } : {}
+        )
+        expect(result.success).toBe(true)
+      }
+      expect(manager.getBackups("plugin-a")).toHaveLength(5)
+      expect(manager.getBackup("plugin-a-0")).toBeDefined()
+      expect(manager.getBackup("plugin-a-5")).toBeDefined()
+      expect(mockInvoke).toHaveBeenCalledWith("plugin_backup_delete", {
+        pluginId: "plugin-a",
+        backupId: "plugin-a-1",
+      })
+    })
+
     it("B18 preserves the restore target while creating a safety backup at the retention limit", async () => {
       manager = new PluginBackupManager({ maxBackupsPerPlugin: 1 })
       const payload = (id: string) => ({
