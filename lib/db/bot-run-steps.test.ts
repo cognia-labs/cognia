@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
 import {
   BOT_RUN_RESULT_STEP,
@@ -15,7 +15,6 @@ import {
   putBotRunResult,
   readBotRunExecutionMs,
 } from "./bot-run-steps"
-import { __resetDbForTesting, getDb } from "./schema"
 
 const NOW = 1_700_000_000_000
 
@@ -27,10 +26,8 @@ describe("botRunStepId", () => {
 })
 
 describe("bot run steps", () => {
-  beforeEach(async () => {
-    __resetDbForTesting()
-    await getDb().botRunSteps.clear()
-  }, 15_000)
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb, 15_000)
 
   it("claims a fresh step as attempt one", async () => {
     expect(await beginBotRunStep("run_1", "fetch", NOW)).toEqual({ memoized: false, attempt: 1 })
@@ -158,10 +155,8 @@ describe("bot run steps", () => {
 })
 
 describe("run execution time (B14)", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("reads zero before the first segment and sums every segment after", async () => {
     expect(await readBotRunExecutionMs("run_1")).toBe(0)

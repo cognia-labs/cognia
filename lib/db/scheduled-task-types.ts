@@ -15,7 +15,16 @@ import type { DBScheduledTask as ContractScheduledTaskRow } from "@cognia/plugin
  * restore drops the column (`lib/data/apply-package.ts`).
  */
 export interface DBScheduledTask extends ContractScheduledTaskRow {
+  /** True for new rows and after an explicit placement (including global) or legacy backfill. */
+  workspaceResolved?: true
   pendingStarts?: string
+  /** The last Host counts included locally during one offline take-back. */
+  takeBackLedger?: {
+    operationId: string
+    runCount: number
+    successCount: number
+    failureCount: number
+  }
   /**
    * Bounded JSON ring buffer of compact execution receipts (`id`, status,
    * terminalReason, timing, error) persisted on the task row so post-restart

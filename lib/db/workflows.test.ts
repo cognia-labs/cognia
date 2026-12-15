@@ -431,6 +431,21 @@ describe("updateWorkflow / replaceWorkflow", () => {
 })
 
 describe("deleteWorkflow", () => {
+  it("keeps the workflow and its triggers if the deletion cannot be mirrored", async () => {
+    const wf = await createWorkflow({ name: "A", nodes: [manualNode("n_manual")] })
+    unsyncWorkflowTriggersMock.mockClear()
+    const fail = jest
+      .spyOn(getDb().syncTombstones, "bulkPut")
+      .mockRejectedValueOnce(new Error("write failed"))
+    try {
+      await expect(deleteWorkflow(wf.id)).rejects.toThrow("write failed")
+      expect(await getWorkflow(wf.id)).toBeDefined()
+      expect(unsyncWorkflowTriggersMock).not.toHaveBeenCalled()
+    } finally {
+      fail.mockRestore()
+    }
+  })
+
   it("removes a user-created row", async () => {
     const wf = await createWorkflow({ name: "A" })
     await deleteWorkflow(wf.id)

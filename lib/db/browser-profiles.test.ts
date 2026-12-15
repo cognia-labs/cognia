@@ -79,9 +79,12 @@ describe("browser domain grants", () => {
     expect(await listBrowserDomainGrants("workspace-1")).toEqual([])
   })
 
-  it.each(["localhost", "127.0.0.1", "[::1]"])("rejects non-public grant %s", (domain) => {
-    expect(() => normalizeBrowserGrantDomain(domain)).toThrow(/public DNS/)
-  })
+  it.each(["localhost", "127.0.0.1", "[::1]", "org", "file://a.example/docs", "ftp://a.example"])(
+    "rejects non-public grant %s",
+    (domain) => {
+      expect(() => normalizeBrowserGrantDomain(domain)).toThrow(/public DNS/)
+    }
+  )
 })
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"

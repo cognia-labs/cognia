@@ -12,8 +12,19 @@ import type {
   OnlineEvalPolicyV1,
 } from "@cognia/eval-core"
 
-/** A stored observation. The envelope IS the row; nothing is reshaped. */
-export type EvalObservationRow = EvalObservationV1
+/** The scoring definition is frozen with the evidence, so editing or deleting
+ * a policy cannot change the meaning of its earlier observations. */
+export interface EvalObservationRow extends EvalObservationV1 {
+  policySnapshot?: Pick<
+    OnlineEvalPolicyV1,
+    | "id"
+    | "versionId"
+    | "name"
+    | "judge"
+    | "deterministicEvaluatorVersionIds"
+    | "judgeEvaluatorVersionIds"
+  >
+}
 
 /** A stored policy, plus the workspace scoping Dexie indexes on. */
 export interface EvalOnlinePolicyRow extends OnlineEvalPolicyV1 {
@@ -43,7 +54,22 @@ export type EvalOnlineQueueState =
   /** Deliberately terminal: the budget said no, and that is a RESULT, not a retry. */
   | "skipped"
 
+/** Metadata only. The verdict itself belongs in the encrypted observation table. */
+export interface OnlineJudgeSettlement {
+  reservedAt: number
+  reservedUsd: number
+  actualUsd: number
+  judged: boolean
+  graded: boolean
+  partialFailure: boolean
+  measured: boolean
+  needsReview: boolean
+  state: "done" | "failed"
+}
+
 export interface EvalOnlineQueueRow {
+  pendingSettlement?: OnlineJudgeSettlement
+  negativeFeedbackAt?: number
   id: string
   policyId: string
   policyVersionId: string
@@ -56,6 +82,10 @@ export interface EvalOnlineQueueRow {
   state: EvalOnlineQueueState
   /** Set when `state` is `skipped`, so a quiet policy says which control silenced it. */
   skipReason?: OnlineEvalSkipReason
+  judgeDecision?: JudgeSamplingDecision
+  judgeCostUsd?: number
+  judgeStartedAt?: number
+  needsReview?: boolean
   /** USD reserved before dispatch and released on settle. */
   reservedUsd: number
   /**
@@ -91,6 +121,7 @@ export interface EvalOnlineBudgetRow {
   /** Currently-held reservations, released as tasks settle. */
   reservedUsd: number
   judgedCount: number
+  dispatchedCount?: number
   updatedAt: number
 }
 

@@ -2,7 +2,7 @@
 // ADR-0256: provider credentials never reach the persisted settings row.
 // Every assertion about storage reads the raw IndexedDB row, never getSettings.
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 import Dexie from "dexie"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { holdsSecret } from "@/lib/settings/profile-transfer"
@@ -14,7 +14,7 @@ import {
   ProviderSecretStoreUnavailableError,
 } from "@/lib/settings/provider-secret-store"
 import { adoptCopiedProviderSecrets, getSettings, saveSettings } from "./settings"
-import { CogniaDB, __resetDbForTesting, getDb, whenSeeded } from "./schema"
+import { CogniaDB, getDb } from "./schema"
 
 const SECRET = "sk-synthetic-provider-secret"
 
@@ -69,14 +69,14 @@ function withKeys(): Partial<AppSettings> {
   }
 }
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
   __resetProviderSecretStoreForTesting()
   backend = new MemoryBackend()
   __setProviderSecretBackendForTesting(backend)
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await getDb().settings.clear()
 })
 

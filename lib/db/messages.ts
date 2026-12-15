@@ -4,6 +4,7 @@ import { measureOperation } from "@/lib/perf/operation-performance"
 import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { mergeChatTurnMetadata } from "@/lib/chat/continuation"
+import { HISTORY_PREVIEW_MIN_TOTAL, HISTORY_PREVIEW_TAIL } from "@/lib/chat/history-preview"
 import { closeEndedTurnToolParts } from "@/lib/chat/phantom-run"
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
@@ -15,6 +16,7 @@ import {
   type ReactionChange,
   type StoredMessage,
 } from "@cognia/agent-config-types"
+import { noteCommittedMessage } from "@/lib/chat/search/committed-messages"
 import * as searchIndexer from "@/lib/chat/search/indexer"
 
 function markSessionDirtySafe(sessionId: string): void {
@@ -175,6 +177,29 @@ async function bumpTranscriptRevision(
   const revision = (session.transcriptRevision ?? 0) + 1
   await db.sessions.update(sessionId, { transcriptRevision: revision })
   return revision
+}
+
+/** Maintain derived data for a page of messages deleted in the caller's cleanup transaction. */
+export async function refreshDeletedMessageProjections(
+  db: ReturnType<typeof getDb>,
+  rows: readonly Pick<StoredMessage, "id" | "sessionId">[]
+) {
+  const ids = rows.map((row) => row.id)
+  const sessions = new Set(rows.map((row) => row.sessionId))
+  await tombstoneAgentTurnOperations(sessions, db, new Set(ids))
+  await db.chatSearchText.bulkDelete(ids)
+  const revisions = new Map<string, number>()
+  for (const id of sessions) {
+    await refreshSessionLastMessageInTransaction(db, id)
+    const revision = await bumpTranscriptRevision(db, id)
+    if (revision !== null) revisions.set(id, revision)
+  }
+  return async () => {
+    for (const id of sessions) snapshotsFor(db).delete(id)
+    searchIndexer.markMessagesRemoved(ids, { bulk: true })
+    await revokeClaimsForDeletedMessages(ids)
+    for (const [id, revision] of revisions) await publishTranscriptRevision(id, revision)
+  }
 }
 
 /**
@@ -354,7 +379,8 @@ export function toStoredMessageRow(
 ): StoredMessage {
   const meta = (message as { metadata?: Record<string, unknown> }).metadata
   const senderKindRaw = meta?.senderKind
-  const platformMessage = meta?.platformMessage as { messageId?: unknown } | undefined
+  const platformMessage = meta?.platformMessage as
+    { messageId?: unknown; conversationKey?: unknown } | undefined
   return {
     id: fields.id,
     sessionId: fields.sessionId,
@@ -362,6 +388,9 @@ export function toStoredMessageRow(
     role: message.role,
     ...(typeof platformMessage?.messageId === "string"
       ? { platformMessageId: platformMessage.messageId }
+      : {}),
+    ...(typeof platformMessage?.conversationKey === "string"
+      ? { platformConversationKey: platformMessage.conversationKey }
       : {}),
     parts: fields.parts,
     turnKey: typeof meta?.turnKey === "string" ? meta.turnKey : undefined,
@@ -379,9 +408,13 @@ export function toStoredMessageRow(
 /** Connector content is owned by transport revisions, never a stale UI snapshot. */
 function preserveInboundRevision(row: StoredMessage, previous: StoredMessage | undefined): void {
   row.platformMessageId = row.metadata?.platformMessage?.messageId ?? row.platformMessageId
+  row.platformConversationKey =
+    row.metadata?.platformMessage?.conversationKey ?? row.platformConversationKey
   if (!previous?.metadata?.platformMessage) return
   row.parts = inboundPartsForReplay(previous.parts)
   row.platformMessageId = previous.platformMessageId ?? previous.metadata.platformMessage.messageId
+  row.platformConversationKey =
+    previous.platformConversationKey ?? previous.metadata.platformMessage.conversationKey
   const metadata = { ...row.metadata }
   for (const key of [
     "platformMessage",
@@ -441,7 +474,7 @@ export function rowToUIMessage(r: StoredMessage): UIMessage {
   if (r.collaboration !== undefined) metadata.collaboration = r.collaboration
   metadata.sessionId = r.sessionId
   metadata.createdAt = r.createdAt
-  return {
+  return noteCommittedMessage(r.sessionId, {
     id: r.id,
     role: r.role,
     parts:
@@ -450,7 +483,7 @@ export function rowToUIMessage(r: StoredMessage): UIMessage {
         ? inboundPartsForReplay(r.parts)
         : r.parts,
     ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-  } as UIMessage
+  } as UIMessage)
 }
 
 export function listMessages(sessionId: string): Promise<UIMessage[]> {
@@ -462,7 +495,64 @@ async function listMessagesNow(sessionId: string): Promise<UIMessage[]> {
     .messages.where("[sessionId+createdAt]")
     .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
     .toArray()
-  return rows.sort((a, b) => a.createdAt - b.createdAt).map(rowToUIMessage)
+  return rows.map(rowToUIMessage)
+}
+
+// Match the messages table's query budget. No page is a writable transcript.
+const HISTORY_PAGE_SIZE = 500
+
+/**
+ * One readonly snapshot spans count, preview and prefix. Concurrent writes
+ * therefore cannot move the tail boundary between reads. A cancelled switch
+ * stops at the next page without returning a partial transcript.
+ */
+export function listColdHistory(
+  sessionId: string,
+  onPreview: (tail: UIMessage[], total: number) => void,
+  isCurrent: () => boolean
+): Promise<UIMessage[] | undefined> {
+  const db = getDb()
+  return measureOperation("storage.messages.load", () =>
+    db.transaction("r", db.messages, async () => {
+      const total = await countMessages(sessionId)
+      if (!isCurrent()) return
+      if (total <= HISTORY_PREVIEW_MIN_TOTAL) return listMessagesNow(sessionId)
+      const tail = await listRecentMessagesNow(sessionId, HISTORY_PREVIEW_TAIL)
+      if (!isCurrent()) return
+      Dexie.ignoreTransaction(() => onPreview(tail, total))
+
+      const prefixLength = total - tail.length
+      const messages: UIMessage[] = []
+      let start = 0
+      let includeStart = true
+      let skipTies = 0
+      while (messages.length < prefixLength) {
+        if (!isCurrent()) return
+        const page = await db.messages
+          .where("[sessionId+createdAt]")
+          .between([sessionId, start], [sessionId, Number.MAX_SAFE_INTEGER], includeStart)
+          .offset(skipTies)
+          .limit(Math.min(HISTORY_PAGE_SIZE, prefixLength - messages.length))
+          .toArray()
+        for (const row of page) messages.push(rowToUIMessage(row))
+        if (messages.length === prefixLength) break
+        // Keep getAll on the common path. Only a timestamp split across
+        // pages needs a cursor offset in the index's primary-key tie order.
+        const end = page[page.length - 1].createdAt
+        if (end !== start) skipTies = 0
+        for (let i = page.length - 1; i >= 0 && page[i].createdAt === end; i--) skipTies++
+        start = end
+        const atBoundary = await db.messages
+          .where("[sessionId+createdAt]")
+          .equals([sessionId, start])
+          .count()
+        includeStart = skipTies < atBoundary
+        if (!includeStart) skipTies = 0
+      }
+      messages.push(...tail)
+      return messages
+    })
+  )
 }
 
 /**
@@ -475,7 +565,7 @@ async function listMessagesNow(sessionId: string): Promise<UIMessage[]> {
  * keep the last 40.
  *
  * `.reverse().limit(n)` walks the `[sessionId+createdAt]` index backwards and
- * stops, then the slice is re-sorted ascending so callers see the same order
+ * stops, then reverses the slice so callers see the same order
  * `listMessages` gives them.
  */
 export function listRecentMessages(sessionId: string, limit: number): Promise<UIMessage[]> {
@@ -490,7 +580,8 @@ async function listRecentMessagesNow(sessionId: string, limit: number): Promise<
     .reverse()
     .limit(limit)
     .toArray()
-  return rows.sort((a, b) => a.createdAt - b.createdAt).map(rowToUIMessage)
+  // Reverse the complete index order, including the primary key for ties.
+  return rows.reverse().map(rowToUIMessage)
 }
 
 /**
@@ -826,6 +917,11 @@ async function replaceSessionTranscriptNow(
       }
     }
     persistSnapshots.set(sessionId, nextSnapshot)
+    const saved = persistSnapshots.get(sessionId)!
+    for (const id of writtenMessageIds) {
+      const message = saved.get(id)?.ref.deref()
+      if (message) noteCommittedMessage(sessionId, message)
+    }
   }
 
   if (newUserMessageIds.length > 0) {
@@ -865,6 +961,8 @@ export interface MessageDelta {
    * (e.g., permanent deletion won the race against a late background writer).
    */
   requireSession?: boolean
+  /** Reject a late reply when its parent question was deleted during preparation. */
+  replyToUserId?: string
   /**
    * Message IDs that were previously persisted and are being revised in place:
    * if a row is absent inside the transaction, it was deleted and must not be
@@ -996,7 +1094,7 @@ async function commitMessageDeltaNow(
   }
   const session = await db.sessions.get(sessionId)
   delta.scope?.assertActive()
-  if (requireSession && !session) return
+  if (requireSession && !session && !delta.replyToUserId) return
   assertSessionWritable(session, "send-message")
   const projectId = session?.projectId ?? (await resolveScopeProjectId())
   delta.scope?.assertActive()
@@ -1029,6 +1127,24 @@ async function commitMessageDeltaNow(
     async () => {
       delta.scope?.assertActive()
       const currentSession = await db.sessions.get(sessionId)
+      if (delta.replyToUserId) {
+        const user = await db.messages.get(delta.replyToUserId)
+        if (!currentSession || user?.sessionId !== sessionId || user.role !== "user")
+          throw new Error("The reply no longer has a parent turn")
+        const insertingReply = normalized.some(
+          (message, index) => message.role === "assistant" && !updateOnlySet?.has(upsertIds[index]!)
+        )
+        if (insertingReply) {
+          const later = await db.messages
+            .where("[sessionId+createdAt]")
+            .between([sessionId, user.createdAt], [sessionId, Number.MAX_SAFE_INTEGER])
+            .filter(
+              (row) => row.role === "user" && (row.createdAt > user.createdAt || row.id > user.id)
+            )
+            .first()
+          if (later) throw new Error("Cannot append a recovered answer after a newer turn")
+        }
+      }
       if (requireSession && !currentSession) return
       assertSessionWritable(currentSession, "send-message")
       const existingUpserts = await db.messages.bulkGet(upsertIds)
@@ -1176,7 +1292,13 @@ async function commitMessageDeltaNow(
       )
     }
     if (deletedMessageIds.length > 0) markMessagesRemovedSafe(deletedMessageIds)
-    if (effectiveUpsertIds.length > 0) markMessagesDirtySafe(sessionId, effectiveUpsertIds)
+    if (effectiveUpsertIds.length > 0) {
+      const written = new Set(effectiveUpsertIds)
+      for (const message of delta.upserts ?? []) {
+        if (written.has(message.id)) noteCommittedMessage(sessionId, message)
+      }
+      markMessagesDirtySafe(sessionId, effectiveUpsertIds)
+    }
   }
   if (enclosingTransaction) {
     // A nested transaction resolving is not a durable commit. Publish and
@@ -1332,6 +1454,7 @@ async function persistStreamingMessagesNow(
 
   assertDatabaseScope(db.name)
   snapshot.set(last.id, { ref: new WeakRef(last), createdAt: lastEntry.createdAt })
+  noteCommittedMessage(sessionId, last)
   if (orphanHashes.length > 0) {
     await collectUnreferencedMessageMedia(orphanHashes)
   }

@@ -17,16 +17,22 @@
 // Row types co-locate with their CRUD module (or a `*-types.ts` file) and are
 // re-exported below so `@/lib/db/schema` stays the stable import surface.
 
-import Dexie, { type Table } from "dexie"
+import Dexie, { type DBCore, type DBCoreTransaction, type Middleware, type Table } from "dexie"
 import type { AuthConnectionRow } from "./auth-connections"
 import type { ConnectionBindingRow } from "./connection-bindings"
 import type { RemoteDocumentConnectionRow } from "./remote-document-connections"
 import {
   backfillMessageSyncRevision,
   createMessageSyncRevisionMiddleware,
+  SYNC_REVISION_CLOCK_OF,
   type MessageSyncClock,
 } from "./message-sync-revision"
-import { createAccountSyncCaptureMiddleware } from "@/lib/account-sync/data/capture-middleware"
+import {
+  createAccountSyncCaptureMiddleware,
+  SIDE_TABLES,
+} from "@/lib/account-sync/data/capture-middleware"
+import { isSyncedTable } from "@/lib/account-sync/data/tables"
+import { policyForTable } from "@/lib/data-governance/table-catalog"
 import type {
   AppSettings,
   Character,
@@ -429,7 +435,47 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 278
+export const CURRENT_SCHEMA_VERSION = 280
+
+/** Multi-entry index for a manifest containing several frozen prompt variants. */
+export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
+  const keys = new Set<string>()
+  for (const variant of manifest.variants) {
+    const slot = variant.parameters?.promptSlot
+    if (
+      variant.kind === "model" &&
+      slot &&
+      typeof slot === "object" &&
+      "promptId" in slot &&
+      "templateDigest" in slot
+    ) {
+      keys.add(JSON.stringify([slot.promptId, slot.templateDigest]))
+    }
+  }
+  return [...keys]
+}
+
+// Plugin stores can advance the native version past the core upgrade. Dexie
+// still creates the missing index, but historical rows lack its derived keys.
+// Commit the projection and its marker together, including across racing opens.
+async function ensurePromptEvidenceIndex(db: Dexie): Promise<void> {
+  // The plugin schema bridge may still need to materialize missing stores.
+  if (!db.backendDB().objectStoreNames.contains("evalExperiments")) return
+  const experiments = db.table<EvalExperimentRow>("evalExperiments")
+  if ((await experiments.count()) === 0) return
+  const id = "eval-prompt-evidence-v279"
+  const markers = db.table("storageLayout")
+  if (await markers.get(id)) return
+  await db.transaction("rw", markers, experiments, async () => {
+    if (await markers.get(id)) return
+    await experiments
+      .filter((row) => !row.promptEvidenceKeys && Array.isArray(row.manifest?.variants))
+      .modify((row) => {
+        row.promptEvidenceKeys = promptEvidenceKeys(row.manifest)
+      })
+    await markers.put({ id })
+  })
+}
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1090,6 +1136,8 @@ const ACTION_REVIEW_AUTH_SCHEMA = {
 }
 export const CURRENT_SCHEMA: Record<string, string | null> = {
   ...SCHEMA_V247,
+  collabIssues: `${SCHEMA_V247.collabIssues}, [orgId+workspaceId+updatedAt]`,
+  messages: `${SCHEMA_V247.messages}, [platformMessageId+platformConversationKey]`,
   ...MEDIA_PACK_SCHEMA,
   ...ACTION_REVIEW_AUTH_SCHEMA,
   authConnections: "&id, &identityKey, lineageId, providerId, status",
@@ -1162,7 +1210,13 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // v267 — hot-path compound indexes, HostState action queue/retention indexes,
   // Account Sync outbox quarantine state index, and monotonic `[syncRevision+id]`
   // indexes on core tables overlapping Account Sync and Companion Sync.
-  syncTombstones: "[table+id], table, deletedAt, [table+deletedAt]",
+  // v277 — sum declared sizes from keys without reading attachment blobs.
+  messageMedia: "&hash, createdAt, lastUsedAt, byteSize, originalByteSize",
+  // Page concurrent deletions independently and order run edits by local revision.
+  syncTombstones:
+    "[table+id], table, deletedAt, [table+deletedAt], [table+deletedAt+id], [table+syncRevision+id]",
+  accountSyncInbox: "&serverSeq, reason, [op.schemaVer+serverSeq]",
+  executionRuns: `${SCHEMA_V247.executionRuns}, [syncRevision+id]`,
   hostStateActions:
     "&[hostGeneration+actionId], channel, hostSeq, outcome, dispatchState, broadcastState, summaryState, asideContextRetirement.clearedAt, createdAt, updatedAt",
   accountSyncOutbox: "&[table+rowId], table, state",
@@ -1219,6 +1273,74 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // and the execution run whose turn started its sandbox. A sandbox spans
   // turns, so a receipt is not one of a run's events.
   sandboxRunReceipts: "&id, agentId, runId, endedAt, [agentId+endedAt], [runId+endedAt]",
+  // v279 — exact prompt-version lookup in both evaluation stores.
+  evalRuns:
+    "&runId, datasetId, [datasetId+createdAt], createdAt, reproducibility, [config.targetKind+config.targetId+config.targetVersionId]",
+  evalExperiments: "&id, projectId, state, [projectId+createdAt], updatedAt, *promptEvidenceKeys",
+}
+
+// Encryption, clock allocation and capture all await work before issuing a
+// native write. Serialize at the DBCore boundary, below Dexie's table locks.
+// Transaction handles can create separate table wrappers, and encrypted
+// stores share the same transaction keep-alive while waiting on crypto.
+function orderedStoreRequests(encrypted: boolean): Middleware<DBCore> {
+  return {
+    stack: "dbcore",
+    name: "OrderedStoreRequests",
+    level: 5, // Outside the projection, capture, encryption and revision layers.
+    create(down) {
+      const sideTables = new Set<string>([
+        ...SIDE_TABLES,
+        "messageSyncClock",
+        "sessionList",
+        "storageLayout",
+      ])
+      // A Dexie hook runs inside its parent mutation. Its reads must see
+      // the pre-write snapshot, while independent callers await the write.
+      const zones = Dexie.Promise as unknown as {
+        readonly PSD: { orderedMutation?: DBCoreTransaction }
+        newPSD<T>(run: () => T, scope: { orderedMutation: DBCoreTransaction }): T
+      }
+      const pending = new WeakMap<DBCoreTransaction, Promise<unknown>>()
+      function afterWrite<T>(trans: DBCoreTransaction, run: () => Promise<T>) {
+        if (zones.PSD.orderedMutation === trans) return run()
+        const prior = pending.get(trans)
+        return prior ? Dexie.Promise.resolve(prior).then(run) : run()
+      }
+      return {
+        ...down,
+        table(name) {
+          const table = down.table(name)
+          if (
+            !Object.hasOwn(SYNC_REVISION_CLOCK_OF, name) &&
+            !sideTables.has(name) &&
+            !isSyncedTable(name) &&
+            !(encrypted && policyForTable(name)?.contentProtection === "encrypted-content")
+          )
+            return table
+          return {
+            ...table,
+            mutate(req) {
+              const work = afterWrite(req.trans, () =>
+                zones.newPSD(() => table.mutate(req), { orderedMutation: req.trans })
+              )
+              pending.set(req.trans, work)
+              const release = () => {
+                if (pending.get(req.trans) === work) pending.delete(req.trans)
+              }
+              work.then(release, release)
+              return work
+            },
+            get: (req) => afterWrite(req.trans, () => table.get(req)),
+            getMany: (req) => afterWrite(req.trans, () => table.getMany(req)),
+            count: (req) => afterWrite(req.trans, () => table.count(req)),
+            query: (req) => afterWrite(req.trans, () => table.query(req)),
+            openCursor: (req) => afterWrite(req.trans, () => table.openCursor(req)),
+          }
+        },
+      }
+    },
+  }
 }
 
 let databaseConnectionSequence = 0
@@ -1795,6 +1917,7 @@ export class CogniaDB extends Dexie {
     this.use(createAccountSyncCaptureMiddleware())
     this.use(createSessionListMiddleware())
     this.use(createSessionListWitnessMiddleware())
+    this.use(orderedStoreRequests(name.startsWith("cognia-account-")))
     this.connectionOwner = connectionOwner
     this.connectionId = `db-${++databaseConnectionSequence}`
     this.connectionCreatedAt = Date.now()
@@ -1809,6 +1932,7 @@ export class CogniaDB extends Dexie {
     this.version(241).stores(SESSION_LIST_SCHEMA).upgrade(backfillSessionList)
     this.version(242).stores({}).upgrade(backfillSessionList)
     this.version(CURRENT_SCHEMA_VERSION).stores(CURRENT_SCHEMA)
+    this.on("ready", ensurePromptEvidenceIndex)
   }
 
   // v250 — Host auth metadata; credential material stays in the secret store.
@@ -2710,6 +2834,14 @@ export function __enableDbRuntimeForTesting(): () => void {
     active = false
     _testDbRuntimeUsers = Math.max(0, _testDbRuntimeUsers - 1)
   }
+}
+
+/** Keep whenSeeded() idempotent for an intentionally empty test database. */
+export function __markEmptyDbSeededForTesting(): void {
+  if (process.env.NODE_ENV !== "test" || !_testDbRuntimeUsers || !_db || _seedPromise) {
+    throw new Error("Expected an active database test fixture before seeding")
+  }
+  _seedPromise = Promise.resolve()
 }
 
 export function getDb(): CogniaDB {

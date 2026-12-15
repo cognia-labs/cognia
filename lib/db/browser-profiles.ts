@@ -27,7 +27,9 @@ export function normalizeBrowserGrantDomain(input: string): string {
   const url = new URL(candidate.includes("://") ? candidate : `https://${candidate}`)
   const domain = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "")
   if (
-    !domain ||
+    !["http:", "https:"].includes(url.protocol) ||
+    !domain.includes(".") ||
+    domain.split(".").some((label) => !label) ||
     domain === "localhost" ||
     domain.endsWith(".localhost") ||
     /^\d{1,3}(?:\.\d{1,3}){3}$/.test(domain) ||

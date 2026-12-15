@@ -1,18 +1,14 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb, whenSeeded } from "./schema"
+import { setupDbTestFixture } from "./test-fixture"
+import { getDb } from "./schema"
 import {
   appendUnattendedExecAudit,
   listUnattendedExecAudit,
   pruneUnattendedExecAudit,
 } from "./terminal-audit"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("unattended-exec audit", () => {
   it("appends and lists newest-first", async () => {

@@ -17,6 +17,8 @@ import { ensureSessionListReady, readVerifiedSessionListRows } from "./session-l
 
 import {
   CogniaDB,
+  __enableDbRuntimeForTesting,
+  __markEmptyDbSeededForTesting,
   CURRENT_SCHEMA,
   CURRENT_SCHEMA_VERSION,
   LEGACY_COGNIA_DB_NAME,
@@ -36,6 +38,171 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it.each(["messages", "executionRuns", "syncTombstones"] as const)(
+  "preserves request order across reads, deletes and clear in one %s transaction",
+  async (name) => {
+    const db = new CogniaDB("request-order-" + name)
+    const table = db.table(name)
+    const id = name === "syncTombstones" ? ["messages", "m"] : "m"
+    const row = { id: "m", table: "messages", createdAt: 1, updatedAt: 1, deletedAt: 1 }
+    try {
+      await db.transaction("rw", table, async () => {
+        const [, read, count, values, many, first] = await Promise.all([
+          table.put(row),
+          table.get(id),
+          table.count(),
+          table.toArray(),
+          table.bulkGet([id]),
+          table.toCollection().reverse().first(),
+          table.delete(id),
+        ])
+        expect([read, first, ...values, ...many].map((item) => item?.id)).toEqual([
+          "m",
+          "m",
+          "m",
+          "m",
+        ])
+        expect(count).toBe(1)
+      })
+      expect(await table.count()).toBe(0)
+      await db.transaction("rw", table, async () => {
+        await Promise.all([table.put(row), table.clear()])
+      })
+      expect(await table.count()).toBe(0)
+      await db.transaction("rw", table, async () => {
+        await Promise.all([table.clear(), table.put(row)])
+      })
+      expect(await table.count()).toBe(1)
+    } finally {
+      await db.delete()
+    }
+  }
+)
+
+it("keeps hook reads inside each write and queues independent reads behind it", async () => {
+  const db = new CogniaDB("hook-snapshot-order")
+  const table = db.table("messages")
+  const reads: Promise<number>[] = []
+  const observe = () => {
+    reads.push(table.count())
+  }
+  table.hook("creating", observe)
+  table.hook("updating", observe)
+  try {
+    await db.transaction("rw", table, async () => {
+      const first = table.put({ id: "a", createdAt: 1 })
+      const count = table.count()
+      await Promise.all([first, table.put({ id: "b", createdAt: 1 })])
+      await table.put({ id: "a", createdAt: 2 })
+      expect(await count).toBe(1)
+    })
+    expect(await Promise.all(reads)).toEqual([0, 1, 2])
+    expect(await table.count()).toBe(2)
+  } finally {
+    await db.delete()
+  }
+})
+
+it("indexes sync deletions by stable page key and runs by revision", () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(277)
+  expect(CURRENT_SCHEMA.syncTombstones).toContain("[table+deletedAt+id]")
+  expect(CURRENT_SCHEMA.syncTombstones).toContain("[table+syncRevision+id]")
+  expect(CURRENT_SCHEMA.executionRuns).toContain("[syncRevision+id]")
+})
+
+it("v280 indexes existing shared issue previews by workspace and update time", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(280)
+  const name = "shared-issue-preview-v280"
+  const previous = new Dexie(name)
+  previous.version(279).stores({
+    ...CURRENT_SCHEMA,
+    collabIssues:
+      "&id, orgId, workspaceId, issueProjectId, [orgId+workspaceId], updatedAt, fetchedAt",
+  })
+  await previous.open()
+  await previous
+    .table("collabIssues")
+    .put({ id: "prior", orgId: "org", workspaceId: "ws", updatedAt: 42 })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(
+      await current.collabIssues
+        .where("[orgId+workspaceId+updatedAt]")
+        .equals(["org", "ws", 42])
+        .primaryKeys()
+    ).toEqual(["prior"])
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
+it.each([278, CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION + 1])(
+  "indexes historical Lab variants after a plugin advanced the physical database to v%i",
+  async (physicalVersion) => {
+    const name = "eval-prompts-v" + physicalVersion
+    const previous = new Dexie(name)
+    previous.version(physicalVersion).stores({
+      ...CURRENT_SCHEMA,
+      evalRuns: "&runId, datasetId, [datasetId+createdAt], createdAt, reproducibility",
+      evalExperiments: "&id, projectId, state, [projectId+createdAt], updatedAt",
+    })
+    await previous.open()
+    const promptSlot = { promptId: "p", templateDigest: "digest" }
+    await previous
+      .table("evalExperiments")
+      .put({ id: "e", manifest: { variants: [{ kind: "model", parameters: { promptSlot } }] } })
+    const indexed = {
+      id: "indexed",
+      manifest: { variants: [{ kind: "model", parameters: { promptSlot } }] },
+      promptEvidenceKeys: [JSON.stringify(["p", "digest"])],
+      updatedAt: 123,
+    }
+    await previous.table("evalExperiments").put(indexed)
+    await previous.table("evalRuns").put({
+      runId: "r",
+      config: { targetKind: "prompt-slot", targetId: "p", targetVersionId: "digest" },
+    })
+    previous.close()
+    const current = new CogniaDB(name)
+    try {
+      await current.open()
+      expect(
+        await current.evalExperiments
+          .where("promptEvidenceKeys")
+          .equals(JSON.stringify(["p", "digest"]))
+          .primaryKeys()
+      ).toEqual(["e", "indexed"])
+      expect(await current.evalExperiments.get("indexed")).toEqual(indexed)
+      expect(
+        await current.evalRuns
+          .where("[config.targetKind+config.targetId+config.targetVersionId]")
+          .equals(["prompt-slot", "p", "digest"])
+          .primaryKeys()
+      ).toEqual(["r"])
+      current.close()
+      const reopened = new CogniaDB(name)
+      const writes = jest.fn()
+      reopened.evalExperiments.hook("updating", writes)
+      try {
+        await reopened.open()
+        expect(
+          await reopened.evalExperiments
+            .where("promptEvidenceKeys")
+            .equals(JSON.stringify(["p", "digest"]))
+            .primaryKeys()
+        ).toEqual(["e", "indexed"])
+        expect(writes).not.toHaveBeenCalled()
+      } finally {
+        reopened.close()
+      }
+    } finally {
+      await current.delete()
+    }
+  }
+)
 it("v278 stores sandbox run receipts by agent and by run (ADR-0269 C8)", () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(278)
   expect(CURRENT_SCHEMA.sandboxRunReceipts).toBe(
@@ -43,6 +210,10 @@ it("v278 stores sandbox run receipts by agent and by run (ADR-0269 C8)", () => {
   )
 })
 
+it("indexes inbound message IDs by conversation without indexing encrypted message metadata", () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(276)
+  expect(CURRENT_SCHEMA.messages).toContain("[platformMessageId+platformConversationKey]")
+})
 it("v273–v275 drop the optical archive, Best-of-N and canonical-header stores (ADR-0268 P3)", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(275)
   expect(CURRENT_SCHEMA.opticalArchives).toBeNull()
@@ -2550,7 +2721,10 @@ describe("getDb", () => {
     expect(db.syncFieldClocks.schema.primKey.keyPath).toEqual(["table", "rowId"])
     expect(db.accountSyncState.schema.primKey.name).toBe("id")
     expect(db.accountSyncInbox.schema.primKey.name).toBe("serverSeq")
-    expect(db.accountSyncInbox.schema.indexes.map((index) => index.name)).toEqual(["reason"])
+    expect(db.accountSyncInbox.schema.indexes.map((index) => index.name)).toEqual([
+      "reason",
+      "[op.schemaVer+serverSeq]",
+    ])
     await db.accountSyncOutbox.put({
       table: "sessions",
       rowId: "s1",
@@ -3372,7 +3546,7 @@ describe("getDb", () => {
     expect(db.messageMedia.schema.primKey.name).toBe("hash")
     expect(db.messageMedia.schema.primKey.unique).toBe(true)
     expect(db.messageMedia.schema.indexes.map((index) => index.name)).toEqual(
-      expect.arrayContaining(["createdAt", "lastUsedAt"])
+      expect.arrayContaining(["createdAt", "lastUsedAt", "byteSize", "originalByteSize"])
     )
   })
 
@@ -5032,6 +5206,22 @@ describe("whenSeeded", () => {
   beforeEach(async () => {
     await getDb().delete()
     __resetDbForTesting()
+  })
+
+  it("limits an empty seed baseline to the current test database", async () => {
+    expect(() => __markEmptyDbSeededForTesting()).toThrow("active database test fixture")
+    const release = __enableDbRuntimeForTesting()
+    try {
+      await getDb().open()
+      __markEmptyDbSeededForTesting()
+      await whenSeeded()
+      expect(await getDb().skills.count()).toBe(0)
+      __resetDbForTesting()
+      await whenSeeded()
+      expect(await getDb().skills.count()).toBeGreaterThan(0)
+    } finally {
+      release()
+    }
   })
 
   it("resolves once and reflects seeded built-in characters", async () => {

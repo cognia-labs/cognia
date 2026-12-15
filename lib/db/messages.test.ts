@@ -7,6 +7,7 @@ import {
 // directly, plus the metadata hoisting (senderId/senderKind) round-trip.
 
 import type { UIMessage } from "ai"
+import { isCommittedMessage } from "@/lib/chat/search/committed-messages"
 import { loggers } from "@cognia/logging"
 import {
   appendImageEditVersion,
@@ -15,6 +16,7 @@ import {
   prepareMessageDelta,
   deleteStoredMessage,
   listMessages,
+  listColdHistory,
   rowToUIMessage,
   listRecentMessages,
   countMessages,
@@ -31,6 +33,9 @@ import {
   scrubDeletedMemorySourcesFromMessages,
 } from "./messages"
 import { getDb } from "./schema"
+import { policyForTable } from "@/lib/data-governance/table-catalog"
+import { type7Percentile } from "@/lib/perf/comparison"
+import { HISTORY_PREVIEW_TAIL } from "@/lib/chat/history-preview"
 import { createDbTestFixture } from "./test-fixture"
 import { isMediaRef, putMessageMedia } from "./message-media"
 import { listMessageMediaRefsForSession } from "./message-media-refs"
@@ -157,6 +162,63 @@ beforeEach(async () => {
   await getDb().messages.clear()
 })
 afterAll(dbFixture.dispose)
+
+// Opt in on a quiet machine. Only the hot preview has a latency budget.
+// The complete, writable transcript is a separate workload.
+;(process.env.DB_QUERY_BENCHMARK === "1" ? it : it.skip)(
+  "checks the chat preview against the catalog query budget",
+  async () => {
+    const { pageSize, hotReadMaxMs } = policyForTable("messages")!.queryBudget
+    const db = getDb()
+    const sessionId = "query-budget"
+    const size = pageSize * 4
+    await db.messages.bulkPut(
+      Array.from({ length: size }, (_, i) => ({
+        id: String(i),
+        sessionId,
+        role: "user" as const,
+        createdAt: i,
+        parts: [{ type: "text" as const, text: "x".repeat(1024) }],
+      }))
+    )
+    const measure = async (read: () => Promise<UIMessage[]>) => {
+      const times: number[] = []
+      const sample = await read()
+      for (let i = 0; i < 11; i++) {
+        const start = performance.now()
+        await read()
+        times.push(performance.now() - start)
+      }
+      return {
+        rows: sample.length,
+        serializedBytes: new TextEncoder().encode(JSON.stringify(sample)).length,
+        p50: type7Percentile(times, 0.5),
+        p95: type7Percentile(times, 0.95),
+      }
+    }
+    const preview = await measure(async () => {
+      await countMessages(sessionId)
+      return listRecentMessages(sessionId, HISTORY_PREVIEW_TAIL)
+    })
+    const full = await measure(() => listMessages(sessionId))
+    const cold = await measure(
+      async () =>
+        (await listColdHistory(
+          sessionId,
+          () => {},
+          () => true
+        ))!
+    )
+    console.info("Chat query budget", { preview, full, cold, hotReadMaxMs, pageSize })
+    expect(cold.rows).toBe(full.rows)
+    expect(cold.serializedBytes).toBe(full.serializedBytes)
+    expect(preview.rows).toBe(HISTORY_PREVIEW_TAIL)
+    expect(preview.rows).toBeLessThanOrEqual(pageSize)
+    expect(full.rows).toBe(size)
+    expect(preview.p95).toBeLessThanOrEqual(hotReadMaxMs)
+  },
+  60000
+)
 
 it("binds a prepared delta to its session and does not prepare assets inside the commit", async () => {
   await putSession("prepared")
@@ -303,9 +365,22 @@ it.each([
       role: "user",
       createdAt: 1,
       platformMessageId: "remote-1",
+      platformConversationKey: "telegram:room",
       parts: [{ type: "text", text: "original" }],
-      metadata: { platformMessage: { messageId: "remote-1", platform: "telegram" } },
+      metadata: {
+        platformMessage: {
+          messageId: "remote-1",
+          platform: "telegram",
+          conversationKey: "telegram:room",
+        },
+      },
     } as never)
+    const indexed = () =>
+      getDb()
+        .messages.where("[platformMessageId+platformConversationKey]")
+        .equals(["remote-1", "telegram:room"])
+        .primaryKeys()
+    expect(await indexed()).toEqual(["im-row"])
     const stale = await listMessages("im-revision")
     await persistMessages("im-revision", stale)
     expect((await getDb().messages.get("im-row"))?.platformMessageId).toBe("remote-1")
@@ -339,6 +414,7 @@ it.each([
     expect(row?.metadata?.inboundMatrixRevisions).toEqual(transportHistory.inboundMatrixRevisions)
     expect(row?.metadata?.inboundMutationRevision).toEqual(transportHistory.inboundMutationRevision)
     expect(row?.platformMessageId).toBe("remote-1")
+    expect(await indexed()).toEqual(["im-row"])
   }
 )
 
@@ -590,6 +666,20 @@ function msg(
 }
 
 describe("persistMessages + listMessages", () => {
+  it("marks hydrated and successfully persisted message references as committed for search", async () => {
+    const id = "search-baseline"
+    await putSession(id)
+    const message = msg("m", "assistant", "body")
+    await persistMessages(id, [message])
+    expect(isCommittedMessage(id, message)).toBe(true)
+    expect(isCommittedMessage(id, (await listMessages(id))[0])).toBe(true)
+    const changed = msg("m", "assistant", "edited")
+    await persistMessages(id, [changed], { shouldPersist: () => false })
+    expect(isCommittedMessage(id, changed)).toBe(false)
+    await commitMessageDelta(id, { upserts: [changed] })
+    expect(isCommittedMessage(id, changed)).toBe(true)
+  })
+
   it.each([
     { writer: "full", persist: persistMessages },
     { writer: "streaming", persist: persistStreamingMessages },
@@ -1770,6 +1860,83 @@ describe("countMessages", () => {
   })
 })
 
+describe("listColdHistory", () => {
+  it("holds a single consistent snapshot while later writes change the prefix", async () => {
+    const db = getDb()
+    const sessionId = "concurrent-history"
+    await db.messages.bulkPut(
+      Array.from({ length: 1060 }, (_, i) => ({
+        id: String(i),
+        sessionId,
+        role: "assistant" as const,
+        createdAt: i,
+        parts: [{ type: "text" as const, text: String(i) }],
+      }))
+    )
+    let write: Promise<unknown> | undefined
+    const messages = await listColdHistory(
+      sessionId,
+      () => {
+        write = db.messages.delete("1")
+      },
+      () => true
+    )
+    await write
+    expect(messages?.map((m) => m.id)).toEqual(Array.from({ length: 1060 }, (_, i) => String(i)))
+    expect(await db.messages.get("1")).toBeUndefined()
+    const short = jest.fn()
+    expect(await listColdHistory("empty", short, () => true)).toEqual([])
+    expect(short).not.toHaveBeenCalled()
+  })
+  it("reads the tail once, then bounded prefix pages without losing timestamp ties", async () => {
+    const db = getDb()
+    const sessionId = "paged"
+    await db.messages.bulkPut(
+      Array.from({ length: 1200 }, (_, i) => ({
+        id: String(i).padStart(4, "0"),
+        sessionId,
+        role: "assistant" as const,
+        createdAt: i < 40 ? i : 42,
+        parts: [{ type: "text" as const, text: String(i) }],
+      }))
+    )
+    const all = await listMessages(sessionId)
+    let reads = 0
+    const countRead = (row: Parameters<typeof rowToUIMessage>[0]) => {
+      reads++
+      return row
+    }
+    db.messages.hook("reading", countRead)
+    try {
+      const preview = jest.fn((tail: UIMessage[], total: number) => {
+        expect(reads).toBe(HISTORY_PREVIEW_TAIL)
+        expect(total).toBe(all.length)
+        expect(tail).toEqual(all.slice(-HISTORY_PREVIEW_TAIL))
+      })
+      const pages: number[] = []
+      const history = await listColdHistory(sessionId, preview, () => {
+        pages.push(reads)
+        return true
+      })
+      expect(history).toEqual(all)
+      expect(preview).toHaveBeenCalledTimes(1)
+      expect(history?.at(-1)).toBe(preview.mock.calls[0][0].at(-1))
+      expect(reads).toBe(all.length)
+      expect(pages).toContain(HISTORY_PREVIEW_TAIL + 500)
+      reads = 0
+      const cancelled = await listColdHistory(
+        sessionId,
+        preview,
+        () => reads <= HISTORY_PREVIEW_TAIL
+      )
+      expect(cancelled).toBeUndefined()
+      expect(reads).toBe(HISTORY_PREVIEW_TAIL + 500)
+    } finally {
+      db.messages.hook("reading").unsubscribe(countRead)
+    }
+  })
+})
+
 describe("listRecentMessages", () => {
   // `@chat:` used to call `listMessages` and throw away all but the last 40 —
   // a read of every row of the session WITH its `parts`, where one tool result
@@ -1788,6 +1955,12 @@ describe("listRecentMessages", () => {
       )
     )
   }
+
+  it("matches the full-history suffix when a timestamp straddles the page boundary", async () => {
+    await seed("tie", 4)
+    await getDb().messages.where("sessionId").equals("tie").modify({ createdAt: 42 })
+    expect(await listRecentMessages("tie", 3)).toEqual((await listMessages("tie")).slice(-3))
+  })
 
   it("returns the newest messages, still in ascending order", async () => {
     await seed("s-tail", 10)
@@ -2493,5 +2666,122 @@ describe("repairEndedTurnToolParts (F32)", () => {
       output: "ok",
     })
     expect(await db.messages.get("a-del")).toBeUndefined()
+  })
+})
+
+describe("reconciling a remote answer against a paged transcript", () => {
+  const completed = { runId: "recover-a", state: "completed", finalResponse: "complete" }
+  async function seedRecovery(sessionId: string, windowSize: number, partial = false) {
+    const { useChatStore } = await import("@/stores/chat")
+    const { withTurnAdmission } = await import("@/lib/chat/turn-admission")
+    const recovery = await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+    await putSession(sessionId)
+    const rows = [
+      msg("first", "user", "history"),
+      msg("answer", "assistant", "old"),
+      withTurnAdmission(msg("ask", "user", "new"), {
+        state: "outcome_unknown",
+        runId: completed.runId,
+        at: 1,
+      }),
+      ...(partial ? [msg("partial", "assistant", "com")] : []),
+    ]
+    await persistMessages(sessionId, rows)
+    invalidatePersistSnapshot(sessionId)
+    useChatStore.getState().replaceSessionMessages(sessionId, rows.slice(rows.length - windowSize))
+    return { ...recovery, useChatStore }
+  }
+
+  it.each([0, 1, 3])("retains unloaded messages with %i rows in memory", async (count) => {
+    const id = "recover-" + count
+    const { applyRecoveredRemoteRunOutcome } = await seedRecovery(id, count)
+    expect(await applyRecoveredRemoteRunOutcome(id, completed)).toBe(true)
+    const saved = await listMessages(id)
+    expect(saved.map((m) => m.id)).toEqual([
+      "first",
+      "answer",
+      "ask",
+      "assistant-recovered-recover-a",
+    ])
+    expect(saved[2].metadata).not.toHaveProperty("turnAdmission")
+  })
+  it("replaces partial text for this run and leaves unrelated replies alone", async () => {
+    const id = "recover-partial"
+    const { applyRecoveredRemoteRunOutcome } = await seedRecovery(id, 2, true)
+    expect(await applyRecoveredRemoteRunOutcome(id, completed)).toBe(true)
+    const saved = await listMessages(id)
+    expect(saved.map((m) => m.id)).toEqual(["first", "answer", "ask", "partial"])
+    expect(saved[3].parts).toEqual([expect.objectContaining({ text: "complete" })])
+  })
+  it("closes an unanswered Host question from storage even when the in-memory registry is empty", async () => {
+    const id = "recover-form"
+    const { applyRecoveredRemoteRunOutcome } = await seedRecovery(id, 0, true)
+    const card = {
+      type: "data-async-questions" as const,
+      data: { requestId: "chat-1", responseRequestId: "wire-1", answers: { os: "Mac" } },
+    }
+    await commitMessageDelta(id, { upserts: [{ id: "partial", role: "assistant", parts: [card] }] })
+    expect(await applyRecoveredRemoteRunOutcome(id, completed)).toBe(true)
+    expect((await listMessages(id))[3].parts[0]).toMatchObject({
+      data: { answers: { os: "Mac" }, closed: true },
+    })
+  })
+  it.each([
+    ["completed", "external_agent_response_too_large"],
+    ["unknown", "external_agent_run_interrupted"],
+  ])("keeps the local reply and explains incomplete Host state %s", async (state, detail) => {
+    const id = "recover-incomplete-" + state
+    const { applyRecoveredRemoteRunOutcome, useChatStore } = await seedRecovery(id, 2, true)
+    expect(
+      await applyRecoveredRemoteRunOutcome(id, {
+        ...completed,
+        state,
+        finalResponse: "clipped",
+        finalResponseTruncated: state === "completed",
+        error: state === "unknown" ? detail : undefined,
+      })
+    ).toBe(true)
+    const saved = await listMessages(id)
+    expect(saved[3].parts[0]).toMatchObject({ text: "com" })
+    const marker = { turnAdmission: { state: "outcome_unknown", detail, runId: "recover-a" } }
+    expect(saved[2].metadata).toMatchObject(marker)
+    expect(useChatStore.getState().sessions[id].messages[0].metadata).toMatchObject(marker)
+  })
+  it("never inserts a late reply past a newer user turn", async () => {
+    const id = "recover-newer"
+    const { applyRecoveredRemoteRunOutcome, recordPendingRemoteRun, clearPendingRemoteRun } =
+      await seedRecovery(id, 1)
+    recordPendingRemoteRun({
+      chatSessionId: id,
+      runId: completed.runId,
+      agentId: "a",
+      startedAt: 1,
+      userMessageId: "ask",
+      assistantMessageId: "new-answer",
+      origin: { kind: "local" },
+      stamp: { configId: "a", revision: "r1", lifecycleGeneration: 1 },
+    })
+    await commitMessageDelta(id, { upserts: [msg("next", "user", "B")] })
+    try {
+      await expect(applyRecoveredRemoteRunOutcome(id, completed)).rejects.toThrow("newer turn")
+      expect((await listMessages(id)).map((m) => m.id)).toEqual(["first", "answer", "ask", "next"])
+    } finally {
+      clearPendingRemoteRun(id, completed.runId)
+    }
+  })
+  it("does not attach an unrelated answer to the current question", async () => {
+    const id = "recover-stale"
+    const { applyRecoveredRemoteRunOutcome, useChatStore } = await seedRecovery(id, 1)
+    expect(await applyRecoveredRemoteRunOutcome(id, { ...completed, runId: "old-run" })).toBe(false)
+    expect(useChatStore.getState().sessions[id].messages.map((m) => m.id)).toEqual(["ask"])
+    expect(await countMessages(id)).toBe(3)
+  })
+  it("retains the unresolved state on persistence failure", async () => {
+    const id = "recover-quota"
+    const { applyRecoveredRemoteRunOutcome, useChatStore } = await seedRecovery(id, 1)
+    jest.mocked(persistMessageSessionAssets).mockRejectedValueOnce(new Error("quota exceeded"))
+    await expect(applyRecoveredRemoteRunOutcome(id, completed)).rejects.toThrow("quota exceeded")
+    expect(useChatStore.getState().sessions[id].messages).toHaveLength(1)
+    expect(await countMessages(id)).toBe(3)
   })
 })

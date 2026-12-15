@@ -67,6 +67,20 @@ export async function patchNotification(
   await getDb().notifications.update(id, patch)
 }
 
+/** Apply a visibility batch in one transaction, without demoting a row that
+ * was read or archived after the client rendered it. */
+export async function patchUnseenNotifications(
+  patches: ReadonlyMap<string, Partial<NotificationRecord>>
+): Promise<void> {
+  await getDb()
+    .notifications.where("id")
+    .anyOf([...patches.keys()])
+    .and((row) => row.readState === "unseen")
+    .modify((row) => {
+      Object.assign(row, patches.get(row.id))
+    })
+}
+
 /** Newest-first list, filtered. */
 export async function listNotifications(
   filter: NotificationListFilter = {}

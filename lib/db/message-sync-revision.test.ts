@@ -13,6 +13,8 @@ import {
 
 const name = "cognia-account-sync-test"
 const schema = {
+  executionRuns: "id,[syncRevision+id]",
+  syncTombstones: "[table+id],[table+syncRevision+id]",
   workflowRuns: "id,startedAt,completedAt,[syncActivityAt+id]",
   messages: "id,[syncRevision+id]",
   messageSyncClock: "id",
@@ -27,6 +29,27 @@ afterEach(async () => {
   await Dexie.delete(name)
   __resetAccountContentCipherForTesting()
 })
+
+it.each(["executionRuns", "syncTombstones"])(
+  "orders late writes on %s without serializing local revisions",
+  async (name) => {
+    const db = open()
+    try {
+      const rows = db.table(name)
+      await rows.bulkPut(
+        ["z", "a"].map((id) => ({ id, table: "goals", updatedAt: 1, deletedAt: 1 }))
+      )
+      const result = await rows
+        .orderBy(name === "executionRuns" ? "[syncRevision+id]" : "[table+syncRevision+id]")
+        .toArray()
+      expect(result.map((row) => row.id)).toEqual(["z", "a"])
+      expect(result.map((row) => row.syncRevision)).toEqual([1, 2])
+      expect(Object.keys(result[0])).not.toContain("syncRevision")
+    } finally {
+      db.close()
+    }
+  }
+)
 
 it("orders same-timestamp updates, imports, and concurrent writes in one transaction", async () => {
   const db = open()

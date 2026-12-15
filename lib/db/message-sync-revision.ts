@@ -17,6 +17,8 @@ export type SyncRevisionClockId =
   | "promptPresets"
   | "promptOverrides"
   | "chatTemplates"
+  | "executionRuns"
+  | "syncTombstones"
 
 export interface MessageSyncClock {
   /** `singleton` counts message changes; other keys count per-table changes. */
@@ -37,6 +39,8 @@ export const SYNC_REVISION_CLOCK_OF: Readonly<Record<string, SyncRevisionClockId
   promptPresets: "promptPresets",
   promptOverrides: "promptOverrides",
   chatTemplates: "chatTemplates",
+  executionRuns: "executionRuns",
+  syncTombstones: "syncTombstones",
 }
 
 const CLOCK_OF = SYNC_REVISION_CLOCK_OF
@@ -56,6 +60,8 @@ const HIDDEN_SYNC_REVISION_TABLES: ReadonlySet<string> = new Set([
   "promptPresets",
   "promptOverrides",
   "chatTemplates",
+  "executionRuns",
+  "syncTombstones",
 ])
 
 function hideSyncRevision(value: unknown): unknown {

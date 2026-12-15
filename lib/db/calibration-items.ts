@@ -52,6 +52,9 @@ export interface CalibrationItemRow {
   /** HUMAN ground truth: does the answer satisfy the criterion? */
   goldLabel: CalibrationLabel
   source: CalibrationItemSource
+  origin?: "authored" | "verified-run"
+  confirmedAt?: number
+  labelHistory?: Array<{ goldLabel: CalibrationLabel; confirmedAt: number }>
   /** Provenance when `source === "real-trace"`. */
   sourceTraceId?: string
   /** Provenance when `source === "eval-case"`. */
@@ -102,6 +105,7 @@ export interface UpsertCalibrationItemInput {
   history?: EvalHistoryTurn[]
   goldLabel: CalibrationLabel
   source: CalibrationItemSource
+  origin?: "authored" | "verified-run"
   sourceTraceId?: string
   sourceCaseId?: string
   notes?: string
@@ -125,6 +129,16 @@ export async function upsertCalibrationItem(
     ...(input.history !== undefined ? { history: input.history } : {}),
     goldLabel: input.goldLabel,
     source: input.source,
+    ...(input.origin ? { origin: input.origin } : {}),
+    ...(input.origin === "authored" && input.source === "handwritten"
+      ? {
+          confirmedAt: now,
+          labelHistory: [
+            ...(existing?.labelHistory ?? []),
+            { goldLabel: input.goldLabel, confirmedAt: now },
+          ],
+        }
+      : {}),
     ...(input.sourceTraceId !== undefined ? { sourceTraceId: input.sourceTraceId } : {}),
     ...(input.sourceCaseId !== undefined ? { sourceCaseId: input.sourceCaseId } : {}),
     ...(input.notes !== undefined ? { notes: input.notes } : {}),
@@ -174,7 +188,8 @@ export async function listCalibrationSets(): Promise<CalibrationSetSummary[]> {
       continue
     }
     existing.itemCount += 1
-    if (r.criterion !== existing.criterion) existing.criterionMismatch = true
+    if (r.criterion !== existing.criterion || r.rubric !== existing.rubric)
+      existing.criterionMismatch = true
   }
   return [...map.values()].sort((a, b) => a.setName.localeCompare(b.setName))
 }
@@ -182,7 +197,14 @@ export async function listCalibrationSets(): Promise<CalibrationSetSummary[]> {
 export async function setGoldLabel(id: string, label: CalibrationLabel): Promise<void> {
   const existing = await getCalibrationItem(id)
   if (!existing) return
-  await getDb().calibrationItems.put({ ...existing, goldLabel: label, updatedAt: Date.now() })
+  const confirmedAt = Date.now()
+  await getDb().calibrationItems.put({
+    ...existing,
+    goldLabel: label,
+    confirmedAt,
+    labelHistory: [...(existing.labelHistory ?? []), { goldLabel: label, confirmedAt }],
+    updatedAt: confirmedAt,
+  })
 }
 
 export async function deleteCalibrationItem(id: string): Promise<void> {

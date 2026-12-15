@@ -1,4 +1,4 @@
-import { getInstallOrigin, putInstallOrigin } from "./plugin-install-origins"
+import { getInstallOrigins, getInstallOrigin, putInstallOrigin } from "./plugin-install-origins"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
@@ -30,6 +30,10 @@ describe("plugin install origins", () => {
       origin: { kind: "local", via: "directory" },
       recordedAt: 2,
     })
+    expect(await getInstallOrigins(["absent", "web-tools"])).toEqual([
+      undefined,
+      await getInstallOrigin("web-tools"),
+    ])
     expect(await getDb().pluginInstallOrigins.count()).toBe(1)
   })
 })

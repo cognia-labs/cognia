@@ -413,6 +413,15 @@ export async function setBotInstallationOwner(
 ): Promise<BotInstallationRow | undefined> {
   const now = options.now ?? Date.now()
   const next = await mutateBotInstallationRow(id, (existing) => {
+    if (
+      isOwnedElsewhere(owner) &&
+      isOwnedElsewhere(existing.owner) &&
+      existing.owner.operationId !== owner.operationId
+    ) {
+      throw new Error(
+        `ownership_conflict: Bot installation ${id} is already owned by ${existing.owner.hostLabel} (${existing.owner.operationId})`
+      )
+    }
     const derived: BotInstallationRow = { ...existing, updatedAt: now }
     if (owner) derived.owner = owner
     else delete derived.owner

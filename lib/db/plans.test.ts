@@ -5,6 +5,8 @@ import { createDbTestFixture } from "./test-fixture"
 import {
   __TESTING__,
   appendPlanEvent,
+  commitPlanStepDispatch,
+  withPlanToolUpdate,
   createPlan,
   deletePlan,
   deletePlansForSessionsInTransaction,
@@ -60,6 +62,38 @@ beforeEach(async () => {
 afterAll(dbFixture.dispose)
 
 describe("agentPlans CRUD", () => {
+  it("only settles a pending hook for the same executing step, generation and dispatch", async () => {
+    const dispatch = { stepId: "step", bootId: "renderer", dispatchedAt: 1 }
+    const plan = await createPlan(
+      buildPlan({
+        status: "executing",
+        currentStepId: dispatch.stepId,
+        steps: [
+          {
+            id: "step",
+            title: "step",
+            order: 0,
+            kind: "agent_turn",
+            status: "in_progress",
+            dependencies: [],
+          },
+        ],
+      })
+    )
+    await updatePlan(plan.id, { turnDispatch: dispatch })
+    const pause = (expected: typeof dispatch, generation = plan.generationId) =>
+      commitPlanStepDispatch(plan.id, generation, expected, null)
+    expect(await pause(dispatch, "old")).toBe(false)
+    expect(await pause({ ...dispatch, stepId: "old" })).toBe(false)
+    expect(await pause({ ...dispatch, bootId: "other" })).toBe(false)
+    expect(await pause({ ...dispatch, dispatchedAt: 0 })).toBe(false)
+    expect(await commitPlanStepDispatch(plan.id, plan.generationId, dispatch, 2)).toBe(true)
+    expect(await pause(dispatch)).toBe(false)
+    expect(await pause({ ...dispatch, dispatchedAt: 2 })).toBe(true)
+    expect(await getPlan(plan.id)).toMatchObject({ status: "paused" })
+    expect((await getPlan(plan.id))?.turnDispatch).toBeUndefined()
+  })
+
   it("createPlan inserts the row and stamps createdAt/updatedAt", async () => {
     const before = Date.now()
     const row = await createPlan(buildPlan({ id: "p1" }))
@@ -280,4 +314,27 @@ describe("workspace (project) scoping", () => {
     expect((await listAllPlans(500, "proj-A")).map((p) => p.id)).toEqual(["pa"])
     expect((await listAllPlans(500, "proj-B")).map((p) => p.id)).toEqual(["pb"])
   })
+})
+
+it("rolls back earlier plan edits and events when the call is interrupted", async () => {
+  const plan = await createPlan(buildPlan())
+  const controller = new AbortController()
+  const { onPlanEvent } = await import("@/lib/agent/plan/plan-event-bus")
+  const observer = jest.fn()
+  const unsubscribe = onPlanEvent(observer, { planId: plan.id })
+  await expect(
+    withPlanToolUpdate(controller.signal, async () => {
+      await updatePlan(plan.id, { title: "interrupted" })
+      await appendPlanEvent({
+        planId: plan.id,
+        kind: "plan_updated",
+        payload: { kind: "plan_updated", totalSteps: 0 },
+      })
+      controller.abort()
+    })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(await getPlan(plan.id)).toEqual(plan)
+  expect(await listPlanEvents(plan.id)).toEqual([])
+  unsubscribe()
+  expect(observer).not.toHaveBeenCalled()
 })

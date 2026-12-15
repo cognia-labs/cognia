@@ -563,6 +563,57 @@ describe("deleteIssueDataForWorkspace", () => {
     return { container, issue }
   }
 
+  it("keeps the workspace if a conversation arrived after contents were settled", async () => {
+    const db = getDb()
+    await db.projects.put({ id: "w1" } as never)
+    await db.sessions.put({ id: "late", projectId: "w1", updatedAt: Date.now() } as never)
+    await expect(deleteIssueDataForWorkspace("w1", { deleteProjectRow: true })).rejects.toThrow(
+      "conversations"
+    )
+    expect(await db.projects.get("w1")).toBeDefined()
+    expect(await db.sessions.get("late")).toMatchObject({ projectId: "w1" })
+    await db.sessions.update("late", { projectId: "other" })
+    await deleteIssueDataForWorkspace("w1", { deleteProjectRow: true })
+    expect(await db.projects.get("w1")).toBeUndefined()
+  })
+
+  it("keeps the workspace until late local schedules move out, excluding remote placeholders", async () => {
+    const db = getDb()
+    await db.projects.put({ id: "w1" } as never)
+    await db.scheduledTasks.put({ id: "late", projectId: "w1" } as never)
+    await db.scheduledTasks.put({
+      id: "elsewhere",
+      projectId: "w1",
+      owner: JSON.stringify({
+        kind: "remote-host",
+        hostId: "h",
+        hostLabel: "host",
+        operationId: "op",
+        remoteItemId: "remote",
+        movedAt: 1,
+      }),
+    } as never)
+    const remove = () => deleteIssueDataForWorkspace("w1", { deleteProjectRow: true })
+    await expect(remove()).rejects.toThrow("schedules")
+    expect(await db.projects.get("w1")).toBeDefined()
+    expect(await db.syncTombstones.get(["projects", "w1"])).toBeUndefined()
+    await db.scheduledTasks.update("late", { projectId: "other" })
+    await remove()
+    expect(await db.projects.get("w1")).toBeUndefined()
+    expect(await db.scheduledTasks.get("elsewhere")).toBeDefined()
+  })
+
+  it("keeps the project when only its tracker is being removed", async () => {
+    const db = getDb()
+    await db.projects.put({ id: "w1" } as never)
+    await deleteIssueDataForWorkspace("w1")
+    expect(await db.projects.get("w1")).toBeDefined()
+    expect(await db.syncTombstones.get(["projects", "w1"])).toBeUndefined()
+    await deleteIssueDataForWorkspace("w1", { deleteProjectRow: true })
+    expect(await db.projects.get("w1")).toBeUndefined()
+    expect(await db.syncTombstones.get(["projects", "w1"])).toBeDefined()
+  })
+
   it("takes every container, issue and trail row in the workspace", async () => {
     const doomed = await seedWorkspace("w1", "AAA")
     const kept = await seedWorkspace("w2", "BBB")

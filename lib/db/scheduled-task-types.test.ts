@@ -68,6 +68,19 @@ async function indexedFields(table: string): Promise<string[]> {
 }
 
 describe("DBScheduledTask", () => {
+  it("keeps a take-back watermark on a task without adding an index", async () => {
+    const takeBackLedger = { operationId: "take-1", runCount: 4, successCount: 3, failureCount: 1 }
+    expect(JSON.parse(JSON.stringify(task({ takeBackLedger })))).toMatchObject({ takeBackLedger })
+    expect(await indexedFields("scheduledTasks")).not.toContain("takeBackLedger")
+  })
+
+  it("distinguishes explicit global placement from legacy unresolved rows without another index", async () => {
+    const resolved = task({ projectId: undefined, workspaceResolved: true })
+    expect(JSON.parse(JSON.stringify(resolved))).toMatchObject({ workspaceResolved: true })
+    expect(task({ projectId: undefined }).workspaceResolved).toBeUndefined()
+    expect(await indexedFields("scheduledTasks")).not.toContain("workspaceResolved")
+  })
+
   it("carries every field the schema declares an index on", async () => {
     const indexed = await indexedFields("scheduledTasks")
     const sample = task() as unknown as Record<string, unknown>

@@ -17,10 +17,9 @@ nearest existing module.
 - **`getDb()` is client-only.** It throws on the server (static export
   pre-renders pages where `window` is undefined). Wrap usage in client
   components / effects.
-- **Seeding.** Built-in rows (characters, skills, presets, workflow/goal
-  templates, teams) are seeded once per process via `seed.ts`, kicked off lazily
-  from `getDb()`. Seeders are idempotent (stable ids + `bulkPut`). `whenSeeded()`
-  resolves when seeding completes.
+- **Seeding.** Database boot calls `whenSeeded()` after adopting dynamic plugin
+  stores. The promise is shared for the selected database. Calling `getDb()`
+  alone does not seed built-in rows.
 
 ## Schema versions (hard rules)
 
@@ -108,29 +107,29 @@ tests can exercise the trim cheaply.
 ## Tests
 
 - Co-locate `xxx.test.ts` next to the source (no `__tests__/` dirs).
-- Standard setup for ordinary singleton-database CRUD modules:
+- Use the suite fixture for ordinary singleton-database CRUD tests.
   ```ts
-  import { createDbTestFixture } from "@/lib/db/test-fixture"
+  import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-  const dbFixture = createDbTestFixture({
-    emptyTables: ["<seeded-table>"], // omit when the seed does not touch it
-  })
-
-  beforeAll(dbFixture.initialize)
-  beforeEach(dbFixture.restore)
-  afterAll(dbFixture.dispose)
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
   ```
-  The fixture recreates the physical database once per suite, then closes and
-  reopens the connection and restores an all-table snapshot between tests. Do
-  not reintroduce `getDb().delete()` in an ordinary `beforeEach` hook.
+  Omit the option to keep built-in rows, or pass `emptyTables` to clear specific
+  seeded tables. The helper registers suite setup and teardown. Put the restore
+  call before test-specific writes. Use `createDbTestFixture()` directly when
+  you need to register cleanup for background work.
+- The fixture reopens the connection and waits for earlier writes before
+  restoring stores touched by committed write transactions. It checks every
+  store if tracking is unavailable. Fake application clocks must leave
+  `setImmediate`, `nextTick`, and `queueMicrotask` real via `doNotFake`.
 - Keep full physical-database recreation for schema/migration/seed tests,
   account database switching, connection lifecycle assertions, backup/restore,
   Jest module resets, and tests whose assertions depend on an auto-increment
-  key generator restarting. `pnpm test:db-fixture:audit` enforces these rules.
-  The default audit is a ratchet: it rejects unsafe fixture adoption and any
-  increase over `db-fixture-baseline.json`. Use
-  `pnpm test:db-fixture:audit:strict` only for the final migration gate; it
-  intentionally fails while qualified legacy suites remain.
+  key generator restarting. Use `createRecreatedDbTestFixture()` with its
+  `initialize`, `restore`, and `dispose` hooks when the fixture can own the
+  database lifetime. Document custom lifetimes in
+  `scripts/test/db-fixture-exclusions.json`. The default and strict
+  `pnpm test:db-fixture:audit` checks allow zero unregistered per-test resets.
 - Build fixtures with small `make*()` / `build*()` helpers rather than inline
   JSON blobs; query the DB through the module's public helpers.
 - **Type-only modules** (`*-types.ts`) still get a co-located test: a runtime

@@ -174,6 +174,8 @@ export interface ChatDraftRow {
 }
 
 export interface SetDraftOptions {
+  /** A handoff may release its source only after the draft and its bytes are durable. */
+  requireStored?: boolean
   /**
    * Template binding to store with the draft.
    *
@@ -310,7 +312,8 @@ async function writeDraft(
 ): Promise<void> {
   // The partition this draft was edited in is gone (account or target
   // switch, lock): the active one is somebody else's, never a fallback.
-  if (!scope.isActive()) return
+  if (options.requireStored) scope.assertActive()
+  else if (!scope.isActive()) return
   const hostStateRow = isLocalOnlyDraft(sessionId)
     ? null
     : await enqueueHostStateIntentIfAvailable({
@@ -328,7 +331,8 @@ async function writeDraft(
           })),
         },
       })
-  if (!scope.isActive()) return
+  if (options.requireStored) scope.assertActive()
+  else if (!scope.isActive()) return
   const db = getDb()
   // `undefined`: nothing written (a known-deleted session). `null`: the row was
   // deleted. Otherwise the attachments the committed row now holds.
@@ -346,6 +350,7 @@ async function writeDraft(
       (await db.sessions.where("id").equals(sessionId).count()) === 0 &&
       (await db.syncTombstones.get(["sessions", sessionId]))
     ) {
+      if (options.requireStored) throw new Error("Draft conversation was deleted")
       committed = undefined
       return false
     }
@@ -372,7 +377,7 @@ async function writeDraft(
       return false
     }
     const revision = (previous?.revision ?? 0) + 1
-    await db.chatDrafts.put({
+    const row: ChatDraftRow = {
       sessionId,
       text,
       updatedAt: Date.now(),
@@ -391,15 +396,18 @@ async function writeDraft(
         ...(hash ? { hash } : {}),
       })),
       ...(attachments.length > 0 ? { attachments } : {}),
-    })
-    // Enforce in this transaction: a single oversized draft cannot be
-    // committed above the budget, even if a later sweep is interrupted.
-    committed = attachments
-    if (attachments.some((a) => attachmentCacheBytes(a) > 0)) {
-      await enforceDraftAttachmentQuota(sessionId)
-      // The sweep may have dropped this row's own bytes; report what is stored.
-      committed = (await db.chatDrafts.get(sessionId))?.attachments ?? []
     }
+    if (attachments.some((a) => attachmentCacheBytes(a) > 0)) {
+      await reserveDraftQuota(db.chatDrafts, row)
+      if (
+        options.requireStored &&
+        attachments.some((a, i) => a.bytes && !row.attachments?.[i]?.bytes)
+      ) {
+        throw new Error("Draft attachment quota exceeded")
+      }
+    }
+    await db.chatDrafts.put(row)
+    committed = row.attachments ?? []
     return true
   })
   // Dexie resolves the transaction only once IndexedDB reports it complete.
@@ -703,56 +711,66 @@ function attachmentCacheBytes(attachment: DraftAttachmentMeta): number {
   )
 }
 
-function rowBytes(row: ChatDraftRow): number {
-  return (row.attachments ?? []).reduce((sum, a) => sum + attachmentCacheBytes(a), 0)
+/**
+ * Allocate the quota newest-first. Read only the indexed keys up front so the
+ * sweep never holds a second copy of the incoming files or all other drafts.
+ * When an attachment overflows the budget it and all older caches are evicted.
+ * The caller persists the incoming row once, in the same transaction.
+ */
+async function reserveDraftQuota(
+  table: ReturnType<typeof getDb>["chatDrafts"],
+  incoming?: ChatDraftRow,
+  keepSessionId?: string
+): Promise<void> {
+  let remaining = DRAFT_ATTACHMENT_QUOTA_BYTES
+  const retain = (row: ChatDraftRow) => {
+    const attachments = row.attachments
+    if (!attachments) return false
+    let kept: DraftAttachmentMeta[] | undefined
+    for (let i = attachments.length - 1; i >= 0; i--) {
+      const attachment = attachments[i]!
+      const cost = attachmentCacheBytes(attachment)
+      if (cost <= remaining) {
+        remaining -= cost
+        continue
+      }
+      remaining = 0
+      const {
+        bytes: _bytes,
+        extractedText: _text,
+        extractedContent: _content,
+        ocrText: _ocr,
+        includeOcr: _includeOcr,
+        tokens: _tokens,
+        ...reminder
+      } = attachment
+      kept ??= attachments.slice()
+      kept[i] = reminder
+    }
+    if (kept) row.attachments = kept
+    return Boolean(kept)
+  }
+  if (incoming) retain(incoming)
+  const ids = await table.orderBy("updatedAt").reverse().primaryKeys()
+  if (keepSessionId) {
+    const index = ids.indexOf(keepSessionId)
+    if (index > 0) {
+      ids.splice(index, 1)
+      ids.unshift(keepSessionId)
+    }
+  }
+  for (const id of ids) {
+    if (id === incoming?.sessionId) continue
+    const row = await table.get(id)
+    if (row && retain(row)) await table.put(row)
+  }
 }
 
-/**
- * Drop attachment binaries and derived caches, oldest session first, until the total is back under
- * {@link DRAFT_ATTACHMENT_QUOTA_BYTES}.
- *
- * Reminder metadata stays. The just-written session is considered last; if
- * that session alone exceeds the quota, its earliest attachments are evicted
- * first so recent additions survive whenever they fit by themselves.
- */
 export async function enforceDraftAttachmentQuota(keepSessionId?: string): Promise<void> {
   const db = getDb()
-  // A quota sweep rewrites existing rows. Keep its read and write together so
-  // it cannot restore a deleted draft from an older snapshot.
-  await db.transaction("rw", db.chatDrafts, async () => {
-    // `updatedAt` is indexed, so this walks oldest-first without a full sort.
-    const rows = await db.chatDrafts.orderBy("updatedAt").toArray()
-    let total = rows.reduce((sum, row) => sum + rowBytes(row), 0)
-    if (total <= DRAFT_ATTACHMENT_QUOTA_BYTES) return
-
-    const stripped: ChatDraftRow[] = []
-    const evictionOrder = [
-      ...rows.filter((row) => row.sessionId !== keepSessionId),
-      ...rows.filter((row) => row.sessionId === keepSessionId),
-    ]
-    for (const row of evictionOrder) {
-      if (total <= DRAFT_ATTACHMENT_QUOTA_BYTES) break
-      let changed = false
-      const attachments = (row.attachments ?? []).map((attachment) => {
-        const freed = attachmentCacheBytes(attachment)
-        if (total <= DRAFT_ATTACHMENT_QUOTA_BYTES || freed === 0) return attachment
-        const {
-          bytes: _bytes,
-          extractedText: _text,
-          extractedContent: _content,
-          ocrText: _ocr,
-          includeOcr: _includeOcr,
-          tokens: _tokens,
-          ...reminder
-        } = attachment
-        total -= freed
-        changed = true
-        return reminder
-      })
-      if (changed) stripped.push({ ...row, attachments })
-    }
-    if (stripped.length > 0) await db.chatDrafts.bulkPut(stripped)
-  })
+  await db.transaction("rw", db.chatDrafts, () =>
+    reserveDraftQuota(db.chatDrafts, undefined, keepSessionId)
+  )
 }
 
 export interface DebouncedDraftOptions extends SetDraftOptions {

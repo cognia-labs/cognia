@@ -18,6 +18,18 @@ describe("mergeInboundMessagesForStream", () => {
     },
   })
 
+  it("indexes each immutable projection only once across streamed deltas", () => {
+    const projected = [message("a"), message("b")]
+    const scan = jest.spyOn(projected, "filter")
+    for (let i = 0; i < 20; i++) {
+      const current = [message(String(i))]
+      expect(mergeInboundMessagesForStream(current, projected)).toBe(current)
+    }
+    expect(scan.mock.calls.length).toBeLessThanOrEqual(1)
+    const inbound = message("new", 20, true)
+    expect(mergeInboundMessagesForStream([], [...projected, inbound])).toEqual([inbound])
+  })
+
   it("inserts committed inbound rows by time without reordering the existing stream", () => {
     const first = message("first", 10)
     const boundary = message("boundary")

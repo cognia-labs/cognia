@@ -15,6 +15,7 @@ import {
   ensureSessionListReady,
   projectSessionListRow,
   SESSION_LIST_READY_ID,
+  type SessionListReadCache,
 } from "./session-list"
 
 const name = "cognia-account-session-list-test"
@@ -508,15 +509,37 @@ it("rejects reads and writes while locked and does not mark a failed backfill re
 })
 
 it("verifies a small set of legacy sessions without enumerating the entire database", async () => {
-  await db.table("sessions").bulkPut([row("owned"), row("other", { projectId: "p2" }), row("legacy", {projectId: undefined})])
+  await db
+    .table("sessions")
+    .bulkPut([
+      row("owned"),
+      row("other", { projectId: "p2" }),
+      row("legacy", { projectId: undefined }),
+    ])
   await ensureSessionListReady(db)
   const keys = jest.spyOn(IDBObjectStore.prototype, "getAllKeys")
   try {
-    expect((await readVerifiedSessionListRows(db, "p1"))?.map((s) => s.id).sort()).toEqual(["legacy", "owned"])
+    expect((await readVerifiedSessionListRows(db, "p1"))?.map((s) => s.id).sort()).toEqual([
+      "legacy",
+      "owned",
+    ])
     expect(keys.mock.contexts.some((store) => store?.name === "sessions")).toBe(false)
   } finally {
     keys.mockRestore()
   }
+})
+
+it("rejects a stale projection even when the unassigned count is unchanged", async () => {
+  await db.table("sessions").bulkPut([row("assigned"), row("legacy", { projectId: undefined })])
+  await ensureSessionListReady(db)
+  await db
+    .table("sessionList")
+    .bulkPut([
+      projectSessionListRow(row("assigned", { projectId: undefined })),
+      projectSessionListRow(row("legacy")),
+    ])
+  const rows = await readVerifiedSessionListRows(db, "p2")
+  expect(rows?.map((session) => session.id)).toEqual(["legacy"])
 })
 
 it("does not enumerate all session keys when every session has a workspace", async () => {
@@ -584,8 +607,14 @@ it("reads plaintext legacy rows authoritatively when no ciphertext witness exist
   try {
     await legacy.table("sessions").put(row("plain"))
     await ensureSessionListReady(db)
+    const cache: SessionListReadCache = new WeakMap()
+    expect((await readVerifiedSessionListRows(db, undefined, cache))?.[0].title).toBe(
+      "Secret title plain"
+    )
     await legacy.table("sessions").put(row("plain", { title: "Changed plaintext" }))
-    expect((await readVerifiedSessionListRows(db))?.[0].title).toBe("Changed plaintext")
+    expect((await readVerifiedSessionListRows(db, undefined, cache))?.[0].title).toBe(
+      "Changed plaintext"
+    )
   } finally {
     legacy.close()
   }
@@ -730,8 +759,9 @@ it.each([undefined, "p1"])(
       resolveChanged = resolve
     })
     const errors: unknown[] = []
+    const cache: SessionListReadCache = new WeakMap()
     const subscription = Dexie.liveQuery(() =>
-      readVerifiedSessionListRows(db, projectId)
+      readVerifiedSessionListRows(db, projectId, cache)
     ).subscribe({
       next(rows) {
         if (rows?.[0]?.title === "Secret title a") resolveInitial()
@@ -819,17 +849,59 @@ it("cannot reuse an authenticated but rolled-back projection for the committed r
   await expect(readVerifiedSessionListRows(db)).rejects.toThrow(/locked/)
 })
 
+it.each([undefined, "p1"])(
+  "reads only changed witnesses and projections on a live refresh for %s",
+  async (projectId) => {
+    await db.table("sessions").bulkPut([row("a"), row("b"), row("c")])
+    const cache: SessionListReadCache = new WeakMap()
+    const before = await readVerifiedSessionListRows(db, projectId, cache)
+    expect(before).toHaveLength(3)
+    await db.table("sessions").update("b", { title: "New title" })
+    const all = jest.spyOn(IDBObjectStore.prototype, "getAll")
+    const one = jest.spyOn(IDBObjectStore.prototype, "get")
+    try {
+      const next = await readVerifiedSessionListRows(db, projectId, cache)
+      expect(next?.find((entry) => entry.id === "b")?.title).toBe("New title")
+      expect(all.mock.contexts.filter((store) => store.name === "sessionList")).toHaveLength(0)
+      const ids = one.mock.calls.flatMap(([key], index) =>
+        one.mock.contexts[index].name === "sessionList" ? [key] : []
+      )
+      expect(ids).toEqual(["b"])
+      const witnesses = one.mock.calls.flatMap(([key], index) =>
+        one.mock.contexts[index].name === "storageLayout" &&
+        String(key).startsWith("session-list-source:")
+          ? [key]
+          : []
+      )
+      expect(witnesses).toEqual(["session-list-source:b"])
+      expect(before?.find((entry) => entry.id === "b")?.title).toBe("Secret title b")
+      await db.table("sessions").delete("a")
+      expect(
+        (await readVerifiedSessionListRows(db, projectId, cache))?.map((r) => r.id)
+      ).not.toContain("a")
+      lockAccountContentCipher()
+      await expect(readVerifiedSessionListRows(db, projectId, cache)).rejects.toThrow(/locked/)
+    } finally {
+      all.mockRestore()
+      one.mockRestore()
+    }
+  }
+)
+
 it("verifies the global list without transferring unchanged source ciphertext values", async () => {
   await db.table("sessions").bulkPut([row("a"), row("b")])
   await ensureSessionListReady(db)
   const getAll = jest.spyOn(IDBIndex.prototype, "getAll")
+  const cursor = jest.spyOn(IDBIndex.prototype, "openKeyCursor")
   try {
     expect(await readVerifiedSessionListRows(db)).toHaveLength(2)
+    expect(cursor.mock.contexts.some((index) => index.name === "updatedAt")).toBe(false)
     const sourceReads = getAll.mock.contexts.filter(
       (index) => index.objectStore.name === "sessions"
     )
     expect(sourceReads).toHaveLength(0)
   } finally {
+    cursor.mockRestore()
     getAll.mockRestore()
   }
 })

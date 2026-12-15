@@ -1,4 +1,9 @@
-import { budgetDayKey, budgetRowId, queueDedupeKey } from "./eval-online-types"
+import {
+  type OnlineJudgeSettlement,
+  budgetDayKey,
+  budgetRowId,
+  queueDedupeKey,
+} from "./eval-online-types"
 
 describe("budgetDayKey", () => {
   it("keys by UTC day, not local time", () => {
@@ -25,6 +30,22 @@ describe("budgetDayKey", () => {
 })
 
 describe("budgetRowId", () => {
+  it("keeps the settlement on its reservation day after a midnight retry", () => {
+    const pending: OnlineJudgeSettlement = {
+      reservedAt: Date.parse("2026-08-30T23:59:59Z"),
+      reservedUsd: 1,
+      actualUsd: 0.2,
+      judged: true,
+      graded: true,
+      partialFailure: false,
+      measured: true,
+      needsReview: false,
+      state: "done",
+    }
+    expect(budgetRowId("p1", budgetDayKey(pending.reservedAt))).toBe("p1::2026-08-30")
+    expect(budgetDayKey(pending.reservedAt + 2000)).toBe("2026-08-31")
+  })
+
   it("scopes a ledger row to one policy and one day", () => {
     expect(budgetRowId("p1", "2026-08-30")).toBe("p1::2026-08-30")
     expect(budgetRowId("p1", "2026-08-30")).not.toBe(budgetRowId("p2", "2026-08-30"))

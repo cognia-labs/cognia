@@ -17,6 +17,13 @@ export async function getInstallOrigin(
   return getDb().pluginInstallOrigins.get(pluginId)
 }
 
+/** One transaction, with missing entries kept in the input positions. */
+export async function getInstallOrigins(
+  pluginIds: string[]
+): Promise<(PluginInstallOriginRecord | undefined)[]> {
+  return getDb().pluginInstallOrigins.bulkGet(pluginIds)
+}
+
 /** Replace the origin for `record.pluginId`. A reinstall always supersedes. */
 export async function putInstallOrigin(record: PluginInstallOriginRecord): Promise<void> {
   await getDb().pluginInstallOrigins.put(record)

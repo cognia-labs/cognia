@@ -43,13 +43,13 @@ function report(overrides: Partial<EvalReport> = {}): EvalReport {
 }
 
 describe("eval run persistence", () => {
-  it("does not read back a run scored under other semantics", async () => {
+  it("keeps historical runs readable without rewriting the scoring version", async () => {
     const { scoringVersion: _drop, ...older } = report({ runId: "older", datasetId: "d1" })
     await getDb().evalRuns.put(older)
     await saveRun(report({ runId: "current", datasetId: "d1" }))
-    expect(await getRun("older")).toBeUndefined()
-    expect((await listRunsByDataset("d1")).map((r) => r.runId)).toEqual(["current"])
-    expect((await listRecentRuns()).map((r) => r.runId)).toEqual(["current"])
+    expect(await getRun("older")).toEqual(older)
+    expect((await listRunsByDataset("d1")).map((r) => r.runId).sort()).toEqual(["current", "older"])
+    expect((await listRecentRuns()).map((r) => r.runId).sort()).toEqual(["current", "older"])
   })
 
   it("saves and reads a run keyed by runId", async () => {

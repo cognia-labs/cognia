@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
 import {
   BOARD_COMMENTS_CAP,
@@ -15,7 +15,7 @@ import {
   putAgentTeamBoardRows,
   teamMetaRowId,
 } from "./agent-team-board"
-import { getDb, __resetDbForTesting } from "./schema"
+import { getDb } from "./schema"
 import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
 
 const task = (overrides: Partial<AgentTeamTask> = {}): AgentTeamTask =>
@@ -73,10 +73,8 @@ const mate = (id: string, overrides: Partial<AgentTeammate> = {}): AgentTeammate
     ...overrides,
   }) as AgentTeammate
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("boardRowFromTask", () => {
   it("serializes dates to epoch ms and copies board fields", () => {

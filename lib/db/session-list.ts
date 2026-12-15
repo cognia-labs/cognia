@@ -3,10 +3,11 @@ import Dexie, {
   type DBCoreTransaction,
   type DBCoreTable,
   type Middleware,
+  type Table,
   type Transaction,
 } from "dexie"
 import type { ChatSession } from "@cognia/agent-config-types"
-import { ENCRYPTED_CONTENT_FIELD } from "./encrypted-content-middleware"
+import { activeContentCacheKey, ENCRYPTED_CONTENT_FIELD } from "./encrypted-content-middleware"
 import { sameValue } from "@/lib/utils/stable-json"
 
 /** Only data used to render, filter, order or route a conversation list. */
@@ -45,6 +46,11 @@ export type SessionListRow = Pick<ChatSession, (typeof SESSION_LIST_FIELDS)[numb
   /** Missing and empty project ids have the same existing list visibility. */
   workspaceKey: string
 }
+
+// One subscriber, one prior snapshot. Weak references neither pin decrypted
+// content after the UI releases it nor let a different account reuse it.
+type VerifiedProjection = { iv: string; row: WeakRef<SessionListRow> }
+export type SessionListReadCache = WeakMap<object, Map<string, VerifiedProjection>>
 
 export const SESSION_LIST_READY_ID = "session-list-v241"
 export const SESSION_LIST_WITNESS_PREFIX = "session-list-source:"
@@ -365,6 +371,29 @@ export async function ensureSessionListReady(db: Dexie): Promise<void> {
   await db.transaction("rw", ["sessions", "sessionList", "storageLayout"], backfillSessionList)
 }
 
+/** Call within a sessions read transaction so both counts describe one snapshot. */
+export async function unassignedSessionIds(
+  sessions: Table<ChatSession, string>,
+  verifiedCandidates?: () => Promise<string[]>
+) {
+  const assigned = sessions.where("projectId").above("")
+  const [total, count] = await Promise.all([sessions.count(), assigned.count()])
+  if (total === count) return []
+  // Old writers can leave the projection stale. Matching the source count
+  // is sufficient only after checking each candidate against the source.
+  if (verifiedCandidates) {
+    const ids = await verifiedCandidates()
+    if (ids.length === total - count) return ids
+  }
+  // Missing projections or a read without the workspace index need a key diff.
+  const [all, scoped] = await Promise.all([
+    sessions.toCollection().primaryKeys(),
+    assigned.primaryKeys(),
+  ])
+  const ids = new Set(scoped)
+  return all.filter((id) => !ids.has(id))
+}
+
 /**
  * Source index keys establish membership, order and ciphertext identity; witnesses let
  * unchanged rows use the small projection even beside an older running build.
@@ -373,7 +402,8 @@ export async function ensureSessionListReady(db: Dexie): Promise<void> {
  */
 export async function readVerifiedSessionListRows(
   db: Dexie,
-  projectId?: string
+  projectId?: string,
+  cache?: SessionListReadCache
 ): Promise<SessionListRow[] | undefined> {
   if (!db.tables.some((table) => table.name === "sessionList")) return undefined
   // Initialization is boot work, not part of liveQuery's readonly observer.
@@ -382,7 +412,11 @@ export async function readVerifiedSessionListRows(
   await Dexie.Promise.resolve(
     zones.newPSD(() => ensureSessionListReady(db), { subscr: null, trans: null, querier: null })
   )
-  return db.transaction("r", ["sessions", "sessionList", "storageLayout"], async () => {
+  const cacheKey = cache && activeContentCacheKey(db.name)
+  const previous = cacheKey ? cache?.get(cacheKey) : undefined
+  const next = new Map<string, VerifiedProjection>()
+  const tables = ["sessions", "sessionList", "storageLayout"]
+  const result = await db.transaction("r", tables, async () => {
     const sessions = db.table<ChatSession, string>("sessions")
     const transaction = Dexie.currentTransaction!.idbtrans
     const rawTable = rawSessionTables.get(transaction)
@@ -415,17 +449,23 @@ export async function readVerifiedSessionListRows(
       // keys or metadata in this same readonly snapshot.
       const [, orderedIds, ivs, witnesses, projection] = await Dexie.Promise.all([
         sessions.count(),
-        sessions.orderBy("updatedAt").reverse().primaryKeys(),
+        sessions.orderBy("updatedAt").primaryKeys(),
         readIvs(),
-        db
-          .table<SessionListWitness, string>("storageLayout")
-          .where("id")
-          .startsWith(SESSION_LIST_WITNESS_PREFIX)
-          .toArray(),
-        db.table<SessionListRow, string>("sessionList").toArray(),
+        previous
+          ? undefined
+          : db
+              .table<SessionListWitness, string>("storageLayout")
+              .where("id")
+              .startsWith(SESSION_LIST_WITNESS_PREFIX)
+              .toArray(),
+        previous ? undefined : db.table<SessionListRow, string>("sessionList").toArray(),
       ])
-      prefetched = { witnesses, projection }
-      rawRows = orderedIds.map((id) => ({ id, [ENCRYPTED_CONTENT_FIELD]: { iv: ivs.get(id) } }))
+      if (witnesses && projection) prefetched = { witnesses, projection }
+      // Forward primaryKeys uses getAllKeys; a reverse Dexie query walks
+      // every cursor entry to deliver the very same keys in reverse order.
+      rawRows = orderedIds
+        .reverse()
+        .map((id) => ({ id, [ENCRYPTED_CONTENT_FIELD]: { iv: ivs.get(id) } }))
     } else {
       // A value query below encryption uses native getAll and still observes
       // primary-row changes, including same-time edits from older builds.
@@ -445,30 +485,57 @@ export async function readVerifiedSessionListRows(
       })
       rawRows = result.result.slice().reverse() as Record<string, unknown>[]
       if (projectId !== undefined) {
-        const all = await sessions.toCollection().primaryKeys()
-        const withProject = new Set(await sessions.where("projectId").above("").primaryKeys())
-        rawRows.push(
-          ...(await rawTable.getMany({
-            trans: transaction,
-            keys: all.filter((id) => !withProject.has(id)),
-          }))
-        )
+        let candidates: Record<string, unknown>[] = []
+        const keys = await unassignedSessionIds(sessions, async () => {
+          const ids = await db
+            .table<SessionListRow, string>("sessionList")
+            .where("workspaceKey")
+            .equals("")
+            .primaryKeys()
+          const current = await rawTable.getMany({ trans: transaction, keys: ids })
+          candidates = current.filter((row) => row && !row.projectId)
+          return candidates.map((row) => row.id as string)
+        })
+        if (keys.length) {
+          const rows =
+            keys.length === candidates.length
+              ? candidates
+              : await rawTable.getMany({ trans: transaction, keys })
+          rawRows.push(...rows)
+        }
       }
     }
-    const ids = rawRows.map((row) => row.id as string)
+    // The source index is still read in this transaction. An old writer
+    // changes the IV even if neither timestamp nor count changes. Rows
+    // without an IV always take the authoritative source path.
+    const reused = new Map<string, SessionListRow>()
+    const missing = previous
+      ? rawRows.filter((row) => {
+          const id = row.id as string
+          const saved = previous.get(id)
+          const iv = (row[ENCRYPTED_CONTENT_FIELD] as { iv?: string } | undefined)?.iv
+          const projected = saved && saved.iv === iv ? saved.row.deref() : undefined
+          if (!projected || !saved) return true
+          reused.set(id, projected)
+          next.set(id, saved)
+          return false
+        })
+      : rawRows
+    const ids = missing.map((row) => row.id as string)
     const markers = db.table<SessionListWitness, string>("storageLayout")
-    // A workspace reads only its witnesses; the global list uses one native
-    // getAll rather than issuing a request for every row.
+    // A warm observer only requests changed keys. After a full eviction,
+    // a single global getAll is cheaper than one request per row.
+    const readAll = projectId === undefined && reused.size === 0
     const witnessRows = prefetched
       ? prefetched.witnesses
-      : projectId === undefined
+      : readAll
         ? await markers.where("id").startsWith(SESSION_LIST_WITNESS_PREFIX).toArray()
         : await markers.bulkGet(ids.map((id) => SESSION_LIST_WITNESS_PREFIX + id))
     const witnesses = new Map(
       witnessRows.flatMap((row) => (row ? [[row.sessionListId, row.sessionListIv] as const] : []))
     )
     const dirtySource = new Set(
-      rawRows
+      missing
         .filter((row) => {
           const iv = (row[ENCRYPTED_CONTENT_FIELD] as { iv?: string } | undefined)?.iv
           return typeof iv !== "string" || iv !== witnesses.get(row.id as string)
@@ -480,19 +547,27 @@ export async function readVerifiedSessionListRows(
     // the shared native transaction keep-alive hold.
     const projectedRows = prefetched
       ? prefetched.projection
-      : projectId === undefined
+      : readAll
         ? await projection.toArray()
         : await projection.bulkGet(ids)
     const projectedById = new Map(
       projectedRows.flatMap((row) => (row ? [[row.id, row] as const] : []))
     )
-    const projected = ids.map((id) => projectedById.get(id))
-    const dirtyIds = ids.filter((id, index) => !projected[index] || dirtySource.has(id))
-    const dirtyRows = await sessions.bulkGet(dirtyIds)
-    const dirty = new Map(dirtyIds.map((id, index) => [id, dirtyRows[index]]))
-    const rows = ids.map((id, index) =>
-      dirty.has(id) ? projectSessionListRow(dirty.get(id)!) : projected[index]!
-    )
+    const dirtyIds = ids.filter((id) => !projectedById.has(id) || dirtySource.has(id))
+    for (const row of await sessions.bulkGet(dirtyIds)) {
+      if (row) projectedById.set(row.id, projectSessionListRow(row))
+    }
+    const rows = rawRows.map((source) => {
+      const id = source.id as string
+      const existing = reused.get(id)
+      if (existing) return existing
+      const row = projectedById.get(id)!
+      const iv = (source[ENCRYPTED_CONTENT_FIELD] as { iv?: string } | undefined)?.iv
+      if (cacheKey && iv) next.set(id, { iv, row: new WeakRef(row) })
+      return row
+    })
     return projectId === undefined ? rows : rows.sort((a, b) => b.updatedAt - a.updatedAt)
   })
+  if (cacheKey && result) cache?.set(cacheKey, next)
+  return result
 }

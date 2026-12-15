@@ -627,6 +627,7 @@ export interface ConversationOverrideRow {
   firstResponseDueAt?: number
   /** Next-response SLA due time (epoch ms); recomputed on inbound, cleared on outbound. */
   nextResponseDueAt?: number
+  slaInboundMessageId?: string
   /** Epoch ms of the first outbound reply (SLA first-response measurement). */
   firstRespondedAt?: number
   /**

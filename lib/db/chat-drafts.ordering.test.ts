@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
 // The Host enqueue is the await a save makes before its transaction. Held
 // open here so a later clear can be called while an older save is suspended.
@@ -8,7 +8,6 @@ jest.mock("./mobile-outbound-queue", () => ({
   enqueueHostStateIntentIfAvailable: (...args: unknown[]) => mockEnqueue(...args),
 }))
 
-import { __resetDbForTesting, getDb, whenSeeded } from "./schema"
 import {
   clearDraft,
   flushDebouncedDraftWrites,
@@ -37,13 +36,11 @@ function holdNextEnqueue(): () => Promise<void> {
   }
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   mockEnqueue.mockReset()
   mockEnqueue.mockImplementation(async () => null)
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
 })
 
 describe("draft writes run in call order (F18)", () => {

@@ -10,6 +10,7 @@ import {
   findByDedupeKey,
   findByOperationKey,
   patchNotification,
+  patchUnseenNotifications,
   listNotifications,
   getBadgeCounts,
   listByGroupKey,
@@ -31,9 +32,9 @@ import {
   lockAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
 import type { NotificationRecord } from "@/types/notifications"
-import { createDbTestFixture } from "./test-fixture"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(dbFixture.restore)
@@ -123,6 +124,21 @@ describe("findByDedupeKey", () => {
 })
 
 describe("patchNotification", () => {
+  it("applies a visible batch without overwriting an intervening read or creating a deleted row", async () => {
+    await putNotification(rec({ id: "visible" }))
+    await putNotification(rec({ id: "read", readState: "read" }))
+    await patchUnseenNotifications(
+      new Map(
+        ["visible", "read", "gone"].map((id) => [
+          id,
+          { readState: "seen" as const, firstSeenAt: 100 },
+        ])
+      )
+    )
+    expect(await getNotification("visible")).toMatchObject({ readState: "seen", firstSeenAt: 100 })
+    expect(await getNotification("read")).toMatchObject({ readState: "read" })
+    expect(await getNotification("gone")).toBeUndefined()
+  })
   it("updates selected fields", async () => {
     await putNotification(rec({ id: "a", count: 1 }))
     await patchNotification("a", { count: 3, readState: "read" })

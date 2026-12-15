@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
-import { __resetDbForTesting, getDb } from "./schema"
+import { getDb } from "./schema"
 import {
   registerExternalServices,
   unregisterExternalServicesByPlugin,
@@ -40,10 +40,8 @@ import {
 } from "@/lib/plugin/auth/auth-provider-registry"
 
 describe("Integration persistence", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   const createExecutionJob = async () => {
     const job = await enqueueIntegrationActionJob({

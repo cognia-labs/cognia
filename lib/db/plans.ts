@@ -18,6 +18,7 @@ import type {
   PlanEventKind,
   PlanEventPayload,
   PlanStatus,
+  PlanTurnDispatch,
 } from "@/types/agent/plan"
 import { OPEN_PLAN_STATUSES, isTerminalPlanStatus } from "@/types/agent/plan"
 import Dexie from "dexie"
@@ -138,6 +139,67 @@ export async function updatePlan(id: string, patch: PlanUpdatePatch): Promise<vo
   await getDb().agentPlans.update(id, next)
 }
 
+const toolEvents = new WeakMap<object, PlanEvent[]>()
+
+/** A model may replace a draft and report progress in one call. The
+ * receipt marker, steps and events must all commit together, or none may. */
+export async function withPlanToolUpdate<T>(
+  signal: AbortSignal | undefined,
+  apply: () => Promise<T>
+): Promise<T> {
+  const db = getDb()
+  const events: PlanEvent[] = []
+  const committed = await db.transaction(
+    "rw",
+    db.agentPlans,
+    db.agentPlanEvents,
+    async (transaction) => {
+      toolEvents.set(transaction, events)
+      signal?.throwIfAborted()
+      const result = await apply()
+      signal?.throwIfAborted()
+      return result
+    }
+  )
+  publishPlanEvents(events)
+  return committed
+}
+
+/**
+ * Settle a pre-call hook only while its exact step still owns the dispatch.
+ * A null dispatch time withdraws it and pauses the plan. Keep the comparison
+ * and the write in one transaction across renderers.
+ */
+export async function commitPlanStepDispatch(
+  id: string,
+  generationId: string,
+  expected: PlanTurnDispatch,
+  dispatchedAt: number | null
+): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.agentPlans, async () => {
+    const plan = await db.agentPlans.get(id)
+    if (
+      plan?.status !== "executing" ||
+      plan.generationId !== generationId ||
+      plan.currentStepId !== expected.stepId ||
+      plan.turnDispatch?.stepId !== expected.stepId ||
+      plan.turnDispatch.bootId !== expected.bootId ||
+      plan.turnDispatch.dispatchedAt !== expected.dispatchedAt ||
+      !plan.steps.some((step) => step.id === expected.stepId && step.status === "in_progress")
+    )
+      return false
+
+    await updatePlan(
+      id,
+      dispatchedAt === null
+        ? { status: "paused", turnDispatch: undefined }
+        : { turnDispatch: { ...expected, dispatchedAt } }
+    )
+    return true
+  })
+}
+
 /**
  * Cascade-delete: drop the plan AND every event for it in one transaction so
  * a crash mid-delete can't leave orphans.
@@ -215,14 +277,20 @@ export async function appendPlanEvent(input: AppendPlanEventInput): Promise<Plan
         .then(() => pruneEventsForPlan(input.planId, EVENTS_PER_PLAN_CAP, db))
     )
   })
-  // Published after the transaction commits, the way `appendIssueEvent` does,
-  // so a subscriber never sees an entry that is not in the trail.
+  // A nested write may still roll back with the rest of the tool request.
+  const queue = Dexie.currentTransaction && toolEvents.get(Dexie.currentTransaction)
+  if (queue) queue.push(row)
+  else publishPlanEvents([row])
+  return row
+}
+
+function publishPlanEvents(events: PlanEvent[]) {
+  if (!events.length) return
   void import("@/lib/agent/plan/plan-event-bus")
-    .then(({ emitPlanEvent }) => emitPlanEvent(row))
+    .then(({ emitPlanEvent }) => events.forEach(emitPlanEvent))
     .catch(() => {
       // A bus nobody loaded is not a reason to fail the append.
     })
-  return row
 }
 
 /** Newest-first list of events for a plan. Capped by `limit` (default 200). */

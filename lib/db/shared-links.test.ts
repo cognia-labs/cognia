@@ -18,9 +18,9 @@ import {
   DatabaseScopeChangedError,
   getDb,
 } from "./schema"
-import { createDbTestFixture } from "./test-fixture"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
@@ -209,7 +209,7 @@ describe("legacy secret migration concurrency (A05)", () => {
       expect(stored?.revoked).toBe(true)
       expect(stored?.url).toBe("https://share.example/share/view?c=LEGRACE")
       expect(stored?.ownerToken).toBeUndefined()
-      expect(stored?.secretRefs?.urlFragment).toBe("sl_legacy_race:url-fragment")
+      expect(stored?.secretRefs?.urlFragment).toMatch(/^sl_legacy_race:[^:]+:url-fragment$/)
       jest.dontMock("@/lib/credentials/keyring-store")
       jest.dontMock("./schema")
     })
@@ -277,6 +277,146 @@ describe("legacy secret migration concurrency (A05)", () => {
       const rehydrated = await mod.getSharedLinkByCode("TWOREAD")
       expect(rehydrated?.url).toBe("https://share.example/share/view?c=TWOREAD#k=keep-me")
       expect(rehydrated?.ownerToken).toBe("tok-keep")
+      jest.dontMock("@/lib/credentials/keyring-store")
+      jest.dontMock("./schema")
+    })
+  })
+
+  it("keeps saved secrets when IndexedDB read fails during migration cleanup (F07)", async () => {
+    const saved = new Map<string, string>()
+    const deleted: string[] = []
+    const actualSchema = await import("./schema")
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("./schema", () => actualSchema)
+      jest.doMock("@/lib/credentials/keyring-store", () => ({
+        createKeyringStore: () => ({
+          isPersistent: () => true,
+          save: async (k: string, v: string) => {
+            saved.set(k, v)
+          },
+          load: async (k: string) => saved.get(k) ?? null,
+          delete: async (k: string) => {
+            deleted.push(k)
+            saved.delete(k)
+          },
+        }),
+      }))
+
+      const mod = await import("./shared-links")
+      await actualSchema.getDb().sharedLinks.put({
+        id: "sl_idb_err",
+        code: "IDBERR",
+        kind: "chat-html",
+        url: "https://share.example/share/view?c=IDBERR#k=keep-secret",
+        createdAt: 1000,
+        burnAfterRead: false,
+        hasPassphrase: false,
+        ownerToken: "tok-idb-err",
+        revoked: false,
+      })
+
+      const db = actualSchema.getDb()
+      const origWhere = db.sharedLinks.where.bind(db.sharedLinks)
+      let modifyFailed = false
+      const whereSpy = jest.spyOn(db.sharedLinks, "where").mockImplementation(((index: string) => {
+        const clause = origWhere(index as never)
+        if (index === "id" && !modifyFailed) {
+          modifyFailed = true
+          return {
+            equals: () => ({
+              and: () => ({
+                modify: async () => {
+                  throw new Error("IndexedDB transient error")
+                },
+              }),
+            }),
+          } as never
+        }
+        return clause
+      }) as never)
+      const getSpy = jest
+        .spyOn(db.sharedLinks, "get")
+        .mockRejectedValueOnce(new Error("IndexedDB read failed"))
+
+      try {
+        await mod.getSharedLinkByCode("IDBERR")
+        expect(deleted).toEqual([])
+        expect(saved.size).toBe(2)
+      } finally {
+        whereSpy.mockRestore()
+        getSpy.mockRestore()
+        jest.dontMock("@/lib/credentials/keyring-store")
+        jest.dontMock("./schema")
+      }
+    })
+  })
+
+  it("isolates concurrent migrations with distinct refs so a failing reader cannot delete a pending winner's keys (F07)", async () => {
+    const saved = new Map<string, string>()
+    let ownerCalls = 0
+    let allowWinnerOwnerSave!: () => void
+    const winnerOwnerGate = new Promise<void>((resolve) => {
+      allowWinnerOwnerSave = resolve
+    })
+    let winnerFragmentSaved!: () => void
+    const winnerFragmentReady = new Promise<void>((resolve) => {
+      winnerFragmentSaved = resolve
+    })
+
+    const actualSchema = await import("./schema")
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("./schema", () => actualSchema)
+      jest.doMock("@/lib/credentials/keyring-store", () => ({
+        createKeyringStore: () => ({
+          isPersistent: () => true,
+          save: async (k: string, v: string) => {
+            if (k.endsWith(":url-fragment")) {
+              saved.set(k, v)
+              winnerFragmentSaved()
+              return
+            }
+            if (k.endsWith(":owner-token")) {
+              ownerCalls += 1
+              if (ownerCalls === 1) {
+                // Pause Reader A before committing to Dexie while Reader B fails and cleans up.
+                await winnerOwnerGate
+                saved.set(k, v)
+                return
+              }
+              throw new Error("reader B failed before reader A committed")
+            }
+            saved.set(k, v)
+          },
+          load: async (k: string) => saved.get(k) ?? null,
+          delete: async (k: string) => {
+            saved.delete(k)
+          },
+        }),
+      }))
+
+      const mod = await import("./shared-links")
+      await actualSchema.getDb().sharedLinks.put({
+        id: "sl_concurrent_unique",
+        code: "CONCUNIQ",
+        kind: "chat-html",
+        url: "https://share.example/share/view?c=CONCUNIQ#k=winner-frag",
+        createdAt: 1000,
+        burnAfterRead: false,
+        hasPassphrase: false,
+        ownerToken: "winner-tok",
+        revoked: false,
+      })
+
+      const readerA = mod.getSharedLinkByCode("CONCUNIQ")
+      await winnerFragmentReady
+      // Reader B fails and cleans up its own refs BEFORE Reader A commits to Dexie.
+      await mod.getSharedLinkByCode("CONCUNIQ")
+      allowWinnerOwnerSave()
+      await readerA
+
+      const rehydrated = await mod.getSharedLinkByCode("CONCUNIQ")
+      expect(rehydrated?.url).toBe("https://share.example/share/view?c=CONCUNIQ#k=winner-frag")
+      expect(rehydrated?.ownerToken).toBe("winner-tok")
       jest.dontMock("@/lib/credentials/keyring-store")
       jest.dontMock("./schema")
     })

@@ -465,20 +465,23 @@ export async function deleteCharacter(id: string): Promise<void> {
       "Plugin-overlay characters cannot be deleted. Disable the contributing plugin instead."
     )
   }
-  const existing = await getDb().characters.get(id)
-  if (existing?.isBuiltIn) {
-    throw new Error("Built-in characters cannot be deleted. Duplicate first.")
-  }
-  const variants = await listCharacterVariants(id)
-  if (variants.length > 0) {
-    throw new CharacterHasVariantsError(
-      id,
-      variants.map((variant) => variant.name)
-    )
-  }
-  await getDb().characters.delete(id)
-  // Mirror the deletion to paired phones via the companion sync (v61).
-  await recordTombstones("characters", [id])
+  const db = getDb()
+  await db.transaction("rw", db.characters, db.syncTombstones, async () => {
+    const existing = await db.characters.get(id)
+    if (existing?.isBuiltIn) {
+      throw new Error("Built-in characters cannot be deleted. Duplicate first.")
+    }
+    const variants = await listCharacterVariants(id)
+    if (variants.length > 0) {
+      throw new CharacterHasVariantsError(
+        id,
+        variants.map((variant) => variant.name)
+      )
+    }
+    await db.characters.delete(id)
+    // Mirror the deletion to paired phones via the companion sync (v61).
+    await recordTombstones("characters", [id])
+  })
 }
 
 /**

@@ -14,6 +14,7 @@
  * `lib/collab/client.ts`; this module only stores what that returns.
  */
 
+import Dexie from "dexie"
 import type { CollabIssueMirrorRow } from "./collab-issue-mirror-types"
 import { getDb } from "./schema"
 
@@ -57,6 +58,50 @@ export async function listCollabIssues(
       return true
     })
     .sort((a, b) => a.boardOrder - b.boardOrder || b.updatedAt - a.updatedAt)
+}
+
+export interface CollabIssuePreview {
+  rows: CollabIssueMirrorRow[]
+  total: number
+}
+
+/** The workspace preview orders by update time, independently of board order. */
+export async function readCollabIssuePreview(
+  { orgId, workspaceId }: { orgId: string; workspaceId: string },
+  limit: number
+): Promise<CollabIssuePreview> {
+  const db = getDb()
+  return db.transaction("r", db.collabIssues, async () => {
+    const index = "[orgId+workspaceId+updatedAt]"
+    const newest = db.collabIssues
+      .where(index)
+      .between([orgId, workspaceId, Dexie.minKey], [orgId, workspaceId, Dexie.maxKey])
+    const [total, keys] = await Promise.all([
+      db.collabIssues.where("[orgId+workspaceId]").equals([orgId, workspaceId]).count(),
+      newest.reverse().limit(limit).keys(),
+    ])
+    if (!keys.length) return { rows: [], total }
+    // Reverse iteration also reverses IDs. Read the boundary timestamp in
+    // ascending ID order so even a large tie never loads more than the limit.
+    const cutoff = keys[keys.length - 1]
+    const newer = keys.findIndex((key) => indexedDB.cmp(key, cutoff) === 0)
+    const [recent, tied] = await Promise.all([
+      db.collabIssues
+        .where(index)
+        .between(cutoff, [orgId, workspaceId, Dexie.maxKey], false)
+        .limit(newer)
+        .toArray(),
+      db.collabIssues
+        .where(index)
+        .equals(cutoff)
+        .limit(keys.length - newer)
+        .toArray(),
+    ])
+    const rows = recent
+      .concat(tied)
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+    return { rows, total }
+  })
 }
 
 export async function getCollabIssue(id: string): Promise<CollabIssueMirrorRow | undefined> {

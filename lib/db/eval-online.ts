@@ -18,6 +18,7 @@ import {
   type EvalOnlineQueueRow,
   type EvalOnlineQueueState,
   type OnlineEvalSkipReason,
+  type OnlineJudgeSettlement,
 } from "./eval-online-types"
 import { validateOnlineEvalPolicy } from "@cognia/eval-core"
 
@@ -60,11 +61,42 @@ export class InvalidOnlineEvalPolicyError extends Error {
 export async function putOnlinePolicy(policy: EvalOnlinePolicyRow): Promise<void> {
   const problems = validateOnlineEvalPolicy(policy)
   if (problems.length > 0) throw new InvalidOnlineEvalPolicyError(problems)
-  await getDb().evalOnlinePolicies.put({ ...policy, enabledFlag: policy.enabled ? 1 : 0 })
+  const db = getDb()
+  await db.transaction("rw", db.evalOnlinePolicies, db.evalOnlineQueue, async () => {
+    const previous = await db.evalOnlinePolicies.get(policy.id)
+    if (previous?.versionId === policy.versionId) {
+      const spec = (row: EvalOnlinePolicyRow) => ({
+        selector: row.selector,
+        deterministic: row.deterministicEvaluatorVersionIds,
+        judge: row.judge,
+        judges: row.judgeEvaluatorVersionIds,
+        sampling: row.sampling,
+        budget: row.budget,
+        escalation: row.escalation,
+        shadow: row.shadow,
+      })
+      if (JSON.stringify(spec(previous)) !== JSON.stringify(spec(policy)))
+        throw new InvalidOnlineEvalPolicyError(["editing a policy requires a new version"])
+    }
+    await db.evalOnlinePolicies.put({ ...policy, enabledFlag: policy.enabled ? 1 : 0 })
+    await retireWork(policy.id, policy.enabled ? policy.versionId : undefined)
+  })
 }
 
 export async function deleteOnlinePolicy(id: string): Promise<void> {
-  await getDb().evalOnlinePolicies.delete(id)
+  const db = getDb()
+  await db.transaction("rw", db.evalOnlinePolicies, db.evalOnlineQueue, async () => {
+    await db.evalOnlinePolicies.delete(id)
+    await retireWork(id)
+  })
+}
+
+async function retireWork(id: string, currentVersion?: string) {
+  await getDb()
+    .evalOnlineQueue.where("[policyId+state]")
+    .equals([id, "queued"])
+    .filter((row) => !row.pendingSettlement && row.policyVersionId !== currentVersion)
+    .modify({ state: "skipped", skipReason: "skipped-policy-gone", updatedAt: Date.now() })
 }
 
 // ── Queue ───────────────────────────────────────────────────────────────────
@@ -134,23 +166,28 @@ export async function claimQueuedOnlineEvals(
 ): Promise<EvalOnlineQueueRow[]> {
   const db = getDb()
   return db.transaction("rw", db.evalOnlineQueue, db.evalOnlineBudget, async () => {
-    const queued = await db.evalOnlineQueue
-      .where("[state+enqueuedAt]")
-      .between(["queued", 0], ["queued", Infinity])
-      .filter((row) => row.retryAt === undefined || row.retryAt <= now)
-      .limit(limit)
+    // Reserve slots for expired claims and both queued populations.
+    const range = (state: string) =>
+      db.evalOnlineQueue.where("[state+enqueuedAt]").between([state, 0], [state, Infinity])
+    const expired = await range("running")
+      .filter((row) => row.updatedAt <= now - leaseMs)
+      .limit(Math.ceil(limit / 4))
       .toArray()
-    const expired =
-      queued.length < limit
-        ? await db.evalOnlineQueue
-            .where("[state+enqueuedAt]")
-            .between(["running", 0], ["running", Infinity])
-            .filter((row) => row.updatedAt <= now - leaseMs)
-            .limit(limit - queued.length)
-            .toArray()
-        : []
+    const room = limit - expired.length
+    const pending = await range("queued")
+      .filter((row) => row.retryAt === undefined || row.retryAt <= now)
+      .limit(room)
+      .toArray()
+    let queued = pending
+    if (room > 1 && pending.length === room && pending.every((row) => row.retryAt !== undefined)) {
+      const fresh = await range("queued")
+        .filter((row) => row.retryAt === undefined)
+        .limit(Math.ceil(room / 2))
+        .toArray()
+      queued = [...pending.slice(0, room - fresh.length), ...fresh]
+    }
     for (const row of expired) {
-      if (row.reservedUsd > 0) {
+      if (row.reservedUsd > 0 && !row.pendingSettlement) {
         await chargeInterruptedReservation(
           row.policyId,
           row.reservedUsd,
@@ -164,11 +201,11 @@ export async function claimQueuedOnlineEvals(
         ...row,
         state: "running",
         attempts: row.attempts + 1,
-        reservedUsd: 0,
+        reservedUsd: row.pendingSettlement ? row.reservedUsd : 0,
         updatedAt: now,
       }
       delete next.retryAt
-      delete next.reservedAt
+      if (!row.pendingSettlement) delete next.reservedAt
       return next
     })
     await db.evalOnlineQueue.bulkPut(claimed)
@@ -211,10 +248,26 @@ export async function deferOnlineEval(
 export async function setOnlineEvalState(
   id: string,
   state: EvalOnlineQueueState,
-  patch: Partial<Pick<EvalOnlineQueueRow, "error" | "skipReason" | "attempts">> = {},
+  patch: Partial<
+    Pick<EvalOnlineQueueRow, "error" | "skipReason" | "attempts" | "judgeDecision" | "needsReview">
+  > = {},
   now = Date.now()
 ): Promise<void> {
-  await getDb().evalOnlineQueue.update(id, { state, ...patch, updatedAt: now })
+  const db = getDb()
+  await db.transaction("rw", db.evalOnlineQueue, async () => {
+    const row = await db.evalOnlineQueue.get(id)
+    if (!row) return
+    // Feedback can arrive while the worker still holds a pre-feedback claim.
+    const escalate = row.negativeFeedbackAt !== undefined
+    const retry = escalate && (patch.skipReason ?? patch.judgeDecision) === "skipped-not-sampled"
+    await db.evalOnlineQueue.update(id, {
+      state: retry ? "queued" : state,
+      ...patch,
+      ...(escalate && { needsReview: true }),
+      ...(retry && { skipReason: undefined, judgeDecision: undefined }),
+      updatedAt: now,
+    })
+  })
 }
 
 /**
@@ -228,6 +281,45 @@ export async function skipOnlineEval(
   now = Date.now()
 ): Promise<void> {
   await setOnlineEvalState(id, "skipped", { skipReason: reason }, now)
+}
+
+/** Human feedback upgrades an unsampled trace once. It can flag an existing
+ * verdict for review but cannot buy a second verdict or undo a budget refusal. */
+export async function recordNegativeOnlineFeedback(
+  traceId: string,
+  now = Date.now()
+): Promise<number> {
+  const db = getDb()
+  return db.transaction("rw", db.evalOnlineQueue, db.evalOnlinePolicies, async () => {
+    const rows = await db.evalOnlineQueue.where("traceId").equals(traceId).toArray()
+    let flagged = 0
+    for (const row of rows) {
+      const policy = await db.evalOnlinePolicies.get(row.policyId)
+      if (
+        !policy?.enabled ||
+        policy.shadow ||
+        policy.versionId !== row.policyVersionId ||
+        !policy.escalation.onNegativeFeedback ||
+        row.negativeFeedbackAt !== undefined
+      )
+        continue
+      const retry =
+        row.judgeStartedAt === undefined &&
+        (row.skipReason ?? row.judgeDecision) === "skipped-not-sampled"
+      await db.evalOnlineQueue.update(row.id, {
+        negativeFeedbackAt: now,
+        needsReview: true,
+        ...(retry && {
+          state: "queued" as const,
+          skipReason: undefined,
+          judgeDecision: undefined,
+          updatedAt: now,
+        }),
+      })
+      flagged++
+    }
+    return flagged
+  })
 }
 
 // ── Budget ledger ───────────────────────────────────────────────────────────
@@ -263,32 +355,56 @@ export async function reserveOnlineEvalBudget(
    * transaction, so a claim that dies before settling leaves a reservation the
    * next claim can find and settle (`claimQueuedOnlineEvals`).
    */
-  queueRowId?: string
+  queueRowId?: string,
+  policy?: Pick<EvalOnlinePolicyRow, "versionId" | "sampling">
 ): Promise<boolean> {
   const db = getDb()
   const day = budgetDayKey(now)
   const id = budgetRowId(policyId, day)
-  return db.transaction("rw", db.evalOnlineBudget, db.evalOnlineQueue, async () => {
-    const row = (await db.evalOnlineBudget.get(id)) ?? {
-      id,
-      policyId,
-      day,
-      spentUsd: 0,
-      reservedUsd: 0,
-      judgedCount: 0,
-      updatedAt: now,
+  return db.transaction(
+    "rw",
+    db.evalOnlineBudget,
+    db.evalOnlineQueue,
+    db.evalOnlinePolicies,
+    async () => {
+      const row = (await db.evalOnlineBudget.get(id)) ?? {
+        id,
+        policyId,
+        day,
+        spentUsd: 0,
+        reservedUsd: 0,
+        judgedCount: 0,
+        updatedAt: now,
+      }
+      if (row.spentUsd + row.reservedUsd + amountUsd > dailyCapUsd) return false
+      const count = row.dispatchedCount ?? row.judgedCount
+      if (policy) {
+        const active = await db.evalOnlinePolicies.get(policyId)
+        if (
+          !active?.enabled ||
+          active.versionId !== policy.versionId ||
+          count >= policy.sampling.judgeDailyMax
+        )
+          return false
+        const task = queueRowId ? await db.evalOnlineQueue.get(queueRowId) : undefined
+        if (task?.state !== "running" || task.judgeStartedAt !== undefined) return false
+      }
+      await db.evalOnlineBudget.put({
+        ...row,
+        reservedUsd: row.reservedUsd + amountUsd,
+        ...(policy ? { dispatchedCount: count + 1 } : {}),
+        updatedAt: now,
+      })
+      if (queueRowId) {
+        await db.evalOnlineQueue.update(queueRowId, {
+          reservedUsd: amountUsd,
+          reservedAt: now,
+          ...(policy ? { judgeStartedAt: now } : {}),
+        })
+      }
+      return true
     }
-    if (row.spentUsd + row.reservedUsd + amountUsd > dailyCapUsd) return false
-    await db.evalOnlineBudget.put({
-      ...row,
-      reservedUsd: row.reservedUsd + amountUsd,
-      updatedAt: now,
-    })
-    if (queueRowId) {
-      await db.evalOnlineQueue.update(queueRowId, { reservedUsd: amountUsd, reservedAt: now })
-    }
-    return true
-  })
+  )
 }
 
 /**
@@ -315,10 +431,26 @@ export async function settleOnlineEvalBudget(
   const id = budgetRowId(policyId, day)
   await db.transaction("rw", db.evalOnlineBudget, db.evalOnlineQueue, async () => {
     if (queueRowId) {
-      await db.evalOnlineQueue.update(queueRowId, { reservedUsd: 0, reservedAt: undefined })
+      const claim = await db.evalOnlineQueue.get(queueRowId)
+      // A late worker and a recovered lease can both finish. Consume this
+      // specific reservation once, in the same transaction as the charge.
+      if (claim?.reservedAt !== reservedAt || claim.policyId !== policyId) return
+      const pending = claim.pendingSettlement
+      await db.evalOnlineQueue.update(queueRowId, {
+        ...(pending && {
+          state: pending.state,
+          needsReview: pending.needsReview || claim.needsReview === true,
+          judgeDecision: "run" as const,
+          pendingSettlement: undefined,
+          updatedAt: now,
+        }),
+        reservedUsd: 0,
+        reservedAt: undefined,
+        judgeCostUsd: actualUsd,
+      })
     }
     const row = await db.evalOnlineBudget.get(id)
-    if (!row) return
+    if (!row) throw new Error("Missing online judge budget reservation")
     await db.evalOnlineBudget.put({
       ...row,
       reservedUsd: Math.max(0, row.reservedUsd - reservedUsd),
@@ -331,9 +463,23 @@ export async function settleOnlineEvalBudget(
 
 // ── Observations ────────────────────────────────────────────────────────────
 
-export async function putObservations(rows: readonly EvalObservationRow[]): Promise<void> {
+export async function putObservations(
+  rows: readonly EvalObservationRow[],
+  settlement?: { queueRowId: string; pending: OnlineJudgeSettlement }
+): Promise<void> {
   if (rows.length === 0) return
-  await getDb().evalObservations.bulkPut([...rows])
+  const db = getDb()
+  if (!settlement) {
+    await db.evalObservations.bulkPut([...rows])
+    return
+  }
+  await db.transaction("rw", db.evalObservations, db.evalOnlineQueue, async () => {
+    const { queueRowId, pending } = settlement
+    const row = await db.evalOnlineQueue.get(queueRowId)
+    if (row?.reservedAt !== pending.reservedAt) throw new Error("Online judge claim expired")
+    await db.evalObservations.bulkPut([...rows])
+    await db.evalOnlineQueue.update(queueRowId, { pendingSettlement: pending })
+  })
 }
 
 export async function listObservationsForTrace(traceId: string): Promise<EvalObservationRow[]> {
@@ -342,12 +488,13 @@ export async function listObservationsForTrace(traceId: string): Promise<EvalObs
 
 export async function listRecentObservations(
   origin: EvalObservationRow["origin"],
-  since: number
+  since: number,
+  limit?: number
 ): Promise<EvalObservationRow[]> {
-  return getDb()
+  const range = getDb()
     .evalObservations.where("[origin+createdAt]")
     .between([origin, since], [origin, Infinity])
-    .toArray()
+  return (limit === undefined ? range : range.reverse().limit(limit)).toArray()
 }
 
 // ── Retention ───────────────────────────────────────────────────────────────
@@ -402,4 +549,20 @@ export async function pruneOnlineEvalData(cutoffs: OnlineEvalPruneCutoffs): Prom
     .below(budgetDayKey(cutoffs.budgetBefore))
     .delete()
   return observations + settled + abandoned + budget
+}
+
+/** Recent queue diagnostics are bounded independently of the observation archive. */
+export async function onlineQueueSnapshot(now = Date.now()) {
+  const table = getDb().evalOnlineQueue
+  const [rows, oldest, arrivals, queued, running] = await Promise.all([
+    table.orderBy("enqueuedAt").reverse().limit(100).toArray(),
+    table.where("[state+enqueuedAt]").between(["queued", 0], ["queued", Infinity]).first(),
+    table
+      .where("enqueuedAt")
+      .aboveOrEqual(now - 60_000)
+      .count(),
+    table.where("state").equals("queued").count(),
+    table.where("state").equals("running").count(),
+  ])
+  return { rows, queued, running, oldestMs: oldest ? now - oldest.enqueuedAt : 0, arrivals }
 }

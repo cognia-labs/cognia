@@ -7,6 +7,10 @@ import {
   enqueueOutboundMany,
   updateOutboundAuthorization,
   listDueNow,
+  listDueConversationHeads,
+  listUnsettledCardIds,
+  settleOrCancelOutboundCardJob,
+  expirePendingReceipts,
   pickNextDue,
   peekNextWakeAt,
   subscribeOutboundEnqueued,
@@ -20,7 +24,7 @@ import {
   markAwaitingDeliveryReceipt,
   recordOutboundDeliveryStatus,
   markDeadlettered,
-  replayDeadlettered,
+  retryOutboundJob,
   waitForOutboundTerminal,
   unclaimSending,
   recoverStaleSendingJobs,
@@ -31,8 +35,7 @@ import {
   findDeliveredByIdempotencyKey,
   findOlderActiveOutboundSibling,
   findNextActiveOutboundSibling,
-  transferReroutedOutboundMetadata,
-  REROUTE_SUPERSEDED_CODE,
+  OutboundSourceChangedError,
   OUTBOUND_TERMINAL_RETENTION_MS,
   OUTBOUND_DUE_BATCH_SIZE,
   STALE_SENDING_GRACE_MS,
@@ -360,7 +363,7 @@ describe("outbound-jobs", () => {
       )
       await markDeadlettered(row.id, "offline", "offline")
       expect(await execution(row.id)).toMatchObject({ status: "failed" })
-      await replayDeadlettered(row.id)
+      await retryOutboundJob(row.id, "deadlettered")
       await expect(
         admitPersonalCredential(
           { executionRunId: `execution:job:outbound:${row.id}`, delivery: true },
@@ -475,9 +478,37 @@ describe("outbound-jobs", () => {
         timestamp: Date.now(),
         update: { receiptId: "reviewed", status: "rejected" },
       })
-      await expect(replayDeadlettered(row.id)).rejects.toThrow(/authorize a new message/)
+      await expect(retryOutboundJob(row.id, "deadlettered")).rejects.toThrow(
+        /authorize a new message/
+      )
       expect((await getDb().outboundQueue.get(row.id))?.status).toBe("deadlettered")
     })
+    it("expires the FIFO hold without resending and accepts late evidence", async () => {
+      const row = await sending()
+      await markAwaitingDeliveryReceipt(row.id, { id: "late" })
+      const next = await enqueue({
+        adapterId: "a",
+        conversationKey: row.conversationKey,
+        request: makeRequest(),
+      })
+      await expirePendingReceipts(Date.now() + 16 * 60_000)
+      expect(await findOlderActiveOutboundSibling(next)).toBeUndefined()
+      expect(await getDb().outboundQueue.get(row.id)).toMatchObject({
+        status: "delivery_unknown",
+        lastErrorCode: "receipt_timeout",
+      })
+      await recordOutboundDeliveryStatus({
+        adapterId: "a",
+        conversationKey: row.conversationKey,
+        timestamp: Date.now(),
+        update: { receiptId: "late", status: "delivered", platformMessageId: "msg" },
+      })
+      expect(await getDb().outboundQueue.get(row.id)).toMatchObject({
+        status: "sent",
+        platformMessageId: "msg",
+      })
+    })
+
     it("keeps waiting receipts as FIFO heads across drain passes", async () => {
       const first = await sending()
       await markAwaitingDeliveryReceipt(first.id, { id: "audit" })
@@ -570,6 +601,7 @@ describe("outbound-jobs", () => {
       const db = getDb()
       const sla = {
         id: "receipt-sla",
+        slaInboundMessageId: "inbound",
         conversationKey: row.conversationKey,
         sessionId: "session",
         nextResponseDueAt: Date.now() + 60_000,
@@ -577,6 +609,9 @@ describe("outbound-jobs", () => {
         updatedAt: 1,
       }
       await db.conversationOverrides.put(sla)
+      await db.outboundQueue.update(row.id, {
+        slaReply: { conversationKey: row.conversationKey, messageId: "inbound" },
+      })
       const before = await db.outboundQueue.get(row.id)
       const evidence = {
         adapterId: "a",
@@ -972,7 +1007,24 @@ describe("outbound-jobs", () => {
     expect(updated?.lastError).toBe("Invalid token")
   })
 
-  it("replayDeadlettered re-arms a dead-lettered job and wakes the runner", async () => {
+  it("does not replay a rerouted original or accept two simultaneous retries", async () => {
+    const row = await enqueue({
+      adapterId: "a",
+      conversationKey: "telegram:a:c",
+      request: makeRequest(),
+    })
+    await markDeadlettered(row.id, "failover", "changed bot")
+    await getDb().outboundQueue.update(row.id, { reroutedToJobId: "sibling" })
+    expect(await retryOutboundJob(row.id, "deadlettered")).toBeUndefined()
+    await getDb().outboundQueue.update(row.id, { reroutedToJobId: undefined })
+    const results = await Promise.all([
+      retryOutboundJob(row.id, "deadlettered"),
+      retryOutboundJob(row.id, "deadlettered"),
+    ])
+    expect(results.filter(Boolean)).toHaveLength(1)
+  })
+
+  it("retryOutboundJob re-arms a dead-lettered job and wakes the runner", async () => {
     const row = await enqueue({
       adapterId: "adp_1",
       conversationKey: "conv_1",
@@ -984,7 +1036,7 @@ describe("outbound-jobs", () => {
       woken++
     })
     try {
-      const replayed = await replayDeadlettered(row.id)
+      const replayed = await retryOutboundJob(row.id, "deadlettered")
       expect(replayed?.status).toBe("pending")
       expect(replayed?.attempts).toBe(0)
       expect(replayed?.lastError).toBeUndefined()
@@ -1000,20 +1052,20 @@ describe("outbound-jobs", () => {
     }
   })
 
-  it("replayDeadlettered refuses a non-dead-lettered row", async () => {
+  it("retryOutboundJob refuses a non-dead-lettered row", async () => {
     const row = await enqueue({
       adapterId: "adp_1",
       conversationKey: "conv_1",
       request: makeRequest(),
     })
     // Still pending — replay must no-op.
-    expect(await replayDeadlettered(row.id)).toBeUndefined()
+    expect(await retryOutboundJob(row.id, "deadlettered")).toBeUndefined()
     const stored = await getDb().outboundQueue.get(row.id)
     expect(stored?.status).toBe("pending")
   })
 
-  it("replayDeadlettered returns undefined for a missing job", async () => {
-    expect(await replayDeadlettered("oqj_missing")).toBeUndefined()
+  it("retryOutboundJob returns undefined for a missing job", async () => {
+    expect(await retryOutboundJob("oqj_missing", "deadlettered")).toBeUndefined()
   })
 
   it("FIFO: 3 conv_A and 2 conv_B interleaved, conv_A returns in createdAt order", async () => {
@@ -1564,15 +1616,17 @@ describe("outbound-jobs", () => {
       expect(await findDeliveredByIdempotencyKey("shared-key", delivered.id)).toBeUndefined()
     })
 
-    it("ignores non-sent rows and sent rows without a platform id", async () => {
+    it("retains send evidence even without an editable platform id", async () => {
       const pending = await enqueue({
         adapterId: "adp_1",
         conversationKey: "conv_ev2",
         request: makeRequest("key-2"),
       })
       expect(await findDeliveredByIdempotencyKey("key-2")).toBeUndefined()
-      await getDb().outboundQueue.update(pending.id, { status: "sent" }) // no platformMessageId
-      expect(await findDeliveredByIdempotencyKey("key-2")).toBeUndefined()
+      await markSent(pending.id)
+      const evidence = await findDeliveredByIdempotencyKey("key-2")
+      expect(evidence?.id).toBe(pending.id)
+      expect(evidence?.platformMessageId).toBeUndefined()
     })
   })
 
@@ -1685,39 +1739,35 @@ describe("outbound-jobs", () => {
       expect(await waitForOutboundTerminal("oqj_nope", 200)).toBeUndefined()
     }, 30_000)
 
-    it("markDeadlettered stamps the reroute pointer + mechanism", async () => {
-      const job = await enqueue({
-        adapterId: "adp_1",
-        conversationKey: "c1",
-        request: makeRequest(),
-      })
-      await markDeadlettered(job.id, "balanced", "Balanced to adp_2", {
-        toJobId: "oqj_sibling",
-        mechanism: "balanced",
-      })
-      const row = await getDb().outboundQueue.get(job.id)
-      expect(row?.status).toBe("deadlettered")
-      expect(row?.reroutedToJobId).toBe("oqj_sibling")
-      expect(row?.reroutedMechanism).toBe("balanced")
-    }, 30_000)
-
     it("follows a rerouted-deadlettered job to the sibling's real terminal status", async () => {
       const original = await enqueue({
         adapterId: "adp_1",
         conversationKey: "c1",
         request: makeRequest("orig"),
       })
-      const sibling = await enqueue({
-        adapterId: "adp_2",
-        conversationKey: "c1",
-        request: makeRequest("sib"),
+      await markSending(original.id, 1000)
+      const sibling = await enqueueOutbound(
+        {
+          adapterId: "adp_2",
+          conversationKey: "c1",
+          request: makeRequest("sib"),
+          source: "ai-run",
+        },
+        {
+          reroute: {
+            oldJobId: original.id,
+            claimedAt: 1000,
+            mechanism: "balanced",
+            message: "Balanced to adp_2",
+          },
+        }
+      )
+      expect(await getDb().outboundQueue.get(original.id)).toMatchObject({
+        status: "deadlettered",
+        reroutedToJobId: sibling.id,
+        reroutedMechanism: "balanced",
       })
-      // Sibling actually delivered; original was dead-lettered as a reroute.
       await markSent(sibling.id, "om_sibling")
-      await markDeadlettered(original.id, "failover", "Failed over to adp_2", {
-        toJobId: sibling.id,
-        mechanism: "failover",
-      })
       // A caller awaiting the ORIGINAL must see the sibling's real delivery,
       // not the reroute dead-letter (the F1 bug).
       const term = await waitForOutboundTerminal(original.id, 5_000)
@@ -1741,7 +1791,107 @@ describe("outbound-jobs", () => {
   })
 })
 
-describe("transferReroutedOutboundMetadata", () => {
+it("continues past the raw scan budget without revisiting an excluded lane", async () => {
+  const restore = __setOutboundQueueSoftCapForTesting(1)
+  try {
+    const row = await enqueue({
+      adapterId: "a",
+      conversationKey: "matrix:a:blocked",
+      request: makeRequest(),
+    })
+    await getDb().outboundQueue.bulkAdd(
+      Array.from({ length: 1200 }, (_, i) => ({
+        ...row,
+        id: String(i),
+        orderSeq: i + 2,
+        nextAttemptAt: i + 1,
+        conversationKey: i === 1199 ? "matrix:a:ready" : row.conversationKey,
+      }))
+    )
+    expect(
+      (await listDueConversationHeads({ deferAdapter: (id) => id === "a" })).heads
+    ).toHaveLength(0)
+    const options = { excludeConversationKeys: new Set([row.conversationKey]) }
+    const first = await listDueConversationHeads(options)
+    expect(first.cursor).toBeDefined()
+    expect(first.heads).toHaveLength(0)
+    const next = await listDueConversationHeads({ ...options, cursor: first.cursor })
+    expect(next.heads.map((j) => j.id)).toEqual(["1199"])
+    expect(next.hasMore).toBe(false)
+  } finally {
+    restore()
+  }
+})
+
+it("progress and old replies leave a newer SLA due", async () => {
+  const conversationKey = "matrix:a:deadline"
+  const input = {
+    adapterId: "a",
+    conversationKey,
+    request: makeRequest(),
+    source: "ai-run" as const,
+  }
+  const db = getDb()
+  await db.conversationOverrides.put({
+    id: "deadline",
+    conversationKey,
+    sessionId: "session",
+    nextResponseDueAt: 20,
+    slaInboundMessageId: "B",
+    createdAt: 1,
+    updatedAt: 1,
+  })
+  const progress = await enqueueOutbound(input)
+  const late = await enqueueOutbound(input, { slaReply: { conversationKey, messageId: "A" } })
+  await markSent(progress.id, "p")
+  await markSent(late.id, "a")
+  expect((await db.conversationOverrides.get("deadline"))?.nextResponseDueAt).toBe(20)
+  const notice = await enqueueOutbound({
+    ...input,
+    source: "manual",
+    request: { ...makeRequest(), editTargetMessageId: "usage-card" },
+  })
+  await markSent(notice.id, "usage")
+  expect((await db.conversationOverrides.get("deadline"))?.nextResponseDueAt).toBe(20)
+  const manual = await enqueueOutbound(
+    { ...input, source: "manual" },
+    { slaReply: { conversationKey, messageId: "B" } }
+  )
+  await markSent(manual.id, "b")
+  expect((await db.conversationOverrides.get("deadline"))?.nextResponseDueAt).toBeUndefined()
+})
+
+it("consumes a recovered card settlement in exactly one successful edit transaction", async () => {
+  const input = {
+    adapterId: "a",
+    conversationKey: "telegram:a:c",
+    request: makeRequest(),
+    source: "ai-run" as const,
+  }
+  const row = await enqueueOutbound(input)
+  await markSending(row.id)
+  await settleOrCancelOutboundCardJob(row.id, {
+    idempotencyKey: "edit",
+    surfaceId: "surface",
+    state: "done",
+    conversationKey: row.conversationKey,
+    segments: input.request.segments,
+    personalContext: explicitHostPersonalSinkContext("fixed-notice"),
+  })
+  await markSent(row.id, "msg")
+  expect(await listUnsettledCardIds()).toEqual([row.id])
+  const schedule = () =>
+    enqueueOutbound(
+      { ...input, request: { ...makeRequest("edit"), editTargetMessageId: "msg" } },
+      { cardSettlement: { jobId: row.id, idempotencyKey: "edit" } }
+    )
+  const results = await Promise.allSettled([schedule(), schedule()])
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1)
+  expect(await listUnsettledCardIds()).toEqual([])
+  expect(await getDb().outboundQueue.count()).toBe(2)
+})
+
+describe("transactional rerouting", () => {
   async function claimedNotificationJob(claimedAt: number) {
     const original = await enqueue({
       adapterId: "adp_1",
@@ -1750,81 +1900,51 @@ describe("transferReroutedOutboundMetadata", () => {
     })
     await getDb().outboundQueue.update(original.id, { notificationOperationKey: "op-1" })
     expect(await markSending(original.id, claimedAt)).toBe(true)
-    const replacement = await enqueue({
-      adapterId: "adp_2",
-      conversationKey: "telegram:adp_2:chat",
-      request: makeRequest("notif:fo:adp_2"),
-    })
-    return { original, replacement }
+    return original
   }
 
-  const reroute = (oldJobId: string, newJobId: string, claimedAt: number) =>
-    transferReroutedOutboundMetadata({
-      oldJobId,
-      newJobId,
-      claimedAt,
-      mechanism: "failover",
-      errorCode: "failover",
-      message: "Failed over to adp_2",
-      now: claimedAt + 10,
-    })
+  const reroute = (oldJobId: string) =>
+    enqueueOutbound(
+      {
+        adapterId: "adp_2",
+        conversationKey: "telegram:adp_2:chat",
+        request: makeRequest("notif:fo:adp_2"),
+        source: "ai-run",
+      },
+      {
+        reroute: {
+          oldJobId,
+          claimedAt: 1000,
+          mechanism: "failover",
+          message: "Failed over to adp_2",
+        },
+      }
+    )
 
-  it("hands the operation key to the replacement while the original is still this runner's claim", async () => {
-    const { original, replacement } = await claimedNotificationJob(1_000)
-    await expect(reroute(original.id, replacement.id, 1_000)).resolves.toEqual({
-      kind: "transferred",
-    })
+  it("transfers the unique key before publishing the replacement", async () => {
+    const original = await claimedNotificationJob(1000)
+    const replacement = await reroute(original.id)
     const old = await getDb().outboundQueue.get(original.id)
     expect(old).toMatchObject({ status: "deadlettered", reroutedToJobId: replacement.id })
     expect(old?.notificationOperationKey).toBeUndefined()
     expect((await getDb().outboundQueue.get(replacement.id))?.notificationOperationKey).toBe("op-1")
-  }, 30_000)
+  })
 
-  it("cancels the replacement instead of colliding on the unique key when the original was taken over and sent", async () => {
-    const { original, replacement } = await claimedNotificationJob(1_000)
-    // A second runner recovers the claim as stale, re-claims and sends it.
-    await recoverStaleSendingJobs(1_000 + STALE_SENDING_GRACE_MS + 1)
-    expect(await markSending(original.id, 900_000)).toBe(true)
-    await markSent(original.id, "om_original")
-
-    await expect(reroute(original.id, replacement.id, 1_000)).resolves.toEqual({
-      kind: "superseded",
-      replacementCancelled: true,
-    })
-    const old = await getDb().outboundQueue.get(original.id)
-    expect(old).toMatchObject({ status: "sent", notificationOperationKey: "op-1" })
-    expect(old?.reroutedToJobId).toBeUndefined()
-    const copy = await getDb().outboundQueue.get(replacement.id)
-    expect(copy).toMatchObject({ status: "deadlettered", lastErrorCode: REROUTE_SUPERSEDED_CODE })
-    expect(copy?.notificationOperationKey).toBeUndefined()
-  }, 30_000)
-
-  it("leaves the original with the runner that re-claimed it", async () => {
-    const { original, replacement } = await claimedNotificationJob(1_000)
-    await recoverStaleSendingJobs(1_000 + STALE_SENDING_GRACE_MS + 1)
-    expect(await markSending(original.id, 900_000)).toBe(true)
-
-    await expect(reroute(original.id, replacement.id, 1_000)).resolves.toMatchObject({
-      kind: "superseded",
-    })
-    expect(await getDb().outboundQueue.get(original.id)).toMatchObject({
-      status: "sending",
-      claimedAt: 900_000,
-      notificationOperationKey: "op-1",
-    })
-  }, 30_000)
-
-  it("reports a replacement another runner already claimed without touching it", async () => {
-    const { original, replacement } = await claimedNotificationJob(1_000)
-    await deleteOutboundJob(original.id)
-    expect(await markSending(replacement.id, 2_000)).toBe(true)
-
-    await expect(reroute(original.id, replacement.id, 1_000)).resolves.toEqual({
-      kind: "superseded",
-      replacementCancelled: false,
-    })
-    expect((await getDb().outboundQueue.get(replacement.id))?.status).toBe("sending")
-  }, 30_000)
+  it.each(["deleted", "sent", "reclaimed"])(
+    "rolls back the copy when its original was %s",
+    async (state) => {
+      const original = await claimedNotificationJob(1000)
+      if (state === "deleted") await deleteOutboundJob(original.id)
+      else {
+        await recoverStaleSendingJobs(1000 + STALE_SENDING_GRACE_MS + 1)
+        expect(await markSending(original.id, 900000)).toBe(true)
+        if (state === "sent") await markSent(original.id, "om_original")
+      }
+      const before = await getDb().outboundQueue.toArray()
+      await expect(reroute(original.id)).rejects.toThrow(OutboundSourceChangedError)
+      expect(await getDb().outboundQueue.toArray()).toEqual(before)
+    }
+  )
 })
 
 describe("atomic manual transcript", () => {

@@ -872,14 +872,17 @@ export async function removeLabel(
 /** Set SLA due timestamps (no trail entry — SLA is derived, not an action). */
 export async function setSlaDue(
   conversationKey: string,
-  due: { firstResponseDueAt?: number; nextResponseDueAt?: number },
+  due: { firstResponseDueAt?: number; nextResponseDueAt?: number; slaInboundMessageId?: string },
   sessionId?: string
 ): Promise<void> {
   const db = getDb()
   const row = await ensureRow(conversationKey, sessionId)
   const patch: Partial<ConversationOverrideRow> = { updatedAt: Date.now() }
   if (due.firstResponseDueAt !== undefined) patch.firstResponseDueAt = due.firstResponseDueAt
-  if (due.nextResponseDueAt !== undefined) patch.nextResponseDueAt = due.nextResponseDueAt
+  if (due.nextResponseDueAt !== undefined) {
+    patch.nextResponseDueAt = due.nextResponseDueAt
+    patch.slaInboundMessageId = due.slaInboundMessageId
+  }
   await db.conversationOverrides.update(row.id, patch)
   invalidate(conversationKey)
 }
@@ -890,12 +893,14 @@ export async function setSlaDue(
  */
 export async function markResponded(
   conversationKey: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  inboundMessageId?: string
 ): Promise<void> {
   const row = await readForResolution(conversationKey)
-  if (!row) return
+  if (!row || row.slaInboundMessageId !== inboundMessageId) return
   const patch: Partial<ConversationOverrideRow> = {
     nextResponseDueAt: undefined,
+    slaInboundMessageId: undefined,
     // A reply ends the overdue window — reset the escalation chain so the
     // next breach starts again at step 0.
     escalatedStep: undefined,

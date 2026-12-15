@@ -93,6 +93,11 @@ export async function recordTerminalHistory(input: RecordTerminalHistoryInput): 
   await pruneTerminalHistory()
 }
 
+/** Keep an older, oversized mobile mirror bounded before its first successful sync. */
+export function listRecentTerminalHistory(): Promise<TerminalHistoryRow[]> {
+  return getDb().terminalHistory.orderBy("ts").reverse().limit(MAX_ROWS).toArray()
+}
+
 /** Drop the least-recently-used rows beyond `MAX_ROWS`. No-op under the cap. */
 export async function pruneTerminalHistory(): Promise<void> {
   const table = getDb().terminalHistory

@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
-import { __resetDbForTesting, getDb } from "./schema"
+import { getDb } from "./schema"
 import {
   getOpenApiImport,
   invalidateCapabilityGrants,
@@ -46,11 +46,8 @@ const grant = (overrides: Partial<CapabilityGrant> = {}): CapabilityGrant => ({
 })
 
 describe("external service persistence", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    await getDb().open()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("includes unprojected integration accounts in terminal plugin cleanup", async () => {
     await getDb().integrationAccounts.put({
@@ -70,11 +67,6 @@ describe("external service persistence", () => {
     expect((await removePluginExternalServiceState("plugin-1")).integrationAccountIds).toEqual([
       "unprojected",
     ])
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
   })
 
   it("persists connections and restores the pre-suspend state", async () => {

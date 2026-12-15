@@ -69,6 +69,12 @@ describe("chat-drafts", () => {
     expect(await getDraft("deleted-session")).toBeNull()
   })
 
+  it("refuses to acknowledge a share when its parent was deleted", async () => {
+    await getDb().syncTombstones.put({ table: "sessions", id: "gone", deletedAt: 1 })
+    await expect(setDraft("gone", "share", [], { requireStored: true })).rejects.toThrow("deleted")
+    expect(await getDraft("gone")).toBeNull()
+  })
+
   it("allows a recreated parent to own a draft despite an older tombstone", async () => {
     const sessionId = "recreated-session"
     await getDb().syncTombstones.put({ table: "sessions", id: sessionId, deletedAt: 1 })
@@ -169,7 +175,12 @@ describe("chat-drafts", () => {
       target: { id: targetId, kind: "companion", platform: "web", hostKind: "desktop" },
       vaultState: "unlocked",
       connectionState: "offline",
-      host: { compatible: true, operations: ["host_state_submit"], grants: [] },
+      host: {
+        compatible: true,
+        operations: ["host_state_submit"],
+        grants: [],
+        hostStateScope: { accountId, runtimeTargetId: targetId },
+      },
     })
     const channel = sessionStateChannel(targetId, sessionId)
     await getDb().hostStateChannels.put({
@@ -460,7 +471,7 @@ describe("draft attachment binaries + quota", () => {
   })
 
   // A token payload. `size` is what the quota accounting reads (deliberately —
-  // see `rowBytes`), so a test can declare a huge attachment without allocating
+  // see `attachmentCacheBytes`), so a test can declare a huge attachment without allocating
   // one; the jest structuredClone polyfill is JSON-based and cannot survive a
   // multi-megabyte typed array.
   const bytesOf = () => new Uint8Array([1, 2, 3, 4])
@@ -508,6 +519,23 @@ describe("draft attachment binaries + quota", () => {
     const row = await getDraft("ses_a")
     expect(row!.attachments![0]!.citation).toEqual(citation)
     expect(row!.attachmentRefs).toEqual([{ name: "Plan.md", mediaType: "text/markdown", size: 4 }])
+  })
+
+  it("does not deserialize the newly staged binary again to enforce the quota", async () => {
+    const reads: string[] = []
+    const observe = (row: import("./chat-drafts").ChatDraftRow) => {
+      if (row?.attachments?.some((a) => a.bytes)) reads.push(row.sessionId)
+      return row
+    }
+    getDb().chatDrafts.hook("reading", observe)
+    try {
+      await setDraft("incoming", "x", [
+        { name: "file", mediaType: "image/png", size: 4, bytes: bytesOf() },
+      ])
+      expect(reads).not.toContain("incoming")
+    } finally {
+      getDb().chatDrafts.hook("reading").unsubscribe(observe)
+    }
   })
 
   it("leaves everything alone while under the quota", async () => {
@@ -629,9 +657,29 @@ describe("draft attachment binaries + quota", () => {
     expect((await getDraft("cache-only"))!.attachments![0]!.extractedText).toBeDefined()
   })
 
+  it("rolls back eviction of earlier drafts if the incoming write fails", async () => {
+    const big = Math.ceil(DRAFT_ATTACHMENT_QUOTA_BYTES * 0.8)
+    const files = [{ name: "image.png", mediaType: "image/png", size: big, bytes: bytesOf() }]
+    await setDraft("earlier", "old", files)
+    const table = getDb().chatDrafts
+    const put = table.put.bind(table)
+    const write = jest.spyOn(table, "put").mockImplementation((row) => {
+      if (row.sessionId === "incoming") throw new Error("storage failure")
+      return put(row)
+    })
+    try {
+      await expect(setDraft("incoming", "new", files)).rejects.toThrow("storage failure")
+      expect(write.mock.calls[0]?.[0]).toMatchObject({ sessionId: "earlier" })
+    } finally {
+      write.mockRestore()
+    }
+    expect((await getDraft("earlier"))?.attachments?.[0]?.bytes).toBeDefined()
+    expect(await getDraft("incoming")).toBeNull()
+  })
+
   it("rolls back an oversized draft write if quota eviction cannot be persisted", async () => {
     const write = jest
-      .spyOn(getDb().chatDrafts, "bulkPut")
+      .spyOn(getDb().chatDrafts, "put")
       .mockRejectedValueOnce(new Error("storage failure"))
     try {
       await expect(

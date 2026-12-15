@@ -1,6 +1,7 @@
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {
+  listRecentTerminalHistory,
   pruneTerminalHistory,
   queryTerminalHistory,
   recordTerminalHistory,
@@ -78,6 +79,11 @@ describe("pruneTerminalHistory", () => {
       sessionId: "s1",
     }))
     await table.bulkAdd(rows)
+    const visible = await listRecentTerminalHistory()
+    expect(visible).toHaveLength(5000)
+    expect(visible[0].ts).toBe(5004)
+    expect(visible.at(-1)?.ts).toBe(5)
+    expect(await table.count()).toBe(5005)
     await pruneTerminalHistory()
     expect(await table.count()).toBe(5000)
     const oldest = await table.orderBy("ts").first()

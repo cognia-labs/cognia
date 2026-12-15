@@ -174,10 +174,10 @@ export async function recordChatTemplateUse(
 }
 
 export async function deleteChatTemplate(id: string): Promise<void> {
-  await getDb().chatTemplates.delete(id)
-  // The companion sync learns about deletions only through the tombstone
-  // table (`finalizeDelta` folds it into the pull), so a template removed
-  // here would otherwise stay offered on every paired phone.
-  await recordTombstones("chatTemplates", [id])
+  const db = getDb()
+  await db.transaction("rw", db.chatTemplates, db.syncTombstones, async () => {
+    await db.chatTemplates.delete(id)
+    await recordTombstones("chatTemplates", [id])
+  })
   notifyChatTemplatesChanged()
 }

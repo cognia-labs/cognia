@@ -17,6 +17,7 @@
  */
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
+import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import { loggers } from "@cognia/logging"
 import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
@@ -90,6 +91,20 @@ export function diffSnapshots(
   return { puts, deletes }
 }
 
+async function commitProjection(
+  puts: AgentTeamBoardRow[],
+  deletes: string[],
+  now: number
+): Promise<void> {
+  if (!deletes.length) return putAgentTeamBoardRows(puts)
+  const db = getDb()
+  await db.transaction("rw", db.agentTeamBoard, db.syncTombstones, async () => {
+    await putAgentTeamBoardRows(puts)
+    await deleteAgentTeamBoardRows(deletes)
+    await recordTombstones("agentTeamBoard", deletes, now)
+  })
+}
+
 /** Project the ENTIRE store and prune orphan rows (install-time reconcile). */
 export async function reconcileAgentTeamProjection(now: number = Date.now()): Promise<void> {
   const snap = takeSnapshot()
@@ -102,9 +117,7 @@ export async function reconcileAgentTeamProjection(now: number = Date.now()): Pr
   const desired = new Set(rows.map((r) => r.id))
   const existing = await listAgentTeamBoardIds()
   const orphans = existing.filter((id) => !desired.has(id))
-  await putAgentTeamBoardRows(rows)
-  await deleteAgentTeamBoardRows(orphans)
-  await recordTombstones("agentTeamBoard", orphans, now)
+  await commitProjection(rows, orphans, now)
 }
 
 /**
@@ -124,10 +137,9 @@ export function installAgentTeamProjection(): () => void {
     const before = prev
     prev = next
     try {
-      const { puts, deletes } = diffSnapshots(before, next, Date.now())
-      await putAgentTeamBoardRows(puts)
-      await deleteAgentTeamBoardRows(deletes)
-      await recordTombstones("agentTeamBoard", deletes)
+      const now = Date.now()
+      const { puts, deletes } = diffSnapshots(before, next, now)
+      await commitProjection(puts, deletes, now)
     } catch (err) {
       // Never let a projection failure break the store write that caused it;
       // the next reconcile heals the mirror.

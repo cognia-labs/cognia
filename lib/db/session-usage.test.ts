@@ -956,6 +956,29 @@ describe("v172 frozen cost + identity capture", () => {
     } as unknown as Parameters<typeof recordResultUsage>[0]["result"]
   }
 
+  it("books the all-call token delta separately from the main reply's context usage", () => {
+    const result = {
+      ...resultWith({ input_tokens: 2, output_tokens: 3 }, 0.25),
+      accounting_usage: { input_tokens: 12, output_tokens: 13 },
+    }
+    expect(resultUsageRow({ sessionId: "s1", messageId: "both", result })).toMatchObject({
+      inputTokens: 12,
+      outputTokens: 13,
+      costUsd: 0.25,
+    })
+  })
+
+  it("does not book an SDK estimate for a gateway model with non-authoritative pricing", () => {
+    const row = resultUsageRow({
+      sessionId: "s1",
+      messageId: "m-gateway",
+      costAuthority: false,
+      result: resultWith({ input_tokens: 10, output_tokens: 5 }, 0.25),
+    })
+    expect(row?.costUsd).toBe(0)
+    expect(row?.costSource).toBeUndefined()
+  })
+
   it("freezes an SDK-reported cost as authoritative", () => {
     return recordResultUsage({
       sessionId: "s1",

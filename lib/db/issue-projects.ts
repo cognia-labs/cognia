@@ -33,6 +33,7 @@ import { deleteIssueCyclesForWorkspace } from "./issue-cycles"
 import { recordTombstones } from "./tombstones"
 import { resourceKey } from "@/lib/issues/sync/bindings"
 import { pluginResourceForStorage } from "@/lib/issues/sync/plugin-resources"
+import { isOwnedElsewhere, parseStoredItemOwner } from "@/lib/runtime/item-owner"
 
 function newIssueProjectId(): string {
   return `iprj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
@@ -448,12 +449,16 @@ export async function assertNoActiveIssueRunsInWorkspace(projectId: string): Pro
  * Throws `IssueRunActiveError`, deleting nothing, while one of the workspace's
  * issues has a queued or running run.
  */
-export async function deleteIssueDataForWorkspace(projectId: string): Promise<string[]> {
+export async function deleteIssueDataForWorkspace(
+  projectId: string,
+  options: { deleteProjectRow?: boolean } = {}
+): Promise<string[]> {
   const db = getDb()
   let deletedIssueIds: string[] = []
   const removed = await db.transaction(
     "rw",
     [
+      ...(options.deleteProjectRow ? [db.projects, db.sessions, db.scheduledTasks] : []),
       db.issueProjects,
       db.issues,
       db.issueEvents,
@@ -472,6 +477,31 @@ export async function deleteIssueDataForWorkspace(projectId: string): Promise<st
       // Checked again here, not only by the caller: a run claimed after the
       // caller's check would otherwise lose its row while its engine works on.
       await assertNoActiveIssueRuns(issueIds)
+      // Workspace removal must commit its tracker, project and all paired
+      // deletion markers together, before releasing scheduled wakeups.
+      if (options.deleteProjectRow) {
+        // A retry must not replay a destructive contents step on conversations
+        // that arrived later. Keep the project and its tracker together.
+        if (await db.sessions.where("projectId").equals(projectId).first()) {
+          throw new Error(
+            "Move the remaining conversations out of this workspace before retrying removal."
+          )
+        }
+        // The persisted schedule plan predates the lease. A task could have
+        // arrived between planning and admission, or while an older client ran.
+        const remainingTask = await db.scheduledTasks
+          .where("projectId")
+          .equals(projectId)
+          .filter((task) => !isOwnedElsewhere(parseStoredItemOwner(task.owner)))
+          .first()
+        if (remainingTask) {
+          throw new Error(
+            "Move the remaining schedules out of this workspace before retrying removal."
+          )
+        }
+        await db.projects.delete(projectId)
+        await recordTombstones("projects", [projectId])
+      }
       deletedIssueIds = issueIds
       const hasCycles = (await db.issueCycles.where("projectId").equals(projectId).count()) > 0
       if (containerIds.length === 0 && issueIds.length === 0 && !hasCycles) return []

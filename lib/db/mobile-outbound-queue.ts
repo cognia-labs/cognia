@@ -4,9 +4,10 @@
  * can exercise individual transitions without spinning up the orchestrator.
  */
 
-import type { Transaction } from "dexie"
+import Dexie, { type Transaction } from "dexie"
+import { stampSessionLastMessage } from "./messages"
 import { nanoid } from "nanoid"
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { getActiveAccountId, subscribeAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import {
   HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION,
   HOST_STATE_MESSAGE_BRANCH_OPERATION,
@@ -38,6 +39,7 @@ import {
 import { LEGACY_MIXED_TARGET_ID } from "@/lib/runtime/target-registry"
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import {
+  aiSdkMinimalAvailableIn,
   HostStateActionNotOfferedError,
   hostStateActionOffered,
 } from "@/lib/sync/host-state-offered-actions"
@@ -208,6 +210,13 @@ export async function enqueueHostStateIntentIfAvailable(
     // context, which the Host correctly refuses as a different identity.
     if (peekRemoteApprovalContext(input.sessionId, input.action.requestId)) return null
   }
+  if (input.action.kind === "session.runtime" && input.action.engineMode === "minimal") {
+    const { getRuntimeSnapshot } = await import("@/lib/runtime/runtime-snapshot-store")
+    assertActive()
+    if (!aiSdkMinimalAvailableIn(getRuntimeSnapshot())) {
+      throw new HostStateActionNotOfferedError(input.action.kind)
+    }
+  }
   const turnFence = isLiveControlIntent(input.action) && (await hostStateTurnFenceNegotiated())
   assertActive()
   if (!hostStateActionOffered(input.action.kind, scope.targetId)) {
@@ -295,6 +304,45 @@ export type HostStateIntentSettlement =
   /** Still queued or in flight when the wait ended (Host away, slow link). */
   | { outcome: "pending" }
 
+function intentSettlement(row: MobileOutboundJobRow | undefined): HostStateIntentSettlement {
+  switch (row?.status) {
+    case "sent":
+      return { outcome: "applied" }
+    case "rejected":
+    case "conflicted":
+      return { outcome: "rejected", code: row.rejectionCode ?? row.status }
+    case "deadlettered":
+      return { outcome: "rejected", code: row.rejectionCode ?? "host_state_deadlettered" }
+    default:
+      return { outcome: "pending" }
+  }
+}
+
+/** Follow a slow acknowledgement without polling while the device is offline. */
+export function watchHostStateIntentSettlement(
+  rowId: string,
+  finish: (result: HostStateIntentSettlement) => void
+): () => void {
+  const db = getDb()
+  function stop() {
+    subscription.unsubscribe()
+    unsubscribeAccount()
+  }
+  function settle(result: HostStateIntentSettlement) {
+    stop()
+    finish(result)
+  }
+  const unsubscribeAccount = subscribeAccountScopeChanged(() => settle({ outcome: "pending" }))
+  const subscription = Dexie.liveQuery(() => db.mobileOutboundQueue.get(rowId)).subscribe({
+    next(row) {
+      const result = intentSettlement(row)
+      if (!row || result.outcome !== "pending") settle(result)
+    },
+    error: () => settle({ outcome: "pending" }),
+  })
+  return stop
+}
+
 const HOST_STATE_SETTLEMENT_POLL_MS = 100
 
 /**
@@ -312,18 +360,8 @@ export async function awaitHostStateIntentSettlement(
   const pollMs = options.pollMs ?? HOST_STATE_SETTLEMENT_POLL_MS
   for (;;) {
     const row = await getDb().mobileOutboundQueue.get(rowId)
-    switch (row?.status) {
-      case "sent":
-        return { outcome: "applied" }
-      case "rejected":
-      case "conflicted":
-        return { outcome: "rejected", code: row.rejectionCode ?? row.status }
-      case "deadlettered":
-        return { outcome: "rejected", code: row.rejectionCode ?? "host_state_deadlettered" }
-      default:
-        break
-    }
-    if (Date.now() >= deadline) return { outcome: "pending" }
+    const result = intentSettlement(row)
+    if (result.outcome !== "pending" || Date.now() >= deadline) return result
     await new Promise((resolve) => setTimeout(resolve, pollMs))
   }
 }
@@ -1054,6 +1092,60 @@ function isDraftRelayCommand(command: string): boolean {
   return command === "connector_approve_draft" || command === "connector_reject_draft"
 }
 
+export type ManualRelayState = "pending" | "accepted" | "failed" | "discarded" | "uncertain"
+
+/** Reuse the same eligibility rule for rollback and the Inbox's legacy preview read. */
+export function latestPreviewMessage(db: CogniaDB, sessionId: string) {
+  return db.messages
+    .where("[sessionId+createdAt]")
+    .between([sessionId, -Infinity], [sessionId, Infinity])
+    .reverse()
+    .filter(({ metadata }) => {
+      if (!metadata?.relayIdempotencyKey) return true
+      const state = metadata.relayState
+      return state !== "failed" && state !== "discarded" && state !== "uncertain"
+    })
+    .first()
+}
+
+/** Only mutate the optimistic row for this exact send. A Host sync may have already replaced it. */
+async function settleManualRelay(
+  db: CogniaDB,
+  row: MobileOutboundJobRow,
+  relayState: ManualRelayState,
+  outboundJobId?: string
+): Promise<void> {
+  if (row.command !== "connector_enqueue_outbound") return
+  const { clientMessageId, sessionId } = row.payload
+  if (typeof clientMessageId !== "string") return
+  const message = await db.messages.get(clientMessageId)
+  if (
+    !message ||
+    message.sessionId !== sessionId ||
+    message.metadata?.relayIdempotencyKey !== row.idempotencyKey ||
+    message.metadata.outboundJobId
+  )
+    return
+  await db.messages.update(clientMessageId, {
+    metadata: { ...message.metadata, relayState, ...(outboundJobId ? { outboundJobId } : {}) },
+  })
+
+  if (relayState === "accepted") return
+  if (relayState === "pending") {
+    await stampSessionLastMessage(message.sessionId, message)
+    return
+  }
+  const session = await db.sessions.get(message.sessionId)
+  if (session?.lastMessageAt !== message.createdAt) return
+  // Invalidate this stamp before replacing it with an older eligible message.
+  await db.sessions.update(message.sessionId, {
+    lastMessageAt: undefined,
+    lastMessagePreview: undefined,
+  })
+  const previous = await latestPreviewMessage(db, message.sessionId)
+  if (previous) await stampSessionLastMessage(message.sessionId, previous)
+}
+
 async function settleDraftRelayDecision(
   db: CogniaDB,
   row: MobileOutboundJobRow,
@@ -1089,16 +1181,19 @@ async function settleDraftRelayDecision(
 
 export async function markSent(
   id: string,
-  delivered: { createdEntityId?: string } = {}
+  delivered: { createdEntityId?: string; outboundJobId?: string } = {}
 ): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", db.mobileOutboundQueue, db.connectorDrafts, async () => {
+  await db.transaction("rw", db.mobileOutboundQueue, db.connectorDrafts, db.messages, async () => {
     const row = await db.mobileOutboundQueue.get(id)
     await db.mobileOutboundQueue.update(id, {
       status: "sent",
       ...(delivered.createdEntityId ? { createdEntityId: delivered.createdEntityId } : {}),
     })
-    if (row) await settleDraftRelayDecision(db, row, "accepted")
+    if (row) {
+      await settleDraftRelayDecision(db, row, "accepted")
+      await settleManualRelay(db, row, "accepted", delivered.outboundJobId)
+    }
   })
 }
 
@@ -1359,30 +1454,35 @@ export async function recordFailure(opts: {
   forceRetryable?: boolean
 }): Promise<MobileOutboundStatus> {
   const db = getDb()
-  return db.transaction("rw", db.mobileOutboundQueue, db.connectorDrafts, async () => {
-    const row = await db.mobileOutboundQueue.get(opts.id)
-    if (!row) return "deadlettered"
-    const decision = decideNextAttempt({
-      attempts: row.attempts,
-      error: opts.error,
-      nowMs: opts.nowMs,
-      random: opts.random,
-      ...(opts.forceRetryable ? { forceRetryable: true } : {}),
-    })
-    const next: MobileOutboundJobRow = {
-      ...row,
-      status: decision.status,
-      attempts: decision.attempts,
-      nextAttemptAt: decision.nextAttemptAt,
-      lastError: decision.lastError,
+  return db.transaction(
+    "rw",
+    [db.mobileOutboundQueue, db.connectorDrafts, db.messages, db.sessions],
+    async () => {
+      const row = await db.mobileOutboundQueue.get(opts.id)
+      if (!row) return "deadlettered"
+      const decision = decideNextAttempt({
+        attempts: row.attempts,
+        error: opts.error,
+        nowMs: opts.nowMs,
+        random: opts.random,
+        ...(opts.forceRetryable ? { forceRetryable: true } : {}),
+      })
+      const next: MobileOutboundJobRow = {
+        ...row,
+        status: decision.status,
+        attempts: decision.attempts,
+        nextAttemptAt: decision.nextAttemptAt,
+        lastError: decision.lastError,
+      }
+      if (opts.forgetOffer) delete next.offeredHostGeneration
+      await db.mobileOutboundQueue.put(next)
+      if (decision.status === "deadlettered") {
+        await settleManualRelay(db, row, "failed")
+        await settleDraftRelayDecision(db, row, "restore_pending")
+      }
+      return decision.status
     }
-    if (opts.forgetOffer) delete next.offeredHostGeneration
-    await db.mobileOutboundQueue.put(next)
-    if (decision.status === "deadlettered") {
-      await settleDraftRelayDecision(db, row, "restore_pending")
-    }
-    return decision.status
-  })
+  )
 }
 
 export async function listByStatus(
@@ -1406,7 +1506,13 @@ export async function listAll(): Promise<MobileOutboundJobRow[]> {
 }
 
 export async function deleteRow(id: string): Promise<void> {
-  await getDb().mobileOutboundQueue.delete(id)
+  const db = getDb()
+  await db.transaction("rw", [db.mobileOutboundQueue, db.messages, db.sessions], async () => {
+    const row = await db.mobileOutboundQueue.get(id)
+    if (!row) return
+    if (row.status === "deadlettered") await settleManualRelay(db, row, "discarded")
+    await db.mobileOutboundQueue.delete(id)
+  })
 }
 
 /**
@@ -1448,6 +1554,8 @@ export async function withdrawQueuedAction(
     "rw",
     db.mobileOutboundQueue,
     db.connectorDrafts,
+    db.messages,
+    db.sessions,
     async (): Promise<WithdrawOutcome> => {
       const row = await db.mobileOutboundQueue.get(id)
       if (!row) return "gone"
@@ -1455,15 +1563,18 @@ export async function withdrawQueuedAction(
       if (row.status === "sending") {
         if (!isAbandonedClaim(row, nowMs)) return "in-flight"
         await db.mobileOutboundQueue.delete(id)
+        await settleManualRelay(db, row, "uncertain")
         await settleDraftRelayDecision(db, row, "uncertain")
         return "withdrawn-unconfirmed"
       }
       if (row.status !== "pending") return "not-withdrawable"
       await db.mobileOutboundQueue.delete(id)
       if (row.attempts > 0) {
+        await settleManualRelay(db, row, "uncertain")
         await settleDraftRelayDecision(db, row, "uncertain")
         return "withdrawn-unconfirmed"
       }
+      await settleManualRelay(db, row, "discarded")
       await settleDraftRelayDecision(db, row, "restore_pending")
       return "withdrawn"
     }
@@ -1597,7 +1708,7 @@ export async function vacuumSent(keepMs: number = 24 * 60 * 60 * 1000): Promise<
  */
 export async function retryDeadletter(id: string, nowMs: number = Date.now()): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", db.mobileOutboundQueue, async () => {
+  await db.transaction("rw", [db.mobileOutboundQueue, db.messages, db.sessions], async () => {
     const row = await db.mobileOutboundQueue.get(id)
     if (!row) return
     if (row.targetId === LEGACY_MIXED_TARGET_ID) {
@@ -1623,6 +1734,7 @@ export async function retryDeadletter(id: string, nowMs: number = Date.now()): P
     // stamp and refused again, forever.
     delete next.offeredHostGeneration
     await db.mobileOutboundQueue.put(next)
+    await settleManualRelay(db, row, "pending")
   })
 }
 

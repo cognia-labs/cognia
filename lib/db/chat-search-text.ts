@@ -163,9 +163,11 @@ const SCAN_PAGE_SIZE = 1_000
  * text), so a backfill pass over history stays correct without a migration —
  * and it re-projects idempotently, so old rows pick this up on the next walk.
  */
-export function mentionAwareSearchText(message: StoredMessage): string {
+export function mentionAwareSearchText(message: { parts: unknown; metadata?: unknown }): string {
   const body = projectSearchText(message.parts)
-  const mentions = getMessageMentions({ metadata: message.metadata })
+  const mentions = getMessageMentions({
+    metadata: message.metadata as Record<string, unknown> | undefined,
+  })
   if (mentions.length === 0) return body
   // Label and raw token both: the label is what the user recognises ("Fix the
   // race in the broker"), the raw token is what they may retype (`@issue:…`).

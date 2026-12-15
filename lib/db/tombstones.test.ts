@@ -22,6 +22,26 @@ afterAll(fixture.dispose)
 afterEach(() => jest.restoreAllMocks())
 
 describe("tombstones", () => {
+  it("aborts the source delete on a failed tombstone write", async () => {
+    const db = getDb()
+    await db.chatGoals.put({ id: "g" } as never)
+    jest.spyOn(db.syncTombstones, "bulkPut").mockRejectedValueOnce(new Error("write failed"))
+    await expect(
+      db.transaction("rw", db.chatGoals, db.syncTombstones, async () => {
+        await db.chatGoals.delete("g")
+        await recordTombstones("goals", ["g"])
+      })
+    ).rejects.toThrow("write failed")
+    expect(await db.chatGoals.get("g")).toBeDefined()
+  })
+
+  it("does not acknowledge a failed read as an empty deletion interval", async () => {
+    jest.spyOn(getDb().syncTombstones, "where").mockImplementationOnce(() => {
+      throw new Error("read failed")
+    })
+    await expect(readTombstonesSince("goals", 10)).rejects.toThrow("read failed")
+  })
+
   it("records one row per id with a shared timestamp", async () => {
     await recordTombstones("messages", ["m1", "m2"], 1000)
     const rows = await getDb().syncTombstones.where("table").equals("messages").toArray()

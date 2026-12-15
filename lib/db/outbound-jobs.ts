@@ -14,6 +14,7 @@
  * ai-run reply.
  */
 
+import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
 import Dexie, { type Collection, type Table } from "dexie"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type {
@@ -286,8 +287,20 @@ export interface EnqueueInput {
   receipt?: ActionReviewReceiptRow
 }
 
-/** In-memory Host proof, kept outside the serializable delivery request. */
+/** A competing worker already moved the claim or consumed the card intent. */
+export class OutboundSourceChangedError extends Error {}
+
+/** Host-only options outside the serializable delivery request. */
 export interface OutboundEnqueueOptions {
+  reroute?: {
+    oldJobId: string
+    claimedAt: number
+    mechanism: "failover" | "balanced"
+    message: string
+  }
+  /** Only an actual reply settles the original inbound occurrence, on delivery. */
+  slaReply?: OutboundJobRow["slaReply"]
+  cardSettlement?: { jobId: string; idempotencyKey: string }
   /** Host-only in-memory capability; serialized or plugin-supplied objects grant nothing. */
   personalDisclosureContext?: import("@/lib/execution/personal-sink").PersonalSinkContext
   signal?: AbortSignal
@@ -348,6 +361,7 @@ export async function enqueueOutboundMany(
     options.signal?.throwIfAborted()
 
     const tables: Table[] = [db.outboundQueue]
+    if (options.reroute) tables.push(db.notificationDeliveryIntents)
     if (options.draftApproval) tables.push(db.connectorDrafts)
     if (
       options.personalDisclosureContext &&
@@ -403,7 +417,8 @@ export async function enqueueOutboundMany(
             newestRows[index]?.orderSeq ?? 0,
           ])
         )
-        const created = inputs.map((input) => {
+        const created = inputs.map((input, index) => {
+          const slaReply = index === inputs.length - 1 ? options.slaReply : undefined
           const orderSeq = (nextSequence.get(input.conversationKey) ?? 0) + 1
           nextSequence.set(input.conversationKey, orderSeq)
           return {
@@ -420,6 +435,7 @@ export async function enqueueOutboundMany(
             nextAttemptAt: input.nextAttemptAt ?? now,
             idempotencyKey: input.request.metadata.idempotencyKey,
             source: input.source,
+            ...(slaReply ? { slaReply } : {}),
             ...(input.personalSourceContext
               ? { personalSourceContext: structuredClone(input.personalSourceContext) }
               : {}),
@@ -483,6 +499,16 @@ export async function enqueueOutboundMany(
           })
         }
         await consumePersonalDisclosureForEnqueue(db, options.personalDisclosureContext, created)
+        // Commit after the new execution inherits its live parent.
+        if (options.reroute) await transferReroute(db, options.reroute, created[0], now)
+        if (options.cardSettlement) {
+          const { jobId, idempotencyKey } = options.cardSettlement
+          const queue = db.outboundQueue as Table<OutboundJobRow & OutboundJobCardExtras, string>
+          const row = await queue.get(jobId)
+          if (row?.pendingCardSettlement?.idempotencyKey !== idempotencyKey)
+            throw new OutboundSourceChangedError("Card settlement already consumed")
+          await queue.update(jobId, { pendingCardSettlement: undefined, updatedAt: now })
+        }
         return { kind: "queued", rows: created, draftConversationKey }
       })
       .catch((error) => {
@@ -952,8 +978,7 @@ export async function recoverStaleSendingJobs(
 
 /**
  * Persistent analog of the runner's in-memory idempotency LRU: find a row
- * that already DELIVERED this idempotency key (status `sent` with a
- * platform message id). A rebooted runner's empty LRU consults this before
+ * that already DELIVERED this idempotency key (status `sent`). A rebooted runner's empty LRU consults this before
  * re-sending a retry row so a delivered-but-differently-tracked payload is
  * not duplicated. Uses the indexed `idempotencyKey` column.
  */
@@ -962,7 +987,7 @@ export async function findDeliveredByIdempotencyKey(
   excludeJobId?: string
 ): Promise<OutboundJobRow | undefined> {
   const rows = await getDb().outboundQueue.where("idempotencyKey").equals(idempotencyKey).toArray()
-  return rows.find((r) => r.id !== excludeJobId && r.status === "sent" && !!r.platformMessageId)
+  return rows.find((r) => r.id !== excludeJobId && r.status === "sent")
 }
 
 /**
@@ -1111,9 +1136,15 @@ export async function listDueConversationHeads(
   options: {
     now?: number
     limit?: number
+    deferAdapter?: (adapterId: string) => boolean
     excludeConversationKeys?: ReadonlySet<string>
+    cursor?: { pending: number; failed: number }
   } = {}
-): Promise<{ heads: OutboundJobRow[]; hasMore: boolean }> {
+): Promise<{
+  heads: OutboundJobRow[]
+  hasMore: boolean
+  cursor?: { pending: number; failed: number }
+}> {
   const now = options.now ?? Date.now()
   const limit = Math.max(
     1,
@@ -1124,8 +1155,8 @@ export async function listDueConversationHeads(
   const pageSize = Math.max(64, limit)
   const maxScanned = outboundQueueSoftCap + 1024
 
-  let pendingOffset = 0
-  let failedOffset = 0
+  let pendingOffset = options.cursor?.pending ?? 0
+  let failedOffset = options.cursor?.failed ?? 0
   let pendingExhausted = false
   let failedExhausted = false
   let scanned = 0
@@ -1136,7 +1167,7 @@ export async function listDueConversationHeads(
 
   const processPage = async (page: OutboundJobRow[]): Promise<void> => {
     for (const candidate of page) {
-      if (!isLocallyDispatchable(candidate)) continue
+      if (!isLocallyDispatchable(candidate) || options.deferAdapter?.(candidate.adapterId)) continue
       const key = candidate.conversationKey
       if (exclude?.has(key) || seenConversations.has(key)) continue
       seenConversations.add(key)
@@ -1205,6 +1236,10 @@ export async function listDueConversationHeads(
       (a.orderSeq ?? 0) - (b.orderSeq ?? 0) ||
       a.id.localeCompare(b.id)
   )
+  // Only advance over fully inspected pages. Reset after the tail to pick up
+  // new arrivals or rows shifted by concurrent claims.
+  if (scanned >= maxScanned && heads.length < limit && (!pendingExhausted || !failedExhausted))
+    return { heads, hasMore: true, cursor: { pending: pendingOffset, failed: failedOffset } }
   return { heads, hasMore }
 }
 
@@ -1323,27 +1358,18 @@ export async function settleOrCancelOutboundCardJob(
   return outcome
 }
 
-/**
- * Atomically claim and clear `pendingCardSettlement` from a delivered (`sent`)
- * card job so its closed-card edit is enqueued at most once (W03).
- */
-export async function consumePendingCardSettlement(
-  jobId: string
-): Promise<{ job: OutboundJobRow; settlement: PendingCardSettlement } | undefined> {
-  const db = getDb()
-  return db.transaction("rw", db.outboundQueue, async () => {
-    const queue = db.outboundQueue as Table<OutboundJobRow & OutboundJobCardExtras, string>
-    const row = await queue.get(jobId)
-    if (!row || row.status !== "sent" || !row.platformMessageId || !row.pendingCardSettlement) {
-      return undefined
-    }
-    const settlement = row.pendingCardSettlement
-    await queue.update(row.id, {
-      pendingCardSettlement: undefined,
-      updatedAt: Date.now(),
-    })
-    return { job: row, settlement }
-  })
+/** Retry edits left behind by shutdown or failed gateway admission. */
+export async function listUnsettledCardIds(): Promise<string[]> {
+  return getDb()
+    .outboundQueue.where("status")
+    .equals("sent")
+    .filter(
+      (row) =>
+        isLocallyDispatchable(row) &&
+        !!row.platformMessageId &&
+        !!readOutboundJobCardLifecycle(row).pendingCardSettlement
+    )
+    .primaryKeys()
 }
 
 /**
@@ -1459,16 +1485,23 @@ export async function unclaimSending(
  * reaction routing) can recover the handle from the row without a second
  * adapter round-trip.
  */
-export async function markSent(jobId: string, platformMessageId: string): Promise<void> {
+export async function markSent(jobId: string, platformMessageId?: string): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", [db.outboundQueue, ...jobExecutionTables(db)], async () => {
-    await db.outboundQueue.update(jobId, {
-      status: "sent",
-      platformMessageId,
-      updatedAt: Date.now(),
-    })
-    await settleOutboundJobExecution(db, jobId)
-  })
+  await db.transaction(
+    "rw",
+    [db.outboundQueue, db.conversationOverrides, ...jobExecutionTables(db)],
+    async () => {
+      const row = await db.outboundQueue.get(jobId)
+      if (row?.slaReply)
+        await markResponded(row.slaReply.conversationKey, Date.now(), row.slaReply.messageId)
+      await db.outboundQueue.update(jobId, {
+        status: "sent",
+        platformMessageId,
+        updatedAt: Date.now(),
+      })
+      await settleOutboundJobExecution(db, jobId)
+    }
+  )
   invalidate()
 }
 
@@ -1627,7 +1660,7 @@ async function settleStatusReceipt(
   if (
     row.status !== "delivery_unknown" ||
     !row.pendingReceipt ||
-    row.pendingReceipt.resolvedAt !== undefined ||
+    (row.pendingReceipt.resolvedAt !== undefined && row.lastErrorCode !== "receipt_timeout") ||
     evidence.timestamp < row.pendingReceipt.acceptedAt - 60000
   )
     return undefined
@@ -1646,14 +1679,34 @@ async function settleStatusReceipt(
     pendingReceipt: { ...row.pendingReceipt, resolvedAt: now },
     updatedAt: now,
   })
+  if (row.lastErrorCode === "receipt_timeout" && row.notificationOperationKey) {
+    const intent = await db.notificationDeliveryIntents
+      .where("operationKey")
+      .equals(row.notificationOperationKey)
+      .first()
+    // Return timed-out notifications to the receipt projector. The queue row
+    // already has a definitive result and is never re-enqueued.
+    if (intent?.status === "delivery-unknown" && intent.outboundJobId === row.id)
+      await db.notificationDeliveryIntents.update(intent.id, { status: "sending", updatedAt: now })
+  }
   await settleOutboundJobExecution(db, row.id)
   await db.inboundLedger.update(statusReceiptKey(adapterId, conversationKey, receiptId), {
     deliveryStatus: { ...evidence, resolvedAt: now },
   })
   // Reuse the same durable delivery ledger and SLA projection as ordinary sends.
   if (delivered) {
+    const receiptMs = now - row.pendingReceipt.acceptedAt
+    Dexie.currentTransaction!.on("complete", () => {
+      void trackInboxEvent("outbound.sent", {
+        adapterId,
+        conversationKey,
+        occurrence: row.slaReply,
+        at: now,
+        fields: { jobId: row.id, platform: row.request.conversationRef.platform, receiptMs },
+      })
+    })
     await recordInbound(adapterId, messageId!, "outbound", conversationKey)
-    await markResponded(conversationKey, now)
+    if (row.slaReply) await markResponded(row.slaReply.conversationKey, now, row.slaReply.messageId)
   }
   const quotaKey = `${adapterId}:connector-delivery:${row.idempotencyKey}`
   const quota = await db.inboundLedger.get(quotaKey)
@@ -1680,6 +1733,34 @@ async function settleStatusReceipt(
   return db.outboundQueue.get(row.id)
 }
 
+/** Release FIFO after 15 minutes without resending. A definitive receipt may still arrive. */
+export async function expirePendingReceipts(now: number): Promise<void> {
+  const db = getDb()
+  const cutoff = now - 15 * 60_000
+  await db.transaction("rw", [db.outboundQueue, ...jobExecutionTables(db)], async () => {
+    const pending = await db.outboundQueue
+      .where("[status+claimedAt]")
+      .between(["delivery_unknown", -Infinity], ["delivery_unknown", cutoff], true, true)
+      .filter(
+        (row) =>
+          isLocallyDispatchable(row) &&
+          !!row.pendingReceipt &&
+          row.pendingReceipt.resolvedAt === undefined
+      )
+      .toArray()
+    for (const row of pending) {
+      await db.outboundQueue.update(row.id, {
+        pendingReceipt: { ...row.pendingReceipt!, resolvedAt: now },
+        lastErrorCode: "receipt_timeout",
+        lastError: "No definitive receipt within 15 minutes",
+        updatedAt: now,
+      })
+      await settleOutboundJobExecution(db, row.id)
+    }
+    if (pending.length) invalidate()
+  })
+}
+
 /** Hold an accepted queue job. An early callback is reconciled in this same transaction. */
 export async function markAwaitingDeliveryReceipt(
   jobId: string,
@@ -1693,6 +1774,7 @@ export async function markAwaitingDeliveryReceipt(
       db.outboundQueue,
       db.inboundLedger,
       db.connectorAudit,
+      db.notificationDeliveryIntents,
       db.conversationOverrides,
       ...jobExecutionTables(db),
     ],
@@ -1745,6 +1827,7 @@ export async function recordOutboundDeliveryStatus(
       db.outboundQueue,
       db.inboundLedger,
       db.connectorAudit,
+      db.notificationDeliveryIntents,
       db.conversationOverrides,
       ...jobExecutionTables(db),
     ],
@@ -1804,19 +1887,11 @@ export async function recordOutboundDeliveryStatus(
   return result
 }
 
-/**
- * Transition a job to "deadlettered" — no more retries. When the dead-letter
- * is a reroute (the runner moved the delivery to a sibling bot), pass
- * `reroute` so the row points at the sibling job that actually carries the
- * delivery; `waitForOutboundTerminal` follows that pointer so a caller
- * awaiting THIS job sees the sibling's real terminal status, not a false
- * failure.
- */
+/** Permanently stop ordinary retries. Only transferReroute can change delivery ownership. */
 export async function markDeadlettered(
   jobId: string,
   errorCode: string,
-  message: string,
-  reroute?: { toJobId: string; mechanism: "failover" | "balanced" }
+  message: string
 ): Promise<void> {
   const db = getDb()
   await db.transaction("rw", [db.outboundQueue, ...jobExecutionTables(db)], async () => {
@@ -1827,177 +1902,91 @@ export async function markDeadlettered(
       lastErrorCode: errorCode,
       lastError: message,
       updatedAt: Date.now(),
-      ...(reroute
-        ? { reroutedToJobId: reroute.toJobId, reroutedMechanism: reroute.mechanism }
-        : {}),
     })
     await settleOutboundJobExecution(db, jobId)
   })
   invalidate()
 }
 
-/** What {@link transferReroutedOutboundMetadata} did with a reroute. */
-export type RerouteHandover =
-  /** The original is dead-lettered and points at the replacement, which now carries the delivery. */
-  | { kind: "transferred" }
-  /**
-   * The runner no longer held the original (its claim was recovered as stale
-   * and the row moved on, or it was removed). The original stays with whoever
-   * holds it; the replacement was cancelled before anything sent it.
-   */
-  | { kind: "superseded"; replacementCancelled: true }
-  /** As `superseded`, but another runner had already claimed the replacement. */
-  | { kind: "superseded"; replacementCancelled: false }
-
-/** Dead-letter code of a replacement whose original the runner no longer held. */
-export const REROUTE_SUPERSEDED_CODE = "reroute_superseded"
-
-/**
- * Atomically dead-letter a rerouted original job and hand over its unique
- * `notificationOperationKey`, notification intent link (`outboundJobId`), and
- * card lifecycle metadata (`expiresAt`, `pendingCardSettlement`) to the sibling
- * replacement job (L11 / W03).
- *
- * Clearing `notificationOperationKey` on the old row BEFORE stamping it on the
- * new row inside one Dexie transaction preserves the `&notificationOperationKey`
- * unique index without leaving a gap where revocation/expiry checks could miss.
- *
- * The hand-over happens only while the original is still the runner's own
- * `sending` claim (`claimedAt`). Rerouting takes a while (authorization, the
- * enqueue); another runner may have recovered the claim as stale meanwhile and
- * sent, failed or re-claimed the original. Then nothing is handed over: the
- * replacement is dead-lettered unless it is already claimed, so the delivery
- * is not made twice and the unique key never lands on two rows.
- */
-export async function transferReroutedOutboundMetadata(input: {
-  oldJobId: string
-  newJobId: string
-  /** The `claimedAt` this runner stamped when it claimed the original. */
-  claimedAt: number
-  mechanism: "failover" | "balanced"
-  errorCode: string
-  message: string
-  now?: number
-}): Promise<RerouteHandover> {
-  const db = getDb()
-  const now = input.now ?? Date.now()
-  const handover = await db.transaction(
-    "rw",
-    [db.outboundQueue, db.notificationDeliveryIntents, ...jobExecutionTables(db)],
-    async (): Promise<RerouteHandover> => {
-      const queue = db.outboundQueue as Table<OutboundJobRow & OutboundJobCardExtras, string>
-      const oldRow = await queue.get(input.oldJobId)
-      const newRow = await queue.get(input.newJobId)
-
-      if (
-        !oldRow ||
-        oldRow.status !== "sending" ||
-        oldRow.claimedAt !== input.claimedAt ||
-        oldRow.pendingReceipt
-      ) {
-        if (newRow && (newRow.status === "pending" || newRow.status === "failed")) {
-          await queue.update(newRow.id, {
-            status: "deadlettered",
-            lastErrorCode: REROUTE_SUPERSEDED_CODE,
-            lastError: "The original delivery was taken over before the reroute completed",
-            updatedAt: now,
-          })
-          await settleOutboundJobExecution(db, newRow.id)
-          return { kind: "superseded", replacementCancelled: true }
-        }
-        return { kind: "superseded", replacementCancelled: false }
-      }
-
-      const opKey = oldRow.notificationOperationKey
-      const oldLifecycle = readOutboundJobCardLifecycle(oldRow)
-      await queue.update(oldRow.id, {
-        status: "deadlettered",
-        lastErrorCode: input.errorCode,
-        lastError: input.message,
-        updatedAt: now,
-        reroutedToJobId: input.newJobId,
-        reroutedMechanism: input.mechanism,
-        ...(opKey ? { notificationOperationKey: undefined } : {}),
-        ...(oldLifecycle.pendingCardSettlement ? { pendingCardSettlement: undefined } : {}),
-      })
-      await settleOutboundJobExecution(db, oldRow.id)
-
-      if (newRow) {
-        const newLifecycle = readOutboundJobCardLifecycle(newRow)
-        const patch: Partial<OutboundJobRow & OutboundJobCardExtras> = {}
-        if (opKey && !newRow.notificationOperationKey) {
-          patch.notificationOperationKey = opKey
-        }
-        if (oldLifecycle.expiresAt !== undefined && newLifecycle.expiresAt === undefined) {
-          patch.expiresAt = oldLifecycle.expiresAt
-        }
-        if (oldLifecycle.pendingCardSettlement && !newLifecycle.pendingCardSettlement) {
-          patch.pendingCardSettlement = oldLifecycle.pendingCardSettlement
-        }
-        if (Object.keys(patch).length > 0) {
-          patch.updatedAt = now
-          await queue.update(newRow.id, patch)
-        }
-      }
-
-      if (opKey) {
-        const intent = await db.notificationDeliveryIntents
-          .where("operationKey")
-          .equals(opKey)
-          .first()
-        if (
-          intent &&
-          intent.status !== "accepted" &&
-          intent.status !== "failed" &&
-          intent.status !== "rejected" &&
-          intent.status !== "cancelled" &&
-          intent.status !== "superseded" &&
-          intent.status !== "expired"
-        ) {
-          await db.notificationDeliveryIntents.update(intent.id, {
-            outboundJobId: input.newJobId,
-            updatedAt: now,
-          })
-        }
-      }
-      return { kind: "transferred" }
-    }
+async function transferReroute(
+  db: ReturnType<typeof getDb>,
+  input: NonNullable<OutboundEnqueueOptions["reroute"]>,
+  replacement: OutboundJobRow,
+  now: number
+) {
+  const queue = db.outboundQueue as Table<OutboundJobRow & OutboundJobCardExtras, string>
+  const original = await queue.get(input.oldJobId)
+  if (
+    original?.status !== "sending" ||
+    original.claimedAt !== input.claimedAt ||
+    original.pendingReceipt ||
+    original.deliveredParts?.length
   )
-  invalidate()
-  return handover
+    throw new OutboundSourceChangedError("Original delivery claim changed")
+  const { notificationOperationKey, pendingCardSettlement, expiresAt } = original
+  await queue.update(original.id, {
+    status: "deadlettered",
+    lastErrorCode: input.mechanism,
+    lastError: input.message,
+    updatedAt: now,
+    reroutedToJobId: replacement.id,
+    reroutedMechanism: input.mechanism,
+    notificationOperationKey: undefined,
+    pendingCardSettlement: undefined,
+  })
+  Object.assign(replacement, {
+    notificationOperationKey,
+    pendingCardSettlement,
+    expiresAt,
+    slaReply: original.slaReply,
+  })
+  await queue.put(replacement)
+  if (notificationOperationKey) {
+    const intent = await db.notificationDeliveryIntents
+      .where("operationKey")
+      .equals(notificationOperationKey)
+      .first()
+    if (intent && ["prepared", "queued", "sending"].includes(intent.status))
+      await db.notificationDeliveryIntents.update(intent.id, {
+        outboundJobId: replacement.id,
+        updatedAt: now,
+      })
+  }
+  await settleOutboundJobExecution(db, original.id)
 }
 
-/**
- * Replay a dead-lettered job: reset its lifecycle so the outbound runner
- * picks it up again on the next poll. Clears the error state and re-arms the
- * attempt counter. Only acts on `deadlettered` rows — replaying a row that's
- * still active would race the runner. Returns the refreshed row, or
- * `undefined` when the job doesn't exist or isn't dead-lettered. Emits the
- * enqueue wake event so a dormant runner re-checks `pickNextDue`.
- *
- * Audit (`outbound.replayed`) is the caller's responsibility — this fn stays
- * in the lib/db layer (no audit dep). The Inbox/Settings DLQ panel records
- * the audit alongside the original error code.
- */
-export async function replayDeadlettered(jobId: string): Promise<OutboundJobRow | undefined> {
-  const db = getDb()
-  const row = await db.outboundQueue.get(jobId)
-  if (!row || row.status !== "deadlettered") return undefined
-  if (row.pendingReceipt)
-    throw new Error(
-      "A provider-reviewed send cannot be replayed; create and authorize a new message"
-    )
-  const now = Date.now()
-  const updated: Partial<OutboundJobRow> = {
-    status: "pending",
-    attempts: 0,
-    lastError: undefined,
-    lastErrorCode: undefined,
-    nextAttemptAt: now,
-    updatedAt: now,
+/** Compare and reset in a single transaction. */
+export async function retryOutboundJob(
+  jobId: string,
+  expected: "deadlettered" | "failed" | "delivery_unknown",
+  txDb?: ReturnType<typeof getDb>
+): Promise<OutboundJobRow | undefined> {
+  const db = txDb ?? getDb()
+  const reset = async () => {
+    const row = await db.outboundQueue.get(jobId)
+    if (!row || row.status !== expected || row.reroutedToJobId || !isLocallyDispatchable(row))
+      return
+    if (row.pendingReceipt)
+      throw new Error(
+        "A provider-reviewed send cannot be replayed; create and authorize a new message"
+      )
+    const now = Date.now()
+    const updated: Partial<OutboundJobRow> = {
+      status: "pending",
+      attempts: 0,
+      lastError: undefined,
+      lastErrorCode: undefined,
+      nextAttemptAt: now,
+      updatedAt: now,
+    }
+    await db.outboundQueue.update(jobId, updated)
+    return { ...row, ...updated }
   }
-  await db.outboundQueue.update(jobId, updated)
-  emitOutboundEnqueued()
-  invalidate(row.conversationKey)
-  return { ...row, ...updated }
+  if (txDb) return reset()
+  const updatedRow = await db.transaction("rw", db.outboundQueue, reset)
+  if (updatedRow) {
+    emitOutboundEnqueued()
+    invalidate(updatedRow.conversationKey)
+  }
+  return updatedRow
 }

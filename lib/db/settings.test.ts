@@ -2,7 +2,7 @@
 // Coverage for the singleton settings module — get/save defaults, partial
 // patches, and the alwaysAllow tool list helpers.
 
-import "fake-indexeddb/auto"
+import { createDbTestFixture } from "./test-fixture"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 // Off a paired client the real mirror is `null`; tests that need one say so.
@@ -12,17 +12,14 @@ import { DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
 import { DEFAULT_UPDATE_SETTINGS } from "@cognia/agent-config-types"
 import { DEFAULT_AUTO_ROUTING } from "@cognia/provider-types/auto-router"
 import { DEFAULTS, addAlwaysAllow, getSettings, removeAlwaysAllow, saveSettings } from "./settings"
-import { __resetDbForTesting, getDb, whenSeeded } from "./schema"
+import { getDb } from "./schema"
 import { freshInstallWebReader } from "@/lib/web/reader/reader-settings"
 import { exportSettingsProfile, importSettingsProfile } from "@/lib/settings/profile-transfer"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-  await getDb().settings.clear()
-})
+const dbFixture = createDbTestFixture({ emptyTables: ["settings"] })
+beforeAll(dbFixture.initialize)
+beforeEach(dbFixture.restore)
+afterAll(dbFixture.dispose)
 
 describe("getSettings", () => {
   it("applies a queued metadata mutation against the latest saved preferences", async () => {

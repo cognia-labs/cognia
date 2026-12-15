@@ -206,6 +206,7 @@ describe("connector conversation state", () => {
       sourceTimestamp: 80_000,
       now: 80_000,
     })
+    await touchConnectorConversation(TARGET.address.conversationKey, { sourceTimestamp: 20_000 })
     const afterReactivate = await getConnectorConversationState(TARGET.address.conversationKey)
     expect(afterReactivate?.historyCursor).toEqual({ afterTimestamp: 80_000 })
     expect(afterReactivate?.recoveryCursor).toEqual({ afterTimestamp: 10_000 })

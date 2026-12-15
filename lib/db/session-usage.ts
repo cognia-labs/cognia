@@ -196,9 +196,9 @@ export function resultUsageRow(args: ResultUsageInput): SessionUsageRow | null {
   if (!sessionId || !messageId) return null
   // A ledgered turn keeps its booked spend even when the result carried no
   // usage (it ended on a refusal before the model answered).
-  const usage = extractUsage(result) ?? (ledger ? {} : null)
+  const usage = extractUsage(result, "accounting") ?? (ledger ? {} : null)
   if (!usage) return null
-  const reported = usage.totalCostUsd
+  const reported = args.costAuthority === false ? undefined : usage.totalCostUsd
   const costUsd = ledger
     ? Math.max(0, ledger.costUsd)
     : typeof reported === "number" && Number.isFinite(reported) && reported > 0

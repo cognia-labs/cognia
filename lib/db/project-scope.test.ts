@@ -150,6 +150,31 @@ describe("project-scope helper", () => {
   })
 
   describe("deleteProjectCascade", () => {
+    it("keeps the source until its installed app has been explicitly uninstalled", async () => {
+      const db = getDb()
+      await db.artifacts.put({ id: "art", sessionId: "missing", projectId: "A" } as never)
+      await db.artifactAppInstalls.put({
+        installId: "inst",
+        artifactId: "art",
+        sessionId: "missing",
+        projectId: "A",
+      } as never)
+      await expect(deleteProjectCascade("A")).rejects.toThrow(/installed/i)
+      expect(await db.artifacts.get("art")).toBeDefined()
+      expect(await db.artifactAppInstalls.get("inst")).toBeDefined()
+      await expect(deleteProjectCascade("A", ["inst"])).rejects.toThrow(/cannot be uninstalled/)
+      expect(await db.artifactAppInstalls.get("inst")).toBeDefined()
+      const mockRemoveApps = jest.fn()
+      mockRemoveApps.mockRejectedValueOnce(new Error("native unavailable"))
+      await expect(deleteProjectCascade("A", ["inst"], mockRemoveApps)).rejects.toThrow(
+        "native unavailable"
+      )
+      expect(await db.artifacts.get("art")).toBeDefined()
+      mockRemoveApps.mockImplementationOnce(async () => db.artifactAppInstalls.delete("inst"))
+      await deleteProjectCascade("A", ["inst"], mockRemoveApps)
+      expect(mockRemoveApps).toHaveBeenCalledWith(["inst"])
+      expect(await db.artifacts.get("art")).toBeUndefined()
+    })
     it("settles the deleted workspace's outbound executions without touching another workspace", async () => {
       const db = getDb()
       const create = async (projectId: string) => {

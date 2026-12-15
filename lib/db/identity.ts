@@ -189,22 +189,63 @@ function isCanonicalWorkspaceMembership(row: WorkspaceMembership): boolean {
   return row.id === workspaceMembershipId(row.orgId, row.workspaceId, row.userId)
 }
 
-/**
- * Bring this person's seats in one org to exactly `keep` (workspace ids).
- *
- * Deletes by the stored key, not a re-derived one, so a row under an older key
- * shape is removed rather than orphaned.
- */
-export async function retainWorkspacesForUser(input: {
-  userId: string
-  orgId: string
-  keep: ReadonlySet<string>
-}): Promise<void> {
-  const rows = await listWorkspacesForUser(input.userId, input.orgId)
-  const stale = rows
-    .filter((row) => !input.keep.has(row.workspaceId) || !isCanonicalWorkspaceMembership(row))
-    .map((row) => row.id)
-  if (stale.length > 0) await getDb().workspaceMemberships.bulkDelete(stale)
+/** Apply memberships/me atomically. Unchanged seats keep their original timestamps. */
+export async function replaceUserMemberships(
+  input: {
+    userId: string
+    orgId: string
+    orgRole?: OrgRole
+    workspaces: readonly Pick<WorkspaceMembership, "workspaceId" | "role" | "expiresAt">[]
+  },
+  now: number
+): Promise<void> {
+  const { orgId, userId, orgRole, workspaces } = input
+  const db = getDb()
+  await db.transaction("rw", db.orgMemberships, db.workspaceMemberships, async () => {
+    const [org, rows] = await Promise.all([
+      getOrgMembership(orgId, userId),
+      listWorkspacesForUser(userId, orgId),
+    ])
+    if (orgRole !== org?.role) {
+      if (orgRole)
+        await db.orgMemberships.put({
+          id: orgMembershipId(orgId, userId),
+          orgId,
+          userId,
+          role: orgRole,
+          createdAt: org?.createdAt ?? now,
+          updatedAt: now,
+        })
+      else if (org) await db.orgMemberships.delete(org.id)
+    }
+    // Remove by stored primary key, including rows from before org-scoped keys.
+    const remaining = new Map(rows.map((row) => [row.id, row]))
+    const changes: WorkspaceMembership[] = []
+    for (const { workspaceId, role, expiresAt } of workspaces) {
+      const id = workspaceMembershipId(orgId, workspaceId, userId)
+      const existing = remaining.get(id)
+      remaining.delete(id)
+      // A self snapshot can explicitly supersede an undisclosed roster role.
+      if (
+        existing?.role === role &&
+        existing.expiresAt === expiresAt &&
+        (orgRole || existing.rosterOrgRole === undefined)
+      )
+        continue
+      changes.push({
+        id,
+        orgId,
+        workspaceId,
+        userId,
+        role,
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      })
+    }
+    if (remaining.size) await db.workspaceMemberships.bulkDelete([...remaining.keys()])
+    if (changes.length) await db.workspaceMemberships.bulkPut(changes)
+  })
 }
 
 /**
@@ -229,7 +270,7 @@ export async function removeWorkspaceRoster(orgId: string, workspaceId: string):
  * must not keep showing (F35).
  *
  * `exceptUserId` keeps that person's own seats: those are answered by
- * `memberships/me` (`retainWorkspacesForUser`), not by the directory.
+ * `memberships/me` (`replaceUserMemberships`), not by the directory.
  */
 export async function pruneWorkspaceRosters(input: {
   orgId: string
@@ -342,10 +383,11 @@ export interface WorkspaceRosterEntry {
   user?: User
   /**
    * Workspace membership without membership in the Org that owns it —
-   * ADR-0149 §4. Derived on every read; nothing stores it, so a promotion
-   * needs no second write and cannot be forgotten.
+   * ADR-0149 §4. Undisclosed roles still count as organization membership.
    */
   guest: boolean
+  /** Only roles confirmed by the roster are actionable from that roster. */
+  orgRole?: OrgRole
 }
 
 /**
@@ -372,15 +414,17 @@ export async function listWorkspaceRoster(
   ])
 
   const usersById = new Map(users.map((user) => [user.id, user]))
-  const inOrg = new Set(orgMemberships.map((row) => `${row.orgId}:${row.userId}`))
+  const inOrg = new Map(orgMemberships.map((row) => [row.userId, row.role]))
 
   return memberships
     .map((membership) => {
       const user = usersById.get(membership.userId)
+      const role = inOrg.get(membership.userId)
       return {
         membership,
         ...(user ? { user } : {}),
-        guest: !inOrg.has(`${membership.orgId}:${membership.userId}`),
+        guest: !role && membership.rosterOrgRole !== null,
+        ...(role && membership.rosterOrgRole === role ? { orgRole: role } : {}),
       }
     })
     .sort((left, right) =>
@@ -396,6 +440,7 @@ export interface RosterMemberInput {
   role: WorkspaceRole
   /** Whether the server says this person also belongs to the owning Org. */
   orgMember: boolean
+  orgRole?: OrgRole | null
   /** When the seat ends (F06). */
   expiresAt?: number
 }
@@ -407,10 +452,8 @@ export interface RosterMemberInput {
  * workspaces (and for a same-id workspace in another org) this pull was never
  * told about, and wiping them would delete facts rather than refresh them.
  *
- * Writes an `orgMemberships` row for a member the server says is in the org,
- * and removes one for a member it says is not — because `guest` is derived
- * from exactly that absence. A stale org membership here is the difference
- * between somebody reading as a colleague and reading as a guest.
+ * Keep undisclosed roles distinct from guests. Only an explicit role can
+ * update the separate org-wide projection, which also receives memberships/me.
  */
 export async function replaceWorkspaceRoster(input: {
   workspaceId: string
@@ -419,47 +462,86 @@ export async function replaceWorkspaceRoster(input: {
   now?: number
 }): Promise<void> {
   const now = input.now ?? Date.now()
-  const keep = new Set(input.members.map((member) => member.userId))
+  const { orgId, workspaceId, members } = input
+  const db = getDb()
+  const ids = members.map((member) => member.userId)
+  const keep = new Set(ids)
 
-  // Scoped to this org's workspace, and deleting by the stored key: a row under
-  // an older key shape for a kept member goes too, since it is rewritten below
-  // under the canonical one.
-  const existing = await listWorkspaceMembers(input.orgId, input.workspaceId)
-  const stale = existing
-    .filter((row) => !keep.has(row.userId) || !isCanonicalWorkspaceMembership(row))
-    .map((row) => row.id)
-  if (stale.length > 0) await getDb().workspaceMemberships.bulkDelete(stale)
-
-  for (const member of input.members) {
-    const existingUser = await getUser(member.userId)
-    await upsertUser({
-      id: member.userId,
-      displayName: member.displayName || existingUser?.displayName || member.userId,
-      ...(existingUser?.email ? { email: existingUser.email } : {}),
-      ...(existingUser?.avatarUrl ? { avatarUrl: existingUser.avatarUrl } : {}),
-      createdAt: existingUser?.createdAt ?? now,
-      updatedAt: now,
-    })
-    await putWorkspaceMembership({
-      workspaceId: input.workspaceId,
-      orgId: input.orgId,
-      userId: member.userId,
-      role: member.role,
-      ...(member.expiresAt !== undefined ? { expiresAt: member.expiresAt } : {}),
-      now,
-    })
-    if (member.orgMember) {
-      const current = await getOrgMembership(input.orgId, member.userId)
-      // Only fill an absent one: the roster reports THAT somebody is in the
-      // org, not with which role, and inventing `member` would overwrite an
-      // owner with a demotion nobody asked for.
-      if (!current) {
-        await putOrgMembership({ orgId: input.orgId, userId: member.userId, role: "member", now })
-      }
-    } else {
-      await removeOrgMembership(input.orgId, member.userId)
+  // Read and commit a single snapshot, including removals. Leave unchanged rows
+  // untouched so an identical refresh doesn't invalidate every live query.
+  await db.transaction("rw", db.users, db.orgMemberships, db.workspaceMemberships, async () => {
+    const [existing, users, memberships] = await Promise.all([
+      listWorkspaceMembers(orgId, workspaceId),
+      db.users.bulkGet(ids),
+      db.orgMemberships.bulkGet(ids.map((userId) => orgMembershipId(orgId, userId))),
+    ])
+    const seats = new Map<string, WorkspaceMembership>()
+    const stale: string[] = []
+    for (const row of existing) {
+      if (keep.has(row.userId) && isCanonicalWorkspaceMembership(row)) seats.set(row.userId, row)
+      else stale.push(row.id)
     }
-  }
+
+    const people: User[] = []
+    const changedSeats: WorkspaceMembership[] = []
+    const changedRoles: OrgMembership[] = []
+    const formerMembers: string[] = []
+    members.forEach((member, index) => {
+      const { userId, role, expiresAt } = member
+      const user = users[index]
+      const displayName = member.displayName || user?.displayName || userId
+      if (displayName !== user?.displayName) {
+        people.push({
+          ...user,
+          id: userId,
+          displayName,
+          createdAt: user?.createdAt ?? now,
+          updatedAt: now,
+        })
+      }
+      const seat = seats.get(userId)
+      const rosterOrgRole = member.orgMember ? (member.orgRole ?? null) : undefined
+      if (
+        role !== seat?.role ||
+        expiresAt !== seat?.expiresAt ||
+        rosterOrgRole !== seat?.rosterOrgRole
+      ) {
+        changedSeats.push({
+          id: workspaceMembershipId(orgId, workspaceId, userId),
+          workspaceId,
+          orgId,
+          userId,
+          role,
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
+          ...(rosterOrgRole !== undefined ? { rosterOrgRole } : {}),
+          createdAt: seat?.createdAt ?? now,
+          updatedAt: now,
+        })
+      }
+      const current = memberships[index]
+      if (!member.orgMember) {
+        if (current) formerMembers.push(current.id)
+        return
+      }
+      // Older servers and readers without org-wide roles only know membership.
+      const orgRole = member.orgRole
+      if (orgRole && orgRole !== current?.role) {
+        changedRoles.push({
+          id: orgMembershipId(orgId, userId),
+          orgId,
+          userId,
+          role: orgRole,
+          createdAt: current?.createdAt ?? now,
+          updatedAt: now,
+        })
+      }
+    })
+    if (stale.length) await db.workspaceMemberships.bulkDelete(stale)
+    if (people.length) await db.users.bulkPut(people)
+    if (changedSeats.length) await db.workspaceMemberships.bulkPut(changedSeats)
+    if (formerMembers.length) await db.orgMemberships.bulkDelete(formerMembers)
+    if (changedRoles.length) await db.orgMemberships.bulkPut(changedRoles)
+  })
 }
 
 /**
@@ -473,9 +555,13 @@ export async function resolvePersonStanding(userId: string): Promise<PersonStand
   const db = getDb()
   const [orgMemberships, workspaceMemberships] = await Promise.all([
     db.orgMemberships.where("userId").equals(userId).count(),
-    db.workspaceMemberships.where("userId").equals(userId).count(),
+    db.workspaceMemberships.where("userId").equals(userId).toArray(),
   ])
-  return personStandingFrom({ orgMemberships, workspaceMemberships })
+  const hasUndisclosedRole = workspaceMemberships.some((seat) => seat.rosterOrgRole === null)
+  return personStandingFrom({
+    orgMemberships: orgMemberships || Number(hasUndisclosedRole),
+    workspaceMemberships: workspaceMemberships.length,
+  })
 }
 
 export async function unlinkExternalIdentity(

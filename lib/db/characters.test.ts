@@ -235,6 +235,19 @@ describe("updateCharacter", () => {
 })
 
 describe("deleteCharacter", () => {
+  it("retains the character when the deletion cannot be mirrored", async () => {
+    const c = await createCharacter({ name: "A", systemPrompt: "x" })
+    const fail = jest
+      .spyOn(getDb().syncTombstones, "bulkPut")
+      .mockRejectedValueOnce(new Error("write failed"))
+    try {
+      await expect(deleteCharacter(c.id)).rejects.toThrow("write failed")
+      expect(await getCharacter(c.id)).toBeDefined()
+    } finally {
+      fail.mockRestore()
+    }
+  })
+
   it("removes a user-created row", async () => {
     const c = await createCharacter({ name: "A", systemPrompt: "x" })
     await deleteCharacter(c.id)

@@ -4,6 +4,7 @@ import "fake-indexeddb/auto"
 
 import {
   advanceItemMigration,
+  claimItemMigration,
   getItemMigration,
   latestItemMigration,
   listHostItemMigrations,
@@ -106,5 +107,47 @@ describe("item migration journal", () => {
       "op-2",
       "op-3",
     ])
+  })
+
+  it("never regresses a completed migration to failed or an earlier step (W01)", async () => {
+    await putItemMigration(
+      row({ operationId: "op-mono", state: "fenced", history: [{ state: "fenced", at: 10 }] })
+    )
+    const done = await advanceItemMigration("op-mono", { state: "completed" }, 20)
+    expect(done.state).toBe("completed")
+
+    const afterLateFail = await advanceItemMigration(
+      "op-mono",
+      { state: "failed", resumeFrom: "fenced", error: "late timeout" },
+      30
+    )
+    expect(afterLateFail.state).toBe("completed")
+    expect(afterLateFail.history.map((h) => h.state)).toEqual(["fenced", "completed"])
+  })
+
+  it("resumes a prepared take-back only for the same host and remote item", async () => {
+    const prepared = row({ direction: "take-back", remoteItemId: "remote-1" })
+    await putItemMigration(prepared)
+    const retry = { ...prepared, operationId: "retry", localStatus: "paused" }
+    await expect(claimItemMigration(retry)).resolves.toEqual({ row: prepared, resumed: true })
+    await expect(claimItemMigration({ ...retry, hostId: "vps" })).rejects.toThrow(
+      /migration_conflict/
+    )
+    await expect(claimItemMigration({ ...retry, remoteItemId: "other" })).rejects.toThrow(
+      /migration_conflict/
+    )
+    expect(await getItemMigration("retry")).toBeUndefined()
+  })
+
+  it("atomically claims or rejects competing cross-host moves for the same item (W01)", async () => {
+    const first = await claimItemMigration(row({ operationId: "op-a", hostId: "host-a" }))
+    expect(first.resumed).toBe(false)
+    const resumed = await claimItemMigration(row({ operationId: "op-a2", hostId: "host-a" }))
+    expect(resumed.resumed).toBe(true)
+    expect(resumed.row.operationId).toBe("op-a")
+
+    await expect(
+      claimItemMigration(row({ operationId: "op-b", hostId: "host-b" }))
+    ).rejects.toThrow(/migration_conflict/)
   })
 })

@@ -1,4 +1,5 @@
 import {
+  casesMissingAssets,
   createDataset,
   getDataset,
   listDatasets,
@@ -234,6 +235,33 @@ describe("case CRUD", () => {
     expect((await getDb().evalAssets.get("asset-2"))?.referenceCount).toBe(0)
   })
 
+  it("distinguishes unavailable legacy copies from live cases sharing their ID", async () => {
+    const ds = await createDataset({ name: "test", capability: "chat" })
+    await seedEvalAsset("image")
+    const part = {
+      type: "asset",
+      assetId: "image",
+      mediaType: "image/png",
+      privacy: "local-only",
+    } as const
+    const row = await addCase(ds.id, { input: "case", source: "handwritten", contentParts: [part] })
+    const legacy = { ...row, contentParts: [part, { ...part, assetId: "absent" }] }
+    const missing = await casesMissingAssets(getDb(), [row, legacy])
+    expect([...missing]).toEqual([legacy])
+  })
+
+  it("can remove a dangling case left by an older backup", async () => {
+    const ds = await createDataset({ name: "test", capability: "chat" })
+    const row = await addCase(ds.id, { input: "old", source: "handwritten" })
+    await getDb().evalCases.update(row.id, {
+      contentParts: [
+        { type: "asset", assetId: "absent", mediaType: "image/png", privacy: "local-only" },
+      ],
+    })
+    await deleteCase(row.id)
+    expect(await getCase(row.id)).toBeUndefined()
+  })
+
   it("rejects a case that references an attachment that was never ingested", async () => {
     const ds = await createDataset({ name: "A", capability: "chat.image" })
     await expect(
@@ -255,6 +283,50 @@ describe("case CRUD", () => {
 })
 
 describe("bulkAddCases", () => {
+  const attached = {
+    id: "same",
+    input: "image",
+    source: "handwritten" as const,
+    contentParts: [
+      {
+        type: "asset" as const,
+        assetId: "a",
+        mediaType: "image/png" as const,
+        privacy: "local-only" as const,
+      },
+    ],
+  }
+  it("reconciles one physical asset owner for repeated source IDs in a chunk", async () => {
+    const ds = await createDataset({ name: "Same", capability: "chat" })
+    await seedEvalAsset("a")
+    const result = await bulkAddCases(ds.id, [attached, { ...attached, input: "last" }], {
+      upsertBySourceId: true,
+    })
+    expect(await getDb().evalAssets.get("a")).toMatchObject({ referenceCount: 1 })
+    expect(await listCases(ds.id)).toMatchObject([{ input: "last" }])
+    expect(result).toEqual({ added: 1, updated: 1 })
+  })
+  it("reconciles one physical asset owner for repeated explicit case IDs", async () => {
+    const ds = await createDataset({ name: "Same", capability: "chat" })
+    await seedEvalAsset("a")
+    await addCase(ds.id, attached)
+    await addCase(ds.id, attached)
+    expect(await getDb().evalAssets.get("a")).toMatchObject({ referenceCount: 1 })
+  })
+  it("advances the version for committed chunks when the following chunk fails", async () => {
+    const ds = await createDataset({ name: "Partial", capability: "chat" })
+    await expect(bulkAddCases(ds.id, [...rows(200), attached])).rejects.toThrow(/unavailable/)
+    expect(await listCases(ds.id)).toHaveLength(200)
+    expect((await getDataset(ds.id))?.version).toBe(2)
+  })
+  it("does not move explicit case IDs to another dataset", async () => {
+    const ds = await createDataset({ name: "Owner", capability: "chat" })
+    const other = await createDataset({ name: "Foreign", capability: "chat" })
+    const current = await addCase(ds.id, rows(1)[0])
+    await expect(bulkAddCases(other.id, rows(1))).rejects.toThrow()
+    expect(await listCases(ds.id)).toEqual([current])
+  })
+
   const rows = (n: number, prefix = "row") =>
     Array.from({ length: n }, (_, i) => ({
       id: `${prefix}-${i}`,
@@ -263,6 +335,126 @@ describe("bulkAddCases", () => {
       split: "test",
       reference: { expectedOutput: String(i), grading: { mode: "numeric" as const } },
     }))
+
+  it("keeps unfinished imports out of release evidence and resumes without duplicates", async () => {
+    const ds = await createDataset({ name: "partial", capability: "chat" })
+    const input = rows(401).map(({ id: _id, ...row }) => row)
+    const controller = new AbortController()
+    await bulkAddCases(ds.id, input, {
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    })
+    await updateDataset(ds.id, { description: "edited" })
+    expect((await getDataset(ds.id))?.incompleteImport).toMatchObject({ written: 200, total: 401 })
+    await expect(bulkAddCases(ds.id, rows(1))).rejects.toThrow(/incomplete import/i)
+    await expect(
+      bulkAddCases(ds.id, rows(401, "other"), { upsertBySourceId: true })
+    ).rejects.toThrow(/incomplete import/i)
+    await bulkAddCases(ds.id, input)
+    expect((await getDataset(ds.id))?.incompleteImport).toBeUndefined()
+    expect(await listCases(ds.id)).toHaveLength(401)
+  })
+
+  it("repairs missing committed rows on resume without reverting manual edits or unrelated cases", async () => {
+    const ds = await createDataset({ name: "resume", capability: "chat" })
+    const data = (attempt: string) =>
+      rows(401).map((row, i) => ({ ...row, id: `evc_imp_${attempt}_${i}` }))
+    const controller = new AbortController()
+    await bulkAddCases(ds.id, data("first"), {
+      signal: controller.signal,
+      onProgress: (count) => {
+        if (count === 400) controller.abort()
+      },
+    })
+    const committed = new Map((await listCases(ds.id)).map((row) => [row.input, row.id]))
+    await deleteCase(committed.get("question 5")!)
+    await deleteCase(committed.get("question 240")!)
+    await updateCase(committed.get("question 10")!, { notes: "curated", split: "train" })
+    await addCase(ds.id, { input: "manual", source: "handwritten" })
+
+    expect(await bulkAddCases(ds.id, data("retry"))).toEqual({ added: 3, updated: 0 })
+    expect(await getCase(committed.get("question 5")!)).toMatchObject({ input: "question 5" })
+    expect(await getCase(committed.get("question 240")!)).toMatchObject({ input: "question 240" })
+    expect(await getCase(committed.get("question 10")!)).toMatchObject({
+      notes: "curated",
+      split: "train",
+    })
+    expect(await listCases(ds.id)).toHaveLength(402)
+    expect((await getDataset(ds.id))?.incompleteImport).toBeUndefined()
+  })
+
+  it("restores a deleted deterministic source ID when the import resumes", async () => {
+    const ds = await createDataset({ name: "resume by source", capability: "chat" })
+    const controller = new AbortController()
+    const input = rows(201)
+    await bulkAddCases(ds.id, input, {
+      upsertBySourceId: true,
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    })
+    expect((await getDataset(ds.id))!.incompleteImport?.rowNamespace).toBeTruthy()
+    await deleteCase(importedCaseId(ds.id, "row-5"))
+    await bulkAddCases(ds.id, input, { upsertBySourceId: true })
+    expect(await getCase(importedCaseId(ds.id, "row-5"))).toMatchObject({ input: "question 5" })
+    expect(await listCases(ds.id)).toHaveLength(201)
+  })
+
+  it("resumes a temporary-ID preview with identical prompts without merging distinct rows", async () => {
+    const ds = await createDataset({ name: "repeated prompts", capability: "chat" })
+    const input = rows(201).map((row, i) => ({
+      ...row,
+      id: "evc_imp_new_" + i,
+      input: "same",
+      metadata: { position: i },
+    }))
+    const controller = new AbortController()
+    await bulkAddCases(ds.id, input, {
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    })
+    expect((await getDataset(ds.id))!.incompleteImport?.rowNamespace).toBeTruthy()
+    const [first, second] = await listCases(ds.id)
+    await deleteCase(first.id)
+    await updateCase(second.id, { notes: "curated" })
+    await bulkAddCases(ds.id, input)
+    expect(await listCases(ds.id)).toHaveLength(201)
+    expect(await getCase(first.id)).toMatchObject({ metadata: first.metadata })
+    expect(await getCase(second.id)).toMatchObject({ notes: "curated", metadata: second.metadata })
+  })
+
+  it("keeps manual grading, split and metadata when refreshing a sparse history trace", async () => {
+    const ds = await createDataset({ name: "trace", capability: "chat" })
+    const trace = { source: "real-trace" as const, sourceTraceId: "t" }
+    const grading = { expectedOutput: "4", grading: { mode: "exact" as const } }
+    const curated = await addCase(ds.id, {
+      ...trace,
+      input: "old",
+      reference: grading,
+      split: "test",
+      notes: "manual",
+      metadata: { reviewer: "a" },
+    })
+    await bulkAddCases(
+      ds.id,
+      [
+        {
+          ...trace,
+          id: "trace-t",
+          input: "new",
+          metadata: { observedTools: ["Read"] },
+          reference: { expectedTools: ["Read"] },
+        },
+      ],
+      { upsertBySourceId: true }
+    )
+    expect(await getCase(curated.id)).toMatchObject({
+      input: "new",
+      reference: { ...grading, expectedTools: ["Read"] },
+      split: "test",
+      notes: "manual",
+      metadata: { reviewer: "a", observedTools: ["Read"] },
+    })
+  })
 
   it("writes every case and bumps the dataset version exactly once", async () => {
     const ds = await createDataset({ name: "GSM8K", capability: "chat.qa" })
@@ -275,6 +467,21 @@ describe("bulkAddCases", () => {
     expect((await getDataset(ds.id))?.version).toBe(2)
   })
 
+  it("publishes a distinct revision after a reader froze an earlier chunk", async () => {
+    const ds = await createDataset({ name: "import", capability: "chat" })
+    let partial: ReturnType<typeof snapshotVersion> | undefined
+    await bulkAddCases(ds.id, rows(201), {
+      onProgress: (n) => {
+        if (n === 200) partial = snapshotVersion(ds.id)
+      },
+    })
+    const before = await partial
+    expect(before?.caseIds).toHaveLength(200)
+    const after = await snapshotVersion(ds.id)
+    expect(after.caseIds).toHaveLength(201)
+    expect(after.version).toBeGreaterThan(before!.version)
+  })
+
   it("carries split, reference and grading through", async () => {
     const ds = await createDataset({ name: "GSM8K", capability: "chat.qa" })
     await bulkAddCases(ds.id, rows(1), { upsertBySourceId: true })
@@ -283,6 +490,34 @@ describe("bulkAddCases", () => {
       capability: "chat.qa",
       reference: { expectedOutput: "0", grading: { mode: "numeric" } },
     })
+  })
+
+  it("updates a legacy trace and a local JSONL export without copying their identities", async () => {
+    const ds = await createDataset({ name: "test", capability: "qa" })
+    const original = await addCase(ds.id, {
+      input: "old",
+      source: "real-trace",
+      sourceTraceId: "t",
+    })
+    const own = await addCase(ds.id, { input: "local", source: "handwritten" })
+    const imported = await bulkAddCases(
+      ds.id,
+      [
+        { id: "trace-t", source: "real-trace", sourceTraceId: "t", input: "from trace" },
+        { ...own, input: "from local export" },
+      ],
+      { upsertBySourceId: true }
+    )
+    expect(imported).toEqual({ added: 0, updated: 2 })
+    expect((await getCase(original.id))?.input).toBe("from trace")
+    expect((await getCase(own.id))?.input).toBe("from local export")
+    const external = await bulkAddCases(
+      ds.id,
+      [{ id: own.id, input: "external", source: "handwritten" }],
+      { upsertBySourceId: true }
+    )
+    expect(external).toEqual({ added: 1, updated: 0 })
+    expect((await getCase(own.id))?.input).toBe("from local export")
   })
 
   it("is idempotent by source id — re-importing converges instead of doubling", async () => {

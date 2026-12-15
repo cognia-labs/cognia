@@ -66,7 +66,8 @@ it("keeps dropped tables as null keys and out of the database", () => {
   // needs a key that exists before the write) had to drop the `++id` store and
   // create `petConversationV2` beside it.
   // `workflowTriggers` joined them in v260, the Code Wiki + retrieval
-  // migration tables in v263, and `trustedWorkspaces` in v265.
+  // migration tables in v263, `trustedWorkspaces` in v265, the workspace
+  // directory in v270 and three retired projections in v273–v275.
   expect(dropped).toEqual([
     "trustedWorkspaces",
     "pluginScheduledJobs",
@@ -77,12 +78,16 @@ it("keeps dropped tables as null keys and out of the database", () => {
     "syncCursors",
     "petConversation",
     "wikiLintResults",
+    "opticalArchives",
+    "agentCanonicalSessions",
     "wikiCorpora",
     "wikiCorpusManifest",
     "wikiBuildJobs",
     "wikiArticlesStaging",
     "wikiSectionsStaging",
     "retrievalMigrationJournal",
+    "collabWorkspaces",
+    "bestOfNRuns",
   ])
 
   const db = new CogniaDB("schema-shape-dropped")

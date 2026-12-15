@@ -504,6 +504,14 @@ describe("conversation-overrides — CRM (v83)", () => {
     expect((await readForResolution(CKEY))?.labelIds?.toSorted()).toEqual(["beta", "gamma"])
   })
 
+  it("only settles the currently outstanding occurrence", async () => {
+    await setSlaDue(KEY, { nextResponseDueAt: 20, slaInboundMessageId: "B" }, "s1")
+    await markResponded(KEY, 10, "A")
+    expect((await readForResolution(KEY))?.nextResponseDueAt).toBe(20)
+    await markResponded(KEY, 11, "B")
+    expect((await readForResolution(KEY))?.nextResponseDueAt).toBeUndefined()
+  })
+
   it("setSlaDue sets timers and markResponded clears next + stamps first response once", async () => {
     await setSlaDue(KEY, { firstResponseDueAt: 100, nextResponseDueAt: 200 }, "s1")
     let row = await readForResolution(KEY)

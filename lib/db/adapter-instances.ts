@@ -161,6 +161,15 @@ export async function setAdapterInstanceOwner(
   return db.transaction("rw", db.adapterInstances, async () => {
     const existing = await db.adapterInstances.get(id)
     if (!existing) return undefined
+    if (
+      isOwnedElsewhere(owner) &&
+      isOwnedElsewhere(existing.owner) &&
+      existing.owner.operationId !== owner.operationId
+    ) {
+      throw new Error(
+        `ownership_conflict: connector ${id} is already owned by ${existing.owner.hostLabel} (${existing.owner.operationId})`
+      )
+    }
     const next: AdapterInstanceRow = {
       ...existing,
       enabled: isOwnedElsewhere(owner) ? false : (options.enabled ?? existing.enabled),
@@ -399,4 +408,18 @@ export async function deleteAdapterInstance(id: string): Promise<void> {
   } catch {
     // Stale schema (table missing) or transient error — ignore.
   }
+}
+
+/**
+ * Strip host-private credential pointers (`credentialsRef`) and outbound
+ * recipient grants (`outboundRecipients`) before an adapter instance row
+ * crosses any plugin boundary (`ctx.connectors`, `ctx.resources`).
+ */
+export function stripAdapterInstanceSecrets<T extends Record<string, unknown>>(
+  row: T
+): Omit<T, "credentialsRef" | "outboundRecipients"> {
+  const copy: Record<string, unknown> = { ...row }
+  delete copy.credentialsRef
+  delete copy.outboundRecipients
+  return copy as Omit<T, "credentialsRef" | "outboundRecipients">
 }

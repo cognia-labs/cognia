@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
-import type { ConnectorDraftRow } from "./connector-types"
+import { readForResolution, setSlaDue } from "./conversation-overrides"
+import type { ConnectorDraftRow, ConversationOverrideRow } from "./connector-types"
 import { createDraft, approveDraft, getDraft } from "./connector-drafts"
 import { createDbTestFixture } from "./test-fixture"
 
@@ -19,4 +20,11 @@ it("keeps the Host execution in the durable draft contract after approval", asyn
   const approved = await getDraft(row.id)
   expect(approved?.status).toBe("approved")
   expect(approved?.personalExecutionRunId).toBe("host-execution")
+})
+
+it("keeps the inbound identity alongside the response deadline", async () => {
+  const key = "telegram:a:room"
+  await setSlaDue(key, { nextResponseDueAt: 100, slaInboundMessageId: "42" }, "s")
+  const row: ConversationOverrideRow | undefined = await readForResolution(key)
+  expect(row).toMatchObject({ nextResponseDueAt: 100, slaInboundMessageId: "42" })
 })

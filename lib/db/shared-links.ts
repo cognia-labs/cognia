@@ -23,6 +23,13 @@ function newId(): string {
   return "sl_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
 }
 
+function newMigrationToken(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID()
+  }
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
 /** Insert (or replace) the local mirror row for a created share. */
 export async function recordSharedLink(
   partial: Omit<SharedLinkRow, "id" | "revoked"> & { id?: string; revoked?: boolean },
@@ -170,9 +177,15 @@ async function cleanupUnreferencedSavedRefs(
   activeScope: DatabaseScopeSnapshot
 ): Promise<void> {
   if (!activeScope.isActive() || savedRefs.length === 0) return
-  const latest = await getDb()
-    .sharedLinks.get(rowId)
-    .catch(() => undefined)
+  let latest: SharedLinkRow | undefined
+  try {
+    latest = await getDb().sharedLinks.get(rowId)
+  } catch {
+    // IndexedDB read failure does not prove the row is absent; preserve saved
+    // secrets rather than risking deletion of committed credentials (F07).
+    return
+  }
+  if (!activeScope.isActive()) return
   const stillReferenced = new Set(
     [latest?.secretRefs?.urlFragment, latest?.secretRefs?.ownerToken].filter((ref): ref is string =>
       Boolean(ref)
@@ -197,20 +210,23 @@ async function hydrateSharedLink(
       secretStore.isPersistent?.() &&
       activeScope.isActive()
     ) {
-      // Durable migration is write-first and idempotent. Until it succeeds the
-      // cleartext legacy row remains readable, so interrupted upgrades retry.
+      // Durable migration is write-first and idempotent. Each attempt writes
+      // under its own unique ref keys so a failing or losing concurrent reader
+      // can clean up its own uncommitted refs without racing against another
+      // reader's pending or committed migration (F07).
+      const migrationToken = newMigrationToken()
       const secretRefs: SharedLinkSecretRefs = {}
       const savedRefs: string[] = []
       try {
         if (legacy.fragment) {
           if (!activeScope.isActive()) return publicSharedLink(row, row.url, row.ownerToken)
-          secretRefs.urlFragment = `${row.id}:url-fragment`
+          secretRefs.urlFragment = `${row.id}:${migrationToken}:url-fragment`
           await secretStore.save(secretRefs.urlFragment, legacy.fragment)
           savedRefs.push(secretRefs.urlFragment)
         }
         if (row.ownerToken) {
           if (!activeScope.isActive()) return publicSharedLink(row, row.url, row.ownerToken)
-          secretRefs.ownerToken = `${row.id}:owner-token`
+          secretRefs.ownerToken = `${row.id}:${migrationToken}:owner-token`
           await secretStore.save(secretRefs.ownerToken, row.ownerToken)
           savedRefs.push(secretRefs.ownerToken)
         }
@@ -232,13 +248,11 @@ async function hydrateSharedLink(
           })
         if (modified === 0) {
           // Row was deleted or migrated by another caller while we awaited
-          // keyring writes; only remove refs if no row now references them.
+          // keyring writes; only remove our own refs if nothing references them.
           await cleanupUnreferencedSavedRefs(row.id, savedRefs, activeScope)
         }
       } catch {
-        // Another concurrent reader may have already committed these
-        // deterministic refs to Dexie; never delete refs now referenced by the
-        // persisted row (A05).
+        // Preserve secrets if IndexedDB cannot confirm they are unreferenced.
         await cleanupUnreferencedSavedRefs(row.id, savedRefs, activeScope)
       }
     }

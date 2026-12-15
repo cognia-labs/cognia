@@ -157,17 +157,19 @@ export async function markTwinDraftEdited(
 }
 
 export async function deleteTwinDraft(id: string): Promise<void> {
-  await getDb().twinDrafts.delete(id)
-  await recordTombstones("twinDrafts", [id])
+  const db = getDb()
+  await db.transaction("rw", db.twinDrafts, db.syncTombstones, async () => {
+    await db.twinDrafts.delete(id)
+    await recordTombstones("twinDrafts", [id])
+  })
 }
 
 export async function deleteTwinDraftsByJob(jobId: string): Promise<number> {
-  const table = getDb().twinDrafts
-  // Ids first: `twinDrafts` is companion-synced, and a pull can only carry
-  // rows that still exist, so a draft dropped here without a tombstone stays
-  // in the phone's review queue until the database is rebuilt.
-  const ids = (await table.where("jobId").equals(jobId).primaryKeys()) as string[]
-  const removed = await table.where("jobId").equals(jobId).delete()
-  await recordTombstones("twinDrafts", ids)
-  return removed
+  const db = getDb()
+  return db.transaction("rw", db.twinDrafts, db.syncTombstones, async () => {
+    const ids = await db.twinDrafts.where("jobId").equals(jobId).primaryKeys()
+    await db.twinDrafts.bulkDelete(ids)
+    await recordTombstones("twinDrafts", ids)
+    return ids.length
+  })
 }

@@ -42,6 +42,7 @@ import { revokeClaimsForDeletedSession } from "@/lib/memory/lifecycle/claim-dele
 import { publishTranscriptRevision } from "@/lib/chat/transcript/revision-events"
 import { runSessionReleaseHooks } from "./session-release-hooks"
 import {
+  assertSessionMoveTarget,
   assertSessionWorkspaceLeaseFree,
   assertSessionWritable,
   type SessionWriteOperation,
@@ -53,7 +54,11 @@ import {
   inheritableComposition,
   inheritableExecutionContext,
 } from "@/lib/chat/session-config-inheritance"
-import { readVerifiedSessionListRows } from "./session-list"
+import {
+  readVerifiedSessionListRows,
+  unassignedSessionIds,
+  type SessionListReadCache,
+} from "./session-list"
 import { isTauri } from "@/lib/platform/detect"
 import { publishChatLifecycleEvent } from "@/lib/chat/lifecycle-events"
 import { sameTaskWorkspaceOrigin } from "@/lib/task-workspace/origin"
@@ -175,12 +180,15 @@ export function listWorkspaceSessions(projectId: string): Promise<ChatSession[]>
 }
 
 /** List rows only; panes, exports and handoffs must read their full session. */
-export async function listSessionListRows(projectId?: string): Promise<ChatSession[]> {
+export async function listSessionListRows(
+  projectId?: string,
+  cache?: SessionListReadCache
+): Promise<ChatSession[]> {
   // Shells only pass nonempty workspace ids. Preserve the legacy API's
   // overlapping empty-project ranges for callers that explicitly pass "".
   if (projectId === "") return listWorkspaceSessions(projectId)
   const db = getDb()
-  const rows = await readVerifiedSessionListRows(db, projectId)
+  const rows = await readVerifiedSessionListRows(db, projectId, cache)
   if (rows === undefined)
     return projectId === undefined ? listSessions() : listWorkspaceSessions(projectId)
   return rows.map(({ workspaceKey: _workspaceKey, ...row }) => row)
@@ -195,12 +203,9 @@ async function listWorkspaceSessionsNow(projectId: string): Promise<ChatSession[
       .reverse()
       .toArray(),
     db.transaction("r", db.sessions, async () => {
-      const [allIds, scopedIds] = await Promise.all([
-        db.sessions.toCollection().primaryKeys(),
-        db.sessions.where("projectId").above("").primaryKeys(),
-      ])
-      const scopedIdSet = new Set(scopedIds)
-      const rows = await db.sessions.bulkGet(allIds.filter((id) => !scopedIdSet.has(id)))
+      const ids = await unassignedSessionIds(db.sessions)
+      if (!ids.length) return []
+      const rows = await db.sessions.bulkGet(ids)
       return rows.filter((row): row is ChatSession => row !== undefined && !row.projectId)
     }),
   ])
@@ -218,13 +223,11 @@ async function listWorkspaceSessionsNow(projectId: string): Promise<ChatSession[
 export async function listWorkspaceSessionIds(projectId: string): Promise<string[]> {
   const db = getDb()
   return db.transaction("r", db.sessions, async () => {
-    const [scopedHere, allIds, scopedAnywhere] = await Promise.all([
+    const [scopedHere, unassigned] = await Promise.all([
       db.sessions.where("projectId").equals(projectId).primaryKeys(),
-      db.sessions.toCollection().primaryKeys(),
-      db.sessions.where("projectId").above("").primaryKeys(),
+      unassignedSessionIds(db.sessions),
     ])
-    const scopedSet = new Set(scopedAnywhere)
-    return [...scopedHere, ...allIds.filter((id) => !scopedSet.has(id))]
+    return [...scopedHere, ...unassigned]
   })
 }
 
@@ -530,8 +533,13 @@ export async function updateSession(
     const tables = canReadProjects ? [db.sessions, db.projects] : [db.sessions]
     await db.transaction("rw", tables, async () => {
       previous = await db.sessions.get(id)
+      if (!previous) throw new Error(`Session ${id} not found`)
       if (canReadProjects) await assertSessionWorkspaceLeaseFree(previous, "metadata", db)
       else assertSessionWritable(previous, "metadata")
+      if (patch.projectId && patch.projectId !== previous.projectId) {
+        const target = canReadProjects ? await db.projects.get(patch.projectId) : undefined
+        assertSessionMoveTarget(patch.projectId, target)
+      }
       await db.sessions.update(id, { ...patch, updatedAt: Date.now() })
     })
     if (previous)

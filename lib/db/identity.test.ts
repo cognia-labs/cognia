@@ -21,16 +21,16 @@ import {
   removeOrgMembershipProjection,
   removeWorkspaceMembership,
   removeWorkspaceRoster,
-  retainWorkspacesForUser,
+  replaceUserMemberships,
   resolveWorkspaceAccessFor,
   unlinkExternalIdentity,
   upsertOrg,
   upsertUser,
 } from "./identity"
 import { CogniaDB, getDb } from "./schema"
-import { createDbTestFixture } from "./test-fixture"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
@@ -405,6 +405,34 @@ describe("workspace roster", () => {
   const ORG = "org_acme"
   const WORKSPACE = "proj_1"
 
+  it("applies the org roles reported by the roster, including promotions and demotions", async () => {
+    const seat = { userId: "usr_ada", displayName: "Ada", role: "viewer" as const, orgMember: true }
+    for (const role of ["member", "admin", "owner", "member"] as const) {
+      await replaceWorkspaceRoster({
+        workspaceId: WORKSPACE,
+        orgId: ORG,
+        members: [{ ...seat, orgRole: role }],
+      })
+      expect((await getOrgMembership(ORG, seat.userId))?.role).toBe(role)
+    }
+  })
+
+  it("commits only changed rows and preserves timestamps across identical pulls", async () => {
+    const seat = { userId: "usr_ada", displayName: "Ada", role: "viewer" as const, orgMember: true }
+    const roster = { workspaceId: WORKSPACE, orgId: ORG, members: [seat] }
+    await replaceWorkspaceRoster({ ...roster, now: 1 })
+    await replaceWorkspaceRoster({ ...roster, now: 2 })
+    expect((await getWorkspaceMembership(ORG, WORKSPACE, seat.userId))?.updatedAt).toBe(1)
+    expect((await getUser(seat.userId))?.updatedAt).toBe(1)
+    await replaceWorkspaceRoster({ ...roster, members: [{ ...seat, role: "member" }], now: 3 })
+    expect(await getWorkspaceMembership(ORG, WORKSPACE, seat.userId)).toMatchObject({
+      role: "member",
+      updatedAt: 3,
+      createdAt: 1,
+    })
+    expect((await getUser(seat.userId))?.updatedAt).toBe(1)
+  })
+
   it("marks the member without Org membership as a guest", async () => {
     await replaceWorkspaceRoster({
       workspaceId: WORKSPACE,
@@ -468,6 +496,23 @@ describe("workspace roster", () => {
       now: 2,
     })
     expect((await listWorkspaceRoster(ORG, WORKSPACE))[0]?.guest).toBe(false)
+  })
+
+  it("keeps the membership fact without manufacturing a role", async () => {
+    await replaceWorkspaceRoster({
+      orgId: ORG,
+      workspaceId: WORKSPACE,
+      members: [{ userId: "usr_bob", displayName: "Bob", role: "viewer", orgMember: true }],
+    })
+    expect(await getOrgMembership(ORG, "usr_bob")).toBeUndefined()
+    expect(await resolvePersonStanding("usr_bob")).toBe("org-member")
+    expect(
+      await resolveWorkspaceAccessFor({ orgId: ORG, workspaceId: WORKSPACE, userId: "usr_bob" })
+    ).toMatchObject({ guest: false, role: "viewer" })
+    expect((await listWorkspaceRoster(ORG, WORKSPACE))[0]).toMatchObject({
+      guest: false,
+      membership: { rosterOrgRole: null },
+    })
   })
 
   it("does not demote an existing org role to `member`", async () => {
@@ -672,6 +717,28 @@ describe("workspace roster", () => {
     expect(await listWorkspaceRoster("org_other", WORKSPACE)).toHaveLength(1)
   })
 
+  it("writes only changed seats and clears a previous expiry when renewed indefinitely", async () => {
+    const me = {
+      userId: "usr_ada",
+      orgId: ORG,
+      orgRole: "admin",
+      workspaces: [
+        { workspaceId: "one", role: "member", expiresAt: 5000 },
+        { workspaceId: "two", role: "viewer" },
+      ],
+    } as const
+    await replaceUserMemberships(me, 10)
+    await replaceUserMemberships(
+      { ...me, workspaces: [{ workspaceId: "one", role: "member" }, me.workspaces[1]] },
+      20
+    )
+    expect(await getOrgMembership(ORG, me.userId)).toMatchObject({ role: "admin", updatedAt: 10 })
+    expect(await getWorkspaceMembership(ORG, "two", me.userId)).toMatchObject({ updatedAt: 10 })
+    const updated = await getWorkspaceMembership(ORG, "one", me.userId)
+    expect(updated).toMatchObject({ createdAt: 10, updatedAt: 20 })
+    expect(updated?.expiresAt).toBeUndefined()
+  })
+
   it("keeps exactly the listed seats for one person, deleting by the stored key", async () => {
     await putWorkspaceMembership({
       workspaceId: "proj_1",
@@ -692,7 +759,10 @@ describe("workspace roster", () => {
       role: "member",
     })
 
-    await retainWorkspacesForUser({ userId: "usr_ada", orgId: ORG, keep: new Set(["proj_2"]) })
+    await replaceUserMemberships(
+      { userId: "usr_ada", orgId: ORG, workspaces: [{ workspaceId: "proj_2", role: "member" }] },
+      1000
+    )
 
     expect((await listWorkspacesForUser("usr_ada", ORG)).map((row) => row.workspaceId)).toEqual([
       "proj_2",

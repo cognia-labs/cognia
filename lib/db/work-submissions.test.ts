@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 import type { EncryptedContentEnvelopeV1 } from "@cognia/rag"
 
-import { __resetDbForTesting, getDb } from "./schema"
+import { getDb } from "./schema"
 import {
   bindExecutionContextBundle,
   claimWorkSubmission,
@@ -96,10 +96,8 @@ async function seed(row: WorkSubmissionRow = submission()): Promise<WorkSubmissi
 }
 
 describe("work submission storage", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   describe("idempotency", () => {
     it("finds an existing submission by account and idempotency key", async () => {

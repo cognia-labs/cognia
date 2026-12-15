@@ -96,3 +96,12 @@ describe("calibration runs", () => {
     await expect(deleteRunsBySet("")).resolves.toBeUndefined()
   })
 })
+
+it("keeps pair calibration counts separate from individual verdicts", async () => {
+  await saveCalibrationRun(run({ protocol: "anonymous-pair/v1", scoredPairs: 1 }))
+  expect(await getCalibrationRun("calrun_x")).toMatchObject({
+    protocol: "anonymous-pair/v1",
+    scoredPairs: 1,
+    scoredCount: 2,
+  })
+})

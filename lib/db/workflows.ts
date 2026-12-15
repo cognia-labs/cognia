@@ -282,7 +282,7 @@ export async function deleteWorkflow(id: string): Promise<void> {
     await import("@/lib/workflow/publish/publication-lifecycle")
   await deleteWorkflowWithPublication(id)
   // The delete is committed: an unregister failure must not skip the
-  // tombstone and cleanup below. It is recorded per trigger in the
+  // cleanup below. It is recorded per trigger in the
   // registration health and re-thrown once the delete has finished.
   let unsyncError: unknown
   if (existing) {
@@ -293,8 +293,6 @@ export async function deleteWorkflow(id: string): Promise<void> {
       unsyncError = error
     }
   }
-  // Mirror the deletion to paired phones via the companion sync (v61).
-  await recordTombstones("workflows", [id])
   // Cascade-drop orphan fan-out subscriptions so they don't accumulate
   // in Dexie pointing at a workflow that no longer exists. Best-effort —
   // a failure here must not block the workflow delete. Lazy import keeps

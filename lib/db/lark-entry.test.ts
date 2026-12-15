@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "./schema"
+import { setupDbTestFixture } from "./test-fixture"
+import { getDb } from "./schema"
 import {
   getEntryContext,
   getWebSession,
@@ -18,15 +18,8 @@ import {
 const T0 = 1_753_000_000_000
 
 describe("lark-entry ledgers", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("lists an adapter's sessions newest-sighting first and ignores other adapters", async () => {
     const base = {

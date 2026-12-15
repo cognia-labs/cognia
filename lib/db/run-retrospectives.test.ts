@@ -1,8 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
-import { __resetDbForTesting, getDb } from "./schema"
 import {
   getRunRetrospectiveBundleByRun,
   putRunRetrospectiveBundle,
@@ -11,10 +10,8 @@ import {
 import type { RunRetrospectiveBundle } from "@/types/execution/retrospective"
 
 describe("run retrospective persistence", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("writes a run/version bundle once and transitions proposals idempotently", async () => {
     const bundle: RunRetrospectiveBundle = {

@@ -18,7 +18,6 @@ import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-remov
 import type { Project } from "@/types"
 import { getDb } from "./schema"
 import { getSettings, saveSettings } from "./settings"
-import { recordTombstones } from "./tombstones"
 
 /** All persisted projects. Empty array when none have been saved yet. */
 export async function getAllProjects(): Promise<Project[]> {
@@ -62,21 +61,13 @@ export async function claimProjectRemovalLease(
 /**
  * Remove a project row by id. No-op when the id is unknown.
  *
- * Cascades the issue tracker first (ADR-0132): containers, issues, their
- * activity trails and their runs are all scoped by this workspace id and have
- * no other owner, so dropping the workspace alone left them orphaned — invisible
- * to both tracker consoles, still holding their `&key` reservations, and still
- * syncing to paired devices. The tracker owns its own tombstones, so this stays
- * a call rather than a second copy of that cascade.
+ * The project, its issue tracker (ADR-0132) and their deletion markers
+ * share a transaction. A failure leaves the workspace, its key reservations
+ * and its issues intact.
  */
 export async function deleteProjectRow(id: string): Promise<void> {
   const { deleteIssueDataForWorkspace } = await import("./issue-projects")
-  await deleteIssueDataForWorkspace(id)
-  await getDb().projects.delete(id)
-  // Companion-synced. A pull carries only rows that still exist, so without a
-  // tombstone a deleted workspace stays in the phone's switcher forever, and
-  // the phone can still be sitting on it as its own active scope.
-  await recordTombstones("projects", [id])
+  await deleteIssueDataForWorkspace(id, { deleteProjectRow: true })
 }
 
 /** The persisted active-workspace id, or null when none is set. */

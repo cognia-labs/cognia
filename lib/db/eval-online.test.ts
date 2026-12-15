@@ -14,6 +14,7 @@ import {
   putObservations,
   putOnlinePolicy,
   readBudget,
+  recordNegativeOnlineFeedback,
   reserveOnlineEvalBudget,
   settleOnlineEvalBudget,
   setOnlineEvalState,
@@ -463,4 +464,169 @@ describe("abandoned queue rows", () => {
 
     expect((await getDb().evalOnlineQueue.toArray()).map((row) => row.id)).toEqual(["recent"])
   })
+})
+
+it("settles obsolete queued work on disable, delete or version replacement", async () => {
+  await putOnlinePolicy(policy())
+  for (const [i, mode] of ["replace", "disable", "delete"].entries()) {
+    const versionId = "version-" + i
+    await putOnlinePolicy(policy({ versionId }))
+    await enqueueOnlineEval({
+      id: mode,
+      traceId: "t1",
+      policyId: "p1",
+      policyVersionId: versionId,
+      now: i,
+    })
+    if (mode === "delete") await deleteOnlinePolicy("p1")
+    else
+      await putOnlinePolicy(
+        policy({
+          versionId: mode === "replace" ? "replaced" : versionId,
+          enabled: mode !== "disable",
+        })
+      )
+    expect(await getDb().evalOnlineQueue.get(mode)).toMatchObject({
+      state: "skipped",
+      skipReason: "skipped-policy-gone",
+    })
+  }
+})
+
+it("reserves the judge count once and refuses stale policies before dispatch", async () => {
+  const p = policy({ sampling: { judgeRate: 1, judgeDailyMax: 1 } })
+  await putOnlinePolicy(p)
+  for (const id of ["first", "second"])
+    await enqueueOnlineEval({
+      id,
+      policyId: p.id,
+      policyVersionId: p.versionId,
+      traceId: id,
+      now: 1,
+    })
+  await claimQueuedOnlineEvals(2, 10)
+  const results = await Promise.all(
+    ["first", "second"].map((id) => reserveOnlineEvalBudget(p.id, 1, 10, 10, id, p))
+  )
+  expect(results.filter(Boolean)).toHaveLength(1)
+  expect((await readBudget(p.id, 10)).dispatchedCount).toBe(1)
+  await deleteOnlinePolicy(p.id)
+  expect(await reserveOnlineEvalBudget(p.id, 1, 10, 20, "second", p)).toBe(false)
+})
+
+it("makes progress for both fresh work and due retries in the same burst", async () => {
+  for (let i = 0; i < 24; i++) {
+    const id = "work-" + i
+    await enqueueOnlineEval({
+      id,
+      policyId: "p1",
+      policyVersionId: "p1@1",
+      traceId: id,
+      now: i + 1,
+    })
+    if (i < 20) await deferOnlineEval(id, 100, 80)
+  }
+  const claimed = await claimQueuedOnlineEvals(10, 100)
+  expect(claimed.filter((r) => r.enqueuedAt > 20)).toHaveLength(4)
+  expect(claimed.filter((r) => r.enqueuedAt <= 20)).toHaveLength(6)
+})
+
+it("commits the verdict before settlement and retries only the ledger after retirement", async () => {
+  const { drainOnlineEvalQueue } = await import("@/lib/ai/eval/online/worker")
+  const active = policy({
+    deterministicEvaluatorVersionIds: [],
+    judgeEvaluatorVersionIds: ["rubric@1"],
+    judge: {
+      providerId: "judge",
+      modelId: "independent",
+      rubric: "Be exact",
+      inputPerMillion: 1,
+      outputPerMillion: 2,
+    },
+    sampling: { judgeRate: 1, judgeDailyMax: 10 },
+  })
+  await putOnlinePolicy(active)
+  const now = Date.parse("2026-08-30T23:59:59Z")
+  await enqueueOnlineEval({
+    id: "q1",
+    policyId: active.id,
+    policyVersionId: active.versionId,
+    traceId: "t1",
+    now,
+  })
+  const complete = jest.fn(async () => '{"pass":true,"confidence":1}')
+  const result = await drainOnlineEvalQueue(20, {
+    now: () => now,
+    policies: () => [active],
+    loadSpans: async () => [
+      {
+        id: "root",
+        spanId: "root",
+        traceId: "t1",
+        sessionId: "s",
+        startTime: 1,
+        endTime: 2,
+        surface: "chat",
+        operationName: "invoke_agent",
+        providerName: "anthropic",
+        status: "ok",
+        inputPreview: "question",
+        outputPreview: "answer",
+      },
+    ],
+    resolveJudge: async () => ({ complete }),
+    settle: async () => {
+      throw new Error("transaction aborted")
+    },
+  })
+  const held = (await readBudget(active.id, now)).reservedUsd
+  expect(held).toBeGreaterThan(0)
+  expect(await listObservationsForTrace("t1")).toHaveLength(1)
+  expect(result).toMatchObject({ deferred: 1, failed: 0 })
+  await deleteOnlinePolicy(active.id)
+  const resume = () =>
+    drainOnlineEvalQueue(20, {
+      now: () => now + ONLINE_EVAL_CLAIM_LEASE_MS + 1,
+      policies: () => [],
+      resolveJudge: async () => ({ complete }),
+    })
+  expect((await resume()).claimed).toBe(1)
+  expect((await resume()).claimed).toBe(0)
+  expect(complete).toHaveBeenCalledTimes(1)
+  expect(await readBudget(active.id, now)).toMatchObject({
+    reservedUsd: 0,
+    spentUsd: held,
+    judgedCount: 1,
+    dispatchedCount: 1,
+  })
+  expect(await getDb().evalOnlineQueue.get("q1")).toMatchObject({ state: "done", reservedUsd: 0 })
+  expect(await listObservationsForTrace("t1")).toHaveLength(1)
+})
+
+it("does not reopen a budget refusal or escalate an opted-out policy on feedback", async () => {
+  const optedOut = policy({
+    id: "off",
+    versionId: "off@1",
+    escalation: { ...policy().escalation, onNegativeFeedback: false },
+  })
+  for (const p of [policy(), optedOut]) {
+    await putOnlinePolicy(p)
+    await enqueueOnlineEval({
+      id: p.id,
+      policyId: p.id,
+      policyVersionId: p.versionId,
+      traceId: "trace",
+      now: 1,
+    })
+    await skipOnlineEval(p.id, "skipped-budget", 2)
+  }
+  expect(await recordNegativeOnlineFeedback("trace", 3)).toBe(1)
+  expect(await recordNegativeOnlineFeedback("trace", 4)).toBe(0)
+  expect(await claimQueuedOnlineEvals(20, 5)).toEqual([])
+  expect(await getDb().evalOnlineQueue.get("p1")).toMatchObject({
+    state: "skipped",
+    skipReason: "skipped-budget",
+    needsReview: true,
+  })
+  expect((await getDb().evalOnlineQueue.get("off"))?.needsReview).toBeUndefined()
 })

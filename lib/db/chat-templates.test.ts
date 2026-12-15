@@ -148,6 +148,23 @@ describe("listChatTemplates", () => {
 })
 
 describe("deleteChatTemplate", () => {
+  it("retains the template and does not notify on a failed tombstone", async () => {
+    const row = await createChatTemplate({ name: "Review", body: "x" })
+    const changed = jest.fn()
+    const stop = subscribeChatTemplates(changed)
+    const fail = jest
+      .spyOn(getDb().syncTombstones, "bulkPut")
+      .mockRejectedValueOnce(new Error("write failed"))
+    try {
+      await expect(deleteChatTemplate(row.id)).rejects.toThrow("write failed")
+      expect(await getChatTemplate(row.id)).toBeDefined()
+      expect(changed).not.toHaveBeenCalled()
+    } finally {
+      fail.mockRestore()
+      stop()
+    }
+  })
+
   it("removes it", async () => {
     const row = await createChatTemplate({ name: "Review", body: "x" })
 

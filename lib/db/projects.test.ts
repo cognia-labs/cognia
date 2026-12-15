@@ -1,5 +1,5 @@
 import type { Project } from "@/types"
-import { backfillRootsForRow } from "./schema"
+import { backfillRootsForRow, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {
   claimProjectRemovalLease,
@@ -64,6 +64,25 @@ describe("projects table writers", () => {
     const all = await getAllProjects()
     expect(all).toHaveLength(1)
     expect(all[0].name).toBe("second")
+  })
+
+  it("retains the project and tracker when the project tombstone fails", async () => {
+    const { createIssueProject } = await import("./issue-projects")
+    const db = getDb()
+    await putProject(makeProject("alpha"))
+    const tracker = await createIssueProject({ projectId: "alpha", name: "Mercury", key: "MERC" })
+    const fail = (_key: unknown, row: { table: string }) => {
+      if (row.table === "projects") throw new Error("write failed")
+    }
+    db.syncTombstones.hook("creating", fail)
+    try {
+      await expect(deleteProjectRow("alpha")).rejects.toThrow("write failed")
+      expect(await db.projects.get("alpha")).toBeDefined()
+      expect(await db.issueProjects.get(tracker.id)).toBeDefined()
+      expect(await db.syncTombstones.get(["issueProjects", tracker.id])).toBeUndefined()
+    } finally {
+      db.syncTombstones.hook("creating").unsubscribe(fail)
+    }
   })
 
   it("deleteProjectRow removes the row", async () => {

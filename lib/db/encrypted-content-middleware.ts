@@ -16,6 +16,21 @@ import { policyForTable } from "@/lib/data-governance/table-catalog"
 export const CONTENT_ENCRYPTION_SCHEMA_VERSION = 1
 export const ENCRYPTED_CONTENT_FIELD = "__cogniaEncryptedContent"
 
+// Give projection caches a lifetime tied to the unlocked cipher without
+// exposing the cipher itself outside the encryption middleware.
+const cacheKeys = new WeakMap<object, object>()
+
+export function activeContentCacheKey(databaseName: string): object | null {
+  const cipher = getActiveAccountContentCipher(databaseName)
+  if (!cipher) return null
+  let key = cacheKeys.get(cipher)
+  if (!key) {
+    key = {}
+    cacheKeys.set(cipher, key)
+  }
+  return key
+}
+
 type StoredEncryptedRow = Record<string, unknown> & {
   [ENCRYPTED_CONTENT_FIELD]: EncryptedContentEnvelope
 }
@@ -68,24 +83,49 @@ export function createEncryptedContentMiddleware(databaseName: string): Middlewa
  * name the real problem, instead of an `InvalidStateError` pointing at a line
  * of decryption code that did nothing wrong.
  *
- * The CURSOR path is the one exception, and it uses {@link tryHoldTransaction}
- * directly for it. See the note at its call site: iteration has to keep issuing
- * requests on the transaction, so for it the bare promise is not a degraded
- * success but a hang.
+ * Cursor iteration needs further requests. Fail the cursor immediately when
+ * the transaction is already closed so that its start promise settles.
  */
-type TransactionHold<T> = { ok: true; work: Promise<T> } | { ok: false; error: unknown }
-
-function tryHoldTransaction<T>(work: Promise<T>): TransactionHold<T> {
+function holdNow<T>(work: Promise<T>, cursor?: DBCoreCursor): Promise<T> {
   try {
-    return { ok: true, work: Dexie.waitFor(work) }
+    return Dexie.waitFor(work)
   } catch (error) {
-    return { ok: false, error }
+    cursor?.fail(error instanceof Error ? error : new Error(String(error)))
+    return work
   }
 }
 
-function holdTransaction<T>(work: Promise<T>): Promise<T> {
-  const hold = tryHoldTransaction(work)
-  return hold.ok ? hold.work : work
+// Dexie can start a new waitFor spin before the previous one has delivered
+// its last resolution, replacing the transaction's pending callback queue.
+// Keep WebCrypto parallel and acquire each hold from the prior IDB callback.
+const holds = new WeakMap<IDBTransaction, Promise<void>>()
+
+function holdTransaction<T>(work: Promise<T>, cursor?: DBCoreCursor): Promise<T> {
+  const transaction = Dexie.currentTransaction?.idbtrans
+  if (!transaction) return holdNow(work, cursor)
+  const prior = holds.get(transaction)
+  let result: Promise<T>
+  if (prior) {
+    // Observe a rejection immediately, including while another hold is active.
+    const outcome = work.then(
+      (value) => ({ value }),
+      (error) => ({ error })
+    )
+    result = prior
+      .then(() => holdNow(outcome, cursor))
+      .then((settled) => {
+        if ("error" in settled) throw settled.error
+        return settled.value
+      })
+  } else {
+    result = holdNow(work, cursor)
+  }
+  const release = () => {
+    if (holds.get(transaction) === done) holds.delete(transaction)
+  }
+  const done = result.then(release, release)
+  holds.set(transaction, done)
+  return result
 }
 
 function preserveHiddenSyncRevision(
@@ -475,12 +515,7 @@ function wrapCursor(
             }
           )
         })
-        const hold = tryHoldTransaction(work)
-        if (!hold.ok) {
-          cursor.fail(hold.error instanceof Error ? hold.error : new Error(String(hold.error)))
-          return work
-        }
-        return hold.work
+        return holdTransaction(work, cursor)
       },
     },
     next: {

@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "./test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   createSandboxConnectionRow,
   putSandboxConnection,
@@ -40,10 +40,8 @@ function dockerRow(overrides: Partial<SandboxConnectionRow> = {}): SandboxConnec
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 afterEach(async () => {
   await getDb().sandboxConnections.clear()

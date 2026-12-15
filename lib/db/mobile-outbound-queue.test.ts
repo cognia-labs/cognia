@@ -14,6 +14,7 @@ import {
   claimNext,
   enqueueOnChannel,
   markSent,
+  deleteRow,
   discardCollabConflict,
   enqueue,
   enqueueInScope,
@@ -25,6 +26,7 @@ import {
   enqueueUnlessQueued,
   HostStateChannelUnavailableError,
   awaitHostStateIntentSettlement,
+  watchHostStateIntentSettlement,
   hostOwnsSessionState,
   hostStateEnqueueAfterTurnNegotiatedIn,
   hostStateMessageBranchNegotiatedIn,
@@ -91,6 +93,95 @@ describe("mobile outbound queue target isolation", () => {
     await getDb().delete()
     __resetDbForTesting()
     __resetRuntimeSnapshotForTesting()
+  })
+
+  it("does not restore another discarded reply after the last relay is withdrawn", async () => {
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting(scope.accountId, getDb().name)
+    )
+    const db = getDb()
+    await db.sessions.add({
+      id: "s",
+      title: "chat",
+      createdAt: 1,
+      updatedAt: 1,
+      lastMessageAt: 3,
+      lastMessagePreview: "newest",
+    } as never)
+    await db.messages.bulkAdd(
+      ["previous", "discarded", "newest"].map((id, index) => ({
+        id,
+        sessionId: "s",
+        role: "user" as const,
+        createdAt: index + 1,
+        parts: [{ type: "text" as const, text: id }],
+        metadata:
+          index === 0
+            ? {}
+            : {
+                relayIdempotencyKey: id,
+                relayState: index === 1 ? "discarded" : "pending",
+              },
+      }))
+    )
+    const row = await enqueue({
+      command: "connector_enqueue_outbound",
+      payload: { clientMessageId: "newest", sessionId: "s" },
+      idempotencyKey: "newest",
+    })
+    await withdrawQueuedAction(row.id)
+    expect(await db.sessions.get("s")).toMatchObject({
+      lastMessageAt: 1,
+      lastMessagePreview: "previous",
+    })
+  })
+
+  it("settles an Inbox relay alongside the queue without touching authoritative copies", async () => {
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting(scope.accountId, getDb().name)
+    )
+    async function seed(id: string) {
+      await getDb().messages.put({
+        id,
+        sessionId: "s",
+        role: "user",
+        createdAt: 1,
+        parts: [],
+        metadata: { relayIdempotencyKey: id, relayState: "pending" },
+      })
+      return enqueue({
+        command: "connector_enqueue_outbound",
+        payload: { clientMessageId: id, sessionId: "s" },
+        idempotencyKey: id,
+      })
+    }
+    const state = async (id: string) => (await getDb().messages.get(id))?.metadata?.relayState
+    const first = await seed("first")
+    await recordFailure({
+      id: first.id,
+      error: Object.assign(new Error("denied"), { retryable: false }),
+    })
+    expect(await state("first")).toBe("failed")
+    await retryDeadletter(first.id)
+    expect(await state("first")).toBe("pending")
+    await markSent(first.id)
+    expect(await state("first")).toBe("accepted")
+
+    const second = await seed("second")
+    await withdrawQueuedAction(second.id)
+    expect(await state("second")).toBe("discarded")
+    const third = await seed("third")
+    await recordFailure({
+      id: third.id,
+      error: Object.assign(new Error("denied"), { retryable: false }),
+    })
+    await deleteRow(third.id)
+    expect(await state("third")).toBe("discarded")
+
+    const fourth = await seed("fourth")
+    await getDb().messages.update("fourth", { metadata: { outboundJobId: "host-job" } })
+    await withdrawQueuedAction(fourth.id)
+    expect((await getDb().messages.get("fourth"))?.metadata).toEqual({ outboundJobId: "host-job" })
   })
 
   it.each([
@@ -1249,6 +1340,24 @@ describe("mobile outbound queue target isolation", () => {
     ).resolves.toBeNull()
   })
 
+  it("watches only the named job until a late Host rejection", async () => {
+    const queue = getDb().mobileOutboundQueue
+    await queue.bulkPut([
+      { id: "older", status: "pending" },
+      { id: "later", status: "pending" },
+    ] as never)
+    let stop!: () => void
+    const result = new Promise((resolve) => {
+      stop = watchHostStateIntentSettlement("later", resolve)
+    })
+    try {
+      await queue.update("older", { status: "sent" })
+      await queue.update("later", { status: "rejected", rejectionCode: "unsupported" })
+      await expect(result).resolves.toEqual({ outcome: "rejected", code: "unsupported" })
+    } finally {
+      stop?.()
+    }
+  })
   it("reports a queued row's Host answer, or that it is still pending", async () => {
     await getDb().mobileOutboundQueue.bulkPut([
       { id: "r-sent", status: "sent" },
@@ -1966,6 +2075,20 @@ describe("Stop: turn fence, priority and withdrawal", () => {
     expect(left.map((row) => row.id)).toEqual([offered!.id])
     expect(left.some((row) => row.id === unsent!.id || row.id === later!.id)).toBe(false)
     expect((await getDb().messages.toArray()).map((message) => message.id)).toEqual(["m2"])
+  })
+
+  it("never queues minimal for a Host whose closed validator rejects it", async () => {
+    const input = {
+      sessionId: "s-stop",
+      action: { kind: "session.runtime", engineMode: "minimal" },
+    } as const
+    negotiate(["host_state_submit"])
+    await expect(enqueueHostStateIntentIfAvailable(input)).rejects.toMatchObject({
+      code: "host_state_action_not_offered",
+    })
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+    negotiate(["host_state_submit", "host_state_ai_sdk_minimal"])
+    expect(intentOf(await enqueueHostStateIntentIfAvailable(input))).toEqual(input.action)
   })
 
   it("offers a branch only to a Host that submits HostState and takes the field", () => {

@@ -36,7 +36,7 @@ import {
   activateAccountContentCipher,
   lockAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
-import { createDbTestFixture } from "./test-fixture"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 import { invalidateResidentCorpus, searchChatHistory } from "@/lib/chat/search/engine"
 
 async function loadNewestChatResults(limit: number) {
@@ -48,7 +48,7 @@ async function loadNewestChatResults(limit: number) {
 // tables.
 jest.setTimeout(30_000)
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(dbFixture.restore)
@@ -84,6 +84,15 @@ async function seedMessages(messages: StoredMessage[]): Promise<void> {
 }
 
 describe("mentionAwareSearchText", () => {
+  it("accepts a live message projection without a stored timestamp or project", () => {
+    expect(
+      mentionAwareSearchText({
+        parts: [],
+        metadata: { mentions: [{ kind: "doc", id: "lark:d1", label: "Release plan" }] },
+      })
+    ).toBe("Release plan lark:d1")
+  })
+
   // Half of what an `@` pick cites is not in the message body at all: staging a
   // memory, an issue or a Feishu document leaves NO token behind, so searching
   // for what you attached used to find nothing. `metadata.mentions` is the only

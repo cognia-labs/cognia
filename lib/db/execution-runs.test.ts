@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 import Dexie from "dexie"
 import * as schema from "./schema"
 import type { ExecutionRun, RunEvent } from "@/types/execution/run"
@@ -47,10 +47,10 @@ import {
 } from "./execution-runs"
 
 describe("execution run journal", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const dbFixture = createRecreatedDbTestFixture({ seeded: false })
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
+  beforeEach(dbFixture.restore)
 
   it("claims a pending decision atomically and resolves only the owning token", async () => {
     await createExecutionRun({
@@ -1034,10 +1034,10 @@ describe("execution run journal", () => {
 })
 
 describe("tenant service-data observation throttle", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const dbFixture = createRecreatedDbTestFixture({ seeded: false })
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
+  beforeEach(dbFixture.restore)
 
   it("serializes duplicates per run/path over a rolling minute without changing run control", async () => {
     const run: ExecutionRun = {

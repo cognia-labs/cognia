@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
-import { __resetDbForTesting, getDb } from "./schema"
+import { getDb } from "./schema"
 import {
   A2A_SESSION_RETENTION_DAYS,
   deleteA2aSession,
@@ -27,10 +27,8 @@ function row(overrides: Partial<A2aSessionRow> = {}): A2aSessionRow {
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("external-agent A2A sessions", () => {
   it("keeps a session's context and task by session id", async () => {

@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import {
@@ -10,7 +10,7 @@ import {
   reconcileAgentTeamProjection,
 } from "./agent-team-projection"
 import { boardRowFromTask, teamMetaRowId } from "./agent-team-board"
-import { getDb, __resetDbForTesting } from "./schema"
+import { getDb } from "./schema"
 
 jest.mock("@cognia/logging", () => {
   const child = {
@@ -41,11 +41,11 @@ const flushMicrotasks = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   localStorage.clear()
   useAgentTeamStore.getState().reset()
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
 })
 
 describe("diffSnapshots", () => {
@@ -96,6 +96,24 @@ describe("diffSnapshots", () => {
 })
 
 describe("reconcileAgentTeamProjection", () => {
+  it("retains orphan rows until the projection can commit their tombstones", async () => {
+    const db = getDb()
+    await db.agentTeamBoard.put({ id: "orphan" } as never)
+    const fail = jest
+      .spyOn(db.syncTombstones, "bulkPut")
+      .mockRejectedValueOnce(new Error("write failed"))
+    try {
+      await expect(reconcileAgentTeamProjection(500)).rejects.toThrow("write failed")
+      expect(await db.agentTeamBoard.get("orphan")).toBeDefined()
+      await reconcileAgentTeamProjection(501)
+      expect(await db.syncTombstones.get(["agentTeamBoard", "orphan"])).toMatchObject({
+        deletedAt: 501,
+      })
+    } finally {
+      fail.mockRestore()
+    }
+  })
+
   it("projects the whole store and prunes orphan rows with tombstones", async () => {
     // Orphan row from a previous install.
     await getDb().agentTeamBoard.put(

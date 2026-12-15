@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 // Coverage for the pet Dexie CRUD layer (v67).
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 import {
   getPetProfile,
   upsertPetProfile,
@@ -26,7 +26,7 @@ import {
   resetPet,
   PET_ACTIVITY_CAP,
 } from "./pet"
-import { __resetDbForTesting, getDb, whenSeeded } from "./schema"
+import { getDb } from "./schema"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { readTombstonesSince } from "./tombstones"
 import {
@@ -37,11 +37,11 @@ import {
 import type { PetActivityRow, PetCharacterBinding } from "@/types/pet"
 import type { Character } from "@cognia/agent-config-types"
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await Promise.all([
     getDb().petProfile.clear(),
     getDb().petCharacterBindings.clear(),

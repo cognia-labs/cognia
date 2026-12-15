@@ -72,8 +72,9 @@ import {
   ensureSessionListReady,
   projectSessionListRow,
   SESSION_LIST_READY_ID,
+  type SessionListReadCache,
 } from "./session-list"
-import { createDbTestFixture } from "./test-fixture"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 import { createLoop, getLoop, listLoopsBySession } from "./loops"
 import { createGoal, listGoalsBySession } from "./goals"
 import {
@@ -236,7 +237,7 @@ jest.mock("./session-release-hooks", () => ({
 
 // These tests need isolated rows, not a fresh auto-increment counter or account
 // database. Restore the seeded baseline and liveQuery cache between cases.
-const dbFixture = createDbTestFixture({ emptyTables: ["promptPresets"] })
+const dbFixture = createRecreatedDbTestFixture({ emptyTables: ["promptPresets"] })
 
 it("projects the same workspace membership and stable timestamp ties without body fields", async () => {
   const db = getDb()
@@ -266,6 +267,9 @@ it("projects the same workspace membership and stable timestamp ties without bod
   })
   await ensureSessionListReady(db)
   expect(await listSessionListRows("p1")).toEqual(expected)
+  const cache: SessionListReadCache = new WeakMap()
+  expect(await listSessionListRows("p1", cache)).toEqual(expected)
+  expect(await listSessionListRows("p1", cache)).toEqual(expected)
   expect(await listSessionListRows("")).toEqual(await listWorkspaceSessions(""))
   expect((await listSessionListRows()).map((row) => row.id)).toEqual(
     (await listSessions()).map((row) => row.id)
@@ -1413,6 +1417,32 @@ describe("createSession — default preset auto-apply", () => {
 })
 
 describe("updateSession + listSessions", () => {
+  it("checks the move destination again in the session write transaction", async () => {
+    const db = getDb()
+    const row = await createSession({ projectId: "source" })
+    const move = () => updateSession(row.id, { projectId: "target" })
+    await db.projects.put({ id: "target" } as never)
+    await db.projects.delete("target")
+    await expect(move()).rejects.toThrow("target")
+    await db.projects.put({
+      id: "target",
+      metadata: {
+        "cognia:removal": { mode: "detach", startedAt: 1, done: ["contents"], schedules: [] },
+      },
+    } as never)
+    await expect(move()).rejects.toThrow("target")
+    expect((await getSession(row.id))?.projectId).toBe("source")
+    await db.projects.put({ id: "target" } as never)
+    await expect(db.transaction("rw", db.sessions, move)).rejects.toThrow("target")
+    await move()
+    expect((await getSession(row.id))?.projectId).toBe("target")
+  })
+
+  it("rejects a mode change to a session removed by another window", async () => {
+    await expect(
+      updateSession("missing-mode-target", { composition: { presetId: "research" } })
+    ).rejects.toThrow("not found")
+  })
   it("merges concurrent model choices without losing another Agent's entry", async () => {
     const session = await createSession({ title: "Agent choices" })
     await updateSession(session.id, {
@@ -1755,6 +1785,11 @@ describe("bulkDeleteSessions", () => {
       key: original.id,
       root,
     })
+    // The conversion stub must return an actual destination for the session write.
+    const convertedId = await getDb().projects.put({
+      id: "converted-project",
+      rootDir: root,
+    } as never)
     const deps: ManagedWorkspaceDeps = {
       isTauri: () => true,
       now: () => 20,
@@ -1769,7 +1804,7 @@ describe("bulkDeleteSessions", () => {
       readFile: jest.fn(),
       writeFile: jest.fn(),
       registerAllowedRoot: jest.fn(),
-      createProject: () => ({ id: "converted-project" }),
+      createProject: () => ({ id: convertedId }),
       deleteProject: jest.fn(),
       addSessionToProject: jest.fn(),
       ensureSubjectPortLease,
@@ -2535,6 +2570,19 @@ describe("workspace (project) scoping", () => {
       b1.id,
       hostRow.id,
     ])
+  })
+
+  it("avoids global key reads in an assigned workspace", async () => {
+    const a = await createSession({ title: "a", projectId: "proj-A" })
+    await createSession({ title: "b", projectId: "proj-B" })
+    const keys = jest.spyOn(IDBObjectStore.prototype, "getAllKeys")
+    try {
+      expect(await listWorkspaceSessionIds("proj-A")).toEqual([a.id])
+      expect((await listWorkspaceSessions("proj-A")).map((row) => row.id)).toEqual([a.id])
+      expect(keys.mock.contexts.some((store) => store?.name === "sessions")).toBe(false)
+    } finally {
+      keys.mockRestore()
+    }
   })
 
   it("listWorkspaceSessionIds is the id set of listWorkspaceSessions", async () => {

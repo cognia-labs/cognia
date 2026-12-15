@@ -8,6 +8,7 @@ import { getDb } from "./schema"
 import {
   clearCollabIssues,
   getCollabIssue,
+  readCollabIssuePreview,
   listCollabIssues,
   replaceCollabIssues,
 } from "./collab-issue-mirror"
@@ -53,6 +54,30 @@ describe("listCollabIssues", () => {
     await replaceCollabIssues({ orgId: OTHER_ORG }, [
       row({ id: "iss_alien", orgId: OTHER_ORG, workspaceId: "proj-alien" }),
     ])
+  })
+
+  it("reads only the preview bodies and keeps ascending IDs across a tie at the limit", async () => {
+    const scope = { orgId: ORG, workspaceId: "proj-1" }
+    const issues = Array.from({ length: 1000 }, (_, i) =>
+      row({ id: `iss_${String(i).padStart(4, "0")}`, updatedAt: i < 10 ? 20 : 10 })
+    )
+    await replaceCollabIssues(scope, issues)
+    await replaceCollabIssues({ orgId: OTHER_ORG }, [
+      row({ id: "foreign", orgId: OTHER_ORG, updatedAt: 99 }),
+    ])
+    const table = getDb().collabIssues
+    const read = jest.fn((value: CollabIssueMirrorRow) => value)
+    table.hook("reading", read)
+    try {
+      const preview = await readCollabIssuePreview(scope, 20)
+      expect(preview.total).toBe(1000)
+      expect(preview.rows.map((issue) => issue.id)).toEqual(
+        issues.slice(0, 20).map((issue) => issue.id)
+      )
+      expect(read).toHaveBeenCalledTimes(20)
+    } finally {
+      table.hook("reading").unsubscribe(read)
+    }
   })
 
   it("orders by board order, then by recency", async () => {

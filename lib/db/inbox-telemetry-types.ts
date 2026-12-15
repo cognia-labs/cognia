@@ -13,7 +13,7 @@
  */
 
 /**
- * Discriminator union for the six emit sites the breadcrumb layer covers.
+ * Events recorded by the local Inbox ring buffer.
  *
  *   • `inbound.received`   — `ConnectorBus.dispatchInboundFull` after dedup.
  *   • `outbound.sent`      — `outbound-runner` on successful delivery.
@@ -25,6 +25,8 @@
  */
 export type InboxTelemetryKind =
   | "inbound.received"
+  | "inbound.claimed"
+  | "inbound.captured"
   | "outbound.sent"
   | "outbound.failed"
   // Circuit-open failover: `outbound-runner` re-enqueued a job through a

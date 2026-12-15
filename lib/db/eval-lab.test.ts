@@ -1,9 +1,10 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
 import type { EvalExperimentManifest, EvalProject, EvalTask } from "@cognia/eval-core"
 import {
+  matchesEvalReview,
   completeEvalTask,
   createEvalExperiment,
   deleteExpiredEvalArtifacts,
@@ -17,7 +18,7 @@ import {
   saveEvalProject,
   recordEvalAttempt,
 } from "./eval-lab"
-import { __resetDbForTesting, getDb } from "./schema"
+import { getDb } from "./schema"
 
 const project: EvalProject = {
   id: "project-1",
@@ -78,16 +79,39 @@ const manifest: EvalExperimentManifest = {
 }
 
 describe("evaluation lab persistence", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
+
+  it("binds a recommendation to the exact review batch as well as the revision", () => {
+    const batch = {
+      id: "second",
+      experimentId: "e",
+      status: "open" as const,
+      blindedAssignmentDigest: "pairs",
+      reviewRevision: 2,
+      createdAt: 2,
+      updatedAt: 2,
+    }
+    expect(matchesEvalReview(batch, { batchId: "first", revision: 2 })).toBe(false)
+    expect(matchesEvalReview(batch, { batchId: "second", revision: 1 })).toBe(false)
+    expect(matchesEvalReview(batch, { batchId: "second", revision: 2 })).toBe(true)
+    expect(matchesEvalReview(undefined, { batchId: "second", revision: 2 })).toBe(false)
   })
 
-  afterAll(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+  it("indexes a prompt manifest by exact slot and content digest", async () => {
+    const variant = {
+      ...project.variants[0],
+      kind: "model" as const,
+      parameters: { promptSlot: { promptId: "p", templateDigest: "digest" } },
+    }
+    await createEvalExperiment({ ...manifest, variants: [variant] })
+    expect(
+      await getDb()
+        .evalExperiments.where("promptEvidenceKeys")
+        .equals(JSON.stringify(["p", "digest"]))
+        .primaryKeys()
+    ).toEqual([manifest.id])
   })
-
   it("opens every v137 evaluation table and persists projects", async () => {
     await saveEvalProject(project)
 

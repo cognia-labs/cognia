@@ -5,7 +5,7 @@ jest.mock("@/lib/db/seed", () => ({
 import { getDb, type BackgroundTaskJournalRow } from "./schema"
 import type { BackgroundTaskJournalRecord } from "@/lib/background-tasks/registry-core"
 import { activateAccountDatabase, clearAccountDatabaseSelection } from "./schema"
-import { createDbTestFixture } from "./test-fixture"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 import {
   BACKGROUND_TASK_LEASE_TTL_MS,
   backgroundTaskStatus,
@@ -68,7 +68,7 @@ function started(overrides: Partial<BackgroundTaskJournalRow> = {}): BackgroundT
 }
 
 const expiredLease = { ownerId: "previous-window", epoch: 1, expiresAt: 2000 }
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {

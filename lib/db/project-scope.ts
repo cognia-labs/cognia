@@ -321,6 +321,14 @@ async function partitionSessionOwnedRows(
   return { owned: [...owned], elsewhere }
 }
 
+/** Preview and commit use the cascade's exact ownership, including moved conversations. */
+export async function workspaceAppInstalls(projectId: string, sessionIds: readonly string[]) {
+  const db = getDb()
+  if (!(await db.artifactAppInstalls.count())) return []
+  const { owned } = await partitionSessionOwnedRows(db, "artifacts", projectId, sessionIds)
+  return owned.length ? db.artifactAppInstalls.where("artifactId").anyOf(owned).toArray() : []
+}
+
 async function relabelPartitionElsewhere(
   db: ReturnType<typeof getDb>,
   name: SessionOwnedTable,
@@ -464,7 +472,11 @@ export interface ProjectCascadeResult {
   residue: ProjectCleanupStep[]
 }
 
-export async function deleteProjectCascade(projectId: string): Promise<ProjectCascadeResult> {
+export async function deleteProjectCascade(
+  projectId: string,
+  confirmedInstallIds: readonly string[] = [],
+  uninstallForDeletion?: (installIds: readonly string[]) => Promise<void>
+): Promise<ProjectCascadeResult> {
   const { deleteOutboundJobs } = await import("./outbound-jobs")
   const { jobExecutionTables } = await import("./execution-runs")
   const { deleteLibraryItemsForProjectInTransaction, libraryProjectCascadeTables } =
@@ -473,6 +485,19 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
   // Native histories live outside Dexie. Remove them before the transaction
   // drops their durable links; a host failure leaves the workspace retryable.
   const sessionsBeforeCleanup = await scopedWhere(db.sessions, projectId).toArray()
+  const installs = await workspaceAppInstalls(
+    projectId,
+    sessionsBeforeCleanup.map((s) => s.id)
+  )
+  if (installs.length) {
+    const confirmed = new Set(confirmedInstallIds)
+    if (installs.some((install) => !confirmed.has(install.installId))) {
+      throw new Error("Review installed apps before deleting this workspace.")
+    }
+    if (!uninstallForDeletion)
+      throw new Error("Installed apps cannot be uninstalled on this device.")
+    await uninstallForDeletion(installs.map((install) => install.installId))
+  }
   const runIds = (await db.agentTeamRuns
     .where("projectId")
     .equals(projectId)
@@ -507,6 +532,7 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
     ),
     ...jobExecutionTables(db),
     ...libraryProjectCascadeTables(db),
+    db.artifactAppInstalls,
     db.sessionFolders,
   ]
   const orphanCandidates = new Set<string>()
@@ -554,6 +580,15 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
     }
     const ownedOf = (name: SessionOwnedTable) => partitions.get(name)!.owned
 
+    // The source and its publications can only be removed after every install
+    // is gone, including an install that appeared after the preview.
+    const artifactIds = ownedOf("artifacts")
+    if (
+      artifactIds.length &&
+      (await db.artifactAppInstalls.where("artifactId").anyOf(artifactIds).first())
+    ) {
+      throw new Error("An installed app still uses this workspace.")
+    }
     const overrideConversationKeys = ownedOf("conversationOverrides")
     const inboundConversationKeys = Array.from(
       new Set([

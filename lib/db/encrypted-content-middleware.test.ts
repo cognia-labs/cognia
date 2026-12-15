@@ -1,6 +1,5 @@
 import "fake-indexeddb/auto"
 import { spawnSync } from "node:child_process"
-import { buildSync } from "esbuild"
 
 import Dexie, {
   type DBCore,
@@ -14,28 +13,51 @@ import {
   __resetAccountContentCipherForTesting,
   activateAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
-import { createEncryptedContentMiddleware } from "./encrypted-content-middleware"
+import {
+  activeContentCacheKey,
+  createEncryptedContentMiddleware,
+} from "./encrypted-content-middleware"
 import { CogniaDB } from "./schema"
 
 const DATABASE_NAME = "cognia-account-acct_crypto"
 
+it("scopes projection cache keys to a single unlocked database and cipher lifetime", async () => {
+  const activate = async () =>
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting("acct_crypto", DATABASE_NAME)
+    )
+  try {
+    await activate()
+    const first = activeContentCacheKey(DATABASE_NAME)
+    expect(first).not.toBeNull()
+    expect(activeContentCacheKey(DATABASE_NAME)).toBe(first)
+    expect(activeContentCacheKey("different")).toBeNull()
+    await activate()
+    expect(activeContentCacheKey(DATABASE_NAME)).not.toBe(first)
+    __resetAccountContentCipherForTesting()
+    expect(activeContentCacheKey(DATABASE_NAME)).toBeNull()
+  } finally {
+    __resetAccountContentCipherForTesting()
+  }
+})
+
 it("settles concurrent encrypted cursor reads in the native headless runtime", () => {
   // Jest's crypto/Promise environment does not reproduce the Node transaction
   // scope interleaving that stalled scheduler startup after restoring rows.
-  const bundle = buildSync({
-    stdin: {
-      resolveDir: process.cwd(),
-      contents: `
-        import "fake-indexeddb/auto";
-        import Dexie from "dexie";
-        import { AccountContentCipher, activateAccountContentCipher } from "./lib/accounts/content-cipher";
-        import { createEncryptedContentMiddleware } from "./lib/db/encrypted-content-middleware";
+  // Resolve workspace dependencies at their owning package, as the Host does.
+  const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=commonjs"], {
+    input: `
+        require("fake-indexeddb/auto");
+        const Dexie = require("dexie");
+        const { AccountContentCipher, activateAccountContentCipher } = require("./lib/accounts/content-cipher");
+        const { createEncryptedContentMiddleware } = require("./lib/db/encrypted-content-middleware");
+        (async () => {
         Dexie.dependencies.indexedDB = indexedDB;
         Dexie.dependencies.IDBKeyRange = IDBKeyRange;
         const name = "cognia-account-native-cursor";
         activateAccountContentCipher(await AccountContentCipher.createForTesting("native-cursor", name));
         const db = new Dexie(name);
-        db.version(1).stores({ messages: "id, sessionId, createdAt" });
+        db.version(1).stores({ messages: "id, sessionId, createdAt", sessions:"id" });
         db.use(createEncryptedContentMiddleware(name));
         await db.open();
         await db.table("messages").bulkPut(Array.from({ length: 8 }, (_, index) => ({
@@ -50,25 +72,36 @@ it("settles concurrent encrypted cursor reads in the native headless runtime", (
           matching().count(),
           matching().sortBy("createdAt").then(rows => rows.map(row => row.id))
         ]);
+        await db.sessions.put({id:"s", title:"Test"});
+        for (const mode of ["r","rw"]) {
+          const [header,message,batch,list] = await db.transaction(mode,db.sessions,db.messages,()=>Promise.all([
+            db.sessions.get("s"),db.messages.get("1"),db.messages.bulkGet(["0"]),db.messages.toArray()
+          ]));
+          result.push([header.title,message.content,batch[0].content,list.length]);
+          const [point, filtered] = await db.transaction(mode,db.messages,()=>Promise.all([
+            db.messages.get("1"),db.messages.filter(()=>true).toArray()
+          ]));
+          result.push([point.content,filtered.length]);
+        }
         clearTimeout(timer);
         db.close();
         console.log(JSON.stringify(result));
+        })().catch(error=>{ console.error(error); process.exitCode=1 });
       `,
-    },
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    packages: "external",
-    write: false,
-  })
-  const result = spawnSync(process.execPath, ["--input-type=module"], {
-    input: bundle.outputFiles[0].text,
     encoding: "utf8",
     timeout: 5000,
     env: { ...process.env, NODE_ENV: "test" },
   })
   expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: "" })
-  expect(JSON.parse(result.stdout.trim())).toEqual([8, 4, ["0", "2", "4", "6"]])
+  expect(JSON.parse(result.stdout.trim())).toEqual([
+    8,
+    4,
+    ["0", "2", "4", "6"],
+    ["Test", "skip", "keep", 8],
+    ["skip", 8],
+    ["Test", "skip", "keep", 8],
+    ["skip", 8],
+  ])
 })
 
 it("filters and sorts encrypted cursor rows without hanging", async () => {

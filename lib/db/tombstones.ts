@@ -31,10 +31,7 @@ export const TOMBSTONE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
 
 /**
  * Record a tombstone per id for `table`. Idempotent (PK is `[table+id]`).
- * No-op on an empty list. Failures are swallowed so a tombstone-write
- * failure never blocks the user-visible delete that triggered it — the
- * worst case is a desktop deletion that doesn't propagate, i.e. the
- * pre-v61 behaviour.
+ * The caller's transaction must abort if deletion evidence cannot be written.
  *
  * Pass `at` to share a single timestamp across a cascade (so a session and
  * its messages tombstone at the same watermark).
@@ -53,12 +50,7 @@ export async function recordTombstones(
     deletedAt: at,
     ...(host ? { hostGeneration: host.generation, hostSeq: host.sequence } : {}),
   }))
-  try {
-    await (dbOverride ?? getDb()).syncTombstones.bulkPut(rows)
-  } catch {
-    // Swallowed — see jsdoc. A missing tombstone degrades to pre-v61
-    // behaviour (deletion not mirrored), never a thrown error on delete.
-  }
+  await (dbOverride ?? getDb()).syncTombstones.bulkPut(rows)
 }
 
 /**
@@ -73,16 +65,11 @@ export async function readTombstonesSinceInDb(
   since: number,
   until = Infinity
 ): Promise<{ ids: string[]; maxDeletedAt: number }> {
-  let rows: SyncTombstoneRow[]
-  try {
-    const upper = Number.isFinite(until) ? until : Dexie.maxKey
-    rows = await db.syncTombstones
-      .where("[table+deletedAt]")
-      .between([table, since], [table, upper], false, true)
-      .toArray()
-  } catch {
-    return { ids: [], maxDeletedAt: since }
-  }
+  const upper = Number.isFinite(until) ? until : Dexie.maxKey
+  const rows = await db.syncTombstones
+    .where("[table+deletedAt]")
+    .between([table, since], [table, upper], false, true)
+    .toArray()
   const ids: string[] = []
   let maxDeletedAt = since
   for (const row of rows) {
@@ -123,30 +110,30 @@ export async function readTombstonesSince(
 }
 
 /**
- * Every tombstone for `table` at or after `from`, in one read of `db`. The
- * paged sync reader keeps its own position (the boundary millisecond and what
- * it sent there), so it needs the boundary rows too, not only newer ones.
- * A read failure is thrown; the caller decides how a delta without its
- * deletions keeps its position.
+ * Baseline walks include pre-revision markers. After the baseline, the
+ * monotonic revision catches even a same-millisecond deletion behind the id.
  */
 export async function readTombstonesFrom(
   db: ReturnType<typeof getDb>,
   table: SyncableTable,
-  from: number
-): Promise<SyncTombstoneRow[]> {
-  return db.syncTombstones
-    .where("[table+deletedAt]")
-    .between([table, from], [table, Dexie.maxKey], true, true)
-    .toArray()
+  from: number,
+  page?: { limit: number; afterId?: string; revision?: number; includeBoundary?: boolean }
+): Promise<(SyncTombstoneRow & { syncRevision?: number })[]> {
+  const byRevision = page?.revision !== undefined
+  const after = byRevision
+    ? Dexie.maxKey
+    : (page?.afterId ?? (page && !page.includeBoundary ? Dexie.maxKey : Dexie.minKey))
+  const query = db.syncTombstones
+    .where(byRevision ? "[table+syncRevision+id]" : "[table+deletedAt+id]")
+    .between([table, page?.revision ?? from, after], [table, Infinity, Dexie.maxKey], false, true)
+  return (page ? query.limit(page.limit) : query).toArray()
 }
 
 /**
  * Drop tombstones older than `retentionMs`. Called once at boot from the
  * central storage retention sweeper. Kept bounded so the table doesn't grow without
- * limit on a long-lived desktop install; a phone that has been offline
- * longer than the retention window re-pulls from `since: 0` anyway (its
- * cursor would have been reset by a "Resync from scratch") and gets a full
- * snapshot, so pruned tombstones can't strand stale rows on it.
+ * limit on a long-lived desktop install. A client older than that window
+ * needs authoritative reconciliation. A zero cursor alone only upserts.
  */
 export async function pruneTombstones(
   retentionMs: number = TOMBSTONE_RETENTION_MS,

@@ -39,6 +39,11 @@ export interface CalibrationRunRow {
   rubric: string
   /** Cross-model judge model used (provenance). */
   judgeModel: string
+  judgeProvider?: string
+  scoringVersion?: number
+  /** Absent for historical single-answer runs. A pair contains two labeled items. */
+  protocol?: string
+  scoredPairs?: number
   /** Items attempted. */
   itemCount: number
   /** Items with a usable (non-errored) verdict — the metric denominator. */

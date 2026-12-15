@@ -4,6 +4,10 @@ import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { MessageSegment } from "@/types/connectors/segment"
 import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 
+// The store publishes immutable projections. Between frame commits every
+// token sees the same array, including a connector-free conversation.
+const inboundRows = new WeakMap<readonly UIMessage[], UIMessage[]>()
+
 /**
  * Streaming snapshots own the assistant, while the connector owns its stored
  * rows. Keep the latest projected connector rows through an older stream frame
@@ -13,11 +17,16 @@ export function mergeInboundMessagesForStream(
   messages: UIMessage[],
   projectedMessages: readonly UIMessage[]
 ): UIMessage[] {
-  const inbound = projectedMessages.filter((message) => {
-    const platform = (message.metadata as { platformMessage?: unknown } | undefined)
-      ?.platformMessage
-    return platform !== null && typeof platform === "object"
-  })
+  if (messages === projectedMessages) return messages
+  let inbound = inboundRows.get(projectedMessages)
+  if (!inbound) {
+    inbound = projectedMessages.filter((message) => {
+      const platform = (message.metadata as { platformMessage?: unknown } | undefined)
+        ?.platformMessage
+      return platform !== null && typeof platform === "object"
+    })
+    inboundRows.set(projectedMessages, inbound)
+  }
   if (inbound.length === 0) return messages
   const inboundById = new Map(inbound.map((message) => [message.id, message]))
   const ids = new Set(messages.map((message) => message.id))

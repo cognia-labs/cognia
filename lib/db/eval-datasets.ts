@@ -10,8 +10,10 @@
  * opens them directly (mirrors `lib/db/agent-traces.ts`).
  */
 
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import type { EvalCase, EvalDataset } from "@/types/eval/eval"
-import { getDb } from "./schema"
+import { getDb, type CogniaDB } from "./schema"
 import { deleteRunsForDataset } from "./eval-runs"
 
 function datasetId(): string {
@@ -28,7 +30,37 @@ function assetIds(evalCase: Pick<EvalCase, "contentParts">): Set<string> {
   )
 }
 
-async function reconcileAssetReferences(previous: EvalCase[], next: EvalCase[]): Promise<void> {
+/** Device-local bytes stay outside backups. Check keys without reading encrypted payloads.
+ * A legacy snapshot can hold a different revision of the same case ID. */
+export async function casesMissingAssets(db: CogniaDB, rows: EvalCase[]): Promise<Set<EvalCase>> {
+  const references = new Map<EvalCase, Set<string>>()
+  const requested = new Set<string>()
+  for (const row of rows) {
+    if (!row.contentParts?.length) continue
+    const ids = assetIds(row)
+    if (!ids.size) continue
+    references.set(row, ids)
+    for (const id of ids) requested.add(id)
+  }
+  const missing = new Set<EvalCase>()
+  if (!requested.size) return missing
+  const present = new Set(
+    await db.evalAssets
+      .where("digest")
+      .anyOf([...requested])
+      .primaryKeys()
+  )
+  for (const [row, ids] of references) {
+    if ([...ids].some((id) => !present.has(id))) missing.add(row)
+  }
+  return missing
+}
+
+export async function reconcileAssetReferences(
+  previous: EvalCase[],
+  next: EvalCase[],
+  db = getDb()
+): Promise<void> {
   const deltas = new Map<string, number>()
   for (const evalCase of previous) {
     for (const assetId of assetIds(evalCase)) deltas.set(assetId, (deltas.get(assetId) ?? 0) - 1)
@@ -36,10 +68,12 @@ async function reconcileAssetReferences(previous: EvalCase[], next: EvalCase[]):
   for (const evalCase of next) {
     for (const assetId of assetIds(evalCase)) deltas.set(assetId, (deltas.get(assetId) ?? 0) + 1)
   }
-  const db = getDb()
   for (const [assetId, delta] of deltas) {
     if (delta === 0) continue
     const asset = await db.evalAssets.get(assetId)
+    // Older backups could leave a case pointing to device-local bytes that
+    // never arrived. Removing that link releases nothing. New links need bytes.
+    if (!asset && delta < 0) continue
     if (!asset) throw new Error(`Evaluation asset ${assetId} is unavailable`)
     const referenceCount = asset.referenceCount + delta
     if (referenceCount < 0) {
@@ -96,11 +130,14 @@ export async function updateDataset(
   id: string,
   patch: Partial<Pick<EvalDataset, "name" | "description" | "gate" | "defaultGrading">>
 ): Promise<EvalDataset | undefined> {
-  const existing = await getDataset(id)
-  if (!existing) return undefined
-  const next: EvalDataset = { ...existing, ...patch, updatedAt: Date.now() }
-  await getDb().evalDatasets.put(next)
-  return next
+  const db = getDb()
+  return db.transaction("rw", db.evalDatasets, async () => {
+    const existing = await db.evalDatasets.get(id)
+    if (!existing) return undefined
+    const next = { ...existing, ...patch, updatedAt: Date.now() }
+    await db.evalDatasets.put(next)
+    return next
+  })
 }
 
 /**
@@ -129,7 +166,7 @@ export async function deleteDataset(id: string): Promise<void> {
     ],
     async () => {
       const cases = await db.evalCases.where("datasetId").equals(id).toArray()
-      await reconcileAssetReferences(cases, [])
+      await reconcileAssetReferences(cases, [], db)
       await db.evalCases.where("datasetId").equals(id).delete()
       await deleteRunsForDataset(id)
       await db.evalDatasetVersions.where("datasetId").equals(id).delete()
@@ -139,10 +176,12 @@ export async function deleteDataset(id: string): Promise<void> {
 }
 
 /** Increment the parent dataset's version + updatedAt (case-mutation marker). */
-async function bumpDatasetVersion(datasetIdValue: string): Promise<void> {
-  const ds = await getDataset(datasetIdValue)
-  if (!ds) return
-  await getDb().evalDatasets.put({ ...ds, version: ds.version + 1, updatedAt: Date.now() })
+async function bumpDatasetVersion(db: CogniaDB, ds: EvalDataset): Promise<void> {
+  await db.evalDatasets.put({ ...ds, version: ds.version + 1, updatedAt: Date.now() })
+}
+
+function assertCaseOwner(row: EvalCase | undefined, owner: string) {
+  if (row && row.datasetId !== owner) throw new Error(`Case "${row.id}" belongs to another dataset`)
 }
 
 export type AddCaseInput = Omit<
@@ -156,35 +195,37 @@ export type AddCaseInput = Omit<
 }
 
 export async function addCase(datasetIdValue: string, input: AddCaseInput): Promise<EvalCase> {
-  const ds = await getDataset(datasetIdValue)
-  if (!ds) throw new Error(`addCase: dataset "${datasetIdValue}" not found`)
-  const now = input.createdAt ?? Date.now()
-  const row: EvalCase = {
-    id: input.id ?? caseId(),
-    datasetId: datasetIdValue,
-    input: input.input,
-    capability: input.capability ?? ds.capability,
-    source: input.source,
-    createdAt: now,
-    updatedAt: now,
-    ...(input.history ? { history: input.history } : {}),
-    ...(input.contentParts ? { contentParts: input.contentParts } : {}),
-    ...(input.reference ? { reference: input.reference } : {}),
-    ...(input.failureMode ? { failureMode: input.failureMode } : {}),
-    ...(input.sourceTraceId ? { sourceTraceId: input.sourceTraceId } : {}),
-    ...(input.notes ? { notes: input.notes } : {}),
-    ...(input.tags ? { tags: input.tags } : {}),
-    ...(input.split ? { split: input.split } : {}),
-    ...(input.metadata ? { metadata: input.metadata } : {}),
-    ...(input.inputVars ? { inputVars: input.inputVars } : {}),
-  }
   const db = getDb()
-  await db.transaction("rw", [db.evalCases, db.evalAssets], async () => {
-    await reconcileAssetReferences([], [row])
+  return db.transaction("rw", [db.evalDatasets, db.evalCases, db.evalAssets], async () => {
+    const ds = await db.evalDatasets.get(datasetIdValue)
+    if (!ds) throw new Error(`addCase: dataset "${datasetIdValue}" not found`)
+    const now = input.createdAt ?? Date.now()
+    const row: EvalCase = {
+      id: input.id ?? caseId(),
+      datasetId: datasetIdValue,
+      input: input.input,
+      capability: input.capability ?? ds.capability,
+      source: input.source,
+      createdAt: now,
+      updatedAt: now,
+      ...(input.history ? { history: input.history } : {}),
+      ...(input.contentParts ? { contentParts: input.contentParts } : {}),
+      ...(input.reference ? { reference: input.reference } : {}),
+      ...(input.failureMode ? { failureMode: input.failureMode } : {}),
+      ...(input.sourceTraceId ? { sourceTraceId: input.sourceTraceId } : {}),
+      ...(input.notes ? { notes: input.notes } : {}),
+      ...(input.tags ? { tags: input.tags } : {}),
+      ...(input.split ? { split: input.split } : {}),
+      ...(input.metadata ? { metadata: input.metadata } : {}),
+      ...(input.inputVars ? { inputVars: input.inputVars } : {}),
+    }
+    const previous = input.id ? await db.evalCases.get(row.id) : undefined
+    assertCaseOwner(previous, datasetIdValue)
+    await reconcileAssetReferences(previous ? [previous] : [], [row], db)
     await db.evalCases.put(row)
+    await bumpDatasetVersion(db, ds)
+    return row
   })
-  await bumpDatasetVersion(datasetIdValue)
-  return row
 }
 
 /**
@@ -226,83 +267,210 @@ export interface BulkAddCasesResult {
 const BULK_CHUNK = 200
 
 /**
- * Insert many cases in chunked transactions, bumping the dataset version ONCE.
+ * Insert cases in chunks. An uninterrupted import uses one revision.
  *
- * The per-case {@link addCase} does four Dexie round-trips (read dataset, put
- * case, read dataset, put dataset) and a version bump each time, so importing a
- * real test set through it meant thousands of serial operations on the main
- * thread with no progress and no way out. This does one `bulkPut` per chunk and
- * a single version bump at the end.
+ * The first successful chunk advances the revision in its own transaction.
+ * A later failure still leaves a visible revision for committed changes.
+ * Never append to a revision already pinned by a concurrent snapshot reader.
  *
  * Not atomic across chunks by design: a 1300-case import held in one
  * transaction blocks every other Dexie reader for its duration, and a partial
  * import that reports how far it got is more useful than one that silently
- * rolls back. `onProgress` reports what actually landed.
+ * rolls back. `onProgress` reports what actually landed. The release gate
+ * stays closed until the last chunk commits. After cancellation or failure,
+ * re-import the same ordered rows and mapping to resume at the first unwritten
+ * chunk. This also avoids duplicating rows without stable source IDs.
  */
 export async function bulkAddCases(
   datasetIdValue: string,
-  inputs: AddCaseInput[],
+  inputs: (AddCaseInput & { /** Original owner for a native export only. */ datasetId?: string })[],
   options: BulkAddCasesOptions = {}
 ): Promise<BulkAddCasesResult> {
-  const ds = await getDataset(datasetIdValue)
-  if (!ds) throw new Error(`bulkAddCases: dataset "${datasetIdValue}" not found`)
-  if (inputs.length === 0) return { added: 0, updated: 0 }
-
   const db = getDb()
+  if (!inputs.length) {
+    if (!(await db.evalDatasets.get(datasetIdValue)))
+      throw new Error(`bulkAddCases: dataset "${datasetIdValue}" not found`)
+    return { added: 0, updated: 0 }
+  }
   const now = Date.now()
   let added = 0
   let updated = 0
   let written = 0
+  let previousVersion: number | undefined
+  let verifyPrefix = false
 
-  for (let offset = 0; offset < inputs.length; offset += BULK_CHUNK) {
-    if (options.signal?.aborted) break
-    const slice = inputs.slice(offset, offset + BULK_CHUNK)
-    const rows: EvalCase[] = slice.map((input) => ({
-      id:
-        input.id && options.upsertBySourceId
-          ? importedCaseId(datasetIdValue, input.id)
-          : (input.id ?? caseId()),
-      datasetId: datasetIdValue,
-      input: input.input,
-      capability: input.capability ?? ds.capability,
-      source: input.source,
-      createdAt: input.createdAt ?? now,
-      updatedAt: now,
-      ...(input.history ? { history: input.history } : {}),
-      ...(input.contentParts ? { contentParts: input.contentParts } : {}),
-      ...(input.reference ? { reference: input.reference } : {}),
-      ...(input.failureMode ? { failureMode: input.failureMode } : {}),
-      ...(input.sourceTraceId ? { sourceTraceId: input.sourceTraceId } : {}),
-      ...(input.notes ? { notes: input.notes } : {}),
-      ...(input.tags ? { tags: input.tags } : {}),
-      ...(input.split ? { split: input.split } : {}),
-      ...(input.metadata ? { metadata: input.metadata } : {}),
-      ...(input.inputVars ? { inputVars: input.inputVars } : {}),
-    }))
-
-    await db.transaction("rw", [db.evalCases, db.evalAssets], async () => {
-      const existing = await db.evalCases.bulkGet(rows.map((r) => r.id))
-      existing.forEach((row, i) => {
-        if (row) {
-          updated += 1
-          // Preserve the original creation time on re-import.
-          rows[i].createdAt = row.createdAt
-        } else {
-          added += 1
-        }
-      })
-      await reconcileAssetReferences(
-        existing.filter((row): row is EvalCase => Boolean(row)),
-        rows
+  // Import previews mint fresh timestamps and temporary IDs on every load.
+  // Keep a digest and a per-import namespace, never case text or a growing ID list.
+  let importId = ""
+  if (inputs.length > BULK_CHUNK) {
+    const hash = sha256.create()
+    hash.update(utf8ToBytes(options.upsertBySourceId ? "upsert" : "append"))
+    for (const row of inputs) {
+      const id = row.id?.startsWith("evc_imp_") ? undefined : row.id
+      hash.update(
+        utf8ToBytes(JSON.stringify({ ...row, createdAt: undefined, updatedAt: undefined, id }))
       )
-      await db.evalCases.bulkPut(rows)
-    })
+    }
+    importId = bytesToHex(hash.digest())
+  }
 
-    written += rows.length
+  while (written < inputs.length) {
+    if (options.signal?.aborted) break
+    await db.transaction(
+      "rw",
+      [db.evalDatasets, db.evalCases, db.evalAssets, db.evalDatasetVersions],
+      async () => {
+        const ds = await db.evalDatasets.get(datasetIdValue)
+        if (!ds) throw new Error(`bulkAddCases: dataset "${datasetIdValue}" not found`)
+        const pending = ds.incompleteImport
+        if (pending && pending.id !== importId)
+          throw new Error("Incomplete import. Re-import the original source and mapping to resume.")
+        if (written && pending?.written !== written)
+          throw new Error("Another import resumed this dataset")
+        const offset = pending?.written ?? 0
+        const slice = inputs.slice(offset, offset + BULK_CHUNK)
+        // A fresh invocation or an intervening case edit invalidates the
+        // cursor as proof that all earlier rows still exist. Check them once,
+        // in the transaction that removes the release barrier.
+        if (pending && ds.version !== previousVersion) verifyPrefix = true
+        const repair = verifyPrefix && offset + slice.length === inputs.length
+        const batch = repair ? inputs : slice
+        const rowNamespace = pending?.rowNamespace ?? caseId()
+        const committed = new Set(
+          repair ? await db.evalCases.where("datasetId").equals(ds.id).primaryKeys() : []
+        )
+        // Native exports can name a row already owned by this dataset. Table
+        // columns and exports from other datasets always use a scoped source ID.
+        const localIds = new Set<string>()
+        const traces = new Map<string, string>()
+        if (options.upsertBySourceId) {
+          const candidates = batch.flatMap((input) =>
+            input.datasetId === ds.id && input.id ? [input.id] : []
+          )
+          if (candidates.length)
+            for (const row of await db.evalCases.bulkGet(candidates))
+              if (row?.datasetId === ds.id) localIds.add(row.id)
+          const traceIds = batch.flatMap((input) =>
+            input.sourceTraceId ? [input.sourceTraceId] : []
+          )
+          if (traceIds.length) {
+            const existingTraces = await db.evalCases
+              .where("sourceTraceId")
+              .anyOf(traceIds)
+              .toArray()
+            for (const row of existingTraces)
+              if (row.datasetId === ds.id && row.sourceTraceId)
+                traces.set(row.sourceTraceId, row.id)
+          }
+        }
+        const resolveId = (input: (typeof batch)[number], index: number) => {
+          // A wizard preview regenerates temporary IDs each time. Keep their
+          // persisted identity stable only for the lifetime of this import.
+          if (
+            inputs.length > BULK_CHUNK &&
+            !input.datasetId &&
+            !input.sourceTraceId &&
+            (!input.id || input.id.startsWith("evc_imp_"))
+          ) {
+            return rowNamespace + "_" + index
+          }
+          if (!options.upsertBySourceId) return input.id ?? caseId()
+          if (input.datasetId === ds.id && input.id && localIds.has(input.id)) return input.id
+          if (input.sourceTraceId)
+            return (
+              traces.get(input.sourceTraceId) ??
+              importedCaseId(ds.id, "trace-" + input.sourceTraceId)
+            )
+          return input.id ? importedCaseId(ds.id, input.id) : caseId()
+        }
+        const rows: EvalCase[] = []
+        for (const [index, input] of batch.entries()) {
+          const id = resolveId(input, repair ? index : offset + index)
+          if (repair && index < offset && committed.has(id)) continue
+          rows.push({
+            id,
+            datasetId: datasetIdValue,
+            input: input.input,
+            capability: input.capability ?? ds.capability,
+            source: input.source,
+            createdAt: input.createdAt ?? now,
+            updatedAt: now,
+            ...(input.history ? { history: input.history } : {}),
+            ...(input.contentParts ? { contentParts: input.contentParts } : {}),
+            ...(input.reference ? { reference: input.reference } : {}),
+            ...(input.failureMode ? { failureMode: input.failureMode } : {}),
+            ...(input.sourceTraceId ? { sourceTraceId: input.sourceTraceId } : {}),
+            ...(input.notes ? { notes: input.notes } : {}),
+            ...(input.tags ? { tags: input.tags } : {}),
+            ...(input.split ? { split: input.split } : {}),
+            ...(input.metadata ? { metadata: input.metadata } : {}),
+            ...(input.inputVars ? { inputVars: input.inputVars } : {}),
+          })
+        }
+
+        // Count repeated source IDs as updates, but reconcile each stored
+        // owner once, from the value before this chunk to its final value.
+        const byId = new Map<string, EvalCase>()
+        for (const row of rows) {
+          const first = byId.get(row.id)
+          if (first) row.createdAt = first.createdAt
+          byId.set(row.id, row)
+        }
+        const writes = [...byId.values()]
+        const existing = await db.evalCases.bulkGet([...byId.keys()])
+        updated += rows.length - writes.length
+        existing.forEach((previous, index) => {
+          if (previous) {
+            assertCaseOwner(previous, datasetIdValue)
+            const row = writes[index]
+            row.createdAt = previous.createdAt
+            // History supplies sparse observations. A local native export,
+            // by contrast, explicitly replaces the entire saved case.
+            if (
+              row.sourceTraceId &&
+              traces.get(row.sourceTraceId) === row.id &&
+              !localIds.has(row.id)
+            ) {
+              writes[index] = {
+                ...previous,
+                ...row,
+                capability: previous.capability,
+                ...(row.reference && { reference: { ...previous.reference, ...row.reference } }),
+                ...(row.metadata && { metadata: { ...previous.metadata, ...row.metadata } }),
+              }
+            }
+            updated++
+          } else added++
+        })
+        await reconcileAssetReferences(
+          existing.filter((row): row is EvalCase => Boolean(row)),
+          writes,
+          db
+        )
+        await db.evalCases.bulkPut(writes)
+        written = offset + slice.length
+        if (written < inputs.length)
+          ds.incompleteImport = { id: importId, total: inputs.length, written, rowNamespace }
+        else delete ds.incompleteImport
+        if (
+          !offset ||
+          (await db.evalDatasetVersions
+            .where("[datasetId+version]")
+            .equals([ds.id, ds.version])
+            .first())
+        ) {
+          await bumpDatasetVersion(db, ds)
+          previousVersion = ds.version + 1
+        } else {
+          await db.evalDatasets.put(ds)
+          previousVersion = ds.version
+        }
+      }
+    )
+
     options.onProgress?.(written, inputs.length)
   }
 
-  if (written > 0) await bumpDatasetVersion(datasetIdValue)
   return { added, updated }
 }
 
@@ -311,9 +479,9 @@ export async function getCase(id: string): Promise<EvalCase | undefined> {
   return getDb().evalCases.get(id)
 }
 
-export async function listCases(datasetIdValue: string): Promise<EvalCase[]> {
+export async function listCases(datasetIdValue: string, db = getDb()): Promise<EvalCase[]> {
   if (!datasetIdValue) return []
-  const rows = await getDb().evalCases.where("datasetId").equals(datasetIdValue).toArray()
+  const rows = await db.evalCases.where("datasetId").equals(datasetIdValue).toArray()
   rows.sort((a, b) => a.createdAt - b.createdAt)
   return rows
 }
@@ -322,25 +490,27 @@ export async function updateCase(
   id: string,
   patch: Partial<Omit<EvalCase, "id" | "datasetId" | "createdAt">>
 ): Promise<EvalCase | undefined> {
-  const existing = await getCase(id)
-  if (!existing) return undefined
-  const next: EvalCase = { ...existing, ...patch, updatedAt: Date.now() }
   const db = getDb()
-  await db.transaction("rw", [db.evalCases, db.evalAssets], async () => {
-    await reconcileAssetReferences([existing], [next])
+  return db.transaction("rw", [db.evalDatasets, db.evalCases, db.evalAssets], async () => {
+    const existing = await db.evalCases.get(id)
+    if (!existing) return undefined
+    const next: EvalCase = { ...existing, ...patch, updatedAt: Date.now() }
+    await reconcileAssetReferences([existing], [next], db)
     await db.evalCases.put(next)
+    const ds = await db.evalDatasets.get(existing.datasetId)
+    if (ds) await bumpDatasetVersion(db, ds)
+    return next
   })
-  await bumpDatasetVersion(existing.datasetId)
-  return next
 }
 
 export async function deleteCase(id: string): Promise<void> {
-  const existing = await getCase(id)
-  if (!existing) return
   const db = getDb()
-  await db.transaction("rw", [db.evalCases, db.evalAssets], async () => {
-    await reconcileAssetReferences([existing], [])
+  await db.transaction("rw", [db.evalDatasets, db.evalCases, db.evalAssets], async () => {
+    const existing = await db.evalCases.get(id)
+    if (!existing) return
+    await reconcileAssetReferences([existing], [], db)
     await db.evalCases.delete(id)
+    const ds = await db.evalDatasets.get(existing.datasetId)
+    if (ds) await bumpDatasetVersion(db, ds)
   })
-  await bumpDatasetVersion(existing.datasetId)
 }

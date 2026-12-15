@@ -8,7 +8,7 @@ import type {
   EvalSample,
 } from "@cognia/eval-core"
 import type { EvalEncryptedEnvelope } from "@/lib/ai/eval/artifact-crypto"
-import { getDb } from "./schema"
+import { getDb, promptEvidenceKeys } from "./schema"
 
 export interface EvalPersistenceScope {
   db: ReturnType<typeof getDb>
@@ -18,6 +18,7 @@ export interface EvalPersistenceScope {
 export type EvalProjectRow = EvalProject
 
 export interface EvalExperimentRow {
+  promptEvidenceKeys?: string[]
   id: string
   projectId: string
   manifest: EvalExperimentManifest
@@ -49,6 +50,8 @@ export interface EvalSampleRow {
   judgeInputTokens?: number
   judgeOutputTokens?: number
   judgeCost?: number
+  evidenceWithheld?: boolean
+  requiredScorerIds?: string[]
   judgeRedactionPolicy?: "redacted"
   judgeRedactionDigest?: string
   actualCost: number
@@ -68,6 +71,7 @@ export interface EvalScoreRow {
   scorerVersion: string
   value: number
   passed: boolean
+  insufficientEvidence?: boolean
   status?: import("@/types/eval/eval").ScoreStatus
   dimension?: import("@/types/eval/eval").EvalDimension
   error?: string
@@ -81,8 +85,11 @@ export interface EvalReviewBatchRow {
   experimentId: string
   status: "open" | "completed" | "adjudicated"
   blindedAssignmentDigest: string
+  assignmentCount?: number
   reviewRevision?: number
   recommendationRevision?: number
+  encryptedReviewSources?: EvalEncryptedEnvelope
+  reviewSourceDigest?: string
   encryptedAssignments?: EvalEncryptedEnvelope
   encryptedPrivateMapping?: EvalEncryptedEnvelope
   createdAt: number
@@ -107,14 +114,27 @@ export interface EvalAdjudicationRow {
   adjudicatorId: string
   decision: "a" | "b" | "tie" | "exclude"
   encryptedReasoning?: EvalEncryptedEnvelope
+  reviewRevision?: number
+  decisionDigest?: string
   createdAt: number
 }
 
+export function compareEvalAdjudications(a: EvalAdjudicationRow, b: EvalAdjudicationRow) {
+  return (
+    (a.reviewRevision ?? 0) - (b.reviewRevision ?? 0) ||
+    a.createdAt - b.createdAt ||
+    a.id.localeCompare(b.id)
+  )
+}
+
 export interface EvalRecommendationRow {
+  reviewRevision?: { batchId: string; revision: number }
   id: string
   experimentId: string
   result: EvalRecommendationResult
   evidenceDigest: string
+  evidence?: import("@cognia/eval-core").EvalCandidateEvidence[]
+  pairedUtilities?: import("@cognia/eval-core").EvalPairedUtility[]
   pairedComparisons?: Array<{
     leftVariantId: string
     rightVariantId: string
@@ -125,6 +145,40 @@ export interface EvalRecommendationRow {
     result: import("@cognia/eval-core").BootstrapResult
   }>
   createdAt: number
+}
+
+export const pendingReviewResult: EvalRecommendationResult = {
+  status: "no_conclusion",
+  reason: "review_pending",
+  paretoVariantIds: [],
+  utilityByVariant: {},
+  excluded: [],
+}
+
+export async function latestEvalReviewBatch(db: ReturnType<typeof getDb>, experimentId: string) {
+  const rows = await db.evalReviewBatches.where("experimentId").equals(experimentId).toArray()
+  return rows.sort((a, b) => b.createdAt - a.createdAt)[0] as EvalReviewBatchRow | undefined
+}
+
+export function matchesEvalReview(
+  batch: EvalReviewBatchRow | undefined,
+  expected: EvalRecommendationRow["reviewRevision"]
+) {
+  return batch
+    ? batch.id === expected?.batchId && (batch.reviewRevision ?? 0) === expected.revision
+    : !expected
+}
+
+/** Read the recommendation and its owning review revision in the same snapshot. */
+export async function loadCurrentEvalRecommendations(experimentId: string, db = getDb()) {
+  return db.transaction("r", db.evalReviewBatches, db.evalRecommendations, async () => {
+    const row = await db.evalRecommendations.where("experimentId").equals(experimentId).first()
+    if (!row) return []
+    const batch = await latestEvalReviewBatch(db, experimentId)
+    return [
+      matchesEvalReview(batch, row.reviewRevision) ? row : { ...row, result: pendingReviewResult },
+    ]
+  })
 }
 
 export interface EvalConfigurationApplyRow {
@@ -220,6 +274,7 @@ export async function createEvalExperiment(
   scope?.assertActive()
   await db.evalExperiments.add({
     id: manifest.id,
+    promptEvidenceKeys: promptEvidenceKeys(manifest),
     projectId: manifest.projectId,
     manifest,
     state: "draft",
