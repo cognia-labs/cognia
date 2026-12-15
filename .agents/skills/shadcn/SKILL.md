@@ -48,6 +48,8 @@ product code outside `components/ui/` where practical.
 
 - forms and validation: `rules/forms.md`
 - component composition/accessibility: `rules/composition.md`
+- changed keyboard paths, focus return or form feedback: `fixing-accessibility`
+- responsive panel or text-fit changes: `viewports`
 - semantic styling and layout: `rules/styling.md`
 - icon conventions: `rules/icons.md`
 - Radix versus Base APIs: `rules/base-vs-radix.md`

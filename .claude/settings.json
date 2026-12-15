@@ -1,5 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "skillOverrides": {
+    "improve-react": "user-invocable-only",
+    "improve-ui": "user-invocable-only"
+  },
   "hooks": {
     "PreToolUse": [
       {

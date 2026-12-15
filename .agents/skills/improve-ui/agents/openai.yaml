@@ -1,0 +1,6 @@
+interface:
+  display_name: "Improve UI"
+  short_description: "Audit Cognia design consistency and plan corrections"
+  default_prompt: "Use $improve-ui to review the requested Cognia surface and report verified design drift without editing source."
+policy:
+  allow_implicit_invocation: false

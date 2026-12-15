@@ -98,6 +98,10 @@ description: >-
 
 ## 6. 选择最小可靠 harness
 
+For UI edge cases, use `stress` for synthetic values and failure states,
+`viewports` for layout measurements, and `fixing-accessibility` for keyboard
+or focus paths. Share the same fixture and browser run when they overlap.
+
 按顺序决策：
 
 1. **复用同区域 spec/helper**：优先组合 `tests/e2e/helpers/**`、全局 mock fleet 与同区 setup，不复制账号引导、DB reset、mobile boot、Tauri launch。

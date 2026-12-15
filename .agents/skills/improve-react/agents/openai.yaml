@@ -1,0 +1,5 @@
+interface:
+  display_name: "Improve React"
+  short_description: "Audit React Doctor findings and plan scoped repairs"
+policy:
+  allow_implicit_invocation: false

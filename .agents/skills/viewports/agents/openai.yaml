@@ -1,0 +1,3 @@
+interface:
+  display_name: "Viewports"
+  short_description: "Measure layout and text at viewport and pane boundaries"

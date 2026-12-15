@@ -1,0 +1,3 @@
+interface:
+  display_name: "Fixing Motion Performance"
+  short_description: "Review animation costs and reduced motion in Cognia"

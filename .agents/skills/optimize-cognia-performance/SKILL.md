@@ -23,6 +23,9 @@ path, and retain no performance claim that the evidence does not support.
   stable performance baseline.
 - Route Slardar collection, interpretation, cards, and delivery through
   `performance-daily-report`.
+- For a transition or scroll effect, use `fixing-motion-performance` to
+  inspect the rendering work and reduced-motion behavior. Keep the same
+  experiment and measurements.
 - Load `next-best-practices` before changing Next.js routes, images, fonts,
   client boundaries, bundling, or static-export behavior. Keep the main app's
   static export distinct from the server-mode `docs/` app.

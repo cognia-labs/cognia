@@ -19,6 +19,11 @@ Determine what's being shipped:
 
 Record the file list — it decides which auditors run.
 
+For UI behavior changes, check the applicable evidence from
+[UI verification](../../../docs/development/WORKFLOW.md#ui-verification).
+Reuse verified results and name untested hosts. Keep `improve-react` and
+`improve-ui` manual. Neither adds a preflight auditor or score gate.
+
 If the change has an evidence ledger (`docs/evidence/*.md`, from the
 `evidence-driven-dev` skill), include its path in every auditor's scope
 statement: its Risks and Verification obligations are claims the auditors

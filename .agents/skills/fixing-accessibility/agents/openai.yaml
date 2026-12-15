@@ -1,0 +1,3 @@
+interface:
+  display_name: "Fixing Accessibility"
+  short_description: "Check keyboard paths, labels, focus and feedback"
