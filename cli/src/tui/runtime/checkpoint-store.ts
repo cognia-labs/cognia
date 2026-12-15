@@ -140,6 +140,15 @@ export interface NotRestored {
   detail?: string
 }
 
+/**
+ * Whether the path's backup can still bring it back later: the path moved on
+ * (`changed`, `not-empty`) or the write failed. A missing backup or a path that
+ * was never snapshotted cannot, so keeping its checkpoint would recover nothing.
+ */
+export function canRetryRestore(entry: NotRestored): boolean {
+  return entry.reason === "changed" || entry.reason === "not-empty" || entry.reason === "failed"
+}
+
 /** What a files rewind did, one entry per path. */
 export interface RewindFilesReport {
   restored: string[]
@@ -175,6 +184,8 @@ export interface CheckpointStore {
   detachFrom(sessionId: string, userTurns: number): void
   /** Delete checkpoint `seq` and every later one, with their shadows. */
   dropFrom(sessionId: string, seq: number): void
+  /** Delete everything recorded for a session, open segment included (the session is gone). */
+  forget(sessionId: string): void
 }
 
 /** In-memory state for one open segment. */
@@ -507,6 +518,11 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     }
   }
 
+  function forget(sessionId: string): void {
+    open.delete(sessionId)
+    fs.removeTree(sessionDir(home, sessionId))
+  }
+
   return {
     openSegment,
     recordPreMutation,
@@ -516,6 +532,7 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     rewindFiles,
     detachFrom,
     dropFrom,
+    forget,
   }
 }
 
@@ -618,4 +635,98 @@ export const realCheckpointFs: CheckpointFs = {
   removeTree: (p) => nodeFs.rmSync(p, { recursive: true, force: true }),
   mkdirp: (p) => nodeFs.mkdirSync(p, { recursive: true }),
   listDir: (p) => walkFiles(p),
+}
+
+/**
+ * A {@link CheckpointFs} that keeps the store's own record (shadows and
+ * `meta.json` under `root`) in memory and reaches every other path, the
+ * workspace files a turn touches and a rewind restores, through `base`.
+ *
+ * `--no-session` uses it: `/rewind` still undoes a turn's file changes, but no
+ * shadow copy or prompt label is ever written under `~/.cognia`, and the whole
+ * record is gone with the process.
+ */
+export function createMemoryRootedCheckpointFs(
+  root: string,
+  base: CheckpointFs = realCheckpointFs
+): CheckpointFs {
+  const top = path.resolve(root)
+  const files = new Map<string, Uint8Array>()
+  const dirs = new Set<string>()
+  const owned = (p: string) => {
+    const abs = path.resolve(p)
+    return abs === top || abs.startsWith(top + path.sep)
+  }
+  const below = (dir: string) => {
+    const prefix = path.resolve(dir) + path.sep
+    return [...files.keys()].filter((file) => file.startsWith(prefix))
+  }
+  const addParents = (file: string) => {
+    for (let dir = path.dirname(file); owned(dir); dir = path.dirname(dir)) {
+      dirs.add(dir)
+      if (dir === top) break
+    }
+  }
+  const put = (p: string, bytes: Uint8Array) => {
+    const abs = path.resolve(p)
+    files.set(abs, bytes)
+    addParents(abs)
+  }
+  const kind = (p: string): PathKind => {
+    const abs = path.resolve(p)
+    if (files.has(abs)) return "file"
+    return dirs.has(abs) || below(abs).length > 0 ? "directory" : "absent"
+  }
+  return {
+    read: (p) => {
+      if (!owned(p)) return base.read(p)
+      const bytes = files.get(path.resolve(p))
+      return bytes ? Buffer.from(bytes).toString("utf8") : null
+    },
+    write: (p, d) => (owned(p) ? put(p, Buffer.from(d, "utf8")) : base.write(p, d)),
+    readBytes: (p) => {
+      if (!owned(p)) return base.readBytes ? base.readBytes(p) : null
+      const bytes = files.get(path.resolve(p))
+      return bytes ? Uint8Array.from(bytes) : null
+    },
+    writeBytes: (p, d) => {
+      if (owned(p)) put(p, Uint8Array.from(d))
+      else if (base.writeBytes) base.writeBytes(p, d)
+      else base.write(p, Buffer.from(d).toString("utf8"))
+    },
+    mode: (p) => (owned(p) ? null : (base.mode?.(p) ?? null)),
+    chmod: (p, mode) => {
+      if (!owned(p)) base.chmod?.(p, mode)
+    },
+    size: (p) => {
+      if (!owned(p)) return base.size?.(p) ?? null
+      return files.get(path.resolve(p))?.byteLength ?? null
+    },
+    isSymlink: (p) => (owned(p) ? false : (base.isSymlink?.(p) ?? false)),
+    kind: (p) => (owned(p) ? kind(p) : base.kind(p)),
+    remove: (p) => {
+      if (!owned(p)) return base.remove(p)
+      const abs = path.resolve(p)
+      if (files.delete(abs)) return "removed"
+      if (below(abs).length > 0) return "not-empty"
+      dirs.delete(abs)
+      return "removed"
+    },
+    removeTree: (p) => {
+      if (!owned(p)) return base.removeTree(p)
+      const abs = path.resolve(p)
+      files.delete(abs)
+      for (const file of below(abs)) files.delete(file)
+      for (const dir of [...dirs]) {
+        if (dir === abs || dir.startsWith(abs + path.sep)) dirs.delete(dir)
+      }
+    },
+    mkdirp: (p) => {
+      if (!owned(p)) return base.mkdirp(p)
+      const abs = path.resolve(p)
+      dirs.add(abs)
+      addParents(path.join(abs, "_"))
+    },
+    listDir: (p) => (owned(p) ? below(p) : base.listDir(p)),
+  }
 }

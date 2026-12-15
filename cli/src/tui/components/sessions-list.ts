@@ -86,6 +86,41 @@ export function titleFrom(content: string): string {
 }
 
 export function listSessions(home: string, deps: SessionsListDeps): SessionSummary[] {
+  const scan = scanSessions(home, deps)
+  for (;;) {
+    const step = scan.next()
+    if (step.done) return step.value
+  }
+}
+
+/** How long one slice of a background scan may hold the event loop. */
+const SCAN_SLICE_MS = 8
+
+/**
+ * `listSessions` for a periodic refresh: the same scan, handing the event loop
+ * back every few milliseconds so keystrokes are not held behind a cold read of
+ * a long history. Rejects with the signal's reason once aborted.
+ */
+export async function listSessionsAsync(
+  home: string,
+  deps: SessionsListDeps,
+  signal?: AbortSignal
+): Promise<SessionSummary[]> {
+  const scan = scanSessions(home, deps)
+  let sliceStart = performance.now()
+  for (;;) {
+    signal?.throwIfAborted()
+    const step = scan.next()
+    if (step.done) return step.value
+    if (performance.now() - sliceStart >= SCAN_SLICE_MS) {
+      await new Promise<void>((resume) => setImmediate(resume))
+      sliceStart = performance.now()
+    }
+  }
+}
+
+/** The scan behind both listings; yields before each transcript it reads. */
+function* scanSessions(home: string, deps: SessionsListDeps): Generator<void, SessionSummary[]> {
   const dir = path.join(home, SESSIONS_DIR)
   let files: string[]
   try {
@@ -102,6 +137,7 @@ export function listSessions(home: string, deps: SessionsListDeps): SessionSumma
   }
   for (const file of files) {
     if (!file.endsWith(".jsonl")) continue
+    yield
     let sessionId: string
     let revision: string | undefined
     // Stream the entries — the summary needs only first-user/count/last-ts, so

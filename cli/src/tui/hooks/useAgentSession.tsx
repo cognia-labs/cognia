@@ -33,13 +33,19 @@ import { readToolApprovals } from "../../agent/tool-approvals"
 import { approvalKey, commandIsAutoApprovable } from "../../agent/command-approval"
 import { resolveHome } from "../../config/load"
 import { resolveBackendModel, unlistedModeModel, withModeModel } from "../../config/active-model"
+import { incognitoBackendNotice } from "../runtime/incognito-notice"
 import { selectedModeModel } from "../../config/agent-mode"
 import { realTranscriptFs, type TranscriptFs } from "../../agent/transcript"
 import { SIDECAR_EVENT } from "../../runtime/protocol"
 import { cliSidecarTransport } from "../../runtime/shared-sidecar"
 import { createHookRunner, type HookRunner } from "../runtime/hook-runner"
 import { createCheckpointCapture, type CheckpointCapture } from "../runtime/checkpoint-capture"
-import { realCheckpointFs, type NotRestored } from "../runtime/checkpoint-store"
+import {
+  canRetryRestore,
+  createMemoryRootedCheckpointFs,
+  realCheckpointFs,
+  type NotRestored,
+} from "../runtime/checkpoint-store"
 import {
   conversationCuttable,
   cutConversation,
@@ -85,6 +91,10 @@ export type CreateSession = (params: {
   onToolHostStatus?: (snapshot: import("../../agent/tool-host/status").ToolHostSnapshot) => void
   /** Ask the built-in sidecar for pre-mutation file snapshots (`/rewind`). */
   fileCheckpoints?: boolean
+  /** Where the session keeps its transcript; the in-memory store under `--no-session`. */
+  transcriptFs?: TranscriptFs
+  /** Incognito (`--no-session`): nothing on disk; see `AgentSessionParams.incognito`. */
+  incognito?: boolean
 }) => AgentSession
 
 /** Summary of one partial `apply_patch` recovery snapshot held by the sidecar. */
@@ -242,6 +252,20 @@ const defaultCreateCheckpoints = (getSessionId: () => string): CheckpointCapture
   })
 
 /**
+ * `--no-session` checkpoint capture: `/rewind` still restores workspace files,
+ * but the shadows and the prompt-labelled `meta.json` stay in memory.
+ */
+const ephemeralCreateCheckpoints = (getSessionId: () => string): CheckpointCapture => {
+  const home = resolveHome(process.env, os.homedir())
+  return createCheckpointCapture({
+    home,
+    getSessionId,
+    fs: createMemoryRootedCheckpointFs(path.join(home, "checkpoints")),
+    now: () => Date.now(),
+  })
+}
+
+/**
  * The line shown when an unrecoverable fault forces the agent session to be torn
  * down and respawned. The transcript is untouched, so without this the next turn
  * silently starts from an empty history while the screen still shows the whole
@@ -259,7 +283,7 @@ const writtenSidecarLogs = new WeakSet<object>()
 
 export function useAgentSession({
   config,
-  dispatch,
+  dispatch: dispatchView,
   sessionId,
   mintId = mintSessionId,
   createSession = createAgentSession,
@@ -276,9 +300,11 @@ export function useAgentSession({
       backend: config.agentBackend,
       provider: config.provider,
     }),
+  ephemeral = false,
   transcriptFs = realTranscriptFs,
   flushPendingInput,
-  createCheckpoints = defaultCreateCheckpoints,
+  onSettled,
+  createCheckpoints = ephemeral ? ephemeralCreateCheckpoints : defaultCreateCheckpoints,
   resolveApprovedTools,
   appendMcpLog,
   capabilities,
@@ -309,10 +335,23 @@ export function useAgentSession({
   controlSession?: typeof sessionControl
   /** Build the settings.json hook runner (injected for tests). */
   createHooks?: () => HookRunner
+  /**
+   * `--no-session`: nothing about the conversation may reach disk. Every agent
+   * session this hook creates writes its transcript to `transcriptFs` (pass the
+   * transient store), `/rewind` keeps its shadows in memory, and the workspace
+   * capture records no run.
+   */
+  ephemeral?: boolean
   /** The session transcript store (`/rewind` and edit cut it). Real disk by default. */
   transcriptFs?: TranscriptFs
   /** Paint the accepted prompt before preprocessing or backend startup can block. */
   flushPendingInput?: () => Promise<void>
+  /**
+   * The turn boundary: the last queued send settled and the session is idle,
+   * whoever started the turn (a typed prompt, `/retry`, `/review`, a plan
+   * approval). App delivers the follow-ups queued during the turn here.
+   */
+  onSettled?: () => void
   /** Build the `/rewind` checkpoint capture (injected for tests). */
   createCheckpoints?: (getSessionId: () => string) => CheckpointCapture
   /** Resolve the persisted "Allow always" tool names to seed the live
@@ -323,6 +362,22 @@ export function useAgentSession({
    * a home-scoped rotating file writer; injected in tests to stay off-disk. */
   appendMcpLog?: McpLogFileWriter
 }): AgentSessionApi {
+  // Every RESET replaces the conversation on screen (/clear, /resume, /cd, a
+  // provider switch, a rewind cut). Work queued for, or still finishing on, the
+  // replaced conversation is fenced by this epoch so it never lands in the new
+  // one: a queued send is dropped, a finishing turn's actions are discarded.
+  const conversationEpochRef = useRef(0)
+  const dispatch = useCallback(
+    (action: TuiAction) => {
+      if (action.type === "RESET") conversationEpochRef.current += 1
+      dispatchView(action)
+    },
+    [dispatchView]
+  )
+  const onSettledRef = useRef(onSettled)
+  useEffect(() => {
+    onSettledRef.current = onSettled
+  }, [onSettled])
   const configRef = useRef(config)
   // Keep the latest config available to the async callbacks below without
   // reading/writing the ref during render (react-hooks/refs).
@@ -340,6 +395,21 @@ export function useAgentSession({
         }),
       })
   }, [config.locale, config.provider, unlisted, dispatch])
+  // Incognito keeps Cognia's own records off disk, but an external agent keeps
+  // its own sessions wherever it always does: say so when the chat starts and
+  // whenever `/backend` switches to one.
+  const incognitoNotice = useMemo(
+    () =>
+      incognitoBackendNotice(
+        { agentBackend: config.agentBackend, locale: config.locale },
+        ephemeral
+      ),
+    [config.agentBackend, config.locale, ephemeral]
+  )
+  useEffect(() => {
+    if (incognitoNotice)
+      dispatch({ type: "NOTICE", message: incognitoNotice, severity: "warn", toast: true })
+  }, [incognitoNotice, dispatch])
   // The live app session id, mirrored into a ref so `ensureSession` binds the
   // lazily-created session to it (and tracks `/clear`/`/resume` id changes)
   // without recreating the callback on every id change.
@@ -614,7 +684,12 @@ export function useAgentSession({
   )
   // `/rewind` checkpoint capture — reads the live session id lazily so it tracks
   // /clear and /resume without being rebuilt.
-  const getSessionId = useCallback(() => sessionRef.current?.sessionId ?? "", [])
+  // Falls back to the bound id: a model or mode switch leaves nothing live until
+  // the next turn, and the session's checkpoints must stay listable meanwhile.
+  const getSessionId = useCallback(
+    () => sessionRef.current?.sessionId ?? sessionIdRef.current ?? "",
+    []
+  )
   const checkpoint = useMemo(
     // getSessionId is invoked lazily by the checkpoint controller (on capture /
     // restore), never during render, so reading the ref here is safe.
@@ -737,11 +812,12 @@ export function useAgentSession({
         createSession({
           config: configRef.current,
           ...(sessionId ? { sessionId } : {}),
+          ...(ephemeral ? { transcriptFs, incognito: true } : {}),
           onResolvedExecutionSpec: captureExecutionSpec,
           fileCheckpoints: true,
         })
       ),
-    [attachSessionUi, captureExecutionSpec, createSession]
+    [attachSessionUi, captureExecutionSpec, createSession, ephemeral, transcriptFs]
   )
 
   const ensureSession = useCallback((): AgentSession => {
@@ -845,11 +921,12 @@ export function useAgentSession({
           config: { ...configRef.current, pluginTools: true },
           sessionId: `workflow:${workflowId}`,
           sessionKind: "workflow-editor",
+          ...(ephemeral ? { transcriptFs, incognito: true } : {}),
         })
       }
       return copilotRef.current
     },
-    [createSession]
+    [createSession, ephemeral, transcriptFs]
   )
 
   const dropCopilotSession = useCallback(
@@ -890,6 +967,13 @@ export function useAgentSession({
     async (prompt: string, preparePrompt?: () => Promise<string>) => {
       const controller = new AbortController()
       let copilotTarget: string | null
+      // The turn belongs to the conversation it started in. Once a RESET
+      // replaces that conversation, nothing the turn still reports (its commit,
+      // usage, abort or error) may land in the new one.
+      let turnEpoch = conversationEpochRef.current
+      const turnDispatch = (action: TuiAction) => {
+        if (conversationEpochRef.current === turnEpoch) dispatch(action)
+      }
       // Creating the session can throw BEFORE the turn engine's own try/catch —
       // e.g. an unknown `--backend` id, which used to swallow the prompt whole
       // and leave the composer looking like nothing happened.
@@ -899,6 +983,7 @@ export function useAgentSession({
         // session owns the transcript, even if a send arrived during teardown.
         while (cwdChangeRef.current) await cwdChangeRef.current
         if (closingRef.current) return null
+        turnEpoch = conversationEpochRef.current
         abortRef.current = controller
         copilotTarget = copilotTargetRef.current
         // Where this turn starts in the persisted conversation, for /rewind and
@@ -918,12 +1003,12 @@ export function useAgentSession({
       } catch (err) {
         if (abortRef.current === controller) abortRef.current = null
         if (controller.signal.aborted) {
-          dispatch({ type: "TURN_ABORTED" })
+          turnDispatch({ type: "TURN_ABORTED" })
           return null
         }
         const message = err instanceof Error ? err.message : String(err)
         const classified = classifyError({ message })
-        dispatch({
+        turnDispatch({
           type: "TURN_ERROR",
           message,
           title: classified.title,
@@ -949,7 +1034,7 @@ export function useAgentSession({
         session,
         turnStarted: true,
         prompt,
-        dispatch,
+        dispatch: turnDispatch,
         gate: gate.responder,
         // The tool host holds this before authorizing anything, so a call that
         // needs no approval does not run while the user is answering a question
@@ -971,7 +1056,7 @@ export function useAgentSession({
                 turnId: mintTurnId(runId, 0),
                 surface: "cli-tui",
               },
-              persist: true,
+              persist: !ephemeral,
               unavailableReason: cliWorkspaceCaptureUnavailableReason(turnConfig, backendId),
             },
             {
@@ -1007,9 +1092,11 @@ export function useAgentSession({
               : t("workspaceCaptureUnavailable", {
                   reason: t(`workspaceCaptureReasons.${receipt.reason}`),
                 }),
-            ...(receipt.available
-              ? {}
-              : { compactMessage: t(`workspaceCaptureReasons.${receipt.reason}`) }),
+            // A narrow terminal gets one short line, so the receipt's run id and
+            // workspace path do not push the reply itself off the screen.
+            compactMessage: receipt.available
+              ? t("workspaceCaptureAvailableCompact")
+              : t(`workspaceCaptureReasons.${receipt.reason}`),
           })
           if (
             !receipt.available &&
@@ -1023,6 +1110,7 @@ export function useAgentSession({
                 runId: receipt.runId,
                 workspaceRoot: receipt.workspaceRoot,
               }),
+              compactMessage: t("workspaceCaptureRecoveryHintCompact"),
             })
         },
         // Interactive turns impose NO wall-clock cap. A live agentic turn can
@@ -1080,7 +1168,7 @@ export function useAgentSession({
           // the transcript above still shows the whole conversation. Say so, in a
           // permanent cell — a toast scrolls away and the user would keep asking
           // follow-ups the agent can no longer see.
-          dispatch({ type: "NOTICE", message: sessionRestartNotice(configRef.current) })
+          turnDispatch({ type: "NOTICE", message: sessionRestartNotice(configRef.current) })
           if (copilotTarget) await dropCopilotSession()
           else await dropSession()
         }
@@ -1101,6 +1189,7 @@ export function useAgentSession({
       closeOwnedSession,
       hookRunner,
       checkpoint,
+      ephemeral,
       transcriptFs,
       flushPendingInput,
       onLog,
@@ -1116,13 +1205,20 @@ export function useAgentSession({
     (prompt: string, preparePrompt?: () => Promise<string>) => {
       if (closingRef.current) return Promise.resolve(null)
       sendInFlightCountRef.current += 1
+      // A send queued behind a running turn was meant for the conversation on
+      // screen now. If /clear, /resume, /cd or a cut replaces it first, the
+      // send is dropped (resolves null, as an unsent turn) instead of running
+      // in whatever conversation is current when its turn comes.
+      const epoch = conversationEpochRef.current
       const chained =
         sendInFlightCountRef.current === 1
           ? // Idle: call `sendInner` directly so TURN_START still dispatches
             // synchronously in this tick, exactly as an unchained send did.
             sendInner(prompt, preparePrompt)
           : sendChainRef.current.then(() =>
-              closingRef.current ? null : sendInner(prompt, preparePrompt)
+              closingRef.current || conversationEpochRef.current !== epoch
+                ? null
+                : sendInner(prompt, preparePrompt)
             )
       // A failed turn must not wedge every send chained behind it.
       sendChainRef.current = chained.catch(() => undefined)
@@ -1131,6 +1227,7 @@ export function useAgentSession({
         if (sendInFlightCountRef.current === 0) {
           const pending = pendingRuntimeEventsRef.current.splice(0)
           pending.forEach(dispatchRuntimeEnvelope)
+          if (!closingRef.current) onSettledRef.current?.()
         }
       })
     },
@@ -1686,10 +1783,15 @@ export function useAgentSession({
       }
       if (scope !== "files" && !cuttable(sid, cp.userTurns)) return
       const report = scope === "conversation" ? undefined : checkpoint.store.rewindFiles(sid, seq)
-      if (scope === "both") checkpoint.store.dropFrom(sid, seq)
+      // The backups of a path that did not come back are the only copy of what
+      // it held at that turn. Keep them: the cut below detaches the checkpoints,
+      // so `/rewind files` can still restore them once the path is back.
+      const retained = report?.notRestored.some(canRetryRestore) === true
+      if (scope === "both" && !retained) checkpoint.store.dropFrom(sid, seq)
       if (scope !== "files" && !(await cutAt(sid, cp.userTurns, cells))) return
       notice(t(`rewound.${scope}`, { seq, label: cp.label }))
       if (report) reportNotRestored(report.notRestored)
+      if (retained) notice(t("backupsKept", { seq }))
     },
     [checkpoint, cutAt, cuttable, dispatch, reportNotRestored]
   )

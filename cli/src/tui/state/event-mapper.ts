@@ -625,7 +625,7 @@ export function createAttachedProjection(dispatch: (action: TuiAction) => void) 
   let sessionId = ""
   let turnId: string | undefined
   let active = false
-  let finish: (() => void) | undefined
+  let finish: ((action: TuiAction | undefined) => void) | undefined
   let currentAction: string | undefined
   let optimisticPrompt: string | undefined
   let lastSettled: string | undefined
@@ -656,7 +656,7 @@ export function createAttachedProjection(dispatch: (action: TuiAction) => void) 
     active = false
     currentAction = undefined
     optimisticPrompt = undefined
-    finish?.()
+    finish?.(action)
     finish = undefined
   }
   function start(id: string) {
@@ -694,12 +694,17 @@ export function createAttachedProjection(dispatch: (action: TuiAction) => void) 
     },
     resolve,
     end,
+    /**
+     * Show the sent prompt as a running turn. Resolves with the action that
+     * ended it (`TURN_COMMIT`, `TURN_ABORTED`, `TURN_ERROR`), or `undefined`
+     * when the attachment ended first — the same outcomes a local turn has.
+     */
     begin(actionId: string, prompt: string) {
       currentAction = actionId
       optimisticPrompt = prompt
       active = true
       dispatch({ type: "TURN_START", prompt })
-      return new Promise<void>((done) => {
+      return new Promise<TuiAction | undefined>((done) => {
         finish = done
       })
     },

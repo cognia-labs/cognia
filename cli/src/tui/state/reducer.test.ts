@@ -8,6 +8,7 @@ import type { RunAndCaptureResult } from "@/lib/ai/agent/execution/capture-types
 
 import { createInitialState } from "./initial"
 import { tuiReducer } from "./reducer"
+import { bufferFromText, bufferText } from "../input/buffer"
 import { captureEventToActions } from "./event-mapper"
 import { externalCapabilities } from "../runtime/backend-capabilities"
 import { searchCells } from "../format/scrollback-search"
@@ -2647,7 +2648,7 @@ describe("tuiReducer", () => {
     expect(s.input.history.entries[s.input.history.entries.length - 1]).toBe("e109")
   })
 
-  it("INPUT_SUBMIT queues the live draft with pastes expanded, records history and clears", () => {
+  it("INPUT_SUBMIT queues the live draft with pastes expanded and clears, leaving history to the receiver", () => {
     let s = reduce(
       base(),
       { type: "INPUT_ADD_PASTE", id: "[Pasted #1]", text: "line one\nline two" },
@@ -2655,7 +2656,8 @@ describe("tuiReducer", () => {
       { type: "INPUT_SUBMIT" }
     )
     expect(s.input.submissions).toEqual([{ seq: 1, text: "see line one\nline two" }])
-    expect(s.input.history.entries).toEqual(["see line one\nline two"])
+    // Recorded only once the receiver took it as chat (T23).
+    expect(s.input.history.entries).toEqual([])
     expect(s.input.buffer.lines).toEqual([""])
     // A blank draft queues nothing.
     expect(reduce(s, { type: "INPUT_SUBMIT" })).toBe(s)
@@ -2694,6 +2696,67 @@ describe("tuiReducer", () => {
       { type: "INPUT_SUBMIT" }
     )
     expect(s.input.submissions).toEqual([{ seq: 3, text: "c" }])
+  })
+
+  it("INPUT_HISTORY_RECORD adds a delivered line to the ring and keeps the live draft (T23)", () => {
+    let s = reduce(
+      base(),
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "typed after submit" } },
+      { type: "INPUT_HISTORY_RECORD", entry: "sent" }
+    )
+    expect(s.input.history.entries).toEqual(["sent"])
+    expect(s.input.buffer.lines).toEqual(["typed after submit"])
+    expect(reduce(s, { type: "INPUT_HISTORY_RECORD", entry: "  " })).toBe(s)
+    s = reduce(s, { type: "INPUT_HISTORY_RECORD", entry: "sent" })
+    expect(s.input.history.entries).toEqual(["sent"])
+  })
+
+  it.each([999, 1000, 1001])(
+    "keeps the image reference of a %i-character draft for history recall (T21)",
+    (length) => {
+      const prose = "x".repeat(length - "[Image 1] [Image 2]".length - 1)
+      const s = reduce(
+        base(),
+        { type: "INPUT_ADD_PASTE", id: "[Image 1]", text: '@"/tmp/a.png"' },
+        { type: "INPUT_ADD_PASTE", id: "[Image 2]", text: '@"/tmp/b c.png"' },
+        { type: "INPUT_EDIT", edit: { op: "insert", text: `${prose} [Image 1] [Image 2]` } },
+        { type: "INPUT_SUBMIT" }
+      )
+      const sent = s.input.submissions![0]!.text
+      expect(sent).toBe(`${prose} @"/tmp/a.png" @"/tmp/b c.png"`)
+      // The ring records what was sent, so ↑ restores both attachments rather
+      // than a bare `[Image 1]` whose paste map is gone.
+      const recorded = reduce(s, { type: "INPUT_HISTORY_RECORD", entry: sent })
+      expect(recorded.input.history.entries).toEqual([sent])
+    }
+  )
+
+  it("keeps the draft in the composer when /images is typed in front of it (T24)", () => {
+    const s = reduce(
+      base(),
+      { type: "INPUT_ADD_PASTE", id: "[Image 1]", text: '@"/tmp/a.png"' },
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "/images compare [Image 1]" } },
+      { type: "INPUT_SUBMIT" }
+    )
+    expect(s.input.submissions).toEqual([{ seq: 1, text: "/images" }])
+    expect(s.input.buffer.lines).toEqual(["compare [Image 1]"])
+    expect(s.input.pastes).toEqual({ "[Image 1]": '@"/tmp/a.png"' })
+    // A bare `/images` still runs and leaves an empty composer.
+    const bare = reduce(
+      base(),
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "/attachments" } },
+      { type: "INPUT_SUBMIT" }
+    )
+    expect(bare.input.submissions).toEqual([{ seq: 1, text: "/attachments" }])
+    expect(bare.input.buffer.lines).toEqual([""])
+    // Other commands keep the old behaviour.
+    const other = reduce(
+      base(),
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "/imagesx keep" } },
+      { type: "INPUT_SUBMIT" }
+    )
+    expect(other.input.submissions).toEqual([{ seq: 1, text: "/imagesx keep" }])
+    expect(other.input.buffer.lines).toEqual([""])
   })
 
   it("CTRL_C records the timestamp and EXIT flips the exit flag", () => {
@@ -3267,6 +3330,51 @@ describe("tuiReducer — btw steer queue", () => {
   it("STEER_CLEAR on an empty queue is a no-op (same reference)", () => {
     const s = base()
     expect(reduce(s, { type: "STEER_CLEAR" })).toBe(s)
+  })
+
+  it("STEER_RECALL moves one queued message into the empty composer (G01)", () => {
+    const s = reduce(
+      base(),
+      { type: "STEER_ENQUEUE", text: "first" },
+      { type: "STEER_ENQUEUE", text: "second" },
+      { type: "STEER_RECALL", index: 0 }
+    )
+    expect(s.steerQueue).toEqual(["second"])
+    expect(bufferText(s.input.buffer)).toBe("first")
+    // The draft it replaced is one undo step away.
+    expect(bufferText(reduce(s, { type: "INPUT_UNDO" }).input.buffer)).toBe("")
+  })
+
+  it("STEER_RECALL puts the message ahead of a draft and compacts its image refs (G01)", () => {
+    let s = reduce(base(), { type: "INPUT_SET", buffer: bufferFromText("half typed") })
+    s = reduce(
+      s,
+      { type: "STEER_ENQUEUE", text: "look at @/tmp/shot.png" },
+      { type: "STEER_RECALL", index: 0 }
+    )
+    expect(s.steerQueue).toEqual([])
+    expect(bufferText(s.input.buffer)).toBe("look at [Image 1]\nhalf typed")
+    expect(s.input.pastes["[Image 1]"]).toBe("@/tmp/shot.png")
+  })
+
+  it("STEER_RECALL and STEER_REMOVE ignore an index outside the queue (G01)", () => {
+    const s = reduce(base(), { type: "STEER_ENQUEUE", text: "only" })
+    expect(reduce(s, { type: "STEER_RECALL", index: 1 })).toBe(s)
+    expect(reduce(s, { type: "STEER_RECALL", index: -1 })).toBe(s)
+    expect(reduce(s, { type: "STEER_REMOVE", index: 3 })).toBe(s)
+  })
+
+  it("STEER_REMOVE deletes one message and leaves the composer alone (G01)", () => {
+    let s = reduce(base(), { type: "INPUT_SET", buffer: bufferFromText("draft") })
+    s = reduce(
+      s,
+      { type: "STEER_ENQUEUE", text: "a" },
+      { type: "STEER_ENQUEUE", text: "b" },
+      { type: "STEER_ENQUEUE", text: "c" },
+      { type: "STEER_REMOVE", index: 1 }
+    )
+    expect(s.steerQueue).toEqual(["a", "c"])
+    expect(bufferText(s.input.buffer)).toBe("draft")
   })
 })
 

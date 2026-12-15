@@ -61,8 +61,10 @@ export interface BottomRegionProps {
   /** Hit-test state for clicks on the running-agents tree (App mouse handler). */
   agentTreeRef: React.MutableRefObject<AgentTreeHit | null>
   // Input (composer)
-  handleSubmit: (text: string) => void
+  handleSubmit: (text: string) => boolean | void
   handleHistoryPush: (entry: string) => void
+  /** ↑ in an empty composer recalls the newest queued message (`useSteerQueue.recall`). */
+  recallQueued: () => boolean
   listDir?: ListDir
   mentionProviders: MentionProviders
   keybindings: ReturnType<typeof resolveKeybindings>
@@ -109,6 +111,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
     agentTreeRef,
     handleSubmit,
     handleHistoryPush,
+    recallQueued,
     listDir,
     mentionProviders,
     keybindings,
@@ -239,6 +242,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
             dispatch={dispatch}
             onSubmit={handleSubmit}
             onHistoryPush={handleHistoryPush}
+            onRecallQueued={recallQueued}
             // Inert while a backtrack-to-edit selection is active (App owns ↑/↓/
             // Enter then); otherwise stays active even during a turn so a `btw`
             // steer can be typed mid-stream (`handleSubmit` queues it).

@@ -36,7 +36,6 @@ const cursor = (find: { query: string } | null = null): TranscriptCursor =>
     matchCount: 0,
     matchIndex: 0,
     state: { focusedCellId: null, find },
-    reportCellHeight: jest.fn(),
   }) as unknown as TranscriptCursor
 
 const mentionProviders = {
@@ -73,6 +72,7 @@ function baseProps(over: Partial<BottomRegionProps> = {}): BottomRegionProps {
     agentComplete: null,
     handleSubmit: jest.fn(),
     handleHistoryPush: jest.fn(),
+    recallQueued: () => false,
     listDir: undefined,
     mentionProviders,
     keybindings: resolveKeybindings(undefined),

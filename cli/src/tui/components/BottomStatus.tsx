@@ -20,6 +20,7 @@ import { Spinner } from "./Spinner"
 import { animationClock } from "../render/animation-clock"
 import { useScreenReader } from "../render/context"
 import { useTheme } from "../theme/context"
+import { useCliTranslations } from "../i18n"
 import { truncateToWidth } from "../markdown/width"
 import { formatElapsed } from "../format/usage"
 import { runningToolLines } from "../format/tools"
@@ -138,6 +139,7 @@ function BottomStatusImpl({
   suppressAgentTree?: boolean
 }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiCommon")
   const screenReader = useScreenReader()
   const busy = turnStatus !== "idle"
   const streaming = turnStatus === "streaming"
@@ -248,7 +250,7 @@ function BottomStatusImpl({
   if (steerQueue.length > 0)
     chips.push(
       <Text key="steer" color={theme.secondary}>
-        💬 queued ×{steerQueue.length}
+        {t("steer.chip", { count: steerQueue.length })}
       </Text>
     )
   if (copilot)
@@ -432,6 +434,15 @@ function BottomStatusImpl({
           {truncateToWidth(entry.replace(/\s+/g, " ").trim(), Math.max(8, columns - 4))}
         </Text>
       ))}
+      {steerQueue.length > 0 ? (
+        <Text color={theme.muted} dimColor>
+          {"    "}
+          {steerQueue.length > queuePreview.length
+            ? `+${steerQueue.length - queuePreview.length} · `
+            : ""}
+          {t("steer.hint")}
+        </Text>
+      ) : null}
 
       {backtrackArmed && !busy ? (
         <Text color={theme.muted} dimColor>

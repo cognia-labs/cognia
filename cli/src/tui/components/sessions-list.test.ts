@@ -10,6 +10,7 @@ import type { TranscriptEntry, TranscriptFs } from "../../agent/transcript"
 import {
   __resetSessionSummariesForTesting,
   listSessions,
+  listSessionsAsync,
   SUMMARY_INDEX_FILE,
 } from "./sessions-list"
 
@@ -169,5 +170,66 @@ describe("listSessions", () => {
     const out = listSessions("/home", { readdir: () => ["s.jsonl"], transcriptFs: fs })
     expect(out[0].title.endsWith("…")).toBe(true)
     expect(out[0].title.length).toBe(60)
+  })
+})
+
+describe("listSessionsAsync (B03)", () => {
+  function seedHome(count: number) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-async-"))
+    for (let i = 0; i < count; i++) {
+      appendTranscript(home, `s${i}`, { role: "user", content: `question ${i}` }, undefined, i + 1)
+    }
+    return home
+  }
+  const readdir = (dir: string) => fs.readdirSync(dir)
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    __resetSessionSummariesForTesting()
+  })
+
+  it("lists exactly what the synchronous scan lists", async () => {
+    const home = seedHome(5)
+    try {
+      const sync = listSessions(home, { readdir })
+      __resetSessionSummariesForTesting()
+      expect(await listSessionsAsync(home, { readdir })).toEqual(sync)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("hands the event loop back between slices of a long scan", async () => {
+    const home = seedHome(6)
+    try {
+      // Every transcript read "takes" longer than a slice.
+      let clock = 0
+      jest.spyOn(performance, "now").mockImplementation(() => (clock += 10))
+      let done = false
+      const scan = listSessionsAsync(home, { readdir }).then((rows) => {
+        done = true
+        return rows
+      })
+      let doneWhenOtherWorkRan: boolean | undefined
+      setImmediate(() => {
+        doneWhenOtherWorkRan = done
+      })
+      expect(await scan).toHaveLength(6)
+      // Other work (a keystroke) ran while the scan was still going.
+      expect(doneWhenOtherWorkRan).toBe(false)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("stops when the panel goes away", async () => {
+    const home = seedHome(3)
+    try {
+      const controller = new AbortController()
+      controller.abort()
+      await expect(listSessionsAsync(home, { readdir }, controller.signal)).rejects.toThrow()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
 })

@@ -12,6 +12,7 @@
  * `dispatch.ts`.
  */
 import { createCliTranslator } from "../i18n"
+import { ATTACHMENT_COMMANDS } from "../input/image-attachments"
 import { PERMISSION_MODES, resolveNotices } from "../../config/schema"
 import { deriveEffortSliderState } from "../../config/thinking"
 import { supportsFeature, unsupportedFeatureMessage } from "../runtime/backend-capabilities"
@@ -299,13 +300,21 @@ export const CORE_COMMANDS: CommandDescriptor[] = [
     },
   },
   {
-    name: "images",
-    aliases: ["attachments"],
+    name: ATTACHMENT_COMMANDS[0],
+    aliases: [...ATTACHMENT_COMMANDS.slice(1)],
     description: "manage pasted image attachments",
     category: "chat",
     // The overlay carries no rows — AttachmentsPanel derives them live from
     // `state.input` so removals and new pastes re-render the open panel.
     handler: () => ({ kind: "openOverlay", overlay: { kind: "attachments" } }),
+  },
+  {
+    name: "queue",
+    description: "view, edit or delete messages queued for the next turn",
+    category: "chat",
+    // Rows are read live from `state.steerQueue`, and every edit goes through
+    // `useSteerQueue` (which owns the queue), so the panel needs no payload.
+    handler: () => ({ kind: "openOverlay", overlay: { kind: "queuedMessages" } }),
   },
   {
     name: "tools",

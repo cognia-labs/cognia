@@ -18,7 +18,11 @@ import {
 import type { HookRunner } from "../runtime/hook-runner"
 import type { TuiAction } from "../state/types"
 import { createCheckpointCapture, type CheckpointCapture } from "../runtime/checkpoint-capture"
-import { realCheckpointFs, type RewindFilesReport } from "../runtime/checkpoint-store"
+import {
+  createCheckpointStore,
+  realCheckpointFs,
+  type RewindFilesReport,
+} from "../runtime/checkpoint-store"
 import type {
   AgentEventEnvelope,
   ResolvedAgentExecutionSpec,
@@ -656,6 +660,20 @@ describe("useAgentSession", () => {
       expect.objectContaining({ message: expect.stringContaining("Turn changes recorded") }),
       expect.objectContaining({ message: expect.stringContaining("Turn changes recorded") }),
     ])
+  })
+
+  it("gives the capture receipt a one-line form for narrow terminals (T31)", async () => {
+    const h = harness()
+    await act(async () => {
+      await h.api().send("hi")
+    })
+    const receipt = h.actions.find((action) => action.type === "NOTICE")
+    // The full receipt names the run and the workspace path; a 20-column
+    // terminal shows only the short form, so the reply above stays on screen.
+    expect(receipt).toMatchObject({
+      message: expect.stringContaining("workspace"),
+      compactMessage: "Turn changes recorded",
+    })
   })
 
   it("binds the lazily-created session to the app session id (so /export finds the transcript)", async () => {
@@ -2055,6 +2073,49 @@ describe("useAgentSession", () => {
     expect(readTranscript(scratchHome, "s-both").map((e) => e.content)).toEqual(["a"])
   })
 
+  it("rewind both keeps the later checkpoints' backups when a path did not come back (T09)", async () => {
+    const h = harness({ sessionId: "s-kept" })
+    appendTranscript(scratchHome, "s-kept", { role: "user", content: "a" })
+    appendTranscript(scratchHome, "s-kept", { role: "user", content: "c" })
+    h.rewindFiles.mockReturnValue({
+      restored: ["/w/ok.ts"],
+      notRestored: [{ absPath: "/w/user-edited.ts", reason: "changed" }],
+    })
+    await act(async () => {
+      await h.api().rewind(1, "both", [])
+    })
+    expect(h.dropFrom).not.toHaveBeenCalled()
+    // The cut detaches them, so `/rewind files 1` can still restore the path.
+    expect(h.detachFrom).toHaveBeenCalledWith("s-kept", 1)
+    expect(readTranscript(scratchHome, "s-kept").map((e) => e.content)).toEqual(["a"])
+    expect(h.actions).toContainEqual(
+      expect.objectContaining({
+        type: "NOTICE",
+        message: expect.stringContaining("/rewind files 1 restores them"),
+      })
+    )
+  })
+
+  it("rewind both still drops checkpoints whose missing paths no backup could restore (T09)", async () => {
+    const h = harness({ sessionId: "s-gone" })
+    appendTranscript(scratchHome, "s-gone", { role: "user", content: "a" })
+    appendTranscript(scratchHome, "s-gone", { role: "user", content: "c" })
+    h.rewindFiles.mockReturnValue({
+      restored: [],
+      notRestored: [
+        { absPath: "/w/huge.bin", reason: "too-large" },
+        { absPath: "/w/lost.ts", reason: "shadow-missing" },
+      ],
+    })
+    await act(async () => {
+      await h.api().rewind(1, "both", [])
+    })
+    expect(h.dropFrom).toHaveBeenCalledWith("s-gone", 1)
+    expect(h.actions).not.toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining("restores them") })
+    )
+  })
+
   it("rewind keeps a detached checkpoint to its files", async () => {
     const h = harness({ sessionId: "s" })
     ;(h.capture.list as jest.Mock).mockReturnValue([
@@ -2541,3 +2602,219 @@ it.each(["completed", "failed", "cancelled"] as const)(
     }
   }
 )
+
+describe("--no-session (ephemeral)", () => {
+  const previousHome = process.env.COGNIA_HOME
+  let home: string
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-ephemeral-"))
+    process.env.COGNIA_HOME = home
+    jest.mocked(openWorkerTurnCapture).mockClear()
+  })
+  afterEach(() => {
+    if (previousHome === undefined) delete process.env.COGNIA_HOME
+    else process.env.COGNIA_HOME = previousHome
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+
+  function filesUnder(dir: string): string[] {
+    if (!fs.existsSync(dir)) return []
+    return fs
+      .readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath, entry.name))
+  }
+
+  it("keeps the transcript, checkpoints and workspace capture off disk", async () => {
+    const transientFs = {
+      append: jest.fn(),
+      read: jest.fn(() => null),
+      mkdirp: jest.fn(),
+      write: jest.fn(),
+    }
+    const createParams: Array<Record<string, unknown>> = []
+    const create: CreateSession = jest.fn((params) => {
+      createParams.push(params as never)
+      return {
+        sessionId: "s_incognito",
+        send: jest.fn(async () => result()),
+        close: jest.fn(async () => {}),
+        isLive: () => false,
+      }
+    }) as unknown as CreateSession
+    const { result: hook, unmount } = renderHook(() =>
+      useAgentSession({
+        config,
+        dispatch: () => {},
+        sessionId: "s_incognito",
+        createSession: create,
+        subscribeSidecar: () => () => {},
+        appendMcpLog: jest.fn(),
+        createHooks: () => spyHookRunner(),
+        ephemeral: true,
+        transcriptFs: transientFs,
+      })
+    )
+    try {
+      await act(async () => {
+        await hook.current.send("INCOGNITO_MARKER prompt")
+      })
+      await act(async () => {
+        await hook.current.send("second INCOGNITO_MARKER")
+      })
+      expect(createParams).toHaveLength(1)
+      expect(createParams[0]!.transcriptFs).toBe(transientFs)
+      // The engine keeps its own native session in memory too (T02).
+      expect(createParams[0]!.incognito).toBe(true)
+      const captures = jest.mocked(openWorkerTurnCapture).mock.calls
+      expect(captures.length).toBeGreaterThan(0)
+      expect(captures.every(([request]) => request.persist === false)).toBe(true)
+      // The checkpoint record still exists for /rewind, only in memory.
+      expect(hook.current.listCheckpoints().map((cp) => cp.label)).toContain(
+        "INCOGNITO_MARKER prompt"
+      )
+      const leaked = filesUnder(home).filter((file) =>
+        fs.readFileSync(file, "utf8").includes("INCOGNITO_MARKER")
+      )
+      expect(leaked).toEqual([])
+      expect(filesUnder(path.join(home, "checkpoints"))).toEqual([])
+    } finally {
+      unmount()
+    }
+  })
+})
+
+describe("--no-session on an external agent", () => {
+  function notices(agentBackend: string | undefined, ephemeral: boolean, locale?: "zh-CN") {
+    const dispatched: TuiAction[] = []
+    const { unmount } = renderHook(() =>
+      useAgentSession({
+        config: { ...config, agentBackend, ...(locale ? { locale } : {}) } as typeof config,
+        dispatch: (action) => dispatched.push(action),
+        sessionId: "s_external",
+        createSession: (() => ({
+          sessionId: "s_external",
+          send: async () => result(),
+          close: async () => {},
+        })) as unknown as CreateSession,
+        subscribeSidecar: () => () => {},
+        appendMcpLog: jest.fn(),
+        createHooks: () => spyHookRunner(),
+        ephemeral,
+      })
+    )
+    unmount()
+    return dispatched.filter(
+      (action): action is Extract<TuiAction, { type: "NOTICE" }> =>
+        action.type === "NOTICE" && action.severity === "warn"
+    )
+  }
+
+  it("warns at start that the external agent keeps its own sessions (T02)", () => {
+    const [warning, ...rest] = notices("codex", true)
+    expect(rest).toEqual([])
+    expect(warning?.toast).toBe(true)
+    expect(warning?.message).toMatch(/Codex/)
+    expect(notices("codex", true, "zh-CN")[0]?.message).toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it("stays quiet for the built-in agent or a saved session", () => {
+    expect(notices(undefined, true)).toEqual([])
+    expect(notices("codex", false)).toEqual([])
+  })
+})
+
+describe("checkpoints on the real store", () => {
+  const previousHome = process.env.COGNIA_HOME
+  let home: string
+  beforeEach(() => {
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-checkpoints-")))
+    process.env.COGNIA_HOME = home
+  })
+  afterEach(() => {
+    if (previousHome === undefined) delete process.env.COGNIA_HOME
+    else process.env.COGNIA_HOME = previousHome
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+
+  function localAgent(extra: Partial<Parameters<typeof useAgentSession>[0]> = {}) {
+    const create = (({ sessionId }: { sessionId?: string }) => ({
+      sessionId: sessionId ?? "fixture",
+      send: async () => result(),
+      close: async () => {},
+    })) as unknown as CreateSession
+    return renderHook(() =>
+      useAgentSession({
+        config: { ...config, cwd: home },
+        sessionId: "fixture",
+        createSession: create,
+        dispatch: () => {},
+        subscribeSidecar: () => () => {},
+        appendMcpLog: jest.fn(),
+        createHooks: () => spyHookRunner(),
+        ...extra,
+      })
+    )
+  }
+
+  it("lists the bound session's checkpoints after a model switch left nothing live (T17)", async () => {
+    const hook = localAgent()
+    try {
+      await act(async () => {
+        await hook.result.current.send("task")
+      })
+      const before = hook.result.current.listCheckpoints()
+      expect(before.map((cp) => cp.label)).toEqual(["task"])
+      await act(async () => {
+        await hook.result.current.switchModel("other-model")
+      })
+      expect(hook.result.current.listCheckpoints()).toEqual(before)
+    } finally {
+      hook.unmount()
+    }
+  })
+
+  it("keeps the only backup of a file the user changed after a both-rewind (T09)", async () => {
+    const file = path.join(home, "file.txt")
+    fs.writeFileSync(file, "before")
+    const store = createCheckpointStore({ home, fs: realCheckpointFs })
+    store.openSegment("fixture")
+    store.recordPreMutation("fixture", file)
+    fs.writeFileSync(file, "after")
+    const cp = store.commitCheckpoint("fixture", { userTurns: 0, label: "task", ts: 1, seq: 0 })
+    fs.writeFileSync(file, "outside-change")
+    appendTranscript(home, "fixture", { role: "user", content: "task" })
+    const hook = localAgent()
+    try {
+      await act(async () => {
+        await hook.result.current.resume("fixture", [])
+      })
+      await act(async () => {
+        await hook.result.current.rewind(0, "both", [])
+      })
+      expect(fs.readFileSync(file, "utf8")).toBe("outside-change")
+      expect(fs.existsSync(cp.files[0]!.shadowPath!)).toBe(true)
+      // Once the user puts the file back as that turn left it, the backup restores it.
+      fs.writeFileSync(file, "after")
+      await act(async () => {
+        await hook.result.current.rewind(0, "files", [])
+      })
+      expect(fs.readFileSync(file, "utf8")).toBe("before")
+    } finally {
+      hook.unmount()
+    }
+  })
+
+  it("reports the turn boundary once the last queued send settles", async () => {
+    const onSettled = jest.fn()
+    const hook = localAgent({ onSettled })
+    try {
+      await act(async () => {
+        await Promise.all([hook.result.current.send("one"), hook.result.current.send("two")])
+      })
+      expect(onSettled).toHaveBeenCalledTimes(1)
+    } finally {
+      hook.unmount()
+    }
+  })
+})

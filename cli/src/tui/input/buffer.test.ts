@@ -315,4 +315,19 @@ describe("line kills", () => {
     b = applyInputEdit(b, { op: "insert", text: "new " })
     expect(bufferText(b)).toBe("hello new world")
   })
+  it("a separated insert keeps one space between it and a word on either side", () => {
+    const ref = { op: "insert" as const, text: "@./a.txt", separate: true }
+    // Glued to a word on the left and on the right.
+    const mid = applyInputEdit(buf(["seeafter"], 0, 3), ref)
+    expect(mid).toEqual({ lines: ["see @./a.txt after"], cursorRow: 0, cursorCol: 13 })
+    // Already spaced, at the edges, and on an empty line: nothing added.
+    expect(bufferText(applyInputEdit(buf(["see  after"], 0, 4), ref))).toBe("see @./a.txt after")
+    expect(bufferText(applyInputEdit(buf(["after"], 0, 0), ref))).toBe("@./a.txt after")
+    expect(bufferText(applyInputEdit(buf(["see"], 0, 3), ref))).toBe("see @./a.txt")
+    expect(bufferText(applyInputEdit(buf([""], 0, 0), ref))).toBe("@./a.txt")
+    // A plain insert still goes in exactly as given.
+    expect(bufferText(applyInputEdit(buf(["seeafter"], 0, 3), { op: "insert", text: "@x" }))).toBe(
+      "see@xafter"
+    )
+  })
 })

@@ -95,8 +95,8 @@ runtime with **`/layout`** (see [ADR-0052](../adr/0052-cli-tui-fixed-region-layo
 - **`fullscreen`** (default) takes over the terminal's *alternate screen buffer*
   (`tui/screen.ts`) and pins a **fixed banner** to the top and the **composer** to
   the bottom, with a dedicated **scroll viewport** in between (`ScrollView` +
-  `hooks/useScroll` + the pure `components/scroll-view-state`). History renders in
-  `live` mode (no `<Static>`); the view sticks to the bottom and re-pins on submit
+  `hooks/useScroll` + the pure `components/scroll-view-state`). History renders through
+  the virtualized transcript (no `<Static>`); the view sticks to the bottom and re-pins on submit
   / `/clear`. `PgUp` / `PgDn` page the viewport, the **mouse wheel** scrolls it by
   a few lines (SGR mouse tracking is enabled in fullscreen so the wheel no longer
   forges arrow keys the composer would eat as history), and a `↑ N more lines
@@ -124,9 +124,19 @@ resize correction and streamed appends do not move a reader who has scrolled up;
 click-to-expand stay on this renderer: they position from the block index, give
 every cell its own block while active, draw the focused cell behind an accent bar
 and show the current match's collapsed tool output expanded.
-`COGNIA_TUI_RENDERER=legacy` retains the former whole-transcript renderer for one
-compatibility release. `/transcript` opens the
+The former whole-transcript renderer and its `COGNIA_TUI_RENDERER=legacy`
+switch have been removed. `/transcript` opens the
 complete searchable/copyable transcript in either layout.
+
+### Messages typed while a turn runs
+
+A message sent while a turn (or a goal/loop run) is in flight steers the turn
+live when the backend supports `session.steer`; otherwise it is queued and sent
+at the next turn boundary as one `btw` prompt. Verdicts apply in typing order,
+and `/clear` or a session switch drops the queue. The queue shows above the
+composer. `↑` in an empty composer withdraws the newest queued message for
+editing, and `/queue` lists every queued message to edit (`Enter`), delete
+(`d`) or clear (`c`). `useSteerQueue` owns the queue; the reducer only mirrors it.
 
 Terminal chrome is measured in four tiers: full (100+ columns), abbreviated
 (60–99), compact (40–59), and tiny (below 40 columns or 12 rows). Tiny terminals
@@ -163,7 +173,15 @@ prompts, paths, or payloads.
   reconstructs the latest conversation, including saved interrupted tool calls,
   before dispatch. A missing or inconsistent predecessor stops resume. The
   transcript remains readable. Earlier CLI versions cannot resume v2 records
-  directly. Use `/export jsonl` for portable, expanded checkpoints.
+  directly.
+- **Portable export.** `/export jsonl` (or `/export json`, the same records as
+  one array) writes one record per saved row and the provider conversation
+  once: the last complete checkpoint is expanded in full as a v1 record, and
+  earlier records omit provider history that carries messages. The file grows
+  linearly with the conversation. A CLI that resumes the copy, including one
+  that cannot read v2 records, continues from that last checkpoint. Rewinding
+  into an earlier turn of the copy has no checkpoint to restore. `/export`
+  without a format writes Markdown with the message text only.
 - **Native input cursor.** Set `COGNIA_TUI_CURSOR=native` before starting the TUI
   for terminals that anchor IME composition to the hardware cursor. This mode
   reserves one terminal row. The default keeps the inline caret.

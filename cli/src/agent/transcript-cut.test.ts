@@ -1,4 +1,4 @@
-import { cutTranscript, planTranscriptCut } from "./transcript-cut"
+import { cutTranscript, forkTranscript, planTranscriptCut } from "./transcript-cut"
 import { readTranscript, type TranscriptEntry, type TranscriptFs } from "./transcript"
 
 const HOME = "/home/u/.cognia"
@@ -102,5 +102,57 @@ describe("cutTranscript", () => {
       reason: "native-entry-missing",
     })
     expect(files.get(path)).toBe(before)
+  })
+})
+
+describe("forkTranscript", () => {
+  const source = `${HOME}/sessions/s.jsonl`
+  const target = `${HOME}/sessions/f.jsonl`
+  const lines = (entries: TranscriptEntry[]) =>
+    entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n"
+
+  it("copies every turn and forks the native session after the last reply", () => {
+    const before = lines([
+      user("Q1", 1),
+      reply("A1", 2, native("entry-1")),
+      user("Q2", 3),
+      reply("A2", 4, native("entry-2")),
+    ])
+    const { fsx, files } = memFs({ [source]: before })
+    expect(forkTranscript(HOME, "s", "f", fsx)).toEqual({ ok: true, entries: 4 })
+    const forked = readTranscript(HOME, "f", fsx, "stored")
+    expect(forked.map((entry) => entry.content)).toEqual(["Q1", "A1", "Q2", "A2"])
+    // The fork continues from a fork of the native session, never the source's own.
+    expect(forked[3]!.meta?.runtimeHistory).toMatchObject({
+      sdkSessionId: "sdk-a",
+      resumeAt: "entry-2",
+    })
+    expect(files.get(source)).toBe(before)
+  })
+
+  it("keeps an AI SDK provider snapshot exactly as the source saved it", () => {
+    const snapshot = { version: 1, runtime: "ai-sdk", messages: [{ role: "user", content: "Q1" }] }
+    const { fsx } = memFs({ [source]: lines([user("Q1", 1), reply("A1", 2, snapshot)]) })
+    expect(forkTranscript(HOME, "s", "f", fsx).ok).toBe(true)
+    expect(readTranscript(HOME, "f", fsx, "stored")[1]!.meta?.runtimeHistory).toEqual(snapshot)
+  })
+
+  it("refuses a native reply that never said where it ended, writing nothing", () => {
+    const { fsx, files } = memFs({ [source]: lines([user("Q1", 1), reply("A1", 2, native())]) })
+    expect(forkTranscript(HOME, "s", "f", fsx)).toEqual({
+      ok: false,
+      reason: "native-entry-missing",
+    })
+    expect(files.has(target)).toBe(false)
+  })
+
+  it("refuses an empty source and an existing target", () => {
+    expect(forkTranscript(HOME, "s", "f", memFs().fsx)).toEqual({ ok: false, reason: "empty" })
+    const { fsx, files } = memFs({
+      [source]: lines([user("Q1", 1)]),
+      [target]: lines([user("other", 1)]),
+    })
+    expect(forkTranscript(HOME, "s", "f", fsx)).toEqual({ ok: false, reason: "exists" })
+    expect(files.get(target)).toBe(lines([user("other", 1)]))
   })
 })

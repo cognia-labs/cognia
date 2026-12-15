@@ -75,14 +75,18 @@ flowchart LR
 
 TUI 有两种布局模型,由 `config.layout` 选择,并可经 **`/layout`** 运行时切换 (见 [ADR-0052](../adr/0052-cli-tui-fixed-region-layout)):
 
-- **`fullscreen`**(默认)接管终端的*备用屏幕缓冲区*(`tui/screen.ts`),把**固定 banner** 钉顶、**输入框**钉底,中间是专属**滚动视口**(`ScrollView` +`hooks/useScroll` + 纯模块 `components/scroll-view-state`)。历史以 `live` 模式渲染 (无 `<Static>`);视口默认吸底,并在提交 / `/clear` 时重新吸底。`PgUp` / `PgDn` 翻页,**鼠标滚轮**按行滚动(全屏启用 SGR 鼠标追踪,使滚轮不再被伪造成方向键而被输入框当成历史切换),上滚时显示 `↑ N more lines below` 提示。固定 banner 因常驻而承载一行实时状态(模式 · 上下文 · 会话 token)。
+- **`fullscreen`**(默认)接管终端的*备用屏幕缓冲区*(`tui/screen.ts`),把**固定 banner** 钉顶、**输入框**钉底,中间是专属**滚动视口**(`ScrollView` +`hooks/useScroll` + 纯模块 `components/scroll-view-state`)。历史经虚拟化 transcript 渲染(无 `<Static>`);视口默认吸底,并在提交 / `/clear` 时重新吸底。`PgUp` / `PgDn` 翻页,**鼠标滚轮**按行滚动(全屏启用 SGR 鼠标追踪,使滚轮不再被伪造成方向键而被输入框当成历史切换),上滚时显示 `↑ N more lines below` 提示。固定 banner 因常驻而承载一行实时状态(模式 · 上下文 · 会话 token)。
 - **`scrollback`** 保留历史模型:已提交单元格经 Ink `<Static>` 一次性写入终端**原生 scrollback**,banner 是 scrollback 第一行(会滚走),活动帧(输入框 + 页脚) 位于其下。保留原生滚动 / 选中 / 复制。
 
 `tui/layout-mode.resolveLayoutMode` 是纯闸门:当终端无法支持全屏时(非 TTY 的 stdout/stdin——CI、管道,或 `TERM=dumb`)强制 `scrollback`,使默认在任何环境都安全。`COGNIA_LAYOUT` 可按次覆盖。取舍(全屏放弃原生 scrollback)与解决滚轮/历史冲突的 SGR 鼠标滚轮滚动记录在 ADR-0052。
 
 ### 虚拟化 transcript 与自适应终端预算
 
-`fullscreen` 现通过与宽度相关的 `TerminalBlock` 和前缀和 block index 渲染，只挂载可见 cell 以及上下各两个 viewport 的 overscan。viewport 以 cell id 与 cell 内行号锚定，因此 resize 校正和流式追加不会拉走已向上滚动的读者；`End` 或 `G` 会恢复 follow-tail。`COGNIA_TUI_RENDERER=legacy` 在一个兼容版本内保留旧 renderer。`/transcript` 在两种布局中都可打开完整、可搜索、可复制的记录。
+`fullscreen` 现通过与宽度相关的 `TerminalBlock` 和前缀和 block index 渲染，只挂载可见 cell 以及上下各两个 viewport 的 overscan。viewport 以 cell id 与 cell 内行号锚定，因此 resize 校正和流式追加不会拉走已向上滚动的读者；`End` 或 `G` 会恢复 follow-tail。旧的整段 transcript renderer 及其 `COGNIA_TUI_RENDERER=legacy` 开关已删除。`/transcript` 在两种布局中都可打开完整、可搜索、可复制的记录。
+
+### 回合进行中输入的消息
+
+回合(或 goal/loop 运行)进行中发送的消息，在后端支持 `session.steer` 时直接送达当前回合；否则进入队列，在下一个回合边界合并为一条 `btw` 提示发送。结果按输入顺序生效，`/clear` 或切换会话会丢弃队列。队列显示在输入框上方。输入框为空时按 `↑` 会把最新一条排队消息撤回到输入框编辑；`/queue` 列出全部排队消息，可编辑(`Enter`)、删除(`d`)或清空(`c`)。队列由 `useSteerQueue` 持有，reducer 只做镜像。
 
 终端 chrome 分成四档：完整（100 列及以上）、缩略（60–99）、紧凑（40–59），以及 tiny（低于 40 列或 12 行）。tiny 会移除非必要 banner/mascot 行，并把 viewport 让给 overlay，同时保留 permission/activity 状态与 composer 路径。native scrollback resize 重绘默认只回放最近 10,000 个渲染行，由 `render.terminalResizeReplayMaxRows` 控制；设为 `0` 可取消上限，但不会截断 session 数据。
 
@@ -99,7 +103,8 @@ canonical `content-part` envelope 可承载 sources、文件 metadata、A2UI sur
 ## 流式可靠性 —— 多轮上下文与空闲超时
 
 - **多轮对话。** 原生 SDK 使用会话 ID 恢复上下文。AI SDK 调度器在会话关闭前跨轮保留对话。
-- **重启和回退。** CLI 首次保存 AI SDK 回复时写入完整快照（v1）。同一提供商只追加消息时，后续记录保存新增消息和前序快照标识（v2）。已保存的内容发生修改、上下文压缩或提供商变更时，重新写入完整快照。恢复时会先重建对话，包括已保存的中断工具调用。若缺少前序快照或内容不匹配，CLI 会停止恢复，原始对话仍可阅读。旧版 CLI 无法直接恢复 v2 记录。需要兼容旧版时可用 `/export jsonl` 导出展开的快照。
+- **重启和回退。** CLI 首次保存 AI SDK 回复时写入完整快照（v1）。同一提供商只追加消息时，后续记录保存新增消息和前序快照标识（v2）。已保存的内容发生修改、上下文压缩或提供商变更时，重新写入完整快照。恢复时会先重建对话，包括已保存的中断工具调用。若缺少前序快照或内容不匹配，CLI 会停止恢复，原始对话仍可阅读。旧版 CLI 无法直接恢复 v2 记录。
+- **可移植导出。** `/export jsonl`（或 `/export json`，内容相同，写成一个数组）为每条已保存记录写一行，提供商对话只写一次：最后一个完整快照以 v1 记录完整展开，更早的记录省略带消息的提供商历史。文件大小随对话长度线性增长。恢复这份副本的 CLI（包括无法读取 v2 记录的版本）从最后一个快照继续。回退到副本中更早的轮次时，没有可恢复的快照。不带格式的 `/export` 写出只含消息文本的 Markdown。
 - **原生输入光标。** 如果终端按硬件光标定位输入法候选框，可在启动 TUI 前设置 `COGNIA_TUI_CURSOR=native`。这种模式会预留一行。默认沿用行内光标。
 - **Agentic 步数预算（手动 agent 循环）。** Anthropic 路径在 Claude Agent SDK 内部跑无界 agentic 循环；`ai-sdk` 路径直接驱动 `streamText`，到 `stopWhen` 步数上限即停——历史上是单段 16 步，导致任何需要更多工具调用的任务在非 Anthropic 提供商上**静默中途停止**。`dispatchAiSdk` 现采用 AI SDK 官方的_手动 agent 循环_：每段最多流式 16 步，当一段以 `finishReason === "tool-calls"`（撞段上限但模型仍想调工具）结束时**自动续跑**——以累积的对话重新流式，并**在段间压缩**以防长循环撑爆上下文窗口——直到模型自然停止或耗尽本轮预算。预算 `maxStepsBudget` = 显式 `maxTurns`（子代理 / `/goal`）▸ 可配置的 `aiSdkMaxSteps` ▸ `256`。耗尽预算时若仍在调工具，会追加一条可见的"再发一条消息可继续"提示，而非静默停止。通过 `config.json` 的 `aiSdkMaxSteps` 配置（默认 `256`）。
 - **空闲（读）看门狗。** 流式中途停滞——连接保持但提供商停止发送字节——本会一直挂到 5 分钟总时长上限。capture 循环（`lib/claude/run-and-capture.ts`）启动一个空闲计时器，每收到流事件即重置；静默超过 `streamIdleTimeoutMs` 后中断该轮并以**可恢复**错误结束，对话保持完整，下一条消息继续。看门狗仅在**首个**流事件**之后**才武装（慢冷启动由总时长上限兜底，非此项），并在该轮是合理等待而非停滞时**暂停**：等待用户权限提示或工具结果审查时，**以及工具执行期间**（长本地工具——如 90 秒构建——不是提供商停流）。一旦工具返回或权限/审查决策派发，立即重新武装。通过 `config.json` 的 `streamIdleTimeoutMs` 配置（默认 `60000`；`0` 禁用）。

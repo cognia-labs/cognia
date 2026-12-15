@@ -263,6 +263,7 @@ function InputImpl({
   dispatch,
   onSubmit,
   onHistoryPush,
+  onRecallQueued,
   disabled = false,
   focused = true,
   cwd,
@@ -290,10 +291,15 @@ function InputImpl({
 }: {
   input: InputState
   dispatch: (action: TuiAction) => void
-  onSubmit: (text: string) => void
+  /** Deliver a submitted line. Return `false` when it was not chat (a line a
+   * foreground `!command` read from stdin), so it stays out of history. */
+  onSubmit: (text: string) => boolean | void
   /** Persist a submitted line to durable history (in addition to the in-memory
    * ring the reducer keeps). Optional — tests omit it. */
   onHistoryPush?: (entry: string) => void
+  /** ↑ in an empty composer: withdraw the newest queued `btw` message into it
+   * for editing. Returns whether one was recalled; history browses otherwise. */
+  onRecallQueued?: () => boolean
   disabled?: boolean
   /** Sidebar focus hides the caret but keeps right-pane clicks available. */
   focused?: boolean
@@ -650,8 +656,11 @@ function InputImpl({
     const last = submissions[submissions.length - 1]!.seq
     dispatch({ type: "INPUT_SUBMISSIONS_DELIVERED", seq: last })
     for (const { text } of submissions) {
+      // The receiver decides whether the line is history: input typed into a
+      // foreground `!command` is not a chat message to recall or persist.
+      if (onSubmit(text) === false) continue
+      dispatch({ type: "INPUT_HISTORY_RECORD", entry: text })
       onHistoryPush?.(text)
-      onSubmit(text)
     }
     // Delivery is keyed on the queue alone; the callbacks are read fresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -724,8 +733,9 @@ function InputImpl({
           dispatch({ type: "INPUT_ADD_IMAGES", paths: dropped.images })
         }
         if (dropped.fileRefs.length > 0) {
-          const prefix = dropped.images.length > 0 ? " " : ""
-          editBuffer({ op: "insert", text: prefix + dropped.fileRefs.join(" ") })
+          // Separated against the live buffer (after any image labels above):
+          // an `@path` glued to a word is ordinary text to the sender (T15).
+          editBuffer({ op: "insert", text: dropped.fileRefs.join(" "), separate: true })
         }
         return
       }
@@ -955,6 +965,17 @@ function InputImpl({
         break
       case "history": {
         if (intent.dir === "down" && !inHistory(input.history)) break
+        // Queued messages come before history: they are not sent yet, so the
+        // newest one is the nearest thing to "the line I just typed".
+        if (
+          intent.dir === "up" &&
+          !inHistory(input.history) &&
+          text.trim() === "" &&
+          onRecallQueued?.()
+        ) {
+          setDismissed(null)
+          break
+        }
         const r = intent.dir === "up" ? historyUp(input.history, text) : historyDown(input.history)
         dispatch({ type: "INPUT_HISTORY", history: r.history })
         const recalled = collapseImageRefs(r.text, input.pastes)
@@ -1232,7 +1253,7 @@ function InputImpl({
 /**
  * Memoized so the composer doesn't re-render (and re-run slash/mention matching)
  * on every streaming delta while it sits idle below the transcript. The parent
- * must keep callback props (`onSubmit`, `onHistoryPush`, `onPopupOpenChange`,
- * `onToggleSkill`) reference-stable for the memo to skip — see App.tsx.
+ * must keep callback props (`onSubmit`, `onHistoryPush`, `onRecallQueued`,
+ * `onPopupOpenChange`, `onToggleSkill`) reference-stable for the memo to skip — see App.tsx.
  */
 export const Input = React.memo(InputImpl)

@@ -1,7 +1,6 @@
-import fs from "node:fs"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { sessionTranscriptPath } from "../../../agent/transcript"
+import { forkTranscript } from "../../../agent/transcript-cut"
 import { fsReader, resolveConfig } from "../../../config/load"
 import { isTrusted } from "../../../config/trusted-folders"
 import type { ResolvedConfig } from "../../../config/schema"
@@ -15,12 +14,18 @@ import { SessionSidebar, type SidebarControls } from "../SessionSidebar"
 import { titleFrom } from "../sessions-list"
 
 type Pane = {
-  /** Stable React key that never shifts when earlier panes close (P13). */
-  paneKey?: string
+  /**
+   * The pane's identity for its whole life: the React key, and the key of its
+   * owner, its session registration and the launch request. Positions shift
+   * when an earlier pane closes; this never does.
+   */
+  paneKey: string
   sessionId: string
   config: ResolvedConfig
   trusted: boolean
   replay?: boolean
+  /** A prompt to send once the replayed session has resumed (a launch prompt that followed it). */
+  launchPrompt?: string
 }
 
 type Owner = {
@@ -30,39 +35,51 @@ type Owner = {
 
 interface WorkspaceViewState {
   panes: Pane[]
-  selected: number
-  previous?: number
+  /** The paneKey of the pane that paints and receives keystrokes. */
+  selected: string
+  previous?: string
 }
+
+/** The launch pane's key: the `--continue`/`--resume`/prompt request belongs to it alone. */
+export const LAUNCH_PANE_KEY = "pane-0"
 
 /** A pane survives /clear and /resume, so its position is independent of the
  * current session id. Only the selected pane paints or receives keystrokes. */
-export function useSessionWorkspace(first: Pane, home: string, persistent: boolean) {
+export function useSessionWorkspace(
+  first: Omit<Pane, "paneKey">,
+  home: string,
+  persistent: boolean,
+  mintId: () => string
+) {
   const size = useTerminalSize()
   const seqRef = useRef(1)
   // Merge `panes` and `selected` into ONE state object so consecutive `open()`
-  // calls never suffer stale-closure index races (P13).
+  // calls never suffer stale-closure races (P13).
   const [view, setView] = useState<WorkspaceViewState>(() => ({
-    panes: [{ ...first, paneKey: first.paneKey ?? `pane-0` }],
-    selected: 0,
+    panes: [{ ...first, paneKey: LAUNCH_PANE_KEY }],
+    selected: LAUNCH_PANE_KEY,
   }))
-  const select = useCallback((index: number) => {
+  const select = useCallback((paneKey: string) => {
     setView((cur) => {
-      if (index < 0 || index >= cur.panes.length || cur.selected === index) return cur
-      return { ...cur, selected: index, previous: cur.selected }
+      if (cur.selected === paneKey || !cur.panes.some((pane) => pane.paneKey === paneKey))
+        return cur
+      return { ...cur, selected: paneKey, previous: cur.selected }
     })
   }, [])
   const [recent, setRecent] = useState(false)
   const [compact, setCompact] = useState(false)
   const [folded, setFolded] = useState(new Set<string>())
-  const [owners] = useState(() => new Map<number, Owner>())
-  const [ids] = useState(() => new Map<string, number>())
+  /** Each mounted pane's controls, by paneKey. */
+  const [owners] = useState(() => new Map<string, Owner>())
+  /** Which pane shows each session, sessionId → paneKey. */
+  const [ids] = useState(() => new Map<string, string>())
   const [catalog] = useState(() => createSidebarCatalog(home, persistent))
   const [listeners] = useState(() => new Set<() => void>())
   const refresh = useCallback(() => listeners.forEach((notify) => notify()), [listeners])
   useEffect(() => () => catalog.close(), [catalog])
 
   const open = useCallback(
-    (sessionId: string, config: ResolvedConfig, workspace?: string) => {
+    (sessionId: string, config: ResolvedConfig, workspace?: string, launchPrompt?: string) => {
       const live = ids.get(sessionId)
       if (live !== undefined) {
         select(live)
@@ -95,62 +112,57 @@ export function useSessionWorkspace(first: Pane, home: string, persistent: boole
               },
         trusted,
         replay: workspace !== undefined,
+        ...(launchPrompt ? { launchPrompt } : {}),
       }
       setView((cur) => ({
         panes: [...cur.panes, pane],
-        selected: cur.panes.length,
+        selected: paneKey,
         previous: cur.selected,
       }))
     },
     [home, ids, select]
   )
 
-  /** Close an open workspace pane, tearing down its session & freeing memory/subscriptions (P13). */
+  /**
+   * Close the pane that shows `sessionId`, tearing down its session (P13).
+   *
+   * The last pane is replaced, not kept: its owner is closed for good (a closed
+   * agent drops every later send), so leaving the pane on screen left a
+   * composer that accepted input and sent nothing. A fresh session in the same
+   * project takes its place instead.
+   */
   const closePane = useCallback(
-    async (target: number | string) => {
-      const targetIndex = typeof target === "number" ? target : ids.get(target)
-      if (targetIndex === undefined) return
-      const owner = owners.get(targetIndex)
-      if (owner) {
-        try {
-          await owner.close()
-        } catch {
-          // Best-effort teardown.
-        }
+    async (sessionId: string) => {
+      const paneKey = ids.get(sessionId)
+      if (paneKey === undefined) return
+      const replacement = { paneKey: `pane-${seqRef.current++}`, sessionId: mintId() }
+      try {
+        await owners.get(paneKey)?.close()
+      } catch {
+        // Best-effort teardown: the pane goes either way.
       }
       setView((cur) => {
-        if (cur.panes.length <= 1 || targetIndex < 0 || targetIndex >= cur.panes.length) return cur
-        const nextPanes = cur.panes.filter((_, i) => i !== targetIndex)
-        const nextSelected =
-          cur.selected === targetIndex
-            ? Math.min(targetIndex, nextPanes.length - 1)
-            : cur.selected > targetIndex
-              ? cur.selected - 1
-              : cur.selected
-        const nextPrevious =
-          cur.previous === undefined || cur.previous === targetIndex
-            ? undefined
-            : cur.previous > targetIndex
-              ? cur.previous - 1
-              : cur.previous
-        // Re-index owners and session id maps to match the shifted pane indices.
-        const prevOwners = [...owners.entries()]
-        owners.clear()
-        for (const [idx, o] of prevOwners) {
-          if (idx < targetIndex) owners.set(idx, o)
-          else if (idx > targetIndex) owners.set(idx - 1, o)
+        const index = cur.panes.findIndex((pane) => pane.paneKey === paneKey)
+        if (index < 0) return cur
+        const closed = cur.panes[index]!
+        const rest = cur.panes.filter((pane) => pane.paneKey !== paneKey)
+        if (rest.length === 0) {
+          const fresh: Pane = {
+            ...replacement,
+            config: closed.config,
+            trusted: closed.trusted,
+          }
+          return { panes: [fresh], selected: fresh.paneKey }
         }
-        const prevIds = [...ids.entries()]
-        ids.clear()
-        for (const [sid, idx] of prevIds) {
-          if (idx < targetIndex) ids.set(sid, idx)
-          else if (idx > targetIndex) ids.set(sid, idx - 1)
-        }
-        return { panes: nextPanes, selected: nextSelected, previous: nextPrevious }
+        const selected =
+          cur.selected === paneKey ? rest[Math.min(index, rest.length - 1)]!.paneKey : cur.selected
+        const previous =
+          cur.previous === paneKey || cur.previous === selected ? undefined : cur.previous
+        return { panes: rest, selected, ...(previous ? { previous } : {}) }
       })
       refresh()
     },
-    [ids, owners, refresh]
+    [ids, mintId, owners, refresh]
   )
 
   const shutdown = useCallback(async () => {
@@ -159,9 +171,9 @@ export function useSessionWorkspace(first: Pane, home: string, persistent: boole
 
   // Changes to the single physical terminal must not close another pane's modal.
   const syncTerminal = useCallback(
-    (source: number, patch: Partial<ResolvedConfig>) => {
-      for (const [index, owner] of owners) {
-        if (index !== source) owner.dispatch({ type: "SET_CONFIG_PATCH", patch })
+    (source: string, patch: Partial<ResolvedConfig>) => {
+      for (const [paneKey, owner] of owners) {
+        if (paneKey !== source) owner.dispatch({ type: "SET_CONFIG_PATCH", patch })
       }
     },
     [owners]
@@ -195,7 +207,7 @@ export type Workspace = ReturnType<typeof useSessionWorkspace>
 
 export function useSessionSidebar({
   workspace,
-  index,
+  paneKey,
   state,
   dispatch,
   close,
@@ -207,7 +219,7 @@ export function useSessionSidebar({
   onCopyId,
 }: {
   workspace: Workspace
-  index: number
+  paneKey: string
   state: TuiState
   dispatch: React.Dispatch<TuiAction>
   close: Owner["close"]
@@ -221,7 +233,7 @@ export function useSessionSidebar({
   const { home, owners, ids, catalog, listeners, refresh, open, size, syncTerminal } = workspace
   const { sessionId, config, phase } = state
   const { cwd, locale } = config
-  const active = workspace.selected === index
+  const active = workspace.selected === paneKey
   const width =
     fullscreen && size.columns >= 96 && size.rows >= 10
       ? Math.min(46, Math.max(30, Math.floor(size.columns * 0.3)))
@@ -234,19 +246,21 @@ export function useSessionSidebar({
   const title = firstUser ? titleFrom(firstUser.text) : t("sidebar.newSession")
 
   useEffect(() => {
-    owners.set(index, { dispatch, close })
+    owners.set(paneKey, { dispatch, close })
     return () => {
-      owners.delete(index)
+      owners.delete(paneKey)
     }
-  }, [owners, index, dispatch, close])
+  }, [owners, paneKey, dispatch, close])
 
+  // Keyed by the stable paneKey: closing an earlier pane shifts this pane's
+  // position but must not unregister its session (that emptied the sidebar).
   useEffect(() => {
-    ids.set(sessionId, index)
+    ids.set(sessionId, paneKey)
     return () => {
-      ids.delete(sessionId)
+      if (ids.get(sessionId) === paneKey) ids.delete(sessionId)
       catalog.remove(sessionId)
     }
-  }, [ids, index, sessionId, catalog])
+  }, [ids, paneKey, sessionId, catalog])
 
   useEffect(() => {
     if (phase !== "chat") return
@@ -276,28 +290,14 @@ export function useSessionSidebar({
       const enabled = action === "toggle" ? !config.sidebar : action !== "off"
       if (enabled !== Boolean(config.sidebar)) {
         dispatch({ type: "SET_CONFIG_PATCH", patch: { sidebar: enabled } })
-        syncTerminal(index, { sidebar: enabled })
+        syncTerminal(paneKey, { sidebar: enabled })
         if (!persist("sidebar", String(enabled)))
           dispatch({ type: "NOTICE", message: t("sidebar.unsaved") })
       }
       if (enabled && !width) dispatch({ type: "NOTICE", message: t("sidebar.narrow") })
       setFocus(enabled && !!width)
     },
-    [config.sidebar, dispatch, index, persist, syncTerminal, t, width]
-  )
-
-  /**
-   * Whether another process writes the session: a peer terminal shows it live,
-   * or a headless run holds its writer lease. Every way of opening a session
-   * here (the sidebar, `/resume`, `/sessions`, `/continue`, `--resume`) asks
-   * this, so two processes never append to one transcript.
-   */
-  const heldElsewhere = useCallback(
-    (id: string) => {
-      const item = catalog.list().find((row) => row.sessionId === id)
-      return item !== undefined && (item.remote === true || item.status === "locked")
-    },
-    [catalog]
+    [config.sidebar, dispatch, paneKey, persist, syncTerminal, t, width]
   )
 
   const selectSession = (id: string) => {
@@ -306,14 +306,13 @@ export function useSessionSidebar({
       open(id, config)
       return
     }
-    const item = catalog.list().find((row) => row.sessionId === id)
-    if (!item) return
-    if (heldElsewhere(id)) {
+    const item = catalog.lookup(id)
+    if (item.held) {
       dispatch({ type: "NOTICE", message: t("sidebar.inUse") })
       return
     }
     try {
-      open(id, config, item.workspace)
+      open(id, config, item.workspace ?? cwd)
     } catch (error) {
       dispatch({
         type: "NOTICE",
@@ -321,6 +320,64 @@ export function useSessionSidebar({
         message: error instanceof Error ? error.message : String(error),
       })
     }
+  }
+
+  const deleteSession = async (id: string) => {
+    // Checked again at deletion time, not from the row focused earlier.
+    if (catalog.lookup(id).held) {
+      dispatch({ type: "NOTICE", message: t("sidebar.deleteInUse") })
+      return
+    }
+    // A pane of ours closes first, so its teardown cannot write the transcript
+    // back after the file is gone.
+    if (ids.has(id)) await workspace.closePane(id)
+    const deleted = catalog.delete(id)
+    if (!deleted.ok) {
+      dispatch({
+        type: "NOTICE",
+        severity: "error",
+        message:
+          deleted.reason === "in-use"
+            ? t("sidebar.deleteInUse")
+            : t("sidebar.deleteFailed", { detail: deleted.detail }),
+      })
+    }
+    refresh()
+  }
+
+  const forkSession = (id: string) => {
+    const nextId = mintId()
+    const source = catalog.lookup(id)
+    let forked: ReturnType<typeof forkTranscript>
+    try {
+      forked = forkTranscript(home, id, nextId)
+    } catch (error) {
+      dispatch({
+        type: "NOTICE",
+        severity: "error",
+        message: t("sidebar.forkFailed", {
+          detail: error instanceof Error ? error.message : String(error),
+        }),
+      })
+      return
+    }
+    if (!forked.ok) {
+      dispatch({
+        type: "NOTICE",
+        severity: "error",
+        message:
+          forked.reason === "native-entry-missing"
+            ? t("sidebar.forkNativeEntryMissing")
+            : forked.reason === "empty"
+              ? t("sidebar.forkEmpty")
+              : t("sidebar.forkFailed", { detail: nextId }),
+      })
+      return
+    }
+    setFocus(false)
+    // Opened in the source's project and replayed, like opening the source.
+    open(nextId, config, source.workspace ?? cwd)
+    refresh()
   }
 
   const panel = visible ? (
@@ -356,29 +413,8 @@ export function useSessionSidebar({
         catalog.edit(id, patch)
         refresh()
       }}
-      onDelete={(id) => {
-        try {
-          fs.rmSync(sessionTranscriptPath(home, id), { force: true })
-        } catch {
-          // Best-effort removal for absent/ephemeral transcript files.
-        }
-        catalog.remove(id)
-        void workspace.closePane(id)
-        refresh()
-      }}
-      onFork={(id) => {
-        const nextId = mintId()
-        try {
-          const src = sessionTranscriptPath(home, id)
-          const dst = sessionTranscriptPath(home, nextId)
-          if (fs.existsSync(src)) fs.copyFileSync(src, dst)
-        } catch {
-          // If no transcript file exists yet, start a clean forked pane.
-        }
-        setFocus(false)
-        open(nextId, config)
-        refresh()
-      }}
+      onDelete={(id) => void deleteSession(id)}
+      onFork={forkSession}
       onClosePane={(id) => {
         void workspace.closePane(id)
       }}
@@ -388,7 +424,14 @@ export function useSessionSidebar({
   return {
     panel,
     sidebar,
-    heldElsewhere,
+    /**
+     * Where a session lives and whether another process writes it: a peer
+     * terminal shows it live, or a headless run holds its writer lease. Every
+     * way of opening a session here (the sidebar, `/resume`, `/sessions`,
+     * `/continue`, `--resume`) asks this, so two processes never append to one
+     * transcript.
+     */
+    lookup: catalog.lookup,
     controls,
     setFocus,
     width: visible ? width : 0,
@@ -406,12 +449,32 @@ function CatalogSidebar({
   Pick<Workspace, "catalog" | "listeners">) {
   const [sessions, setSessions] = useState<SidebarSession[]>([])
   useEffect(() => {
-    const scan = () => setSessions(catalog.list())
+    // Paint what is already known (this terminal's panes, the last scan) at
+    // once, then rescan in the background: a cold or long history is read in
+    // slices that keep keystrokes flowing, and one rescan runs at a time.
+    const controller = new AbortController()
+    let scanning = false
     const update = () => setSessions(catalog.list(false))
+    const scan = async () => {
+      if (scanning) return
+      scanning = true
+      try {
+        await catalog.refresh(controller.signal)
+        // Read the rows when the scan lands, not the ones it started with: a
+        // pane may have changed its unread or title state while it ran.
+        if (!controller.signal.aborted) update()
+      } catch {
+        // Aborted on unmount; an unreadable directory keeps the last rows.
+      } finally {
+        scanning = false
+      }
+    }
     listeners.add(update)
-    scan()
-    const timer = setInterval(scan, 3000)
+    update()
+    void scan()
+    const timer = setInterval(() => void scan(), 3000)
     return () => {
+      controller.abort()
       listeners.delete(update)
       clearInterval(timer)
     }

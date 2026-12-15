@@ -92,8 +92,7 @@ import {
 import { discoverDispatchableAgents } from "../../agent/discover-agents"
 import { withBuiltinAgents } from "../../agent/builtin-agents"
 import { buildAgentsRunDispatch } from "../../agent/agents-run-dispatch"
-import { parseFocusEvent } from "../screen"
-import { TUI_INPUT_PRIORITY, useTuiInput } from "../input/input-router"
+import { useTerminalFocus } from "../input/input-router"
 import type { CrashFaultCallback } from "../process-guards"
 import { parseBang, parseBangCd, parseBangMode } from "../commands/bash-shellout"
 import { invalidateCustomCommandsCache } from "../commands/custom-commands"
@@ -137,7 +136,12 @@ import { searchHistory } from "../input/history-search"
 import { appendHistory } from "../input/history-store"
 import { useAgentSession, type AgentSessionApi, type CreateSession } from "../hooks/useAgentSession"
 import { useLogIngest } from "../hooks/use-log-ingest"
-import { useSessionSidebar, useSessionWorkspace, type Workspace } from "./app/use-session-workspace"
+import {
+  LAUNCH_PANE_KEY,
+  useSessionSidebar,
+  useSessionWorkspace,
+  type Workspace,
+} from "./app/use-session-workspace"
 import { terminalLayout } from "../layout/terminal-layout"
 import { addToolApproval, readToolApprovals } from "../../agent/tool-approvals"
 import { approvalKey } from "../../agent/command-approval"
@@ -183,7 +187,7 @@ import type {
   EditorConfig,
 } from "../../config/schema"
 import { clearTerminal, readThemeFile } from "./app/app-helpers"
-import { useBashShellout } from "./app/use-bash-shellout"
+import { useBashShellout, type TakenBashContext } from "./app/use-bash-shellout"
 import { useBacktrack } from "./app/use-backtrack"
 import { useSteerQueue } from "./app/use-steer-queue"
 import { useBackgroundResults } from "./app/use-background-results"
@@ -314,6 +318,12 @@ export interface AppProps {
   readdir?: ReadDir
   /** Transcript reader for `/sessions` + resume; defaults to the real filesystem. */
   transcriptFs?: TranscriptFs
+  /**
+   * `--no-session`: the agent sessions write their transcript to
+   * `transcriptFs` (the transient store), checkpoints stay in memory and the
+   * workspace capture records nothing.
+   */
+  ephemeral?: boolean
   /** Clipboard writer for `/copy`; defaults to the OS clipboard helper. */
   copyClipboard?: (text: string) => Promise<CopyResult>
   /** Terminal wiper for `/clear`; defaults to the ANSI clear-screen sequence. */
@@ -477,6 +487,16 @@ export interface AppProps {
   loadGitDiffFn?: typeof loadGitDiff
 }
 
+const defaultMintId = () => mintSessionId()
+
+/**
+ * Where a resume request ended up: resumed in this pane, moved to a pane for
+ * the session's own project, focused in the pane that already shows it,
+ * refused because another process writes it, or failed.
+ */
+type ResumeOutcome =
+  { kind: "resumed"; sessionId: string } | { kind: "moved" | "focused" | "refused" | "failed" }
+
 /** External backend registrations this process has made (see the connect effect). */
 let backendRegistrationSeq = 0
 
@@ -485,20 +505,23 @@ export function App(props: AppProps) {
   const workspace = useSessionWorkspace(
     { sessionId: props.sessionId, config: props.config, trusted: props.trusted ?? true },
     home,
-    !props.transcriptFs && (props.home !== undefined || Boolean(process.stdout.isTTY))
+    !props.transcriptFs && (props.home !== undefined || Boolean(process.stdout.isTTY)),
+    props.mintId ?? defaultMintId
   )
   return (
     <>
-      {workspace.panes.map((pane, index) => (
+      {workspace.panes.map(({ launchPrompt, ...pane }, index) => (
         <SessionPane
-          key={pane.paneKey ?? pane.sessionId}
+          key={pane.paneKey}
           {...props}
           {...pane}
           home={home}
           index={index}
           workspace={workspace}
-          initialCommand={index === 0 ? props.initialCommand : undefined}
-          initialPrompt={index === 0 ? props.initialPrompt : undefined}
+          // The launch request belongs to the launch pane alone: closing it must
+          // not hand the request to whichever pane moves into its position.
+          initialCommand={pane.paneKey === LAUNCH_PANE_KEY ? props.initialCommand : undefined}
+          initialPrompt={pane.paneKey === LAUNCH_PANE_KEY ? props.initialPrompt : launchPrompt}
         />
       ))}
     </>
@@ -508,6 +531,7 @@ export function App(props: AppProps) {
 function SessionPane({
   workspace,
   index,
+  paneKey,
   replay,
   config,
   sessionId,
@@ -526,6 +550,7 @@ function SessionPane({
   osHome = os.homedir(),
   readdir,
   transcriptFs,
+  ephemeral = false,
   copyClipboard: injectedCopyClipboard,
   persistConfig,
   persistProviderModel,
@@ -588,8 +613,16 @@ function SessionPane({
   titleOut,
   titleEnv,
   loadGitDiffFn = loadGitDiff,
-}: AppProps & { home: string; workspace: Workspace; index: number; replay?: boolean }) {
-  const active = workspace.selected === index
+}: AppProps & {
+  home: string
+  workspace: Workspace
+  /** Position on screen, which shifts as earlier panes close. */
+  index: number
+  /** The pane's stable identity (see `useSessionWorkspace`). */
+  paneKey: string
+  replay?: boolean
+}) {
+  const active = workspace.selected === paneKey
   const { syncTerminal, shutdown, ids, open } = workspace
   const [screenReader] = useState(config.screenReader ?? false)
   const { exit, suspendTerminal, waitUntilRenderFlush } = useApp()
@@ -598,6 +631,13 @@ function SessionPane({
   const [state, reducerDispatch] = useReducer(tuiReducer, undefined, () =>
     createInitialState(config, sessionId, trusted, initialHistory)
   )
+  // `btw` messages typed while a turn runs, and the turn-boundary drain that
+  // delivers them. Both belong to the conversation on screen: a RESET drops them.
+  const steerQueue = useSteerQueue(reducerDispatch)
+  const drainRef = useRef<Promise<void> | null>(null)
+  // The follow-up drain is defined after the sender, hence the ref hop.
+  const drainFollowUpsRef = useRef<() => Promise<void>>(async () => undefined)
+  const drainAtTurnBoundary = useCallback(() => void drainFollowUpsRef.current(), [])
   // Async catalogs belong to one overlay opening, including close/reopen in
   // the same React batch. Query and selection changes keep that ownership.
   const dispatch = useCallback(
@@ -609,12 +649,16 @@ function SessionPane({
       ) {
         externalModelRequestRef.current += 1
       }
+      if (action.type === "RESET") {
+        steerQueue.reset()
+        drainRef.current = null
+      }
       reducerDispatch(action)
-      if (action.type === "SET_LAYOUT") syncTerminal(index, { layout: action.layout })
-      if (action.type === "SET_MOUSE") syncTerminal(index, { mouse: action.mode })
-      if (action.type === "SET_SELECTION") syncTerminal(index, { selection: action.mode })
+      if (action.type === "SET_LAYOUT") syncTerminal(paneKey, { layout: action.layout })
+      if (action.type === "SET_MOUSE") syncTerminal(paneKey, { mouse: action.mode })
+      if (action.type === "SET_SELECTION") syncTerminal(paneKey, { selection: action.mode })
     },
-    [index, syncTerminal]
+    [paneKey, steerQueue, syncTerminal]
   )
   const modelContextRef = useRef({ config: state.config, sessionId: state.sessionId })
   useEffect(() => {
@@ -732,6 +776,8 @@ function SessionPane({
     flushPendingInput: waitUntilRenderFlush,
     ...(state.backendCapabilities ? { capabilities: state.backendCapabilities } : {}),
     ...(transcriptFs ? { transcriptFs } : {}),
+    ...(ephemeral ? { ephemeral: true } : {}),
+    onSettled: drainAtTurnBoundary,
     // Seed the live auto-approve set from THIS app's home (not the OS home) so
     // it matches `persistToolApproval`'s store and stays hermetic under test.
     resolveApprovedTools: () => readToolApprovals(home, undefined, state.config.cwd),
@@ -897,8 +943,14 @@ function SessionPane({
     },
     []
   )
+  // The saved attachment is restored once, by the launch pane. The effect's
+  // inputs change identity on every render (the agent API object is rebuilt),
+  // and re-running it opened a new Host connection each time; switching and
+  // retrying are explicit `/host` actions.
+  const autoReattachedRef = useRef(false)
   useEffect(() => {
-    if (index !== 0) return
+    if (paneKey !== LAUNCH_PANE_KEY || autoReattachedRef.current) return
+    autoReattachedRef.current = true
     let record: ReturnType<typeof readAttachedHost>
     try {
       record = readAttachedHost({ home })
@@ -928,7 +980,7 @@ function SessionPane({
           severity: "warn",
         })
       )
-  }, [attachHost, dispatch, home, index, resolveHostStateMessage])
+  }, [attachHost, dispatch, home, paneKey, resolveHostStateMessage])
   const submitAttachedIntent = useCallback(
     async (intent: AllowedHostStateIntent) => {
       const connection = attachedHostConnectionRef.current
@@ -992,7 +1044,11 @@ function SessionPane({
           if (row.status === "rejected" || row.status === "conflicted") {
             throw new Error(row.receipt.rejection?.code ?? `host_state_${row.status}`)
           }
-          await finished
+          // Same contract as a local send: the result once the Host completed
+          // the turn, null when it never ran or did not complete — so a caller
+          // consumes attached context (`!command` output) exactly once.
+          const ended = await finished
+          return ended?.type === "TURN_COMMIT" ? ended.result : null
         } catch (error) {
           if (connection !== attachedHostConnectionRef.current) return null
           projection.end()
@@ -1168,17 +1224,10 @@ function SessionPane({
   ])
   const busy = isBusy(state)
   const overlayOpen = state.overlay.kind !== "none"
-  // Track terminal focus via CSI ?1004h reports (CSI I / CSI O, P04/P08/P09).
-  const [terminalFocused, setTerminalFocused] = useState(true)
-  useTuiInput(
-    (chunk) => {
-      const ev = parseFocusEvent(chunk)
-      if (!ev) return false
-      setTerminalFocused(ev === "in")
-      return true
-    },
-    { priority: TUI_INPUT_PRIORITY.critical + 1, isActive: active }
-  )
+  // Terminal focus from CSI ?1004h reports (CSI I / CSI O, P04/P08/P09). Ink
+  // drops those reports before `useInput`, so the input router's raw stdin tap
+  // reads them; `undefined` until the terminal sends one (many never do).
+  const terminalFocused = useTerminalFocus()
   // Keep AppErrorBoundary recovery & process-level crash Toast sink synced (P05/P06).
   useEffect(() => {
     if (active) onSessionIdChange?.(state.sessionId)
@@ -1440,21 +1489,25 @@ function SessionPane({
     sendInputToForeground,
     takeLastFailedBash,
     takePendingBashContext,
-    restorePendingBashContext,
-  } = useBashShellout(runShell, state.config.cwd, dispatch, runSuspendedInteractiveShell)
+  } = useBashShellout(
+    runShell,
+    state.config.cwd,
+    dispatch,
+    runSuspendedInteractiveShell,
+    state.sessionId,
+    state.config.locale
+  )
 
   // Double-Esc backtrack-to-edit selection (armed/disarmed state + timer).
   const { backtrackArmed, backtrackArmedRef, armBacktrack, disarmBacktrack } = useBacktrack()
 
   // `btw` steer mirror — the ref the async goal/loop driver + plain-turn drain
   // read, plus `takeSteer` to drain the queue into one framed prompt.
-  const { takeSteer } = useSteerQueue(state.steerQueue, dispatch)
+  const { takeSteer } = steerQueue
 
   // Background sub-agent completion push: a run this session started settles
   // ⇒ its result is injected as a framed turn while the session is idle, or
-  // queued behind the running turn and drained with the `btw` steers. The
-  // follow-up drain is defined after the sender, hence the ref hop.
-  const drainFollowUpsRef = useRef<() => Promise<void>>(async () => undefined)
+  // queued behind the running turn and drained with the `btw` steers.
   const deliverBackgroundResults = useCallback(
     async (framed: string) => {
       const sent = await agent.send(framed)
@@ -1521,7 +1574,7 @@ function SessionPane({
   const awaitingInput = state.overlay.kind === "permission" || state.overlay.kind === "askUser"
   const sidebar = useSessionSidebar({
     workspace,
-    index,
+    paneKey,
     state,
     dispatch,
     close,
@@ -1541,7 +1594,6 @@ function SessionPane({
   // (so the UI fills the terminal like Claude Code) and `rows` budgets how many
   // list rows fit before scrolling. The live frame reflows the instant this
   // updates; only the heavy `<Static>` repaint below is debounced.
-  const { heldElsewhere } = sidebar
   const columns = workspace.size.columns - sidebar.width
   const { rows } = workspace.size
   const layoutBudget = {
@@ -2402,73 +2454,106 @@ function SessionPane({
     ]
   )
 
+  // Past sessions as every list shows them: the title a sidebar rename gave,
+  // and archived sessions left out the way the sidebar's "All" view leaves
+  // them out (they stay reachable from its Archived tab and `/resume <id>`).
   const readSessions = useMemo(() => {
     const fsRead: ReadDir = readdir ?? ((dir) => fs.readdirSync(dir))
-    return () => listSessions(home, { readdir: fsRead, ...(transcriptFs ? { transcriptFs } : {}) })
-  }, [home, readdir, transcriptFs])
+    return () => {
+      const presentation = workspace.catalog.presentation()
+      return listSessions(home, { readdir: fsRead, ...(transcriptFs ? { transcriptFs } : {}) })
+        .filter((item) => !presentation.get(item.sessionId)?.archived)
+        .map((item) => {
+          const title = presentation.get(item.sessionId)?.title
+          return title ? { ...item, title } : item
+        })
+    }
+  }, [home, readdir, transcriptFs, workspace.catalog])
 
   const openSessions = useCallback(() => {
     const items = readSessions()
     if (items.length === 0) {
-      dispatch({ type: "NOTICE", message: "No past sessions found." })
+      dispatch({
+        type: "NOTICE",
+        message: createCliTranslator(
+          liveConfigRef.current.locale,
+          "cliUiCommon"
+        )("resume.noSessions"),
+      })
       return
     }
     dispatch({ type: "OVERLAY_OPEN", overlay: { kind: "sessions", items, index: 0 } })
   }, [dispatch, readSessions])
 
+  const { lookup: lookupSession } = sidebar
+  /**
+   * Resume session `id` wherever it belongs. Every way of resuming (`/resume`,
+   * `/sessions`, `/continue`, `--resume`, a pane opened to replay a session)
+   * decides here, so they all behave the same: a session another pane of this
+   * terminal shows is focused there; one another process writes is refused
+   * (two writers would interleave one transcript); one recorded in another
+   * project opens in a pane for that project instead of being re-homed into
+   * this one. `prompt` travels with a session that opens in another pane and
+   * is sent there once it has resumed.
+   */
   const doResume = useCallback(
-    (id: string) => {
-      if (ids.has(id) && ids.get(id) !== index) {
+    async (id: string, prompt?: string): Promise<ResumeOutcome> => {
+      const t = createCliTranslator(liveConfigRef.current.locale, "cliUiCommon")
+      const shownBy = ids.get(id)
+      if (shownBy !== undefined && shownBy !== paneKey) {
         open(id, liveConfigRef.current)
-        return
+        return { kind: "focused" }
       }
-      // Another process writing this session keeps it: two writers would
-      // interleave one transcript.
-      if (!ids.has(id) && heldElsewhere(id)) {
+      if (shownBy === undefined) {
+        const found = lookupSession(id)
+        if (found.held) {
+          dispatch({ type: "NOTICE", message: t("sidebar.inUse") })
+          return { kind: "refused" }
+        }
+        const cwd = liveConfigRef.current.cwd
+        if (found.workspace && nodePath.resolve(found.workspace) !== nodePath.resolve(cwd)) {
+          open(id, liveConfigRef.current, found.workspace, prompt)
+          return { kind: "moved" }
+        }
+      }
+      try {
+        // Stream the transcript straight into cells — materializing the
+        // entries array first would keep a second copy of the whole history
+        // resident during the replay (the resume-memory fix this mirrors).
+        const cells = transcriptToCells(iterStoredTranscript(home, id, transcriptFs))
+        if (cells.length === 0) {
+          dispatch({ type: "NOTICE", message: t("resume.notFound", { id }) })
+          return { kind: "failed" }
+        }
+        await agent.resume(id, cells)
+        return { kind: "resumed", sessionId: id }
+      } catch (error) {
+        dispatch({ type: "NOTICE", message: t("resume.failed", { error: errorMessage(error) }) })
+        return { kind: "failed" }
+      }
+    },
+    [agent, home, transcriptFs, dispatch, ids, lookupSession, paneKey, open]
+  )
+
+  // Resume the most-recently-active session directly (`/continue`), through
+  // the same list and resume path the `/sessions` browser uses.
+  const resumeMostRecent = useCallback(
+    async (prompt?: string): Promise<ResumeOutcome> => {
+      const items = readSessions()
+      if (items.length === 0) {
         dispatch({
           type: "NOTICE",
           message: createCliTranslator(
             liveConfigRef.current.locale,
             "cliUiCommon"
-          )("sidebar.inUse"),
+          )("resume.nothingToResume"),
         })
-        return
+        return { kind: "failed" }
       }
-      void (async () => {
-        try {
-          // Stream the transcript straight into cells — materializing the
-          // entries array first would keep a second copy of the whole history
-          // resident during the replay (the resume-memory fix this mirrors).
-          const cells = transcriptToCells(iterStoredTranscript(home, id, transcriptFs))
-          if (cells.length === 0) {
-            dispatch({
-              type: "NOTICE",
-              message: `Could not resume session. No session "${id}" with readable messages — /sessions to browse.`,
-            })
-            return
-          }
-          await agent.resume(id, cells)
-        } catch (error) {
-          dispatch({
-            type: "NOTICE",
-            message: `Could not resume session: ${errorMessage(error)}`,
-          })
-        }
-      })()
+      return doResume(items[0].sessionId, prompt)
     },
-    [agent, home, transcriptFs, dispatch, heldElsewhere, ids, index, open]
+    [dispatch, doResume, readSessions]
   )
-
-  // Resume the most-recently-active session directly (the `/resume` command),
-  // reusing the same session-list + resume path the `/sessions` browser uses.
-  const resumeMostRecent = useCallback(() => {
-    const items = readSessions()
-    if (items.length === 0) {
-      dispatch({ type: "NOTICE", message: "No past sessions to resume." })
-      return
-    }
-    doResume(items[0].sessionId)
-  }, [dispatch, doResume, readSessions])
 
   // doResume validates the requested transcript without scanning other sessions.
   const resumeSession = doResume
@@ -2651,18 +2736,6 @@ function SessionPane({
     dispatch({ type: "BACKEND_INSTALL_CANCEL" })
   }, [dispatch])
 
-  // Launch-flag command (`--continue` / `--resume [id]`): run exactly once, and
-  // only after the startup trust gate has cleared — resuming a session while
-  // the gate is up would fight the gate's own phase transition.
-  const initialCommandRanRef = useRef(false)
-  useEffect(() => {
-    if ((!initialCommand && !replay) || initialCommandRanRef.current) return
-    if (state.phase !== "chat") return
-    initialCommandRanRef.current = true
-    if (replay) doResume(sessionId)
-    else if (initialCommand) runCommandLine(initialCommand)
-  }, [doResume, initialCommand, replay, sessionId, state.phase, runCommandLine])
-
   // Startup acknowledgement for a session that OPENS with no guardrails —
   // `--bypass` on the command line, or a `permissionMode` persisted in config.
   // A launch flag is an intent, not informed consent: the composer must not
@@ -2777,25 +2850,42 @@ function SessionPane({
   // background sub-agent results, each as its own follow-up turn, until both
   // queues are empty. Stops if a goal/loop run takes over (that driver owns
   // the steer drain, and background results wait for the next idle edge).
-  const drainFollowUps = useCallback(async () => {
-    for (;;) {
-      if (runtimeAbort.current !== null || modelContextRef.current.sessionId !== state.sessionId)
+  //
+  // One drain runs at a time: a caller arriving mid-drain shares it, so items
+  // keep their order. Each round first waits for every live steer still owed a
+  // verdict, so a refusal that arrives after the turn ended is delivered here,
+  // in typing order, instead of sitting in the queue until the next prompt.
+  const drainFollowUps = useCallback((): Promise<void> => {
+    if (drainRef.current) return drainRef.current
+    const owner = { drain: Promise.resolve() }
+    const drain = (async () => {
+      for (;;) {
+        await steerQueue.settled()
+        // A RESET replaced the conversation (and cleared `drainRef`) meanwhile.
+        if (drainRef.current !== owner.drain) return
+        if (runtimeAbort.current !== null || modelContextRef.current.sessionId !== state.sessionId)
+          return
+        const steer = takeSteer()
+        if (steer !== null) {
+          await agent.send(frameSteer(steer))
+          continue
+        }
+        const background = takeBackgroundResults()
+        if (background !== null) {
+          const sent = await agent.send(background.text)
+          background.settle(sent !== null)
+          if (!sent) return
+          continue
+        }
         return
-      const steer = takeSteer()
-      if (steer !== null) {
-        await agent.send(frameSteer(steer))
-        continue
       }
-      const background = takeBackgroundResults()
-      if (background !== null) {
-        const sent = await agent.send(background.text)
-        background.settle(sent !== null)
-        if (!sent) return
-        continue
-      }
-      return
-    }
-  }, [agent, takeSteer, takeBackgroundResults, state.sessionId])
+    })().finally(() => {
+      if (drainRef.current === owner.drain) drainRef.current = null
+    })
+    owner.drain = drain
+    drainRef.current = drain
+    return drain
+  }, [agent, steerQueue, takeSteer, takeBackgroundResults, state.sessionId])
   useEffect(() => {
     drainFollowUpsRef.current = drainFollowUps
   }, [drainFollowUps])
@@ -2806,26 +2896,24 @@ function SessionPane({
     async (text: string) => {
       // Resolve @-mentions + inject any completed non-silent `!command` output (P42).
       // Restore captured notes if `agent.send` aborts or throws before starting.
-      let takenNotes: string[] = []
+      let taken = undefined as TakenBashContext | undefined
       let result: unknown = null
       try {
         result = await agent.send(text, async () => {
           const { prompt, enabledSkills } = await runMentionPreprocess(text)
           // Apply newly enabled skills to the backend after displaying the input.
           if (enabledSkills.length > 0) agent.invalidate()
-          takenNotes = takePendingBashContext()
-          return takenNotes.length > 0 ? `${takenNotes.join("\n\n")}\n\n${prompt}` : prompt
+          taken = takePendingBashContext()
+          return taken.notes.length > 0 ? `${taken.notes.join("\n\n")}\n\n${prompt}` : prompt
         })
       } catch (err) {
-        if (takenNotes.length > 0) restorePendingBashContext(takenNotes)
+        taken?.restore()
         throw err
       }
-      if (result === null && takenNotes.length > 0) {
-        restorePendingBashContext(takenNotes)
-      }
+      if (result === null) taken?.restore()
       await drainFollowUps()
     },
-    [agent, drainFollowUps, restorePendingBashContext, runMentionPreprocess, takePendingBashContext]
+    [agent, drainFollowUps, runMentionPreprocess, takePendingBashContext]
   )
 
   // In copilot mode a plain message goes to the workflow-editor session; after
@@ -2839,7 +2927,7 @@ function SessionPane({
   )
 
   const handleSubmit = useCallback(
-    (text: string) => {
+    (text: string): boolean | void => {
       // Re-pin the fullscreen viewport to the bottom on any submit, so sending a
       // message always snaps back to the live turn even if the user had scrolled
       // up to read history. No-op in scrollback mode.
@@ -2887,8 +2975,7 @@ function SessionPane({
         if (cd?.kind === "compound-cd") {
           dispatch({
             type: "NOTICE",
-            message:
-              "Subshell `cd` does not change the session directory — use `/cd <dir>` to switch permanently.",
+            message: createCliTranslator(state.config.locale, "cliUiCommon")("bash.subshellCd"),
           })
         }
         runBash(bang.command, { silent: bang.silent })
@@ -2898,7 +2985,7 @@ function SessionPane({
       // is input for that command's stdin (a `y/n`, a passphrase), not a model
       // message. To steer the model instead, background the run first (Ctrl+B).
       if (!text.startsWith("/") && hasForegroundRun() && sendInputToForeground(text)) {
-        return
+        return false
       }
       if (!text.startsWith("/")) {
         // A message typed while a turn or a goal/loop run is in flight becomes a
@@ -2911,30 +2998,29 @@ function SessionPane({
         if (busy || agent.sendInFlight() || runtimeAbort.current !== null) {
           // Try live mid-turn steering (`session.steer`, P12) for backends that
           // support it (Pi / Codex); fall back to follow-up queue otherwise.
-          if (
+          // The message takes its place in the queue's order now; its verdict
+          // (steered, queued, or dropped by a RESET) is applied in that order.
+          const steer = agent.steer
+          const verdict =
             !projectionRef.current &&
             (busy || agent.sendInFlight()) &&
             runtimeAbort.current === null &&
-            agent.steer
-          ) {
-            void agent.steer(text).then((delivered) => {
-              if (delivered) {
-                dispatch({ type: "NOTICE", message: "⚡ Steered active turn." })
-              } else {
-                dispatch({ type: "STEER_ENQUEUE", text })
-                dispatch({
-                  type: "NOTICE",
-                  message: "💬 Queued — will steer the run at the next turn boundary.",
-                })
-              }
-            })
-            return
-          }
-          dispatch({ type: "STEER_ENQUEUE", text })
-          dispatch({
-            type: "NOTICE",
-            message: "💬 Queued — will steer the run at the next turn boundary.",
+            steer
+              ? steerQueue.steerOrQueue(text, steer)
+              : steerQueue.enqueue(text)
+          const t = createCliTranslator(state.config.locale, "cliUiCommon")
+          void verdict.then((outcome) => {
+            if (outcome !== "dropped") dispatch({ type: "NOTICE", message: t(`steer.${outcome}`) })
           })
+          return
+        }
+        // Earlier messages are still waiting for a live-steer verdict or the
+        // turn-boundary drain: this one goes after them, not ahead.
+        if (steerQueue.pending() || steerQueue.steerRef.current.length > 0 || drainRef.current) {
+          void (async () => {
+            await drainFollowUps()
+            await sendThenDrainSteer(text)
+          })()
           return
         }
         // Copilot mode routes free-text to the workflow-editor session.
@@ -2959,6 +3045,8 @@ function SessionPane({
       runCommandLine,
       dispatch,
       agent,
+      steerQueue,
+      drainFollowUps,
       sendThenDrainSteer,
       runBash,
       busy,
@@ -3456,15 +3544,73 @@ function SessionPane({
     return () => clearTimeout(t)
   }, [isStreaming])
 
-  // Initial positional prompt (`cognia-agent chat "fix bug"`, P01): submit once
-  // after startup trust gate clears.
-  const initialPromptRanRef = useRef(false)
+  // The launch request: `--continue` / `--resume [id]`, the positional prompt
+  // (`cognia-agent chat "fix bug"`), or the replay of a pane opened for a past
+  // session. It runs exactly once, after the startup trust gate has cleared
+  // (resuming under the gate would fight its phase transition), and in order:
+  // the prompt goes to the session the launch resumed, once it has resumed.
+  // When the resume did not land here (unknown id, refused, failed, a picker
+  // still open) the prompt stays in the composer as an editable draft rather
+  // than going to whichever session happened to be current.
+  // A launch prompt waits for the session it belongs to: it is submitted from
+  // an effect once that session's RESET has rendered, so the submit reads the
+  // resumed session's state rather than the empty one the launch started in.
+  const launchSubmitRef = useRef<{ prompt: string; sessionId?: string } | null>(null)
+  const [launchSubmitSeq, setLaunchSubmitSeq] = useState(0)
   useEffect(() => {
-    if (!initialPrompt || initialPromptRanRef.current) return
-    if (state.phase !== "chat") return
-    initialPromptRanRef.current = true
-    handleSubmit(initialPrompt)
-  }, [initialPrompt, state.phase, handleSubmit])
+    const pending = launchSubmitRef.current
+    if (!pending || (pending.sessionId && state.sessionId !== pending.sessionId)) return
+    launchSubmitRef.current = null
+    handleSubmit(pending.prompt)
+  }, [launchSubmitSeq, state.sessionId, handleSubmit])
+  const launchRanRef = useRef(false)
+  useEffect(() => {
+    if (launchRanRef.current || state.phase !== "chat") return
+    if (!initialCommand && !replay && !initialPrompt) return
+    launchRanRef.current = true
+    const runLaunchCommand = async (command: string): Promise<ResumeOutcome | { kind: "none" }> => {
+      const [name, ...rest] = command.trim().split(/\s+/)
+      if (name === "/continue") return resumeMostRecent(initialPrompt)
+      if (name === "/resume" && rest.length > 0) return doResume(rest.join(" "), initialPrompt)
+      runCommandLine(command)
+      // A bare `/resume` opens the picker: nothing has resumed yet.
+      return { kind: name === "/resume" ? "focused" : "none" }
+    }
+    void (async () => {
+      const outcome = replay
+        ? await doResume(sessionId)
+        : initialCommand
+          ? await runLaunchCommand(initialCommand)
+          : ({ kind: "none" } as const)
+      if (!initialPrompt || outcome.kind === "moved") return
+      if (outcome.kind === "resumed" || outcome.kind === "none") {
+        launchSubmitRef.current = {
+          prompt: initialPrompt,
+          ...(outcome.kind === "resumed" ? { sessionId: outcome.sessionId } : {}),
+        }
+        setLaunchSubmitSeq((seq) => seq + 1)
+        return
+      }
+      dispatch({ type: "RESTORE_QUEUED_INPUT", text: initialPrompt, imagePaths: [] })
+      dispatch({
+        type: "NOTICE",
+        message: createCliTranslator(
+          liveConfigRef.current.locale,
+          "cliUiCommon"
+        )("resume.promptKept"),
+      })
+    })()
+  }, [
+    dispatch,
+    doResume,
+    initialCommand,
+    initialPrompt,
+    replay,
+    resumeMostRecent,
+    runCommandLine,
+    sessionId,
+    state.phase,
+  ])
 
   // Timestamp the last live stream delta in a ref (never calling setState per
   // token, eliminating double full-tree App re-renders on every delta, P10).
@@ -3585,6 +3731,7 @@ function SessionPane({
       mcpPanelDeps={mcpPanelDeps}
       clearLogs={clearLogs}
       copyClipboard={copyClipboard}
+      steerQueue={steerQueue}
     />
   )
 
@@ -3644,6 +3791,7 @@ function SessionPane({
                   agentTreeRef={agentTreeRef}
                   handleSubmit={handleSubmit}
                   handleHistoryPush={handleHistoryPush}
+                  recallQueued={steerQueue.recall}
                   listDir={listDir}
                   mentionProviders={mentionProviders}
                   keybindings={keybindings}

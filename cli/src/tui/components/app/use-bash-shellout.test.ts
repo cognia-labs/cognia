@@ -2,6 +2,7 @@
 import { act, renderHook } from "@testing-library/react"
 
 import { useBashShellout } from "./use-bash-shellout"
+import { createCliTranslator } from "../../i18n"
 import type { ShellResult, RunShellOpts } from "../../../agent/run-shell"
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -323,4 +324,102 @@ describe("useBashShellout", () => {
       expect.objectContaining({ message: expect.stringContaining("Interactive command") })
     )
   })
+})
+
+describe("useBashShellout — ownership of output (T12)", () => {
+  const ok: ShellResult = { code: 0, stdout: "out", stderr: "", aborted: false }
+
+  it("hands a command's output to the next prompt of the same conversation only", async () => {
+    const dispatch = jest.fn()
+    const { run } = makeRunShell(ok)
+    const { result, rerender } = renderHook(
+      ({ cwd, sessionId }) => useBashShellout(run, cwd, dispatch, undefined, sessionId),
+      { initialProps: { cwd: "/a", sessionId: "s1" } }
+    )
+    await act(async () => {
+      result.current.runBash("pwd")
+      await flush()
+    })
+    // `/cd` (new workspace and session) moves on: nothing rides along.
+    rerender({ cwd: "/b", sessionId: "s2" })
+    expect(result.current.takePendingBashContext().notes).toEqual([])
+    // A later command in the new conversation is its own.
+    await act(async () => {
+      result.current.runBash("ls")
+      await flush()
+    })
+    const taken = result.current.takePendingBashContext()
+    expect(taken.notes).toHaveLength(1)
+    expect(taken.notes[0]).toContain("ls")
+  })
+
+  it("keeps a result that lands after the conversation changed out of the new one", async () => {
+    const dispatch = jest.fn()
+    let finish!: (value: ShellResult) => void
+    const run = jest.fn(
+      () =>
+        new Promise<ShellResult>((resolve) => {
+          finish = resolve
+        })
+    )
+    const { result, rerender } = renderHook(
+      ({ sessionId }) => useBashShellout(run, "/a", dispatch, undefined, sessionId),
+      { initialProps: { sessionId: "s1" } }
+    )
+    act(() => result.current.runBash("false"))
+    rerender({ sessionId: "s2" })
+    await act(async () => {
+      finish({ code: 1, stdout: "", stderr: "late", aborted: false })
+      await flush()
+    })
+    expect(result.current.takePendingBashContext().notes).toEqual([])
+    expect(result.current.takeLastFailedBash()).toBeNull()
+  })
+
+  it("restores taken notes to the conversation they came from", async () => {
+    const dispatch = jest.fn()
+    const { run } = makeRunShell(ok)
+    const { result, rerender } = renderHook(
+      ({ sessionId }) => useBashShellout(run, "/a", dispatch, undefined, sessionId),
+      { initialProps: { sessionId: "s1" } }
+    )
+    await act(async () => {
+      result.current.runBash("pwd")
+      await flush()
+    })
+    const taken = result.current.takePendingBashContext()
+    expect(taken.notes).toHaveLength(1)
+    // The turn never ran; meanwhile /clear started another conversation.
+    rerender({ sessionId: "s2" })
+    taken.restore()
+    expect(result.current.takePendingBashContext().notes).toEqual([])
+    rerender({ sessionId: "s1" })
+    taken.restore()
+    expect(result.current.takePendingBashContext().notes).toEqual(taken.notes)
+  })
+
+  it("speaks the session's language (G05)", async () => {
+    const dispatch = jest.fn()
+    const { run } = makeRunShell({ code: 3, stdout: "", stderr: "x", aborted: false })
+    const { result } = renderHook(() =>
+      useBashShellout(run, "/a", dispatch, undefined, "s1", "zh-CN")
+    )
+    await act(async () => {
+      result.current.runBash("false")
+      await flush()
+    })
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "NOTICE",
+      message: "命令失败（退出码 3）· 用 /analyze 让 AI 排查",
+    })
+  })
+})
+
+it("renders the subshell `cd` hint verbatim in both languages", () => {
+  expect(createCliTranslator("en", "cliUiCommon")("bash.subshellCd")).toBe(
+    "Subshell `cd` does not change the session directory — use `/cd` with the directory to switch permanently."
+  )
+  expect(createCliTranslator("zh-CN", "cliUiCommon")("bash.subshellCd")).toBe(
+    "子 shell 中的 `cd` 不会改变会话目录，要永久切换请用 `/cd` 加目录。"
+  )
 })

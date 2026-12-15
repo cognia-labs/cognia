@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import type { Dispatch } from "react"
 import type { TuiAction } from "../../state/types"
 import { formatBashContextNote, formatBashResult } from "../../commands/bash-shellout"
 import type { ShellResult, RunShellOpts } from "../../../agent/run-shell"
 import { detectInteractiveCommand } from "@/lib/ai/agent/execution/permissions/interactive-command"
+import { createCliTranslator, type CliLocale } from "../../i18n"
 
 type RunShell = (command: string, opts: RunShellOpts) => Promise<ShellResult>
 type RunInteractiveShell = (
@@ -18,6 +19,14 @@ export interface BashFailure {
   exitCode?: number
 }
 
+/** Completed `!command` output taken for one prompt. */
+export interface TakenBashContext {
+  notes: string[]
+  /** Put the notes back because the turn never ran. They stay owned by the
+   * conversation they were taken from, so they cannot reach another one. */
+  restore: () => void
+}
+
 /** A live `!command` run, as surfaced by `/bashes`. */
 export interface BashRunInfo {
   id: string
@@ -29,8 +38,9 @@ export interface BashRunInfo {
 export interface BashShellout {
   /** Run a `!command` shell-out (`silent: true` for `!!cmd` skips model context injection, P42). */
   runBash: (command: string, opts?: { silent?: boolean }) => void
-  /** Drain completed non-silent `!command` outputs for injection into the next model turn (P42). */
-  takePendingBashContext: () => string[]
+  /** Drain the completed non-silent `!command` outputs of the conversation on
+   * screen, for injection into its next model turn (P42). */
+  takePendingBashContext: () => TakenBashContext
   /** Move the foreground `!command` to the background — it keeps running but is
    * no longer the Ctrl+C target. Returns false when nothing is in the foreground. */
   backgroundForegroundBash: () => boolean
@@ -52,11 +62,9 @@ export interface BashShellout {
    * line-based prompts like `y/n` or a passphrase. Returns false when there is
    * no foreground run, or it hasn't exposed a stdin writer yet. */
   sendInputToForeground: (line: string) => boolean
-  /** Take (and clear) the most recent foreground command that exited non-zero,
-   * so `/analyze` can send it to the agent exactly once. */
+  /** Take (and clear) the most recent foreground command that exited non-zero
+   * in the conversation on screen, so `/analyze` sends it exactly once. */
   takeLastFailedBash: () => BashFailure | null
-  /** Restore previously taken summaries if the turn aborts before starting. */
-  restorePendingBashContext: (notes: string[]) => void
 }
 
 interface LiveRun {
@@ -81,8 +89,19 @@ export function useBashShellout(
   runShell: RunShell,
   cwd: string,
   dispatch: Dispatch<TuiAction>,
-  runInteractiveShell?: RunInteractiveShell
+  runInteractiveShell?: RunInteractiveShell,
+  sessionId = "",
+  locale?: CliLocale
 ): BashShellout {
+  const t = useMemo(() => createCliTranslator(locale, "cliUiCommon"), [locale])
+  // A command's output and failure belong to the conversation and workspace it
+  // ran in. After `/cd`, `/clear` or `/resume` they must not ride along into
+  // the next conversation's prompt, including a result that arrives late.
+  const owner = `${sessionId}\n${cwd}`
+  const ownerRef = useRef(owner)
+  useEffect(() => {
+    ownerRef.current = owner
+  }, [owner])
   // Registry of every live run keyed by cell id. Entries are added by `runBash`
   // and removed when the process settles (result or spawn error) — so the map
   // always mirrors "what is actually running" and `/bashes` reads it directly.
@@ -94,9 +113,10 @@ export function useBashShellout(
   const bashSeqRef = useRef(0)
   // The most recent FOREGROUND `!command` that exited non-zero — `/analyze`
   // sends it to the agent. Cleared once analysed or superseded.
-  const lastFailedBashRef = useRef<BashFailure | null>(null)
-  // Completed non-silent `!command` results queued for next-turn context injection (P42).
-  const pendingContextRef = useRef<string[]>([])
+  const lastFailedBashRef = useRef<{ owner: string; failure: BashFailure } | null>(null)
+  // Completed non-silent `!command` results queued for next-turn context
+  // injection (P42), each with the conversation it belongs to.
+  const pendingContextRef = useRef<Array<{ owner: string; note: string }>>([])
 
   // Abort all live foreground/background shell-outs on unmount so exiting the
   // TUI never leaks orphan detached process groups (P42).
@@ -122,9 +142,9 @@ export function useBashShellout(
     run.background = true
     foregroundIdRef.current = null
     dispatch({ type: "BASH_BACKGROUND", id })
-    dispatch({ type: "NOTICE", message: "Command moved to background · /bashes to manage" })
+    dispatch({ type: "NOTICE", message: t("bash.backgrounded") })
     return true
-  }, [dispatch])
+  }, [dispatch, t])
 
   const killForegroundBash = useCallback(() => {
     const id = foregroundIdRef.current
@@ -132,9 +152,9 @@ export function useBashShellout(
     if (!id || !run) return false
     foregroundIdRef.current = null
     run.controller.abort()
-    dispatch({ type: "NOTICE", message: "Command interrupted" })
+    dispatch({ type: "NOTICE", message: t("bash.interrupted") })
     return true
-  }, [dispatch])
+  }, [dispatch, t])
 
   const killBash = useCallback(
     (id: string) => {
@@ -142,10 +162,10 @@ export function useBashShellout(
       if (!run) return false
       if (foregroundIdRef.current === id) foregroundIdRef.current = null
       run.controller.abort()
-      dispatch({ type: "NOTICE", message: `Killed: ${run.command}` })
+      dispatch({ type: "NOTICE", message: t("bash.killed", { command: run.command }) })
       return true
     },
-    [dispatch]
+    [dispatch, t]
   )
 
   const foregroundBash = useCallback(
@@ -164,10 +184,10 @@ export function useBashShellout(
       run.background = false
       foregroundIdRef.current = id
       dispatch({ type: "BASH_FOREGROUND", id })
-      dispatch({ type: "NOTICE", message: `Foreground: ${run.command} · Ctrl+C kills it` })
+      dispatch({ type: "NOTICE", message: t("bash.foreground", { command: run.command }) })
       return true
     },
-    [dispatch]
+    [dispatch, t]
   )
 
   const listBashRuns = useCallback(
@@ -196,7 +216,7 @@ export function useBashShellout(
       if (interactive) {
         dispatch({
           type: "NOTICE",
-          message: "Interactive terminal opened · use the program's native exit key or Ctrl+C",
+          message: t("bash.interactiveOpened"),
         })
       }
       const task = interactive
@@ -237,20 +257,22 @@ export function useBashShellout(
           if (!silent && !r.aborted) {
             pendingContextRef.current = [
               ...pendingContextRef.current.slice(-4),
-              formatBashContextNote({ command, output: formatted, exitCode: r.code }),
+              {
+                owner,
+                note: formatBashContextNote({ command, output: formatted, exitCode: r.code }),
+              },
             ]
           }
           // Offer AI diagnosis only for a foreground command that genuinely
           // failed — a user-initiated Ctrl+C (aborted) isn't a failure to debug.
           if (wasForeground && !r.aborted && r.code !== 0) {
             lastFailedBashRef.current = {
-              command,
-              output: formatted,
-              exitCode: r.code,
+              owner,
+              failure: { command, output: formatted, exitCode: r.code },
             }
             dispatch({
               type: "NOTICE",
-              message: `Command failed (exit ${r.code}) · /analyze to debug with AI`,
+              message: t("bash.failed", { code: r.code }),
             })
           }
         })
@@ -265,7 +287,7 @@ export function useBashShellout(
           })
         })
     },
-    [runShell, cwd, dispatch, backgroundForegroundBash, runInteractiveShell]
+    [runShell, cwd, owner, dispatch, t, backgroundForegroundBash, runInteractiveShell]
   )
 
   const hasForegroundRun = useCallback(() => foregroundIdRef.current !== null, [])
@@ -277,18 +299,22 @@ export function useBashShellout(
     return true
   }, [])
   const takeLastFailedBash = useCallback(() => {
-    const failure = lastFailedBashRef.current
+    const last = lastFailedBashRef.current
     lastFailedBashRef.current = null
-    return failure
+    return last && last.owner === ownerRef.current ? last.failure : null
   }, [])
-  const takePendingBashContext = useCallback(() => {
-    const notes = pendingContextRef.current
+  const takePendingBashContext = useCallback((): TakenBashContext => {
+    const current = ownerRef.current
+    // Notes of a conversation no longer on screen are dropped with it.
+    const taken = pendingContextRef.current.filter((entry) => entry.owner === current)
     pendingContextRef.current = []
-    return notes
-  }, [])
-  const restorePendingBashContext = useCallback((notes: string[]) => {
-    if (notes.length === 0) return
-    pendingContextRef.current = [...notes, ...pendingContextRef.current].slice(-5)
+    return {
+      notes: taken.map((entry) => entry.note),
+      restore: () => {
+        if (taken.length === 0) return
+        pendingContextRef.current = [...taken, ...pendingContextRef.current].slice(-5)
+      },
+    }
   }, [])
 
   return {
@@ -302,6 +328,5 @@ export function useBashShellout(
     sendInputToForeground,
     takeLastFailedBash,
     takePendingBashContext,
-    restorePendingBashContext,
   }
 }

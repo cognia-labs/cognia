@@ -497,6 +497,29 @@ describe("list", () => {
   })
 })
 
+describe("summary", () => {
+  it("reads one session's manifest and lease, matching its list entry", () => {
+    const fsx = createMemoryFs()
+    const { store } = makeStore(fsx)
+    const s1 = store.create("s1", { cwd: REPO, name: "one" })
+    if (!s1.ok) throw new Error("expected session")
+    expect(store.summary("s1")).toMatchObject({ sessionId: "s1", workspace: REPO, locked: true })
+    s1.value.close()
+    expect(store.summary("s1")).toEqual(store.list()[0])
+    expect(store.summary("s1")?.locked).toBe(false)
+  })
+
+  it("is null for an unknown, legacy-only or unsafe id", () => {
+    const fsx = createMemoryFs({
+      [legacyTranscriptPath(HOME, "old")]: JSON.stringify({ ts: 1, role: "user", content: "x" }),
+    })
+    const { store } = makeStore(fsx)
+    expect(store.summary("missing")).toBeNull()
+    expect(store.summary("old")).toBeNull()
+    expect(store.summary("../escape")).toBeNull()
+  })
+})
+
 describe("branch (fork / clone)", () => {
   function seed(fsx: MemoryFs) {
     const { store } = makeStore(fsx)

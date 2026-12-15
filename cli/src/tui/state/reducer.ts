@@ -6,10 +6,12 @@ import { settingsSections } from "../runtime/settings-sections"
 import { agentStatusLimits } from "../runtime/limits-data"
 import { backendModelMetaTarget } from "../runtime/backend-identity"
 import {
+  collapseImageRefs,
   createImagePaste,
   atomicImageEdit,
   expandComposerPastes,
   removeImagePlaceholders,
+  splitAttachmentCommand,
 } from "../input/image-attachments"
 /**
  * The TUI reducer — the single source of truth for the chat app's screen state.
@@ -2181,19 +2183,47 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
     case "INPUT_SUBMIT": {
       const raw = bufferText(state.input.buffer)
       if (raw.trim().length === 0) return state
+      // `/images` typed in front of a draft opens that draft's attachments: the
+      // command is sent, the draft stays in the composer with its paste map.
+      const managed = splitAttachmentCommand(raw)
+      if (managed) {
+        const seq = (state.input.submissionSeq ?? 0) + 1
+        return {
+          ...state,
+          input: {
+            ...state.input,
+            buffer: bufferFromText(managed.draft),
+            undo: pushBounded(state.input.undo, state.input.buffer),
+            redo: [],
+            history: { entries: state.input.history.entries, index: -1, draft: "" },
+            submissions: [...(state.input.submissions ?? []), { seq, text: managed.command }],
+            submissionSeq: seq,
+          },
+        }
+      }
+      // The expanded text, exactly as sent. History records it only once the
+      // receiver took it as chat (INPUT_HISTORY_RECORD), and records the same
+      // expanded text the durable history keeps: a placeholder without its
+      // paste map would recall as a literal `[Image 1]`.
       const text = expandComposerPastes(raw, state.input.pastes).trim()
-      // Keep large pasted bodies out of the history ring by recording the
-      // compact placeholder draft when paste expansion crosses 1000 chars (P32).
-      const historyEntry =
-        Object.keys(state.input.pastes).length > 0 && text.length > 1000 ? raw.trim() : text
       const seq = (state.input.submissionSeq ?? 0) + 1
       return {
         ...state,
         input: {
           ...emptyInputState(),
-          history: pushHistoryEntry(state.input.history.entries, historyEntry),
+          history: { entries: state.input.history.entries, index: -1, draft: "" },
           submissions: [...(state.input.submissions ?? []), { seq, text }],
           submissionSeq: seq,
+        },
+      }
+    }
+    case "INPUT_HISTORY_RECORD": {
+      if (action.entry.trim().length === 0) return state
+      return {
+        ...state,
+        input: {
+          ...state.input,
+          history: pushHistoryEntry(state.input.history.entries, action.entry),
         },
       }
     }
@@ -2389,17 +2419,21 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       if (!text) return state
       return { ...state, steerQueue: [...state.steerQueue, text] }
     }
-    case "STEER_POP": {
-      if (state.steerQueue.length === 0) return state
-      const recalled = state.steerQueue[state.steerQueue.length - 1]
+    case "STEER_RECALL": {
+      if (action.index < 0 || action.index >= state.steerQueue.length) return state
+      // The queue holds the expanded line; compact its image refs back into
+      // `[Image N]` placeholders the way a history recall does, so the edited
+      // message submits exactly what was queued.
+      const recalled = collapseImageRefs(state.steerQueue[action.index], state.input.pastes)
       const existing = bufferText(state.input.buffer)
-      const merged = existing.trim() ? `${recalled}\n${existing}` : recalled
+      const merged = existing.trim() ? `${recalled.text}\n${existing}` : recalled.text
       return {
         ...state,
-        steerQueue: state.steerQueue.slice(0, -1),
+        steerQueue: state.steerQueue.filter((_, i) => i !== action.index),
         input: {
           ...state.input,
           buffer: bufferFromText(merged),
+          pastes: recalled.pastes,
           undo: pushBounded(state.input.undo, state.input.buffer),
           redo: [],
         },

@@ -1,5 +1,8 @@
 import React from "react"
-import { act, render } from "@testing-library/react"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { act, render, waitFor } from "@testing-library/react"
 import { __fireInput, __resetInk } from "ink"
 
 import { externalCapabilities } from "../../runtime/backend-capabilities"
@@ -21,10 +24,12 @@ import { RenderPrefsProvider } from "../../render/context"
 import { BUILTIN_THEMES } from "../../theme/builtins"
 import { resolveRenderConfig } from "../../../config/schema"
 import { createInitialState } from "../../state/initial"
+import { tuiReducer } from "../../state/reducer"
+import { settingsSections, type SettingsRow } from "../../runtime/settings-sections"
 import { bufferFromText } from "../../input/buffer"
 import { DEFAULT_RESOLVED_CONFIG } from "../../../config/schema"
 import type { ResolvedConfig } from "../../../config/schema"
-import type { TuiState } from "../../state/types"
+import type { TuiAction, TuiState } from "../../state/types"
 import type { AgentSessionApi } from "../../hooks/useAgentSession"
 import type { AskUserOverlayApi } from "../../hooks/use-ask-user-overlay"
 import { mcpRefreshSession, mcpApplySession, type McpDeps } from "../../runtime/mcp-controller"
@@ -76,6 +81,7 @@ function propsFor(
     askUser,
     mcpPanelDeps: () => ({ dispatch, roots: ["/work"], home: "/home" }) as McpDeps,
     clearLogs: jest.fn(),
+    steerQueue: { recall: jest.fn(() => false), remove: jest.fn(() => false), clear: jest.fn() },
     ...over,
   }
 }
@@ -86,6 +92,61 @@ const wrap = (el: React.ReactElement) =>
       <RenderPrefsProvider prefs={resolveRenderConfig(undefined)}>{el}</RenderPrefsProvider>
     </ThemeProvider>
   )
+
+/**
+ * AppOverlays over the REAL reducer. Every action the overlays dispatch goes
+ * through `tuiReducer`, so overlay push/pop, row movement and the settings
+ * model rebuilt from config behave exactly as they do inside App. `latest`
+ * always holds the state the last render saw.
+ */
+function renderWithReducer(
+  initial: TuiState,
+  over: (dispatch: React.Dispatch<TuiAction>) => Partial<AppOverlaysProps> = () => ({}),
+  viewportRows = 18
+) {
+  const latest = { state: initial }
+  const base = propsFor(initial.overlay)
+  function Harness({ rows }: { rows: number }) {
+    const [state, dispatch] = React.useReducer(tuiReducer, initial)
+    latest.state = state
+    const extra = React.useMemo(() => over(dispatch), [dispatch])
+    return (
+      <AppOverlays {...base} {...extra} state={state} dispatch={dispatch} viewportRows={rows} />
+    )
+  }
+  const tree = (rows: number) => (
+    <ThemeProvider palette={BUILTIN_THEMES.ansi}>
+      <RenderPrefsProvider prefs={resolveRenderConfig(undefined)}>
+        <TuiInputProvider>
+          <Harness rows={rows} />
+        </TuiInputProvider>
+      </RenderPrefsProvider>
+    </ThemeProvider>
+  )
+  const view = render(tree(viewportRows))
+  return { ...view, latest, resize: (rows: number) => view.rerender(tree(rows)) }
+}
+
+/** The settings rows on screen, top to bottom, read off the rendered row
+ * boxes (`❯ ` marks the focused one). Labels are padded to a shared column and
+ * may carry a modified marker, both stripped here. */
+function visibleSettingsRows(container: HTMLElement): Array<{ label: string; focused: boolean }> {
+  return Array.from(container.querySelectorAll('[data-ink="box"]')).flatMap((box) => {
+    const first = box.firstElementChild
+    if (first?.getAttribute("data-ink") !== "text") return []
+    const text = first.textContent ?? ""
+    if (!text.startsWith("❯ ") && !text.startsWith("  ")) return []
+    return [
+      {
+        label: text
+          .slice(2)
+          .replace(/ [•*]$/u, "")
+          .trimEnd(),
+        focused: text.startsWith("❯ "),
+      },
+    ]
+  })
+}
 
 describe("AppOverlays", () => {
   it("remounts question drafts by request identity and returns the displayed request id", () => {
@@ -202,6 +263,41 @@ describe("AppOverlays", () => {
     const text = container.textContent ?? ""
     expect(text).toContain("My Doc")
     expect(text).toContain("hello body")
+  })
+
+  it("edits the queue through useSteerQueue and closes only once a message was recalled (G01)", () => {
+    const base = createInitialState(config, "s1", true, [])
+    const steerQueue = {
+      recall: jest.fn(() => false),
+      remove: jest.fn(() => true),
+      clear: jest.fn(),
+    }
+    const props = propsFor(
+      { kind: "queuedMessages" },
+      {
+        state: { ...base, overlay: { kind: "queuedMessages" }, steerQueue: ["first", "second"] },
+        steerQueue,
+      }
+    )
+    const { container } = wrap(<AppOverlays {...props} />)
+    expect(container.textContent).toContain("1. first")
+    expect(container.textContent).toContain("2. second")
+    act(() => __fireInput("d", {}))
+    expect(steerQueue.remove).toHaveBeenCalledWith(0, "first")
+    // A recall the queue refused (the drain took it meanwhile) keeps the panel open.
+    act(() => __fireInput("", { return: true }))
+    expect(steerQueue.recall).toHaveBeenCalledWith(0, "first")
+    expect(props.dispatch).not.toHaveBeenCalledWith({ type: "OVERLAY_CLOSE" })
+    steerQueue.recall.mockReturnValue(true)
+    act(() => __fireInput("", { return: true }))
+    expect(props.dispatch).toHaveBeenCalledWith({ type: "OVERLAY_CLOSE" })
+    act(() => __fireInput("c", {}))
+    expect(steerQueue.clear).toHaveBeenCalled()
+    // Nothing reaches the reducer's queue mirror directly.
+    const steerActions = (props.dispatch as jest.Mock).mock.calls.filter(([action]) =>
+      String(action.type).startsWith("STEER_")
+    )
+    expect(steerActions).toEqual([])
   })
 
   it("lists live image attachments from the draft and dispatches removal", () => {
@@ -458,21 +554,116 @@ describe("AppOverlays", () => {
     expect(text).not.toContain("Anthropic")
   })
 
-  it("returns from workspace browsing to the originating settings row", () => {
-    const props = propsFor({
-      kind: "workspaceFolder",
-      mode: "cwd",
-      returnToSettings: { section: 10, index: 0 },
+  describe("workspace folder picker opened from settings", () => {
+    let cwd: string
+    beforeEach(() => {
+      __resetInk()
+      cwd = mkdtempSync(path.join(tmpdir(), "cognia-settings-folder-"))
+      // A child folder, so the picker visibly finished reading the real cwd.
+      mkdirSync(path.join(cwd, "child-folder"))
     })
-    wrap(<AppOverlays {...props} />)
-    act(() => {
-      __fireInput("", { escape: true })
-    })
-    expect(props.dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "OVERLAY_OPEN",
-        overlay: expect.objectContaining({ kind: "settings", section: 10, index: 0 }),
-      })
+    afterEach(() => rmSync(cwd, { recursive: true, force: true }))
+
+    /**
+     * Open `/settings`, walk to the workspace row with the keys a user presses,
+     * and press Enter on it.
+     *
+     * `activateSettings` does what App's does for a `/cd` or `/add-dir` row
+     * (App.tsx `activateSettings`): it PUSHES the folder picker over the
+     * settings panel. Nothing here reopens settings by hand; getting back is
+     * the reducer popping the overlay stack when the picker closes.
+     */
+    async function openPickerFromSettings(rowId: "cwd" | "additionalRoots") {
+      const cfg: ResolvedConfig = { ...config, cwd }
+      const sections = settingsSections(cfg)
+      const section = sections.findIndex((s) => s.id === "workspace")
+      const index = sections[section].rows.findIndex((r) => r.id === rowId)
+      expect(section).toBeGreaterThan(0)
+      expect(index).toBeGreaterThanOrEqual(0)
+      const activated: SettingsRow[] = []
+      const runCommandLine = jest.fn()
+      const view = renderWithReducer(
+        {
+          ...createInitialState(cfg, "s1", true, []),
+          overlay: { kind: "settings", sections, section: 0, index: 0 },
+        },
+        (dispatch) => ({
+          runCommandLine,
+          activateSettings: (row) => {
+            activated.push(row)
+            const c = row.control
+            if (c.type === "delegate" && (c.command === "/cd" || c.command === "/add-dir")) {
+              dispatch({
+                type: "OVERLAY_OPEN",
+                push: true,
+                overlay: { kind: "workspaceFolder", mode: c.command === "/cd" ? "cwd" : "add" },
+              })
+            }
+          },
+        })
+      )
+      for (let i = 0; i < section; i++) act(() => __fireInput("", { tab: true }))
+      for (let i = 0; i < index; i++) act(() => __fireInput("", { downArrow: true }))
+      expect(view.latest.state.overlay).toMatchObject({ kind: "settings", section, index })
+
+      act(() => __fireInput("", { return: true }))
+      expect(activated.map((row) => row.id)).toEqual([rowId])
+      expect(view.latest.state.overlay.kind).toBe("workspaceFolder")
+      expect(view.latest.state.overlayStack).toEqual([
+        expect.objectContaining({ kind: "settings", section, index }),
+      ])
+      await waitFor(() => expect(view.container.textContent).toContain("child-folder"))
+      expect(view.container.textContent).toContain("Choose a folder")
+      return { view, cfg, section, index, runCommandLine }
+    }
+
+    /** Back on the settings panel, at the row that opened the picker. */
+    function expectSettingsRestored({
+      view,
+      cfg,
+      section,
+      index,
+    }: Awaited<ReturnType<typeof openPickerFromSettings>>) {
+      expect(view.latest.state.overlay).toMatchObject({ kind: "settings", section, index })
+      expect(view.latest.state.overlayStack).toBeUndefined()
+      const live = settingsSections(cfg)[section]
+      const text = view.container.textContent ?? ""
+      expect(text).not.toContain("Choose a folder")
+      expect(text).toContain(`[${live.title}]`)
+      expect(text).toContain(`${index + 1}/${live.rows.length}`)
+      // The whole (short) workspace section is on screen, focused on the row.
+      expect(visibleSettingsRows(view.container)).toEqual(
+        live.rows.map((row, i) => ({ label: row.label, focused: i === index }))
+      )
+    }
+
+    it.each(["cwd", "additionalRoots"] as const)(
+      "Esc on the %s picker pops back to the same settings section and row",
+      async (rowId) => {
+        const opened = await openPickerFromSettings(rowId)
+
+        act(() => __fireInput("", { escape: true }))
+
+        expectSettingsRestored(opened)
+        expect(opened.runCommandLine).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each([
+      ["cwd", "/cd"],
+      ["additionalRoots", "/add-dir"],
+    ] as const)(
+      "confirming the %s picker runs %s and returns to the same settings row",
+      async (rowId, command) => {
+        const opened = await openPickerFromSettings(rowId)
+
+        // The picker's first row is "Use this folder" for the folder it shows.
+        act(() => __fireInput("", { return: true }))
+
+        expect(opened.runCommandLine).toHaveBeenCalledTimes(1)
+        expect(opened.runCommandLine).toHaveBeenCalledWith(`${command} ${path.resolve(cwd)}`)
+        expectSettingsRestored(opened)
+      }
     )
   })
 
@@ -852,37 +1043,79 @@ describe("AppOverlays git review and command availability", () => {
   })
 })
 
-it("gives settings the full measured viewport and grows the visible row window on taller terminals", () => {
-  const props = propsFor(
-    {
+describe("AppOverlays settings row window", () => {
+  beforeEach(() => __resetInk())
+
+  // Rows the settings panel draws around its list at these heights: the two
+  // border rows, the title, the section tabs, the footer, and the two rows
+  // reserved for the focused row's description once the panel is 12+ rows tall
+  // (SettingsOverlay). Whatever is left is the list, "more" indicators included.
+  const SETTINGS_CHROME_ROWS = 7
+
+  it("gives settings the full measured viewport and grows the visible row window on taller terminals", () => {
+    // The panel renders the live model built from config, whatever `sections`
+    // the overlay carries, so the expectations come from that same model.
+    const sections = settingsSections(config)
+    const section = sections.reduce(
+      (best, s, i) => (s.rows.length > sections[best].rows.length ? i : best),
+      0
+    )
+    const live = sections[section]
+    expect(live.rows.length).toBeGreaterThan(30 - SETTINGS_CHROME_ROWS)
+    const labels = live.rows.map((row) => row.label)
+    const view = renderWithReducer(
+      {
+        ...createInitialState(config, "s1", true, []),
+        overlay: { kind: "settings", sections, section, index: 0 },
+      },
+      () => ({}),
+      14
+    )
+
+    /** The window on screen: a contiguous run of the section's rows, plus the
+     * indicator rows, filling exactly the list budget of `viewportRows`. */
+    const expectWindow = (viewportRows: number, focusedIndex: number) => {
+      const rows = visibleSettingsRows(view.container)
+      const start = labels.indexOf(rows[0]?.label ?? "")
+      expect(start).toBeGreaterThanOrEqual(0)
+      expect(rows).toEqual(
+        labels
+          .slice(start, start + rows.length)
+          .map((label, i) => ({ label, focused: start + i === focusedIndex }))
+      )
+      const above = start
+      const below = labels.length - start - rows.length
+      const text = view.container.textContent ?? ""
+      // (The footer's "↑/↓ row" hint also carries arrows, so match the count.)
+      if (above > 0) expect(text).toContain(`↑ ${above} more`)
+      else expect(text).not.toMatch(/↑ \d+ more/u)
+      if (below > 0) expect(text).toContain(`↓ ${below} more`)
+      else expect(text).not.toMatch(/↓ \d+ more/u)
+      expect(rows.length + Number(above > 0) + Number(below > 0)).toBe(
+        viewportRows - SETTINGS_CHROME_ROWS
+      )
+      return rows.length
+    }
+
+    const shortCount = expectWindow(14, 0)
+    expect(view.container.textContent).toContain(`[${live.title}]`)
+    view.resize(34)
+    const tallCount = expectWindow(34, 0)
+    expect(tallCount).toBeGreaterThan(shortCount + 10)
+
+    // End moves to the last row through the real reducer; the window follows.
+    act(() => __fireInput("", { end: true }))
+    expect(view.latest.state.overlay).toMatchObject({
       kind: "settings",
-      section: 0,
-      index: 0,
-      sections: [
-        {
-          id: "advanced",
-          title: "Advanced",
-          rows: Array.from({ length: 40 }, (_, index) => ({
-            id: `row-${index}`,
-            label: `setting-row-${String(index).padStart(2, "0")}`,
-            value: "value",
-            description: "Focused setting details",
-            control: { type: "readonly" as const },
-          })),
-        },
-      ],
-    },
-    { viewportRows: 14 }
-  )
-  const tree = (viewportRows: number) => <AppOverlays {...props} viewportRows={viewportRows} />
-  const { container, rerender } = render(tree(14))
-  const shortCount = (container.textContent?.match(/setting-row-\d+/g) ?? []).length
-  expect(shortCount).toBeGreaterThan(0)
-  expect(shortCount).toBeLessThan(10)
-  rerender(tree(34))
-  const tallCount = (container.textContent?.match(/setting-row-\d+/g) ?? []).length
-  expect(tallCount).toBeGreaterThan(shortCount + 10)
-  expect(tallCount).toBeLessThan(40)
+      section,
+      index: labels.length - 1,
+    })
+    expectWindow(34, labels.length - 1)
+    expect(visibleSettingsRows(view.container).at(-1)).toEqual({
+      label: labels.at(-1),
+      focused: true,
+    })
+  })
 })
 
 describe("AppOverlays MCP runtime actions", () => {

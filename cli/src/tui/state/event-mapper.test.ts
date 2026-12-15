@@ -607,3 +607,31 @@ describe("canonicalEnvelopeToActions", () => {
     expect(dispatch).not.toHaveBeenCalled()
   })
 })
+
+describe("createAttachedProjection turn outcome (T19)", () => {
+  it("resolves begin() with the action that ended the turn, like a local send", async () => {
+    const dispatch = jest.fn()
+    const projection = createAttachedProjection(dispatch)
+    const completed = projection.begin("action-1", "hello")
+    projection.mutation({ kind: "turn.started", turnId: "t1" } as never)
+    projection.mutation({ kind: "turn.settled", turn: "completed" } as never)
+    await expect(completed).resolves.toMatchObject({ type: "TURN_COMMIT" })
+
+    const failed = projection.begin("action-2", "again")
+    projection.mutation({ kind: "turn.started", turnId: "t2" } as never)
+    projection.mutation({ kind: "turn.settled", turn: "failed", errorCode: "boom" } as never)
+    await expect(failed).resolves.toMatchObject({ type: "TURN_ERROR", message: "boom" })
+
+    const dropped = projection.begin("action-3", "dropped")
+    projection.mutation({
+      kind: "message.dropped",
+      actionId: "action-3",
+      errorCode: "full",
+    } as never)
+    await expect(dropped).resolves.toMatchObject({ type: "TURN_ERROR" })
+
+    const detached = projection.begin("action-4", "left")
+    projection.end()
+    await expect(detached).resolves.toBeUndefined()
+  })
+})

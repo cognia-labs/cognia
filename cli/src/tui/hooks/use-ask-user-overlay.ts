@@ -29,7 +29,7 @@ export function useAskUserOverlay(
   dispatch: (action: TuiAction) => void,
   sessionId?: string,
   foreground = true,
-  sessions?: ReadonlyMap<string, number>
+  sessions?: ReadonlyMap<string, unknown>
 ): AskUserOverlayApi {
   // Direct questions belong to their session; unscoped and child prompts go
   // to the foreground pane. Each pane shows the first pending question it

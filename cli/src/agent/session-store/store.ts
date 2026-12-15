@@ -237,6 +237,24 @@ export function createSessionStore(options: SessionStoreOptions) {
     })
   }
 
+  function summarize(id: string): SessionSummary | null {
+    const manifest = readManifest(id)
+    if (!manifest) return null
+    return {
+      sessionId: id,
+      ...(manifest.name ? { name: manifest.name } : {}),
+      workspace: manifest.workspace,
+      createdAt: manifest.createdAt,
+      updatedAt: manifest.updatedAt,
+      turnCount: manifest.turnCount,
+      ...(manifest.lineage ? { lineage: manifest.lineage } : {}),
+      ...(manifest.runtimeBinding?.backend ? { backend: manifest.runtimeBinding.backend } : {}),
+      ...(manifest.runtimeBinding?.model ? { model: manifest.runtimeBinding.model } : {}),
+      locked: isLockedByLiveWriter(id),
+      ...(manifest.lastAssistantText ? { lastAssistantText: manifest.lastAssistantText } : {}),
+    }
+  }
+
   /** Every session id with a canonical store, in directory order. */
   function listIds(): string[] {
     return fsx
@@ -543,23 +561,20 @@ export function createSessionStore(options: SessionStoreOptions) {
     list(): SessionSummary[] {
       const summaries: SessionSummary[] = []
       for (const id of listIds()) {
-        const manifest = readManifest(id)
-        if (!manifest) continue
-        summaries.push({
-          sessionId: id,
-          ...(manifest.name ? { name: manifest.name } : {}),
-          workspace: manifest.workspace,
-          createdAt: manifest.createdAt,
-          updatedAt: manifest.updatedAt,
-          turnCount: manifest.turnCount,
-          ...(manifest.lineage ? { lineage: manifest.lineage } : {}),
-          ...(manifest.runtimeBinding?.backend ? { backend: manifest.runtimeBinding.backend } : {}),
-          ...(manifest.runtimeBinding?.model ? { model: manifest.runtimeBinding.model } : {}),
-          locked: isLockedByLiveWriter(id),
-          ...(manifest.lastAssistantText ? { lastAssistantText: manifest.lastAssistantText } : {}),
-        })
+        const summary = summarize(id)
+        if (summary) summaries.push(summary)
       }
       return summaries.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+    },
+
+    /**
+     * One session's summary, read from its manifest and lease alone: what a
+     * caller about to open or delete a single session needs, without scanning
+     * every session. `null` when the session has no canonical store.
+     */
+    summary(sessionId: string): SessionSummary | null {
+      if (!isSafeSessionId(sessionId) || !hasCanonicalStore(sessionId)) return null
+      return summarize(sessionId)
     },
 
     /**

@@ -47,6 +47,7 @@ import { A2UISurfaceOverlay } from "../overlays/A2UISurfaceOverlay"
 import { createUserAction, formatActionForAI } from "@/lib/a2ui/events"
 import { InspectOverlay } from "../overlays/InspectOverlay"
 import { AttachmentsPanel } from "../overlays/AttachmentsPanel"
+import { QueuedMessagesPanel } from "../overlays/QueuedMessagesPanel"
 import { AgentsPanel } from "../overlays/AgentsPanel"
 import { AgentStatsPanel } from "../overlays/AgentStatsPanel"
 import { AgentStatsDetailPanel } from "../overlays/AgentStatsDetailPanel"
@@ -119,6 +120,7 @@ import { OVERLAY_CHROME_ROWS } from "../overlay-layout"
 import type { AgentSessionApi } from "../../hooks/useAgentSession"
 import type { AskUserOverlayApi } from "../../hooks/use-ask-user-overlay"
 import type { PlanDecision } from "../../runtime/plan"
+import type { SteerQueue } from "./use-steer-queue"
 import type { SettingsRow, SettingsApplyTarget } from "../../runtime/settings-sections"
 
 export interface AppOverlaysProps {
@@ -152,6 +154,8 @@ export interface AppOverlaysProps {
   /** Clears both committed and coalescer-pending unified logs. */
   clearLogs: () => void
   copyClipboard?: (text: string) => Promise<CopyResult>
+  /** Edits to the `btw` queue; the `/queue` panel goes through these, never the reducer. */
+  steerQueue: Pick<SteerQueue, "recall" | "remove" | "clear">
 }
 
 export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
@@ -1149,6 +1153,21 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
           maxRows={itemRows}
           onRemove={(labels) => dispatch({ type: "INPUT_REMOVE_IMAGES", labels })}
           onOpen={(p) => void openBrowser(pathToFileURL(p).href)}
+          onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
+        />
+      )}
+      {state.overlay.kind === "queuedMessages" && (
+        // Rows mirror the queue live, so a drain that takes it while the panel
+        // is open empties the list instead of leaving stale rows to act on.
+        <QueuedMessagesPanel
+          messages={state.steerQueue}
+          width={columns}
+          maxRows={itemRows}
+          onEdit={(index, text) => {
+            if (props.steerQueue.recall(index, text)) dispatch({ type: "OVERLAY_CLOSE" })
+          }}
+          onRemove={(index, text) => void props.steerQueue.remove(index, text)}
+          onClear={() => props.steerQueue.clear()}
           onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
         />
       )}

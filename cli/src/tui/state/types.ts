@@ -870,6 +870,8 @@ export type Overlay =
   // paste map), so removals and new pastes re-render an open panel without a
   // refresh action. Selection index lives in the component.
   | { kind: "attachments" }
+  /** The `/queue` panel; rows are read live from `state.steerQueue`. */
+  | { kind: "queuedMessages" }
   // `/agents models` panel — assign a provider/model to each dispatchable
   // subagent. A controlled master list (cursor `index` in the overlay, like
   // `settings`): ←/→ cycles the model, `p` the provider, `r` resets to inherit;
@@ -917,7 +919,11 @@ export interface InputBuffer {
 /** A single reducer-applied editor operation (see the INPUT_EDIT action). The
  * reducer maps each to the matching `input/buffer` transform on the live buffer. */
 export type InputEditOp =
-  | { op: "insert"; text: string }
+  /**
+   * `separate` keeps the text one space apart from a word right at the cursor on
+   * either side: a dropped `@path` glued to a word is not read as a file ref.
+   */
+  | { op: "insert"; text: string; separate?: boolean }
   | { op: "newline" }
   | { op: "backspace" }
   | { op: "delete-word" }
@@ -1479,11 +1485,14 @@ export type TuiAction =
    * Undoable: the paste map keeps its entries so an undo restores live labels. */
   | { type: "INPUT_REMOVE_IMAGES"; labels: string[] }
   | { type: "INPUT_CLEAR" }
-  /** Send the live draft: push it to history, clear it, queue it in `submissions`. */
+  /** Send the live draft: clear it and queue it, expanded, in `submissions`. */
   | { type: "INPUT_SUBMIT" }
   /** The composer delivered every queued submission up to `seq`. */
   | { type: "INPUT_SUBMISSIONS_DELIVERED"; seq: number }
   | { type: "INPUT_PUSH_HISTORY"; entry: string }
+  /** Record a delivered submission in the history ring, keeping the live draft.
+   * Dispatched once its receiver took it as chat (not a `!command`'s stdin). */
+  | { type: "INPUT_HISTORY_RECORD"; entry: string }
   | { type: "INPUT_UNDO" }
   | { type: "INPUT_REDO" }
   // Startup onboarding (trust gate + folder picker)
@@ -1533,9 +1542,12 @@ export type TuiAction =
   | { type: "CLEAR_CTRL_C" }
   /** Queue a `btw` steer message (typed while a turn / goal / loop is running). */
   | { type: "STEER_ENQUEUE"; text: string }
-  /** Pop the newest queued steer message back into the composer for editing (P12). */
-  | { type: "STEER_POP" }
-  /** Remove a specific queued steer message by index (P12). */
+  /**
+   * Move queued steer message `index` back into the composer for editing, ahead
+   * of any draft. Dispatched only by `useSteerQueue.recall`, which owns the queue.
+   */
+  | { type: "STEER_RECALL"; index: number }
+  /** Delete queued steer message `index`. Dispatched only by `useSteerQueue.remove`. */
   | { type: "STEER_REMOVE"; index: number }
   /** Drop all queued steer messages (after the driver drains them). */
   | { type: "STEER_CLEAR" }

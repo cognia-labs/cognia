@@ -3,7 +3,9 @@ import os from "node:os"
 import path from "node:path"
 
 import {
+  canRetryRestore,
   createCheckpointStore,
+  createMemoryRootedCheckpointFs,
   realCheckpointFs,
   type CheckpointFs,
   type PathKind,
@@ -422,5 +424,76 @@ describe("realCheckpointFs", () => {
     expect(realCheckpointFs.remove(dir)).toBe("removed")
     expect(realCheckpointFs.read(path.join(home, "nope"))).toBeNull()
     expect(realCheckpointFs.listDir(path.join(home, "missing"))).toEqual([])
+  })
+})
+
+describe("createMemoryRootedCheckpointFs", () => {
+  it("rewinds real workspace files while the store record never reaches disk", () => {
+    const root = nodeFs.mkdtempSync(path.join(os.tmpdir(), "cognia-ckpt-mem-"))
+    try {
+      const home = path.join(root, "home")
+      const workspace = path.join(root, "work")
+      nodeFs.mkdirSync(workspace)
+      const file = path.join(workspace, "a.txt")
+      const created = path.join(workspace, "new", "b.txt")
+      nodeFs.writeFileSync(file, "original")
+      const fs = createMemoryRootedCheckpointFs(path.join(home, "checkpoints"))
+      const store = createCheckpointStore({ home, fs })
+      store.openSegment("s1")
+      store.recordPreMutation("s1", file)
+      store.recordPreMutation("s1", created)
+      nodeFs.writeFileSync(file, "edited")
+      nodeFs.mkdirSync(path.dirname(created))
+      nodeFs.writeFileSync(created, "made by the turn")
+      store.commitCheckpoint("s1", meta(0, 0, "SECRET prompt label"))
+
+      expect(store.listCheckpoints("s1").map((cp) => cp.label)).toEqual(["SECRET prompt label"])
+      expect(nodeFs.existsSync(home)).toBe(false)
+
+      const report = store.rewindFiles("s1", 0)
+      expect(report.notRestored).toEqual([])
+      expect(nodeFs.readFileSync(file, "utf8")).toBe("original")
+      expect(nodeFs.existsSync(created)).toBe(false)
+
+      store.dropFrom("s1", 0)
+      expect(store.listCheckpoints("s1")).toEqual([])
+      expect(nodeFs.existsSync(home)).toBe(false)
+    } finally {
+      nodeFs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("reports store directories, emptiness and removal like the disk does", () => {
+    const fs = createMemoryRootedCheckpointFs("/home/checkpoints", memFs())
+    fs.mkdirp("/home/checkpoints/s1/0")
+    expect(fs.kind("/home/checkpoints/s1/0")).toBe("directory")
+    fs.write("/home/checkpoints/s1/0/meta.json", "{}")
+    fs.writeBytes!("/home/checkpoints/s1/0/shadow/1", Uint8Array.from([0, 255]))
+    expect(fs.kind("/home/checkpoints/s1")).toBe("directory")
+    expect(fs.size!("/home/checkpoints/s1/0/shadow/1")).toBe(2)
+    expect(Array.from(fs.readBytes!("/home/checkpoints/s1/0/shadow/1")!)).toEqual([0, 255])
+    expect(fs.listDir("/home/checkpoints/s1").sort()).toEqual([
+      path.resolve("/home/checkpoints/s1/0/meta.json"),
+      path.resolve("/home/checkpoints/s1/0/shadow/1"),
+    ])
+    expect(fs.remove("/home/checkpoints/s1/0")).toBe("not-empty")
+    fs.removeTree("/home/checkpoints/s1")
+    expect(fs.kind("/home/checkpoints/s1")).toBe("absent")
+    expect(fs.listDir("/home/checkpoints")).toEqual([])
+    expect(fs.read("/home/checkpoints/s1/0/meta.json")).toBeNull()
+  })
+})
+
+describe("canRetryRestore", () => {
+  it("keeps a backup only for paths it can still restore later (T09)", () => {
+    const retry = (reason: Parameters<typeof canRetryRestore>[0]["reason"]) =>
+      canRetryRestore({ absPath: "/w/a", reason })
+    expect(retry("changed")).toBe(true)
+    expect(retry("not-empty")).toBe(true)
+    expect(retry("failed")).toBe(true)
+    expect(retry("shadow-missing")).toBe(false)
+    expect(retry("too-large")).toBe(false)
+    expect(retry("unreadable")).toBe(false)
+    expect(retry("outside-workspace")).toBe(false)
   })
 })

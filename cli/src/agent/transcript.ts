@@ -227,12 +227,24 @@ export function* iterStoredTranscript(
 ): Generator<TranscriptEntry> {
   const raw = fsx.read(sessionTranscriptPath(home, sessionId))
   if (raw === null) return
-  let start = 0
-  while (start < raw.length) {
+  yield* iterTranscriptLines(raw)
+}
+
+/**
+ * Parse the stored transcript rows in `raw` from offset `start` (a line start)
+ * to `end`. Lets a caller that already parsed a prefix read only what was
+ * appended since.
+ */
+export function* iterTranscriptLines(
+  raw: string,
+  start = 0,
+  end = raw.length
+): Generator<TranscriptEntry> {
+  while (start < end) {
     const nl = raw.indexOf("\n", start)
-    const end = nl === -1 ? raw.length : nl
-    const entry = parseTranscriptLine(raw.slice(start, end))
-    start = end + 1
+    const lineEnd = nl === -1 || nl > end ? end : nl
+    const entry = parseTranscriptLine(raw.slice(start, lineEnd))
+    start = lineEnd + 1
     if (entry !== undefined) yield entry
   }
 }

@@ -1,0 +1,5 @@
+---
+"cognia-next": patch
+---
+
+CLI TUI sessions and turns: `--no-session` writes no transcript or checkpoint to disk; a session another terminal is using can no longer be deleted; `/resume` with a prompt sends it to the resumed session; closing panes no longer replays the launch prompt, strands an input that sends nothing, or drops live sessions from the sidebar; sidebar fork opens the forked history; resume keeps a session in its own project; a saved Host record no longer reconnects on every render; the sidebar and resume list share one title. Retries, follow-ups and `!command` output no longer leak across `/clear` or a project switch, a failed live steer keeps typing order, a follow-up typed during `/retry` is sent after it, rewind keeps its checkpoint when files were not restored and its points stay visible after a model switch, and Host-accepted shell output is attached once. Queued follow-ups can be withdrawn with ↑ or managed in the new `/queue` panel, the session list loads without blocking input, workspace receipts stay compact on small terminals, and steering, shell and rewind notices follow the CLI language.

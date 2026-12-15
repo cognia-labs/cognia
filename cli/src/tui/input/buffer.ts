@@ -259,10 +259,20 @@ export function deleteForward(b: InputBuffer): InputBuffer {
 }
 
 /** Apply one {@link InputEditOp} to a buffer (shared by composer reducer and FormOverlay). */
+/** `text` with one space added on each side where it would touch a word at the cursor. */
+function apartFromNeighbours(buffer: InputBuffer, text: string): string {
+  const line = buffer.lines[buffer.cursorRow] ?? ""
+  const before = line.slice(0, buffer.cursorCol)
+  const after = line.slice(buffer.cursorCol)
+  const lead = before !== "" && !/\s$/.test(before) && !/^\s/.test(text) ? " " : ""
+  const trail = after !== "" && !/^\s/.test(after) && !/\s$/.test(text) ? " " : ""
+  return lead + text + trail
+}
+
 export function applyInputEdit(buffer: InputBuffer, edit: InputEditOp): InputBuffer {
   switch (edit.op) {
     case "insert":
-      return insertText(buffer, edit.text)
+      return insertText(buffer, edit.separate ? apartFromNeighbours(buffer, edit.text) : edit.text)
     case "newline":
       return insertNewline(buffer)
     case "backspace":

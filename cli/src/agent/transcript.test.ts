@@ -9,6 +9,7 @@ import {
   appendTranscript,
   TranscriptSnapshots,
   iterTranscriptEntries,
+  iterTranscriptLines,
   readTranscript,
   readTranscriptTail,
   truncateTranscriptToUserTurns,
@@ -350,5 +351,22 @@ describe("transcript", () => {
     expect(tail.hasEntries).toBe(true)
     expect(tail.latestAssistant).toBeUndefined()
     expect(tail.lastNonSystemRole).toBeUndefined()
+  })
+})
+
+describe("iterTranscriptLines", () => {
+  it("parses the rows between two offsets, skipping torn ones", () => {
+    const rows = [
+      JSON.stringify({ ts: 1, role: "user", content: "a" }),
+      "{torn",
+      JSON.stringify({ ts: 2, role: "assistant", content: "b" }),
+      JSON.stringify({ ts: 3, role: "user", content: "c" }),
+    ]
+    const raw = rows.join("\n")
+    expect([...iterTranscriptLines(raw)].map((e) => e.content)).toEqual(["a", "b", "c"])
+    const second = rows[0]!.length + 1 + rows[1]!.length + 1
+    expect([...iterTranscriptLines(raw, second)].map((e) => e.content)).toEqual(["b", "c"])
+    const third = second + rows[2]!.length + 1
+    expect([...iterTranscriptLines(raw, 0, third)].map((e) => e.content)).toEqual(["a", "b"])
   })
 })

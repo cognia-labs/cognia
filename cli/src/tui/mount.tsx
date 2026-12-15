@@ -220,7 +220,7 @@ export async function renderTui(deps: RenderTuiDeps): Promise<number> {
             initialHistory={initialHistory}
             initialCommand={deps.initialCommand}
             {...(deps.initialPrompt ? { initialPrompt: deps.initialPrompt } : {})}
-            {...(transientFs ? { transcriptFs: transientFs } : {})}
+            {...(transientFs ? { transcriptFs: transientFs, ephemeral: true } : {})}
             {...(deps.noSession ? { persistHistory: () => {}, persistDb: () => {} } : {})}
             sessionOnlyPermissionMode={deps.sessionOnlyPermissionMode}
             probeClipboardImage={() => hasClipboardImage()}

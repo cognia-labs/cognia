@@ -16,6 +16,7 @@
 import {
   iterStoredTranscript,
   realTranscriptFs,
+  sessionTranscriptPath,
   writeTranscript,
   type TranscriptEntry,
   type TranscriptFs,
@@ -69,4 +70,33 @@ export function cutTranscript(
   const cut = planTranscriptCut(iterStoredTranscript(home, sessionId, fsx), keepUserTurns)
   if (cut.ok) writeTranscript(home, sessionId, cut.entries, fsx)
   return cut
+}
+
+export type TranscriptFork =
+  { ok: true; entries: number } | { ok: false; reason: "empty" | "exists" | "native-entry-missing" }
+
+/**
+ * Copy a whole session transcript into a new session that continues on its own.
+ *
+ * A plain file copy would carry the source's runtime handle: the Claude Agent
+ * SDK rail resumes the native session a saved reply names, so the fork's next
+ * turn would append to the source's own conversation. The copy marks its last
+ * reply `resumeAt` instead (exactly what a cut that keeps every turn does), so
+ * the fork forks the native session right after that reply, and the source
+ * never sees the fork's turns. The AI SDK rail resumes from the provider
+ * snapshot on that reply, which the copy keeps as is.
+ */
+export function forkTranscript(
+  home: string,
+  sourceId: string,
+  targetId: string,
+  fsx: TranscriptFs = realTranscriptFs
+): TranscriptFork {
+  if (fsx.read(sessionTranscriptPath(home, targetId)) !== null)
+    return { ok: false, reason: "exists" }
+  const cut = planTranscriptCut(iterStoredTranscript(home, sourceId, fsx), Infinity)
+  if (!cut.ok) return cut
+  if (cut.entries.length === 0) return { ok: false, reason: "empty" }
+  writeTranscript(home, targetId, cut.entries, fsx)
+  return { ok: true, entries: cut.entries.length }
 }

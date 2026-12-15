@@ -10,19 +10,69 @@
  * first `n` user entries (and what followed them), and shows the cells before
  * the first user cell at or past `n`.
  */
-import { iterStoredTranscript, realTranscriptFs, type TranscriptFs } from "../../agent/transcript"
+import {
+  iterStoredTranscript,
+  iterTranscriptLines,
+  realTranscriptFs,
+  sessionTranscriptPath,
+  type TranscriptFs,
+} from "../../agent/transcript"
 import { cutTranscript, planTranscriptCut } from "../../agent/transcript-cut"
 import { transcriptToCells } from "../format/transcript"
 import type { Cell } from "../state/types"
 
-/** How many user entries a session's transcript holds. */
+/** The complete lines of a transcript already counted, per store and file. */
+interface CountedPrefix {
+  /** Offset just past the last complete line counted. */
+  length: number
+  /** The text right before `length`, to notice a rewrite (a cut) of the prefix. */
+  tail: string
+  users: number
+}
+const COUNTED_TAIL = 256
+const countedPrefixes = new WeakMap<TranscriptFs, Map<string, CountedPrefix>>()
+
+/**
+ * How many user entries a session's transcript holds. Runs before every turn,
+ * so it parses only what was appended since its last count; a transcript whose
+ * counted prefix changed (a cut or a rewrite) is counted again from the start.
+ */
 export function persistedUserTurns(
   home: string,
   sessionId: string,
   fsx: TranscriptFs = realTranscriptFs
 ): number {
-  let users = 0
-  for (const entry of iterStoredTranscript(home, sessionId, fsx)) {
+  const file = sessionTranscriptPath(home, sessionId)
+  let counted = countedPrefixes.get(fsx)
+  if (!counted) {
+    counted = new Map()
+    countedPrefixes.set(fsx, counted)
+  }
+  const raw = fsx.read(file)
+  if (raw === null) {
+    counted.delete(file)
+    return 0
+  }
+  const previous = counted.get(file)
+  const reusable =
+    previous !== undefined &&
+    raw.length >= previous.length &&
+    raw.slice(previous.length - previous.tail.length, previous.length) === previous.tail
+  let users = reusable ? previous.users : 0
+  const from = reusable ? previous.length : 0
+  // Only whole lines are remembered: a row still being written is counted now
+  // and read again next time. A reused prefix ends in a newline, so `complete`
+  // never falls before it.
+  const complete = raw.lastIndexOf("\n") + 1
+  for (const entry of iterTranscriptLines(raw, from, complete)) {
+    if (entry.role === "user") users += 1
+  }
+  counted.set(file, {
+    length: complete,
+    tail: raw.slice(Math.max(0, complete - COUNTED_TAIL), complete),
+    users,
+  })
+  for (const entry of iterTranscriptLines(raw, complete)) {
     if (entry.role === "user") users += 1
   }
   return users

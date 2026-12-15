@@ -2,6 +2,8 @@ import {
   appendTranscript,
   createTransientTranscriptFs,
   readTranscript,
+  sessionTranscriptPath,
+  type TranscriptFs,
 } from "../../agent/transcript"
 import type { Cell } from "../state/types"
 
@@ -92,5 +94,74 @@ describe("conversation cut", () => {
       { id: "r0", kind: "user", text: "Q1", turn: 0 },
       { id: "r1", kind: "assistant", raw: "A1" },
     ])
+  })
+})
+
+describe("persistedUserTurns counting (B05)", () => {
+  function memFs() {
+    const files = new Map<string, string>()
+    const fsx: TranscriptFs = {
+      append: (p, line) => files.set(p, (files.get(p) ?? "") + line),
+      read: (p) => files.get(p) ?? null,
+      mkdirp: () => {},
+      write: (p, content) => files.set(p, content),
+    }
+    return { fsx, files }
+  }
+  const add = (fsx: TranscriptFs, role: "user" | "assistant", content: string) =>
+    appendTranscript("/home", "s", { role, content }, fsx, 1)
+
+  it("parses only the rows appended since the last count", () => {
+    const { fsx } = memFs()
+    for (let i = 0; i < 50; i++) {
+      add(fsx, "user", `q${i}`)
+      add(fsx, "assistant", `a${i}`)
+    }
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(50)
+    add(fsx, "user", "q50")
+    add(fsx, "assistant", "a50")
+    const parse = jest.spyOn(JSON, "parse")
+    try {
+      expect(persistedUserTurns("/home", "s", fsx)).toBe(51)
+      expect(parse).toHaveBeenCalledTimes(2)
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it("counts again from the start once the transcript was cut or rewritten", () => {
+    const { fsx, files } = memFs()
+    add(fsx, "user", "q1")
+    add(fsx, "assistant", "a1")
+    add(fsx, "user", "q2")
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(2)
+    // A cut keeps the first turn only, then a new turn is appended.
+    const file = sessionTranscriptPath("/home", "s")
+    const firstTurn = files.get(file)!.split("\n").slice(0, 2).join("\n") + "\n"
+    files.set(file, firstTurn)
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(1)
+    add(fsx, "user", "q2 again")
+    add(fsx, "user", "q3")
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(3)
+    // A rewrite of the same length but different rows is not mistaken for a prefix.
+    const assistantsOnly = files.get(file)!.replaceAll('"role":"user"', '"role":"tool"')
+    files.set(file, assistantsOnly)
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(0)
+    files.delete(file)
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(0)
+  })
+
+  it("counts a row still being written without remembering it", () => {
+    const { fsx, files } = memFs()
+    add(fsx, "user", "q1")
+    const file = sessionTranscriptPath("/home", "s")
+    const complete = files.get(file)!
+    const row = complete.trimEnd()
+    files.set(file, complete + row)
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(2)
+    files.set(file, complete + row + "\n")
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(2)
+    files.set(file, complete)
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(1)
   })
 })

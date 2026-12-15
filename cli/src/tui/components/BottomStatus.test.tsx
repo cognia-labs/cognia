@@ -5,6 +5,7 @@ import React from "react"
 import { act, render } from "@testing-library/react"
 
 import { BottomStatus, agentTreeRowTarget, type AgentTreeHit } from "./BottomStatus"
+import { CliI18nProvider } from "../i18n"
 import { SPINNER_VERBS } from "../format/spinner-verbs"
 import type { SubagentLiveEntry } from "../../agent/subagent-live-output"
 import type { ToolCell } from "../state/types"
@@ -124,6 +125,31 @@ describe("BottomStatus", () => {
     const text = container.textContent ?? ""
     expect(text).toContain("queued ×2")
     expect(text).toContain("⏵ also update the docs")
+  })
+
+  it("points at ↑ and /queue for editing the queue and counts rows past the preview (G01)", () => {
+    const { container } = render(
+      <BottomStatus
+        turnStatus="streaming"
+        since={Date.now()}
+        steerQueue={["one", "two", "three", "four", "five"]}
+      />
+    )
+    const text = container.textContent ?? ""
+    expect(text).toContain("⏵ three")
+    expect(text).not.toContain("⏵ four")
+    expect(text).toContain("+2 · ↑ edit · /queue manage")
+  })
+
+  it("localizes the queue chip and hint (G01, G05)", () => {
+    const { container } = render(
+      <CliI18nProvider locale="zh-CN">
+        <BottomStatus turnStatus="streaming" since={Date.now()} steerQueue={["one"]} />
+      </CliI18nProvider>
+    )
+    const text = container.textContent ?? ""
+    expect(text).toContain("排队 ×1")
+    expect(text).toContain("↑ 编辑 · /queue 管理")
   })
 
   it("shows the run-state chips (sub-agent, background, interrupted, copilot, verbose)", () => {

@@ -10,9 +10,9 @@ import { TuiInputProvider, useGlobalInput } from "../input/input-router"
 import * as elementPosition from "../input/element-position"
 import { RenderPrefsProvider } from "../render/context"
 import { RENDER_DEFAULTS } from "../../config/schema"
-import React, { useReducer } from "react"
+import React, { useEffect, useReducer } from "react"
 import { act, render, waitFor } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { Text, __fireInput, __resetInk } from "ink"
 
 jest.mock("../../mcp/open-browser", () => ({ openBrowser: jest.fn(async () => true) }))
 
@@ -30,6 +30,7 @@ import { getCommand, registerCommand } from "../commands/registry"
 import { SKILL_COMMANDS } from "../commands/skill-commands"
 import { CliI18nProvider } from "../i18n"
 import { Input, routePasteInsert } from "./Input"
+import { useSteerQueue } from "./app/use-steer-queue"
 import { createInitialState } from "../state/initial"
 import { tuiReducer } from "../state/reducer"
 import { DEFAULT_RESOLVED_CONFIG } from "../../config/schema"
@@ -436,6 +437,72 @@ describe("Input (rich composer)", () => {
     key("", { upArrow: true })
     key("", { return: true })
     expect(onSubmit).toHaveBeenNthCalledWith(2, "first")
+  })
+
+  describe("queued messages on ↑ (G01)", () => {
+    function QueueHarness({
+      queued,
+      onSubmit,
+    }: {
+      queued: string[]
+      onSubmit: (t: string) => void
+    }) {
+      const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
+        createInitialState(config, "s")
+      )
+      const queue = useSteerQueue(dispatch)
+      useEffect(() => {
+        for (const text of queued) void queue.enqueue(text)
+        // Seed once, like messages typed while a turn ran.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [])
+      return (
+        <>
+          <Input
+            input={state.input}
+            dispatch={dispatch}
+            onSubmit={onSubmit}
+            onRecallQueued={queue.recall}
+            cwd="/work"
+            listDir={listDir}
+            mentionProviders={stubProviders(listDir)}
+          />
+          <Text>{`queue:${state.steerQueue.join("|")}`}</Text>
+        </>
+      )
+    }
+
+    it("withdraws the newest queued message before browsing history", async () => {
+      const onSubmit = jest.fn()
+      const { container } = render(<QueueHarness queued={["one", "two"]} onSubmit={onSubmit} />)
+      await act(async () => {})
+      type("sent earlier")
+      key("", { return: true })
+      key("", { upArrow: true })
+      expect(container.textContent).toContain("queue:one")
+      key("", { return: true })
+      expect(onSubmit).toHaveBeenLastCalledWith("two")
+      // Next ↑ takes the remaining one; history follows once the queue is empty.
+      key("", { upArrow: true })
+      expect(container.textContent).toContain("queue:")
+      expect(container.textContent).not.toContain("queue:one")
+      key("", { return: true })
+      expect(onSubmit).toHaveBeenLastCalledWith("one")
+      key("", { upArrow: true })
+      key("", { return: true })
+      expect(onSubmit).toHaveBeenLastCalledWith("one")
+    })
+
+    it("leaves a draft alone: ↑ inside typed text never pulls a queued message", async () => {
+      const onSubmit = jest.fn()
+      const { container } = render(<QueueHarness queued={["queued"]} onSubmit={onSubmit} />)
+      await act(async () => {})
+      type("draft")
+      key("", { upArrow: true })
+      expect(container.textContent).toContain("queue:queued")
+      key("", { return: true })
+      expect(onSubmit).not.toHaveBeenCalledWith("queued")
+    })
   })
 
   it("swallows a mouse click instead of inserting the raw escape", () => {
@@ -1204,7 +1271,21 @@ describe("image attachments in the composer", () => {
     key(`"${image}"`)
     expect(container.textContent).toContain("[Image 2]")
     key("", { return: true })
-    expect(onSubmit).toHaveBeenCalledWith(`before@"${image}"@"${image}"after`)
+    // `before@"…"` would read as part of a word, not an attachment (T15): one
+    // space separates the first ref; the second is already delimited by a quote.
+    expect(onSubmit).toHaveBeenCalledWith(`before @"${image}"@"${image}"after`)
+  })
+
+  it("keeps a dropped file ref apart from the words around it so it is sent as a file", () => {
+    const onSubmit = jest.fn()
+    const note = path.join(dir, "notes.txt")
+    fs.writeFileSync(note, "body")
+    render(<Harness onSubmit={onSubmit} />)
+    type("readafter")
+    for (let i = 0; i < 5; i++) key("", { leftArrow: true })
+    key(note)
+    key("", { return: true })
+    expect(onSubmit).toHaveBeenCalledWith(`read @${note} after`)
   })
 
   it("removes an image atomically, restores it with undo, and recalls a sendable attachment", () => {
@@ -1221,6 +1302,36 @@ describe("image attachments in the composer", () => {
     expect(container.textContent).not.toContain(dir)
     key("", { return: true })
     expect(onSubmit.mock.calls.map(([text]) => text)).toEqual([`@"${image}"`, `@"${image}"`])
+  })
+
+  it("recalls a draft over 1000 characters with its attachment still sendable (T21)", () => {
+    const onSubmit = jest.fn()
+    const { container } = render(<Harness onSubmit={onSubmit} />)
+    key("x".repeat(1001))
+    key(` "${image}"`)
+    key("", { return: true })
+    key("", { upArrow: true })
+    expect(container.textContent).toContain("[Image 1]")
+    key("", { return: true })
+    const [first, second] = onSubmit.mock.calls.map(([text]) => text as string)
+    expect(first).toContain(`@"${image}"`)
+    expect(second).toBe(first)
+  })
+
+  it("keeps a line its receiver did not take as chat out of history (T23)", () => {
+    // A line read by a foreground `!command` (the receiver returns false).
+    const onSubmit = jest.fn((text: string) => (text === "y" ? false : undefined))
+    const { container } = render(<Harness onSubmit={onSubmit} />)
+    type("first")
+    key("", { return: true })
+    type("y")
+    key("", { return: true })
+    expect(onSubmit).toHaveBeenLastCalledWith("y")
+    key("", { upArrow: true })
+    expect(container.textContent).toContain("first")
+    key("", { upArrow: true })
+    key("", { return: true })
+    expect(onSubmit).toHaveBeenLastCalledWith("first")
   })
 
   it("does not open an attachment when the click hits the preceding wide character", () => {
