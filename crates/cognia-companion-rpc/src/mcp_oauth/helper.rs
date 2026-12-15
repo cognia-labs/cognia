@@ -22,7 +22,15 @@ pub(super) async fn run_helper_input(
     helper_path: &str,
     mode: &str,
 ) -> Result<HelperOutput, String> {
-    run_helper_input_with_timeout(input, helper_path, mode, HELPER_TIMEOUT).await
+    let mut output =
+        run_helper_input_with_timeout(input, helper_path, mode, HELPER_TIMEOUT).await?;
+    // The helper can echo its input state on failure. Never persist or return
+    // that snapshot as a new grant. Successful headless preparation still
+    // needs its pending verifier for the later callback.
+    if !output.result.ok || (mode == "refresh" && output.result.status != "authorized") {
+        output.entry = None;
+    }
+    Ok(output)
 }
 
 async fn run_helper_input_with_timeout(

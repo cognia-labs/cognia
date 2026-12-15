@@ -68,6 +68,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "session_reference_search",
     "session_reference_snapshot",
     "connector_send",
+    "connector_inbound_recovery_get",
+    "connector_inbound_recovery_resolve",
     "connector_enqueue_outbound",
     "connector_approve_draft",
     "connector_reject_draft",
@@ -587,6 +589,9 @@ pub(super) async fn dispatch(
         // answers {items, nextPageToken}. Both data planes still page by
         // offset underneath, so the token carries the offset and the page
         // keeps the count the direct store answers.
+        "session_list" | "message_get_by_session" if args.get("workspaceId").is_some() => {
+            scoped_history_page(name, &args, state, host, device_id, tenant_id).await
+        }
         "session_list" => {
             let page = page_request(&args)?;
             let updated_before: Option<i64> = optional(&args, "updatedBefore")?;
@@ -937,6 +942,8 @@ pub(super) async fn dispatch(
         // ADR-0131 cross-shell inbox relay — a phone / web companion /
         // desktop driving this host enqueues the real outbound job here;
         // the TS arm replays idempotently on `request.metadata.idempotencyKey`.
+        | "connector_inbound_recovery_get"
+        | "connector_inbound_recovery_resolve"
         | "connector_enqueue_outbound"
         | "connector_approve_draft"
         | "connector_reject_draft"
@@ -1471,6 +1478,73 @@ fn reservation_answer_refusal(reason: &str) -> Value {
         "ok": false,
         "error": { "status": status, "code": code, "message": message },
     })
+}
+
+/// ADR-0245. The root and account come from the Host, never from a device.
+/// A distinct internal bridge command makes an old or disconnected brain
+/// refuse the request rather than answer it from the global history store.
+async fn scoped_history_page(
+    name: &str,
+    args: &Value,
+    state: &SharedState,
+    host: &dyn crate::rpc_host::RpcHost,
+    device_id: &str,
+    tenant_id: Option<&str>,
+) -> Result<Value, (StatusCode, Json<RpcError>)> {
+    use super::source_control::GitWorkspaceSource;
+    let tenant = tenant_id.ok_or_else(|| RpcError::forbidden("account scope is required"))?;
+    let workspace_id: String = required(args, "workspaceId")?;
+    let source = GitWorkspaceSource::for_host(host);
+    if args.get("root").is_some() || workspace_id.trim().is_empty() {
+        return Err(RpcError::malformed("name a workspace by id".into()));
+    }
+    let (workspace, _) = source
+        .resolve(tenant, workspace_id.trim(), "")
+        .map_err(RpcError::forbidden)?;
+    super::filesystem::confirm_grant_binds_root(device_id, tenant_id, name, args, &workspace.path)?;
+    let page = page_request(args)?;
+    let offset = page.offset().map_err(paging_error)?;
+    let session_id: Option<String> = if name == "message_get_by_session" {
+        Some(required(args, "session_id")?)
+    } else {
+        None
+    };
+    let payload = super::host_state::bind_authority(
+        serde_json::json!({
+            "workspaceId": workspace.workspace_id,
+            "registeredPath": workspace.path,
+            "headless": matches!(source, GitWorkspaceSource::HeadlessPolicy(_)),
+            "sessionId": session_id,
+            "before": optional::<i64>(args, "updatedBefore")?,
+            "limit": page.page_size_or(25).min(50),
+            "offset": wire_offset(offset)?,
+        }),
+        state,
+        tenant_id,
+        device_id,
+    )?;
+    let transport = cognia_companion::ws_bridge::resolve_bridge_transport(state)
+        .map_err(RpcError::service_unavailable)?;
+    let result = cognia_companion::ws_bridge::writes_bridge(state)
+        .dispatch(
+            transport.as_ref(),
+            "workspace_history_read",
+            payload,
+            cognia_companion::desktop_writes_bridge::DEFAULT_TIMEOUT,
+        )
+        .await
+        .map_err(RpcError::transcript)?;
+    // Do not publish a page after a concurrent revocation or root change.
+    let (current, _) = source
+        .resolve(tenant, workspace_id.trim(), "")
+        .map_err(RpcError::forbidden)?;
+    if current.path != workspace.path {
+        return Err(RpcError::forbidden("workspace changed"));
+    }
+    super::filesystem::confirm_grant_binds_root(device_id, tenant_id, name, args, &current.path)?;
+    let (page, extras) =
+        cognia_companion::paging::Page::from_legacy_offset_page(result, "rows", offset, &[]);
+    Ok(page.into_value_with(extras))
 }
 
 /// An offset the bridge and the direct store can take.
@@ -2022,6 +2096,148 @@ mod tests {
         assert!(error.message.contains("protocol v1"));
         assert!(validate_content_protocol("memories", Some(1)).is_ok());
         assert!(validate_content_protocol("sessions", None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn workspace_history_pages_use_the_bound_root_and_recheck_each_page() {
+        use cognia_companion::device_grants::{InvitationKind, WorkspaceCapability};
+        use cognia_companion::security_store::{install_security_store, test_guard, SecurityStore};
+        use cognia_companion::ws_bridge::{self, test_support};
+        use serde_json::json;
+        let _slot = test_support::lock_slot().await;
+        let _security = test_guard();
+        let store = SecurityStore::in_memory().unwrap();
+        install_security_store(Some(store.clone()));
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                test_support::clear_socket_for_testing();
+                install_security_store(None);
+            }
+        }
+        let _cleanup = Cleanup;
+        let tenant =
+            cognia_companion::host_identity::bind_local_account_from_operator("acct_history")
+                .unwrap()
+                .remote_tenant_id;
+        let invite = store
+            .create_invitation_with_kind(&tenant, "owner", InvitationKind::Restricted, 100, 300)
+            .unwrap();
+        let challenge = store.issue_challenge(&tenant, 100, 120).unwrap();
+        store
+            .register_owner_device(
+                &tenant,
+                &invite,
+                &challenge.id,
+                &challenge.nonce,
+                "guest",
+                "Phone",
+                "pem",
+                "thumb",
+                105,
+            )
+            .unwrap();
+        let state = super::super::tests::test_state();
+        let host = crate::headless::HeadlessServices::stub_for_tests();
+        std::fs::create_dir_all(host.spawn_policy.workspaces_dir()).unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("history-")
+            .tempdir_in(host.spawn_policy.workspaces_dir())
+            .unwrap();
+        let id = root.path().file_name().unwrap().to_str().unwrap();
+        let source = super::super::source_control::GitWorkspaceSource::for_host(&host);
+        let grant = super::super::host_admin::set_workspace_grant_in(
+            &source,
+            &tenant,
+            "guest",
+            id,
+            WorkspaceCapability::SessionsRead,
+            None,
+            "owner",
+        )
+        .unwrap();
+        let listing =
+            super::super::host_admin::workspace_grant_listing_in(&source, &tenant, vec![grant]);
+        assert_eq!(listing[0]["historyScope"], "workspace-text-v1");
+        let mut socket = test_support::install_socket_for_testing(&state);
+        let read = |name: &'static str, args: Value| {
+            dispatch(
+                name,
+                args,
+                &state,
+                &host,
+                "guest",
+                Some(&tenant),
+                Some("device"),
+            )
+        };
+        for command in ["session_list", "message_get_by_session"] {
+            let messages = command == "message_get_by_session";
+            let receive = async {
+                let frame = tokio::time::timeout(std::time::Duration::from_secs(2), socket.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let axum::extract::ws::Message::Text(text) = frame else {
+                    panic!("expected bridge request")
+                };
+                let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                let request = &frame["payload"];
+                assert_eq!(request["command"], "workspace_history_read");
+                let payload = &request["payload"];
+                assert_eq!(payload["workspaceId"], id);
+                assert_eq!(payload["callerAccountId"], "acct_history");
+                assert_eq!(
+                    payload["sessionId"],
+                    if messages { json!("s") } else { Value::Null }
+                );
+                assert_eq!(payload["headless"], true);
+                assert_eq!(payload["limit"], 2);
+                assert!(payload["registeredPath"].as_str().unwrap().ends_with(id));
+                if messages {
+                    store
+                        .revoke_workspace_capability(
+                            &tenant,
+                            "guest",
+                            id,
+                            WorkspaceCapability::SessionsRead,
+                            "owner",
+                            115,
+                        )
+                        .unwrap();
+                }
+                ws_bridge::writes_bridge(&state).resolve(
+                    cognia_companion::desktop_writes_bridge::DesktopWriteResponse {
+                        request_id: request["requestId"].as_str().unwrap().to_string(),
+                        result: Some(json!({"rows": [{"id":"s","title":"A","createdAt":1,"updatedAt":2}], "next_offset": 1})),
+                        error: None,
+                    },
+                );
+            };
+            let (result, _) = tokio::join!(
+                read(
+                    command,
+                    json!({"workspaceId":id, "session_id":"s", "pageSize":2})
+                ),
+                receive,
+            );
+            if messages {
+                assert_eq!(result.unwrap_err().0, StatusCode::FORBIDDEN);
+            } else {
+                let page = result.unwrap();
+                assert_eq!(page["items"][0]["id"], "s");
+                assert!(page["nextPageToken"].is_string());
+                assert!(page.get("registeredPath").is_none());
+            }
+        }
+        assert_eq!(
+            read("session_list", json!({"workspaceId":id}))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert!(socket.try_recv().is_err());
     }
 
     #[tokio::test]

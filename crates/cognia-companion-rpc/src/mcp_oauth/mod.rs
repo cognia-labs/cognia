@@ -53,6 +53,14 @@ impl McpAuthEntry {
             .map(str::to_string)
     }
 
+    fn granted_scope(&self) -> Option<String> {
+        self.tokens
+            .as_ref()?
+            .get("scope")?
+            .as_str()
+            .map(str::to_owned)
+    }
+
     pub fn has_tokens(&self) -> bool {
         self.access_token().is_some()
     }
@@ -79,6 +87,8 @@ pub fn clear(server_name: &str) -> Result<(), String> {
 
 #[derive(Serialize)]
 pub struct StatusOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     pub has_tokens: bool,
     pub expires_at_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,8 +99,23 @@ pub struct StatusOut {
     pub authorization_url: Option<String>,
 }
 
+impl StatusOut {
+    fn from_entry(entry: Option<&McpAuthEntry>) -> Self {
+        Self {
+            scope: entry.and_then(McpAuthEntry::granted_scope),
+            has_tokens: entry.is_some_and(McpAuthEntry::has_tokens),
+            expires_at_ms: entry.and_then(|value| value.expires_at_ms),
+            status: None,
+            attempt_id: None,
+            authorization_url: None,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct ProjectionOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     pub access_token: Option<String>,
     pub expires_at_ms: Option<i64>,
 }
@@ -98,6 +123,7 @@ pub struct ProjectionOut {
 impl ProjectionOut {
     pub(super) fn from_entry(entry: &McpAuthEntry) -> Self {
         Self {
+            scope: entry.granted_scope(),
             access_token: entry.access_token(),
             expires_at_ms: entry.expires_at_ms,
         }
@@ -113,23 +139,7 @@ pub struct AuthResultOut {
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn mcp_oauth_status(server_name: String) -> Result<StatusOut, String> {
-    let entry = load(&server_name)?;
-    Ok(match entry {
-        Some(entry) => StatusOut {
-            has_tokens: entry.has_tokens(),
-            expires_at_ms: entry.expires_at_ms,
-            status: None,
-            attempt_id: None,
-            authorization_url: None,
-        },
-        None => StatusOut {
-            has_tokens: false,
-            expires_at_ms: None,
-            status: None,
-            attempt_id: None,
-            authorization_url: None,
-        },
-    })
+    Ok(StatusOut::from_entry(load(&server_name)?.as_ref()))
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -203,6 +213,57 @@ mod tests {
         let projection = ProjectionOut::from_entry(&entry_with_token("xyz"));
         assert_eq!(projection.access_token, Some("xyz".to_string()));
         assert_eq!(projection.expires_at_ms, Some(1_800_000_000_000));
+    }
+
+    #[tokio::test]
+    async fn status_and_projection_report_granted_scope_without_exposing_refresh_data() {
+        let key = "test-scope-projection";
+        let entry = McpAuthEntry {
+            tokens: Some(serde_json::json!({
+                "access_token": "fixture", "scope": "catalog read", "refresh_token": "unused"
+            })),
+            ..Default::default()
+        };
+        save(key, &entry).unwrap();
+        let status = serde_json::to_value(mcp_oauth_status(key.into()).await.unwrap()).unwrap();
+        let access = serde_json::to_value(mcp_oauth_load_entry(key.into()).await.unwrap()).unwrap();
+        clear(key).unwrap();
+        assert_eq!(status["scope"], "catalog read");
+        assert!(status.get("access_token").is_none());
+        assert!(status.get("refresh_token").is_none());
+        assert_eq!(access["scope"], "catalog read");
+        assert!(access.get("refresh_token").is_none());
+        let old =
+            serde_json::to_value(ProjectionOut::from_entry(&entry_with_token("old"))).unwrap();
+        assert!(old.get("scope").is_none());
+    }
+
+    #[tokio::test]
+    async fn rejected_refresh_keeps_previous_grant_and_returns_no_projection() {
+        let key = "__cognia_test_failed_refresh__";
+        let previous = entry_with_token("previous");
+        save(key, &previous).unwrap();
+        let path = std::env::temp_dir().join(format!("mcp-refresh-{}.mjs", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            r#"process.stdin.resume()
+console.log(JSON.stringify({
+  result: { ok: false, status: "error", message: "refresh failed" },
+  entry: { tokens: { access_token: "discarded" } }
+}))"#,
+        )
+        .unwrap();
+        let result = mcp_oauth_refresh(
+            key.into(),
+            serde_json::json!({}),
+            path.to_str().unwrap().into(),
+        )
+        .await;
+        let _ = std::fs::remove_file(path);
+        let stored = load(key).unwrap();
+        clear(key).unwrap();
+        assert!(result.unwrap().is_none());
+        assert_eq!(stored, Some(previous));
     }
 
     #[test]

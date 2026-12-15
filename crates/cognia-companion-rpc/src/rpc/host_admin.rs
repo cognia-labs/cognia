@@ -884,6 +884,12 @@ pub(super) fn workspace_grant_listing_in(
             let mut value = serde_json::to_value(&grant).unwrap_or(Value::Null);
             if let Value::Object(object) = &mut value {
                 object.insert("resourceState".into(), Value::String(state.into()));
+                if grant.capability == "sessions.read" {
+                    object.insert(
+                        "historyScope".into(),
+                        Value::String("workspace-text-v1".into()),
+                    );
+                }
             }
             value
         })

@@ -1741,7 +1741,7 @@ mod tests {
             &[
                 grant("workspace-b", "files.write", None, identity(beta.path())),
                 grant("workspace-b", "files.read", None, identity(beta.path())),
-                // Dormant: authorizes nothing, so it opens no workspace.
+                // History alone opens this workspace without any file grant.
                 grant("workspace-a", "sessions.read", None, identity(alpha.path())),
                 grant("workspace-a", "files.read", Some(9), identity(alpha.path())),
                 // Made on another directory under this id (A07), or before
@@ -1761,6 +1761,10 @@ mod tests {
         assert_eq!(
             value,
             json!([{
+                "workspaceId": "workspace-a",
+                "displayName": "Alpha",
+                "capabilities": ["sessions.read"],
+            }, {
                 "workspaceId": "workspace-b",
                 "displayName": "Beta",
                 "capabilities": ["files.read", "files.write"],

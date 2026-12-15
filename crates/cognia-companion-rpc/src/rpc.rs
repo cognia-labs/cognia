@@ -389,6 +389,14 @@ const KNOWN_COMMANDS: &[&str] = &[
     "companion_push_clear_hms",
     "companion_push_notification",
     "companion_create_owner_invitation",
+    "companion_create_restricted_invitation",
+    "companion_workspace_grants_list",
+    "companion_workspace_grant_set",
+    "companion_workspace_grant_revoke",
+    "companion_device_promote",
+    "companion_tunnel_route_get",
+    "companion_tunnel_route_set",
+    "companion_tunnel_route_clear",
     "companion_server_status",
     // ADR-0224 A10 — the host's own updates.
     "host_update_status",
@@ -519,6 +527,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     // reason: the adapter that asks runs in a renderer, and a browser has no
     // filesystem to hold an extension on.
     "resolve_pi_extension",
+    // Persisted Pi sessions on the Host's filesystem, needed by paired clients
+    // to list and validate `--session-id` resumes.
+    "list_pi_sessions",
     // Host-owned external-agent configurations: an append-only head/revision
     // store in Dexie, distinct from the desktop's own localStorage configs
     // above. A paired browser runs against THESE, which is why the brain has
@@ -713,6 +724,8 @@ const KNOWN_COMMANDS: &[&str] = &[
     // ADR-0131 cross-shell relay: the real "enqueue an outbound job"
     // command. `connector_send` only appends a local user message (the
     // share target's path).
+    "connector_inbound_recovery_get",
+    "connector_inbound_recovery_resolve",
     "connector_enqueue_outbound",
     "connector_approve_draft",
     "connector_reject_draft",
@@ -1463,7 +1476,11 @@ const KNOWN_COMMANDS: &[&str] = &[
     "browser_profile_delete",
     "browser_navigate",
     "browser_snapshot",
+    "browser_selection_for_ref",
     "browser_act",
+    "browser_act_at",
+    "browser_download_delete",
+    "browser_download_save",
     "browser_drag",
     "browser_press_key",
     "browser_scroll",
@@ -1623,6 +1640,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "browser_context_get",
     "browser_context_result",
     "browser_snapshot",
+    "browser_selection_for_ref",
     "browser_read_console",
     "browser_read_network",
     "browser_get_page",
@@ -1823,6 +1841,8 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     // verdict under an idempotency key would answer a later session with a
     // digest taken before that upgrade.
     "resolve_pi_extension",
+    // Pure read of Pi's on-disk session headers; no mutation, so no idempotency key.
+    "list_pi_sessions",
     // File-tree browser reads — same (root, relPath) returns the same listing/stat,
     // and the roots report is a pure read of the Host's own confinement.
     "fs_workspace_roots",
@@ -2005,6 +2025,9 @@ const CONTROL_COMMANDS: &[&str] = &[
     "browser_profile_delete",
     "browser_navigate",
     "browser_act",
+    "browser_act_at",
+    "browser_download_delete",
+    "browser_download_save",
     "browser_drag",
     "browser_press_key",
     "browser_scroll",
@@ -2597,6 +2620,8 @@ const CALLER_DEVICE_ID_COMMANDS: &[&str] = &[
     // ADR-0131 cross-shell inbox relay — the host stamps the audit row /
     // assignment trail with `device:<callerDeviceId>` so a phone-originated
     // reply or override is attributable to the device that sent it.
+    "connector_inbound_recovery_get",
+    "connector_inbound_recovery_resolve",
     "connector_enqueue_outbound",
     "connector_approve_draft",
     "connector_reject_draft",
@@ -2703,7 +2728,10 @@ const CALLER_DEVICE_ID_COMMANDS: &[&str] = &[
     // Host-driven external agent runs. The run records the device that started
     // it, and a permission or elicitation answer is accepted only from that
     // device — otherwise any paired device could deny another's turn, or
-    // approve a tool call it was never shown.
+    // approve a tool call it was never shown. Standalone config-revision lease
+    // admission/release also bind to the verified caller device (Supp-2).
+    "external_agent_admit_run",
+    "external_agent_release_run",
     "external_agent_run_turn",
     "external_agent_session_query",
     "external_agent_session_mutate",

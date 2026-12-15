@@ -280,8 +280,7 @@ fn restricted_workspace_roots(
 /// A device's grants as the workspaces it may browse: each workspace the Host
 /// still holds that carries at least one grant in effect, with those grants
 /// in a stable order. A grant on a workspace the Host no longer resolves is
-/// left out (the device could only be refused there), and so is a dormant
-/// grant (`sessions.read`), which authorizes nothing.
+/// left out (the device could only be refused there).
 pub(super) fn granted_workspaces(
     source: &super::source_control::GitWorkspaceSource,
     account_id: &str,
@@ -298,9 +297,6 @@ pub(super) fn granted_workspaces(
         let Some(capability) = WorkspaceCapability::parse(&grant.capability) else {
             continue;
         };
-        if capability.is_dormant() {
-            continue;
-        }
         held.entry(grant.workspace_id.as_str())
             .or_default()
             .push((capability, grant.resource_key.as_deref()));

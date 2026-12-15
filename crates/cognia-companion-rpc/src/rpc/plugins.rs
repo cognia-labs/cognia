@@ -1729,13 +1729,14 @@ pub(super) async fn dispatch(
             let generation: String = required(&args, "generation")?;
             let export_name: String = required_aliased(&args, "export_name", "exportName")?;
             let payload_json: String = required_aliased(&args, "payload_json", "payloadJson")?;
-            cognia_plugin_runtime::wasm::commands::plugin_wasm_call_generation_for_state(
+            cognia_plugin_runtime::wasm::commands::plugin_wasm_execute_for_state(
                 services.wasm_plugins.as_ref(),
                 services.plugin_runtime.as_ref(),
                 plugin_id,
                 export_name,
                 payload_json,
                 generation,
+                optional(&args, "execution")?,
             )
             .await
             .map(Value::String)

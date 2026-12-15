@@ -231,10 +231,20 @@ impl AcceptanceRuntime {
     ) -> Result<ManagedDesktopAcceptanceRun> {
         p.require_admin()?;
         authority.revalidate(p).await?;
-        let _serial = self.serial.lock().await;
+        // Verify principal/host ownership BEFORE touching `self.active` so no
+        // foreign principal can abort another owner's provisioning task (C06).
         let record = self.service.acceptance_record(p, id).await?;
-        let verdict = read_result(directory, &record).await?;
-        let completed = verdict.as_ref().is_some_and(|r| r.agent_verdict.is_some());
+        if let Some(work) = self.active.lock().get(id) {
+            work.cancelled.store(true, Ordering::SeqCst);
+        }
+        let _serial = self.serial.lock().await;
+        // Evidence read errors must never block persisting the user's cancel intent (C06).
+        // If a durable verdict exists and becomes readable later, reconcile_record promotes to Completed.
+        let completed = read_result(directory, &record)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.agent_verdict.is_some());
         let ended = self
             .service
             .acceptance_end(
@@ -253,7 +263,7 @@ impl AcceptanceRuntime {
             work.task.abort();
         }
         drop(_serial);
-        self.reconcile(directory).await?;
+        let _ = self.reconcile(directory).await;
         Ok(ended)
     }
 }
@@ -551,10 +561,17 @@ async fn reconcile_record(
             .into_iter()
             .find(|d| &d.id == desktop)
         {
-            Some(d) => service
-                .delete(&p, &d.id, d.generation)
-                .await
-                .is_ok_and(|d| d.state == ManagedDesktopState::Destroyed),
+            // Trigger the first delete attempt immediately (cleanup_attempts == 0),
+            // then let `service.reconcile()` drive exponential backoff once retrying (C06).
+            Some(d) => match d.state {
+                ManagedDesktopState::Destroyed => true,
+                ManagedDesktopState::DestroyRetrying => false,
+                ManagedDesktopState::Deleting if d.cleanup_attempts > 0 => false,
+                _ => service
+                    .delete(&p, &d.id, d.generation)
+                    .await
+                    .is_ok_and(|d| d.state == ManagedDesktopState::Destroyed),
+            },
             None => true,
         }
     } else {
@@ -865,6 +882,7 @@ pub(crate) mod tests {
                 deadline_at: None,
                 delegation_id: None,
                 child_attached: false,
+                criteria: input.criteria.clone(),
                 source: AcceptanceRunSource {
                     session_id: "source-session".into(),
                     task_id: Some("source-task".into()),
@@ -926,9 +944,10 @@ pub(crate) mod tests {
             assert!(serde_json::from_value::<AcceptanceStartInput>(value).is_err());
         }
         let summary = serde_json::to_value(&row.run).unwrap();
-        assert_eq!(summary.as_object().unwrap().len(), 16);
+        assert_eq!(summary.as_object().unwrap().len(), 17);
         assert!(summary.get("childSessionKey").is_none());
         assert_eq!(summary["childAttached"], false);
+        assert_eq!(summary["criteria"].as_array().unwrap().len(), 1);
         assert!(summary["endedAt"].is_null());
         assert_eq!(
             summary["source"],

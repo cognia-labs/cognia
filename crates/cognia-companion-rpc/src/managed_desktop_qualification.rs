@@ -650,13 +650,12 @@ pub(super) mod tests {
             _: &ManagedDesktopConfig,
             _: &ProviderSecret,
             id: &str,
-        ) -> Result<()> {
+        ) -> Result<bool> {
             if self.delete_blocked.load(Ordering::SeqCst) {
                 self.delete_started.notify_one();
                 self.delete_resume.notified().await;
             }
-            self.resources.lock().await.remove(id);
-            Ok(())
+            Ok(self.resources.lock().await.remove(id).is_some())
         }
         async fn bootstrap(&self, _: &DesktopRecord, _: &DesktopSecrets) -> Result<()> {
             Ok(())

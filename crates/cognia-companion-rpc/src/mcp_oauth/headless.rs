@@ -13,7 +13,7 @@ use super::headless_store::{
     expires_at_ms, insert_if_inflight, load_entry, new_state, owner_storage_lock, remove_attempt,
     save_entry, storage_key, HeadlessAttempt, HeadlessInflightGuard,
 };
-use super::{helper::run_helper_input, McpAuthEntry, ProjectionOut, StatusOut};
+use super::{helper::run_helper_input, ProjectionOut, StatusOut};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HeadlessAuthResultOut {
@@ -32,11 +32,10 @@ pub async fn headless_status(account_id: &str, server_name: &str) -> Result<Stat
     let entry = load_entry(storage_key(account_id, server_name)).await?;
     let attempt = current_attempt(account_id, server_name);
     Ok(StatusOut {
-        has_tokens: entry.as_ref().is_some_and(McpAuthEntry::has_tokens),
-        expires_at_ms: entry.and_then(|value| value.expires_at_ms),
         status: attempt.as_ref().map(|value| value.status.clone()),
         attempt_id: attempt.as_ref().map(|value| value.attempt_id.clone()),
         authorization_url: attempt.map(|value| value.authorization_url),
+        ..StatusOut::from_entry(entry.as_ref())
     })
 }
 
@@ -162,12 +161,13 @@ pub async fn headless_refresh(
         return Err("OAuth refresh was cleared".to_string());
     }
     if let Some(entry) = output.entry {
-        save_entry(key.clone(), entry.clone()).await?;
+        let projection = ProjectionOut::from_entry(&entry);
+        save_entry(key.clone(), entry).await?;
         if ensure_inflight(account_id, server_name, &inflight.token).is_err() {
             clear_entry(key).await?;
             return Err("OAuth refresh was cleared".to_string());
         }
-        Ok(Some(ProjectionOut::from_entry(&entry)))
+        Ok(Some(projection))
     } else {
         Ok(None)
     }
@@ -340,7 +340,28 @@ fn headless_redirect_url() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::McpAuthEntry;
     use super::*;
+
+    #[tokio::test]
+    async fn paired_status_and_load_project_the_same_grant() {
+        let account = "test-paired-scope";
+        let server = "sample";
+        let entry = McpAuthEntry {
+            tokens: Some(serde_json::json!({"access_token": "fixture", "scope": "catalog"})),
+            ..Default::default()
+        };
+        save_entry(storage_key(account, server), entry)
+            .await
+            .unwrap();
+        let status = serde_json::to_value(headless_status(account, server).await.unwrap()).unwrap();
+        let access =
+            serde_json::to_value(headless_load_entry(account, server).await.unwrap()).unwrap();
+        headless_clear(account, server).await.unwrap();
+        assert_eq!(status["scope"], "catalog");
+        assert!(status.get("access_token").is_none());
+        assert_eq!(access["scope"], "catalog");
+    }
 
     #[tokio::test]
     async fn callback_pages_escape_provider_control_characters() {

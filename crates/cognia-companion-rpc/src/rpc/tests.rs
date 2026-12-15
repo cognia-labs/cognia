@@ -3094,6 +3094,26 @@ async fn wasm_runtime_arms_use_the_headless_process_registry() {
     .expect("headless WASM list");
     assert_eq!(listed, json!([]));
 
+    // Late cancellation must be idempotent even if the guest has already unloaded.
+    let cancelled = dispatch(
+        "plugin_wasm_call",
+        json!({
+            "pluginId": "missing",
+            "generation": "00000000-0000-0000-0000-000000000000",
+            "exportName": "workflow-node-execute",
+            "payloadJson": "null",
+            "execution": { "id": "completed-workflow", "cancel": true },
+        }),
+        &state,
+        &host,
+        "brain-local",
+        Some(ACCOUNT_ID),
+        Some("service"),
+    )
+    .await
+    .expect("forward cancellation without starting a new guest call");
+    assert_eq!(cancelled, json!("null"));
+
     // `generation` is required by the arm even here, where nothing is loaded:
     // the token is only compared against a live entry, so for an unknown plugin
     // any value reaches the same `false`. Sending one is still the contract.
@@ -6180,4 +6200,14 @@ async fn google_docs_auth_service_dispatch_emits_a_signal_without_secret_payload
     let after = signals(&host);
     assert_eq!(after.len(), baseline + 1, "the secret write signals once");
     assert!(after.iter().all(Value::is_null), "signals carry no payload");
+}
+
+#[test]
+fn external_agent_lease_commands_bind_caller_device_id() {
+    for command in ["external_agent_admit_run", "external_agent_release_run"] {
+        assert!(
+            CALLER_DEVICE_ID_COMMANDS.contains(&command),
+            "{command} must inject verified callerDeviceId from JWT (Supp-2)"
+        );
+    }
 }
