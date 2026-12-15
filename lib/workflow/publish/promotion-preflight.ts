@@ -13,8 +13,7 @@
  *      blocking when `promotionGate.requireCredentialsReady` is true.
  */
 
-import { evaluateGate, SCORING_VERSION } from "@cognia/eval-core"
-import { listRecentRuns, listRunsByDataset } from "@/lib/db/eval-runs"
+import { workflowEvalEvidence } from "@/lib/workflow/quality/deployment-gate"
 import {
   collectWorkflowPublishProblems,
   type WorkflowPublishProblem,
@@ -42,6 +41,7 @@ export interface WorkflowPreflightEvalCheck {
   required: boolean
   runId?: string
   datasetId?: string
+  verdict?: "pass" | "fail" | "inconclusive"
   passRate?: number
   avgLatencyMs?: number
   failures: string[]
@@ -130,63 +130,35 @@ async function evaluateEvalCheck(input: {
 }): Promise<WorkflowPreflightEvalCheck> {
   const required = input.policy.requireEval === true
   const datasetId = input.policy.evalDatasetId?.trim() || undefined
-  const candidates = datasetId ? await listRunsByDataset(datasetId) : await listRecentRuns(200)
-
-  const matching = candidates
-    .filter(
-      (run) =>
-        run.status === "completed" &&
-        run.scoringVersion === SCORING_VERSION &&
-        run.config?.targetKind === "workflow" &&
-        run.config.targetId === input.workflowId &&
-        (!input.versionId || run.config.targetVersionId === input.versionId)
-    )
-    .sort((left, right) => right.createdAt - left.createdAt)
-
-  const report = matching[0]
-  const failures: string[] = []
-  if (!report) {
-    if (!required && !datasetId) {
-      return { status: "skipped", required: false, failures: [] }
-    }
-    failures.push(
-      input.versionId
-        ? `No completed Eval run targets version ${input.versionId}`
-        : "No completed Eval run targets this workflow"
-    )
-    return {
-      status: required ? "fail" : "warn",
-      required,
-      ...(datasetId ? { datasetId } : {}),
-      failures,
-    }
-  }
-
-  const maxAgeMs = input.policy.maxRunAgeMs ?? DEFAULT_EVAL_MAX_AGE_MS
-  if (input.now - report.createdAt > maxAgeMs) {
-    failures.push("Latest Eval run is older than the configured freshness window")
-  }
-  if (input.policy.minPassRate !== undefined) {
-    failures.push(...evaluateGate(report, { minPassAt1: input.policy.minPassRate }).failures)
-  }
-  if (
-    input.policy.maxAvgLatencyMs !== undefined &&
-    report.avgLatencyMs > input.policy.maxAvgLatencyMs
-  ) {
-    failures.push(
-      `Average Eval latency ${report.avgLatencyMs}ms exceeds ${input.policy.maxAvgLatencyMs}ms`
-    )
-  }
-
+  const { report, failures, gate } = await workflowEvalEvidence({
+    workflowId: input.workflowId,
+    versionId: input.versionId,
+    datasetId,
+    evalSplit: input.policy.evalSplit,
+    now: input.now,
+    maxRunAgeMs: input.policy.maxRunAgeMs ?? DEFAULT_EVAL_MAX_AGE_MS,
+    maxAvgLatencyMs: input.policy.maxAvgLatencyMs,
+    thresholds:
+      input.policy.minPassRate !== undefined ? { minPassAt1: input.policy.minPassRate } : {},
+  })
+  if (!report && !required && !datasetId)
+    return { status: "skipped", required: false, failures: [] }
   const status: PreflightCheckStatus = failures.length === 0 ? "pass" : required ? "fail" : "warn"
 
   return {
     status,
     required,
-    runId: report.runId,
-    datasetId: report.datasetId,
-    passRate: report.passAt1,
-    avgLatencyMs: report.avgLatencyMs,
+    ...(gate ? { verdict: gate.verdict } : {}),
+    ...(report
+      ? {
+          runId: report.runId,
+          datasetId: report.datasetId,
+          passRate: report.passAt1,
+          avgLatencyMs: report.avgLatencyMs,
+        }
+      : datasetId
+        ? { datasetId }
+        : {}),
     failures,
   }
 }

@@ -1,5 +1,6 @@
 import type { ScheduledTaskStatus, ScheduledTaskType, TaskFilter } from "@/types/scheduler"
 import { registerNodeExecutor } from "../registry"
+import { assertTaskWriteAllowed } from "@/lib/scheduler/write-authority"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import {
@@ -12,6 +13,7 @@ import {
   normalizeSchedulerDate,
   normalizeSchedulerStatuses,
   normalizeSchedulerTypes,
+  normalizeSchedulerTaskType,
   normalizeStringList,
   parseSchedulerImportData,
   parseSchedulerObjectParam,
@@ -22,12 +24,29 @@ import {
   toWorkflowTaskExecution,
 } from "../shared/executor-support"
 
+// A workflow is unattended even if its original trigger was a button.
+// No node may grant itself confirmation or choose its creator.
+async function authorizeMutation(id: string) {
+  const task = await getTaskScheduler().getTask(id)
+  if (!task) throw nonRetryable(`Scheduled task not found: ${id}`)
+  await assertTaskWriteAllowed({ source: "agent", taskType: task.type, operation: "mutate" })
+}
+
+function workflowCreator(runId: string) {
+  return { kind: "agent" as const, sessionId: `workflow:${runId}` }
+}
+
 // ── action.scheduler.task.* ───────────────────────────────────────────────
 registerNodeExecutor({
   kind: "action.scheduler.task.create",
   typeVersion: 1,
   execute: async (ctx) => {
-    const task = await getTaskScheduler().createTask(buildSchedulerCreateInput(ctx.params))
+    const input = buildSchedulerCreateInput(ctx.params)
+    await assertTaskWriteAllowed({ source: "agent", taskType: input.type })
+    const task = await getTaskScheduler().createTask({
+      ...input,
+      createdBy: workflowCreator(ctx.runId),
+    })
     return { output: { taskId: task.id, task: toWorkflowScheduledTask(task) } }
   },
 })
@@ -89,6 +108,7 @@ registerNodeExecutor({
     if (Object.keys(patch).length === 0) {
       throw nonRetryable("action.scheduler.task.update requires at least one patch field")
     }
+    await authorizeMutation(taskId)
     const task = await getTaskScheduler().updateTask(taskId, patch)
     return { output: { taskId, changed: task !== null, task: toWorkflowScheduledTask(task) } }
   },
@@ -99,6 +119,7 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     const taskId = requireSchedulerTaskId(ctx, "action.scheduler.task.pause")
+    await authorizeMutation(taskId)
     const changed = await getTaskScheduler().pauseTask(taskId)
     return { output: { taskId, changed } }
   },
@@ -109,6 +130,7 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     const taskId = requireSchedulerTaskId(ctx, "action.scheduler.task.resume")
+    await authorizeMutation(taskId)
     const changed = await getTaskScheduler().resumeTask(taskId)
     return { output: { taskId, changed } }
   },
@@ -119,6 +141,7 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     const taskId = requireSchedulerTaskId(ctx, "action.scheduler.task.delete")
+    await authorizeMutation(taskId)
     const deleted = await getTaskScheduler().deleteTask(taskId)
     return { output: { taskId, deleted } }
   },
@@ -129,6 +152,7 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     const taskId = requireSchedulerTaskId(ctx, "action.scheduler.task.runNow")
+    await authorizeMutation(taskId)
     const execution = await getTaskScheduler().runTaskNow(taskId, { triggerSource: "run-now" })
     return {
       output: {
@@ -173,6 +197,7 @@ registerNodeExecutor({
     const end = normalizeSchedulerDate(params.end, "scheduler backfill end")
     if (!start) throw nonRetryable("action.scheduler.task.backfill requires 'start'")
     if (!end) throw nonRetryable("action.scheduler.task.backfill requires 'end'")
+    await authorizeMutation(taskId)
     const executions = await getTaskScheduler().backfillTask(taskId, { start, end })
     const { summarizeBackfillExecutions } = await import("@/lib/scheduler/backfill")
     const summary = summarizeBackfillExecutions(executions)
@@ -226,7 +251,29 @@ registerNodeExecutor({
     }
     const data = parseSchedulerImportData(params.data, params.dataJson)
     const mode = params.mode === "replace" ? "replace" : "merge"
-    const result = await getTaskScheduler().importTasks(data, mode)
+    if (!Array.isArray(data.tasks) || !data.version) throw nonRetryable("Invalid scheduler import")
+    // Preflight the whole batch before replace can delete any existing schedules.
+    const existing = await schedulerDb.getAllTasks()
+    if (mode === "replace") {
+      for (const task of existing)
+        await assertTaskWriteAllowed({ source: "agent", taskType: task.type, operation: "mutate" })
+    }
+    const ids = new Set(mode === "merge" ? existing.map((task) => task.id) : [])
+    let count =
+      mode === "merge" ? existing.filter((task) => task.createdBy?.kind === "agent").length : 0
+    for (const task of data.tasks) {
+      const taskType = normalizeSchedulerTaskType(task?.type)
+      if (!task.id || !task.name || !task.trigger) throw nonRetryable("Invalid scheduled task")
+      if (ids.has(task.id)) continue
+      await assertTaskWriteAllowed(
+        { source: "agent", taskType },
+        { countTasksBySource: async () => count }
+      )
+      ids.add(task.id)
+      count++
+    }
+    const tasks = data.tasks.map((task) => ({ ...task, createdBy: workflowCreator(ctx.runId) }))
+    const result = await getTaskScheduler().importTasks({ ...data, tasks }, mode)
     return { output: result }
   },
 })

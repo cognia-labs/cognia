@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
 import type { WorkflowRow } from "@/types/workflow/visual"
 
@@ -19,15 +19,13 @@ jest.mock("./workflow-row", () => ({
 
 import { WorkflowPinnedSection } from "./workflow-pinned-section"
 import { createWorkflow } from "@/lib/db/workflows"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().workflows.clear()
   useSettingsStore.setState({ settings: { pinnedWorkflowIds: [] } as never })
   useWorkflowLibraryStore.setState({ viewMode: "grid" })

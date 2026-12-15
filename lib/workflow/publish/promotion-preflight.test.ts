@@ -79,8 +79,34 @@ describe("evaluateWorkflowPromotionPreflight (Gap 2)", () => {
 
   it("passes when Eval, pinned Host, and credentials all satisfy the promotion gate", async () => {
     const wf = makeWorkflow()
+    await getDb().evalDatasets.put({
+      id: "ds_1",
+      name: "test",
+      version: 1,
+      createdAt: 0,
+      updatedAt: 0,
+      capability: "workflow",
+    })
+    await getDb().evalCases.bulkPut(
+      Array.from({ length: 20 }, (_, i) => ({
+        id: "release-case-" + i,
+        datasetId: "ds_1",
+        input: "case " + i,
+        capability: "workflow",
+        source: "handwritten" as const,
+        split: i === 0 ? "test" : "train",
+        createdAt: 1,
+        updatedAt: 1,
+      }))
+    )
+    const { snapshotVersion } = await import("@/lib/db/eval-dataset-versions")
+    const snapshot = await snapshotVersion("ds_1")
     await getDb().evalRuns.put({
       runId: "eval_run_1",
+      datasetVersionId: snapshot.id,
+      caseCount: 20,
+      gradedCaseCount: 20,
+      ungradedCaseCount: 0,
       datasetId: "ds_1",
       datasetVersion: 1,
       status: "completed",
@@ -117,5 +143,30 @@ describe("evaluateWorkflowPromotionPreflight (Gap 2)", () => {
     })
     expect(report.checks.host.status).toBe("pass")
     expect(report.checks.credentials.status).toBe("pass")
+    await getDb().evalRuns.bulkPut(
+      Array.from({ length: 201 }, (_, i) => ({
+        datasetId: "other",
+        status: "completed",
+        runId: "noise" + i,
+        createdAt: 9100 + i,
+      })) as never
+    )
+    const check = async (required: boolean) =>
+      (
+        await evaluateWorkflowPromotionPreflight({
+          workflow: wf,
+          versionId: "ver_1",
+          policy: { requireEval: required, minPassRate: 0.8 },
+          now: 10_000,
+          secretResolver: createInMemoryResolver({}),
+        })
+      ).checks.eval
+    expect(await check(true)).toMatchObject({ status: "pass", runId: "eval_run_1" })
+    await getDb().evalRuns.update("eval_run_1", { gradedCaseCount: 0 })
+    expect(await check(true)).toMatchObject({ status: "fail", verdict: "inconclusive" })
+    expect(await check(false)).toMatchObject({ status: "warn", verdict: "inconclusive" })
+    await getDb().evalRuns.update("eval_run_1", { gradedCaseCount: 20 })
+    await getDb().evalDatasets.update("ds_1", { version: 2 })
+    expect((await check(true)).failures.join(" ")).toContain("current dataset version")
   })
 })

@@ -1,5 +1,6 @@
 "use client"
 
+import { Surface } from "@/components/surface/surface"
 import { NativeSelect } from "@/components/ui/native-select"
 import { useEffect, useMemo, useState } from "react"
 import { useSearchParams } from "next/navigation"
@@ -880,7 +881,7 @@ export function WorkflowPortal() {
                 >
                   {block.submitLabel ?? content.inputSubmitLabel ?? t("run")}
                 </Button>
-                <div className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
+                <Surface className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
                       className="max-w-sm"
@@ -975,7 +976,7 @@ export function WorkflowPortal() {
                       </div>
                     </div>
                   ) : null}
-                </div>
+                </Surface>
               </section>
             )
           }
@@ -1037,7 +1038,8 @@ export function WorkflowPortal() {
           return null
         })}
         {feedbackTarget ? (
-          <section
+          <Surface
+            as="section"
             className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-4"
             aria-live="polite"
           >
@@ -1101,10 +1103,11 @@ export function WorkflowPortal() {
                 ) : null}
               </>
             )}
-          </section>
+          </Surface>
         ) : null}
         {bootstrap.app.resultSharing?.enabled && feedbackTarget?.runId ? (
-          <section
+          <Surface
+            as="section"
             className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-4"
             aria-live="polite"
           >
@@ -1140,7 +1143,7 @@ export function WorkflowPortal() {
                 {t("resultShareCreate")}
               </Button>
             )}
-          </section>
+          </Surface>
         ) : null}
         {humanInputRequests.length ? (
           <section className="space-y-4" aria-live="polite">

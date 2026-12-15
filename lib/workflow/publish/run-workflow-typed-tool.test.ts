@@ -35,7 +35,7 @@ const inputSchema = {
 
 async function seedPublished(
   name: string,
-  opts: { outputSchema?: Record<string, unknown> } = {}
+  opts: { outputSchema?: Record<string, unknown>; queue?: boolean } = {}
 ): Promise<string> {
   const wf = await createWorkflow({
     name,
@@ -65,6 +65,10 @@ async function seedPublished(
     ],
     edges: [],
   })
+  if (opts.queue)
+    await updateWorkflow(wf.id, {
+      settings: { ...wf.settings, concurrency: 1, overflow: { mode: "queue", maxQueueDepth: 3 } },
+    })
   await publishWorkflow(wf.id, 1)
   return wf.id
 }
@@ -169,4 +173,29 @@ describe("executeRunWorkflowTyped", () => {
       expect(r.error.message).toBe("boom")
     }
   })
+})
+
+it("returns the durable queued id and inspects it through waiting and completion without resubmission", async () => {
+  const workflowId = await seedPublished("Queue", { queue: true })
+  const { getDb } = await import("@/lib/db/schema")
+  const table = getDb().workflowRuns
+  await table.put({ id: "busy", workflowId, status: "running" } as never)
+  const result = await executeRunWorkflowTyped({ name: workflowId, input: { topic: "one" } })
+  expect(result).toMatchObject({ ok: true, status: "pending", runId: expect.any(String) })
+  if (!result.ok) throw Error("queue refused")
+  const { runId } = result
+  expect((await table.get(runId))?.queuedAt).toBeDefined()
+  for (const status of ["waiting", "succeeded", "cancelled"] as const) {
+    await table.update(runId, { status })
+    expect(await executeRunWorkflowTyped({ name: workflowId, runId })).toMatchObject({
+      status,
+      runId,
+      ok: status !== "cancelled",
+    })
+  }
+  expect(await executeRunWorkflowTyped({ name: workflowId, runId: "missing" })).toMatchObject({
+    ok: false,
+    error: { code: "run-not-found" },
+  })
+  expect(await table.count()).toBe(2)
 })

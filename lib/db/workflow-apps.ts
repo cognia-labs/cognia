@@ -13,6 +13,7 @@ import {
 } from "@/lib/workflow/review/review-service"
 import {
   assertWorkflowDeploymentQuality,
+  workflowEvaluation,
   type WorkflowQualityGateOverride,
 } from "@/lib/workflow/quality/deployment-gate"
 import { assertWorkflowPluginPublicationPreflight } from "@/lib/workflow/apps/plugin-publication-preflight"
@@ -393,13 +394,7 @@ export async function publishWorkflowApp(input: {
     versionId: preliminaryVersion.id,
     policy: preliminaryApp.draft.reviewGate ?? DEFAULT_REVIEW_GATE,
   })
-  const qualityGateEvidence = await assertWorkflowDeploymentQuality({
-    workflowId: preliminaryApp.workflowId,
-    versionId: preliminaryVersion.id,
-    policy: preliminaryApp.draft.qualityGate ?? DEFAULT_QUALITY_GATE,
-    ...(input.now !== undefined ? { now: input.now } : {}),
-    ...(input.qualityGateOverride ? { override: input.qualityGateOverride } : {}),
-  })
+
   const dependencyLock = await createWorkflowDependencyLockForVersion(
     preliminaryVersion,
     preliminaryDeployment.environment
@@ -415,6 +410,11 @@ export async function publishWorkflowApp(input: {
       dependencyLock.indexes[`knowledge:${knowledgeBaseId}:app:${index}`] = generationId
     })
   }
+  // Resolve the lazy implementation before the native transaction starts.
+  // Only the evidence read itself belongs inside the release snapshot.
+  const evaluation = preliminaryApp.draft.qualityGate?.enabled
+    ? { db, provider: await workflowEvaluation() }
+    : undefined
   const published = await db.transaction(
     "rw",
     [
@@ -425,6 +425,7 @@ export async function publishWorkflowApp(input: {
       db.workflowAnnotationSets,
       db.workflowAnnotationSetRevisions,
       db.plugins,
+      ...(evaluation?.provider.tables ?? []),
     ],
     async () => {
       const [app, deployment] = await Promise.all([
@@ -453,6 +454,18 @@ export async function publishWorkflowApp(input: {
       ) {
         throw new WorkflowAppValidationError("Version does not belong to the workflow app")
       }
+      if (versionId !== preliminaryVersion.id)
+        throw new WorkflowAppConflictError("Deployment changed during publication")
+      const qualityGateEvidence = await assertWorkflowDeploymentQuality(
+        {
+          workflowId: app.workflowId,
+          versionId,
+          policy: app.draft.qualityGate ?? DEFAULT_QUALITY_GATE,
+          ...(input.now !== undefined ? { now: input.now } : {}),
+          ...(input.qualityGateOverride ? { override: input.qualityGateOverride } : {}),
+        },
+        evaluation
+      )
       for (const binding of Object.values(dependencyLock.plugins ?? {})) {
         const plugin = await db.plugins.get(binding.pluginId)
         if (

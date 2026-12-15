@@ -81,7 +81,7 @@ async function engineOnCurrentPage(
   const seed = str(params(ctx), "url")
   const resolved = await resolveRunBrowserEngine(ctx, seed ?? "http://localhost", kind)
   const page = await resolved.engine.getPage()
-  assertBrowserUrlAllowed(page.url, kind)
+  assertBrowserUrlAllowed(page.url, kind, ctx.projectId)
   return { engine: resolved.engine, url: page.url, title: page.title }
 }
 
@@ -105,7 +105,7 @@ registerNodeExecutor({
     // Re-checked on the LANDED url, not the requested one. A redirect off the
     // granted domain fails the step rather than licensing whatever it reached.
     const page = await engine.getPage()
-    assertBrowserUrlAllowed(page.url, "action.browser.open")
+    assertBrowserUrlAllowed(page.url, "action.browser.open", ctx.projectId)
 
     return {
       output: {
@@ -401,10 +401,10 @@ registerNodeExecutor({
 
     // The base origin AND every navigate step, not just the first. A recording
     // is a script someone saved earlier, and the grants may have narrowed since.
-    assertBrowserUrlAllowed(recording.baseUrl, "action.browser.replayFlow")
+    assertBrowserUrlAllowed(recording.baseUrl, "action.browser.replayFlow", ctx.projectId)
     for (const step of recording.steps) {
       if (step.act === "navigate") {
-        assertBrowserUrlAllowed(step.url, "action.browser.replayFlow")
+        assertBrowserUrlAllowed(step.url, "action.browser.replayFlow", ctx.projectId)
       }
     }
 

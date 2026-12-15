@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   openWorkflowKnowledgeArtifact,
   pruneWorkflowKnowledgeArtifacts,
@@ -9,15 +9,8 @@ import {
 
 const deps = { loadKey: async () => new Uint8Array(32).fill(9) }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 it("encrypts content-bearing stages and binds them to account, run, and stage", async () => {
   const ref = await storeWorkflowKnowledgeArtifact(

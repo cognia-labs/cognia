@@ -15,10 +15,10 @@ jest.mock("@/lib/browser/client", () => ({
   browserClient: { hasEmbedOwner: () => hasEmbedOwner() },
 }))
 
-const isBrowserDomainAuthorized = jest.fn((_url: string) => true)
+const isBrowserDomainAuthorized = jest.fn((_url: string, _workspaceId?: string) => true)
 const primeBrowserDomainGrants = jest.fn(async () => [] as string[])
 jest.mock("@/lib/browser/domain-authorization", () => ({
-  isBrowserDomainAuthorized: (url: string) => isBrowserDomainAuthorized(url),
+  isBrowserDomainAuthorized: (url: string, w: string) => isBrowserDomainAuthorized(url, w),
   primeBrowserDomainGrants: () => primeBrowserDomainGrants(),
 }))
 
@@ -274,7 +274,9 @@ describe("action.browser.open", () => {
     hasEmbedOwner.mockReturnValue(true)
     routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "public" })
     engine.getPage.mockResolvedValue({ url: "https://elsewhere.test/", title: "Elsewhere" })
-    isBrowserDomainAuthorized.mockImplementation((url: string) => url.includes("example.com"))
+    isBrowserDomainAuthorized.mockImplementation(
+      (url: string, w?: string) => w === "proj1" && url.includes("example.com")
+    )
 
     await expect(run("action.browser.open", { url: "https://example.com/" })).rejects.toThrow(
       /elsewhere\.test is not an authorized browsing domain/
@@ -467,7 +469,9 @@ describe("action.browser.replayFlow", () => {
       createdAt: 1,
       updatedAt: 1,
     })
-    isBrowserDomainAuthorized.mockImplementation((url: string) => url.includes("example.com"))
+    isBrowserDomainAuthorized.mockImplementation(
+      (url: string, w?: string) => w === "proj1" && url.includes("example.com")
+    )
     await expect(run("action.browser.replayFlow", { recordingId: "rec1" })).rejects.toThrow(
       /elsewhere\.test is not an authorized browsing domain/
     )

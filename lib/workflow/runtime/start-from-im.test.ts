@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { createWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import { createPublishedWorkflowDependencyBinding } from "./execution-authority"
 import { startWorkflowFromIM } from "./start-from-im"
@@ -37,12 +37,8 @@ async function waitForTerminalRun(runId: string): Promise<void> {
   throw new Error(`Workflow run ${runId} did not reach a terminal state (status=${row?.status})`)
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("startWorkflowFromIM", () => {
   it("keeps a pinned approval version and idempotency even with the deployment rollback flag off", async () => {

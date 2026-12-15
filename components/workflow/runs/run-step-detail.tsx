@@ -12,6 +12,7 @@
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { SearchIcon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
@@ -469,7 +470,7 @@ export function RunStepDetail({
                 {tLogs("noResults")}
               </p>
             ) : (
-              <div className="space-y-1.5 rounded-md border border-transparent bg-muted/60 p-2">
+              <Surface className="space-y-1.5 rounded-md border border-transparent bg-muted/60 p-2">
                 {filteredLogs.map((e) => {
                   const payload = e.payload as { message?: string; data?: unknown } | undefined
                   return (
@@ -495,7 +496,7 @@ export function RunStepDetail({
                     </div>
                   )
                 })}
-              </div>
+              </Surface>
             )}
           </Section>
         ) : null}

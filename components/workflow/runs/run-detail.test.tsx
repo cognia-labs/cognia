@@ -5,11 +5,11 @@
  * step_usage events). The timeline/step-inspector internals have their own
  * suites; this exercises the live-query join + header rendering.
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { VisualWorkflow } from "@/types/workflow/visual"
 import { RunDetail } from "./run-detail"
 
@@ -45,13 +45,11 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => hostCall(...args) },
 }))
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   mockAuthority = "local"
   hostCall.mockReset()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   retryWorkflowRunMock.mockClear()
   routerPush.mockClear()
   mockInteractivePage = null

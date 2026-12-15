@@ -26,6 +26,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -533,7 +534,7 @@ function RunDetailInner({
             <span>{` · ${t("lineage.children", { count: childRuns?.length ?? 0 })}`}</span>
           ) : null}
         </div>
-        <div
+        <Surface
           className="basis-full flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground"
           data-testid="run-detail-receipt"
         >
@@ -547,9 +548,9 @@ function RunDetailInner({
           {receipt.refusalReason ? (
             <span className="text-destructive">{receipt.refusalReason}</span>
           ) : null}
-        </div>
+        </Surface>
         {exportMeta.completeness !== "complete" ? (
-          <div
+          <Surface
             className="basis-full flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
             data-testid="run-detail-log-banner"
           >
@@ -588,7 +589,7 @@ function RunDetailInner({
                 {t("logStatus.loadMore")}
               </Button>
             ) : null}
-          </div>
+          </Surface>
         ) : null}
       </header>
       <div className="flex flex-1 flex-col overflow-hidden lg:flex-row">

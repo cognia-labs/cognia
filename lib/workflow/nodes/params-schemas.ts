@@ -11,6 +11,7 @@
  */
 
 import { z } from "zod"
+import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import { uiActionSchema } from "@/lib/automation/action-schemas"
 import { CONNECTOR_SYSTEM_EVENT_KINDS } from "@/types/connectors/event"
 import {
@@ -1314,8 +1315,9 @@ const DesktopActionTarget = z.discriminatedUnion("kind", [
 ])
 const DesktopUiAction = uiActionSchema
 
-const DesktopListAppsParams = z.object({})
+const DesktopListAppsParams = z.object({ target: computerUseTargetSchema })
 const DesktopGetAppStateParams = z.object({
+  target: computerUseTargetSchema,
   sessionId: optionalString,
   locator: DesktopAppLocator,
   options: z
@@ -1329,6 +1331,7 @@ const DesktopGetAppStateParams = z.object({
     .optional(),
 })
 const DesktopQueryElementsParams = z.object({
+  target: computerUseTargetSchema,
   sessionId: requiredString("required"),
   lineageId: requiredString("required"),
   revision: positiveInteger(),
@@ -1336,11 +1339,13 @@ const DesktopQueryElementsParams = z.object({
   limit: numberRange(1, 1000).optional(),
 })
 const DesktopExpandElementParams = z.object({
+  target: computerUseTargetSchema,
   handle: DesktopElementHandle,
   continuationToken: z.string().nullable().optional(),
   limit: numberRange(1, 250).optional(),
 })
 const DesktopPerformActionParams = z.object({
+  target: computerUseTargetSchema,
   request: z.object({
     turnToken: requiredString("required"),
     target: DesktopActionTarget,
@@ -2149,6 +2154,9 @@ export const PARAMS_SCHEMAS = {
     characterId: z.string().optional(),
     teamId: z.string().optional(),
     workflowId: z.string().optional(),
+    versionId: z.string().optional(),
+    judgeModel: z.string().optional(),
+    forceDeterministic: z.boolean().optional(),
     label: z.string().optional(),
     scorerIds: z.array(z.string()).optional(),
     k: z.number().int().min(1).optional(),

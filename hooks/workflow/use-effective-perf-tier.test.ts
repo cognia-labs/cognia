@@ -2,9 +2,9 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createEditorStore } from "@/lib/workflow/editor/store"
 import type { VisualWorkflow } from "@/types/workflow/visual"
 import { savePerformanceTierPref } from "@/lib/workflow/editor/performance-tier-prefs"
@@ -53,12 +53,8 @@ function installMatchMedia(initial = false): MediaState {
   return state
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("useEffectivePerfTier", () => {
   it("starts with auto → high on a small graph without reduce-motion", async () => {

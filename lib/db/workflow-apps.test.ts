@@ -1,4 +1,6 @@
 import { DEFAULT_WORKFLOW_SETTINGS } from "@/types/workflow/visual"
+import Dexie from "dexie"
+import { loadPort } from "@/lib/modules/ports"
 jest.mock("@/lib/db/seed", () => ({ seedBuiltIns: jest.fn().mockResolvedValue(undefined) }))
 
 import { createDbTestFixture } from "./test-fixture"
@@ -327,8 +329,23 @@ describe("workflow app release control plane", () => {
         now: 10_000,
       })
     ).rejects.toMatchObject({ code: "quality_gate_failed" })
+    await getDb().evalCases.bulkPut(
+      Array.from({ length: 10 }, (_, i) => ({
+        id: "release-case-" + i,
+        datasetId: "dataset_1",
+        input: "case " + i,
+        capability: "workflow",
+        source: "handwritten" as const,
+        split: i === 0 ? "test" : "train",
+        createdAt: 1,
+        updatedAt: 1,
+      }))
+    )
+    const { snapshotVersion } = await import("@/lib/db/eval-dataset-versions")
+    const snapshot = await snapshotVersion("dataset_1")
     await getDb().evalRuns.put({
       runId: "eval_1",
+      datasetVersionId: snapshot.id,
       datasetId: "dataset_1",
       datasetVersion: 2,
       targetLabel: "Pinned release",
@@ -342,7 +359,7 @@ describe("workflow app release control plane", () => {
       totalCostUsd: 0.5,
       avgLatencyMs: 1_000,
       createdAt: 9_000,
-      scoringVersion: 3,
+      scoringVersion: 4,
       status: "completed",
       config: {
         targetKind: "workflow",
@@ -353,23 +370,48 @@ describe("workflow app release control plane", () => {
       },
     })
 
-    const published = await publishWorkflowApp({
-      appId: app.id,
-      accountId: "account_1",
-      deploymentId: "wfd_1",
-      now: 10_000,
+    const provider = await loadPort("workflow-evaluation")
+    expect(provider).not.toBeNull()
+    const read = provider!.read
+    const check = jest.spyOn(provider!, "read").mockImplementation((db, target) => {
+      expect(Dexie.currentTransaction?.db).toBe(db)
+      expect(Dexie.currentTransaction?.storeNames).toEqual(
+        expect.arrayContaining(["workflowAppReleases", ...provider!.tables])
+      )
+      return read(db, target)
     })
-    expect(published.release.qualityGateEvidence).toEqual({
-      runId: "eval_1",
-      datasetId: "dataset_1",
-      datasetVersion: 2,
-      evaluatedAt: 10_000,
-      failures: [],
-    })
+    try {
+      const published = await publishWorkflowApp({
+        appId: app.id,
+        accountId: "account_1",
+        deploymentId: "wfd_1",
+        now: 10_000,
+      })
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(published.release.qualityGateEvidence).toEqual({
+        runId: "eval_1",
+        datasetId: "dataset_1",
+        datasetVersion: 2,
+        evaluatedAt: 10_000,
+        failures: [],
+      })
+    } finally {
+      check.mockRestore()
+    }
   })
 
   it("freezes the recursively resolved subworkflow deployment lock", async () => {
     const root = version("wfv_1")
+    // The release lock is derived from calls in the immutable version.
+    root.definition.nodes = [
+      {
+        id: "child_node",
+        type: "flow.subworkflow",
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: "Child", params: { workflowId: "wf_child" } },
+      },
+    ]
     root.dependencyManifest.workflows = [{ workflowId: "wf_child", nodeId: "child_node" }]
     await getDb().workflowVersions.bulkPut([root, version("wfv_child_1", "wf_child")])
     await getDb().workflowDeployments.bulkPut([
@@ -422,6 +464,20 @@ describe("workflow app release control plane", () => {
 
   it("freezes an app-selected Knowledge Base revision override", async () => {
     await seedPublication()
+    await getDb().knowledgeBaseSources.put({
+      id: "source-1",
+      knowledgeBaseId: "kb-1",
+      kind: "document",
+      format: "markdown",
+      title: "Published source",
+      content: "Source",
+      bytes: 6,
+      fingerprint: "hash",
+      status: "ready",
+      chunkCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    })
     await getDb().retrievalGenerations.put({
       id: "gen-pinned",
       corpusId: "knowledge_base:kb-1:source:source-1",

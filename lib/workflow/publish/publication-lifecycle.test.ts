@@ -167,6 +167,7 @@ describe("workflow publication lifecycle", () => {
 
     await deleteWorkflowWithPublication(workflow.id)
 
+    expect(await getDb().syncTombstones.get(["workflows", workflow.id])).toBeDefined()
     expect(await getWorkflow(workflow.id)).toBeUndefined()
     expect(await getDb().skills.get(published.skillId)).toBeUndefined()
     expect(await skillTombstone(published.skillId)).toMatchObject({

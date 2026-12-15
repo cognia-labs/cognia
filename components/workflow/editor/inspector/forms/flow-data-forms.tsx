@@ -506,7 +506,11 @@ export function NoteConfig({ params, onChange }: ConfigProps) {
 }
 
 // ── generic JSON fallback ─────────────────────────────────────────────────
-export function GenericJsonConfig({ params, onChange }: ConfigProps) {
+export function GenericJsonConfig({
+  params,
+  onChange,
+  renderHeader,
+}: ConfigProps & { renderHeader?: (invalid: boolean) => React.ReactNode }) {
   const t = useTranslations("workflows.forms.genericJson")
   const [text, setText] = useState(() => JSON.stringify(params, null, 2))
   const [error, setError] = useState<string | null>(null)
@@ -519,6 +523,7 @@ export function GenericJsonConfig({ params, onChange }: ConfigProps) {
   }
   return (
     <FieldGroup>
+      {renderHeader?.(error !== null)}
       <Field label={t("params.label")} htmlFor="gen-json" hint={t("params.hint")}>
         <Textarea
           id="gen-json"

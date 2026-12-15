@@ -68,3 +68,13 @@ describe("resolveNodeApiKey", () => {
     expect(asked).toBeUndefined()
   })
 })
+
+it("keeps custom folds in a separate realm with no host bindings", async () => {
+  const ctx = { upstream: {}, trigger: {} } as never
+  const result = await support.aggregateArray(
+    [1],
+    { operation: "custom", reducerExpression: "typeof process + '/' + typeof window" },
+    ctx
+  )
+  expect(result).toBe("undefined/undefined")
+})

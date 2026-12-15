@@ -26,7 +26,7 @@
 import { resolveNodeApiKey } from "../shared/executor-support"
 import { budgetedLlmClient } from "@/lib/execution/run-budget-rail"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
-import type { HostStepUsage } from "@/lib/workflow/runs/step-cost"
+import type { HostStepUsage, StepUsageTokens } from "@/lib/workflow/runs/step-cost"
 import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
 import type { ApiFlavor } from "@cognia/provider-types/provider"
 import { LOCAL_PROVIDER_NAMES } from "@cognia/provider-types/local-provider"
@@ -87,7 +87,19 @@ interface PromptOutcome {
   routingReason?: string
 }
 
+type PromptReply = Omit<PromptOutcome, "usage" | "costUsd">
+
+function addTokens(total: StepUsageTokens, part: StepUsageTokens) {
+  total.inputTokens += part.inputTokens
+  total.outputTokens += part.outputTokens
+  if (part.cacheReadTokens)
+    total.cacheReadTokens = (total.cacheReadTokens ?? 0) + part.cacheReadTokens
+  if (part.cacheCreationTokens)
+    total.cacheCreationTokens = (total.cacheCreationTokens ?? 0) + part.cacheCreationTokens
+}
+
 export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepExecutionResult> {
+  ctx.signal.throwIfAborted()
   const params = ctx.params as AiPromptParams
   const jsonMode = params.responseFormat === "json"
   const outputSchema = params.outputSchema
@@ -160,34 +172,8 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     }
   }
 
-  /**
-   * Drive one-or-two model calls through the typed-output contract. `callOnce`
-   * owns the actual model invocation (routed or explicit); the auto-fix retry
-   * appends the corrective re-prompt to the user prompt. Returns the LAST outcome (the retry's completion when one happened);
-   * `runStructuredTurn` throws in `fail` mode when the schema still fails.
-   */
-  const runWithSchema = async (
-    callOnce: (fixInstruction?: string) => Promise<PromptOutcome>
-  ): Promise<PromptOutcome> => {
-    if (!enforceSchema) return callOnce()
-    let last: PromptOutcome | undefined
-    await runStructuredTurn({
-      outputSchema: outputSchema!,
-      onSchemaViolation: params.onSchemaViolation,
-      runOnce: async (fix) => {
-        last = await callOnce(fix)
-        const parsed = parseStructured(last.completion)
-        return parsed.error
-          ? { object: parsed.value, parseError: parsed.error }
-          : { object: parsed.value }
-      },
-    })
-    // runStructuredTurn always invoked runOnce at least once.
-    return last!
-  }
-
-  const withFix = (user: string, fix?: string): string => (fix ? `${user}\n\n${fix}` : user)
-
+  const model = params.model?.trim() || undefined
+  const requestModel = model ?? params.modelAlias
   const { startSpan, endSpan } = await import("@cognia/agent-trace/emitter")
   const span = startSpan({
     operationName: "chat",
@@ -195,9 +181,7 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     surface: "workflow",
     sessionId: ctx.runId,
     ...(ctx.traceId ? { traceId: ctx.traceId } : {}),
-    ...(params.model || params.modelAlias
-      ? { requestModel: params.model ?? params.modelAlias }
-      : {}),
+    ...(requestModel ? { requestModel } : {}),
   })
   const finishSpan = (out: PromptOutcome) => {
     endSpan(span.spanId, {
@@ -218,6 +202,91 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     })
   }
 
+  // Keep the transport streaming, but publish schema-bound output only when
+  // the turn has accepted a single JSON value. A rejected draft is private.
+  const onDelta =
+    ctx.emitStream &&
+    ((delta: string) => {
+      if (!enforceSchema) ctx.emitStream?.(delta)
+    })
+
+  // Each routed attempt has its own client. Explicit calls share a cumulative
+  // client. Read either aggregate once, even if validation or the repair fails.
+  const runTurn = async (
+    callOnce: (user: string) => Promise<PromptReply>,
+    snapshot: () => {
+      usage: PromptOutcome["usage"]
+      costUsd?: number
+      costKnown?: boolean
+      bookedElsewhere?: StepUsageTokens
+    }
+  ): Promise<StepExecutionResult> => {
+    let last: PromptReply | undefined
+    let attempts = 0
+    const invoke = async (fix?: string) => {
+      ctx.signal.throwIfAborted()
+      let user = gated.user
+      if (fix) {
+        // Validation paths can include original schema keys. Gate the composed retry.
+        const retry = guardWorkflowEgress({
+          securityContext: ctx.securityContext,
+          sink: "model",
+          requestedMode: params.piiGate,
+          value: `${user}\n\n${fix}`,
+        })
+        user = retry.value
+        gated.redacted ||= retry.redacted
+      }
+      last = await callOnce(user)
+      attempts += last.attempts ?? 1
+      ctx.signal.throwIfAborted()
+      return last
+    }
+    // Both paths complete at least one invoke on success. If a repair throws,
+    // last still owns the first completed call and its usage.
+    let out: PromptOutcome
+    try {
+      if (enforceSchema) {
+        const turn = await runStructuredTurn({
+          outputSchema,
+          onSchemaViolation: params.onSchemaViolation,
+          runOnce: async (fix) => {
+            const reply = await invoke(fix)
+            const parsed = parseStructured(reply.completion)
+            return { object: parsed.value, parseError: parsed.error }
+          },
+        })
+        ctx.signal.throwIfAborted()
+        if (turn.schemaValid) {
+          const completion = JSON.stringify(turn.object)
+          last!.completion = completion
+          ctx.emitStream?.(completion)
+        }
+      } else {
+        await invoke()
+      }
+    } catch (err) {
+      failSpan(err)
+      throw err
+    } finally {
+      if (last) {
+        const { usage, costUsd, costKnown, bookedElsewhere } = snapshot()
+        out = { ...last, usage, costUsd, attempts }
+        const report: HostStepUsage = {
+          ...usage,
+          providerId: last.provider,
+          modelId: last.model,
+          costUsd,
+          ...(costKnown === false ? { costKnown } : {}),
+          ...(bookedElsewhere ? { bookedElsewhere } : {}),
+        }
+        ctx.reportUsage?.(report)
+      }
+    }
+    finishSpan(out!)
+    return finalize(out!)
+  }
+
   if (params.mode === "routed") {
     const { runRoutedPrompt, defaultRoutedPromptDeps, workflowNodeLedger } =
       await import("./ai-prompt-routed")
@@ -231,61 +300,51 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     // the node actually spent, not just the last call.
     const totals = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
     // What Router + Fusion booked of it as its own rows (F28).
-    const booked = { inputTokens: 0, outputTokens: 0 }
-    let totalCostUsd: number | undefined
-    const callOnce = async (fix?: string): Promise<PromptOutcome> => {
+    let booked: StepUsageTokens | undefined
+    let totalCostUsd: number | undefined = 0
+    const callOnce = async (user: string): Promise<PromptReply> => {
       const result = await runRoutedPrompt(
         {
           modelAlias: params.modelAlias,
-          userPrompt: withFix(gated.user, fix),
+          userPrompt: user,
           systemPrompt: gated.system,
           temperature: params.temperature,
-          onDelta: ctx.emitStream,
+          signal: ctx.signal,
+          onDelta,
           log: (level, message) => ctx.log(level, message),
         },
         deps
       )
-      totals.inputTokens += result.usage.inputTokens
-      totals.outputTokens += result.usage.outputTokens
+      addTokens(totals, result.usage)
       totals.totalTokens += result.usage.totalTokens
-      booked.inputTokens += result.ledgerBookedUsage?.inputTokens ?? 0
-      booked.outputTokens += result.ledgerBookedUsage?.outputTokens ?? 0
-      if (typeof result.costUsd === "number") {
-        totalCostUsd = (totalCostUsd ?? 0) + result.costUsd
+      if (result.ledgerBookedUsage) {
+        booked ??= { inputTokens: 0, outputTokens: 0 }
+        addTokens(booked, result.ledgerBookedUsage)
       }
+      totalCostUsd =
+        totalCostUsd !== undefined && result.costUsd !== undefined
+          ? totalCostUsd + result.costUsd
+          : undefined
       return {
         provider: result.provider,
         model: result.model,
         completion: result.completion,
-        usage: result.usage,
         stub: false,
-        costUsd: result.costUsd,
         attempts: result.attempts,
         routingReason: result.routingReason,
       }
     }
-    try {
-      const out = await runWithSchema(callOnce)
-      finishSpan({ ...out, usage: { ...out.usage, ...totals } })
-      const report: HostStepUsage = {
-        ...totals,
-        providerId: out.provider,
-        modelId: out.model,
-        costUsd: totalCostUsd,
-        ...(booked.inputTokens + booked.outputTokens > 0 ? { bookedElsewhere: booked } : {}),
-      }
-      ctx.reportUsage?.(report)
-      return finalize(out)
-    } catch (err) {
-      failSpan(err)
-      throw err
-    }
+    return runTurn(callOnce, () => ({
+      usage: totals,
+      costUsd: totalCostUsd,
+      costKnown: totalCostUsd !== undefined,
+      bookedElsewhere: booked,
+    }))
   }
 
   // ── explicit mode (direct credentials + streaming + usage reporting) ─────
   const apiKey = await resolveNodeApiKey(ctx, params.apiKey)
   const provider = params.provider?.trim() || undefined
-  const model = params.model?.trim() || undefined
   // A node's provider is free text: a local server answers without a key.
   const keylessLocal = Boolean(
     provider && (LOCAL_PROVIDER_NAMES as readonly string[]).includes(provider.toLowerCase())
@@ -311,11 +370,13 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     { ledgerUtilityCalls },
     { currentRouterFusionGateSettings },
     { workflowNodeLedger },
+    { estimateCallCostUsd },
   ] = await Promise.all([
     import("@/lib/twin/distill/llm"),
     import("@/lib/router-fusion/gate/utility-ledger"),
     import("@/lib/router-fusion/gate/current-settings"),
     import("./ai-prompt-routed"),
+    import("@cognia/provider-core/providers/model-pricing"),
   ])
   const built = createLlmClient({
     provider: provider as Parameters<typeof createLlmClient>[0]["provider"],
@@ -332,83 +393,64 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
   // settings store.
   // The run-tree hold sits inside, so a call the utility ledger refuses never
   // reserves from the tree.
+  const modelIdentity = { providerId: provider, modelId: model }
   const client = ledgerUtilityCalls(
-    budgetedLlmClient(built, workflowExecutionRunId(ctx.runId), {
-      providerId: params.provider,
-      modelId: params.model,
-    }),
+    budgetedLlmClient(built, workflowExecutionRunId(ctx.runId), modelIdentity),
     {
       binding: {
         ...workflowNodeLedger(ctx),
-        providerId: params.provider,
-        modelId: params.model,
+        ...modelIdentity,
       },
       settings: await currentRouterFusionGateSettings(),
     }
   )
 
-  const callOnce = async (fix?: string): Promise<PromptOutcome> => {
-    const user = withFix(gated.user, fix)
+  const callOnce = async (user: string): Promise<PromptReply> => {
     const options = {
       system: gated.system,
       temperature: params.temperature,
       abortSignal: ctx.signal,
     }
     let completion: string
-    if (ctx.emitStream && client.stream) {
+    if (onDelta && client.stream) {
       completion = ""
       for await (const delta of client.stream(user, options)) {
+        ctx.signal.throwIfAborted()
         completion += delta
-        ctx.emitStream(delta)
+        onDelta(delta)
       }
     } else {
       completion = await client.complete(user, options)
     }
-    return {
-      provider: params.provider,
-      model: params.model,
-      completion,
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      stub: false,
+    return { provider, model, completion, stub: false }
+  }
+
+  return runTurn(callOnce, () => {
+    const usage = client.getUsageSnapshot?.() ?? {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
     }
-  }
-
-  let out: PromptOutcome
-  try {
-    out = await runWithSchema(callOnce)
-  } catch (err) {
-    failSpan(err)
-    throw err
-  }
-
-  // Snapshot ONCE after the (possibly retried) turn — the client accumulates
-  // usage across calls, so this is the true total for the step.
-  const usage = client.getUsageSnapshot?.() ?? {
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-  }
-  const { estimateCallCostUsd } = await import("@cognia/provider-core/providers/model-pricing")
-  const costUsd = estimateCallCostUsd({
-    providerId: params.provider,
-    modelId: params.model,
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
+    let costUsd: number | undefined
+    try {
+      costUsd = estimateCallCostUsd({
+        ...modelIdentity,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+      })
+    } catch {
+      // Preserve the completed turn (or its original schema failure) and
+      // report known tokens even when local price lookup is unavailable.
+      console.warn("ai.prompt: pricing unavailable for the completed request")
+    }
+    const booked = client.getLedgerBookedUsage?.()
+    return {
+      usage,
+      costUsd,
+      ...(booked &&
+      booked.totalTokens + (booked.cacheReadTokens ?? 0) + (booked.cacheCreationTokens ?? 0) > 0
+        ? { bookedElsewhere: booked }
+        : {}),
+    }
   })
-  out = { ...out, usage, costUsd }
-  finishSpan(out)
-  // The calls Router + Fusion reserved it books itself: the step's own row
-  // books only the rest (F28).
-  const ledgerBooked = client.getLedgerBookedUsage?.()
-  const report: HostStepUsage = {
-    ...usage,
-    providerId: params.provider,
-    modelId: params.model,
-    costUsd,
-    ...(ledgerBooked && ledgerBooked.totalTokens + (ledgerBooked.cacheReadTokens ?? 0) > 0
-      ? { bookedElsewhere: ledgerBooked }
-      : {}),
-  }
-  ctx.reportUsage?.(report)
-  return finalize(out)
 }

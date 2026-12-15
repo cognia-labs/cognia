@@ -79,6 +79,8 @@ export interface WorkflowAppDraft {
   qualityGate: {
     enabled: boolean
     datasetId?: string
+    /** Omit to require the entire dataset. */
+    evalSplit?: string
     thresholds: GateThresholds
     maxAvgLatencyMs?: number
     maxRunAgeMs: number

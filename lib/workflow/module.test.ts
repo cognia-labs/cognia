@@ -6,16 +6,19 @@ describe("the workflow manifest", () => {
     expect(workflow.acceptance).toEqual({ realSmoke: "pending" })
   })
 
-  it("asks for OCR and, optionally, revision pinning, interactive pages, the bots and fresh playbook copies through ports", () => {
+  it("requires OCR and Workflow evaluations alongside its optional ports", () => {
     expect(workflow.requires).toEqual([
       "ocr",
+      "workflow-evaluation",
       "knowledge-base-revisions?",
       "interactive-page?",
       "bot-dispatch?",
       // A draft run outside the editor reads a playbook-derived row through
       // the playbooks' port, never the stale stored copy (WF-17).
       "fresh-workflows?",
+      "squad-directory?",
     ])
+    expect(workflow.dependsOn).not.toContain("eval")
     expect(workflow.dependsOn).not.toContain("bot")
   })
 

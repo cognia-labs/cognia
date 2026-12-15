@@ -2,11 +2,11 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { WorkflowBulkActionBar } from "./workflow-bulk-action-bar"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createWorkflow } from "@/lib/db/workflows"
 
 const downloadWorkflowJsonMock = jest.fn()
@@ -17,11 +17,9 @@ jest.mock("@/lib/workflow/editor/workflow-json", () => ({
   downloadWorkflowsBundle: (...a: unknown[]) => downloadWorkflowsBundleMock(...a),
 }))
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().workflows.clear()
   downloadWorkflowJsonMock.mockClear()
   downloadWorkflowsBundleMock.mockClear()

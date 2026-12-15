@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/db/workflow-apps", () => ({
   resolvePublishedWorkflowApp: jest.fn(),
@@ -13,7 +13,7 @@ jest.mock("./app-api-service", () => ({
   cancelWorkflowAppRun: jest.fn(),
 }))
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { resolvePublishedWorkflowApp, resolveWorkflowAppRelease } from "@/lib/db/workflow-apps"
 import { executePublishedWorkflowApp } from "./app-execution"
 import { cancelWorkflowAppRun } from "./app-api-service"
@@ -56,17 +56,12 @@ const resolved = {
   },
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   jest.clearAllMocks()
   jest.mocked(resolvePublishedWorkflowApp).mockResolvedValue(resolved as never)
   jest.mocked(resolveWorkflowAppRelease).mockResolvedValue(resolved as never)
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
 })
 
 it("parses quoted RFC 4180 cells and generates a release interface template", () => {

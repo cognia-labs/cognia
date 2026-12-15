@@ -3,6 +3,7 @@ import zhForms from "@/i18n/messages/zh-CN/workflows/forms.json"
 import { PLAN_STATUS_VALUES } from "@/lib/workflow/nodes/params-schemas"
 import {
   clampNumberInput,
+  DESKTOP_EVENT_KINDS,
   INERT_PLAN_REFINEMENT_TRIGGER,
   parseArrayJson,
   parseObjectJson,
@@ -47,4 +48,12 @@ describe("PLAN_REFINEMENT_TRIGGERS", () => {
       expect(zh[trigger]).toBeTruthy()
     }
   })
+})
+
+it("offers explicit selection events with both translations", () => {
+  expect(DESKTOP_EVENT_KINDS).toContain("text-selection-changed")
+  for (const forms of [enForms, zhForms]) {
+    const options: Record<string, string> = forms.desktopEventTrigger.kinds.options
+    for (const kind of DESKTOP_EVENT_KINDS) expect(options[kind]).toBeTruthy()
+  }
 })

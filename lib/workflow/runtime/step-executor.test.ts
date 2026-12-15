@@ -1,8 +1,8 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import {
   resolveStepRetryPolicy,
   runStep,
@@ -41,11 +41,12 @@ const execSpy = jest.fn(async (_ctx: StepExecutionContext) => ({ output: { real:
 // reuses a real union member but supplies its own spy executor.
 registerNodeExecutor({ kind: "data.code", typeVersion: 1, execute: execSpy })
 
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   execSpy.mockClear()
   resetCircuitBreaker()
   __resetPluginCatalogForTesting()

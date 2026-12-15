@@ -2,19 +2,17 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { WorkflowCreateFolderDialog } from "./workflow-create-folder-dialog"
 import { createFolder, getFolder, listChildFolders } from "@/lib/db/workflow-folders"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().workflowFolders.clear()
   useWorkflowLibraryStore.setState({ createFolderParentId: null, renameFolderTarget: null })
 })

@@ -19,7 +19,7 @@
  * deployment. Putting a version back into production is its own action.
  */
 
-import { useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
@@ -44,6 +44,7 @@ import {
   rollbackWorkflow,
   unpublishWorkflow,
 } from "@/lib/workflow/publish/publish-workflow"
+import { WORKFLOW_EVAL_FAILURES, workflowEvaluation } from "@/lib/workflow/quality/deployment-gate"
 import { isWorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
 import {
   evaluateWorkflowPromotionPreflight,
@@ -66,6 +67,10 @@ import type {
   WorkflowInterface,
   WorkflowPublication,
 } from "@/types/workflow/visual"
+
+const EvalDialog = lazy(async () => ({
+  default: await (await workflowEvaluation()).loadDialog(),
+}))
 
 function preflightBadgeVariant(
   status: PreflightCheckStatus
@@ -103,6 +108,16 @@ export function WorkflowPublishSection({
   onPublishBlocked?: () => void
 }) {
   const t = useTranslations("workflowEditor.settings.publish")
+  const evalT = useTranslations("eval.runConfig")
+  const failureText = useTranslations("evalRepair.workflow")
+  function localizedReason(reason: string) {
+    const key = (
+      Object.keys(WORKFLOW_EVAL_FAILURES) as (keyof typeof WORKFLOW_EVAL_FAILURES)[]
+    ).find((id) => WORKFLOW_EVAL_FAILURES[id] === reason)
+    return key ? failureText(key) : reason
+  }
+  const [evalOpen, setEvalOpen] = useState(false)
+  const [evalRevision, setEvalRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [versionName, setVersionName] = useState("")
@@ -150,7 +165,7 @@ export function WorkflowPublishSection({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- gateSignature serializes promotionGate stably
-  }, [workflowId, stagingVersionId, versions?.length, gateSignature])
+  }, [workflowId, stagingVersionId, versions?.length, gateSignature, evalRevision])
 
   /** Show a failure; a publish-gate refusal gets its own copy and the panel. */
   const showFailure = (e: unknown) => {
@@ -161,7 +176,9 @@ export function WorkflowPublishSection({
     }
     if (isWorkflowPromotionBlockedError(e)) {
       setPreflight(e.report)
-      setError(t("promotionBlocked", { reasons: e.report.blockingReasons.join("; ") }))
+      setError(
+        t("promotionBlocked", { reasons: e.report.blockingReasons.map(localizedReason).join("; ") })
+      )
       if (e.report.checks.graph.status === "fail") onPublishBlocked?.()
       return
     }
@@ -464,6 +481,38 @@ export function WorkflowPublishSection({
               {t("promoteToProduction")}
             </Button>
           </div>
+          {promotionGate?.evalDatasetId && (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setEvalOpen((open) => !open)}
+                aria-expanded={evalOpen}
+              >
+                {evalT("evalStaging")}
+              </Button>
+              {evalOpen && (
+                <Suspense>
+                  <EvalDialog
+                    key={JSON.stringify([
+                      stagingDeployment.versionId,
+                      promotionGate.evalDatasetId,
+                      promotionGate.evalSplit,
+                    ])}
+                    datasetId={promotionGate.evalDatasetId}
+                    pinnedWorkflow={{
+                      workflowId,
+                      versionId: stagingDeployment.versionId,
+                      split: promotionGate.evalSplit,
+                    }}
+                    onClose={() => setEvalOpen(false)}
+                    onComplete={() => setEvalRevision((revision) => revision + 1)}
+                  />
+                </Suspense>
+              )}
+            </>
+          )}
         </div>
       ) : null}
       {preflight ? (
@@ -500,7 +549,7 @@ export function WorkflowPublishSection({
             </Badge>
           </div>
           {preflight.blockingReasons.length > 0 ? (
-            <p className="text-destructive">{preflight.blockingReasons[0]}</p>
+            <p className="text-destructive">{localizedReason(preflight.blockingReasons[0])}</p>
           ) : null}
         </div>
       ) : null}
@@ -510,6 +559,27 @@ export function WorkflowPublishSection({
           data-testid="workflow-promotion-gate-config"
         >
           <p className="font-medium">{t("promotionGate.title")}</p>
+          <label>
+            {evalT("evalDataset")}
+            <Input
+              value={promotionGate?.evalDatasetId ?? ""}
+              onChange={(e) =>
+                onPromotionGateChange({
+                  ...promotionGate,
+                  evalDatasetId: e.target.value.trim() || undefined,
+                })
+              }
+            />
+          </label>
+          <label>
+            {evalT("evalSplit")}
+            <Input
+              value={promotionGate?.evalSplit ?? ""}
+              onChange={(e) =>
+                onPromotionGateChange({ ...promotionGate, evalSplit: e.target.value || undefined })
+              }
+            />
+          </label>
           <label className="flex items-center justify-between gap-2">
             <span>{t("promotionGate.requireEval")}</span>
             <Switch

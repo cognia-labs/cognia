@@ -707,7 +707,7 @@ export function replaceWorkflowWithPublication(
   return updateWorkflowWithPublication(workflow.id, workflow, updatedAt, options)
 }
 
-/** Atomically remove a workflow definition and its generated Skill row. */
+/** Commit deletion of the workflow and generated Skill together with their tombstones. */
 export async function deleteWorkflowWithPublication(workflowId: string): Promise<void> {
   const accountId = getActiveAccountId()
   const db = getDb()
@@ -733,6 +733,7 @@ export async function deleteWorkflowWithPublication(workflowId: string): Promise
       const skill = await findWorkflowSkill(workflowId)
       if (skill) await deleteGeneratedSkill(skill.id)
       await db.workflows.delete(workflowId)
+      await recordTombstones("workflows", [workflowId])
     }
   )
 }

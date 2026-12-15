@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/automation/client", () => ({
   desktop: {
@@ -12,7 +12,6 @@ jest.mock("@/lib/automation/client", () => ({
 }))
 
 import { desktop } from "@/lib/automation/client"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { createRunLogger, listRunEvents } from "@/lib/workflow/runtime/event-log"
 import { IdempotencyCache } from "@/lib/workflow/runtime/idempotency"
 import { NoopSecretResolver } from "@/lib/workflow/runtime/secret-resolver"
@@ -28,10 +27,9 @@ const handle = {
   fingerprint: "missing-button",
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  await whenSeeded()
+  await restoreDb()
   jest.clearAllMocks()
 })
 

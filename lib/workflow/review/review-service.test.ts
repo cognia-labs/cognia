@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { addContextComment, resolveContextComment } from "@/lib/db/context-comments"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { VisualWorkflow } from "@/types/workflow/visual"
 import {
   applyStoredWorkflowSuggestion,
@@ -44,9 +44,9 @@ function workflow(over: Partial<VisualWorkflow> = {}): VisualWorkflow {
   }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   await getDb().workflowVersions.add({
     id: "version_1",
     accountId: "acct_a",
@@ -60,11 +60,6 @@ beforeEach(async () => {
     name: "Version 1",
     createdAt: 1,
   })
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
 })
 
 it("enforces OIDC reviewers, change requests, quorum, and unresolved-comment gates", async () => {

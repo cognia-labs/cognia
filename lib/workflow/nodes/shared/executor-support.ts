@@ -38,6 +38,7 @@ import type {
   UpdatePlanInput,
 } from "@/types/agent/plan"
 import type { StepExecutionContext, WorkflowNodeKind } from "@/types/workflow/visual"
+import { evaluateWorkflowScript } from "./script-runtime"
 import { resolveExpression } from "@/lib/workflow/runtime/expression"
 import { deleteSkill } from "@/lib/db/skills"
 import { deleteCharacter } from "@/lib/db/characters"
@@ -986,25 +987,6 @@ export function evalItemExpression(
   })
 }
 
-/**
- * Compile a custom reducer for `data.aggregate`'s custom op. The body is a JS
- * *expression* returning the next accumulator, with `acc` / `item` / `index`
- * (and read-only `upstream` / `trigger`) in scope — same sandbox shape as
- * `data.code`. Compiled once per run, applied per item.
- */
-export function compileReducer(
-  expression: string
-): (acc: unknown, item: unknown, index: number, upstream: unknown, trigger: unknown) => unknown {
-  return new Function(
-    "acc",
-    "item",
-    "index",
-    "upstream",
-    "trigger",
-    `"use strict"; return (${expression});`
-  ) as (acc: unknown, item: unknown, index: number, upstream: unknown, trigger: unknown) => unknown
-}
-
 /** Stable key for value-equality (order-insensitive object keys). */
 export function stableKey(value: unknown): string {
   const seen = new WeakSet<object>()
@@ -1045,11 +1027,11 @@ export interface AggregateParams {
  * Core reduce/aggregate over a value array. Shared by `data.aggregate`, the
  * `data.transform` reduce delegation, and `flow.join`'s gather→reduce option.
  */
-export function aggregateArray(
+export async function aggregateArray(
   arr: unknown[],
   params: AggregateParams,
   ctx: StepExecutionContext
-): unknown {
+): Promise<unknown> {
   const operation = params.operation ?? "collect"
   switch (operation) {
     case "collect":
@@ -1108,31 +1090,22 @@ export function aggregateArray(
     case "custom": {
       const expr = params.reducerExpression?.trim() ?? ""
       if (!expr) return params.initialValue
-      let fn: ReturnType<typeof compileReducer>
       try {
-        fn = compileReducer(expr)
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        const wrapped = new Error(
-          `data.aggregate custom reducer is not a valid expression: ${message}`
-        ) as Error & { retryable?: boolean }
-        wrapped.retryable = false
-        throw wrapped
+        return await evaluateWorkflowScript(
+          `return items.reduce((acc, item, index) => (${expr}), initialValue)`,
+          {
+            items: arr,
+            initialValue: params.initialValue,
+            upstream: ctx.upstream,
+            trigger: ctx.trigger,
+          },
+          ctx.signal
+        )
+      } catch (error) {
+        throw nonRetryable(
+          `data.aggregate custom reducer failed: ${error instanceof Error ? error.message : String(error)}`
+        )
       }
-      let acc = params.initialValue
-      arr.forEach((item, index) => {
-        try {
-          acc = fn(acc, item, index, ctx.upstream, ctx.trigger)
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err)
-          const wrapped = new Error(`data.aggregate custom reducer failed: ${message}`) as Error & {
-            retryable?: boolean
-          }
-          wrapped.retryable = false
-          throw wrapped
-        }
-      })
-      return acc
     }
     default:
       throw new Error(`Unsupported aggregate operation: ${operation}`)

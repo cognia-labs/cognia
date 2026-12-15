@@ -103,9 +103,10 @@ const WORKFLOW_RIGHT_MIN_PX = 300
 interface CanvasInnerProps {
   store: EditorStore
   onRequestRun: () => void
+  onReady?: () => void
 }
 
-function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
+function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
   const useStore = store
   const t = useTranslations("workflows.canvasToast")
   const tValidation = useTranslations("workflows.validation")
@@ -189,6 +190,9 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
 
   const [saving, setSaving] = useState(false)
   const [reactFlowInstance, setReactFlowInstance] = useState<ReactFlowInstance | null>(null)
+  useEffect(() => {
+    if (reactFlowInstance) onReady?.()
+  }, [reactFlowInstance, onReady])
 
   // Collapsible side panels (palette / right sidebar). Imperative collapse —
   // never a key-remount, which would tear down React Flow. `onResize` keeps
@@ -1410,6 +1414,7 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
 }
 
 export interface WorkflowEditorCanvasProps {
+  onReady?: () => void
   workflow: VisualWorkflow
   onRequestRun?: () => void
   /** Open this copilot template's slot form in the Templates panel on load. */
@@ -1420,6 +1425,7 @@ export interface WorkflowEditorCanvasProps {
 
 export function WorkflowEditorCanvas({
   workflow,
+  onReady,
   onRequestRun,
   initialTemplateId,
   initialReproRunId,
@@ -1440,7 +1446,7 @@ export function WorkflowEditorCanvas({
   return (
     <ReactFlowProvider>
       <EditorStoreProvider store={store}>
-        <CanvasInner store={store} onRequestRun={onRequestRun ?? noop} />
+        <CanvasInner store={store} onReady={onReady} onRequestRun={onRequestRun ?? noop} />
       </EditorStoreProvider>
     </ReactFlowProvider>
   )

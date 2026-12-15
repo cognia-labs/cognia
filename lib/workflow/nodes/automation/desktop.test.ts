@@ -60,6 +60,19 @@ beforeEach(() => {
 })
 
 describe("canonical desktop workflow executors", () => {
+  it("routes each node independently and never substitutes local for a bad target", async () => {
+    const list = getExecutor("action.desktop.listApps", 1)!
+    await list.execute(makeCtx({ target: { connectionId: "docker-2" } }))
+    await list.execute(makeCtx({ target: "local" }))
+    expect(mocks.listApps).toHaveBeenNthCalledWith(1, {
+      ...callContext,
+      sandboxConnectionId: "docker-2",
+    })
+    expect(mocks.listApps).toHaveBeenNthCalledWith(2, callContext)
+    await expect(list.execute(makeCtx({ target: { connectionId: " " } }))).rejects.toThrow()
+    expect(mocks.listApps).toHaveBeenCalledTimes(2)
+  })
+
   it("lists applications through the shared workflow call context", async () => {
     mocks.listApps.mockResolvedValueOnce([{ displayName: "TextEdit", processId: 7 }])
 

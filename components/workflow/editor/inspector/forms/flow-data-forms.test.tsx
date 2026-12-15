@@ -1,3 +1,4 @@
+import { fireEvent, render, screen } from "@testing-library/react"
 import {
   BranchConfig,
   SetVariableConfig,
@@ -50,4 +51,18 @@ describe("flow-data-forms export surface", () => {
       ].every((form) => typeof form === "function")
     ).toBe(true)
   })
+})
+
+it("keeps JSON form controls in sync with the current draft validity", () => {
+  render(
+    <GenericJsonConfig
+      params={{}}
+      onChange={jest.fn()}
+      renderHeader={(invalid) => <button disabled={invalid} />}
+    />
+  )
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "[]" } })
+  expect(screen.getByRole("button")).toBeDisabled()
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "{}" } })
+  expect(screen.getByRole("button")).toBeEnabled()
 })

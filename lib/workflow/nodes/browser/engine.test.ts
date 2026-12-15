@@ -13,10 +13,10 @@ jest.mock("@/lib/browser/client", () => ({
   browserClient: { hasEmbedOwner: () => hasEmbedOwner() },
 }))
 
-const isBrowserDomainAuthorized = jest.fn((_u: string) => true)
+const isBrowserDomainAuthorized = jest.fn((_u: string, _workspaceId?: string) => true)
 const primeBrowserDomainGrants = jest.fn(async () => [] as string[])
 jest.mock("@/lib/browser/domain-authorization", () => ({
-  isBrowserDomainAuthorized: (u: string) => isBrowserDomainAuthorized(u),
+  isBrowserDomainAuthorized: (u: string, w: string) => isBrowserDomainAuthorized(u, w),
   primeBrowserDomainGrants: () => primeBrowserDomainGrants(),
 }))
 
@@ -81,6 +81,12 @@ beforeEach(() => {
 })
 
 describe("assertBrowserUrlAllowed", () => {
+  it("checks only the run workspace even when another workspace grants a site", () => {
+    isBrowserDomainAuthorized.mockImplementation((_u, w) => w === "other")
+    expect(() => assertBrowserUrlAllowed("https://a.test", "k", "proj1")).toThrow()
+    expect(() => assertBrowserUrlAllowed("file://localhost/a", "k", "proj1")).toThrow()
+  })
+
   it("lets loopback through without consulting the grants", () => {
     isBrowserDomainAuthorized.mockReturnValue(false)
     expect(assertBrowserUrlAllowed("http://localhost:3000/x", "k")).toBe("trusted")
@@ -108,6 +114,15 @@ describe("resolveRunBrowserEngine", () => {
 
     await resolveRunBrowserEngine(ctx("run2"), "http://localhost/", "k")
     expect(primeBrowserDomainGrants).toHaveBeenCalledTimes(2)
+  })
+
+  it("uses the same default workspace as preflight without a project", async () => {
+    await resolveRunBrowserEngine({ ...ctx(), projectId: undefined }, "http://localhost/", "k")
+    expect(call).toHaveBeenCalledWith("browser_runtime_status", { workspaceId: "default" })
+    expect(call).toHaveBeenCalledWith(
+      "browser_session_ensure",
+      expect.objectContaining({ workspaceId: "default" })
+    )
   })
 
   it("reuses the run's session instead of minting a second one", async () => {

@@ -1,5 +1,7 @@
 "use client"
 
+import "./workflow-node.css"
+
 import { createElement, memo, useMemo } from "react"
 import { Handle, Position, type NodeProps } from "@xyflow/react"
 import {

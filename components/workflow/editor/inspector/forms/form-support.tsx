@@ -1128,6 +1128,7 @@ export const DESKTOP_EVENT_KINDS = [
   "focus-changed",
   "structure-changed",
   "property-changed",
+  "text-selection-changed",
 ] as const
 
 // ── trigger.connector.system ──────────────────────────────────────────────

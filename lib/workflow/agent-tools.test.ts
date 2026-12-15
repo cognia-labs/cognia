@@ -86,3 +86,15 @@ describe("toolFamily", () => {
     expect(mockExecuteRunWorkflowTyped).not.toHaveBeenCalled()
   })
 })
+
+it("forwards cancellation when running or checking a published workflow", async () => {
+  const signal = new AbortController().signal
+  await toolFamily.run(WORKFLOW_RUNNER_TOOL_NAME, { name: "wf", runId: "run" }, {
+    signal,
+    executionRunId: "parent",
+  } as never)
+  expect(mockExecuteRunWorkflowTyped).toHaveBeenCalledWith(
+    { name: "wf", runId: "run" },
+    { signal, executionRunId: "parent" }
+  )
+})

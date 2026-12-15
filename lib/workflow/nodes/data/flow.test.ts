@@ -86,11 +86,7 @@ it.each(["io.http", "io.webhook.respond"])(
   }
 )
 
-// ADR-0260 S5 repro: a workflow that ends the Host process running it. The
-// fixture is the file a person would import; the headless Brain runs
-// `data.code@1` in its own process, so `process.exit` there ends the Brain,
-// and a run left in flight would replay into the next start unless the boot
-// replay gate holds it.
+// Keep the original recovery fixture as an isolation regression.
 describe("the Brain-exit workflow fixture (ADR-0260 S5)", () => {
   const fixture = readFileSync(
     join(process.cwd(), "tests/e2e/fixtures/recovery/exit-workflow.json"),
@@ -129,14 +125,14 @@ describe("the Brain-exit workflow fixture (ADR-0260 S5)", () => {
     expect(node.typeVersion).toBe(1)
   })
 
-  it("reaches the Host process through the in-process executor", async () => {
+  it("keeps the host process out of the guest", async () => {
     const exit = jest.spyOn(process, "exit").mockImplementation((code) => {
       throw new Exited(code)
     })
     jest.spyOn(console, "log").mockImplementation(() => {})
     const { node } = codeNode()
-    await expect(run(node.data.params)).rejects.toThrow("data.code failed: process.exit(70)")
-    expect(exit).toHaveBeenCalledWith(70)
+    await expect(run(node.data.params)).rejects.toThrow("no host process to exit here")
+    expect(exit).not.toHaveBeenCalled()
   })
 
   it("cannot be published, so only a draft run or an older version runs it", () => {
@@ -145,4 +141,31 @@ describe("the Brain-exit workflow fixture (ADR-0260 S5)", () => {
       expect.objectContaining({ code: "legacyCodeNode", nodeId: "exit" })
     )
   })
+})
+
+it("bounds HTTP reads and excludes the original URL from error messages", async () => {
+  jest.mocked(proxyFetch).mockResolvedValueOnce({
+    ok: false,
+    status: 403,
+    statusText: "Forbidden",
+    headers: new Map(),
+    text: async () => "",
+  } as unknown as Response)
+  await startToolExecutionRun(undefined, {
+    runId: "execution:workflow:http1",
+    localAuthorization: LOCAL_PERSON_RUN,
+  })
+  const url = "https://example.org/private"
+  await expect(
+    getExecutor("io.http" as never, 1)!.execute({
+      params: { url },
+      runId: "http1",
+      trigger: {},
+      upstream: {},
+    } as never)
+  ).rejects.toThrow(/^HTTP 403$/)
+  expect(proxyFetch).toHaveBeenCalledWith(
+    url,
+    expect.objectContaining({ blockPrivateHosts: true, maxResponseBytes: expect.any(Number) })
+  )
 })

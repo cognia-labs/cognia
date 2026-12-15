@@ -6,6 +6,7 @@
  * installation or unlock operation.
  */
 
+import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import { desktop, type CallContext } from "@/lib/automation/client"
 import type {
   ActionRequest,
@@ -37,8 +38,10 @@ function objectParam<T>(params: Record<string, unknown>, key: string): T {
 }
 
 function callContext(ctx: StepExecutionContext): CallContext {
+  const target = computerUseTargetSchema.parse(ctx.params.target)
   return {
     surface: "workflow",
+    ...(typeof target === "object" && { sandboxConnectionId: target.connectionId }),
     sessionKey: ctx.workflowId,
     // A workflow run is the authenticated automation turn. Single-use tokens
     // still require a new state read after each mutation.

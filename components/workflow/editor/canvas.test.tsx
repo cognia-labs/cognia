@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import "@testing-library/jest-dom"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
@@ -11,7 +11,7 @@ import { runSingleNode } from "@/lib/workflow/runtime/run-single-node"
 import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
 import { toast } from "sonner"
 import type { VisualWorkflow } from "@/types/workflow/visual"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createWorkflow, getWorkflow } from "@/lib/db/workflows"
 import { unsyncWorkflowTriggers } from "@/lib/workflow/runtime/webhook-bridge"
 import canvasToastMessages from "@/i18n/messages/en/workflows/canvasToast.json"
@@ -30,11 +30,9 @@ function renderWithProviders(ui: React.ReactElement) {
   return render(<TooltipProvider>{ui}</TooltipProvider>)
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().workflows.clear()
 })
 
@@ -299,6 +297,17 @@ describe("WorkflowEditorCanvas — a Copilot draft handed over before it opened"
 })
 
 describe("WorkflowEditorCanvas", () => {
+  it("acknowledges readiness when the desktop flow instance is committed", async () => {
+    const wf = await createWorkflow({ name: "x" })
+    const onReady = jest.fn()
+    renderWithProviders(
+      <WorkflowEditorCanvas workflow={{ ...buildSample(), id: wf.id }} onReady={onReady} />
+    )
+    expect(onReady).not.toHaveBeenCalled()
+    act(() => (reactFlowPropsRef.current!.onInit as (rf: unknown) => void)({}))
+    expect(onReady).toHaveBeenCalledTimes(1)
+  })
+
   it("renders the toolbar and reaches the React Flow surface", async () => {
     const wf = await createWorkflow({ name: "x" })
     const sample: VisualWorkflow = { ...buildSample(), id: wf.id }

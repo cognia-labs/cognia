@@ -786,6 +786,13 @@ describe("action: Desktop automation schemas", () => {
   }
 
   it("validates app resolution and state-read bounds", () => {
+    expect(
+      PARAMS_SCHEMAS["action.desktop.listApps"].safeParse({ target: { connectionId: " " } }).success
+    ).toBe(false)
+    expect(
+      PARAMS_SCHEMAS["action.desktop.listApps"].safeParse({ target: { connectionId: "docker-1" } })
+        .success
+    ).toBe(true)
     expect(PARAMS_SCHEMAS["action.desktop.listApps"].safeParse({}).success).toBe(true)
     expect(PARAMS_SCHEMAS["action.desktop.getAppState"].safeParse({}).success).toBe(false)
     expect(
@@ -1308,4 +1315,16 @@ describe("flow params schemas", () => {
       properties: { conditions: { type: "object" } },
     })
   })
+})
+
+it("retains eval workflow version and judge fields after schema parsing", () => {
+  const args = {
+    datasetId: "d",
+    workflowId: "w",
+    targetKind: "workflow",
+    versionId: "v",
+    judgeModel: "m",
+    forceDeterministic: true,
+  }
+  expect(paramsSchemaFor("eval.run").parse(args)).toEqual(args)
 })

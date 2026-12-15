@@ -309,6 +309,7 @@ export async function runRoutedPrompt(
       continue
     }
     const creds = await deps.resolveCreds(entry.providerId)
+    input.signal?.throwIfAborted()
     if (!creds) {
       skipped.push(`${entry.providerId} (no credentials)`)
       entry = controller.failAndAdvance()
@@ -316,8 +317,10 @@ export async function runRoutedPrompt(
     }
     attempts++
     const started = deps.now()
+    let client: LlmClient
+    let completion: string
     try {
-      const client = deps.makeClient(
+      client = deps.makeClient(
         {
           provider: creds.protocol,
           model: entry.modelId,
@@ -328,43 +331,7 @@ export async function runRoutedPrompt(
         },
         { providerId: entry.providerId, modelId: entry.modelId }
       )
-      const completion = await complete(client, input, () => controller.commit())
-      const usage = client.getUsageSnapshot?.() ?? {
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-      }
-      const costUsd = await deps.estimateCostUsd({
-        providerId: entry.providerId,
-        modelId: entry.modelId,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-      })
-      deps.recordOutcome({
-        providerId: entry.providerId,
-        ok: true,
-        latencyMs: deps.now() - started,
-        modelId: entry.modelId,
-        tokensUsed: usage.totalTokens,
-        estimatedCostUsd: costUsd,
-      })
-      controller.complete()
-      if (skipped.length > 0) {
-        input.log("warn", `ai.prompt (routed): skipped ${skipped.join(", ")}`)
-      }
-      const booked = client.getLedgerBookedUsage?.()
-      return {
-        provider: entry.providerId,
-        model: entry.modelId,
-        completion,
-        usage,
-        costUsd,
-        ...(booked && booked.totalTokens + (booked.cacheReadTokens ?? 0) > 0
-          ? { ledgerBookedUsage: booked }
-          : {}),
-        attempts,
-        routingReason: route.reasonCodes.join(", "),
-      }
+      completion = await complete(client, input, () => controller.commit())
     } catch (err) {
       if (input.signal?.aborted) throw input.signal.reason ?? err
       // The run tree's ledger: a spent budget or a passed deadline ends the
@@ -400,6 +367,57 @@ export async function runRoutedPrompt(
         input.log("warn", `ai.prompt (routed): ${entry.providerId} failed, trying next provider`)
       }
       entry = next
+      continue
+    }
+
+    // The provider has answered. Local pricing and diagnostics cannot reopen
+    // the candidate walk or turn a successful provider into a failed one.
+    controller.complete()
+    const latencyMs = deps.now() - started
+    const usage = client.getUsageSnapshot?.() ?? {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    }
+    const booked = client.getLedgerBookedUsage?.()
+    let costUsd: number | undefined
+    try {
+      costUsd = await deps.estimateCostUsd({
+        providerId: entry.providerId,
+        modelId: entry.modelId,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+      })
+    } catch {
+      console.warn("ai.prompt: pricing unavailable for the completed request")
+    }
+    try {
+      deps.recordOutcome({
+        providerId: entry.providerId,
+        ok: true,
+        latencyMs,
+        modelId: entry.modelId,
+        tokensUsed: usage.totalTokens,
+        estimatedCostUsd: costUsd,
+      })
+      if (skipped.length > 0) {
+        input.log("warn", `ai.prompt (routed): skipped ${skipped.join(", ")}`)
+      }
+    } catch {
+      console.warn("ai.prompt: failed to report the completed request")
+    }
+    return {
+      provider: entry.providerId,
+      model: entry.modelId,
+      completion,
+      usage,
+      costUsd,
+      ...(booked &&
+      booked.totalTokens + (booked.cacheReadTokens ?? 0) + (booked.cacheCreationTokens ?? 0) > 0
+        ? { ledgerBookedUsage: booked }
+        : {}),
+      attempts,
+      routingReason: route.reasonCodes.join(", "),
     }
   }
 
@@ -437,6 +455,7 @@ async function complete(
   if (input.onDelta && client.stream) {
     let full = ""
     for await (const delta of client.stream(input.userPrompt, options)) {
+      input.signal?.throwIfAborted()
       onCommit()
       full += delta
       input.onDelta(delta)

@@ -29,6 +29,9 @@ import {
 } from "@cognia/agent-config-types/agent-capability-grant"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
+import { addAgentUsage } from "@/lib/ai/agent/structured-repair"
+
+export { addAgentUsage }
 
 export interface AgentTurnParams {
   prompt?: string
@@ -349,35 +352,6 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
       errorMessage: err instanceof Error ? err.message : String(err),
     })
     throw err
-  }
-}
-
-/**
- * Two model calls' usage summed (the structured auto-fix retry is billed too).
- * A cost survives only when every call reported one; otherwise the sum would
- * pass off a partial figure as the turn's price, so the step is priced from
- * its tokens instead.
- */
-export function addAgentUsage(
-  total: ExecuteAgentUsage | undefined,
-  next: ExecuteAgentUsage
-): ExecuteAgentUsage {
-  if (!total) return { ...next }
-  const sum = (a: number | undefined, b: number | undefined) =>
-    a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0)
-  const cacheReadTokens = sum(total.cacheReadTokens, next.cacheReadTokens)
-  const cacheCreationTokens = sum(total.cacheCreationTokens, next.cacheCreationTokens)
-  const costUsd =
-    total.costUsd !== undefined && next.costUsd !== undefined
-      ? total.costUsd + next.costUsd
-      : undefined
-  return {
-    inputTokens: total.inputTokens + next.inputTokens,
-    outputTokens: total.outputTokens + next.outputTokens,
-    totalTokens: total.totalTokens + next.totalTokens,
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
-    ...(costUsd !== undefined ? { costUsd } : {}),
   }
 }
 

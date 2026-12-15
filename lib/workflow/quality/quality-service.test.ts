@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { createDataset } from "@/lib/db/eval-datasets"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   createWorkflowAnnotationRevision,
   createWorkflowAnnotationSet,
@@ -27,15 +27,8 @@ const deps = {
         : [0.7, 0.3],
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 it("deduplicates encrypted feedback, requires human confirmation, redacts it, and promotes it to Eval", async () => {
   const submitted = await submitWorkflowFeedback(

@@ -1,3 +1,4 @@
+import { evaluateWorkflowScript } from "../shared/script-runtime"
 import { registerNodeExecutor } from "../registry"
 import { assertPersonalSink } from "@/lib/execution/personal-sink"
 import { iterationCacheKey } from "@/lib/workflow/runtime/idempotency"
@@ -112,7 +113,7 @@ registerNodeExecutor({
         // the item expression). For richer folds (collect / group-by / dedupe /
         // merge / custom reducer) use the dedicated `data.aggregate` node.
         return {
-          output: aggregateArray(
+          output: await aggregateArray(
             arr,
             { operation: "numeric", numericOp: "sum", numericField: expr || undefined },
             ctx
@@ -136,7 +137,7 @@ registerNodeExecutor({
   execute: async (ctx) => {
     const params = ctx.params as AggregateParams
     const arr = resolveAggregateInput(ctx)
-    return { output: aggregateArray(arr, params, ctx) }
+    return { output: await aggregateArray(arr, params, ctx) }
   },
 })
 
@@ -219,7 +220,7 @@ registerNodeExecutor({
     }
     if (params.aggregate?.operation) {
       // Reduce the gathered upstream outputs (the set of branch results).
-      const aggregated = aggregateArray(Object.values(ctx.upstream), params.aggregate, ctx)
+      const aggregated = await aggregateArray(Object.values(ctx.upstream), params.aggregate, ctx)
       return { output: { ...base, aggregated } }
     }
     return { output: base }
@@ -340,9 +341,6 @@ registerNodeExecutor({
 })
 
 // ── data.code ─────────────────────────────────────────────────────────────
-// 5-second sandboxed JS via `new Function()`. Available bindings: upstream,
-// trigger, params (already-resolved), staticData. The body must `return`
-// the value it wants downstream nodes to consume.
 registerNodeExecutor({
   kind: "data.code",
   typeVersion: 1,
@@ -350,17 +348,18 @@ registerNodeExecutor({
   execute: async (ctx) => {
     const code = String((ctx.params as { code?: unknown }).code ?? "")
     if (!code.trim()) return { output: undefined }
-    const fn = new Function(
-      "upstream",
-      "trigger",
-      "params",
-      "staticData",
-      `"use strict"; ${code}`
-    ) as (upstream: unknown, trigger: unknown, params: unknown, staticData: unknown) => unknown
     try {
-      const result = fn(ctx.upstream, ctx.trigger, ctx.params, {})
-      const resolved = result instanceof Promise ? await result : result
-      return { output: resolved }
+      const output = await evaluateWorkflowScript(
+        code,
+        {
+          upstream: ctx.upstream,
+          trigger: ctx.trigger,
+          params: ctx.params,
+          staticData: {},
+        },
+        ctx.signal
+      )
+      return { output }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       const wrapped = new Error(`data.code failed: ${message}`) as Error & {
@@ -426,6 +425,8 @@ registerNodeExecutor({
       headers,
       body,
       signal: ctx.signal,
+      blockPrivateHosts: true,
+      maxResponseBytes: 8 * 1024 * 1024,
       redirect: params.followRedirects === false ? "manual" : "follow",
     })
     const contentType = response.headers.get("content-type") ?? ""
@@ -436,9 +437,7 @@ registerNodeExecutor({
       payload = await response.text()
     }
     if (!response.ok) {
-      const err = new Error(
-        `HTTP ${response.status} ${response.statusText} from ${url}`
-      ) as Error & { retryable?: boolean }
+      const err = new Error(`HTTP ${response.status}`) as Error & { retryable?: boolean }
       // 5xx errors are retryable; 4xx are not.
       err.retryable = response.status >= 500
       throw err

@@ -1,4 +1,6 @@
 import { executeAiPrompt } from "./ai-prompt"
+import { createStreamSink } from "../../runtime/stream-sink"
+import { estimateCallCostUsd } from "@cognia/provider-core/providers/model-pricing"
 import type { StepExecutionContext } from "@/types/workflow/visual"
 
 const mockStartSpan = jest.fn(() => ({ spanId: "span1", traceId: "trace1" }))
@@ -119,6 +121,38 @@ describe("executeAiPrompt — explicit mode", () => {
       expect.anything(),
       `execution:workflow:${ctx.runId}`,
       { providerId: "openai", modelId: "gpt-x" }
+    )
+  })
+
+  it("uses the same trimmed explicit model identity for execution, pricing and billing", async () => {
+    const reportUsage = jest.fn()
+    const ctx = makeCtx(
+      { provider: " ollama ", model: " llama3.2 ", userPrompt: "hi" },
+      { reportUsage }
+    )
+    const result = await executeAiPrompt(ctx)
+    const ids = { providerId: "ollama", modelId: "llama3.2" }
+    expect(mockCreateLlmClient).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: ids.providerId, model: ids.modelId })
+    )
+    expect(mockBudgetedLlmClient).toHaveBeenCalledWith(
+      expect.anything(),
+      `execution:workflow:${ctx.runId}`,
+      ids
+    )
+    expect(estimateCallCostUsd).toHaveBeenCalledWith(expect.objectContaining(ids))
+    expect(reportUsage).toHaveBeenCalledWith(expect.objectContaining(ids))
+    expect(result.output).toMatchObject({
+      provider: ids.providerId,
+      model: ids.modelId,
+      stub: false,
+    })
+    expect(mockStartSpan).toHaveBeenCalledWith(
+      expect.objectContaining({ requestModel: ids.modelId })
+    )
+    expect(mockEndSpan).toHaveBeenCalledWith(
+      "span1",
+      expect.objectContaining({ responseModel: ids.modelId })
     )
   })
 
@@ -403,6 +437,27 @@ describe("executeAiPrompt — structured output contract (D3)", () => {
     outputSchema,
   }
 
+  it("redacts private schema paths reconstructed by the repair prompt", async () => {
+    const field = "alice@example.com"
+    mockComplete
+      .mockResolvedValueOnce("{}")
+      .mockResolvedValueOnce(JSON.stringify({ [field]: "ok" }))
+    const result = await executeAiPrompt(
+      makeCtx({
+        ...schemaParams,
+        piiGate: "redact",
+        outputSchema: {
+          type: "object",
+          properties: { [field]: { type: "string" } },
+          required: [field],
+        },
+      })
+    )
+    expect(result.output).toMatchObject({ piiRedacted: true })
+    expect(mockComplete).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(mockComplete.mock.calls)).not.toContain(field)
+  })
+
   it("bakes the declared schema into the JSON instruction", async () => {
     mockComplete.mockResolvedValue('{"title":"ok"}')
     await executeAiPrompt(makeCtx(schemaParams))
@@ -493,6 +548,11 @@ describe("executeAiPrompt — structured output contract (D3)", () => {
     const output = result.output as { structured: unknown; schemaValid?: boolean }
     expect(output.structured).toEqual({ title: "fixed" })
     expect(output.schemaValid).toBe(true)
+    expect(output).toMatchObject({
+      attempts: 2,
+      costUsd: expect.closeTo(0.03),
+      usage: { inputTokens: 30, outputTokens: 10, totalTokens: 40 },
+    })
     expect(mockRunRoutedPrompt).toHaveBeenCalledTimes(2)
     expect(reportUsage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -502,6 +562,167 @@ describe("executeAiPrompt — structured output contract (D3)", () => {
         costUsd: expect.closeTo(0.03),
       })
     )
+  })
+
+  it("publishes only the accepted JSON and reads explicit usage cumulatively", async () => {
+    const emitStream = jest.fn()
+    const reportUsage = jest.fn()
+    mockStream
+      .mockImplementationOnce(async function* () {
+        yield '{"nope":1}'
+      })
+      .mockImplementationOnce(async function* () {
+        yield '{"title":'
+        yield '"fixed"}'
+      })
+    const result = await executeAiPrompt(makeCtx(schemaParams, { emitStream, reportUsage }))
+    expect(emitStream.mock.calls).toEqual([['{"title":"fixed"}']])
+    expect(result.output).toMatchObject({
+      completion: '{"title":"fixed"}',
+      attempts: 2,
+      usage: { totalTokens: 10 },
+    })
+    expect(reportUsage).toHaveBeenCalledTimes(1)
+    expect(reportUsage).toHaveBeenCalledWith(expect.objectContaining({ totalTokens: 10 }))
+  })
+
+  it("writes one parseable routed result to the step sink after a fenced repair", async () => {
+    const chunks: string[] = []
+    const sink = createStreamSink({
+      stepId: "n1",
+      logger: { stepStream: async (_, delta) => chunks.push(delta) },
+      maxBufferChars: 1,
+    })
+    const reportUsage = jest.fn()
+    const ctx = makeCtx({ ...schemaParams, mode: "routed" }, { emitStream: sink.push, reportUsage })
+    for (const [completion, costUsd] of [
+      ['{"nope":1}', 0.01],
+      ['```json\n{"title":"fixed"}\n```', undefined],
+    ] as const) {
+      mockRunRoutedPrompt.mockImplementationOnce(async (input) => {
+        input.onDelta(completion)
+        return {
+          provider: "p1",
+          model: "m1",
+          completion,
+          usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+          attempts: 1,
+          costUsd,
+        }
+      })
+    }
+    const result = await executeAiPrompt(ctx)
+    sink.final()
+    expect(chunks).toEqual(['{"title":"fixed"}'])
+    expect(result.output).toMatchObject({
+      completion: chunks.join(""),
+      structured: JSON.parse(chunks.join("")),
+      attempts: 2,
+      usage: { totalTokens: 24 },
+    })
+    expect(reportUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        costKnown: false,
+        costUsd: undefined,
+        totalTokens: 24,
+      })
+    )
+  })
+
+  it("keeps an explicit answer and its tokens if local pricing throws", async () => {
+    const reportUsage = jest.fn()
+    jest.mocked(estimateCallCostUsd).mockImplementationOnce(() => {
+      throw new Error("local price error")
+    })
+    mockComplete.mockResolvedValueOnce('{"title":"ok"}')
+    const result = await executeAiPrompt(makeCtx(schemaParams, { reportUsage }))
+    expect(result.output).toMatchObject({
+      completion: '{"title":"ok"}',
+      usage: { totalTokens: 10 },
+    })
+    expect(reportUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ costUsd: undefined, totalTokens: 10 })
+    )
+    expect(mockComplete).toHaveBeenCalledTimes(1)
+  })
+
+  it("retains explicit usage after a rejected correction without publishing invalid JSON", async () => {
+    const reportUsage = jest.fn()
+    const emitStream = jest.fn()
+    mockStream.mockImplementation(async function* () {
+      yield '{"wrong":1}'
+    })
+    await expect(
+      executeAiPrompt(makeCtx(schemaParams, { reportUsage, emitStream }))
+    ).rejects.toMatchObject({ name: "SchemaViolationError" })
+    expect(emitStream).not.toHaveBeenCalled()
+    expect(reportUsage).toHaveBeenCalledTimes(1)
+    expect(reportUsage).toHaveBeenCalledWith(expect.objectContaining({ totalTokens: 10 }))
+  })
+
+  it("settles routed usage and ledger deductions once even when both attempts are invalid", async () => {
+    const reportUsage = jest.fn()
+    const emitStream = jest.fn()
+    const badReply = {
+      provider: "p1",
+      model: "m1",
+      attempts: 1,
+      completion: '{"wrong":1}',
+      usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12, cacheReadTokens: 3 },
+      ledgerBookedUsage: { inputTokens: 8, outputTokens: 1, cacheReadTokens: 2 },
+    }
+    mockRunRoutedPrompt.mockResolvedValueOnce(badReply).mockResolvedValueOnce(badReply)
+    const ctx = makeCtx({ ...schemaParams, mode: "routed" }, { reportUsage, emitStream })
+    await expect(executeAiPrompt(ctx)).rejects.toMatchObject({ name: "SchemaViolationError" })
+    expect(reportUsage).toHaveBeenCalledTimes(1)
+    expect(reportUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        totalTokens: 24,
+        cacheReadTokens: 6,
+        bookedElsewhere: expect.objectContaining({
+          inputTokens: 16,
+          outputTokens: 2,
+          cacheReadTokens: 4,
+        }),
+      })
+    )
+    expect(emitStream).not.toHaveBeenCalled()
+  })
+
+  it("passes the step signal and stops before issuing a repair without losing usage", async () => {
+    const controller = new AbortController()
+    const reportUsage = jest.fn()
+    const emitStream = jest.fn()
+    mockRunRoutedPrompt.mockImplementationOnce(async (input) => {
+      input.onDelta('{"wrong":1}')
+      controller.abort(new Error("stop before repair"))
+      return {
+        provider: "p1",
+        model: "m1",
+        attempts: 1,
+        completion: '{"wrong":1}',
+        usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+      }
+    })
+    const ctx = makeCtx(
+      { ...schemaParams, mode: "routed" },
+      { signal: controller.signal, reportUsage, emitStream }
+    )
+    await expect(executeAiPrompt(ctx)).rejects.toThrow("stop before repair")
+    expect(mockRunRoutedPrompt).toHaveBeenCalledTimes(1)
+    expect(mockRunRoutedPrompt.mock.calls[0][0].signal).toBe(controller.signal)
+    expect(emitStream).not.toHaveBeenCalled()
+    expect(reportUsage).toHaveBeenCalledTimes(1)
+    expect(reportUsage).toHaveBeenCalledWith(expect.objectContaining({ totalTokens: 12 }))
+  })
+
+  it("does not start routing for a stopped step", async () => {
+    const controller = new AbortController()
+    controller.abort(new Error("already stopped"))
+    const ctx = makeCtx({ ...schemaParams, mode: "routed" }, { signal: controller.signal })
+    await expect(executeAiPrompt(ctx)).rejects.toThrow("already stopped")
+    expect(mockDefaultRoutedPromptDeps).not.toHaveBeenCalled()
+    expect(mockRunRoutedPrompt).not.toHaveBeenCalled()
   })
 
   it("the credential-less stub never enforces the schema (no model to auto-fix)", async () => {

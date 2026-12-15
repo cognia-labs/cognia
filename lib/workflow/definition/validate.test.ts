@@ -300,6 +300,15 @@ describe("visualWorkflowSchema", () => {
     ).toBe(false)
   })
 
+  it("retains the split required for promotion", () => {
+    const wf = baseWorkflow()
+    const parsed = visualWorkflowSchema.parse({
+      ...wf,
+      settings: { ...wf.settings, promotionGate: { evalSplit: "test" } },
+    })
+    expect(parsed.settings.promotionGate?.evalSplit).toBe("test")
+  })
+
   it("keeps a positive maxCostUsd budget and rejects a zero or negative one", () => {
     const settings = baseWorkflow().settings
     const parsed = visualWorkflowSchema.safeParse(

@@ -707,7 +707,16 @@ describe("ai.prompt — Router + Fusion action", () => {
     expect(out.schemaValid).toBe(true)
   })
 
-  it("[ACC:OFF-AGENTS] runs the ordinary executor while the surface is off", async () => {
+  it("honors an explicit panel when ordinary workflow metering is off", async () => {
+    fusionSettings = { routerFusion: { enabled: true, surfaces: { agentsWorkflows: false } } }
+    runAgentsWorkflowsFusionMock.mockResolvedValue(answered)
+    const out = await run("ai.prompt", { userPrompt: "hi", action: "panel" })
+    expect(out.completion).toBe(answered.text)
+    expect(runAgentsWorkflowsFusionMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("[ACC:OFF-AGENTS] runs the ordinary executor while the master switch is off", async () => {
+    fusionSettings = { routerFusion: { enabled: false, surfaces: { agentsWorkflows: true } } }
     const out = await run("ai.prompt", { userPrompt: "hi", action: "panel" })
     expect(out.completion).toBe("[ai.prompt stub] hi")
     expect(runAgentsWorkflowsFusionMock).not.toHaveBeenCalled()

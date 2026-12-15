@@ -15,7 +15,7 @@
  * These tests therefore assert on reconciles that can ONLY come from the live
  * subscription: writes that land after the initial read has already completed.
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("./trigger-bridge", () => ({ dispatchTrigger: jest.fn() }))
 jest.mock("@/lib/automation/client", () => ({
@@ -26,16 +26,11 @@ jest.mock("@/lib/automation/client", () => ({
   listenUiaEvents: jest.fn(async () => jest.fn()),
 }))
 
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { EventFilter } from "@/lib/automation/types"
 import type { WorkflowRow } from "@/types/workflow/visual"
 
 import { disposeDesktopEventTrigger, initDesktopEventTrigger } from "./desktop-event-trigger"
-
-// Constructing the Dexie instance costs ~1s+ per `__resetDbForTesting()` +
-// `getDb()` cycle (see the note in lib/db/schema.ts), and the default 5s
-// budget is not enough for that hook once the directory runs in parallel.
-jest.setTimeout(30_000)
 
 function wf(id: string, params: Record<string, unknown>): WorkflowRow {
   return {
@@ -75,12 +70,8 @@ async function until(predicate: () => boolean, label: string, timeoutMs = 5_000)
   throw new Error(`timed out waiting for ${label}`)
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 afterEach(() => {
   disposeDesktopEventTrigger()

@@ -7,12 +7,12 @@ import { selectOption } from "@/lib/testing/select-option"
  * "load more" windowing. Uses fake-indexeddb so the live query + real db
  * deletes round-trip; the execution authority + export side-effects are mocked.
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   type RunStatus,
@@ -76,11 +76,9 @@ async function seedRun(
   })
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   retryWorkflowRunMock.mockClear()
   downloadRunsJsonMock.mockClear()
   downloadRunsCsvMock.mockClear()

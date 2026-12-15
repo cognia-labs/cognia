@@ -175,6 +175,7 @@ const settingsSchema = z.object({
     .object({
       requireEval: z.boolean().optional(),
       evalDatasetId: z.string().optional(),
+      evalSplit: z.string().trim().min(1).optional(),
       minPassRate: z.number().min(0).max(1).optional(),
       maxAvgLatencyMs: z.number().positive().finite().optional(),
       maxRunAgeMs: z.number().int().positive().optional(),

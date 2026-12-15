@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { WorkflowAppRelease } from "@/types/workflow/app"
 import { assertWorkflowAppAdmissionQuota } from "./quota-service"
 
@@ -48,15 +48,8 @@ function release(quota: WorkflowAppRelease["snapshot"]["quota"]): WorkflowAppRel
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 it("enforces request and active-run quotas across releases of the same app", async () => {
   await getDb().workflowInvocations.bulkPut([

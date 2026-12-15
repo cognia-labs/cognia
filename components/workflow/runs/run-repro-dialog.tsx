@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, FlaskConicalIcon, ShieldCheckIcon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -132,7 +133,7 @@ export function RunReproDialog({
         </DialogHeader>
 
         {draftDiff && !draftDiff.sameVersion ? (
-          <div
+          <Surface
             className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
             data-testid="run-repro-diff-warning"
           >
@@ -144,10 +145,10 @@ export function RunReproDialog({
                 removed: draftDiff.removedNodeIds.length,
               })}
             </div>
-          </div>
+          </Surface>
         ) : null}
 
-        <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
+        <Surface className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
           <div className="flex items-center gap-2">
             <ShieldCheckIcon className="size-4 text-emerald-600" aria-hidden="true" />
             <span>{t("redactedSummary", { count: built.redactedCount })}</span>
@@ -160,7 +161,7 @@ export function RunReproDialog({
             />
             <span>{t("autoRedactToggle")}</span>
           </label>
-        </div>
+        </Surface>
 
         <ScrollArea className="max-h-72 pr-2">
           {candidates.length === 0 ? (

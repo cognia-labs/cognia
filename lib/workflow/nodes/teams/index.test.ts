@@ -27,7 +27,7 @@ const mockGetCharacter = jest.fn()
 const mockPersistMessages = jest.fn()
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
-  getCharacter: (...args: unknown[]) => mockGetCharacter(...args),
+  resolveCharacterById: (...args: unknown[]) => mockGetCharacter(...args),
 }))
 jest.mock("@/lib/db/sessions", () => ({
   ...jest.requireActual("@/lib/db/sessions"),

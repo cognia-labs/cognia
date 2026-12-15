@@ -3,6 +3,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import { EXPR_DRAG_MIME } from "@/lib/workflow/editor/expr-ref"
+import { SchemaDisplay, SchemaDisplayPath } from "@/components/ai-elements/schema-display"
 import { DataSchemaView } from "./data-schema-view"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
@@ -39,4 +40,16 @@ describe("DataSchemaView", () => {
     render(<DataSchemaView sourceNodeId="n_source" item="plain text" basePrefix={[]} />)
     expect(screen.getByText("schemaEmpty")).toBeInTheDocument()
   })
+})
+
+it("renders schema paths and child strings as text while highlighting parameters", () => {
+  const { container } = render(
+    <SchemaDisplay method="GET" path="/<em>/{id}">
+      <SchemaDisplayPath />
+      <SchemaDisplayPath>{"<em>"}</SchemaDisplayPath>
+    </SchemaDisplay>
+  )
+  expect(container.querySelector("em")).toBeNull()
+  expect(screen.getByText("{id}")).toHaveClass("text-blue-600")
+  expect(container).toHaveTextContent("/<em>/{id}<em>")
 })

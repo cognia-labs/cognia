@@ -1,3 +1,4 @@
+import { safePatternTest } from "@/lib/utils/safe-pattern"
 /**
  * Pure evaluation of the structured condition language (`flow.branch` /
  * `flow.switch` — see `types/workflow/conditions.ts`).
@@ -178,13 +179,7 @@ function affix(
 function regexTest(left: unknown, pattern: unknown, caseSensitive: boolean): boolean {
   if (typeof pattern !== "string" || pattern === "") return false
   if (left === undefined || left === null) return false
-  try {
-    const re = new RegExp(pattern, caseSensitive ? "" : "i")
-    return re.test(String(left))
-  } catch {
-    // Invalid pattern — fail closed rather than crash the run.
-    return false
-  }
+  return safePatternTest(pattern, !caseSensitive, String(left))
 }
 
 function inRange(left: unknown, lower: unknown, upper: unknown): boolean {

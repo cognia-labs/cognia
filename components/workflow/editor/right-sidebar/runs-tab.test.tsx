@@ -1,10 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createEditorStore } from "@/lib/workflow/editor/store"
 import type { VisualWorkflow, WorkflowRunRow } from "@/types/workflow/visual"
 
@@ -83,11 +83,9 @@ function runRow(): WorkflowRunRow {
   }
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().workflowRuns.clear()
   await getDb().workflowRunEvents.clear()
 })

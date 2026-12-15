@@ -1,6 +1,6 @@
 /**
  * `trigger.desktop.event` fan-out — bridges the Rust automation backend's
- * native Windows UIA focus/structure/property events (`automation:uia-event`) to
+ * native UIA and AX events (`automation:uia-event`) to
  * subscribed workflows.
  *
  * Lifecycle: `initDesktopEventTrigger()` (mounted by
@@ -66,7 +66,7 @@ export interface DesktopUiaEvent {
 
 interface BackendSubscription {
   id: number
-  nodeIds: Set<string>
+  triggerKeys: Set<string>
   /** Events from this subscription are handed to the Bots. */
   bots: boolean
 }
@@ -111,17 +111,23 @@ async function defaultListen(handler: (payload: DesktopUiaEvent) => void): Promi
   return listenUiaEvents(handler)
 }
 
-const ALL_EVENT_KINDS: EventKind[] = ["focus-changed", "structure-changed", "property-changed"]
+// Selection changes can fire on every caret move. Only explicit subscriptions receive them.
+const DEFAULT_EVENT_KINDS: EventKind[] = ["focus-changed", "structure-changed", "property-changed"]
+const ALL_EVENT_KINDS: EventKind[] = [...DEFAULT_EVENT_KINDS, "text-selection-changed"]
 
 interface DesiredBackendSubscription {
   filter: EventFilter
-  nodeIds: Set<string>
+  triggerKeys: Set<string>
   bots: boolean
 }
 
 /** The UI automation kinds named by Bot `desktop.<kind>` types; others are not this runner's. */
 export function botEventKinds(types: ReadonlySet<string>): EventKind[] {
   return ALL_EVENT_KINDS.filter((kind) => types.has(`desktop.${kind}`))
+}
+
+function triggerKey(workflowId: string, nodeId: string): string {
+  return JSON.stringify([workflowId, nodeId])
 }
 
 function desiredSubscriptions(
@@ -138,7 +144,7 @@ function desiredSubscriptions(
             ALL_EVENT_KINDS.includes(kind as EventKind)
           )
         : []
-      const kinds = [...new Set(rawKinds.length > 0 ? rawKinds : ALL_EVENT_KINDS)].sort()
+      const kinds = [...new Set(rawKinds.length > 0 ? rawKinds : DEFAULT_EVENT_KINDS)].sort()
       const rawScope = node.data.params.scope
       const scopeValue =
         typeof rawScope === "string"
@@ -149,11 +155,11 @@ function desiredSubscriptions(
       const key = JSON.stringify({ kinds, scope: scopeValue ?? null })
       const existing = desired.get(key)
       if (existing) {
-        existing.nodeIds.add(node.id)
+        existing.triggerKeys.add(triggerKey(workflow.id, node.id))
       } else {
         desired.set(key, {
           filter: { kinds, ...(scopeValue ? { scope: elementRef(scopeValue) } : {}) },
-          nodeIds: new Set([node.id]),
+          triggerKeys: new Set([triggerKey(workflow.id, node.id)]),
           bots: false,
         })
       }
@@ -164,7 +170,7 @@ function desiredSubscriptions(
     const key = JSON.stringify({ kinds, scope: null })
     const shared = desired.get(key)
     if (shared) shared.bots = true
-    else desired.set(key, { filter: { kinds }, nodeIds: new Set(), bots: true })
+    else desired.set(key, { filter: { kinds }, triggerKeys: new Set(), bots: true })
   }
   return desired
 }
@@ -194,7 +200,7 @@ async function reconcileNow(s: RunnerState, rows: WorkflowRow[]): Promise<void> 
   for (const [key, wanted] of desired) {
     const current = s.backendSubs.get(key)
     if (current) {
-      current.nodeIds = wanted.nodeIds
+      current.triggerKeys = wanted.triggerKeys
       current.bots = wanted.bots
       continue
     }
@@ -204,7 +210,7 @@ async function reconcileNow(s: RunnerState, rows: WorkflowRow[]): Promise<void> 
         await s.deps.unsubscribe(id).catch(() => undefined)
         return
       }
-      const registered = { id, nodeIds: wanted.nodeIds, bots: wanted.bots }
+      const registered = { id, triggerKeys: wanted.triggerKeys, bots: wanted.bots }
       s.backendSubs.set(key, registered)
       s.subscriptionsById.set(id, registered)
       log.info?.("desktop-event-trigger: backend subscription active", {
@@ -272,7 +278,14 @@ async function onUiaEvent(payload: DesktopUiaEvent): Promise<void> {
 
     const matches = findMatchingWorkflows("trigger.desktop.event", {
       desktopEventKind: payload.kind,
-    }).filter((match) => !routed || routed.nodeIds.has(match.nodeId))
+    }).filter((match) => {
+      if (routed) return routed.triggerKeys.has(triggerKey(match.workflowId, match.nodeId))
+      // Untagged events have no subscription id to isolate opt-in listeners.
+      return (
+        payload.kind !== "text-selection-changed" ||
+        (Array.isArray(match.params.kinds) && match.params.kinds.includes(payload.kind))
+      )
+    })
     if (matches.length === 0) return
 
     await Promise.all(

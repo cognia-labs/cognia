@@ -2,18 +2,16 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { WorkflowBulkTagDialog } from "./workflow-bulk-tag-dialog"
 import { createWorkflow, getWorkflow } from "@/lib/db/workflows"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().workflows.clear()
   useWorkflowLibraryStore.setState({ tagDialogTarget: null, selection: new Set<string>() })
 })

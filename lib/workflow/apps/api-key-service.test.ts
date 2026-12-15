@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   authenticateWorkflowAppApiKey,
   createWorkflowAppApiKey,
@@ -10,9 +10,9 @@ import {
 
 jest.setTimeout(20_000)
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   await getDb().workflowApps.add({
     id: "app_1",
     accountId: "acct_a",
@@ -26,11 +26,6 @@ beforeEach(async () => {
     createdAt: 1,
     updatedAt: 1,
   })
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
 })
 
 it("returns a secret once and persists only its hash and prefix", async () => {

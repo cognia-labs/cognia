@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   act,
   fireEvent,
@@ -15,7 +15,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { WorkflowLibrary } from "./workflow-library"
 import { createFolder } from "@/lib/db/workflow-folders"
 import { createWorkflow, listWorkflows } from "@/lib/db/workflows"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { DEFAULT_WORKFLOW_FILTERS, useWorkflowLibraryStore } from "@/stores/workflow"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -24,11 +24,9 @@ import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 // The header's icon buttons carry tooltips, which need the app's provider.
 const render = (ui: React.ReactElement) => rtlRender(<TooltipProvider>{ui}</TooltipProvider>)
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().workflows.clear()
   await getDb().workflowFolders.clear()
   useSettingsStore.setState({ settings: { pinnedWorkflowIds: [] } as never })

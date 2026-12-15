@@ -293,6 +293,7 @@ const messages = {
             "focus-changed": "Focus changed",
             "structure-changed": "Structure changed",
             "property-changed": "Property changed",
+            "text-selection-changed": "Text selection changed",
           },
         },
       },
@@ -828,6 +829,15 @@ describe("TeamTaskDispatchConfig", () => {
 })
 
 describe("DesktopEventTriggerConfig", () => {
+  it("makes selection events an explicit opt-in", () => {
+    const onChange = jest.fn()
+    wrap(<DesktopEventTriggerConfig params={{}} onChange={onChange} />)
+    const checkbox = screen.getByRole("checkbox", { name: "Text selection changed" })
+    expect(checkbox).not.toBeChecked()
+    fireEvent.click(checkbox)
+    expect(onChange).toHaveBeenCalledWith({ kinds: ["text-selection-changed"] })
+  })
+
   it("toggles event kinds into params.kinds", () => {
     const onChange = jest.fn()
     wrap(<DesktopEventTriggerConfig params={{}} onChange={onChange} />)

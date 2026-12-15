@@ -1,24 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { deriveRunStatusFromEvents, startRunStatusBridge } from "./run-status-bridge"
 import type { NodeRunStatus, EditorState, EditorStore } from "@/lib/workflow/editor/store"
 import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
-
-// Constructing the Dexie instance costs ~1s+ per `__resetDbForTesting()` +
-// `getDb()` cycle (see the note in lib/db/schema.ts), and the default 5s
-// budget is not enough for that hook once the directory runs in parallel.
-jest.setTimeout(30_000)
-
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
 
 // ---------------------------------------------------------------------------
 // deriveRunStatusFromEvents — pure logic, exhaustive branch coverage.
@@ -144,6 +132,9 @@ function makeRun(id: string, workflowId: string, startedAt: number): WorkflowRun
 }
 
 describe("startRunStatusBridge", () => {
+  const restoreDb = setupDbTestFixture()
+  beforeEach(restoreDb)
+
   it("returns a function that unsubscribes both observables", async () => {
     const { store } = makeFakeStore()
     const stop = startRunStatusBridge({ workflowId: "wf_a", store })

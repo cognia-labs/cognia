@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
@@ -8,7 +8,6 @@ import {
   activateAccountDatabase,
   activeDatabaseName,
   getDb,
-  whenSeeded,
 } from "@/lib/db/schema"
 import {
   __resetAccountContentCipherForTesting,
@@ -37,13 +36,13 @@ const SNAPSHOT: VisualWorkflow = {
   },
 }
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
   __resetLibraryStatsCacheForTesting()
   __resetAccountContentCipherForTesting()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await getDb().workflowRuns.clear()
   await getDb().workflows.clear()
 })

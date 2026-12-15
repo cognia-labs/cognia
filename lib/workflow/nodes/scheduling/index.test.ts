@@ -1,4 +1,10 @@
 import "."
+import { assertTaskWriteAllowed } from "@/lib/scheduler/write-authority"
+jest.mock("@/lib/scheduler/write-authority", () => ({
+  ...jest.requireActual("@/lib/scheduler/write-authority"),
+  assertTaskWriteAllowed: jest.fn(),
+}))
+
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { getExecutor } from "../registry"
 
@@ -27,6 +33,9 @@ describe("scheduler-nodes registration", () => {
   })
 
   it("action.scheduler.task.backfill reports per-status outcome counts alongside total count (F05)", async () => {
+    const get = jest
+      .spyOn(getTaskScheduler(), "getTask")
+      .mockResolvedValue({ id: "t1", type: "custom" } as never)
     const spy = jest.spyOn(getTaskScheduler(), "backfillTask").mockResolvedValueOnce([
       {
         id: "e1",
@@ -68,6 +77,11 @@ describe("scheduler-nodes registration", () => {
           end: "2026-06-01T02:00:00Z",
         },
       } as never)
+      expect(assertTaskWriteAllowed).toHaveBeenCalledWith({
+        source: "agent",
+        taskType: "custom",
+        operation: "mutate",
+      })
       expect(result.output).toMatchObject({
         taskId: "t1",
         count: 3,
@@ -79,6 +93,7 @@ describe("scheduler-nodes registration", () => {
         cancelled: 0,
       })
     } finally {
+      get.mockRestore()
       spy.mockRestore()
     }
   })

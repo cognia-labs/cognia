@@ -845,15 +845,48 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // requires, instead of an executor-internal throw after earlier steps ran
   // with side effects. Re-runs on resume by design (the resuming device must
   // also hold the caps).
+  const includedSteps = scope.restrictToStepIds ? new Set(scope.restrictToStepIds) : null
+  const browserNode = validated.nodes.find(
+    (node) =>
+      node.type.startsWith("action.browser.") &&
+      (!includedSteps || includedSteps.has(node.id)) &&
+      !Object.hasOwn(scope.seedOutputs ?? {}, node.id)
+  )
   const preflightFailures = preflightCapabilities(validated, undefined, {
     restrictToNodeIds: scope.restrictToStepIds,
     seededNodeIds: scope.seedOutputs ? Object.keys(scope.seedOutputs) : undefined,
     // ADR 0061 P3 — requirements satisfiable via a paired device pass here;
     // the mobile proxy executors own run-time reachability failures.
-    remoteCapabilities: await remoteCapabilityUnion(),
+    remoteCapabilities: await remoteCapabilityUnion(
+      Date.now(),
+      projectId ?? "default",
+      !!browserNode
+    ),
   })
+  let approvalError: string | undefined
+  if (browserNode && !preflightFailures.length && !ac.signal.aborted) {
+    const { prepareRunBrowserApproval } =
+      await import("@/lib/workflow/nodes/browser/session-registry")
+    try {
+      await prepareRunBrowserApproval(
+        runId,
+        trigger.kind === "trigger.manual" &&
+          !isBackgroundEntrypoint &&
+          !isBackgroundStart &&
+          isFreshOrPending &&
+          (!effectiveTriggeredBy || isInteractiveRun(effectiveTriggeredBy))
+      )
+    } catch (error) {
+      approvalError = error instanceof Error ? error.message : String(error)
+      preflightFailures.push({
+        nodeId: browserNode.id,
+        kind: browserNode.type,
+        missing: ["browser"],
+      })
+    }
+  }
   if (preflightFailures.length > 0 && !ac.signal.aborted) {
-    const message = formatPreflightFailures(preflightFailures)
+    const message = approvalError ?? formatPreflightFailures(preflightFailures)
     const code = CAPABILITY_MISSING_CODE_PREFIX + preflightFailures[0].missing[0]
     const nodeId = preflightFailures[0].nodeId
     const committed = await commitOutcome({

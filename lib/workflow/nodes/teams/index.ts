@@ -161,14 +161,17 @@ registerNodeExecutor({
     if (!content) throw nonRetryable("action.character.send requires non-empty 'content'")
     const role = params.role === "assistant" ? "assistant" : "user"
 
-    const [{ getCharacter }, { listSessions, createSession }, { persistMessages, listMessages }] =
-      await Promise.all([
-        import("@/lib/db/characters"),
-        import("@/lib/db/sessions"),
-        import("@/lib/db/messages"),
-      ])
+    const [
+      { resolveCharacterById },
+      { listSessions, createSession },
+      { persistMessages, listMessages },
+    ] = await Promise.all([
+      import("@/lib/db/characters"),
+      import("@/lib/db/sessions"),
+      import("@/lib/db/messages"),
+    ])
 
-    const character = await getCharacter(characterId)
+    const character = await resolveCharacterById(characterId)
     if (!character) throw nonRetryable(`character ${characterId} not found`)
 
     let sessionId = params.sessionId?.trim() || ""

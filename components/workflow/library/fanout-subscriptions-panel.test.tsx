@@ -1,10 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { createFanoutSubscription, listForWorkflow } from "@/lib/db/workflow-fanout-subscriptions"
 import { FanoutSubscriptionsPanel } from "./fanout-subscriptions-panel"
@@ -16,12 +16,8 @@ jest.mock("sonner", () => ({
   },
 }))
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 async function seedAdapter() {
   const { defaultGroupChatPolicy } = await import("@/types/connectors/policy")

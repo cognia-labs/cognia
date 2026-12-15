@@ -1,13 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import "."
 import { getPlanRuntime } from "@/lib/agent/plan/runtime"
 import { buildPlanRepairClient } from "@/lib/agent/plan/repair-client"
 import type { AgentPlan } from "@/types/agent/plan"
 import { getExecutor } from "../registry"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   getPlanRunContext,
   registerPlanRunContext,
@@ -31,12 +31,8 @@ jest.mock("@/lib/workflow/runtime/plan-event-trigger", () => ({
 }))
 
 describe("action.plan.create", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
-    await whenSeeded()
-  })
+  const restoreDb = setupDbTestFixture()
+  beforeEach(restoreDb)
 
   it("tells the plan-event trigger which workflow created the plan", async () => {
     const executor = getExecutor("action.plan.create" as never, 1)!
@@ -87,11 +83,9 @@ describe("plan-nodes registration", () => {
 describe("action.plan.step.dispatch", () => {
   const runId = "run_resumed"
 
+  const restoreDb = setupDbTestFixture()
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
-    await whenSeeded()
+    await restoreDb()
     dispatchPlanStepNode.mockReset()
     dispatchPlanStepNode.mockResolvedValue({ output: { ok: true } })
     unregisterPlanRunContext(runId)
@@ -168,12 +162,8 @@ describe("action.plan.step.dispatch", () => {
 })
 
 describe("action.plan.reject", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
-    await whenSeeded()
-  })
+  const restoreDb = setupDbTestFixture()
+  beforeEach(restoreDb)
 
   function reject(params: Record<string, unknown>) {
     const executor = getExecutor("action.plan.reject" as never, 1)!
@@ -218,11 +208,9 @@ describe("action.plan.reject", () => {
 })
 
 describe("action.plan.refine ledger attribution", () => {
+  const restoreDb = setupDbTestFixture()
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
-    await whenSeeded()
+    await restoreDb()
     mockBuildRendererLlmClient.mockClear()
   })
 

@@ -2,9 +2,8 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { listBookmarks, saveBookmark } from "@/lib/workflow/editor/viewport-bookmarks-db"
 import { ViewportBookmarksContent } from "./viewport-bookmarks"
 
@@ -16,11 +15,9 @@ jest.mock("sonner", () => ({
   },
 }))
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   mockToastSuccess.mockClear()
 })
 

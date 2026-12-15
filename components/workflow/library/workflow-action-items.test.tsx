@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import {
   DropdownMenu,
@@ -15,7 +15,7 @@ import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import type { WorkflowRow } from "@/types/workflow/visual"
 import { WorkflowActionItems } from "./workflow-action-items"
 import { createWorkflow, listWorkflows } from "@/lib/db/workflows"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
@@ -65,11 +65,9 @@ function renderItems(workflow: WorkflowRow) {
   return { onRun, onRename, onEditTags, onDelete }
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().workflows.clear()
   saveMock.mockClear()
   useWorkflowLibraryStore.setState({ moveDialogTarget: null })

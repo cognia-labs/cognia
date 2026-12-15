@@ -115,6 +115,7 @@ export default defineHostModule({
   // checked against its playbook and is refused.
   requires: [
     "ocr",
+    "workflow-evaluation",
     "knowledge-base-revisions?",
     "interactive-page?",
     "bot-dispatch?",

@@ -16,10 +16,10 @@
  * select, never from `workflows` draft rows (WF-06): a saved-but-unpublished
  * filter must not change which events start the published graph.
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { WorkflowVersion } from "@/types/workflow/deployment"
 import type { WorkflowNodeKind, WorkflowRow } from "@/types/workflow/visual"
 
@@ -28,11 +28,6 @@ import {
   findMatchingWorkflows,
   initTriggerSubscriptions,
 } from "./trigger-subscriptions"
-
-// Constructing the Dexie instance costs ~1s+ per `__resetDbForTesting()` +
-// `getDb()` cycle (see the note in lib/db/schema.ts), and the default 5s
-// budget is not enough for that hook once the directory runs in parallel.
-jest.setTimeout(30_000)
 
 function wf(id: string, type: WorkflowNodeKind, params: Record<string, unknown> = {}): WorkflowRow {
   return {
@@ -111,12 +106,10 @@ function matchedIds(type: WorkflowNodeKind, ctx: Record<string, unknown> = {}): 
   return findMatchingWorkflows(type, ctx).map((entry) => entry.workflowId)
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   versionSeq = 0
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
 })
 
 afterEach(() => {

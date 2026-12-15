@@ -4,8 +4,16 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { useState } from "react"
+import * as promotion from "@/lib/workflow/publish/promotion-preflight"
+import { loadPort } from "@/lib/modules/ports"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 import enMessages from "@/i18n/messages/en.json"
 import type { WorkflowPublication } from "@/types/workflow/visual"
+
+jest.mock("@/lib/workflow/publish/promotion-preflight", () => ({
+  ...jest.requireActual("@/lib/workflow/publish/promotion-preflight"),
+  evaluateWorkflowPromotionPreflight: jest.fn(),
+}))
 
 jest.mock("dexie-react-hooks", () => {
   const React = jest.requireActual<typeof import("react")>("react")
@@ -445,4 +453,82 @@ describe("WorkflowPublishSection", () => {
     expect(restoreWorkflowVersionToDraft).not.toHaveBeenCalled()
     expect(onDraftRestored).not.toHaveBeenCalled()
   })
+})
+
+jest.mock("@/components/eval/run-config-dialog", () => ({
+  RunConfigDialog: ({
+    pinnedWorkflow,
+    datasetId,
+  }: {
+    pinnedWorkflow: { workflowId: string; versionId: string; split?: string }
+    datasetId: string
+  }) => (
+    <div>
+      {[datasetId, pinnedWorkflow.workflowId, pinnedWorkflow.versionId, pinnedWorkflow.split]
+        .filter(Boolean)
+        .join("/")}
+    </div>
+  ),
+}))
+
+it("starts an evaluation bound to the current staging version and policy dataset", async () => {
+  const provider = await loadPort("workflow-evaluation")
+  expect(provider).not.toBeNull()
+  const load = jest.spyOn(provider!, "loadDialog")
+  getWorkflowDeployment.mockResolvedValue({
+    id: "staged",
+    workflowId: "wf1",
+    versionId: "v1",
+    status: "active",
+    revision: 1,
+  })
+  wrap(
+    <WorkflowPublishSection
+      workflowId="wf1"
+      onPublicationChange={jest.fn()}
+      promotionGate={{ requireEval: true, evalDatasetId: "data", evalSplit: "test" }}
+    />
+  )
+  try {
+    expect(load).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole("button", { name: /Evaluate staging version/i }))
+    expect(await screen.findByText("data/wf1/v1/test")).toBeInTheDocument()
+    expect(load).toHaveBeenCalledTimes(1)
+  } finally {
+    load.mockRestore()
+  }
+})
+
+it("renders translated recovery instructions for an interrupted evaluation import", async () => {
+  getWorkflowDeployment.mockResolvedValue({ versionId: "v1", status: "active" })
+  listWorkflowVersions.mockResolvedValue([{ id: "v1", sequence: 1, definition: { settings: {} } }])
+  const reason =
+    "Incomplete import. Re-import the same source with the same mapping and rerun Eval before release."
+  const preflight = jest.mocked(promotion.evaluateWorkflowPromotionPreflight).mockResolvedValue({
+    workflowId: "wf1",
+    targetEnvironment: "production",
+    ok: false,
+    evaluatedAt: 1,
+    blockingReasons: [reason],
+    checks: {
+      graph: { status: "pass", problems: [] },
+      eval: { status: "fail", required: true, failures: [reason] },
+      host: { status: "skipped", required: false, mode: "auto", availableHosts: [] },
+      credentials: { status: "skipped", required: false, checkedRefIds: [], missingRefIds: [] },
+    },
+  })
+  // The shared Jest translator reads the English bundle regardless of provider locale.
+  const translation = jest.replaceProperty(
+    enMessages.evalRepair,
+    "workflow",
+    zhMessages.evalRepair.workflow
+  )
+  try {
+    wrap(<WorkflowPublishSection workflowId="wf1" onPublicationChange={jest.fn()} />)
+    expect(await screen.findByText(/导入尚未完成/)).toBeInTheDocument()
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+  } finally {
+    translation.restore()
+    preflight.mockReset()
+  }
 })

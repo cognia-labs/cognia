@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { deriveLastRunSummary, loadLastRunSummaryByStep, withStepUsage } from "./last-run-summary"
 import type { WorkflowRunEventRow } from "@/types/workflow/visual"
 
@@ -243,14 +243,8 @@ describe("withStepUsage", () => {
 })
 
 describe("loadLastRunSummaryByStep", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("aggregates every run of the workflow, newest run winning, and ignores other workflows", async () => {
     const db = getDb()

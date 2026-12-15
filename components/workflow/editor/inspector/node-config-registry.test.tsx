@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 import "@testing-library/jest-dom"
-import { render, screen } from "@testing-library/react"
+import { useState } from "react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { WORKFLOW_NODE_KINDS, type WorkflowNodeKind } from "@/types/workflow/visual"
 import { __resetPluginI18nForTesting, registerPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
@@ -95,7 +96,58 @@ const NEWLY_WIRED: WorkflowNodeKind[] = [
   ...DESKTOP_KINDS,
 ]
 
+jest.mock("@/hooks/sandbox/use-computer-use-targets", () => ({
+  useComputerUseTargets: () => ({
+    connections: [{ id: "desktop-1", name: "Dev desktop" }],
+    managed: [],
+    failed: false,
+  }),
+}))
+
 describe("node-config-registry", () => {
+  it("preserves incomplete desktop JSON until the target can change without losing edits", async () => {
+    const Form = getNodeConfigComponentForEntry(nodeCatalogEntry("action.desktop.getAppState"))
+    function Editor() {
+      const [params, setParams] = useState<Record<string, unknown>>({
+        locator: { displayName: "Notes" },
+      })
+      return <Form params={params} onChange={setParams} />
+    }
+    render(<Editor />)
+    const editor = screen.getByRole("textbox")
+    const draft = '{"locator":{"displayName":"TextEdit"'
+    fireEvent.change(editor, { target: { value: draft } })
+    const picker = screen.getByRole("combobox")
+    expect(picker).toBeDisabled()
+    expect(editor).toHaveValue(draft)
+    expect(screen.getByRole("alert")).toBeInTheDocument()
+    fireEvent.change(editor, { target: { value: draft + "}}" } })
+    expect(picker).toBeEnabled()
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole("option", { name: "Dev desktop" }))
+    await waitFor(() =>
+      expect(JSON.parse((editor as HTMLTextAreaElement).value)).toEqual({
+        locator: { displayName: "TextEdit" },
+        target: { connectionId: "desktop-1" },
+      })
+    )
+  })
+
+  it.each(DESKTOP_KINDS)(
+    "selects a GUI target independently of action parameters for %s",
+    async (kind) => {
+      const Form = getNodeConfigComponentForEntry(nodeCatalogEntry(kind))
+      const change = jest.fn()
+      const params = { request: { target: { kind: "element" } } }
+      render(<Form params={params} onChange={change} />)
+      fireEvent.click(screen.getByRole("combobox"))
+      fireEvent.click(await screen.findByRole("option", { name: "Dev desktop" }))
+      await waitFor(() =>
+        expect(change).toHaveBeenCalledWith({ ...params, target: { connectionId: "desktop-1" } })
+      )
+    }
+  )
+
   it("resolves a dedicated (non-fallback) config for every newly-wired kind", () => {
     for (const kind of NEWLY_WIRED) {
       expect(hasDedicatedConfig(kind)).toBe(true)

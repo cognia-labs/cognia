@@ -252,6 +252,65 @@ describe("runRoutedPrompt", () => {
     expect(deps.makeClient).not.toHaveBeenCalled()
   })
 
+  it("does not start a request after cancellation during credential resolution", async () => {
+    const controller = new AbortController()
+    const { deps } = makeDeps({
+      resolveCreds: async () => {
+        controller.abort(new Error("stopped during resolution"))
+        return { protocol: "openai" }
+      },
+    })
+    await expect(
+      runRoutedPrompt({ ...baseInput, signal: controller.signal }, deps)
+    ).rejects.toThrow("stopped during resolution")
+    expect(deps.makeClient).not.toHaveBeenCalled()
+  })
+
+  it("does not publish late deltas or switch provider when the source ignores cancellation", async () => {
+    const controller = new AbortController()
+    const { deps, outcomes } = makeDeps({
+      makeClient: jest.fn(() => ({
+        complete: jest.fn(),
+        stream: async function* () {
+          yield "first"
+          controller.abort(new Error("stopped"))
+          yield "late"
+        },
+      })),
+    })
+    const onDelta = jest.fn()
+    await expect(
+      runRoutedPrompt({ ...baseInput, signal: controller.signal, onDelta }, deps)
+    ).rejects.toThrow("stopped")
+    expect(onDelta.mock.calls).toEqual([["first"]])
+    expect(deps.makeClient).toHaveBeenCalledTimes(1)
+    expect(outcomes).toEqual([])
+  })
+
+  it("keeps the completed answer when local pricing fails", async () => {
+    const { deps, outcomes } = makeDeps({
+      estimateCostUsd: jest.fn().mockRejectedValueOnce(new Error("pricing unavailable")),
+    })
+    const result = await runRoutedPrompt({ ...baseInput }, deps)
+    expect(result).toMatchObject({ provider: "p1", completion: "hello", attempts: 1 })
+    expect(result.costUsd).toBeUndefined()
+    expect(deps.makeClient).toHaveBeenCalledTimes(1)
+    expect(outcomes.map((o) => [o.providerId, o.ok])).toEqual([["p1", true]])
+  })
+
+  it("keeps a completed fallback when the skipped-provider log throws", async () => {
+    const { deps, outcomes } = makeDeps({
+      getCircuitBreakerState: (id) => (id === "p1" ? "open" : "closed"),
+    })
+    const log = jest.fn().mockImplementationOnce(() => {
+      throw new Error("log failure")
+    })
+    const result = await runRoutedPrompt({ ...baseInput, log }, deps)
+    expect(result).toMatchObject({ provider: "p2", completion: "hello", attempts: 1 })
+    expect(deps.makeClient).toHaveBeenCalledTimes(1)
+    expect(outcomes.map((o) => [o.providerId, o.ok])).toEqual([["p2", true]])
+  })
+
   it("skips providers with missing credentials instead of aborting the walk", async () => {
     const { deps } = makeDeps({
       resolveCreds: jest.fn(async (id: string) =>

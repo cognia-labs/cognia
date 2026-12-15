@@ -61,6 +61,9 @@ export const toolFamily: ModuleToolFamily = {
         error: { code: "unknown-tool", message: `unknown workflow tool: ${name}` },
       }
     const { executeRunWorkflowTyped } = await import("./publish/run-workflow-typed-tool")
-    return executeRunWorkflowTyped(args, { executionRunId: call.executionRunId })
+    return executeRunWorkflowTyped(args, {
+      executionRunId: call.executionRunId,
+      ...(call.signal ? { signal: call.signal } : {}),
+    })
   },
 }

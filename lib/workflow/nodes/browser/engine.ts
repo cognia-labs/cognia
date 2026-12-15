@@ -1,21 +1,4 @@
-/**
- * Resolve a browser engine for one workflow step.
- *
- * A node cannot just call `routeEngine` and hope, because both engines it can
- * return are owned by React:
- *
- *  - the embedded engine goes through `browserClient`, whose module-level
- *    owner lease is written only by `hooks/browser/use-browser-pane-webview`.
- *    With `/browser` closed, a scheduled run throws "Embedded browser owner
- *    lease is not acquired" three calls deep, after it has already navigated.
- *  - `configureRemoteBrowserEngine` has one production caller,
- *    `components/browser/remote-browser-preview`, which nulls it on unmount.
- *
- * So this reuses `routeEngine` for the routing *decision* and owns its own
- * binding. It never calls `configureRemoteBrowserEngine`: that is a global
- * singleton, and writing it from a background run would clobber the pane's.
- */
-
+/** Browser workflow steps share a run-scoped session independently of chat panes. */
 import { routeEngine, type BrowserEngine, type EngineRoute } from "@/lib/browser/agent-engine"
 import { browserClient } from "@/lib/browser/client"
 import {
@@ -31,6 +14,8 @@ import { nonRetryable } from "../shared/executor-support"
 import {
   clearPrimedBrowserRuns,
   getRunBrowserSession,
+  getRunBrowserApproval,
+  requiresBrowserDeviceApproval,
   isRunBrowserGrantsPrimed,
   markRunBrowserGrantsPrimed,
   registerRunBrowserSession,
@@ -61,10 +46,17 @@ async function primeGrantsOnce(runId: string): Promise<void> {
  * graceful degrade. For a run with nobody present it is a policy bypass, so
  * the node stops instead, and never prompts.
  */
-export function assertBrowserUrlAllowed(url: string, kind: string): TrustTier {
+export function assertBrowserUrlAllowed(
+  url: string,
+  kind: string,
+  workspaceId = "default"
+): TrustTier {
   const tier = resolveTrustTier(url)
-  if (tier === "trusted") return tier
-  if (isBrowserDomainAuthorized(url)) return tier
+  if (
+    /^https?:\/\//i.test(url) &&
+    (tier === "trusted" || isBrowserDomainAuthorized(url, workspaceId))
+  )
+    return tier
   let host = url
   try {
     host = new URL(url).host
@@ -106,7 +98,7 @@ async function resolveRunBrowserEngineUngated(
   kind: string
 ): Promise<ResolvedBrowserEngine> {
   await primeGrantsOnce(ctx.runId)
-  const tier = assertBrowserUrlAllowed(url, kind)
+  const tier = assertBrowserUrlAllowed(url, kind, ctx.projectId)
 
   const existing = getRunBrowserSession(ctx.runId)
   if (existing) {
@@ -115,7 +107,9 @@ async function resolveRunBrowserEngineUngated(
 
   let route: EngineRoute | undefined
   try {
-    route = routeEngine(url, { domainAuthorized: isBrowserDomainAuthorized(url) })
+    route = routeEngine(url, {
+      domainAuthorized: isBrowserDomainAuthorized(url, ctx.projectId ?? "default"),
+    })
   } catch {
     // `routeEngine` throws when it wants the remote engine and nothing is
     // bound, which is the ordinary state for a run. Fall through and mint one.
@@ -153,14 +147,18 @@ async function ensureRunRemoteSession(
   ctx: StepExecutionContext,
   kind: string
 ): Promise<{ engine: BrowserEngine; backend: "remote-chromium" }> {
-  const workspaceId = ctx.projectId
+  const workspaceId = ctx.projectId ?? "default"
+  const approval = getRunBrowserApproval(ctx.runId)
+  if (!approval && requiresBrowserDeviceApproval())
+    throw nonRetryable("The browser target changed. Start another manual run to approve it.")
+  const caller = approval ?? transport
 
   // Asked first, for the reason the pane records: this is the one RPC the
   // gateway answers when `workspace-runtime-exec` is not compiled. Every other
   // one, `browser_capability` included, is refused with `browser_disabled`, so
   // asking it last means the build that most needs the explanation never
   // reaches it.
-  const status = await transport
+  const status = await caller
     .call<{ compiled?: boolean; healthy?: boolean; enabled?: boolean; reason?: string }>(
       "browser_runtime_status",
       { workspaceId }
@@ -178,7 +176,7 @@ async function ensureRunRemoteSession(
     )
   }
 
-  const readiness = await transport
+  const readiness = await caller
     .call<{ capabilities?: string[] }>("browser_capability", { workspaceId, userEnabled: true })
     .catch(() => null)
   if (!readiness?.capabilities?.includes("browser")) {
@@ -189,7 +187,7 @@ async function ensureRunRemoteSession(
   }
 
   const grants = await listGrantDomains(workspaceId)
-  const summary = await transport.call<{ id: string }>("browser_session_ensure", {
+  const summary = await caller.call<{ id: string }>("browser_session_ensure", {
     // Namespaced by run rather than by chat session: this session belongs to
     // the run and is closed with it, and it must never collide with the
     // conversation-bound one the pane owns.
@@ -202,7 +200,7 @@ async function ensureRunRemoteSession(
     domainGrants: grants,
   })
 
-  const engine = new RemoteChromiumEngine(summary.id)
+  const engine = new RemoteChromiumEngine(summary.id, caller)
   registerRunBrowserSession(ctx.runId, { browserSessionId: summary.id, engine })
   return { engine, backend: "remote-chromium" }
 }

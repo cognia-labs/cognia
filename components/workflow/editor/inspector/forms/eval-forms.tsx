@@ -41,6 +41,7 @@ function parseList(raw: string): string[] {
 
 export function EvalRunConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.eval.run")
+  const evalT = useTranslations("eval")
   const kind = readString(params, "targetKind", "chat") || "chat"
   return (
     <FieldGroup>
@@ -107,6 +108,29 @@ export function EvalRunConfig({ params, onChange }: ConfigProps) {
           />
         </Field>
       )}
+      {kind === "workflow" && (
+        <Field label={evalT("runConfig.versionId")} name="versionId">
+          <ExpressionField
+            value={readString(params, "versionId")}
+            placeholder={evalT("runConfig.versionId")}
+            onChange={(v) => onChange(patchParam(params, "versionId", v))}
+          />
+        </Field>
+      )}
+      <Field label={evalT("runConfig.judgeModel")} name="judgeModel">
+        <Input
+          value={readString(params, "judgeModel")}
+          onChange={(e) => onChange(patchParam(params, "judgeModel", e.target.value))}
+        />
+      </Field>
+      <label className="flex items-center gap-2 text-xs">
+        <input
+          type="checkbox"
+          checked={params.forceDeterministic === true}
+          onChange={(e) => onChange(patchParam(params, "forceDeterministic", e.target.checked))}
+        />
+        {evalT("judge.deterministic")}
+      </label>
       <Field label={t("label.label")} htmlFor="eval-label" hint={t("label.hint")} name="label">
         <Input
           id="eval-label"

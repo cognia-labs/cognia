@@ -11,6 +11,8 @@
 
 import { useMemo, type ComponentType } from "react"
 import { useTranslations } from "next-intl"
+import { ComputerUseTargetPicker } from "@/components/chat/composer/computer-use-target-picker"
+import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import type { WorkflowNodeKind } from "@/types/workflow/visual"
 import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { nodeSchemaMessages } from "@/lib/workflow/i18n/node-translate"
@@ -188,6 +190,26 @@ export type NodeConfigComponent = ComponentType<{
   onChange: (next: Record<string, unknown>) => void
 }>
 
+const DesktopConfig: NodeConfigComponent = ({ params, onChange }) => {
+  const target = computerUseTargetSchema.safeParse(params.target)
+  return (
+    <GenericJsonConfig
+      params={params}
+      onChange={onChange}
+      renderHeader={(invalid) =>
+        target.success && (
+          <ComputerUseTargetPicker
+            workflow
+            disabled={invalid}
+            value={target.data}
+            onChange={(next) => onChange({ ...params, target: next })}
+          />
+        )
+      }
+    />
+  )
+}
+
 const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   // Triggers
   "trigger.manual": ManualTriggerConfig,
@@ -314,11 +336,11 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   // Actions: revision-bound desktop UI automation. These intentionally use the
   // canonical JSON envelope instead of maintaining a second set of form-only
   // coordinate and action types.
-  "action.desktop.listApps": GenericJsonConfig,
-  "action.desktop.getAppState": GenericJsonConfig,
-  "action.desktop.queryElements": GenericJsonConfig,
-  "action.desktop.expandElement": GenericJsonConfig,
-  "action.desktop.performAction": GenericJsonConfig,
+  "action.desktop.listApps": DesktopConfig,
+  "action.desktop.getAppState": DesktopConfig,
+  "action.desktop.queryElements": DesktopConfig,
+  "action.desktop.expandElement": DesktopConfig,
+  "action.desktop.performAction": DesktopConfig,
   // Actions: system (Wave 3 — integrated terminal)
   "action.system.terminal": SystemTerminalConfig,
   "action.terminal.session.open": TerminalSessionOpenConfig,

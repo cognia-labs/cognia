@@ -107,6 +107,11 @@ describe("evaluateCondition", () => {
       )
     })
 
+    it("rejects nested repetitions", () => {
+      expect(evaluateCondition(cond({ left: "aaaa", operator: "regex", right: "(a+)+" }))).toBe(
+        false
+      )
+    })
     it("regex tests the stringified left operand", () => {
       expect(
         evaluateCondition(cond({ left: "abc-123", operator: "regex", right: "^abc-\\d+$" }))

@@ -27,6 +27,8 @@ export interface WorkflowRetentionPolicy {
 export interface WorkflowPromotionGatePolicy {
   requireEval?: boolean
   evalDatasetId?: string
+  /** Omit to require the entire dataset. */
+  evalSplit?: string
   minPassRate?: number
   maxAvgLatencyMs?: number
   maxRunAgeMs?: number

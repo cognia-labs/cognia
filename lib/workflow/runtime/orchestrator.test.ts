@@ -101,6 +101,12 @@ beforeEach(async () => {
 })
 afterAll(dbFixture.dispose)
 
+jest.mock("./capability-preflight", () => ({ ...jest.requireActual("./capability-preflight") }))
+jest.mock("@/lib/workflow/nodes/browser/session-registry", () => {
+  const actual = jest.requireActual("@/lib/workflow/nodes/browser/session-registry")
+  return { ...actual, prepareRunBrowserApproval: jest.fn(actual.prepareRunBrowserApproval) }
+})
+
 const trigger: TriggerEvent = {
   workflowId: "wf_x",
   kind: "trigger.manual",
@@ -298,6 +304,51 @@ describe("runWorkflow — end-to-end happy paths", () => {
       triggerOriginAt: 1234,
       triggerBinding: provenanceTrigger.binding,
     })
+  })
+
+  it("preflights browser authorization before the first step in the run workspace", async () => {
+    const preflight =
+      jest.requireMock<typeof import("./capability-preflight")>("./capability-preflight")
+    const registry = jest.requireMock<
+      typeof import("@/lib/workflow/nodes/browser/session-registry")
+    >("@/lib/workflow/nodes/browser/session-registry")
+    const probe = jest.spyOn(preflight, "remoteCapabilityUnion").mockResolvedValue(["browser"])
+    const prepare = jest
+      .mocked(registry.prepareRunBrowserApproval)
+      .mockRejectedValueOnce(new Error("Needs manual device approval"))
+    try {
+      const wf = buildWorkflow(
+        [
+          {
+            id: "a",
+            type: "trigger.manual",
+            typeVersion: 1,
+            position: { x: 0, y: 0 },
+            data: { label: "start", params: {} },
+          },
+          {
+            id: "b",
+            type: "action.browser.open",
+            typeVersion: 1,
+            position: { x: 0, y: 0 },
+            data: { label: "open", params: { url: "https://example.com" } },
+          },
+        ],
+        [{ id: "e", source: "a", target: "b" }]
+      )
+      const result = await runWorkflow({
+        workflow: wf,
+        trigger: { ...trigger, payload: { projectId: "workspace-a" } },
+      })
+      expect(probe).toHaveBeenCalledWith(expect.any(Number), "workspace-a", true)
+      expect(result).toMatchObject({
+        status: "failed",
+        error: { nodeId: "b", message: "Needs manual device approval" },
+      })
+      expect(prepare).toHaveBeenCalledWith(result.runId, true)
+    } finally {
+      probe.mockRestore()
+    }
   })
 
   it("runs a 4-node linear workflow and produces output", async () => {

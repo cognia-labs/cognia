@@ -2,11 +2,9 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
 import { render, screen, fireEvent } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { CanvasToolbar, type CanvasToolbarProps } from "./canvas-toolbar"
 
 const mockRf = {
@@ -32,11 +30,7 @@ jest.mock("@xyflow/react", () => ({
   useOnViewportChange: () => undefined,
 }))
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+beforeEach(() => {
   jest.clearAllMocks()
 })
 

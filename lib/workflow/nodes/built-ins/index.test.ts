@@ -1,4 +1,7 @@
 import "fake-indexeddb/auto"
+import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
+import { saveSettings } from "@/lib/db/settings"
+import { DEFAULT_PERMISSION_POLICY } from "@/types/scheduler"
 
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
@@ -105,6 +108,10 @@ beforeEach(async () => {
   __resetDurableTeamCoordinatorForTesting()
   stopTaskScheduler()
   await schedulerDb.clearAll()
+  await startToolExecutionRun(undefined, {
+    runId: "execution:workflow:run_test",
+    localAuthorization: LOCAL_PERSON_RUN,
+  })
   unregisterTaskExecutor("custom")
   __resetPlanRuntimeForTesting()
   buildRendererLlmClientMock.mockReset()
@@ -606,28 +613,11 @@ describe("io.http", () => {
     global.fetch = originalFetch
   })
 
-  // Tiny stand-in for the global Response class; jsdom's default doesn't
-  // expose Response, so we craft an object that satisfies the executor's
-  // usage (status, statusText, ok, headers.get, headers.entries, json, text).
   function makeResponse(body: string, init: { status: number; contentType?: string }) {
-    const status = init.status
-    const headers = new Map<string, string>()
-    if (init.contentType) headers.set("content-type", init.contentType)
-    return {
-      status,
-      statusText: status >= 500 ? "Server Error" : status >= 400 ? "Client Error" : "OK",
-      ok: status >= 200 && status < 300,
-      headers: {
-        get: (k: string) => headers.get(k.toLowerCase()) ?? null,
-        entries: () => headers.entries(),
-      },
-      async json() {
-        return JSON.parse(body)
-      },
-      async text() {
-        return body
-      },
-    } as unknown as Response
+    return new Response(body, {
+      status: init.status,
+      headers: { "content-type": init.contentType ?? "text/plain" },
+    })
   }
 
   it("returns body + status for a 200 JSON response", async () => {
@@ -1323,6 +1313,54 @@ describe("action.plan.*", () => {
 })
 
 describe("action.scheduler.task.*", () => {
+  beforeEach(async () => {
+    await saveSettings({
+      schedulerPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY, agentAutoCreate: true },
+    })
+  })
+  it("checks the entire batch before replacing tasks", async () => {
+    await saveSettings({
+      schedulerPermissionPolicy: {
+        ...DEFAULT_PERMISSION_POLICY,
+        agentAutoCreate: true,
+        maxTasksPerSource: 1,
+      },
+    })
+    const data = {
+      version: 1,
+      tasks: ["a", "b"].map((id) => ({
+        id,
+        type: "custom",
+        name: id,
+        trigger: { type: "event", eventType: "test" },
+      })),
+    }
+    await expect(
+      exec(
+        "action.scheduler.task.import",
+        makeCtx("action.scheduler.task.import", { data, mode: "replace" })
+      )
+    ).rejects.toThrow(/configured limit/)
+    expect(await schedulerDb.getAllTasks()).toHaveLength(0)
+  })
+  it("denies unattended writes before any scheduler side effect", async () => {
+    await saveSettings({
+      schedulerPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY, agentAutoCreate: false },
+    })
+    await expect(
+      exec(
+        "action.scheduler.task.create",
+        makeCtx("action.scheduler.task.create", {
+          type: "custom",
+          name: "unattended",
+          triggerType: "event",
+          eventType: "test",
+        })
+      )
+    ).rejects.toThrow(/on their own/)
+    expect(await schedulerDb.getAllTasks()).toHaveLength(0)
+  })
+
   it("creates, reads, lists, updates, pauses, resumes, and deletes scheduled tasks", async () => {
     const created = await exec(
       "action.scheduler.task.create" as WorkflowNodeKind,
@@ -1353,6 +1391,7 @@ describe("action.scheduler.task.*", () => {
       }
     }
     expect(createdOut.taskId).toBe(createdOut.task.taskId)
+    expect((await schedulerDb.getTask(createdOut.taskId))?.createdBy?.kind).toBe("agent")
     expect(createdOut.task.name).toBe("Workflow scheduler task")
     expect(createdOut.task.trigger).toEqual(
       expect.objectContaining({ type: "cron", cronExpression: "0 1 * * *" })

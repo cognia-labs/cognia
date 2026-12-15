@@ -14,6 +14,9 @@
  * never throws — so the model can read the reason and self-correct.
  */
 
+import { getWorkflowRun } from "@/lib/db/workflows"
+import { getWorkflowVersion } from "@/lib/db/workflow-deployments"
+import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
 import { authorityParentRunId } from "@/lib/execution/acting-authority"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { resolveWorkflowByNameOrId } from "@/lib/workflow/library/lookup"
@@ -36,7 +39,7 @@ export async function executeRunWorkflowTyped(
   context?: Pick<
     PersonalCredentialContext,
     "executionRunId" | "executionRunReserved" | "executionRunParentId"
-  >
+  > & { signal?: AbortSignal }
 ): Promise<RunWorkflowTypedResult> {
   try {
     const name = String(args.name ?? "").trim()
@@ -67,22 +70,65 @@ export async function executeRunWorkflowTyped(
     if (!lookup.ok) throw new Error("unreachable")
 
     const input = (args.input as Record<string, unknown> | undefined) ?? {}
-    const parentRunId = await authorityParentRunId(context)
-    const execution = await executeDeployedWorkflow({
-      workflowId: lookup.workflowId,
-      entrypoint: "agent-tool",
-      caller: "wf_run_workflow_typed",
-      ...(parentRunId ? { authorityParentRunId: parentRunId } : {}),
-      ...(typeof args.idempotencyKey === "string" && args.idempotencyKey.trim()
-        ? { idempotencyKey: args.idempotencyKey.trim() }
-        : {}),
-      triggerKind: "trigger.manual",
-      payload: { input, source: "api" },
-    })
+    context?.signal?.throwIfAborted()
+    let execution: Pick<Awaited<ReturnType<typeof executeDeployedWorkflow>>, "result" | "version">
+    if (args.runId !== undefined) {
+      const runId = typeof args.runId === "string" ? args.runId.trim() : ""
+      const row = runId ? await getWorkflowRun(runId) : undefined
+      if (
+        !row ||
+        row.workflowId !== lookup.workflowId ||
+        row.executionBinding?.entrypoint !== "agent-tool" ||
+        row.executionBinding.caller !== "wf_run_workflow_typed" ||
+        !row.versionId
+      ) {
+        return {
+          ok: false,
+          error: { code: "run-not-found", message: "No matching workflow tool run." },
+        }
+      }
+      const version = await getWorkflowVersion(row.versionId)
+      if (!version)
+        return {
+          ok: false,
+          runId,
+          status: row.status,
+          error: { code: "version-not-found", message: "The published version is unavailable." },
+        }
+      execution = {
+        version,
+        result: { runId, status: row.status, output: row.output, error: row.error },
+      }
+    } else {
+      const parentRunId = await authorityParentRunId(context)
+      execution = await executeDeployedWorkflow({
+        ...(context?.signal ? { signal: context.signal } : {}),
+        workflowId: lookup.workflowId,
+        entrypoint: "agent-tool",
+        caller: "wf_run_workflow_typed",
+        ...(parentRunId ? { authorityParentRunId: parentRunId } : {}),
+        ...(typeof args.idempotencyKey === "string" && args.idempotencyKey.trim()
+          ? { idempotencyKey: args.idempotencyKey.trim() }
+          : {}),
+        triggerKind: "trigger.manual",
+        payload: { input, source: "api" },
+      })
+    }
     const result = execution.result
+    const receipt = { runId: result.runId, status: result.status }
+    if (isActiveWorkflowRunStatus(result.status)) {
+      return {
+        ok: true,
+        ...receipt,
+        workflowName: execution.version.name,
+        workflowId: execution.version.workflowId,
+        output: undefined,
+      }
+    }
     if (result.status !== "succeeded") {
       return {
         ok: false,
+        ...receipt,
         error: {
           code: "run-failed",
           message: result.error?.message ?? "workflow run failed",
@@ -96,6 +142,7 @@ export async function executeRunWorkflowTyped(
       if (!v.ok) {
         return {
           ok: false,
+          ...receipt,
           error: {
             code: "output-schema-violation",
             message: `the workflow output did not match its declared schema: ${v.errors.join("; ")}`,
@@ -109,7 +156,7 @@ export async function executeRunWorkflowTyped(
       ok: true,
       workflowId: execution.version.workflowId,
       workflowName: execution.version.name,
-      runId: result.runId,
+      ...receipt,
       output: result.output,
     }
   } catch (err) {

@@ -174,10 +174,45 @@ describe("desktop-event fan-out", () => {
     expect(payload.kind).toBe("focus-changed")
   })
 
+  it.each([
+    { kinds: ["text-selection-changed"] },
+    { kinds: ["focus-changed", "text-selection-changed"] },
+  ])("subscribes to explicit text selection events for $kinds", async ({ kinds }) => {
+    const deps = seedAndInit({ kinds })
+    await flush()
+    expect(deps.subscribe).toHaveBeenCalledWith({ kinds })
+    await _injectUiaEventForTest({ subscriptionId: 7, kind: "text-selection-changed", at: 5 })
+    expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not send untagged selection events to default subscriptions", async () => {
+    seedAndInit({})
+    await _injectUiaEventForTest({ kind: "text-selection-changed", at: 5 })
+    expect(dispatchTriggerMock).not.toHaveBeenCalled()
+  })
+
   it("respects the node's kinds filter", async () => {
     seedAndInit({ kinds: ["structure-changed"] })
     await _injectUiaEventForTest({ kind: "focus-changed", at: 5 })
     expect(dispatchTriggerMock).not.toHaveBeenCalled()
+  })
+
+  it("routes a duplicated node id to its own workflow scope", async () => {
+    const original = wf("original", { kinds: ["focus-changed"], scope: "a" })
+    const copy = wf("copy", { kinds: ["focus-changed"], scope: "b" })
+    copy.nodes[0].id = original.nodes[0].id
+    workflowRows = [original, copy]
+    _seedTriggerSubscriptionsForTest([original, copy])
+    const deps = makeDeps()
+    deps.subscribe.mockResolvedValueOnce(20).mockResolvedValueOnce(21)
+    initDesktopEventTrigger(deps)
+    await flush()
+    await flush()
+    await _injectUiaEventForTest({ subscriptionId: 21, kind: "focus-changed", at: 5 })
+    expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
+    expect(dispatchTriggerMock).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowId: "copy", triggerId: "original-n1" })
+    )
   })
 
   it("routes distinct kind/scope subscriptions back to only their owning trigger nodes", async () => {

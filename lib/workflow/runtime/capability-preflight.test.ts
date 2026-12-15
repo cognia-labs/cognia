@@ -214,6 +214,29 @@ describe("remoteCapabilityUnion", () => {
     await getDb().pairedDevices.clear()
   })
 
+  it("rechecks the requested workspace on recovery and project switch", async () => {
+    const { transport } = await import("@/lib/tauri")
+    const probe = jest
+      .spyOn(transport, "call")
+      .mockResolvedValueOnce({ compiled: true, healthy: false })
+      .mockResolvedValueOnce({ compiled: true, healthy: true })
+      .mockResolvedValueOnce({ capabilities: ["browser"] })
+      .mockResolvedValueOnce({ compiled: true, healthy: true })
+      .mockResolvedValueOnce({ capabilities: [] })
+    try {
+      expect(await remoteCapabilityUnion(1, "a")).not.toContain("browser")
+      expect(await remoteCapabilityUnion(2, "a")).toContain("browser")
+      expect(await remoteCapabilityUnion(3, "b")).not.toContain("browser")
+      expect(probe).toHaveBeenCalledWith("browser_runtime_status", { workspaceId: "a" })
+      expect(probe).toHaveBeenCalledWith("browser_capability", {
+        workspaceId: "b",
+        userEnabled: true,
+      })
+    } finally {
+      probe.mockRestore()
+    }
+  })
+
   it("includes capabilities reported by paired devices", async () => {
     const { addPairedDevice, recordDeviceCapabilities } = await import("@/lib/db/paired-devices")
     await addPairedDevice({
