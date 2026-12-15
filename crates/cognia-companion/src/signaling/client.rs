@@ -410,6 +410,13 @@ impl DataBody {
     }
 }
 
+// The pinned protocol ignores extension fields. Read the capability only
+// on subscription so old relays keep receiving encrypted JSON envelopes.
+fn relay_binary_advertised(subscription: &str) -> bool {
+    serde_json::from_str::<Value>(subscription)
+        .is_ok_and(|frame| frame["capabilities"]["relayBinaryData"] == true)
+}
+
 fn relay_frame_body(frame: RelayFrame) -> Value {
     match frame {
         RelayFrame::Text(bytes) | RelayFrame::SensitiveText(bytes) => {
@@ -968,6 +975,7 @@ async fn run_one_session(
 
     // Outbound envelope sequence counter (sender = "desktop").
     let mut next_seq: u64 = 1;
+    let mut relay_binary_data = false;
     let mut keepalive = tokio::time::interval(Duration::from_secs(20));
     keepalive.tick().await; // skip the immediate first tick
     let mut subscribe_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
@@ -1008,6 +1016,17 @@ async fn run_one_session(
                     None => std::future::pending().await,
                 }
             } => {
+                if !relay_binary_data {
+                    let env = crypto.build_outbound(
+                        &config.rendezvous_id,
+                        next_seq,
+                        EnvelopeKind::Data,
+                        &relay_frame_body(frame),
+                    )?;
+                    next_seq += 1;
+                    push_relay(&out_tx, &config.rendezvous_id, &env, RelayLane::Data).await?;
+                    continue;
+                }
                 let peer = crypto
                     .peer
                     .as_ref()
@@ -1144,6 +1163,7 @@ async fn run_one_session(
                                 ));
                             }
                             ServerFrame::Subscribed { peers, .. } => {
+                                relay_binary_data = relay_binary_advertised(&text);
                                 subscribe_deadline = None;
                                 log::info!(
                                     "signaling::client[{}]: subscribed",
@@ -2201,6 +2221,21 @@ fn open_relay_lane(config: &ClientConfig, state: &SharedState, ps: &mut PeerStat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn binary_data_requires_a_relay_capability_on_this_subscription() {
+        use super::*;
+        let pinned = ServerFrame::Subscribed {
+            rendezvous_id: "room".into(),
+            peers: vec![],
+        };
+        assert!(!relay_binary_advertised(
+            &serde_json::to_string(&pinned).unwrap()
+        ));
+        let mut advertised = serde_json::to_value(pinned).unwrap();
+        advertised["capabilities"] = json!({ "relayBinaryData": true });
+        assert!(relay_binary_advertised(&advertised.to_string()));
+    }
+
     #[test]
     fn every_peer_datachannel_label_and_direct_adapter_is_classified_and_gated() {
         use std::collections::BTreeSet;

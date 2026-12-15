@@ -408,9 +408,9 @@ async fn run(
     let _standing_presence = channel_person.clone().map(|person| crate::standing::authority().presence(person));
     // Set when standing ends the channel: the peer is closed below, so the
     // device learns it at once instead of timing out on a channel no one reads.
-    let mut standing_closed = false;
+    let mut standing_closed = device_standing_revoked(&state, &device_id);
 
-    loop {
+    while !standing_closed {
         tokio::select! {
             biased;
 
@@ -419,15 +419,25 @@ async fn run(
                     Ok(closure) if closure.closes(&device_id, channel_person.as_ref()) => { standing_closed = true; break; }
                     Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
                     // Missed closures: decide this channel's standing now.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => match rtc_events_audience(&device_id).await {
-                        Ok(next) => audience = Some(next),
-                        Err(status) if status < 500 => { standing_closed = true; break; }
-                        Err(_) => {}
-                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if device_standing_revoked(&state, &device_id) {
+                            standing_closed = true;
+                            break;
+                        }
+                        match rtc_events_audience(&device_id).await {
+                            Ok(next) => audience = Some(next),
+                            Err(status) if status < 500 => { standing_closed = true; break; }
+                            Err(_) => {}
+                        }
+                    }
                 }
             }
 
             _ = audience_ticker.tick() => {
+                if device_standing_revoked(&state, &device_id) {
+                    standing_closed = true;
+                    break;
+                }
                 // A promotion widens the stream, a demotion narrows it, a
                 // departure ends it; while the authority cannot say, keep it.
                 match rtc_events_audience(&device_id).await {
@@ -446,6 +456,10 @@ async fn run(
 
             // Batch window expired — flush what accumulated.
             _ = batch_window(batcher.deadline()) => {
+                if device_standing_revoked(&state, &device_id) {
+                    standing_closed = true;
+                    break;
+                }
                 if let Some(batch) = batcher.take_due(tokio::time::Instant::now()) {
                     if let Some(outbound) = outbound_for_batch(batch) {
                         if let Err(e) = send_outbound(&peer, &outbound).await {
@@ -471,6 +485,10 @@ async fn run(
                             ).await;
                         }
                         if let Ok(control) = serde_json::from_slice::<EventControl>(&bytes) {
+                            if device_standing_revoked(&state, &device_id) {
+                                standing_closed = true;
+                                break;
+                            }
                             match control {
                                 EventControl::Watch { channels, since } => {
                                     let Ok(request) = serde_json::from_value(json!({"mode":"replace","channels":channels})) else { continue; };
@@ -585,6 +603,10 @@ async fn run(
                             }
                             continue;
                         }
+                        if device_standing_revoked(&state, &device_id) {
+                            standing_closed = true;
+                            break;
+                        }
                         if rpc_work.is_full() {
                             // Refuse admission before any side effect and preserve
                             // the request id so the caller can apply quota backoff.
@@ -637,6 +659,10 @@ async fn run(
                         {
                             continue;
                         }
+                        if device_standing_revoked(&state, &device_id) {
+                            standing_closed = true;
+                            break;
+                        }
                         for batch in batcher.push(frame, tokio::time::Instant::now()) {
                             let Some(outbound) = outbound_for_batch(batch) else { continue };
                             if let Err(e) = send_outbound(&peer, &outbound).await {
@@ -649,6 +675,10 @@ async fn run(
                         }
                     }
                     Err(RecvError::Lagged(n)) => {
+                        if device_standing_revoked(&state, &device_id) {
+                            standing_closed = true;
+                            break;
+                        }
                         log::warn!(
                             "signaling::dispatch: lagged {n} frames past the replay buffer; requiring explicit resync"
                         );
@@ -1123,6 +1153,28 @@ pub(super) fn empty_rpc_for_test(id: &str, method: &str) -> Vec<u8> {
     .expect("serialize")
 }
 
+/// Whether `device_id` has lost active standing in the in-process deny list or
+/// persisted security store (including out-of-process CLI revocation).
+///
+/// Only returns `true` on an affirmative revocation/inactive status; transient
+/// store errors and synthetic tests without a security store return `false`.
+fn device_standing_revoked(state: &SharedState, device_id: &str) -> bool {
+    if state.deny_list.is_revoked_in_any_tenant(device_id) {
+        return true;
+    }
+    let Some(security) = security_store() else {
+        return false;
+    };
+    let multi_tenant =
+        crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant;
+    let active = if multi_tenant {
+        security.unambiguous_device_tenant(device_id)
+    } else {
+        security.active_device_tenant(device_id)
+    };
+    matches!(active, Ok(None))
+}
+
 /// The event audience of a paired device on a data channel (P6e): the same
 /// decision `/ws/events` makes (`host_surface_gate::events_audience`), with the
 /// device's tenant resolved the way inbound RPCs resolve it. `Err` carries the
@@ -1130,23 +1182,31 @@ pub(super) fn empty_rpc_for_test(id: &str, method: &str) -> Vec<u8> {
 async fn rtc_events_audience(device_id: &str) -> Result<crate::host_surface_gate::EventsAudience, u16> {
     match rtc_device_principal(device_id)? {
         Some(principal) => crate::host_surface_gate::events_audience(&principal).await.map_err(|problem| problem.status),
-        // A single-user Host's device stream is as it always was.
+        // Synthetic single-user contexts with no security store installed.
         None => Ok(crate::host_surface_gate::EventsAudience::Host),
     }
 }
 
 /// The device principal a data channel acts as, with its tenant resolved the
-/// way inbound RPCs resolve it. `Ok(None)`: a single-user Host's device with
-/// no tenant; `Err(403)`: a multi-tenant Host cannot place it.
+/// way inbound RPCs resolve it.
+///
+/// When a security store is installed, a device without an active tenant
+/// (revoked, suspended, or unknown — including out-of-process CLI revocation)
+/// is refused with `Err(403)` on BOTH single-user and multi-tenant Hosts.
+/// `Ok(None)` is returned only on single-user Hosts with no security store.
 fn rtc_device_principal(device_id: &str) -> Result<Option<DeviceContext>, u16> {
     let multi_tenant = crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant;
-    let tenant = security_store().and_then(|security| if multi_tenant {
+    let Some(security) = security_store() else {
+        return if multi_tenant { Err(403) } else { Ok(None) };
+    };
+    let tenant = if multi_tenant {
         security.unambiguous_device_tenant(device_id)
     } else {
         security.active_device_tenant(device_id)
-    }.ok().flatten());
+    }
+    .map_err(|_| 503u16)?;
     let Some(tenant_id) = tenant else {
-        return if multi_tenant { Err(403) } else { Ok(None) };
+        return Err(403);
     };
     Ok(Some(DeviceContext {
         device_id: device_id.to_string(),
@@ -1754,5 +1814,73 @@ mod tests {
                 .await.expect("callback must release the in-flight mutation")
                 .expect("queued job").expect("fixture job succeeded");
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn cli_revocation_in_single_user_mode_denies_audience_and_closes_live_stream_with_zero_new_events() {
+        use crate::security_store::SecurityStore;
+        let _guard = crate::security_store::test_guard();
+        let _restore = RestoreSecurityStore(security_store());
+        let ledger = SecurityStore::in_memory().unwrap();
+        register_operation_device(&ledger, "cli-revoked-device");
+        crate::security_store::install_security_store(Some(ledger.clone()));
+
+        assert_eq!(
+            rtc_events_audience("cli-revoked-device").await,
+            Ok(crate::host_surface_gate::EventsAudience::Host)
+        );
+
+        let state = watch_test_state();
+        let bus = state.event_bus.clone();
+        let (outbound, mut received) = mpsc::channel(8);
+        let carrier = DataCarrier::with_relay(outbound);
+        let (inbound, commands) = mpsc::channel(8);
+        inbound
+            .send(
+                serde_json::to_vec(&json!({
+                    "kind": "watch",
+                    "channels": ["connectors://*"],
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let dispatcher = tokio::spawn(run(
+            carrier,
+            commands,
+            state,
+            "cli-revoked-device".into(),
+        ));
+        let ready = relay_json(&mut received).await;
+        assert_eq!(ready["kind"], "event-watch-ready");
+
+        // Simulate out-of-process CLI revocation: directly revoke in SQLite
+        // without notifying in-process `standing::authority().closures()` or `deny_list`.
+        ledger
+            .revoke_device("relay-tenant", "local-cli-trust-root", "cli-revoked-device", true, 200)
+            .unwrap();
+
+        // Audience and principal resolution must refuse with 403 instead of falling back to Host.
+        assert_eq!(rtc_device_principal("cli-revoked-device").unwrap_err(), 403);
+        assert_eq!(rtc_events_audience("cli-revoked-device").await.unwrap_err(), 403);
+
+        // Publish a fresh Host event after revocation; the revoked channel must
+        // deliver ZERO post-revocation events and close immediately.
+        bus.publish(
+            "connectors://onebot/secret/event".into(),
+            json!({"secret": "must-not-deliver"}),
+        );
+        let next = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+            .await
+            .expect("revoked relay stream must close promptly");
+        assert!(
+            next.is_none(),
+            "revoked device must receive zero post-revocation frames, got {next:?}"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), dispatcher)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

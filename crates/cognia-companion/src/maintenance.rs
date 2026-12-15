@@ -4,6 +4,29 @@ use axum::{extract::Json, http::StatusCode, response::IntoResponse};
 use serde::Deserialize;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// Dedicated backup mutual-exclusion flag so releasing `WritePauseGuard` early
+/// after staging still serializes concurrent `/maintenance/backup` calls (P06).
+static BACKUP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct BackupFlightGuard;
+
+impl BackupFlightGuard {
+    fn acquire() -> Result<Self, String> {
+        BACKUP_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| "backup deferred: another backup is already in progress".to_string())
+    }
+}
+
+impl Drop for BackupFlightGuard {
+    fn drop(&mut self) {
+        BACKUP_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -26,7 +49,11 @@ async fn coordinated_backup(request: BackupRequest) -> Result<serde_json::Value,
     let data_dir = std::env::var_os("COGNIA_DATA_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| "COGNIA_DATA_DIR is required for online backup".to_string())?;
-    let _write_pause = super::server::pause_writes().await?;
+    super::backup::preflight_online_backup(&request.backup_id)?;
+    let _flight = BackupFlightGuard::acquire()?;
+    let write_pause = Arc::new(parking_lot::Mutex::new(Some(
+        super::server::pause_writes().await?,
+    )));
     // R-04 (F3): after RPC writes drain, confirm no long-running Brain turns or
     // worker slots are actively mutating SQLite stores under `data_dir`.
     if !super::ws_bridge::refresh_brain_activities(std::time::Duration::from_secs(3)).await {
@@ -50,7 +77,18 @@ async fn coordinated_backup(request: BackupRequest) -> Result<serde_json::Value,
             "backup deferred: active background work in progress (brain_runs={active_brain_runs:?}, worker_slots={busy_workers})"
         ));
     }
-    let result = super::backup::create_backup(&data_dir, &request.backup_id).await?;
+    // Release the write-pause barrier as soon as consistent staging finishes so
+    // verification, archive compression, encryption, and S3 upload do not block writes (P06).
+    let release_pause = Arc::clone(&write_pause);
+    let result = super::backup::create_backup_with_snapshot_hook(
+        &data_dir,
+        &request.backup_id,
+        move || {
+            drop(release_pause.lock().take());
+        },
+    )
+    .await?;
+    drop(write_pause);
     serde_json::to_value(result).map_err(|error| format!("serialize backup result: {error}"))
 }
 
@@ -65,5 +103,15 @@ mod tests {
             "argv": ["sh", "-c", "unsafe"]
         }))
         .is_err());
+    }
+
+    #[test]
+    fn backup_flight_guard_serializes_concurrent_backups_after_write_unpause() {
+        let first = BackupFlightGuard::acquire().expect("first backup acquires flight guard");
+        let second = BackupFlightGuard::acquire();
+        assert!(second.is_err());
+        drop(first);
+        let third = BackupFlightGuard::acquire().expect("flight guard released on drop");
+        drop(third);
     }
 }

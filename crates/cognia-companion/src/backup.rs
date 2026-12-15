@@ -12,7 +12,7 @@ use rusqlite::{backup::Backup, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -330,6 +330,29 @@ fn hmac_sha256(key: &[u8], input: &[u8]) -> Result<[u8; 32], String> {
 }
 
 pub async fn create_backup(data_dir: &Path, backup_id: &str) -> Result<BackupResult, String> {
+    create_backup_with_snapshot_hook(data_dir, backup_id, || {}).await
+}
+
+/// Fail-fast validation before pausing live Host writes on `/maintenance/backup` (P06).
+pub fn preflight_online_backup(backup_id: &str) -> Result<(), String> {
+    validate_identifier(backup_id)?;
+    let key_version = required_env("COGNIA_BACKUP_KEY_VERSION")?;
+    validate_identifier(&key_version)?;
+    Ok(())
+}
+
+/// Create a verified backup, invoking `on_snapshot_complete` immediately after
+/// the consistent point-in-time staging snapshot finishes (before archive
+/// verification, compression, encryption, local readback, and S3 upload) so
+/// online backups can release the write-pause barrier early (P06).
+pub async fn create_backup_with_snapshot_hook<H>(
+    data_dir: &Path,
+    backup_id: &str,
+    on_snapshot_complete: H,
+) -> Result<BackupResult, String>
+where
+    H: FnOnce() + Send + 'static,
+{
     validate_identifier(backup_id)?;
     let key_version = required_env("COGNIA_BACKUP_KEY_VERSION")?;
     validate_identifier(&key_version)?;
@@ -341,7 +364,7 @@ pub async fn create_backup(data_dir: &Path, backup_id: &str) -> Result<BackupRes
     {
         return Err("production backup requires an S3-compatible object store".into());
     }
-    create_verified_backup(
+    create_verified_backup_with_hook(
         data_dir,
         backup_id,
         &key_version,
@@ -355,10 +378,13 @@ pub async fn create_backup(data_dir: &Path, backup_id: &str) -> Result<BackupRes
                 Ok(None)
             }
         },
+        Arc::new(verify_brain_root),
+        on_snapshot_complete,
     )
     .await
 }
 
+#[cfg(test)]
 async fn create_verified_backup<F, Fut>(
     data_dir: &Path,
     backup_id: &str,
@@ -370,17 +396,19 @@ where
     F: FnOnce(Vec<u8>) -> Fut,
     Fut: std::future::Future<Output = Result<Option<Vec<u8>>, String>>,
 {
-    create_verified_backup_with_verifier(
+    create_verified_backup_with_hook(
         data_dir,
         backup_id,
         key_version,
         key,
         publish,
         Arc::new(verify_brain_root),
+        || {},
     )
     .await
 }
 
+#[cfg(test)]
 async fn create_verified_backup_with_verifier<F, Fut>(
     data_dir: &Path,
     backup_id: &str,
@@ -393,6 +421,32 @@ where
     F: FnOnce(Vec<u8>) -> Fut,
     Fut: std::future::Future<Output = Result<Option<Vec<u8>>, String>>,
 {
+    create_verified_backup_with_hook(
+        data_dir,
+        backup_id,
+        key_version,
+        key,
+        publish,
+        verifier,
+        || {},
+    )
+    .await
+}
+
+async fn create_verified_backup_with_hook<F, Fut, H>(
+    data_dir: &Path,
+    backup_id: &str,
+    key_version: &str,
+    key: &[u8; 32],
+    publish: F,
+    verifier: Arc<BrainVerifier>,
+    on_snapshot_complete: H,
+) -> Result<BackupResult, String>
+where
+    F: FnOnce(Vec<u8>) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<Vec<u8>>, String>>,
+    H: FnOnce() + Send + 'static,
+{
     let data_dir_owned = data_dir.to_owned();
     let backup_id_owned = backup_id.to_owned();
     let key_version_owned = key_version.to_owned();
@@ -403,21 +457,24 @@ where
             let cache_dir = data_dir_owned.join("backups");
             fs::create_dir_all(&cache_dir)
                 .map_err(|error| format!("create backup cache: {error}"))?;
-            let archive = build_archive_with_verifier(
+            let archive = build_archive_with_roots_and_hook(
                 &data_dir_owned,
+                &[],
                 &backup_id_owned,
                 &key_version_owned,
                 VerifyMode::HeadlessHost,
                 verifier_for_build.as_ref(),
+                on_snapshot_complete,
             )?;
             let manifest_hash = hex::encode(Sha256::digest(&archive.manifest_bytes));
-            let archive_bytes = archive.read_archive_bytes()?;
+            let archive_bytes = archive.archive_bytes;
             let envelope = encrypt_archive(&archive_bytes, &key_copy, &key_version_owned)?;
             drop(archive_bytes);
             let local_path = cache_dir.join(format!("{backup_id_owned}.cgbk"));
             atomic_write(&local_path, &envelope)?;
-            let local_bytes = fs::read(&local_path)
-                .map_err(|error| format!("read written backup: {error}"))?;
+            drop(envelope);
+            let local_bytes =
+                fs::read(&local_path).map_err(|error| format!("read written backup: {error}"))?;
             verify_backup_envelope_with_verifier(
                 &local_bytes,
                 &key_copy,
@@ -427,7 +484,12 @@ where
                 verifier_for_build.as_ref(),
             )?;
             let size_bytes = i64::try_from(local_bytes.len()).unwrap_or(i64::MAX);
-            Ok((envelope, manifest_hash, size_bytes, archive.manifest.created_at))
+            Ok((
+                local_bytes,
+                manifest_hash,
+                size_bytes,
+                archive.manifest.created_at,
+            ))
         },
     )
     .await
@@ -491,7 +553,7 @@ async fn restore_backup_with_verifier(
     verifier: Arc<BrainVerifier>,
 ) -> Result<RestoreResult, String> {
     validate_identifier(recovery_point_id)?;
-    validate_destination(data_dir, destination)?;
+    let destination = validate_destination(data_dir, destination, VerifyMode::HeadlessHost)?;
     let local_path = data_dir
         .join("backups")
         .join(format!("{recovery_point_id}.cgbk"));
@@ -508,7 +570,6 @@ async fn restore_backup_with_verifier(
     let key_version = envelope_key_version(&envelope)?;
     let key = load_backup_key(&key_version).await?;
     let recovery_point_id = recovery_point_id.to_owned();
-    let destination = destination.to_owned();
     tokio::task::spawn_blocking(move || {
         let archive_bytes = decrypt_archive(&envelope, &key)?;
         restore_decrypted_archive(
@@ -522,6 +583,33 @@ async fn restore_backup_with_verifier(
     })
     .await
     .map_err(|error| format!("restore worker panicked: {error}"))?
+}
+
+fn unpack_backup(bytes: &[u8], root: &Path) -> Result<(), String> {
+    let mut archive = Archive::new(GzDecoder::new(bytes));
+    for entry in archive
+        .entries()
+        .map_err(|e| format!("read backup archive: {e}"))?
+    {
+        let mut entry = entry.map_err(|e| format!("read backup entry: {e}"))?;
+        let kind = entry.header().entry_type();
+        if !kind.is_file() && !kind.is_dir() {
+            return Err("backup must contain only regular files and directories".into());
+        }
+        let path = entry.path().map_err(|e| format!("read backup path: {e}"))?;
+        if path.components().any(|part| {
+            !matches!(
+                part,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) || !entry
+            .unpack_in(root)
+            .map_err(|e| format!("unpack backup: {e}"))?
+        {
+            return Err("backup entry is outside staging".into());
+        }
+    }
+    Ok(())
 }
 
 fn restore_decrypted_archive(
@@ -552,15 +640,7 @@ fn restore_decrypted_archive(
         .map_err(|error| format!("create restore staging: {error}"))?;
     let unpacked = staging.path().join("unpacked");
     fs::create_dir(&unpacked).map_err(|error| format!("create unpack directory: {error}"))?;
-    let archive_file = staging.path().join("archive.tar.gz");
-    fs::write(&archive_file, archive_bytes)
-        .map_err(|error| format!("stage archive for unpack: {error}"))?;
-    let reader = BufReader::new(
-        File::open(&archive_file).map_err(|error| format!("open staged archive: {error}"))?,
-    );
-    Archive::new(GzDecoder::new(reader))
-        .unpack(&unpacked)
-        .map_err(|error| format!("unpack recovery point: {error}"))?;
+    unpack_backup(archive_bytes, &unpacked)?;
     let manifest_bytes = fs::read(unpacked.join("manifest.json"))
         .map_err(|error| format!("read backup manifest: {error}"))?;
     let manifest: BackupManifest = serde_json::from_slice(&manifest_bytes)
@@ -571,7 +651,7 @@ fn restore_decrypted_archive(
         return Err("backup manifest identity or schema does not match".into());
     }
     let restored_data = unpacked.join("data");
-    verify_manifest(&restored_data, &manifest)?;
+    verify_manifest(&restored_data, &manifest, false)?;
     if read_only_smoke {
         verify_data_directory_with_verifier(&restored_data, mode, verifier)?;
     }
@@ -586,7 +666,11 @@ fn restore_decrypted_archive(
     staging
         .close()
         .map_err(|error| format!("remove restore staging: {error}"))?;
-    verify_manifest(destination, &manifest)?;
+    verify_manifest(
+        destination,
+        &manifest,
+        mode == VerifyMode::HeadlessHost && into_existing,
+    )?;
     if read_only_smoke {
         verify_data_directory_with_verifier(destination, mode, verifier)?;
     }
@@ -665,7 +749,10 @@ async fn create_desktop_hot_backup_with_iterations(
             data_dir.display()
         ));
     }
-    if destination_file.starts_with(data_dir) && !destination_file.starts_with(data_dir.join("backups"))
+    let destination_file = resolved_target(destination_file)?;
+    let data_root = resolved_target(data_dir)?;
+    if destination_file.starts_with(&data_root)
+        && !destination_file.starts_with(data_root.join("backups"))
     {
         return Err(
             "desktop hot backup destination must be outside the live data directory (or inside its backups folder)"
@@ -678,7 +765,6 @@ async fn create_desktop_hot_backup_with_iterations(
         .filter(|(_, path)| path.is_dir() && *path != data_dir && !path.starts_with(&data_dir))
         .map(|(prefix, path)| ((*prefix).to_owned(), path.clone()))
         .collect();
-    let destination_file = destination_file.to_owned();
     let passphrase = passphrase.to_owned();
     let backup_id = format!("desktop-{}", Utc::now().format("%Y%m%dT%H%M%SZ"));
     tokio::task::spawn_blocking(move || -> Result<DesktopHotBackupReport, String> {
@@ -695,10 +781,11 @@ async fn create_desktop_hot_backup_with_iterations(
             &verify_brain_root,
         )?;
         let manifest_sha256 = hex::encode(Sha256::digest(&archive.manifest_bytes));
-        let archive_bytes = archive.read_archive_bytes()?;
+        let archive_bytes = archive.archive_bytes;
         let envelope = encrypt_desktop_archive(&archive_bytes, passphrase.as_bytes(), iterations)?;
         drop(archive_bytes);
         atomic_write(&destination_file, &envelope)?;
+        drop(envelope);
         let written = fs::read(&destination_file)
             .map_err(|error| format!("read written desktop backup: {error}"))?;
         let decrypted = decrypt_desktop_archive(&written, passphrase.as_bytes())?;
@@ -738,9 +825,8 @@ pub async fn restore_desktop_hot_backup(
     if passphrase.is_empty() {
         return Err("passphrase is required to decrypt desktop hot backup".into());
     }
-    validate_destination(live_data_dir, destination)?;
+    let destination = validate_destination(live_data_dir, destination, VerifyMode::DesktopHost)?;
     let archive_file = archive_file.to_owned();
-    let destination = destination.to_owned();
     let passphrase = passphrase.to_owned();
     tokio::task::spawn_blocking(move || -> Result<RestoreResult, String> {
         let envelope = fs::read(&archive_file)
@@ -768,10 +854,14 @@ fn verify_data_directory_with_verifier(
         return Err("verification target must be an existing absolute directory".into());
     }
     let mut file_count = 0;
-    visit_files(data_directory, &mut |_| {
-        file_count += 1;
-        Ok(())
-    })?;
+    visit_files(
+        data_directory,
+        mode == VerifyMode::HeadlessHost,
+        &mut |_| {
+            file_count += 1;
+            Ok(())
+        },
+    )?;
     if file_count == 0 {
         return Err("verification target is empty".into());
     }
@@ -828,20 +918,13 @@ fn verify_data_directory_with_verifier(
 }
 
 struct BuiltArchive {
-    _staging: tempfile::TempDir,
-    archive_path: PathBuf,
+    archive_bytes: Vec<u8>,
     manifest_bytes: Vec<u8>,
     manifest: BackupManifest,
     database_count: usize,
 }
 
-impl BuiltArchive {
-    fn read_archive_bytes(&self) -> Result<Vec<u8>, String> {
-        fs::read(&self.archive_path)
-            .map_err(|error| format!("read staged backup archive: {error}"))
-    }
-}
-
+#[cfg(test)]
 fn build_archive_with_verifier(
     data_dir: &Path,
     backup_id: &str,
@@ -860,6 +943,26 @@ fn build_archive_with_roots(
     mode: VerifyMode,
     verifier: &BrainVerifier,
 ) -> Result<BuiltArchive, String> {
+    build_archive_with_roots_and_hook(
+        data_dir,
+        extra_roots,
+        backup_id,
+        key_version,
+        mode,
+        verifier,
+        || {},
+    )
+}
+
+fn build_archive_with_roots_and_hook<H: FnOnce()>(
+    data_dir: &Path,
+    extra_roots: &[(String, PathBuf)],
+    backup_id: &str,
+    key_version: &str,
+    mode: VerifyMode,
+    verifier: &BrainVerifier,
+    on_snapshot_complete: H,
+) -> Result<BuiltArchive, String> {
     let staging = tempfile::tempdir().map_err(|error| format!("create backup staging: {error}"))?;
     let staged_data = staging.path().join("data");
     fs::create_dir(&staged_data).map_err(|error| format!("create staged data: {error}"))?;
@@ -868,22 +971,25 @@ fn build_archive_with_roots(
     // includes every snapshot reference, even as ordinary writes continue.
     // The lease prevents GC from deleting a snapshot reference dropped later.
     let brain_fences = snapshot_brain_databases(data_dir, &staged_data)?;
-    copy_consistent_tree(data_dir, data_dir, &staged_data)?;
+    copy_consistent_tree(data_dir, data_dir, &staged_data, mode)?;
     for (prefix, root) in extra_roots {
         let extra_dest = staged_data.join(prefix);
         fs::create_dir_all(&extra_dest)
             .map_err(|error| format!("create staged extra root {prefix}: {error}"))?;
-        copy_consistent_tree(root, root, &extra_dest)?;
+        copy_consistent_tree(root, root, &extra_dest, mode)?;
     }
     brain_fences.verify_accounts(data_dir)?;
     drop(brain_fences);
+    // The staged copy is now self-contained and consistent; release online
+    // write-pause barriers before verification, compression, encryption, and S3 I/O (P06).
+    on_snapshot_complete();
     let verification = verify_data_directory_with_verifier(&staged_data, mode, verifier)?;
     let database_count = verification
         .checks
         .iter()
         .filter(|check| check.contains("SQLite header + integrity_check"))
         .count();
-    let mut files = manifest_files(&staged_data)?;
+    let mut files = manifest_files(&staged_data, false)?;
     files.sort_by(|left, right| left.path.cmp(&right.path));
     let manifest = BackupManifest {
         schema: BACKUP_SCHEMA,
@@ -898,36 +1004,33 @@ fn build_archive_with_roots(
     let manifest_path = staging.path().join("manifest.json");
     fs::write(&manifest_path, &manifest_bytes)
         .map_err(|error| format!("write manifest: {error}"))?;
-    let archive_path = staging.path().join("archive.tar.gz");
-    {
-        let archive_file = File::create(&archive_path)
-            .map_err(|error| format!("create staged archive: {error}"))?;
-        let encoder = GzEncoder::new(BufWriter::new(archive_file), Compression::default());
-        let mut tar = Builder::new(encoder);
-        tar.append_path_with_name(&manifest_path, "manifest.json")
-            .map_err(|error| format!("archive manifest: {error}"))?;
-        tar.append_dir_all("data", &staged_data)
-            .map_err(|error| format!("archive data: {error}"))?;
-        let encoder = tar
-            .into_inner()
-            .map_err(|error| format!("finish tar: {error}"))?;
-        let mut writer = encoder
-            .finish()
-            .map_err(|error| format!("finish gzip: {error}"))?;
-        writer
-            .flush()
-            .map_err(|error| format!("flush staged archive: {error}"))?;
-    }
+    // Encryption consumes an in-memory archive. Release the consistent
+    // snapshot before the verifier unpacks a second copy of the data.
+    let encoder = GzEncoder::new(Vec::new(), Compression::default());
+    let mut tar = Builder::new(encoder);
+    tar.append_path_with_name(&manifest_path, "manifest.json")
+        .map_err(|error| format!("archive manifest: {error}"))?;
+    tar.append_dir_all("data", &staged_data)
+        .map_err(|error| format!("archive data: {error}"))?;
+    let archive_bytes = tar
+        .into_inner()
+        .map_err(|error| format!("finish tar: {error}"))?
+        .finish()
+        .map_err(|error| format!("finish gzip: {error}"))?;
     Ok(BuiltArchive {
-        _staging: staging,
-        archive_path,
+        archive_bytes,
         manifest_bytes,
         manifest,
         database_count,
     })
 }
 
-fn copy_consistent_tree(root: &Path, current: &Path, destination: &Path) -> Result<(), String> {
+fn copy_consistent_tree(
+    root: &Path,
+    current: &Path,
+    destination: &Path,
+    mode: VerifyMode,
+) -> Result<(), String> {
     for entry in fs::read_dir(current).map_err(|error| format!("read data directory: {error}"))? {
         let entry = entry.map_err(|error| format!("read data entry: {error}"))?;
         let source = entry.path();
@@ -951,8 +1054,12 @@ fn copy_consistent_tree(root: &Path, current: &Path, destination: &Path) -> Resu
             .map_err(|error| format!("inspect data entry: {error}"))?;
         let target = destination.join(relative);
         if metadata.is_dir() {
+            // Filesystem recovery metadata belongs to the volume, not the Host.
+            if mode == VerifyMode::HeadlessHost && relative == Path::new("lost+found") {
+                continue;
+            }
             fs::create_dir_all(&target).map_err(|error| format!("stage directory: {error}"))?;
-            copy_consistent_tree(root, &source, destination)?;
+            copy_consistent_tree(root, &source, destination, mode)?;
         } else if metadata.is_file() {
             if is_sqlite_sidecar(&source)
                 || is_writer_lease(&source)
@@ -1119,20 +1226,10 @@ fn brain_roots(root: &Path) -> Result<Vec<PathBuf>, String> {
             {
                 continue;
             }
-            let brain = account.path();
-            let mut initialized = false;
-            for file in fs::read_dir(&brain)
-                .map_err(|error| format!("read brain account store: {error}"))?
-            {
-                let file = file.map_err(|error| format!("read brain account file: {error}"))?;
-                if !is_writer_lease(&file.path()) && !is_sqlite_sidecar(&file.path()) {
-                    initialized = true;
-                }
-            }
-            // Startup may have created only a directory and kernel leases.
-            if initialized {
-                roots.push(brain);
-            }
+            // Every account directory under `serve/durability/<account>` must be
+            // verified — even if its `sqlite/` directory was deleted leaving only
+            // an empty directory or writer lease files (H03).
+            roots.push(account.path());
         }
     }
     roots.sort();
@@ -1188,6 +1285,13 @@ fn snapshot_brain_databases(root: &Path, destination: &Path) -> Result<BrainCopy
         _ledgers: Vec::new(),
     };
     for brain in &leases.accounts {
+        let source = brain.join("sqlite/store.sqlite");
+        if !source.is_file() {
+            return Err(format!(
+                "missing expected brain database: {}",
+                source.display()
+            ));
+        }
         // This is the exact writer-lock.ts kernel-lock protocol. The backup
         // lease keeps binary GC from deleting a side file the SQLite snapshot
         // references; SQLite writers use a different lease and remain online.
@@ -1207,17 +1311,14 @@ fn snapshot_brain_databases(root: &Path, destination: &Path) -> Result<BrainCopy
                 )
             })?;
         leases._ledgers.push(lease);
-        let source = brain.join("sqlite/store.sqlite");
-        if source.exists() {
-            let target = destination.join(
-                source
-                    .strip_prefix(root)
-                    .map_err(|_| "brain path escaped backup root")?,
-            );
-            fs::create_dir_all(target.parent().ok_or("brain snapshot has no parent")?)
-                .map_err(|error| format!("create brain snapshot directory: {error}"))?;
-            sqlite_online_copy(&source, &target)?;
-        }
+        let target = destination.join(
+            source
+                .strip_prefix(root)
+                .map_err(|_| "brain path escaped backup root")?,
+        );
+        fs::create_dir_all(target.parent().ok_or("brain snapshot has no parent")?)
+            .map_err(|error| format!("create brain snapshot directory: {error}"))?;
+        sqlite_online_copy(&source, &target)?;
     }
     Ok(leases)
 }
@@ -1234,7 +1335,7 @@ fn is_writer_lease(path: &Path) -> bool {
 fn sqlite_integrity_smoke(root: &Path, mode: VerifyMode) -> Result<Vec<String>, String> {
     let mut databases = expected_databases(root, mode)?;
     let mut checks = Vec::new();
-    visit_files(root, &mut |path| {
+    visit_files(root, mode == VerifyMode::HeadlessHost, &mut |path| {
         if !databases.iter().any(|known| known == path)
             && !is_writer_lease(path)
             && !is_sqlite_sidecar(path)
@@ -1327,16 +1428,7 @@ fn verify_decrypted_archive(
 ) -> Result<(), String> {
     let staging = tempfile::tempdir()
         .map_err(|error| format!("create backup verification staging: {error}"))?;
-    let archive_file = staging.path().join("verify.tar.gz");
-    fs::write(&archive_file, archive_bytes)
-        .map_err(|error| format!("stage archive for verification: {error}"))?;
-    let reader = BufReader::new(
-        File::open(&archive_file)
-            .map_err(|error| format!("open verification archive: {error}"))?,
-    );
-    Archive::new(GzDecoder::new(reader))
-        .unpack(staging.path())
-        .map_err(|error| format!("unpack backup for verification: {error}"))?;
+    unpack_backup(archive_bytes, staging.path())?;
     let manifest_bytes = fs::read(staging.path().join("manifest.json"))
         .map_err(|error| format!("read verification manifest: {error}"))?;
     if hex::encode(Sha256::digest(&manifest_bytes)) != manifest_hash {
@@ -1351,7 +1443,7 @@ fn verify_decrypted_archive(
         return Err("backup envelope key version does not match the manifest".into());
     }
     let data = staging.path().join("data");
-    verify_manifest(&data, &manifest)?;
+    verify_manifest(&data, &manifest, false)?;
     verify_data_directory_with_verifier(&data, mode, verifier)?;
     Ok(())
 }
@@ -1374,9 +1466,9 @@ fn sha256_file(path: &Path) -> Result<(String, u64), String> {
     Ok((hex::encode(hasher.finalize()), total))
 }
 
-fn manifest_files(root: &Path) -> Result<Vec<ManifestFile>, String> {
+fn manifest_files(root: &Path, skip_volume_metadata: bool) -> Result<Vec<ManifestFile>, String> {
     let mut files = Vec::new();
-    visit_files(root, &mut |path| {
+    visit_files(root, skip_volume_metadata, &mut |path| {
         let relative = path
             .strip_prefix(root)
             .map_err(|_| "manifest path escaped staging root".to_string())?;
@@ -1395,8 +1487,12 @@ fn manifest_files(root: &Path) -> Result<Vec<ManifestFile>, String> {
     Ok(files)
 }
 
-fn verify_manifest(root: &Path, manifest: &BackupManifest) -> Result<(), String> {
-    let mut actual = manifest_files(root)?;
+fn verify_manifest(
+    root: &Path,
+    manifest: &BackupManifest,
+    skip_volume_metadata: bool,
+) -> Result<(), String> {
+    let mut actual = manifest_files(root, skip_volume_metadata)?;
     actual.sort_by(|left, right| left.path.cmp(&right.path));
     let mut expected = manifest.files.clone();
     expected.sort_by(|left, right| left.path.cmp(&right.path));
@@ -1408,6 +1504,7 @@ fn verify_manifest(root: &Path, manifest: &BackupManifest) -> Result<(), String>
 
 fn visit_files(
     root: &Path,
+    skip_volume_metadata: bool,
     visitor: &mut impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     for entry in fs::read_dir(root).map_err(|error| format!("read directory: {error}"))? {
@@ -1416,7 +1513,10 @@ fn visit_files(
             .file_type()
             .map_err(|error| format!("inspect directory entry: {error}"))?;
         if file_type.is_dir() {
-            visit_files(&entry.path(), visitor)?;
+            if skip_volume_metadata && entry.file_name() == "lost+found" {
+                continue;
+            }
+            visit_files(&entry.path(), false, visitor)?;
         } else if file_type.is_file() {
             visitor(&entry.path())?;
         }
@@ -1477,9 +1577,10 @@ fn envelope_key_version(envelope: &[u8]) -> Result<String, String> {
     let version = envelope
         .get(offset + 2..end)
         .ok_or_else(|| "backup envelope key version is truncated".to_string())?;
-    std::str::from_utf8(version)
-        .map(str::to_owned)
-        .map_err(|_| "backup envelope key version is not UTF-8".to_string())
+    let version = std::str::from_utf8(version)
+        .map_err(|_| "backup envelope key version is not UTF-8".to_string())?;
+    validate_identifier(version)?;
+    Ok(version.to_owned())
 }
 
 fn decrypt_archive(envelope: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
@@ -1603,22 +1704,64 @@ async fn load_backup_key(version: &str) -> Result<[u8; 32], String> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temporary = path.with_extension("cgbk.tmp");
-    let mut file = File::create(&temporary).map_err(|error| format!("create backup: {error}"))?;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
+    let parent = path
+        .parent()
+        .ok_or_else(|| "backup path has no parent directory".to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("create backup: {error}"))?;
+    temp.as_file_mut()
+        .write_all(bytes)
+        .and_then(|_| temp.as_file().sync_all())
         .map_err(|error| format!("persist backup: {error}"))?;
-    fs::rename(temporary, path).map_err(|error| format!("publish backup: {error}"))
+    temp.persist(path)
+        .map(|_| ())
+        .map_err(|error| format!("publish backup: {}", error.error))
 }
 
-fn validate_destination(data_dir: &Path, destination: &Path) -> Result<(), String> {
+/// Resolve aliases through the nearest existing ancestor, even if the output
+/// does not exist yet. Never interpret parent segments after a missing path.
+fn resolved_target(path: &Path) -> Result<PathBuf, String> {
+    if path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err("backup paths cannot contain parent segments".into());
+    }
+    let absolute = std::path::absolute(path).map_err(|e| format!("resolve backup path: {e}"))?;
+    for ancestor in absolute.ancestors() {
+        match ancestor.symlink_metadata() {
+            Ok(_) => {
+                let root = ancestor
+                    .canonicalize()
+                    .map_err(|e| format!("resolve backup ancestor: {e}"))?;
+                let tail = absolute.strip_prefix(ancestor).map_err(|e| e.to_string())?;
+                return Ok(if tail.as_os_str().is_empty() {
+                    root
+                } else {
+                    root.join(tail)
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("inspect backup ancestor: {e}")),
+        }
+    }
+    Err("backup path has no existing ancestor".into())
+}
+
+fn validate_destination(
+    data_dir: &Path,
+    destination: &Path,
+    mode: VerifyMode,
+) -> Result<PathBuf, String> {
     if !destination.is_absolute() || destination.parent().is_none() || destination == Path::new("/")
     {
         return Err("restore destination must be a non-root absolute path".into());
     }
-    if destination == data_dir
-        || destination.starts_with(data_dir)
-        || data_dir.starts_with(destination)
+    let live = resolved_target(data_dir)?;
+    let destination = resolved_target(destination)?;
+    if destination.parent().is_none()
+        || destination.starts_with(&live)
+        || live.starts_with(&destination)
     {
         return Err("restore destination must be separate from the live data directory".into());
     }
@@ -1628,18 +1771,23 @@ fn validate_destination(data_dir: &Path, destination: &Path) -> Result<(), Strin
                 "restore destination must be a new directory or empty mounted volume".into(),
             );
         }
-        let mut entries = fs::read_dir(destination)
+        let entries = fs::read_dir(&destination)
             .map_err(|error| format!("inspect restore destination: {error}"))?;
-        if entries
-            .next()
-            .transpose()
-            .map_err(|error| error.to_string())?
-            .is_some()
-        {
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if matches!(mode, VerifyMode::HeadlessHost)
+                && entry.file_name() == "lost+found"
+                && entry
+                    .file_type()
+                    .map_err(|error| error.to_string())?
+                    .is_dir()
+            {
+                continue;
+            }
             return Err("restore destination is not empty; in-place restore is forbidden".into());
         }
     }
-    Ok(())
+    Ok(destination)
 }
 
 /// Move the verified tree's top-level entries into an existing destination
@@ -1966,8 +2114,9 @@ mod tests {
         Connection::open(brain.join("sqlite/store.sqlite"))
             .unwrap()
             .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE rows(value TEXT);
+                CREATE TABLE durability_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE durability_schema(database TEXT PRIMARY KEY, version INTEGER, tables TEXT);
-                CREATE TABLE durability_rows(database TEXT, table_name TEXT, row_key TEXT, value TEXT);")
+                CREATE TABLE durability_rows_codec1(database TEXT, table_name TEXT, row_key TEXT, value TEXT, value_codec INTEGER);")
             .unwrap();
         brain
     }
@@ -2010,7 +2159,7 @@ mod tests {
                 let opaque_ref = hex::encode(Sha256::digest(&opaque));
                 fs::write(brain.join("binary").join(&opaque_ref), &opaque).unwrap();
                 let built = build_archive(source.path(), "sqlite-attachment", "v1").unwrap();
-                let archive_bytes = built.read_archive_bytes().unwrap();
+                let archive_bytes = built.archive_bytes;
                 let staged = tempfile::tempdir().unwrap();
                 Archive::new(GzDecoder::new(archive_bytes.as_slice())).unpack(staged.path()).unwrap();
                 let staged_data = staged.path().join("data");
@@ -2065,6 +2214,30 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn the_archive_does_not_keep_the_staged_tree_alive() {
+        let source = tempfile::tempdir().unwrap();
+        seed_host(source.path());
+        seed_brain(source.path());
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let seen = paths.clone();
+        let archive = build_archive_with_verifier(
+            source.path(),
+            "verified",
+            "v1",
+            VerifyMode::HeadlessHost,
+            &move |root| {
+                seen.lock().unwrap().push(root.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let paths = paths.lock().unwrap();
+        assert!(!paths.is_empty());
+        assert!(paths.iter().all(|path| !path.exists()));
+        assert!(!archive.manifest.files.is_empty());
     }
 
     #[test]
@@ -2173,13 +2346,22 @@ mod tests {
         assert!(refused.unwrap_err().contains("injected brain fault"));
         assert!(!source.path().join("backups/refused.cgbk").exists());
         let result = create_verified_backup_with_verifier(
-            source.path(), "accepted", "key-v1", &key,
-            |_| async { Ok(None) }, Arc::new(source_brain_verifier),
-        ).await.unwrap();
+            source.path(),
+            "accepted",
+            "key-v1",
+            &key,
+            |_| async { Ok(None) },
+            Arc::new(source_brain_verifier),
+        )
+        .await
+        .unwrap();
         assert!(result.recovery_points[0].verified);
-        let target = destination.path().join("restored");
+        let target = destination.path().canonicalize().unwrap().join("restored");
         assert!(restore_backup_with_verifier(
-            source.path(), "accepted", &target, true,
+            source.path(),
+            "accepted",
+            &target,
+            true,
             Arc::new(|_| Err("injected restore fault".into())),
         ).await.unwrap_err().contains("injected restore fault"));
         assert!(!target.exists());
@@ -2192,7 +2374,7 @@ mod tests {
         restore_backup_with_verifier(source.path(), "accepted", &target, true, verifier).await.unwrap();
         let calls = observed.lock().unwrap();
         assert_eq!(calls.len(), 2);
-        assert!(calls[0].starts_with(destination.path()));
+        assert!(calls[0].starts_with(destination.path().canonicalize().unwrap()));
         assert_eq!(calls[1], target.join("serve/durability/local-account"));
     }
 
@@ -2200,7 +2382,7 @@ mod tests {
     // closed SQLite databases and stable table files, so no online copy is
     // needed. Do not call today's builder or its layout/fence verification.
     fn previous_backup_archive(data: &Path, id: &str) -> Vec<u8> {
-        let mut files = manifest_files(data).unwrap();
+        let mut files = manifest_files(data, false).unwrap();
         files.sort_by(|left, right| left.path.cmp(&right.path));
         let manifest = BackupManifest {
             schema: 1,
@@ -2318,7 +2500,7 @@ mod tests {
                 .unwrap();
         }
         let brain = seed_brain(root.path());
-        let before = manifest_files(root.path()).unwrap();
+        let before = manifest_files(root.path(), false).unwrap();
         let report = verify_data_directory(root.path()).unwrap();
         assert!(report.sqlite_integrity);
         for name in HOST_DATABASES {
@@ -2330,7 +2512,7 @@ mod tests {
             .checks
             .iter()
             .any(|check| check.contains("serve/durability/local-account/sqlite/store.sqlite")));
-        assert_eq!(manifest_files(root.path()).unwrap(), before);
+        assert_eq!(manifest_files(root.path(), false).unwrap(), before);
         let schema: serde_json::Value = serde_json::from_str(include_str!(
             "../../../protocol/companion-response-schemas.json"
         ))
@@ -2396,10 +2578,64 @@ mod tests {
         fs::create_dir_all(root.path().join("serve/durability")).unwrap();
         verify_data_directory(root.path()).unwrap();
         let brain = seed_brain(root.path());
+        // A binary directory marks a used store even if its entire SQLite directory is lost.
+        fs::create_dir(brain.join("binary")).unwrap();
         fs::remove_dir_all(brain.join("sqlite")).unwrap();
         assert!(verify_data_directory(root.path())
             .unwrap_err()
             .contains("missing expected brain database"));
+
+        // Even when an account root loses `sqlite/` completely and only empty dir or
+        // recognized lease files remain, directory verification must still fail closed (H03).
+        fs::remove_dir_all(brain.join("binary")).unwrap();
+        fs::write(brain.join(".sqlite-writer.sqlite"), b"").unwrap();
+        assert!(verify_data_directory(root.path())
+            .unwrap_err()
+            .contains("missing expected brain database"));
+        fs::remove_file(brain.join(".sqlite-writer.sqlite")).unwrap();
+        assert!(verify_data_directory(root.path())
+            .unwrap_err()
+            .contains("missing expected brain database"));
+    }
+
+    #[tokio::test]
+    async fn online_backup_releases_snapshot_hook_before_verification_and_object_store_publish() {
+        let source = tempfile::tempdir().unwrap();
+        seed_host(source.path());
+        seed_brain(source.path());
+        let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let hook_events = Arc::clone(&events);
+        let verify_events = Arc::clone(&events);
+        let publish_events = Arc::clone(&events);
+        let key = [7_u8; 32];
+        let result = create_verified_backup_with_hook(
+            source.path(),
+            "hook-order",
+            "v1",
+            &key,
+            move |envelope| async move {
+                publish_events.lock().unwrap().push("publish");
+                Ok(Some(envelope))
+            },
+            Arc::new(move |root| {
+                verify_events.lock().unwrap().push("verify");
+                source_brain_verifier(root)
+            }),
+            move || {
+                hook_events.lock().unwrap().push("snapshot_complete");
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.recovery_points.len(), 1);
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(
+            recorded.first().copied(),
+            Some("snapshot_complete"),
+            "write-pause release hook must run before verification and publish: {recorded:?}"
+        );
+        assert!(recorded.contains(&"verify"));
+        assert!(recorded.contains(&"publish"));
     }
 
     #[test]
@@ -2415,9 +2651,9 @@ mod tests {
                 .len()
                 > 0
         );
-        let before = manifest_files(root.path()).unwrap();
+        let before = manifest_files(root.path(), false).unwrap();
         assert!(verify_data_directory(root.path()).is_err());
-        assert_eq!(manifest_files(root.path()).unwrap(), before);
+        assert_eq!(manifest_files(root.path(), false).unwrap(), before);
     }
 
     fn brain_gc(brain: &Path) -> Vec<String> {
@@ -2477,7 +2713,13 @@ mod tests {
         fs::write(brain.join("binary").join(&next), b"new bytes").unwrap();
         live.execute("INSERT INTO rows VALUES (?1)", [&next])
             .unwrap();
-        copy_consistent_tree(root.path(), root.path(), destination.path()).unwrap();
+        copy_consistent_tree(
+            root.path(),
+            root.path(),
+            destination.path(),
+            VerifyMode::HeadlessHost,
+        )
+        .unwrap();
         verify_data_directory(destination.path()).unwrap();
         let staged_brain = destination
             .path()
@@ -2539,7 +2781,7 @@ mod tests {
             .all(|file| !file.path.ends_with("-wal")));
 
         let key = [7_u8; 32];
-        let built_bytes = built.read_archive_bytes().unwrap();
+        let built_bytes = built.archive_bytes;
         let envelope = encrypt_archive(&built_bytes, &key, "key-v1").unwrap();
         assert_eq!(envelope_key_version(&envelope).unwrap(), "key-v1");
         assert_eq!(decrypt_archive(&envelope, &key).unwrap(), built_bytes);
@@ -2567,12 +2809,18 @@ mod tests {
         seed_host(source.path());
         fs::write(source.path().join("config.json"), b"{\"ok\":true}").unwrap();
         let built = build_archive(source.path(), "backup-1", "key-v1").unwrap();
-        let bytes = built.read_archive_bytes().unwrap();
+        let bytes = built.archive_bytes;
 
         let root = tempfile::tempdir().unwrap();
         let volume = root.path().join("restore");
         fs::create_dir(&volume).unwrap();
         fs::create_dir(volume.join("lost+found")).unwrap();
+        validate_destination(source.path(), &volume, VerifyMode::HeadlessHost).unwrap();
+        assert!(validate_destination(source.path(), &volume, VerifyMode::DesktopHost).is_err());
+        fs::write(volume.join("lost+found/system-entry"), b"preserved").unwrap();
+        fs::write(volume.join("existing"), b"data").unwrap();
+        assert!(validate_destination(source.path(), &volume, VerifyMode::HeadlessHost).is_err());
+        fs::remove_file(volume.join("existing")).unwrap();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
         let parent_is_read_only = fs::write(root.path().join("probe"), b"x").is_err();
         let restored = restore_decrypted_archive(
@@ -2625,8 +2873,12 @@ mod tests {
         fs::write(source.path().join("config.json"), b"{}").unwrap();
         let built = build_archive(source.path(), "private-evidence", "key-v1").unwrap();
         assert_eq!(built.manifest.files.len(), 4);
-        assert!(built.manifest.files.iter().any(|file| file.path == "config.json"));
-        let built_bytes = built.read_archive_bytes().unwrap();
+        assert!(built
+            .manifest
+            .files
+            .iter()
+            .any(|file| file.path == "config.json"));
+        let built_bytes = built.archive_bytes;
         let decoder = flate2::read::GzDecoder::new(built_bytes.as_slice());
         let mut archive = tar::Archive::new(decoder);
         for entry in archive.entries().unwrap() {
@@ -2659,12 +2911,68 @@ mod tests {
     }
 
     #[test]
+    fn audit_backup_rejects_link_entries_before_extracting_them() {
+        let mut archive = Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o600);
+        archive
+            .append_link(&mut header, "data/link", "other")
+            .unwrap();
+        let bytes = archive.into_inner().unwrap().finish().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(unpack_backup(&bytes, dir.path())
+            .unwrap_err()
+            .contains("regular files"));
+        assert!(dir.path().join("data/link").symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn audit_backup_version_must_be_an_identifier() {
+        for invalid in ["", ".", "..", "bad/name", "bad:name"] {
+            let raw = encrypt_archive(b"test", &[0; 32], invalid).unwrap();
+            assert!(envelope_key_version(&raw).is_err());
+        }
+    }
+
+    #[test]
+    fn audit_new_restore_target_resolves_existing_ancestors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let live = tmp.path().join("live");
+        let out = tmp.path().join("out");
+        fs::create_dir(&live).unwrap();
+        fs::create_dir(&out).unwrap();
+        assert!(
+            validate_destination(&live, &out.join("../live/new"), VerifyMode::HeadlessHost)
+                .is_err()
+        );
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("alias");
+            std::os::unix::fs::symlink(&live, &link).unwrap();
+            assert!(
+                validate_destination(&live, &link.join("new"), VerifyMode::HeadlessHost).is_err()
+            );
+        }
+    }
+
+    #[test]
     fn restore_never_targets_live_or_parent_directories() {
         let root = Path::new("/srv/cognia");
-        assert!(validate_destination(root, Path::new("/srv/cognia")).is_err());
-        assert!(validate_destination(root, Path::new("/srv")).is_err());
-        assert!(validate_destination(root, Path::new("/srv/cognia/restore")).is_err());
-        assert!(validate_destination(root, Path::new("relative")).is_err());
+        assert!(
+            validate_destination(root, Path::new("/srv/cognia"), VerifyMode::HeadlessHost).is_err()
+        );
+        assert!(validate_destination(root, Path::new("/srv"), VerifyMode::HeadlessHost).is_err());
+        assert!(validate_destination(
+            root,
+            Path::new("/srv/cognia/restore"),
+            VerifyMode::HeadlessHost
+        )
+        .is_err());
+        assert!(
+            validate_destination(root, Path::new("relative"), VerifyMode::HeadlessHost).is_err()
+        );
     }
 
     #[test]
@@ -2770,10 +3078,28 @@ mod tests {
         std::env::remove_var("COGNIA_S3_ENDPOINT");
         std::env::remove_var("COGNIA_REQUIRE_OBJECT_BACKUP");
 
+        fs::create_dir(source.path().join("lost+found")).unwrap();
+        fs::write(source.path().join("lost+found/private"), b"system metadata").unwrap();
         let backup = create_backup(source.path(), "recovery-1").await.unwrap();
         assert_eq!(backup.recovery_points.len(), 1);
         assert_eq!(backup.recovery_points[0].kind, "local");
         assert!(backup.recovery_points[0].verified);
+        let volume = destination_parent.path().join("new-volume");
+        fs::create_dir_all(volume.join("lost+found")).unwrap();
+        fs::write(volume.join("lost+found/existing"), b"retained").unwrap();
+        super::restore_backup(source.path(), "recovery-1", &volume, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(volume.join("lost+found/existing")).unwrap(),
+            b"retained"
+        );
+        assert!(!volume.join("lost+found/private").exists());
+        assert!(
+            super::restore_backup(source.path(), "recovery-1", &volume, true)
+                .await
+                .is_err()
+        );
         let destination = destination_parent.path().join("restored-data");
         let restored = restore_backup(source.path(), "recovery-1", &destination, true)
             .await

@@ -313,26 +313,55 @@ impl WriteGate for LiveWriteGate {
 }
 
 /// What a trial reads about its own health.
+#[async_trait]
 pub trait TrialHealth: Send + Sync {
-    fn signal(&self, baseline_failed_required: &[String]) -> TrialSignal;
+    async fn signal(&self, baseline_failed_required: &[String]) -> TrialSignal;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrialSignal {
-    /// The brain is connected and accepted.
+    /// The brain and critical Host services are connected and ready.
     Healthy,
     /// The server refused its brain: the swap left them from different builds.
     Refused(String),
     Waiting,
 }
 
-/// The bridge's view of the brain.
+/// The bridge + critical Host readiness view (`/readyz` parity for H05).
 pub struct LiveTrialHealth;
 
+async fn headless_services_ready() -> bool {
+    if crate::command_manifest::headless_contract().is_err() {
+        return false;
+    }
+    let person_fleet_ready = crate::deployment::deployment_mode()
+        != crate::deployment::DeploymentMode::MultiTenant
+        || crate::person_partition::fleet().is_some();
+    if !person_fleet_ready {
+        return false;
+    }
+    if let Some(services) = crate::runtime::headless() {
+        let storage_ready = crate::data_plane::headless_store().is_some();
+        let sidecar_ready = services.sidecar_ready().await;
+        let gateway_required = services.gateway_enabled()
+            || std::env::var("COGNIA_GATEWAY")
+                .is_ok_and(|value| value == "1" || value == "true");
+        let gateway_ready = !gateway_required || services.gateway_running();
+        if !(storage_ready && sidecar_ready && gateway_ready) {
+            return false;
+        }
+    }
+    true
+}
+
+#[async_trait]
 impl TrialHealth for LiveTrialHealth {
-    fn signal(&self, baseline_failed_required: &[String]) -> TrialSignal {
+    async fn signal(&self, baseline_failed_required: &[String]) -> TrialSignal {
         if let Some(refusal) = crate::ws_bridge::brain_refusal() {
             return TrialSignal::Refused(refusal.reason);
+        }
+        if !headless_services_ready().await {
+            return TrialSignal::Waiting;
         }
         if crate::ws_bridge::bridge_ready()
             && trial_runtimes_ready(
@@ -1269,7 +1298,9 @@ impl HostUpdater {
         self.inner.lock().trial = Some(pending.clone());
         let mut healthy_since: Option<i64> = None;
         let outcome = loop {
-            let signal = health.signal(&pending.baseline_failed_required_runtimes);
+            let signal = health
+                .signal(&pending.baseline_failed_required_runtimes)
+                .await;
             let now = self.now();
             match signal {
                 TrialSignal::Refused(reason) => {
@@ -1507,8 +1538,9 @@ mod tests {
 
     struct FixedHealth(TrialSignal);
 
+    #[async_trait]
     impl TrialHealth for FixedHealth {
-        fn signal(&self, _: &[String]) -> TrialSignal {
+        async fn signal(&self, _: &[String]) -> TrialSignal {
             self.0.clone()
         }
     }
@@ -1893,8 +1925,9 @@ mod tests {
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     }
 
+    #[async_trait]
     impl TrialHealth for HealthyFrom {
-        fn signal(&self, _: &[String]) -> TrialSignal {
+        async fn signal(&self, _: &[String]) -> TrialSignal {
             if (self.clock)() >= self.at_ms {
                 TrialSignal::Healthy
             } else {
@@ -1987,8 +2020,9 @@ mod tests {
 
     struct RuntimeHealthSequence(Mutex<Vec<crate::ws_bridge::BrainRuntimeHealth>>);
 
+    #[async_trait]
     impl TrialHealth for RuntimeHealthSequence {
-        fn signal(&self, baseline: &[String]) -> TrialSignal {
+        async fn signal(&self, baseline: &[String]) -> TrialSignal {
             let mut remaining = self.0.lock();
             let health = if remaining.len() > 1 {
                 remaining.remove(0)
@@ -2001,6 +2035,28 @@ mod tests {
                 TrialSignal::Waiting
             }
         }
+    }
+
+    #[tokio::test]
+    async fn live_trial_health_waits_when_headless_sidecar_or_storage_is_not_ready() {
+        let _guard = crate::ws_bridge::test_support::lock_slot();
+        struct RestoreHeadless(Option<Arc<dyn crate::runtime::HeadlessRuntime>>);
+        impl Drop for RestoreHeadless {
+            fn drop(&mut self) {
+                if let Some(prev) = self.0.take() {
+                    let _ = crate::runtime::HEADLESS.set(prev);
+                } else {
+                    let _ = crate::runtime::HEADLESS.clear();
+                }
+            }
+        }
+        // FakeHeadless reports `sidecar_ready() == false` (and no headless store installed),
+        // so `headless_services_ready()` must return false instead of letting a trial commit (H05).
+        let _restore = RestoreHeadless(crate::runtime::HEADLESS.try_get());
+        let fake = Arc::new(crate::runtime::test_support::FakeHeadless::default());
+        let _ = crate::runtime::HEADLESS.set(fake as Arc<dyn crate::runtime::HeadlessRuntime>);
+        assert!(!super::headless_services_ready().await);
+        assert_eq!(super::LiveTrialHealth.signal(&[]).await, TrialSignal::Waiting);
     }
 
     #[tokio::test(start_paused = true)]

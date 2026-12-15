@@ -304,58 +304,18 @@ pub(crate) fn release_device_authority_if_disconnected(
     super::host_consent::forget_device(device_id);
 }
 
-/// Person brains cannot recover process output from an application resync.
-enum SocketEventReceiver {
-    Broadcast(tokio::sync::broadcast::Receiver<EventFrame>),
-    Person(tokio::sync::mpsc::UnboundedReceiver<EventFrame>),
-}
-
-impl SocketEventReceiver {
-    async fn recv(&mut self) -> Result<EventFrame, tokio::sync::broadcast::error::RecvError> {
-        match self {
-            Self::Broadcast(receiver) => receiver.recv().await,
-            Self::Person(receiver) => receiver
-                .recv()
-                .await
-                .ok_or(tokio::sync::broadcast::error::RecvError::Closed),
-        }
-    }
-}
-
 fn subscribe_socket_events(
     bus: &super::event_bus::EventBus,
     since: Option<u64>,
     now_ms: i64,
     person_account: Option<&str>,
-) -> SubscribeResult<SocketEventReceiver> {
-    if let Some(account) = person_account {
-        match bus.subscribe_person(since, now_ms, account) {
-            SubscribeResult::Ok {
-                receiver,
-                replay,
-                replay_cursor,
-            } => SubscribeResult::Ok {
-                receiver: SocketEventReceiver::Person(receiver),
-                replay,
-                replay_cursor,
-            },
-            SubscribeResult::ResyncRequired => SubscribeResult::ResyncRequired,
-        }
-    } else {
-        match bus.subscribe(since, now_ms) {
-            SubscribeResult::Ok {
-                receiver,
-                replay,
-                replay_cursor,
-            } => SubscribeResult::Ok {
-                receiver: SocketEventReceiver::Broadcast(receiver),
-                replay,
-                replay_cursor,
-            },
-            SubscribeResult::ResyncRequired => SubscribeResult::ResyncRequired,
-        }
+) -> SubscribeResult {
+    match person_account {
+        Some(account) => bus.subscribe_person(since, now_ms, account),
+        None => bus.subscribe(since, now_ms),
     }
 }
+
 /// Drive the WebSocket connection for one client.
 #[allow(clippy::too_many_arguments)]
 async fn handle_socket(
@@ -390,6 +350,14 @@ async fn handle_socket(
     // Subscribed before standing is first decided, so a revocation during
     // that lookup still reaches this socket.
     let mut closures = super::standing::authority().closures();
+    if ws_device_revoked(&state, scope, tenant_id.as_deref(), &device_id) {
+        let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "device revoked".into(),
+            })))
+            .await;
+        return;
+    }
     let mut audience = match &audience_principal {
         Some(principal) => match super::host_surface_gate::events_audience(principal).await {
             Ok(audience) => audience,
@@ -429,7 +397,7 @@ async fn handle_socket(
                 "domains": ["*"],
             }))
             .unwrap_or_else(|_| r#"{"type":"resync_required"}"#.to_owned());
-            let _ = socket.send(Message::Text(msg.into())).await;
+            let _ = send_ws_message(&mut socket, Message::Text(msg.into())).await;
             return;
         }
     };
@@ -455,8 +423,7 @@ async fn handle_socket(
     // Explicit replay/live boundary. `onopen` only proves that the transport
     // upgraded; clients become ready after this marker and an authoritative
     // sync. Older clients safely ignore the unknown control frame.
-    if socket
-        .send(Message::Text(stream_ready_text(replay_cursor).into()))
+    if send_ws_message(&mut socket, Message::Text(stream_ready_text(replay_cursor).into()))
         .await
         .is_err()
     {
@@ -474,7 +441,10 @@ async fn handle_socket(
     let mut batcher = EventBatcher::new();
     // A burst past the broadcast channel refills from the replay buffer
     // instead of ending this socket (`LagRecovery`).
-    let mut recovery = super::event_bus::LagRecovery::new(replay_cursor);
+    let mut recovery = match &person_generation {
+        Some((account, _)) => super::event_bus::LagRecovery::for_person(replay_cursor, account),
+        None => super::event_bus::LagRecovery::new(replay_cursor),
+    };
 
     loop {
         if !person_live() { return; }
@@ -484,18 +454,23 @@ async fn handle_socket(
                     Ok(closure) => closure.closes(&device_id, socket_person.as_ref())
                         || closure.closes_origin(origin.as_deref()),
                     // Missed closures: decide this socket's standing now.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => match &audience_principal {
-                        Some(principal) => match super::host_surface_gate::events_audience(principal).await {
-                            Ok(next) => { audience = next; false }
-                            Err(problem) => problem.status < 500,
-                        },
-                        None => false,
-                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if ws_device_revoked(&state, scope, tenant_id.as_deref(), &device_id) {
+                            true
+                        } else {
+                            match &audience_principal {
+                                Some(principal) => match super::host_surface_gate::events_audience(principal).await {
+                                    Ok(next) => { audience = next; false }
+                                    Err(problem) => problem.status < 500,
+                                },
+                                None => false,
+                            }
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
                 };
                 if close {
-                    let _ = socket
-                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                    let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
                             code: 1008,
                             reason: "standing changed".into(),
                         })))
@@ -506,6 +481,14 @@ async fn handle_socket(
 
             // Batch window expired — flush what accumulated.
             _ = batch_window(batcher.deadline()) => {
+                if ws_device_revoked(&state, scope, tenant_id.as_deref(), &device_id) {
+                    let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
+                            code: 1008,
+                            reason: "device revoked".into(),
+                        })))
+                        .await;
+                    return;
+                }
                 if let Some(batch) = batcher.take_due(Instant::now()) {
                     if !send_ws_batch(&mut socket, &batch, "live").await {
                         return;
@@ -549,8 +532,7 @@ async fn handle_socket(
                                 } else {
                                     "device revoked"
                                 };
-                                let _ = socket
-                                    .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                                let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
                                         code: 1008,
                                         reason: reason.into(),
                                     })))
@@ -570,6 +552,14 @@ async fn handle_socket(
                         if !audience.allows(&frame) || !subscription.allows(&frame.event_type) {
                             continue;
                         }
+                        if ws_device_revoked(&state, scope, tenant_id.as_deref(), &device_id) {
+                            let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
+                                    code: 1008,
+                                    reason: "device revoked".into(),
+                                })))
+                                .await;
+                            return;
+                        }
                         for batch in batcher.push(frame, Instant::now()) {
                             if !send_ws_batch(&mut socket, &batch, "live").await {
                                 return;
@@ -584,7 +574,13 @@ async fn handle_socket(
                         // lost with the socket — deliver them, then let the client
                         // resync from a later cursor.
                         if let Some(batch) = batcher.drain() {
-                            let _ = send_ws_batch(&mut socket, &batch, "live").await;
+                            if !send_ws_batch(&mut socket, &batch, "live").await { return; }
+                        }
+                        if person_generation.is_some() {
+                            let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
+                                code: 1013,
+                                reason: "person event replay window exceeded".into(),
+                            }))).await;
                         }
                         return;
                     }
@@ -606,6 +602,14 @@ async fn handle_socket(
                         if let Some(reply) =
                             apply_subscribe_frame(&text, &mut subscription)
                         {
+                            if ws_device_revoked(&state, scope, tenant_id.as_deref(), &device_id) {
+                                let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
+                                        code: 1008,
+                                        reason: "device revoked".into(),
+                                    })))
+                                    .await;
+                                return;
+                            }
                             // Control frames flush pending batches first so the
                             // stream the client sees stays ordered.
                             if let Some(batch) = batcher.drain() {
@@ -613,7 +617,7 @@ async fn handle_socket(
                                     return;
                                 }
                             }
-                            if socket.send(Message::Text(reply.into())).await.is_err() {
+                            if send_ws_message(&mut socket, Message::Text(reply.into())).await.is_err() {
                                 return;
                             }
                         }
@@ -622,7 +626,7 @@ async fn handle_socket(
                         last_client_activity = Instant::now();
                         // axum handles RFC 6455 binary ping/pong transparently, but
                         // let's explicitly respond just in case the client is strict.
-                        let _ = socket.send(Message::Pong(data)).await;
+                        if send_ws_message(&mut socket, Message::Pong(data)).await.is_err() { return; }
                     }
                     Some(Ok(Message::Pong(_))) => {
                         last_client_activity = Instant::now();
@@ -648,6 +652,14 @@ async fn handle_socket(
                     log::debug!("companion-api ws: idle timeout, closing connection");
                     return;
                 }
+                if ws_device_revoked(&state, scope, tenant_id.as_deref(), &device_id) {
+                    let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
+                            code: 1008,
+                            reason: "device revoked".into(),
+                        })))
+                        .await;
+                    return;
+                }
                 // Standing moves: a promotion widens the stream, a demotion
                 // narrows it, a departure ends it. While the authority cannot
                 // say (a 5xx), the stream keeps the audience it had.
@@ -655,8 +667,7 @@ async fn handle_socket(
                     match super::host_surface_gate::events_audience(principal).await {
                         Ok(next) => audience = next,
                         Err(problem) if problem.status < 500 => {
-                            let _ = socket
-                                .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                            let _ = send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
                                     code: 1008,
                                     reason: "standing changed".into(),
                                 })))
@@ -674,12 +685,43 @@ async fn handle_socket(
                 }
                 let ping = serde_json::to_string(&json!({ "type": "ping" }))
                     .unwrap_or_else(|_| r#"{"type":"ping"}"#.to_owned());
-                if socket.send(Message::Text(ping.into())).await.is_err() {
+                if send_ws_message(&mut socket, Message::Text(ping.into())).await.is_err() {
                     return;
                 }
             }
         }
     }
+}
+
+/// Whether a device-scoped `/ws/events` stream has lost active standing in the
+/// in-process deny list or persisted security store (including out-of-process
+/// CLI revocation). Scoped to `tenant_id` whenever the ticket supplied one so
+/// multi-tenant registrations cannot falsely disconnect or bypass revocation (H02).
+fn ws_device_revoked(
+    state: &SharedState,
+    scope: ConnectionScope,
+    tenant_id: Option<&str>,
+    device_id: &str,
+) -> bool {
+    if scope != ConnectionScope::Device {
+        return false;
+    }
+    if let Some(tenant) = tenant_id {
+        if state.deny_list.is_revoked(tenant, device_id) {
+            return true;
+        }
+        let Some(security) = super::security_store::security_store() else {
+            return false;
+        };
+        return matches!(security.is_device_active_in_tenant(tenant, device_id), Ok(false));
+    }
+    if state.deny_list.is_revoked_in_any_tenant(device_id) {
+        return true;
+    }
+    let Some(security) = super::security_store::security_store() else {
+        return false;
+    };
+    matches!(security.active_device_tenant(device_id), Ok(None))
 }
 
 /// Sleep until the batch window closes; pends forever while the batcher is
@@ -691,11 +733,18 @@ async fn batch_window(deadline: Option<Instant>) {
     }
 }
 
+/// A blocked write prevents the socket loop from polling its idle timer.
+async fn send_ws_message(socket: &mut WebSocket, message: Message) -> Result<(), ()> {
+    tokio::time::timeout(Duration::from_secs(HEARTBEAT_SECS), socket.send(message))
+        .await.map_err(|_| log::warn!("companion-api ws: send deadline exceeded"))?
+        .map_err(|_| ())
+}
+
 /// Encode + send one batch (a lone frame keeps its plain shape). Returns
 /// `false` when the socket is gone and the handler must return.
 async fn send_ws_batch(socket: &mut WebSocket, batch: &[EventFrame], phase: &str) -> bool {
     match encode_ws_batch(batch) {
-        Ok(text) => socket.send(Message::Text(text.into())).await.is_ok(),
+        Ok(text) => send_ws_message(socket, Message::Text(text.into())).await.is_ok(),
         Err(e) => {
             log::warn!("companion-api ws: failed to serialize {phase} frame(s): {e}");
             true
@@ -849,9 +898,6 @@ mod tests {
                 ConnectionScope::Device
             ));
         }
-        let SocketEventReceiver::Person(mut receiver) = receiver else {
-            panic!("non-lossy relay");
-        };
         assert!(
             receiver.try_recv().is_err(),
             "unrelated or duplicate frames"
@@ -1425,5 +1471,82 @@ mod tests {
         assert!(initial_subscription(ConnectionScope::Device, Some("not-a-real-channel")).is_err());
         assert!(initial_subscription(ConnectionScope::Device, Some("")).is_err());
         assert!(initial_subscription(ConnectionScope::Device, None).is_ok());
+    }
+
+    #[test]
+    fn ws_device_revoked_detects_out_of_process_security_store_revocation() {
+        use crate::security_store::SecurityStore;
+        let _guard = crate::security_store::test_guard();
+        let previous = crate::security_store::security_store();
+        let ledger = SecurityStore::in_memory().unwrap();
+        let challenge = ledger.issue_challenge("ws-tenant", 100, 60).unwrap();
+        let invitation = ledger
+            .create_owner_invitation("ws-tenant", "local-trust-root", 100, 60)
+            .unwrap();
+        ledger
+            .register_owner_device(
+                "ws-tenant",
+                &invitation,
+                &challenge.id,
+                &challenge.nonce,
+                "ws-revoked-device",
+                "WS test",
+                "pem",
+                "thumb-ws",
+                101,
+            )
+            .unwrap();
+        crate::security_store::install_security_store(Some(ledger.clone()));
+
+        let state = std::sync::Arc::new(crate::CompanionState {
+            secret: parking_lot::RwLock::new(vec![0; 32]),
+            deny_list: std::sync::Arc::new(crate::deny_list::DenyList::new()),
+            renderer: None,
+            runtime: crate::runtime::unwired(),
+            idempotency: std::sync::Arc::new(crate::idempotency::IdempotencyCache::new()),
+            event_bus: EventBus::new(),
+            sync_bridge: crate::sync_bridge::SyncBridge::new(),
+            desktop_messages_bridge: crate::desktop_messages_bridge::DesktopMessagesBridge::new(),
+            desktop_writes_bridge: crate::desktop_writes_bridge::DesktopWritesBridge::new(),
+            sync_registry: crate::sync_registry::SyncTableRegistry::with_defaults(),
+            rate_limiter: crate::rate_limit::RateLimiter::with_defaults(),
+            push_tokens: crate::push::PushTokenRegistry::new(),
+        });
+
+        assert!(!ws_device_revoked(&state, ConnectionScope::Device, Some("ws-tenant"), "ws-revoked-device"));
+        assert!(!ws_device_revoked(&state, ConnectionScope::Service, Some("ws-tenant"), "ws-revoked-device"));
+
+        // Out-of-process CLI revocation directly in SQLite (deny_list untouched).
+        ledger
+            .revoke_device("ws-tenant", "local-cli-trust-root", "ws-revoked-device", true, 200)
+            .unwrap();
+
+        assert!(ws_device_revoked(&state, ConnectionScope::Device, Some("ws-tenant"), "ws-revoked-device"));
+        assert!(ws_device_revoked(&state, ConnectionScope::Device, None, "ws-revoked-device"));
+        assert!(!ws_device_revoked(&state, ConnectionScope::Service, Some("ws-tenant"), "ws-revoked-device"));
+
+        // Register the same device_id active under a second tenant: revoking ws-tenant
+        // must not falsely disconnect ws-other-tenant, nor allow ws-tenant to bypass revocation.
+        let ch2 = ledger.issue_challenge("ws-other-tenant", 210, 60).unwrap();
+        let inv2 = ledger
+            .create_owner_invitation("ws-other-tenant", "local-trust-root", 210, 60)
+            .unwrap();
+        ledger
+            .register_owner_device(
+                "ws-other-tenant",
+                &inv2,
+                &ch2.id,
+                &ch2.nonce,
+                "ws-revoked-device",
+                "WS other",
+                "pem",
+                "thumb-ws-2",
+                211,
+            )
+            .unwrap();
+        assert!(ws_device_revoked(&state, ConnectionScope::Device, Some("ws-tenant"), "ws-revoked-device"));
+        assert!(!ws_device_revoked(&state, ConnectionScope::Device, Some("ws-other-tenant"), "ws-revoked-device"));
+
+        crate::security_store::install_security_store(previous);
     }
 }

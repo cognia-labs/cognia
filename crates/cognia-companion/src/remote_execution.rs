@@ -1039,7 +1039,7 @@ fn command_admitted_in_mode(
 
 /// Whether a restricted device may dispatch `descriptor` through its
 /// workspace grants (ADR-0245), for the catalog: the open commands, and
-/// each workspace file command whose grant the device holds on at least one
+/// each scoped command whose grant the device holds on at least one
 /// workspace. Dispatch still checks the named workspace
 /// (`restricted_workspace_access`); the catalog cannot see a request body.
 #[allow(clippy::result_large_err)]
@@ -1121,9 +1121,9 @@ enum RestrictedWorkspaceAccess {
     /// A command a restricted device runs with no Host capability
     /// (`RESTRICTED_DEVICE_OPEN_COMMANDS`): its discovery, and the manifest.
     Open,
-    /// A workspace file command on a workspace the device holds the grant for.
+    /// A scoped command on a workspace the device holds the grant for.
     Granted,
-    /// A workspace file command the device's grants do not cover.
+    /// A scoped command the device's grants do not cover.
     Refused(cognia_companion_security::device_grants::WorkspaceCapability),
 }
 
@@ -1137,7 +1137,7 @@ fn requested_workspace_id(request: &ExecutionRequest) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// Whether a restricted device's grants cover `request`. A workspace file
+/// Whether a restricted device's grants cover `request`. A scoped
 /// command is covered only when it names a `workspaceId`, names no `root`,
 /// and the device holds the matching non-dormant grant on that workspace.
 /// The grant is the owner's standing approval for those commands too
@@ -1219,9 +1219,9 @@ fn authorize_capability(
         if !granted {
             // ADR-0245 §2–§3: A restricted device holds zero Host-level
             // capabilities. Its per-workspace grants (`workspace_grants`)
-            // authorize only the workspace file commands, each named by
+            // authorize only workspace file and history commands, each named by
             // `workspaceId` and run under the root the Host resolves for it
-            // (`rpc::filesystem`); a request naming its own `root` is
+            // (`rpc::filesystem` and `rpc::data_sync`); a request naming its own `root` is
             // refused, so a grant on one workspace never reaches another.
             // The open commands (discovery, the manifest) answer with the
             // device's own grants.
@@ -2545,7 +2545,7 @@ mod tests {
             );
         }
         // Everything else about the Host stays closed, observation included.
-        for command in ["host_capabilities", "session_list", "host_state_snapshot"] {
+        for command in ["host_capabilities", "message_send", "host_state_snapshot"] {
             assert_eq!(
                 authorize_capability(&request(command, json!({})), descriptor(command))
                     .unwrap_err()
@@ -2573,8 +2573,26 @@ mod tests {
             "interactive_approval_required"
         );
 
-        // The catalog lists what the grants cover and nothing else: no read
-        // grant, and the dormant `sessions.read` opens no command.
+        for name in ["session_list", "message_get_by_session"] {
+            assert!(authorize_capability(
+                &request(name, json!({"workspaceId": "ws-a"})),
+                descriptor(name)
+            )
+            .is_ok());
+            for args in [
+                json!({}),
+                json!({"workspaceId": "ws-b"}),
+                json!({"workspaceId": "ws-a", "root": "/tmp"}),
+            ] {
+                assert_eq!(
+                    authorize_capability(&request(name, args), descriptor(name))
+                        .unwrap_err()
+                        .code,
+                    "missing_workspace_grant"
+                );
+            }
+        }
+        // A history grant admits exactly the two scoped page commands.
         let principal = write.principal.clone();
         let admitted = |command: &str| {
             command_admitted_in_mode(
@@ -2593,7 +2611,27 @@ mod tests {
         assert!(admitted("fs_trash_workspace_entry"));
         assert!(!admitted("fs_read_workspace_file"));
         assert!(!admitted("code_snapshot_apply"));
+        assert!(admitted("session_list"));
+        assert!(admitted("message_get_by_session"));
+        assert!(!admitted("message_send"));
+        assert!(!admitted("session_history_search"));
+        security_store()
+            .unwrap()
+            .revoke_workspace_capability(
+                "tenant-a",
+                "device-a",
+                "ws-a",
+                WorkspaceCapability::SessionsRead,
+                "owner",
+                115,
+            )
+            .unwrap();
         assert!(!admitted("session_list"));
+        assert!(authorize_capability(
+            &request("message_get_by_session", json!({"workspaceId": "ws-a"})),
+            descriptor("message_get_by_session")
+        )
+        .is_err());
         install_security_store(None);
     }
 

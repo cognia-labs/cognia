@@ -56,6 +56,10 @@ pub fn boot_id() -> &'static str {
     BOOT_ID.get_or_init(|| hex::encode(rand::random::<[u8; 16]>()))
 }
 
+fn person_fleet_ready(mode: super::deployment::DeploymentMode, installed: bool) -> bool {
+    mode != super::deployment::DeploymentMode::MultiTenant || installed
+}
+
 pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMap) -> Response {
     let accepting_writes = super::server::is_accepting_writes();
     let actual_revision = std::env::var("COGNIA_CONFIG_REVISION").ok();
@@ -84,8 +88,12 @@ pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMa
         let gateway_required = services.gateway_enabled()
             || std::env::var("COGNIA_GATEWAY").is_ok_and(|value| value == "1" || value == "true");
         let gateway_ready = !gateway_required || services.gateway_running();
-        ready &= storage_ready && brain_ready && sidecar_ready && gateway_ready;
+        let fleet_ready = person_fleet_ready(
+            super::deployment::deployment_mode(), super::person_partition::fleet().is_some(),
+        );
+        ready &= storage_ready && brain_ready && sidecar_ready && gateway_ready && fleet_ready;
         checks = json!({
+            "personBrains": fleet_ready,
             "draining": !accepting_writes,
             "acceptingWrites": accepting_writes,
             "storage": storage_ready,
@@ -339,6 +347,14 @@ mod tests {
         let id = derive_server_id(SECRET);
         let hex_secret = hex::encode(SECRET);
         assert!(!hex_secret.contains(&id));
+    }
+
+    #[test]
+    fn headless_readiness_requires_a_fleet_only_for_multi_tenant_hosts() {
+        use crate::deployment::DeploymentMode::{MultiTenant, SingleUser};
+        assert!(person_fleet_ready(SingleUser, false));
+        assert!(!person_fleet_ready(MultiTenant, false));
+        assert!(person_fleet_ready(MultiTenant, true));
     }
 
     #[test]

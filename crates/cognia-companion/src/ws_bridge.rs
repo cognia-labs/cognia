@@ -365,6 +365,7 @@ struct PersonBridges {
 }
 
 struct BridgeSlot {
+    runtime_health: BrainRuntimeHealth,
     person: Option<Arc<PersonBridges>>,
     rss_bytes: u64,
     /// This connection's last activity report; `None` until its first pong.
@@ -544,6 +545,14 @@ pub fn connected_brain_runtime_health() -> Option<BrainRuntimeHealth> {
     slot.values().find(|slot| slot.person.is_none()).map(|_| brain_runtime_health())
 }
 
+/// Read only the current connection's report. Replacing the socket resets
+/// the bootstrap gate even when the same account reconnects.
+pub fn connected_person_runtime_health(account_id: &str) -> Option<BrainRuntimeHealth> {
+    SOCKET_BRIDGE.read().get(account_id)
+        .filter(|slot| slot.person.is_some())
+        .map(|slot| slot.runtime_health.clone())
+}
+
 pub fn brain_failed_runtimes() -> Vec<String> {
     brain_runtime_health().failed
 }
@@ -563,12 +572,12 @@ fn runtime_names(names: Vec<String>) -> Vec<String> {
 }
 
 fn record_runtime_health(
+    health: &mut BrainRuntimeHealth,
     failed: Vec<String>,
     bootstrapped: Option<bool>,
     failed_required: Vec<String>,
     restarting_required: Vec<String>,
 ) {
-    let mut health = BRAIN_RUNTIME_HEALTH.lock();
     // An advertised new brain may not erase the bootstrap gate by omitting it.
     health.bootstrapped = bootstrapped.or(health.bootstrapped);
     health.failed_required = runtime_names(failed_required);
@@ -647,6 +656,7 @@ fn install_socket_bridge(
             else { slot.iter().find(|(_, slot)| slot.person.is_none()).map(|(account, _)| account.clone()) };
         let old = old_key.and_then(|key| slot.remove(&key));
         slot.insert(hello.account_id.clone(), BridgeSlot {
+            runtime_health: BrainRuntimeHealth { bootstrapped, ..Default::default() },
             person: person.then(|| Arc::new(PersonBridges {
                 writes: super::desktop_writes_bridge::DesktopWritesBridge::new(),
                 messages: super::desktop_messages_bridge::DesktopMessagesBridge::new(),
@@ -1437,6 +1447,13 @@ fn dispatch_brain_frame(
                 slot.activity = Some(BrainActivity { active_runs: runs, reported_at_ms: now_ms() });
             }
             if slot.person.is_some() {
+                record_runtime_health(
+                    &mut slot.runtime_health,
+                    failed_runtimes.unwrap_or_default(),
+                    bootstrapped,
+                    failed_required_runtimes.unwrap_or_default(),
+                    restarting_required_runtimes.unwrap_or_default(),
+                );
                 drop(slots);
                 BRAIN_ACTIVITY_NOTIFY.notify_waiters();
                 return;
@@ -1445,6 +1462,7 @@ fn dispatch_brain_frame(
             BRAIN_LAST_FLUSH_AT.store(last_flush_at, Ordering::SeqCst);
             // Every brain pong carries the full list; absence means none.
             record_runtime_health(
+                &mut BRAIN_RUNTIME_HEALTH.lock(),
                 failed_runtimes.unwrap_or_default(),
                 bootstrapped,
                 failed_required_runtimes.unwrap_or_default(),
@@ -2028,10 +2046,16 @@ pub mod test_support {
     }
 
     pub fn install_person_socket_for_testing(state: &SharedState, account_id: &str) -> TestBridgeReceiver {
+        install_person_socket_with_capabilities_for_testing(state, account_id, &[])
+    }
+
+    pub fn install_person_socket_with_capabilities_for_testing(
+        state: &SharedState, account_id: &str, capabilities: &[&str],
+    ) -> TestBridgeReceiver {
         let (tx, rx) = mpsc::channel(MAX_BRIDGE_QUEUE_FRAMES);
         let transport = SocketBridgeTransport::new(tx, CONN_COUNTER.fetch_add(1, Ordering::SeqCst));
         let (shutdown, _) = watch::channel(false);
-        install_socket_bridge(transport, shutdown, BrainHello { brain_version: "test".into(), account_id: account_id.into(), capabilities: vec![], catalog_hash: String::new(), contract_version: 0 }, Some(Arc::as_ptr(state) as usize), true);
+        install_socket_bridge(transport, shutdown, BrainHello { brain_version: "test".into(), account_id: account_id.into(), capabilities: capabilities.iter().map(|s| (*s).into()).collect(), catalog_hash: String::new(), contract_version: 0 }, Some(Arc::as_ptr(state) as usize), true);
         TestBridgeReceiver { rx }
     }
 
@@ -2047,6 +2071,7 @@ pub mod test_support {
 
     pub fn report_failed_runtimes_for_testing(names: &[&str]) {
         record_runtime_health(
+            &mut BRAIN_RUNTIME_HEALTH.lock(),
             names.iter().map(|name| (*name).to_string()).collect(),
             None,
             vec![],
@@ -2977,6 +3002,34 @@ mod tests {
 
         test_support::clear_socket_for_testing();
         assert_eq!(brain_startup_holds(), None);
+    }
+
+    #[tokio::test]
+    async fn person_bootstrap_is_connection_scoped_and_requires_healthy_runtimes() {
+        let _guard = test_support::lock_slot().await;
+        let state = test_state();
+        let account = "pb_bootstrap";
+        let install = || test_support::install_person_socket_with_capabilities_for_testing(
+            &state, account, &["runtime-health"],
+        );
+        let _receiver = install();
+        let transport = SOCKET_BRIDGE.read().get(account).unwrap().transport.clone();
+        let ready = || connected_person_runtime_health(account).unwrap().required_ready();
+        let report = |failed: Vec<&str>| {
+            let pong = json!({ "v": BRIDGE_PROTOCOL_VERSION, "type": "pong", "ts": 1,
+                "bootstrapped": true, "failedRequiredRuntimes": failed });
+            handle_brain_frame(&state, &pong.to_string(), &transport, account);
+        };
+        assert!(!ready());
+        report(vec!["desktop-sync-source"]);
+        assert!(!ready());
+        report(vec![]);
+        assert!(ready());
+        let _replacement = install();
+        report(vec![]);
+        assert!(!ready(), "a stale pong unblocked a replacement connection");
+        disconnect_account(account);
+        assert!(connected_person_runtime_health(account).is_none());
     }
 
     #[tokio::test]
