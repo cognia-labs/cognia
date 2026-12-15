@@ -1266,9 +1266,11 @@ fn perform_session_action_with_engine(
         });
     }
 
-    let verification = settle_application_tree(backend, &prepared.state.app);
+    // One observation advances the revision. Waiting for unrelated animations to
+    // settle would block every subsequent request on this native worker.
+    let verification = backend.read_post_action_tree(&prepared.state.app);
     let (status, after_revision, mut evidence) = match verification {
-        Ok((roots, observations)) => {
+        Ok(roots) => {
             let state = sessions
                 .record_state(CapturedUiState {
                     session_id: prepared.state.session_id.clone(),
@@ -1306,11 +1308,9 @@ fn perform_session_action_with_engine(
                         kind: if changed {
                             "treeChanged".into()
                         } else {
-                            "treeStable".into()
+                            "treeUnchanged".into()
                         },
-                        message: format!(
-                            "post-action AX state settled after {observations} observations"
-                        ),
+                        message: "observed application state once after dispatch".into(),
                         revision: Some(state.revision),
                     },
                 ],
@@ -1698,69 +1698,6 @@ fn pixel_fallback_is_fresh(prepared: &PreparedAction) -> bool {
         })
 }
 
-fn settle_application_tree(
-    backend: &dyn AutomationBackend,
-    app: &super::session::ResolvedApplication,
-) -> Result<(Vec<ElementInfo>, usize)> {
-    use std::time::Duration;
-
-    let started = Instant::now();
-    let mut deadline = Duration::from_secs(1);
-    let mut previous: Option<Vec<ElementInfo>> = None;
-    let mut observations = 0usize;
-    loop {
-        let current = backend.read_application_tree(
-            app,
-            TreeOpts {
-                max_depth: None,
-                cache_props: None,
-            },
-        )?;
-        observations = observations.saturating_add(1);
-        let stable = previous
-            .as_ref()
-            .is_some_and(|before| trees_equal(before, &current));
-        if stable || started.elapsed() >= deadline {
-            return Ok((current, observations));
-        }
-        if started.elapsed() >= Duration::from_millis(800) {
-            deadline = Duration::from_secs(5);
-        }
-        previous = Some(current);
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-fn trees_equal(left: &[ElementInfo], right: &[ElementInfo]) -> bool {
-    let mut pending = vec![(left, right)];
-    while let Some((left, right)) = pending.pop() {
-        if left.len() != right.len() {
-            return false;
-        }
-        for (left, right) in left.iter().zip(right) {
-            // Native bindings rotate on observation; they are authority, not UI state.
-            if left.name != right.name
-                || left.automation_id != right.automation_id
-                || left.control_type != right.control_type
-                || left.class_name != right.class_name
-                || left.bounding_rect != right.bounding_rect
-                || left.is_enabled != right.is_enabled
-                || left.is_focused != right.is_focused
-                || left.process_id != right.process_id
-                || left.process_name != right.process_name
-                || left.window_title != right.window_title
-            {
-                return false;
-            }
-            pending.push((
-                left.children.as_deref().unwrap_or_default(),
-                right.children.as_deref().unwrap_or_default(),
-            ));
-        }
-    }
-    true
-}
-
 /// Helper: send a request and await the reply, mapping channel errors.
 async fn round_trip<R, F>(handle: &AutomationHandle, build: F) -> Result<R>
 where
@@ -2057,17 +1994,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tree_settling_ignores_rotating_native_bindings_but_detects_focus_and_geometry() {
+    fn action_diff_ignores_rotating_native_bindings_but_detects_focus_and_geometry() {
         let backend = StateFixtureBackend::default();
         let original = backend.get_focus().unwrap();
+        let changed = |current| {
+            let mut sessions = UiSessionManager::default();
+            sessions
+                .record_state(CapturedUiState::fixture(original.clone()))
+                .unwrap();
+            let diff = sessions
+                .record_state(CapturedUiState::fixture(current))
+                .unwrap()
+                .diff
+                .unwrap();
+            !diff.added.is_empty() || !diff.updated.is_empty() || !diff.removed.is_empty()
+        };
         let mut current = original.clone();
         current.element_ref = ElementRef("new-native-capture".into());
-        assert!(trees_equal(&[original.clone()], &[current.clone()]));
+        assert!(!changed(current.clone()));
         current.is_focused = false;
-        assert!(!trees_equal(&[original.clone()], &[current.clone()]));
+        assert!(changed(current.clone()));
         current.is_focused = original.is_focused;
         current.bounding_rect.as_mut().unwrap().x += 1;
-        assert!(!trees_equal(&[original], &[current]));
+        assert!(changed(current));
     }
     use crate::automation::backend::StubBackend;
     use crate::automation::session::{
@@ -2428,6 +2377,8 @@ mod tests {
     }
 
     struct FixtureControl {
+        tree_reads: usize,
+        post_action_reads: usize,
         bounds: Rect,
         focused_window: u64,
         focused_element: String,
@@ -2440,6 +2391,8 @@ mod tests {
     impl Default for FixtureControl {
         fn default() -> Self {
             Self {
+                tree_reads: 0,
+                post_action_reads: 0,
                 bounds: Rect {
                     x: 0,
                     y: 0,
@@ -2620,7 +2573,15 @@ mod tests {
             opts: TreeOpts,
         ) -> Result<Vec<ElementInfo>> {
             assert_eq!(app.process_id, 42);
+            self.control.lock().tree_reads += 1;
             self.read_tree(None, opts)
+        }
+        fn read_post_action_tree(
+            &self,
+            app: &crate::automation::session::ResolvedApplication,
+        ) -> Result<Vec<ElementInfo>> {
+            self.control.lock().post_action_reads += 1;
+            self.read_application_tree(app, TreeOpts::default())
         }
         fn screenshot_application(
             &self,
@@ -2749,7 +2710,9 @@ mod tests {
 
     #[tokio::test]
     async fn worker_action_consumes_the_revision_token_and_returns_evidence() {
-        let h = Worker::spawn(|| Box::new(StateFixtureBackend::default()));
+        let backend = StateFixtureBackend::default();
+        let control = backend.control.clone();
+        let h = Worker::spawn(move || Box::new(backend.clone()));
         let state = h
             .get_app_state(
                 "session:action".into(),
@@ -2779,10 +2742,13 @@ mod tests {
             strategy: ActionStrategy::Semantic,
         };
 
+        let before = control.lock().tree_reads;
         let result = h
             .perform_action(request.clone(), "turn:action".into())
             .await
             .expect("action result");
+        assert_eq!(control.lock().tree_reads - before, 1);
+        assert_eq!(control.lock().post_action_reads, 1);
         assert_eq!(result.status, ActionStatus::Unknown);
         assert_eq!(result.before_revision, 1);
         assert_eq!(result.after_revision, Some(2));

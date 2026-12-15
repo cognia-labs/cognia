@@ -16,16 +16,16 @@
 //! and every call through it is audited and rate-limited — right for an agent
 //! acting, wrong for thirty hover probes a second.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
-use super::PickError;
 use super::geometry::{DesktopPoint, WindowSnapshot};
 use super::reference::DesktopElementReference;
+use super::PickError;
 use crate::automation::types::Rect;
 
 /// What the platform found under the pointer, before it is judged against
@@ -128,8 +128,7 @@ impl ProbeWorker {
                 }
             } else {
                 slot.in_flight = true;
-                if let Err(mpsc::SendError(Job::Hover(request))) =
-                    self.tx.send(Job::Hover(request))
+                if let Err(mpsc::SendError(Job::Hover(request))) = self.tx.send(Job::Hover(request))
                 {
                     slot.in_flight = false;
                     let _ = request.reply.send(HoverAnswer::Unavailable);
@@ -218,7 +217,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use super::super::reference::{ReferenceApp, ReferenceWindow, reference_fingerprint};
+    use super::super::reference::{reference_fingerprint, ReferenceApp, ReferenceWindow};
 
     fn window() -> WindowSnapshot {
         WindowSnapshot {
@@ -342,11 +341,15 @@ mod tests {
     async fn a_panicking_probe_is_rebuilt() {
         let (worker, _) = worker(Duration::from_millis(0), Some(9.0));
         assert_eq!(
-            worker.hover(window(), DesktopPoint { x: 9.0, y: 0.0 }).await,
+            worker
+                .hover(window(), DesktopPoint { x: 9.0, y: 0.0 })
+                .await,
             HoverAnswer::Unavailable
         );
         assert!(matches!(
-            worker.hover(window(), DesktopPoint { x: 5.0, y: 0.0 }).await,
+            worker
+                .hover(window(), DesktopPoint { x: 5.0, y: 0.0 })
+                .await,
             HoverAnswer::Hit(Some(_))
         ));
     }

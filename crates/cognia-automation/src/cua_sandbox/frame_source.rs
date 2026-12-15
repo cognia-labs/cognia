@@ -1,6 +1,7 @@
 //! Docker CUA's owner-backed native frame provider. Authorization is supplied
 //! by the Host installation, rather than inferred from a caller-controlled id.
 use super::CuaSandboxRegistry;
+#[cfg(test)]
 use base64::Engine as _;
 use cognia_remote_desktop::{
     error::{RemoteDesktopError, Result},
@@ -12,7 +13,10 @@ use cognia_remote_desktop::{
     session::{Principal, SessionMode},
 };
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+const ENUMERATION_WIDTH: usize = 4;
 
 /// The Host's owner check for a viewer: the local shell, or (remote
 /// observation) the Host account's owner devices only. The local IPC-only RPC's
@@ -20,12 +24,31 @@ use std::sync::Arc;
 pub type SandboxFrameAdmission = Arc<dyn Fn(&Principal, &str) -> bool + Send + Sync>;
 pub struct CuaNativeFrameProvider {
     registry: CuaSandboxRegistry,
+    next_candidate: AtomicUsize,
     admission: SandboxFrameAdmission,
 }
 impl CuaNativeFrameProvider {
+    fn candidate_ids(&self) -> impl std::future::Future<Output = Vec<String>> + Send + 'static {
+        let registry = self.registry.clone();
+        // Rotate a full batch per poll. With stable membership every candidate
+        // gets a first-batch slot even when every earlier inspect times out.
+        let offset = self
+            .next_candidate
+            .fetch_add(ENUMERATION_WIDTH, Ordering::Relaxed);
+        async move {
+            let mut ids = registry.native_connection_ids().await;
+            let count = ids.len();
+            if count > ENUMERATION_WIDTH {
+                ids.rotate_left(offset % count);
+            }
+            ids
+        }
+    }
+
     pub fn new(registry: CuaSandboxRegistry, admission: SandboxFrameAdmission) -> Self {
         Self {
             registry,
+            next_candidate: AtomicUsize::new(0),
             admission,
         }
     }
@@ -85,41 +108,69 @@ async fn require_docker(registry: &CuaSandboxRegistry, id: &str) -> Result<()> {
     }
     Ok(())
 }
+/// The Host has a three-second provider deadline. Return every completed
+/// result before that deadline, independently of slow or unavailable peers.
+type SummaryTask = futures_util::future::BoxFuture<'static, Option<NativeTargetSummary>>;
+
+async fn collect_summaries(items: Vec<SummaryTask>) -> Vec<NativeTargetSummary> {
+    use futures_util::{stream::FuturesUnordered, StreamExt};
+    use tokio::time::{timeout, timeout_at, Duration, Instant};
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let mut pending = FuturesUnordered::new();
+    let mut items = items.into_iter();
+    let mut targets = Vec::new();
+    loop {
+        while pending.len() < ENUMERATION_WIDTH {
+            let Some(item) = items.next() else { break };
+            pending.push(timeout(Duration::from_millis(900), item));
+        }
+        let Ok(Some(result)) = timeout_at(deadline, pending.next()).await else {
+            break;
+        };
+        match result {
+            Ok(Some(target)) => targets.push(target),
+            Ok(None) => {}
+            Err(_) => log::debug!("native sandbox enumeration item timed out"),
+        }
+    }
+    targets.sort_by(|a, b| a.id.cmp(&b.id));
+    targets
+}
+
 impl NativeFrameProvider for CuaNativeFrameProvider {
     fn list(&self, principal: Principal) -> FrameFuture<Vec<NativeTargetSummary>> {
         let (registry, admission) = (self.registry.clone(), self.admission.clone());
+        let candidates = self.candidate_ids();
         Box::pin(async move {
-            let mut targets = Vec::new();
-            for id in registry.native_connection_ids().await {
-                let (check_admission, viewer, connection) =
-                    (admission.clone(), principal.clone(), id.clone());
-                if blocking(move || check(&check_admission, &viewer, &connection))
-                    .await
-                    .is_err()
-                    || require_docker(&registry, &id).await.is_err()
-                {
-                    continue;
-                }
-                let Ok(Some(state)) = registry.inspect(&id).await else {
-                    continue;
-                };
-                if !state.running || state.paused {
-                    continue;
-                }
-                let Some(target) = native_summary(&registry, &id).await else {
-                    continue;
-                };
-                let (check_admission, viewer, connection) =
-                    (admission.clone(), principal.clone(), id.clone());
-                if blocking(move || check(&check_admission, &viewer, &connection))
-                    .await
-                    .is_err()
-                {
-                    continue;
-                }
-                targets.push(target);
-            }
-            Ok(targets)
+            let ids = candidates.await;
+            let items = ids
+                .into_iter()
+                .map(|id| -> SummaryTask {
+                    let (registry, admission, principal) =
+                        (registry.clone(), admission.clone(), principal.clone());
+                    Box::pin(async move {
+                        let admit = || {
+                            let (check_admission, viewer, connection) =
+                                (admission.clone(), principal.clone(), id.clone());
+                            blocking(move || check(&check_admission, &viewer, &connection))
+                        };
+                        admit().await.ok()?;
+                        require_docker(&registry, &id).await.ok()?;
+                        match registry.inspect(&id).await {
+                            Ok(Some(state)) if state.running && !state.paused => {}
+                            Ok(_) => return None,
+                            Err(_) => {
+                                log::debug!("native sandbox temporarily unavailable");
+                                return None;
+                            }
+                        }
+                        let target = native_summary(&registry, &id).await?;
+                        admit().await.ok()?;
+                        Some(target)
+                    })
+                })
+                .collect();
+            Ok(collect_summaries(items).await)
         })
     }
     fn acquire_input(
@@ -344,12 +395,20 @@ impl FrameSource for Source {
         );
         Box::pin(async move {
             admitted(&verified, &registry, &admission, &principal, &id).await?;
-            let (frame, human) = registry
+            let (frame, human, pixels) = registry
                 .desktop_stream_frame(&id)
                 .await
-                .map_err(|_| RemoteDesktopError::new("remote_desktop_native_unavailable"))?;
+                .map_err(unavailable)?
+                .ok_or_else(|| RemoteDesktopError::new("remote_desktop_native_busy"))?;
             admitted(&verified, &registry, &admission, &principal, &id).await?;
-            from_screenshot(frame.frame_id, frame.fence, frame.screenshot, human).await
+            from_pixels(
+                frame.frame_id,
+                frame.fence,
+                frame.screenshot.captured_at,
+                pixels,
+                human,
+            )
+            .await
         })
     }
 }
@@ -387,36 +446,20 @@ impl FrameImage for Pixels {
         Ok(bytes)
     }
 }
-pub(crate) async fn from_screenshot(
+pub(crate) async fn from_pixels(
     frame_id: String,
     fence: u64,
-    screenshot: crate::automation::types::Screenshot,
+    captured_at: i64,
+    pixels: image::DynamicImage,
     human_controlled: bool,
 ) -> Result<CapturedFrame> {
     tokio::task::spawn_blocking(move || {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&screenshot.bytes)
-            .map_err(|_| cognia_remote_desktop::frames::invalid())?;
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|_| cognia_remote_desktop::frames::invalid())?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(16384);
-        limits.max_image_height = Some(16384);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        reader.limits(limits);
-        let image = reader
-            .decode()
-            .map_err(|_| cognia_remote_desktop::frames::invalid())?
-            .into_rgb8();
-        if image.dimensions() != (screenshot.width, screenshot.height) {
-            return Err(cognia_remote_desktop::frames::invalid());
-        }
+        let image = pixels.into_rgb8();
         let hash = Sha256::digest(image.as_raw()).into();
         Ok(CapturedFrame {
             frame_id,
             fence,
-            captured_at_ms: screenshot.captured_at.max(0) as u64,
+            captured_at_ms: captured_at.max(0) as u64,
             human_controlled,
             image: Arc::new(Pixels { image, hash }),
         })
@@ -428,6 +471,22 @@ pub(crate) async fn from_screenshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn docker_capture_reports_lock_contention_as_busy() {
+        let registry = CuaSandboxRegistry::default();
+        let _held = registry.desktop_guard("busy").await;
+        let source = Source {
+            registry,
+            id: "busy".into(),
+            principal: Principal::local(),
+            admission: Arc::new(|_, _| true),
+            verified: Arc::new(AdmissionCache::default()),
+        };
+        assert_eq!(
+            source.capture().await.err().unwrap().code,
+            "remote_desktop_native_busy"
+        );
+    }
     #[tokio::test]
     async fn provider_control_accepts_stream_proof_and_releases_after_close_or_revocation() {
         use cognia_remote_desktop::{
@@ -595,6 +654,50 @@ mod tests {
             .is_err());
     }
     #[tokio::test]
+    async fn slow_docker_entry_does_not_erase_completed_summaries() {
+        let pending = ["slow", "second", "first"]
+            .into_iter()
+            .map(|id| async move {
+                if id == "slow" {
+                    std::future::pending::<()>().await;
+                }
+                Some(NativeTargetSummary {
+                    id: id.into(),
+                    label: id.into(),
+                    provider: NativeProviderKind::Docker,
+                    selkies: false,
+                })
+            });
+        let targets =
+            collect_summaries(pending.map(|f| Box::pin(f) as SummaryTask).collect()).await;
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+    }
+    #[tokio::test]
+    async fn docker_poll_gives_every_candidate_a_first_batch_slot() {
+        let registry = CuaSandboxRegistry::default();
+        for id in 0..13 {
+            registry.desktop_slot(&format!("target-{id:02}")).await;
+        }
+        let provider = CuaNativeFrameProvider::new(registry, Arc::new(|_, _| true));
+        let mut started = std::collections::BTreeSet::new();
+        for _ in 0..4 {
+            let ids = provider.candidate_ids().await;
+            started.extend(ids.into_iter().take(4));
+        }
+        assert_eq!(
+            started.len(),
+            13,
+            "even twelve slow targets must not starve the thirteenth"
+        );
+    }
+
+    #[tokio::test]
     async fn native_enumeration_preserves_original_ids_and_hides_foreign_owners() {
         let registry = CuaSandboxRegistry::default();
         registry.desktop_slot("Team/Alpha").await;
@@ -680,25 +783,12 @@ mod tests {
     }
     #[tokio::test]
     async fn codec_preserves_proof_and_hashes_pixels_without_timestamp_or_frame_id() {
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbImage::new(2, 1)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let bytes = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
-        let screenshot = |captured_at| crate::automation::types::Screenshot {
-            bytes: bytes.clone(),
-            width: 2,
-            height: 1,
-            captured_at,
-            format: crate::automation::types::ImageFormat::Png,
-            source_width: None,
-            source_height: None,
-        };
+        let pixels = image::DynamicImage::new_rgb8(2, 1);
         let id = uuid::Uuid::new_v4();
-        let first = from_screenshot(id.to_string(), 7, screenshot(1000), true)
+        let first = from_pixels(id.to_string(), 7, 1000, pixels.clone(), true)
             .await
             .unwrap();
-        let second = from_screenshot(uuid::Uuid::new_v4().to_string(), 8, screenshot(2000), false)
+        let second = from_pixels(uuid::Uuid::new_v4().to_string(), 8, 2000, pixels, false)
             .await
             .unwrap();
         assert_eq!(first.image.hash(), second.image.hash());

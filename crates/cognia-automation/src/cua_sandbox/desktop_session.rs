@@ -242,6 +242,15 @@ fn require_desktop_locator(connection_id: &str, locator: &AppLocator) -> Result<
 /// Fully decode bounded frames before issuing coordinate/token surfaces. Header
 /// dimensions alone do not prove that the renderer can consume the pixel data.
 pub(crate) async fn capture(client: &CuaRemoteClient) -> Result<Screenshot> {
+    capture_decoded(client)
+        .await
+        .map(|(screenshot, _)| screenshot)
+}
+
+/// Keep validated pixels for streaming. RPC callers only need the wire screenshot.
+pub(super) async fn capture_decoded(
+    client: &CuaRemoteClient,
+) -> Result<(Screenshot, image::DynamicImage)> {
     let response = client.call_simple(protocol::SCREENSHOT, json!({})).await?;
     let bytes = response
         .get("image_data")
@@ -253,55 +262,65 @@ pub(crate) async fn capture(client: &CuaRemoteClient) -> Result<Screenshot> {
     if bytes.len() > 64 * 1024 * 1024 {
         return Err(backend("cua screenshot exceeds 64 MiB"));
     }
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(bytes)
-        .map_err(|e| backend(format!("invalid cua screenshot: {e}")))?;
-    let mut reader = xcap::image::ImageReader::new(std::io::Cursor::new(&decoded))
-        .with_guessed_format()
-        .map_err(|e| backend(e.to_string()))?;
-    let encoded_format = reader.format();
-    let format = match encoded_format {
-        Some(xcap::image::ImageFormat::Png) => ImageFormat::Png,
-        Some(xcap::image::ImageFormat::Jpeg) => ImageFormat::Jpeg,
-        _ => return Err(backend("unsupported cua screenshot format")),
-    };
-    const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
-    let mut limits = xcap::image::Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(MAX_DECODED_BYTES);
-    reader.limits(limits.clone());
-    let (width, height) = reader
-        .into_dimensions()
-        .map_err(|e| backend(e.to_string()))?;
-    if width == 0 || height == 0 || width > 16384 || height > 16384 {
-        return Err(backend("invalid cua screenshot dimensions"));
-    }
-    // Bound renderer RGBA allocation even for highly compressed RGB/gray frames.
-    if u64::from(width) * u64::from(height) * 4 > MAX_DECODED_BYTES {
-        return Err(backend(
-            "cua screenshot exceeds 64 MiB decoded pixel budget",
-        ));
-    }
-    let mut reader = xcap::image::ImageReader::new(std::io::Cursor::new(&decoded));
-    reader.set_format(encoded_format.expect("PNG/JPEG format was validated"));
-    reader.limits(limits);
-    let image = reader
-        .decode()
-        .map_err(|e| backend(format!("invalid cua screenshot pixels: {e}")))?;
-    if image.width() != width || image.height() != height {
-        return Err(backend("cua screenshot dimensions changed during decoding"));
-    }
-    drop(image);
-    Ok(Screenshot {
-        bytes: bytes.into(),
-        width,
-        height,
-        captured_at: now_ms(),
-        format,
-        source_width: None,
-        source_height: None,
+    let encoded_string: String = bytes.into();
+    // Run base64 + full pixel validation on the blocking pool so capture never
+    // starves the Tokio async runtime while holding the desktop control lock (P01).
+    let (width, height, format, encoded_string, image) = tokio::task::spawn_blocking(move || {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&encoded_string)
+            .map_err(|e| backend(format!("invalid cua screenshot: {e}")))?;
+        let mut reader = xcap::image::ImageReader::new(std::io::Cursor::new(&decoded))
+            .with_guessed_format()
+            .map_err(|e| backend(e.to_string()))?;
+        let encoded_format = reader.format();
+        let format = match encoded_format {
+            Some(xcap::image::ImageFormat::Png) => ImageFormat::Png,
+            Some(xcap::image::ImageFormat::Jpeg) => ImageFormat::Jpeg,
+            _ => return Err(backend("unsupported cua screenshot format")),
+        };
+        const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
+        let mut limits = xcap::image::Limits::default();
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        limits.max_alloc = Some(MAX_DECODED_BYTES);
+        reader.limits(limits.clone());
+        let (width, height) = reader
+            .into_dimensions()
+            .map_err(|e| backend(e.to_string()))?;
+        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+            return Err(backend("invalid cua screenshot dimensions"));
+        }
+        // Bound renderer RGBA allocation even for highly compressed RGB/gray frames.
+        if u64::from(width) * u64::from(height) * 4 > MAX_DECODED_BYTES {
+            return Err(backend(
+                "cua screenshot exceeds 64 MiB decoded pixel budget",
+            ));
+        }
+        let mut reader = xcap::image::ImageReader::new(std::io::Cursor::new(&decoded));
+        reader.set_format(encoded_format.expect("PNG/JPEG format was validated"));
+        reader.limits(limits);
+        let image = reader
+            .decode()
+            .map_err(|e| backend(format!("invalid cua screenshot pixels: {e}")))?;
+        if image.width() != width || image.height() != height {
+            return Err(backend("cua screenshot dimensions changed during decoding"));
+        }
+        Ok((width, height, format, encoded_string, image))
     })
+    .await
+    .map_err(|e| backend(format!("cua screenshot decode worker failed: {e}")))??;
+    Ok((
+        Screenshot {
+            bytes: encoded_string,
+            width,
+            height,
+            captured_at: now_ms(),
+            format,
+            source_width: None,
+            source_height: None,
+        },
+        image,
+    ))
 }
 
 impl CuaSandboxRegistry {
@@ -405,23 +424,27 @@ impl CuaSandboxRegistry {
     }
     pub async fn desktop_frame(&self, id: &str) -> Result<ControlFrame> {
         let desktop = self.desktop_guard(id).await;
-        self.frame_with(id, desktop).await.map(|(frame, _)| frame)
+        self.frame_with(id, desktop)
+            .await
+            .map(|(frame, _, _)| frame)
     }
     /// The stream's capture: skipped (busy) while input holds the desktop.
-    pub(crate) async fn desktop_stream_frame(&self, id: &str) -> Result<(ControlFrame, bool)> {
-        let desktop = self
-            .try_desktop_guard(id)
-            .await
-            .ok_or_else(|| backend("sandbox desktop busy"))?;
-        self.frame_with(id, desktop).await
+    pub(crate) async fn desktop_stream_frame(
+        &self,
+        id: &str,
+    ) -> Result<Option<(ControlFrame, bool, image::DynamicImage)>> {
+        let Some(desktop) = self.try_desktop_guard(id).await else {
+            return Ok(None);
+        };
+        self.frame_with(id, desktop).await.map(Some)
     }
     async fn frame_with(
         &self,
         id: &str,
         mut desktop: OwnedMutexGuard<RemoteDesktop>,
-    ) -> Result<(ControlFrame, bool)> {
+    ) -> Result<(ControlFrame, bool, image::DynamicImage)> {
         desktop.expire();
-        let screenshot = capture(self.client(id).await?.as_ref()).await?;
+        let (screenshot, image) = capture_decoded(self.client(id).await?.as_ref()).await?;
         desktop.expire();
         let proof = desktop
             .control
@@ -442,6 +465,7 @@ impl CuaSandboxRegistry {
                 screenshot,
             },
             human,
+            image,
         ))
     }
     pub async fn control_input(
@@ -473,6 +497,7 @@ impl CuaSandboxRegistry {
             let epoch = lease.epoch;
             let revoked = desktop.control.revoked.clone();
             let client = self.client(id).await?;
+            preflight(&client, &action)?;
             let current = capture(&client).await?;
             desktop.require_control_lease(token, fence)?;
             if (current.width, current.height) != (frame.width, frame.height)
@@ -661,6 +686,7 @@ impl CuaSandboxRegistry {
             return Err(AutomationError::StaleElement);
         }
         validate_action(prepared.point, &action)?;
+        preflight(&client, &action)?;
         let client = desktop.agent_client(&client);
         desktop
             .run_mutation(deliver(&client, prepared.point, &action))
@@ -747,6 +773,29 @@ fn validate_control_action(point: Option<Point>, action: &UiAction) -> Result<()
     validate_action(point, action)
 }
 
+fn direct_click(button: MouseButton, count: u32) -> bool {
+    button != MouseButton::Middle && (count == 1 || (button == MouseButton::Left && count == 2))
+}
+
+pub(crate) fn preflight(client: &CuaRemoteClient, action: &UiAction) -> Result<()> {
+    match action {
+        UiAction::Click { button, count } => {
+            let button = button.unwrap_or(MouseButton::Left);
+            if !direct_click(button, count.unwrap_or(1)) {
+                for command in ["mouse_down", "mouse_up"] {
+                    client.preflight(|| protocol::WsRequest {
+                        command: command.into(),
+                        params: json!({"button": button_name(button)}),
+                    })?;
+                }
+            }
+        }
+        UiAction::Scroll { opts } => client.preflight(|| protocol::scroll_request(opts))?,
+        _ => {}
+    }
+    Ok(())
+}
+
 pub(crate) async fn deliver(
     client: &CuaRemoteClient,
     point: Option<Point>,
@@ -762,9 +811,7 @@ pub(crate) async fn deliver(
             if count == 0 || count > 3 {
                 return Err(backend("click count must be between 1 and 3"));
             }
-            if button != MouseButton::Middle
-                && (count == 1 || (button == MouseButton::Left && count == 2))
-            {
+            if direct_click(button, count) {
                 client
                     .call(protocol::click_request(point, button, count))
                     .await?;
@@ -825,6 +872,46 @@ pub(crate) fn button_name(button: MouseButton) -> &'static str {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[tokio::test]
+    async fn lume_unsupported_compounds_do_not_move_or_quarantine_the_desktop() {
+        let raw = CuaRemoteClient::from_checked_handler(
+            Arc::new(|_, _| Box::pin(async { panic!("no request may be submitted") })),
+            Some(crate::cua_sandbox::lume::driver::preflight),
+        );
+        let mut desktop = RemoteDesktop::default();
+        let client = desktop.agent_client(&raw);
+        let point = Some(Point { x: 1, y: 1 });
+        for action in [
+            UiAction::Click {
+                button: Some(MouseButton::Middle),
+                count: None,
+            },
+            UiAction::Click {
+                button: None,
+                count: Some(3),
+            },
+            UiAction::Scroll {
+                opts: crate::automation::types::ScrollOpts { dx: 1, dy: -1 },
+            },
+        ] {
+            let result = async {
+                preflight(&client, &action)?;
+                desktop.run_mutation(deliver(&client, point, &action)).await
+            }
+            .await;
+            assert!(matches!(result, Err(AutomationError::UnsupportedPlatform)));
+            desktop.require_quiescent().unwrap();
+        }
+        preflight(
+            &client,
+            &UiAction::Click {
+                button: None,
+                count: Some(2),
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     fn remote_desktop_refuses_native_focus_before_input_dispatch() {
         for point in [None, Some(Point { x: 20, y: 20 })] {
@@ -1595,9 +1682,10 @@ mod tests {
         )
         .await
         .expect("a stream capture must not wait behind input");
-        assert!(result.is_err());
+        assert!(result.unwrap().is_none());
         drop(held);
-        registry.desktop_stream_frame("a").await.unwrap();
+        let (frame, _, image) = registry.desktop_stream_frame("a").await.unwrap().unwrap();
+        assert_eq!(image.width(), frame.screenshot.width);
         // The RPC frame path still waits its turn instead of skipping.
         registry.desktop_frame("a").await.unwrap();
         server.abort();

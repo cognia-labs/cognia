@@ -31,20 +31,23 @@ use core_graphics::window::{
 };
 
 use super::super::frame::FrozenFrame;
-use super::super::geometry::{DesktopPoint, DisplayGeometry, WindowSnapshot, intersect, rects_within};
-use super::super::probe::{ElementHit, ElementProbe};
-use super::super::pins::{LivePin, PinLookupFailure};
-use super::super::reference::{
-    DesktopElementReference, ReferenceApp, ReferenceIdentity, ReferenceWindow,
-    trim_reference_value,
+use super::super::geometry::{
+    intersect, rects_within, DesktopPoint, DisplayGeometry, WindowSnapshot,
 };
-use super::super::{PermissionState, PlatformCapabilities, PickError, PickPermission, frozen_png};
+use super::super::pins::{LivePin, PinLookupFailure};
+use super::super::probe::{ElementHit, ElementProbe};
+use super::super::reference::{
+    trim_reference_value, DesktopElementReference, ReferenceApp, ReferenceIdentity, ReferenceWindow,
+};
+use super::super::{
+    frozen_png, PermissionState, PickError, PickPermission, PlatformCapabilities, PortalCapture,
+};
 use crate::automation::platform::ax::locator::{
     locator_for_element_in_window, resolve_locator, window_locator,
 };
 use crate::automation::platform::ax::raw::{self, AxElement};
-use crate::automation::platform::ax::screen_capture::capture_user_display;
 use crate::automation::platform::ax::running_application_index;
+use crate::automation::platform::ax::screen_capture::capture_user_display;
 use crate::automation::platform::shared::element_locator::{ElementLocator, LocatorBackend};
 use crate::automation::platform::shared::screen_capture::screen_capture_permitted;
 use crate::automation::session::ResolvedApplication;
@@ -79,6 +82,16 @@ pub fn capabilities() -> PlatformCapabilities {
         },
         element_snap: accessibility,
     }
+}
+
+pub fn uses_system_portal() -> bool {
+    false
+}
+
+pub async fn capture_portal(
+    _cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<PortalCapture, PickError> {
+    Err(PickError::Unsupported)
 }
 
 pub fn cursor_position() -> Option<DesktopPoint> {
@@ -127,7 +140,10 @@ pub fn freeze_display_at(point: DesktopPoint) -> Result<(DisplayGeometry, Frozen
         pixel_width: capture.width,
         pixel_height: capture.height,
     };
-    Ok((geometry, frozen_png(capture.png, capture.width, capture.height)))
+    Ok((
+        geometry,
+        frozen_png(capture.png, capture.width, capture.height),
+    ))
 }
 
 fn map_capture_error(error: AutomationError) -> PickError {
@@ -451,8 +467,14 @@ mod tests {
 
     fn bounds_dict(x: f64, y: f64, w: f64, h: f64) -> CFDictionary<CFString, CFType> {
         CFDictionary::from_CFType_pairs(&[
-            (CFString::from_static_string("X"), CFNumber::from(x).as_CFType()),
-            (CFString::from_static_string("Y"), CFNumber::from(y).as_CFType()),
+            (
+                CFString::from_static_string("X"),
+                CFNumber::from(x).as_CFType(),
+            ),
+            (
+                CFString::from_static_string("Y"),
+                CFNumber::from(y).as_CFType(),
+            ),
             (
                 CFString::from_static_string("Width"),
                 CFNumber::from(w).as_CFType(),
@@ -491,7 +513,10 @@ mod tests {
                 CFString::from_static_string("kCGWindowOwnerName"),
                 CFString::from_static_string("Notes").as_CFType(),
             ),
-            (CFString::from_static_string("kCGWindowBounds"), bounds.as_CFType()),
+            (
+                CFString::from_static_string("kCGWindowBounds"),
+                bounds.as_CFType(),
+            ),
         ])
     }
 
@@ -526,13 +551,17 @@ mod tests {
     #[test]
     fn own_and_shield_windows_block_but_are_not_targets() {
         let own = window_dict(1, 0, 1.0, bounds_dict(0.0, 0.0, 100.0, 100.0));
-        assert!(!snapshot_from_dict(&own, display(), 1, &HashMap::new())
-            .unwrap()
-            .selectable);
+        assert!(
+            !snapshot_from_dict(&own, display(), 1, &HashMap::new())
+                .unwrap()
+                .selectable
+        );
         let shield = window_dict(9, 2000, 1.0, bounds_dict(0.0, 0.0, 100.0, 100.0));
-        assert!(!snapshot_from_dict(&shield, display(), 1, &HashMap::new())
-            .unwrap()
-            .selectable);
+        assert!(
+            !snapshot_from_dict(&shield, display(), 1, &HashMap::new())
+                .unwrap()
+                .selectable
+        );
     }
 
     #[test]
@@ -550,6 +579,9 @@ mod tests {
         let caps = capabilities();
         assert!(caps.supported);
         assert_eq!(caps.platform, "macos");
-        assert_eq!(caps.element_snap, caps.accessibility == PermissionState::Granted);
+        assert_eq!(
+            caps.element_snap,
+            caps.accessibility == PermissionState::Granted
+        );
     }
 }

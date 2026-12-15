@@ -1374,7 +1374,7 @@ mod tests {
     }
 
     impl CapturedUiState {
-        fn fixture(root: ElementInfo) -> Self {
+        pub(crate) fn fixture(root: ElementInfo) -> Self {
             Self {
                 session_id: "session:test".into(),
                 turn_binding: "turn:test".into(),

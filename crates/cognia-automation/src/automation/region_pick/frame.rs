@@ -123,10 +123,12 @@ impl FrozenFrame {
             || rect.x.saturating_add(rect.width) > pixels.width()
             || rect.y.saturating_add(rect.height) > pixels.height()
         {
-            return Err(PickError::capture_failed("selection is outside the frozen frame"));
+            return Err(PickError::capture_failed(
+                "selection is outside the frozen frame",
+            ));
         }
-        let cropped = image::imageops::crop_imm(&*pixels, rect.x, rect.y, rect.width, rect.height)
-            .to_image();
+        let cropped =
+            image::imageops::crop_imm(&*pixels, rect.x, rect.y, rect.width, rect.height).to_image();
         encode_for_chat(&cropped)
     }
 }
@@ -164,6 +166,32 @@ pub fn encode_for_chat(image: &RgbaImage) -> Result<EncodedImage, PickError> {
     Err(PickError::TooLarge)
 }
 
+/// Validate and normalize an image file returned by a system screenshot portal
+/// (Linux Wayland). Preserves lossless PNG bytes directly when already within
+/// [`MAX_RESULT_BYTES`]; otherwise re-encodes through [`encode_for_chat`] so
+/// the attachment size limit and JPEG fallback apply identically.
+pub fn encode_portal_image(raw_bytes: &[u8]) -> Result<EncodedImage, PickError> {
+    let format = image::guess_format(raw_bytes).map_err(|error| {
+        PickError::capture_failed(format!("unrecognised portal image: {error}"))
+    })?;
+    let decoded = image::load_from_memory_with_format(raw_bytes, format)
+        .map_err(|error| PickError::capture_failed(format!("decode portal image: {error}")))?;
+    let width = decoded.width();
+    let height = decoded.height();
+    if width == 0 || height == 0 {
+        return Err(PickError::SelectionTooSmall);
+    }
+    if format == image::ImageFormat::Png && raw_bytes.len() <= MAX_RESULT_BYTES {
+        return Ok(EncodedImage {
+            bytes: raw_bytes.to_vec(),
+            mime: "image/png",
+            width,
+            height,
+        });
+    }
+    encode_for_chat(&decoded.to_rgba8())
+}
+
 fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, PickError> {
     let mut out = Vec::new();
     PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive)
@@ -183,7 +211,12 @@ fn encode_jpeg(image: &RgbaImage) -> Result<Vec<u8>, PickError> {
     let rgb = image::DynamicImage::ImageRgba8(image.clone()).to_rgb8();
     let mut out = Cursor::new(Vec::new());
     JpegEncoder::new_with_quality(&mut out, FALLBACK_JPEG_QUALITY)
-        .write_image(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+        .write_image(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            ExtendedColorType::Rgb8,
+        )
         .map_err(|error| PickError::capture_failed(format!("encode jpeg: {error}")))?;
     Ok(out.into_inner())
 }
@@ -333,5 +366,30 @@ mod tests {
         // A small frame never needs the fallback.
         let encoded = encode_for_chat(&checker(16, 16)).unwrap();
         assert_eq!(encoded.mime, "image/png");
+    }
+
+    #[test]
+    fn portal_png_within_limit_is_preserved_verbatim() {
+        let png = encode_png(&checker(6, 4)).unwrap();
+        let encoded = encode_portal_image(&png).unwrap();
+        assert_eq!(encoded.mime, "image/png");
+        assert_eq!((encoded.width, encoded.height), (6, 4));
+        assert_eq!(encoded.bytes, png);
+    }
+
+    #[test]
+    fn portal_jpeg_is_normalised_to_png_for_chat() {
+        let jpeg = encode_jpeg(&checker(6, 4)).unwrap();
+        let encoded = encode_portal_image(&jpeg).unwrap();
+        assert_eq!(encoded.mime, "image/png");
+        assert_eq!((encoded.width, encoded.height), (6, 4));
+    }
+
+    #[test]
+    fn corrupt_portal_bytes_fail_cleanly() {
+        assert!(matches!(
+            encode_portal_image(b"not an image"),
+            Err(PickError::CaptureFailed { .. })
+        ));
     }
 }

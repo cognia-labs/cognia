@@ -38,6 +38,7 @@ type NativeHandler = dyn Fn(
 
 pub struct CuaRemoteClient {
     tx: mpsc::Sender<Job>,
+    preflight: Option<fn(WsRequest) -> Result<()>>,
     admission: Option<Arc<dyn Fn() -> Result<()> + Send + Sync>>,
 }
 
@@ -57,6 +58,21 @@ impl CuaRemoteClient {
     /// Native transports reuse the same bounded queue and pre-send admission
     /// checks as WebSocket desktops. This constructor is not an IPC surface.
     pub(crate) fn from_handler(handler: Arc<NativeHandler>) -> Arc<Self> {
+        Self::from_checked_handler(handler, None)
+    }
+
+    /// Check a compound action before marking a mutation or sending its first step.
+    pub(crate) fn preflight(&self, build: impl FnOnce() -> WsRequest) -> Result<()> {
+        match self.preflight {
+            Some(validate) => validate(build()),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn from_checked_handler(
+        handler: Arc<NativeHandler>,
+        preflight: Option<fn(WsRequest) -> Result<()>>,
+    ) -> Arc<Self> {
         let (tx, mut rx) = mpsc::channel::<Job>(16);
         tokio::spawn(async move {
             while let Some((request, reply, deadline, admission)) = rx.recv().await {
@@ -77,6 +93,7 @@ impl CuaRemoteClient {
         });
         Arc::new(Self {
             tx,
+            preflight,
             admission: None,
         })
     }
@@ -249,6 +266,7 @@ impl CuaRemoteClient {
 
         Ok(Arc::new(Self {
             tx,
+            preflight: None,
             admission: None,
         }))
     }
@@ -259,6 +277,7 @@ impl CuaRemoteClient {
         let inherited = self.admission.clone();
         Arc::new(Self {
             tx: self.tx.clone(),
+            preflight: self.preflight,
             admission: Some(Arc::new(move || {
                 if let Some(check) = &inherited {
                     check()?;
@@ -281,6 +300,7 @@ impl CuaRemoteClient {
         let inherited = self.admission.clone();
         Arc::new(Self {
             tx: self.tx.clone(),
+            preflight: self.preflight,
             admission: Some(Arc::new(move || {
                 if let Some(check) = &inherited {
                     check()?;
@@ -298,6 +318,7 @@ impl CuaRemoteClient {
     pub(crate) fn unfenced(&self) -> Arc<Self> {
         Arc::new(Self {
             tx: self.tx.clone(),
+            preflight: self.preflight,
             admission: None,
         })
     }

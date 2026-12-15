@@ -183,7 +183,10 @@ mod tests {
         );
         // Pinned (computed independently) so a refactor cannot silently change
         // the fingerprints already stored in chat messages.
-        assert_eq!(reference_fingerprint(None, None, None, None), "cb0a5e972279c0b5");
+        assert_eq!(
+            reference_fingerprint(None, None, None, None),
+            "cb0a5e972279c0b5"
+        );
         assert_eq!(a, "6f131ffc4056fe1b");
         let identity = ReferenceIdentity {
             role: Some("AXButton".into()),
@@ -235,7 +238,19 @@ mod tests {
             fingerprint: reference_fingerprint(Some("AXButton"), None, None, Some("OK")),
             captured_at: 0,
         };
-        assert!(fingerprint_matches(&reference, Some("AXButton"), None, None, Some("OK")));
-        assert!(!fingerprint_matches(&reference, Some("AXButton"), None, None, Some("Cancel")));
+        assert!(fingerprint_matches(
+            &reference,
+            Some("AXButton"),
+            None,
+            None,
+            Some("OK")
+        ));
+        assert!(!fingerprint_matches(
+            &reference,
+            Some("AXButton"),
+            None,
+            None,
+            Some("Cancel")
+        ));
     }
 }

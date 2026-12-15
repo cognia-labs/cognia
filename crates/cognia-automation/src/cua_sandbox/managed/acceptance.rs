@@ -85,6 +85,8 @@ pub struct ManagedDesktopAcceptanceRun {
     pub delegation_id: Option<String>,
     #[serde(default)]
     pub child_attached: bool,
+    #[serde(default)]
+    pub criteria: Vec<AcceptanceCriterionInput>,
     pub source: AcceptanceRunSource,
     pub error_code: Option<String>,
     pub created_at: i64,
@@ -129,6 +131,9 @@ impl AcceptanceRunRecord {
 
 pub(in crate::cua_sandbox::managed) fn recover(state: &mut ManagedDesktopJournal, now: i64) {
     for row in state.acceptance_runs.values_mut() {
+        if row.run.criteria.is_empty() && !row.request.criteria.is_empty() {
+            row.run.criteria = row.request.criteria.clone();
+        }
         // Older journals kept the key in both projections. The delegation is
         // its sole durable owner; recover attachment without exposing the key.
         if !row.run.child_attached {
@@ -408,6 +413,7 @@ impl ManagedDesktopService {
                     deadline_at: None,
                     delegation_id: None,
                     child_attached: false,
+                    criteria: request.criteria.clone(),
                     source,
                     error_code: None,
                     created_at: now,
@@ -551,9 +557,10 @@ impl ManagedDesktopService {
                     .acceptance_runs
                     .get_mut(id)
                     .ok_or_else(|| refused("managed_desktop_not_found"))?;
-                if row.run.state != AcceptanceRunState::AwaitingSession
-                    || row.run.child_attached
-                {
+                if row.run.child_attached {
+                    return Err(refused("managed_desktop_acceptance_already_attached"));
+                }
+                if row.run.state != AcceptanceRunState::AwaitingSession {
                     return Err(refused("managed_desktop_acceptance_invalid_state"));
                 }
                 let grant = row
@@ -940,11 +947,19 @@ pub(super) mod tests {
         let projection = serde_json::to_value(&attached).unwrap();
         assert_eq!(projection["childAttached"], true);
         assert!(projection.get("childSessionKey").is_none());
-        assert!(f
-            .service
-            .acceptance_attach(&f.p, id, "child".into(), &Authority)
-            .await
-            .is_err());
+        assert_eq!(
+            attached.criteria,
+            row.request.criteria,
+            "persisted criteria must travel on the run projection for panel reopen"
+        );
+        assert_eq!(
+            f.service
+                .acceptance_attach(&f.p, id, "child-2".into(), &Authority)
+                .await
+                .unwrap_err()
+                .code,
+            "managed_desktop_acceptance_already_attached"
+        );
         let client =
             crate::cua_sandbox::remote_client::CuaRemoteClient::from_handler(Arc::new(|_, _| {
                 Box::pin(async { Ok(serde_json::json!({"x":1,"y":2})) })

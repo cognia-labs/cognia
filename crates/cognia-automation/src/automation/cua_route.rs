@@ -129,6 +129,7 @@ pub async fn click(
             };
             crate::cua_sandbox::desktop_session::validate_action(Some(point), &action)?;
             let c = desktop.agent_client(client(cua, id).await?.as_ref());
+            crate::cua_sandbox::desktop_session::preflight(&c, &action)?;
             desktop
                 .run_mutation(crate::cua_sandbox::desktop_session::deliver(
                     &c,
@@ -284,11 +285,14 @@ pub async fn scroll(
                 ScrollTarget::Point { x, y } => Point { x, y },
                 ScrollTarget::Element { .. } => return Err(AutomationError::UnsupportedPlatform),
             };
+            let action = super::session::UiAction::Scroll { opts };
+            crate::cua_sandbox::desktop_session::preflight(&c, &action)?;
             desktop
-                .run_mutation(async {
-                    c.call(protocol::move_request(point)).await?;
-                    c.call(protocol::scroll_request(&opts)).await.map(|_| ())
-                })
+                .run_mutation(crate::cua_sandbox::desktop_session::deliver(
+                    &c,
+                    Some(point),
+                    &action,
+                ))
                 .await
         }
     }
@@ -342,6 +346,10 @@ pub(crate) async fn hold_remote_keys(
         return Err(AutomationError::BackendError {
             message: "key chord is empty".into(),
         });
+    }
+    for key in &keys {
+        client.preflight(|| protocol::key_transition_request(key, true))?;
+        client.preflight(|| protocol::key_transition_request(key, false))?;
     }
     let fenced = desktop.agent_client(client);
     let preempt = desktop.preempt.clone();
@@ -432,6 +440,10 @@ pub async fn mouse_button(
                 ButtonTransition::Up => "mouse_up",
             };
             let c = desktop.agent_client(client(cua, id).await?.as_ref());
+            c.preflight(|| protocol::WsRequest {
+                command: command.into(),
+                params: json!({"button": button_name(button)}),
+            })?;
             desktop
                 .run_mutation(c.call_simple(command, json!({ "button": button_name(button) })))
                 .await?;

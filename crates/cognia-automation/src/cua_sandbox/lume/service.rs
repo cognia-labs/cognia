@@ -2360,11 +2360,20 @@ impl Service {
         cancel: Arc<AtomicBool>,
         admission: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Result<serde_json::Value, String> {
+        self.execute_with_space_probe(request, cancel, admission, fs2::available_space)
+            .await
+    }
+
+    async fn execute_with_space_probe(
+        &self,
+        request: ExecRequest,
+        cancel: Arc<AtomicBool>,
+        admission: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+        available_space: fn(PathBuf) -> std::io::Result<u64>,
+    ) -> Result<serde_json::Value, String> {
         let (owned, binding) = self.bound(&request.binding).await?;
         let root = self.journal.lock().await.root.clone();
-        if fs2::available_space(root).map_err(|_| "lume_capacity_unknown")?
-            < 10 * 1024 * 1024 * 1024
-        {
+        if available_space(root).map_err(|_| "lume_capacity_unknown")? < 10 * 1024 * 1024 * 1024 {
             return Err("lume_capacity_disk".into());
         }
         if request.network != "on"
@@ -2938,24 +2947,29 @@ pub(super) mod tests {
             lume::write_frame(&mut bytes, &reply, &[])?;
             Ok(bytes)
         }));
+        let request = ExecRequest {
+            binding: binding.clone(),
+            argv: vec!["/bin/true".into()],
+            cwd: ".".into(),
+            env: Default::default(),
+            stdin: None,
+            timeout_ms: 1000,
+            network: "on".into(),
+            max_cpu_seconds: 0,
+            max_memory_mb: 0,
+            readable: vec![".".into()],
+            writable: vec![".".into()],
+        };
+        // Exercise the same dispatch on either side of the capacity boundary
+        // without depending on free space on the developer's build volume.
+        const TEN_GIB: u64 = 10 * 1024 * 1024 * 1024;
+        let denied = service
+            .execute_with_space_probe(request.clone(), fresh_cancel(), None, |_| Ok(TEN_GIB - 1))
+            .await;
+        assert_eq!(denied.unwrap_err(), "lume_capacity_disk");
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
         service
-            .execute(
-                ExecRequest {
-                    binding: binding.clone(),
-                    argv: vec!["/bin/true".into()],
-                    cwd: ".".into(),
-                    env: Default::default(),
-                    stdin: None,
-                    timeout_ms: 1000,
-                    network: "on".into(),
-                    max_cpu_seconds: 0,
-                    max_memory_mb: 0,
-                    readable: vec![".".into()],
-                    writable: vec![".".into()],
-                },
-                fresh_cancel(),
-                None,
-            )
+            .execute_with_space_probe(request, fresh_cancel(), None, |_| Ok(TEN_GIB))
             .await
             .unwrap();
         assert_eq!(

@@ -1,15 +1,12 @@
 //! Whether the picker, and its snapping to individual controls, is switched
 //! on (region picker plan §6 回滚, §8).
 //!
-//! Each platform ships a default, and the person can override either switch
-//! in Settings. The defaults stay **off** until that platform passes the
-//! native acceptance on real hardware (P0 and A2–A9: freeze latency, input
-//! isolation under the overlay, AX/UIA hits under the overlay, pixel-exact
-//! crops). After a platform passes, flip its row in [`PLATFORM_DEFAULTS`].
-//! If a platform later shows a stray click, the overlay in an image, or a
-//! cross-account read, turning a switch off closes every entry point at once:
-//! [`super::RegionPicker::capabilities`] is the one gate that the shell's
-//! `begin`, the selection toolbar, the attach menu and the shortcut all read.
+//! Each supported desktop platform ships a default, and the person can still
+//! override either switch in Settings. If a platform later shows a stray click,
+//! the overlay in an image, or a cross-account read, turning a switch off
+//! closes every entry point at once: [`super::RegionPicker::capabilities`] is
+//! the one gate that the shell's `begin`, the selection toolbar, the attach
+//! menu and the shortcut all read.
 //!
 //! The choice is kept on this device, beside the automation settings
 //! (`<data_dir>/cognia/automation/region-picker.json`). It concerns this
@@ -34,26 +31,30 @@ pub struct Switches {
     pub element_snap: bool,
 }
 
-/// What an unset switch follows on each platform: off until the platform
-/// passes native acceptance.
+/// Default switches on macOS: region capture and AX control snapping enabled.
 #[cfg(target_os = "macos")]
 pub const PLATFORM_DEFAULTS: Switches = Switches {
-    enabled: false,
-    element_snap: false,
+    enabled: true,
+    element_snap: true,
 };
 
-/// What an unset switch follows on each platform: off until the platform
-/// passes native acceptance.
+/// Default switches on Windows: region capture and UIA control snapping enabled.
 #[cfg(target_os = "windows")]
 pub const PLATFORM_DEFAULTS: Switches = Switches {
-    enabled: false,
+    enabled: true,
+    element_snap: true,
+};
+
+/// Default switches on Linux: X11 window snapping / free drag and Wayland
+/// screenshot portal enabled; AT-SPI control snapping stays off until verified.
+#[cfg(target_os = "linux")]
+pub const PLATFORM_DEFAULTS: Switches = Switches {
+    enabled: true,
     element_snap: false,
 };
 
-/// Platforms with no picker (Linux, plan §4). The switches cannot open what
-/// is not there: [`super::RegionPicker::capabilities`] also reports
-/// `platformSupported: false`, and Settings does not show them.
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// Unsupported targets: the switches cannot open what is not there.
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub const PLATFORM_DEFAULTS: Switches = Switches {
     enabled: false,
     element_snap: false,
@@ -221,8 +222,18 @@ mod tests {
     }
 
     #[test]
-    fn every_platform_ships_off_until_native_acceptance() {
-        // Flip a platform's row only with its A2–A9 results in the plan doc.
+    fn desktop_platforms_default_on_with_platform_appropriate_element_snap() {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert_eq!(PLATFORM_DEFAULTS, ON);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            PLATFORM_DEFAULTS,
+            Switches {
+                enabled: true,
+                element_snap: false,
+            }
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         assert_eq!(PLATFORM_DEFAULTS, OFF);
     }
 

@@ -364,7 +364,7 @@ pub trait ManagedDesktopProvider: Send + Sync {
         config: &ManagedDesktopConfig,
         key: &ProviderSecret,
         id: &str,
-    ) -> Result<()>;
+    ) -> Result<bool>;
     async fn bootstrap(&self, record: &DesktopRecord, secrets: &DesktopSecrets) -> Result<()>;
     async fn health(&self, record: &DesktopRecord, secrets: &DesktopSecrets) -> Result<()>;
 }
@@ -527,7 +527,16 @@ impl ManagedDesktopProvider for E2bDesktopProvider {
                     };
                     eprintln!("Native boundary observation failed: class={class} elapsed_ms={}", started.elapsed().as_millis());
                 }
-                refused("managed_desktop_boundary_unavailable")
+                match error {
+                    cognia_e2b::envd::EnvdError::Transport(_)
+                    | cognia_e2b::envd::EnvdError::Rpc(_) => {
+                        retryable("managed_desktop_boundary_unavailable")
+                    }
+                    cognia_e2b::envd::EnvdError::Unauthorized(_)
+                    | cognia_e2b::envd::EnvdError::Protocol(_) => {
+                        refused("managed_desktop_boundary_unavailable")
+                    }
+                }
             })?;
         let report: cognia_desktop_guest::observation::ProcessBoundaryReport =
             serde_json::from_slice(&bytes)
@@ -702,11 +711,10 @@ impl ManagedDesktopProvider for E2bDesktopProvider {
         _config: &ManagedDesktopConfig,
         key: &ProviderSecret,
         id: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.client(key)
             .delete_sandbox(id)
             .await
-            .map(|_| ())
             .map_err(api_error)
     }
     async fn delete_template(
@@ -1076,7 +1084,7 @@ mod tests {
             config: &ManagedDesktopConfig,
             key: &ProviderSecret,
             id: &str,
-        ) -> Result<()> {
+        ) -> Result<bool> {
             unreachable!("lifecycle is unused by this default-method test")
         }
         async fn bootstrap(&self, record: &DesktopRecord, secrets: &DesktopSecrets) -> Result<()> {

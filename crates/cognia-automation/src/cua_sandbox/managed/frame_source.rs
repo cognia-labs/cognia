@@ -339,7 +339,7 @@ impl FrameSource for Source {
         let viewer = self.viewer();
         Box::pin(async move {
             let context = viewer.admitted().await?;
-            let (frame, human) = viewer
+            let (frame, human, pixels) = viewer
                 .service
                 .native_stream_frame(
                     &context.principal,
@@ -348,12 +348,19 @@ impl FrameSource for Source {
                     context.authority.as_ref(),
                 )
                 .await
-                .map_err(unavailable)?;
+                .map_err(|error| {
+                    if error.code == "managed_desktop_frame_busy" {
+                        RemoteDesktopError::new("remote_desktop_native_busy")
+                    } else {
+                        unavailable(error)
+                    }
+                })?;
             viewer.admitted().await?;
-            crate::cua_sandbox::frame_source::from_screenshot(
+            crate::cua_sandbox::frame_source::from_pixels(
                 frame.frame_id,
                 frame.fence,
-                frame.screenshot,
+                frame.screenshot.captured_at,
+                pixels,
                 human,
             )
             .await

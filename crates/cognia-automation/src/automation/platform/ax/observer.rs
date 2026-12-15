@@ -39,12 +39,13 @@
 //! covers it. Nothing in this module may turn a single uncooperative app into
 //! a feature-wide error.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -56,7 +57,9 @@ use objc2_core_foundation::{
 
 use super::raw::{self, AxElement};
 use crate::automation::events::{emit_uia_event, UiaEventPayload};
+use crate::automation::platform::shared::element_locator::ElementLocator;
 use crate::automation::selection_events::{self, SelectionSignal, SelectionSignalKind};
+use crate::automation::types::EventKind;
 
 /// How often the frontmost application is re-checked. Also the run loop's
 /// service quantum, so observer callbacks are delivered continuously and only
@@ -245,10 +248,46 @@ impl Drop for AppObserver {
     }
 }
 
-/// Handed to every registration as `refcon`; owned by the observer thread and
-/// reclaimed once the run loop returns.
+pub(super) type Subscriptions = Arc<Mutex<HashMap<u64, Subscription>>>;
+
+pub(super) struct Subscription {
+    pub(super) kinds: Option<Vec<EventKind>>,
+    pub(super) scope: Option<Arc<ElementLocator>>,
+}
+
+/// Owned by the observer thread and shared by its native registrations.
 struct ObserverContext {
-    subscription_id: u64,
+    subscriptions: Subscriptions,
+}
+
+impl ObserverContext {
+    fn recipients(
+        &self,
+        kind: EventKind,
+        matches_scope: impl Fn(&ElementLocator) -> bool,
+    ) -> Vec<u64> {
+        // Resolve scoped AX elements on this thread, outside the subscription lock.
+        let candidates: Vec<_> = {
+            let Ok(rows) = self.subscriptions.lock() else {
+                return vec![];
+            };
+            rows.iter()
+                .filter(|(_, row)| {
+                    row.kinds
+                        .as_ref()
+                        .map_or(kind != EventKind::TextSelectionChanged, |kinds| {
+                            kinds.contains(&kind)
+                        })
+                })
+                .map(|(&id, row)| (id, row.scope.clone()))
+                .collect()
+        };
+        candidates
+            .into_iter()
+            .filter(|(_, scope)| scope.as_deref().is_none_or(&matches_scope))
+            .map(|(id, _)| id)
+            .collect()
+    }
 }
 
 /// The AX notification callback.
@@ -308,20 +347,35 @@ fn handle_notification(context: &ObserverContext, name: &str, element: &AxElemen
         at_ms: now_ms(),
     });
 
-    emit_uia_event(UiaEventPayload {
-        subscription_id: context.subscription_id,
-        kind: match kind {
-            SelectionSignalKind::SelectionChanged => "text-selection-changed".into(),
-            SelectionSignalKind::FocusChanged => "focus-changed".into(),
-        },
-        name: None,
-        control_type: element.role(),
-        process_id: pid,
-        property: None,
-        structure_change_type: None,
-        runtime_id: None,
-        at: now_ms().max(0) as u64,
+    let (event_kind, wire_kind) = match kind {
+        SelectionSignalKind::SelectionChanged => {
+            (EventKind::TextSelectionChanged, "text-selection-changed")
+        }
+        SelectionSignalKind::FocusChanged => (EventKind::FocusChanged, "focus-changed"),
+    };
+    let recipients = context.recipients(event_kind, |scope| {
+        pid == Some(scope.app.pid)
+            && super::locator::resolve_locator(scope)
+                .is_ok_and(|root| raw::is_descendant_or_same(element, &root))
     });
+    if recipients.is_empty() {
+        return;
+    }
+    let role = element.role();
+    let at = now_ms().max(0) as u64;
+    for subscription_id in recipients {
+        emit_uia_event(UiaEventPayload {
+            subscription_id,
+            kind: wire_kind.into(),
+            name: None,
+            control_type: role.clone(),
+            process_id: pid,
+            property: None,
+            structure_change_type: None,
+            runtime_id: None,
+            at,
+        });
+    }
 }
 
 /// Owns the observer thread. Dropping it stops and joins.
@@ -331,7 +385,7 @@ pub(crate) struct AxObserverHandle {
 }
 
 impl AxObserverHandle {
-    pub(crate) fn install(subscription_id: u64) -> Result<Self, String> {
+    pub(super) fn install(subscriptions: Subscriptions) -> Result<Self, String> {
         if !raw::is_trusted() {
             return Err(
                 "macOS Accessibility permission not granted — enable Cognia in \
@@ -352,7 +406,7 @@ impl AxObserverHandle {
                 };
                 // Leaked for the lifetime of the thread and reclaimed below;
                 // every registration holds this pointer as its `refcon`.
-                let context = Box::into_raw(Box::new(ObserverContext { subscription_id }));
+                let context = Box::into_raw(Box::new(ObserverContext { subscriptions }));
                 let _ = ready_tx.send(Ok(()));
 
                 let mut current: Option<AppObserver> = None;
@@ -422,6 +476,62 @@ impl Drop for AxObserverHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatches_by_live_subscription_kind_and_scope_after_first_unsubscribe() {
+        use crate::automation::platform::shared::element_locator::{AppIdentity, LocatorBackend};
+        let subscriptions = Subscriptions::default();
+        let scope = Arc::new(ElementLocator::new(
+            LocatorBackend::Macos,
+            AppIdentity {
+                pid: 7,
+                bundle_id: None,
+                process_name: None,
+            },
+        ));
+        let mut rows = subscriptions.lock().unwrap();
+        rows.insert(
+            1,
+            Subscription {
+                kinds: Some(vec![EventKind::TextSelectionChanged]),
+                scope: None,
+            },
+        );
+        rows.insert(
+            2,
+            Subscription {
+                kinds: None,
+                scope: None,
+            },
+        );
+        rows.insert(
+            3,
+            Subscription {
+                kinds: Some(vec![EventKind::FocusChanged]),
+                scope: Some(scope),
+            },
+        );
+        drop(rows);
+        let context = ObserverContext { subscriptions };
+        assert_eq!(
+            context.recipients(EventKind::TextSelectionChanged, |_| true),
+            vec![1]
+        );
+        assert_eq!(
+            context.recipients(EventKind::FocusChanged, |_| false),
+            vec![2]
+        );
+        context.subscriptions.lock().unwrap().remove(&1);
+        assert!(context
+            .recipients(EventKind::TextSelectionChanged, |_| true)
+            .is_empty());
+        let mut matched = context.recipients(EventKind::FocusChanged, |locator| {
+            assert!(context.subscriptions.try_lock().is_ok());
+            locator.app.pid == 7
+        });
+        matched.sort_unstable();
+        assert_eq!(matched, vec![2, 3]);
+    }
 
     #[test]
     fn notification_names_match_the_ax_headers() {

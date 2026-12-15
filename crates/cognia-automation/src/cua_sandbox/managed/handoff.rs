@@ -204,6 +204,8 @@ fn git_command(root: &Path, args: &[&str]) -> tokio::process::Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "/usr/bin/false").env("GIT_NO_REPLACE_OBJECTS", "1")
         .arg("-c").arg("core.hooksPath=/dev/null")
+        .arg("-c").arg("gc.auto=0")
+        .arg("-c").arg("maintenance.auto=false")
         .arg("-c").arg("protocol.file.allow=never")
         .arg("-c").arg("http.followRedirects=false")
         .arg("-c").arg("credential.helper=")
@@ -211,7 +213,7 @@ fn git_command(root: &Path, args: &[&str]) -> tokio::process::Command {
         .stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     command
 }
-fn staging_size_blocking(root: &Path) -> Result<u64> {
+fn staging_size_blocking(root: &Path, in_flight: bool) -> Result<u64> {
     let mut pending = vec![root.to_path_buf()];
     let mut bytes = 0_u64;
     let mut entries = 0_usize;
@@ -234,6 +236,17 @@ fn staging_size_blocking(root: &Path) -> Result<u64> {
             if entries > 100_000 { return Err("managed_handoff_staging_limit".into()); }
             if meta.is_dir() { pending.push(item.path()); }
             else if meta.is_file() { bytes = bytes.saturating_add(metadata.len()); }
+            else if in_flight && meta.is_symlink() {
+                // `git init --bare` unconditionally probes filesystem symlink support
+                // by creating and immediately unlinking a transient `tXXXXXX -> "testing"`
+                // symlink in the repo root (Git builtin/init-db.c). Ignore only that
+                // transient probe mid-command; the post-exit check remains strict (C17).
+                match std::fs::read_link(item.path()) {
+                    Ok(target) if target == Path::new("testing") => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    _ => return Err("managed_handoff_special_file".into()),
+                }
+            }
             else { return Err("managed_handoff_special_file".into()); }
             if bytes > MAX_STAGING_BYTES { return Err("managed_handoff_staging_limit".into()); }
         }
@@ -245,23 +258,34 @@ struct GitRepository {
     staging: Arc<HandoffStaging>,
 }
 async fn staging_size(repository: &GitRepository) -> Result<u64> {
+    staging_size_with_mode(repository, false).await
+}
+async fn staging_size_in_flight(repository: &GitRepository) -> Result<u64> {
+    staging_size_with_mode(repository, true).await
+}
+async fn staging_size_with_mode(repository: &GitRepository, in_flight: bool) -> Result<u64> {
     let root = repository.path.clone();
     let owner = repository.staging.clone();
     tokio::task::spawn_blocking(move || {
         // Keep the directory alive if cancellation drops the JoinHandle while
         // this bounded walk is still running on the blocking pool.
         let _owner = owner;
-        staging_size_blocking(&root)
+        staging_size_blocking(&root, in_flight)
     }).await.map_err(io_error)?
 }
 async fn git(repository: &GitRepository, args: &[&str], limit: u64, budget: &HandoffBudget) -> Result<Vec<u8>> {
     run_git_command(repository, git_command(&repository.path, args), limit, budget).await
 }
 struct GitProcessGroup(Option<u32>);
+impl GitProcessGroup {
+    /// Disarm after the child leader has been reaped by `wait()` so Drop never
+    /// sends `SIGKILL` to a recycled PID owned by another concurrent task (C17).
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
 impl Drop for GitProcessGroup {
     fn drop(&mut self) {
-        // The leader can exit before its fetch/index-pack descendants. Keep
-        // the original group ID and kill it even on successful leader exit.
         kill_process_group(self.0);
     }
 }
@@ -275,7 +299,7 @@ async fn run_git_command(repository: &GitRepository, mut command: tokio::process
         let mut process = command.spawn().map_err(io_error)?;
         // Declared after the Child so group cleanup runs before leader drop
         // on cancellation, deadline, read/size errors, and future abortion.
-        let _process_group = GitProcessGroup(process.id());
+        let mut process_group = GitProcessGroup(process.id());
         let stdout = process.stdout.take().ok_or("managed_handoff_git_failed")?;
         let mut limited = stdout.take(limit + 1);
         let mut output = Vec::new();
@@ -285,7 +309,7 @@ async fn run_git_command(repository: &GitRepository, mut command: tokio::process
             loop {
                 tokio::select! {
                     read = &mut collect => { read?; break; }
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => { staging_size(repository).await?; }
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => { staging_size_in_flight(repository).await?; }
                 }
             }
         }
@@ -293,9 +317,10 @@ async fn run_git_command(repository: &GitRepository, mut command: tokio::process
         let status = loop {
             tokio::select! {
                 status = process.wait() => break status.map_err(io_error)?,
-                _ = tokio::time::sleep(Duration::from_millis(100)) => { staging_size(repository).await?; }
+                _ = tokio::time::sleep(Duration::from_millis(100)) => { staging_size_in_flight(repository).await?; }
             }
         };
+        process_group.disarm();
         if !status.success() { return Err("managed_handoff_git_failed".into()); }
         staging_size(repository).await?;
         Ok(output)
@@ -361,7 +386,7 @@ async fn source_tree_proof(repository: &GitRepository, commit: &str, budget: &Ha
         command.stdin(Stdio::piped());
         apply_process_group(&mut command);
         let mut process = command.spawn().map_err(io_error)?;
-        let _process_group = GitProcessGroup(process.id());
+        let mut process_group = GitProcessGroup(process.id());
         let mut input = process.stdin.take().ok_or("managed_handoff_git_failed")?;
         let mut output = tokio::io::BufReader::new(process.stdout.take().ok_or("managed_handoff_git_failed")?);
         let mut proof = SourceTreeBuilder::new();
@@ -394,7 +419,9 @@ async fn source_tree_proof(repository: &GitRepository, commit: &str, budget: &Ha
         }
         drop(input);
         if output.read(&mut buffer[..1]).await.map_err(io_error)? != 0 { return Err("managed_handoff_source_tree_invalid".into()); }
-        if !process.wait().await.map_err(io_error)?.success() { return Err("managed_handoff_git_failed".into()); }
+        let status = process.wait().await.map_err(io_error)?;
+        process_group.disarm();
+        if !status.success() { return Err("managed_handoff_git_failed".into()); }
         staging_size(repository).await?;
         proof.finish().map_err(source_tree_error)
     }).await
@@ -862,15 +889,20 @@ mod tests {
             let saved = bodies.clone();
             let task = tokio::spawn(async move {
                 loop {
-                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let Ok((mut socket, _)) = listener.accept().await else { break };
                     let mut bytes = Vec::new();
                     let header_end = loop {
-                        if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") { break index + 4; }
+                        if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") { break Some(index + 4); }
                         let mut buffer = [0; 4096];
-                        let n = socket.read(&mut buffer).await.unwrap();
-                        assert!(n > 0 && bytes.len() + n < 65536);
-                        bytes.extend_from_slice(&buffer[..n]);
+                        match socket.read(&mut buffer).await {
+                            Ok(0) | Err(_) => break None,
+                            Ok(n) => {
+                                assert!(bytes.len() + n < 65536);
+                                bytes.extend_from_slice(&buffer[..n]);
+                            }
+                        }
                     };
+                    let Some(header_end) = header_end else { continue };
                     let header = String::from_utf8(bytes[..header_end].to_vec()).unwrap();
                     let mut first = header.lines().next().unwrap().split_whitespace();
                     let method = first.next().unwrap();
@@ -883,12 +915,15 @@ mod tests {
                         .find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim()).unwrap_or("");
                     let length = field("content-length").parse::<usize>().unwrap_or(0);
                     assert!(length <= 1024 * 1024);
+                    let mut complete = true;
                     while bytes.len() - header_end < length {
                         let mut buffer = [0; 4096];
-                        let n = socket.read(&mut buffer).await.unwrap();
-                        assert!(n > 0);
-                        bytes.extend_from_slice(&buffer[..n]);
+                        match socket.read(&mut buffer).await {
+                            Ok(0) | Err(_) => { complete = false; break; }
+                            Ok(n) => bytes.extend_from_slice(&buffer[..n]),
+                        }
                     }
+                    if !complete { continue; }
                     let body = &bytes[header_end..header_end + length];
                     saved.lock().unwrap().push(body.to_vec());
                     seen.notify_one();
@@ -911,9 +946,9 @@ mod tests {
                     let payload = &output.stdout[split + 4..];
                     let status = headers.lines().find_map(|line| line.strip_prefix("Status: ")).unwrap_or("200 OK");
                     let filtered = headers.lines().filter(|line| !line.starts_with("Status:")).collect::<Vec<_>>().join("\r\n");
-                    socket.write_all(format!("HTTP/1.1 {status}\r\n{filtered}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", payload.len()).as_bytes()).await.unwrap();
-                    socket.write_all(payload).await.unwrap();
-                    socket.shutdown().await.unwrap();
+                    let _ = socket.write_all(format!("HTTP/1.1 {status}\r\n{filtered}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", payload.len()).as_bytes()).await;
+                    let _ = socket.write_all(payload).await;
+                    let _ = socket.shutdown().await;
                 }
             });
             Self { port, task, requested, bodies }

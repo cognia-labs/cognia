@@ -239,8 +239,8 @@ impl Service {
         ));
         let native = self.send_fence(&reference, binding.as_ref());
         let service = self.clone();
-        Ok(CuaRemoteClient::from_handler(Arc::new(
-            move |request, admission| {
+        Ok(CuaRemoteClient::from_checked_handler(
+            Arc::new(move |request, admission| {
                 let service = service.clone();
                 let reference = reference.clone();
                 let binding = binding.clone();
@@ -307,9 +307,14 @@ impl Service {
                     cleanup.armed = false;
                     result.map_err(|code| error(&code))
                 })
-            },
-        )))
+            }),
+            Some(preflight),
+        ))
     }
+}
+
+pub(crate) fn preflight(request: WsRequest) -> Result<()> {
+    translate(request).map(|_| ())
 }
 
 struct McpSession {

@@ -53,9 +53,10 @@ pub struct ManagedDesktopService {
     host_id: String,
     store: Arc<JournalStore>,
     state: Arc<Mutex<ManagedDesktopJournal>>,
-    // Serializes mutations including provider exchanges. Reads and quote
-    // creation remain independent; no synchronous lock crosses an await.
-    operations: Arc<Mutex<()>>,
+    // Weak per-desktop operation locks prevent slow provider checks on one desktop
+    // from stalling unrelated desktops while guaranteeing zero map leaks (P03).
+    desktop_operations:
+        Arc<Mutex<std::collections::BTreeMap<String, std::sync::Weak<Mutex<()>>>>>,
     template_operations: Arc<Mutex<()>>,
     // Serializes registry and provider-key writes (amendment A1). Lifecycle
     // admission still rereads the registry, so it never trusts this lock.
@@ -149,7 +150,7 @@ impl ManagedDesktopService {
             host_id,
             store,
             state: Arc::new(Mutex::new(state)),
-            operations: Arc::new(Mutex::new(())),
+            desktop_operations: Arc::new(Mutex::new(Default::default())),
             template_operations: Arc::new(Mutex::new(())),
             config_operations: Arc::new(Mutex::new(())),
             provider,
@@ -161,6 +162,18 @@ impl ManagedDesktopService {
             control_principal_epochs: Arc::new(Mutex::new(Default::default())),
             control_desktop_epochs: Arc::new(Mutex::new(Default::default())),
         })
+    }
+    async fn desktop_operation_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut map = self.desktop_operations.lock().await;
+        if let Some(existing) = map.get(id).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        if map.len() > 64 {
+            map.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let lock = Arc::new(Mutex::new(()));
+        map.insert(id.to_owned(), Arc::downgrade(&lock));
+        lock
     }
     async fn transaction<T: Send + 'static>(
         &self,
@@ -794,7 +807,6 @@ impl ManagedDesktopService {
     ) -> Result<ManagedDesktop> {
         p.require_human()?;
         self.scope(p)?;
-        let _op = self.operations.lock().await;
         if !live() { return Err(refused("managed_desktop_forbidden")); }
         validate_id(&input.idempotency_key)?;
         let operation = operation_id(p, &input, if smoke { "smoke" } else { "create" });
@@ -817,8 +829,21 @@ impl ManagedDesktopService {
         self.admission(&c, self.now().await)?;
         let admission = self.quoted_admission(&c, &input.quote_id, live, self.now().await).await?;
         let key = self.secrets.provider_key(&c).await?;
-        let row = self
+        // Lock the prospective desktop ID before inserting so periodic reconcile
+        // never races `create` while unrelated desktops remain unblocked (P03).
+        let desktop_id = Uuid::new_v4().to_string();
+        let desktop_op = self.desktop_operation_lock(&desktop_id).await;
+        let _op = desktop_op.lock().await;
+        let (row, existed) = self
             .transaction_admitted(admission.clone(), |s, now| {
+                if let Some(existing) = s.desktops.values().find(|r| r.operation_id == operation) {
+                    if existing.authorization_id != input.authorization_id
+                        || existing.quote_id != input.quote_id
+                    {
+                        return Err(refused("managed_desktop_idempotency_conflict"));
+                    }
+                    return Ok((existing.clone(), true));
+                }
                 let digest = c.binding_digest();
                 let template = latest_template(s, &digest)
                     .filter(|t| t.state == TemplateState::Ready)
@@ -864,7 +889,7 @@ impl ManagedDesktopService {
                 }
                 let row = DesktopRecord {
                     desktop: ManagedDesktop {
-                        id: Uuid::new_v4().to_string(),
+                        id: desktop_id.clone(),
                         provider_config_id: c.id.clone(),
                         generation: 1,
                         state: ManagedDesktopState::Creating,
@@ -898,9 +923,26 @@ impl ManagedDesktopService {
                     }
                 }
                 s.desktops.insert(row.desktop.id.clone(), row.clone());
-                Ok(row)
+                Ok((row, false))
             })
             .await?;
+        if existed {
+            drop(_op);
+            // Wait for any in-flight initial creation of the matched idempotent
+            // desktop to finish so a concurrent retry never returns premature `Creating`
+            // for a desktop whose creation subsequently rolls back via `creation_not_sent` (P03).
+            let existing_op = self.desktop_operation_lock(&row.desktop.id).await;
+            let _existing_guard = existing_op.lock().await;
+            let settled = self
+                .state
+                .lock()
+                .await
+                .desktops
+                .get(&row.desktop.id)
+                .map(|r| r.desktop.clone())
+                .ok_or_else(|| refused("managed_desktop_not_found"))?;
+            return Ok(settled);
+        }
         let secrets = DesktopSecrets {
             guest_token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
             traffic_token: None,
@@ -1014,6 +1056,12 @@ impl ManagedDesktopService {
         }.await;
         match result {
             Ok(binding) => Ok(binding),
+            Err(error) if error.retryable => {
+                // Transient transport/RPC failure: revoke interactive control
+                // immediately without destroying an otherwise healthy desktop (C04).
+                self.revoke_control_desktop(&desktop.id).await;
+                Err(error)
+            }
             Err(error) => {
                 self.mark_cleanup(&desktop.id, &error).await?;
                 self.retry_cleanup(&desktop.id, &error).await?;
@@ -1077,7 +1125,9 @@ impl ManagedDesktopService {
         id: &str,
         generation: u64,
     ) -> Result<ManagedDesktop> {
-        let _op = self.operations.lock().await;
+        self.scoped(p, id, generation).await?;
+        let desktop_op = self.desktop_operation_lock(id).await;
+        let _op = desktop_op.lock().await;
         self.scoped(p, id, generation).await?;
         self.reconcile_one(id, true).await
     }
@@ -1089,7 +1139,8 @@ impl ManagedDesktopService {
     ) -> Result<ManagedDesktopHealth> {
         let desktop = self.connect(p, id, generation).await?;
         Ok(ManagedDesktopHealth {
-            reachable: desktop.state == ManagedDesktopState::Running,
+            reachable: desktop.state == ManagedDesktopState::Running
+                && desktop.last_error_code.is_none(),
             error_code: desktop.last_error_code.clone(),
             state: desktop.state.clone(),
             desktop,
@@ -1124,7 +1175,9 @@ impl ManagedDesktopService {
         live: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<ManagedDesktop> {
         p.require_human()?;
-        let _op = self.operations.lock().await;
+        self.scoped(p, id, generation).await?;
+        let desktop_op = self.desktop_operation_lock(id).await;
+        let _op = desktop_op.lock().await;
         let row = self.scoped(p, id, generation).await?;
         if !live() { return Err(refused("managed_desktop_forbidden")); }
         if row.desktop.state == ManagedDesktopState::Destroyed {
@@ -1183,14 +1236,26 @@ impl ManagedDesktopService {
         if let Err(error) = self.secrets.remove_desktop(id).await {
             return self.retry_cleanup(id, &error).await;
         }
-        self.transaction(|s, now| {
-            let r = s.desktops.get_mut(id).unwrap();
-            r.desktop.state = ManagedDesktopState::Destroyed;
-            r.desktop.updated_at = now;
-            r.desktop.last_error_code = None;
-            Ok(r.desktop.clone())
-        })
-        .await
+        let (desktop, pruned_ids) = self
+            .transaction(|s, now| {
+                let desktop = {
+                    let r = s.desktops.get_mut(id).unwrap();
+                    r.desktop.state = ManagedDesktopState::Destroyed;
+                    r.desktop.updated_at = now;
+                    r.desktop.last_error_code = None;
+                    r.desktop.clone()
+                };
+                let pruned = compact_destroyed_desktops(s, id);
+                Ok((desktop, pruned))
+            })
+            .await?;
+        if !pruned_ids.is_empty() {
+            let mut ops = self.desktop_operations.lock().await;
+            for pruned in pruned_ids {
+                ops.remove(&pruned);
+            }
+        }
+        Ok(desktop)
     }
     async fn reconcile_one(&self, id: &str, force: bool) -> Result<ManagedDesktop> {
         let mut row = self
@@ -1213,18 +1278,50 @@ impl ManagedDesktopService {
         if !force && row.next_retry_at > now {
             return Ok(row.desktop);
         }
-        let key = match self.secrets.provider_key(&row.config).await {
+        let mut active_config = row.config.clone();
+        let mut used_fallback_key = false;
+        let mut key = match self.secrets.provider_key(&active_config).await {
             Ok(key) => key,
+            Err(e)
+                if row.delete_requested
+                    && matches!(
+                        e.code.as_str(),
+                        "managed_desktop_missing_credentials"
+                            | "managed_desktop_provider_unauthorized"
+                    ) =>
+            {
+                match self.fallback_cleanup_config(&row.config).await {
+                    Some((cfg, fallback_key)) => {
+                        active_config = cfg;
+                        used_fallback_key = true;
+                        fallback_key
+                    }
+                    None => return self.reconcile_error(id, &e, row.delete_requested).await,
+                }
+            }
             Err(e) => return self.reconcile_error(id, &e, row.delete_requested).await,
         };
         let cleanup_record = self.acceptance_cleanup_record(&row).await;
-        let result = if let Some(resource) = &row.resource_id {
-            self.provider
-                .inspect(&row.config, &key, resource)
-                .await
-                .map(|v| v.into_iter().collect::<Vec<_>>())
-        } else {
-            self.provider.list(&row.config, &key, &cleanup_record.metadata()).await
+        let result = match self
+            .inspect_or_list_resources(&row, &cleanup_record, &active_config, &key)
+            .await
+        {
+            Err(e)
+                if row.delete_requested
+                    && !used_fallback_key
+                    && e.code == "managed_desktop_provider_unauthorized" =>
+            {
+                if let Some((cfg, fallback_key)) = self.fallback_cleanup_config(&row.config).await {
+                    active_config = cfg;
+                    key = fallback_key;
+                    used_fallback_key = true;
+                    self.inspect_or_list_resources(&row, &cleanup_record, &active_config, &key)
+                        .await
+                } else {
+                    Err(e)
+                }
+            }
+            other => other,
         };
         let resources = match result {
             Ok(v) => v,
@@ -1233,13 +1330,20 @@ impl ManagedDesktopService {
         if resources.is_empty() {
             // A timed-out create can be invisible briefly. Keep unknown slots
             // until its absolute native TTL has elapsed, even after Delete.
-            if row.resource_id.is_some() || now >= row.desktop.deadline_at {
+            // Likewise, when cleaning up with a rotated fallback key after a 401/403
+            // on the original key, wait out the native deadline before trusting an
+            // empty/404 response in case the key was rotated across accounts (C05).
+            if (!used_fallback_key && row.resource_id.is_some()) || now >= row.desktop.deadline_at {
                 return self.absent(id).await;
             }
             return self
                 .reconcile_error(
                     id,
-                    &retryable("managed_desktop_create_outcome_unknown"),
+                    &retryable(if used_fallback_key {
+                        "managed_desktop_fallback_cleanup_pending_deadline"
+                    } else {
+                        "managed_desktop_create_outcome_unknown"
+                    }),
                     row.delete_requested,
                 )
                 .await;
@@ -1277,16 +1381,47 @@ impl ManagedDesktopService {
         }
         if row.delete_requested {
             for resource in resources {
-                if let Err(e) = self
+                let deleted_confirmed = match self
                     .provider
-                    .delete(&row.config, &key, &resource.resource_id)
+                    .delete(&active_config, &key, &resource.resource_id)
                     .await
                 {
-                    return self.retry_cleanup(id, &e).await;
+                    Ok(confirmed) => confirmed,
+                    Err(e) if !used_fallback_key && e.code == "managed_desktop_provider_unauthorized" => {
+                        if let Some((cfg, fallback_key)) =
+                            self.fallback_cleanup_config(&row.config).await
+                        {
+                            active_config = cfg;
+                            key = fallback_key;
+                            used_fallback_key = true;
+                            match self
+                                .provider
+                                .delete(&active_config, &key, &resource.resource_id)
+                                .await
+                            {
+                                Ok(confirmed) => confirmed,
+                                Err(retry_err) => return self.retry_cleanup(id, &retry_err).await,
+                            }
+                        } else {
+                            return self.retry_cleanup(id, &e).await;
+                        }
+                    }
+                    Err(e) => return self.retry_cleanup(id, &e).await,
+                };
+                // A 404 (`Ok(false)`) from a rotated fallback key does not prove
+                // deletion if the key was rotated across provider accounts; hold
+                // until `deadline_at` before calling `absent` (C05).
+                if used_fallback_key && !deleted_confirmed && now < row.desktop.deadline_at {
+                    return self
+                        .retry_cleanup(
+                            id,
+                            &retryable("managed_desktop_fallback_cleanup_pending_deadline"),
+                        )
+                        .await;
                 }
                 match self
                     .provider
-                    .inspect(&row.config, &key, &resource.resource_id)
+                    .inspect(&active_config, &key, &resource.resource_id)
                     .await
                 {
                     Ok(None) => {}
@@ -1343,9 +1478,18 @@ impl ManagedDesktopService {
             })
             .await?;
         }
-        if let Err(e) = self.observe_bound_boundary(&row, &secret, !row.bootstrap_started).await {
-            self.mark_cleanup(id, &e).await?;
-            return self.retry_cleanup(id, &e).await;
+        let allow_initial_binding = !row.bootstrap_started
+            || (row.desktop.state == ManagedDesktopState::Creating && row.bootstrap_completed);
+        if let Err(e) = self
+            .observe_bound_boundary(&row, &secret, allow_initial_binding)
+            .await
+        {
+            if !e.retryable {
+                self.mark_cleanup(id, &e).await?;
+                return self.retry_cleanup(id, &e).await;
+            }
+            self.revoke_control_desktop(id).await;
+            return self.reconcile_error(id, &e, false).await;
         }
         if let Err(e) = self.provider.health(&row, &secret).await {
             if !e.retryable {
@@ -1372,6 +1516,45 @@ impl ManagedDesktopService {
         })
         .await
     }
+    async fn inspect_or_list_resources(
+        &self,
+        row: &DesktopRecord,
+        cleanup_record: &DesktopRecord,
+        cfg: &ManagedDesktopConfig,
+        key: &ProviderSecret,
+    ) -> Result<Vec<super::provider::ProviderDesktop>> {
+        if let Some(resource) = &row.resource_id {
+            self.provider
+                .inspect(cfg, key, resource)
+                .await
+                .map(|v| v.into_iter().collect::<Vec<_>>())
+        } else {
+            self.provider
+                .list(cfg, key, &cleanup_record.metadata())
+                .await
+        }
+    }
+    /// Look up a newer active credential generation for the same provider config
+    /// when a retired key was revoked upstream before cleanup finished (C05).
+    pub(super) async fn fallback_cleanup_config(
+        &self,
+        row_config: &ManagedDesktopConfig,
+    ) -> Option<(ManagedDesktopConfig, ProviderSecret)> {
+        let candidate = self
+            .store
+            .registry()
+            .ok()?
+            .providers
+            .into_iter()
+            .find(|current| {
+                current.id == row_config.id
+                    && current.owner_principal_id == row_config.owner_principal_id
+                    && current.host_id == row_config.host_id
+                    && current.credential_generation > row_config.credential_generation
+            })?;
+        let secret = self.secrets.provider_key(&candidate).await.ok()?;
+        Some((candidate, secret))
+    }
     async fn reconcile_error(
         &self,
         id: &str,
@@ -1381,9 +1564,16 @@ impl ManagedDesktopService {
         if deleting {
             return self.retry_cleanup(id, e).await;
         }
+        if !e.retryable {
+            self.revoke_control_desktop(id).await;
+        }
         self.transaction(|s, now| {
             let r = s.desktops.get_mut(id).unwrap();
-            r.desktop.state = ManagedDesktopState::Creating;
+            // Only preserve Running on transient retryable probe errors; non-retryable
+            // errors (identity mismatch, missing/unauthorized credentials) transition out (C04).
+            if !(e.retryable && r.desktop.state == ManagedDesktopState::Running) {
+                r.desktop.state = ManagedDesktopState::Creating;
+            }
             r.desktop.last_error_code = Some(e.code.clone());
             r.desktop.updated_at = now;
             r.next_retry_at = now + 15_000;
@@ -1401,7 +1591,6 @@ impl ManagedDesktopService {
         receipt: QualificationReceipt,
     ) -> Result<()> {
         p.require_admin()?;
-        let _op = self.operations.lock().await;
         let c = self.config(p, config_id).await?;
         self.admission(&c, self.now().await)?;
         self.transaction(|s, now| {
@@ -1460,38 +1649,48 @@ impl ManagedDesktopService {
                     })
                     .map(|t| t.id.clone())
                     .collect::<Vec<_>>(),
-                s.desktops.keys().filter(|id| {
-                    self.diagnostic_run.as_ref().is_none_or(|run| {
-                        s.qualification_runs.get(run).is_some_and(|r| r.desktop_ids.contains(*id))
+                s.desktops
+                    .iter()
+                    .filter(|(id, row)| {
+                        row.desktop.state != ManagedDesktopState::Destroyed
+                            && self.diagnostic_run.as_ref().is_none_or(|run| {
+                                s.qualification_runs
+                                    .get(run)
+                                    .is_some_and(|r| r.desktop_ids.contains(*id))
+                            })
                     })
-                })
-                .cloned()
-                .collect::<Vec<_>>(),
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>(),
             )
         };
         let mut first = None;
-        // Cleanup has priority; template inspection may wait on the provider.
-        let _op = self.operations.lock().await;
-        for id in desktops {
+        // Reconcile each desktop under its own per-desktop lock so one slow
+        // provider check never blocks unrelated desktops' operations (P03).
+        for id in &desktops {
             if !self.diagnostic_reconcile
-                && self.diagnostic_holds.lock().unwrap_or_else(|e| e.into_inner()).contains(&id)
+                && self.diagnostic_holds.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
             {
                 continue;
             }
-            if let Err(e) = self.reconcile_one(&id, false).await {
-                first.get_or_insert(e);
+            let desktop_op = self.desktop_operation_lock(id).await;
+            let Ok(_guard) = desktop_op.try_lock() else {
+                continue;
+            };
+            if let Err(e) = self.reconcile_one(id, false).await {
+                if e.code != "managed_desktop_not_found" {
+                    first.get_or_insert(e);
+                }
             }
         }
-        drop(_op);
         if self.diagnostic_run.is_some() {
             return first.map_or(Ok(()), Err);
         }
         // Never wait behind image verification or template setup at startup.
         if let Ok(_template) = self.template_operations.try_lock() {
-            for id in templates {
+            for id in &templates {
                 match tokio::time::timeout(
                     std::time::Duration::from_secs(5),
-                    self.refresh_template(&id),
+                    self.refresh_template(id),
                 )
                 .await
                 {
@@ -1517,12 +1716,83 @@ impl ManagedDesktopService {
                 first.get_or_insert(e);
             }
         }
-        self.transaction(|_, _| Ok(())).await?;
+        if !desktops.is_empty() || !templates.is_empty() {
+            self.transaction(|_, _| Ok(())).await?;
+        }
         match first {
             Some(e) => Err(e),
             None => Ok(()),
         }
     }
+}
+
+/// Cap retained historical `Destroyed` desktop records (and their heavy boundary
+/// proofs / byte counters) so the 32 MiB journal limit is never hit, while
+/// strictly pinning all smoke desktop IDs referenced by active receipts or runs (P04).
+const MAX_RETAINED_UNPINNED_DESTROYED_DESKTOPS: usize = 64;
+
+fn compact_destroyed_desktops(s: &mut ManagedDesktopJournal, keep_id: &str) -> Vec<String> {
+    let mut pinned = std::collections::BTreeSet::<String>::new();
+    pinned.insert(keep_id.to_owned());
+    for receipt in s.qualifications.values().chain(s.lifecycle_diagnostics.values()) {
+        for smoke_id in &receipt.smoke_desktop_ids {
+            pinned.insert(smoke_id.clone());
+        }
+        if let Some(evidence) = &receipt.workload_evidence {
+            for boundary in &evidence.boundaries {
+                pinned.insert(boundary.desktop_id.clone());
+            }
+        }
+    }
+    for receipt in s.control_qualifications.values() {
+        pinned.insert(receipt.smoke_desktop_id.clone());
+    }
+    for diagnostic in s.workload_diagnostics.values() {
+        pinned.insert(diagnostic.boundary.desktop_id.clone());
+    }
+    for diagnostic in s.authority_diagnostics.values() {
+        pinned.insert(diagnostic.boundary.desktop_id.clone());
+        pinned.insert(diagnostic.evidence.smoke_desktop_id.clone());
+    }
+    for diagnostic in s.handoff_diagnostics.values() {
+        pinned.insert(diagnostic.boundary.desktop_id.clone());
+    }
+    for run in s.qualification_runs.values() {
+        for desktop_id in &run.desktop_ids {
+            pinned.insert(desktop_id.clone());
+        }
+    }
+    for run in s.acceptance_runs.values() {
+        if let Some(desktop_id) = &run.run.desktop_id {
+            pinned.insert(desktop_id.clone());
+        }
+    }
+    let mut unpinned_destroyed: Vec<(i64, String)> = s
+        .desktops
+        .iter()
+        .filter(|(id, row)| {
+            row.desktop.state == ManagedDesktopState::Destroyed && !pinned.contains(*id)
+        })
+        .map(|(id, row)| (row.desktop.updated_at, id.clone()))
+        .collect();
+    if unpinned_destroyed.len() <= MAX_RETAINED_UNPINNED_DESTROYED_DESKTOPS {
+        return Vec::new();
+    }
+    // Sort newest first; evict everything beyond the retention cap.
+    unpinned_destroyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let evicted: Vec<String> = unpinned_destroyed
+        .into_iter()
+        .skip(MAX_RETAINED_UNPINNED_DESTROYED_DESKTOPS)
+        .map(|(_, id)| id)
+        .collect();
+    for id in &evicted {
+        s.desktops.remove(id);
+        s.workload_boundaries.remove(id);
+        s.operation_bytes.remove(id);
+        s.control_quarantines.remove(id);
+        s.operation_quarantines.remove(id);
+    }
+    evicted
 }
 fn latest_template<'a>(s: &'a ManagedDesktopJournal, digest: &str) -> Option<&'a TemplateRecord> {
     s.templates
@@ -1912,13 +2182,12 @@ pub(super) mod tests {
             _: &ManagedDesktopConfig,
             _: &ProviderSecret,
             id: &str,
-        ) -> Result<()> {
+        ) -> Result<bool> {
             self.deletes.fetch_add(1, Ordering::SeqCst);
             if self.fail_delete.load(Ordering::SeqCst) {
                 return Err(retryable("delete_timeout"));
             }
-            self.resources.lock().await.remove(id);
-            Ok(())
+            Ok(self.resources.lock().await.remove(id).is_some())
         }
         async fn bootstrap(&self, _: &DesktopRecord, _: &DesktopSecrets) -> Result<()> {
             self.bootstraps.fetch_add(1, Ordering::SeqCst);
@@ -2135,7 +2404,7 @@ pub(super) mod tests {
         let auth_id = input.authorization_id.clone();
         let live = Arc::new(AtomicBool::new(true));
         let check = live.clone();
-        let held = f.service.operations.lock().await;
+        let held = f.service.state.lock().await;
         let pending = f.service.create_inner(&f.p, input, true, Arc::new(move || check.load(Ordering::SeqCst)));
         tokio::pin!(pending);
         tokio::select! {
@@ -2233,7 +2502,8 @@ pub(super) mod tests {
         f.prepare().await;
         let desktop = f.smoke("delete-live").await;
         let authority = LiveAuthority::new();
-        let held = f.service.operations.lock().await;
+        let desktop_op = f.service.desktop_operation_lock(&desktop.id).await;
+        let held = desktop_op.lock().await;
         let pending = f.service.delete_with_authority(&f.p, &desktop.id, desktop.generation, &authority);
         tokio::pin!(pending);
         tokio::select! {
@@ -2636,7 +2906,7 @@ pub(super) mod tests {
         let handle = host.open(host.provider()).unwrap();
         assert!(Arc::ptr_eq(&handle.store, &f.service.store));
         assert!(Arc::ptr_eq(&handle.state, &f.service.state));
-        assert!(Arc::ptr_eq(&handle.operations, &f.service.operations));
+        assert!(Arc::ptr_eq(&handle.desktop_operations, &f.service.desktop_operations));
         let state = f.service.state.lock().await;
         assert!(lifecycle_receipt_valid(
             &state, &installed, &installed.binding_digest, &installed.template,
@@ -2787,6 +3057,66 @@ pub(super) mod tests {
         );
         assert_ne!(one.is_ok(), two.is_ok());
         assert_eq!(f.provider.creates.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn reconcile_error_preserves_running_state_and_compaction_pins_smoke_receipts() {
+        let f = Fixture::new();
+        f.prepare().await;
+        let live = f.smoke("c04-running").await;
+        assert_eq!(live.state, ManagedDesktopState::Running);
+
+        // Transient reconcile error must not regress Running back to Creating (C04).
+        let after = f
+            .service
+            .reconcile_error(&live.id, &retryable("managed_desktop_provider_unavailable"), false)
+            .await
+            .unwrap();
+        assert_eq!(after.state, ManagedDesktopState::Running);
+        assert_eq!(
+            after.last_error_code.as_deref(),
+            Some("managed_desktop_provider_unavailable")
+        );
+
+        // Journal compaction evicts unpinned destroyed rows beyond cap while preserving pinned smoke IDs (P04).
+        let mut s = f.service.state.lock().await.clone();
+        let template_row = s.desktops.get(&live.id).unwrap().clone();
+        let pinned_id = "pinned-smoke".to_string();
+        let mut pinned_row = template_row.clone();
+        pinned_row.desktop.id = pinned_id.clone();
+        pinned_row.desktop.state = ManagedDesktopState::Destroyed;
+        pinned_row.desktop.updated_at = 1;
+        s.desktops.insert(pinned_id.clone(), pinned_row);
+        s.control_qualifications.insert(
+            "digest-1".into(),
+            super::control::ControlQualificationReceipt {
+                binding_digest: "digest-1".into(),
+                template: template_row.template.clone(),
+                smoke_desktop_id: pinned_id.clone(),
+                smoke_desktop_generation: 1,
+                observed_at: 1,
+                protocol_revision: 1,
+                evidence_version: 2,
+                assertions: Default::default(),
+            },
+        );
+        for i in 0..(MAX_RETAINED_UNPINNED_DESTROYED_DESKTOPS + 10) {
+            let mut old = template_row.clone();
+            let id = format!("destroyed-{i:03}");
+            old.desktop.id = id.clone();
+            old.desktop.state = ManagedDesktopState::Destroyed;
+            old.desktop.updated_at = 100 + i as i64;
+            s.desktops.insert(id.clone(), old);
+            s.operation_bytes.insert(id, 4096);
+        }
+        let evicted = compact_destroyed_desktops(&mut s, &live.id);
+        assert_eq!(evicted.len(), 10);
+        assert!(s.desktops.contains_key(&pinned_id));
+        assert!(s.desktops.contains_key(&live.id));
+        for id in &evicted {
+            assert!(!s.desktops.contains_key(id));
+            assert!(!s.operation_bytes.contains_key(id));
+        }
     }
 }
 

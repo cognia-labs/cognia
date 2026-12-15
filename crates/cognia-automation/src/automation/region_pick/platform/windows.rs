@@ -31,14 +31,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::super::frame::FrozenFrame;
-use super::super::geometry::{DesktopPoint, DisplayGeometry, WindowSnapshot, intersect, rect_contains};
+use super::super::geometry::{
+    intersect, rect_contains, DesktopPoint, DisplayGeometry, WindowSnapshot,
+};
 use super::super::pins::{LivePin, PinLookupFailure};
 use super::super::probe::{ElementHit, ElementProbe};
 use super::super::reference::{
-    DesktopElementReference, ReferenceApp, ReferenceIdentity, ReferenceWindow,
-    trim_reference_value,
+    trim_reference_value, DesktopElementReference, ReferenceApp, ReferenceIdentity, ReferenceWindow,
 };
-use super::super::{PermissionState, PlatformCapabilities, PickError};
+use super::super::{PermissionState, PickError, PlatformCapabilities, PortalCapture};
 use crate::automation::platform::shared::element_locator::{ElementLocator, LocatorBackend};
 use crate::automation::platform::uia::locator::{
     automation_id, bounds, class_name, control_type_name, locator_for_element_in_window, name,
@@ -74,6 +75,16 @@ pub fn capabilities() -> PlatformCapabilities {
         accessibility: PermissionState::NotRequired,
         element_snap: true,
     }
+}
+
+pub fn uses_system_portal() -> bool {
+    false
+}
+
+pub async fn capture_portal(
+    _cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<PortalCapture, PickError> {
+    Err(PickError::Unsupported)
 }
 
 pub fn cursor_position() -> Option<DesktopPoint> {
@@ -251,7 +262,10 @@ pub fn list_windows(display: &DisplayGeometry, own_pid: u32) -> Vec<WindowSnapsh
         .into_iter()
         .filter_map(|raw| {
             snapshot_from_raw(raw, display.desktop_bounds, own_pid, |pid| {
-                names.entry(pid).or_insert_with(|| process_name(pid)).clone()
+                names
+                    .entry(pid)
+                    .or_insert_with(|| process_name(pid))
+                    .clone()
             })
         })
         .collect()
@@ -347,7 +361,12 @@ impl UiaContext {
     /// Descend from `root` to the smallest on-screen raw child containing
     /// `point`, level by level. `None` when nothing finer than `root` holds
     /// the point (or the budget ran out before the first level).
-    fn descend(&self, root: &UIElement, point: DesktopPoint, deadline: Instant) -> Option<UIElement> {
+    fn descend(
+        &self,
+        root: &UIElement,
+        point: DesktopPoint,
+        deadline: Instant,
+    ) -> Option<UIElement> {
         let mut current = root.clone();
         let mut descended = false;
         for _ in 0..MAX_DESCENT_DEPTH {
@@ -618,10 +637,7 @@ mod tests {
     #[test]
     fn utf16_titles_are_cut_at_the_reported_length() {
         let buffer: Vec<u16> = "Café — 文档\0garbage".encode_utf16().collect();
-        assert_eq!(
-            utf16_prefix(&buffer, 9).as_deref(),
-            Some("Café — 文档")
-        );
+        assert_eq!(utf16_prefix(&buffer, 9).as_deref(), Some("Café — 文档"));
         assert_eq!(utf16_prefix(&buffer, 0), None);
         assert_eq!(utf16_prefix(&buffer, -1), None);
     }

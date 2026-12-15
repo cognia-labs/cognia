@@ -1826,6 +1826,7 @@ impl ManagedDesktopService {
     ) -> Result<ManagedControlFrame> {
         self.capture_frame_inner(p, id, generation, authority, smoke, false)
             .await
+            .map(|(frame, _)| frame)
     }
     /// Read through the owner's live record. Never adds a remote target record.
     pub(crate) async fn native_frame_generation(
@@ -1863,16 +1864,21 @@ impl ManagedDesktopService {
         p: &ManagedDesktopPrincipal,
         id: &str,
         generation: u64,
-        authority: &dyn ManagedControlAuthority
-    ) -> Result<(ManagedControlFrame, bool)> {
-        let frame = self
+        authority: &dyn ManagedControlAuthority,
+    ) -> Result<(ManagedControlFrame, bool, image::DynamicImage)> {
+        let (frame, pixels) = self
             .capture_frame_inner(p, id, generation, authority, false, true)
             .await?;
-        let human = self.control_projections.read().get(id).is_some_and(|status| {
-            status.generation == generation && status.principal.is_some()
-                && status.expires_at.is_some_and(|at| at > (self.clock)())
-        });
-        Ok((frame, human))
+        let human = self
+            .control_projections
+            .read()
+            .get(id)
+            .is_some_and(|status| {
+                status.generation == generation
+                    && status.principal.is_some()
+                    && status.expires_at.is_some_and(|at| at > (self.clock)())
+            });
+        Ok((frame, human, pixels))
     }
     async fn capture_frame_inner(
         &self,
@@ -1882,7 +1888,7 @@ impl ManagedDesktopService {
         authority: &dyn ManagedControlAuthority,
         smoke: bool,
         stream: bool,
-    ) -> Result<ManagedControlFrame> {
+    ) -> Result<(ManagedControlFrame, image::DynamicImage)> {
         self.scoped(p, id, generation).await?;
         let human_admission = if p.authority == ManagedDesktopAuthority::Agent
             && p.principal_id.starts_with("acceptance:")
@@ -1900,9 +1906,17 @@ impl ManagedDesktopService {
         } else {
             slot.lock().await
         };
-        let row = self
-            .control_check(p, id, generation, authority, smoke)
-            .await?;
+        // On a fresh/reconnected client (`c.client.is_none()`), verify the live
+        // remote boundary BEFORE opening a WSS connection with guest/traffic
+        // tokens or decoding untrusted pixels; on steady-state reuse, use the
+        // local pre-check and verify the live boundary once post-capture (P01).
+        let row = if c.client.is_none() {
+            self.control_check(p, id, generation, authority, smoke)
+                .await?
+        } else {
+            self.control_check_local(p, id, generation, authority, smoke)
+                .await?
+        };
         c.expire();
         if human_admission.as_ref().is_some_and(|live| !live())
             || (human_admission.is_some() && c.lease.is_some())
@@ -1910,7 +1924,7 @@ impl ManagedDesktopService {
             return Err(refused("managed_desktop_acceptance_human_control"));
         }
         let client = self.control_client(&row, &mut c).await?;
-        let screenshot = desktop_session::capture(&client)
+        let (screenshot, pixels) = desktop_session::capture_decoded(&client)
             .await
             .map_err(control_error)?;
         if let Err(e) = self
@@ -1955,12 +1969,15 @@ impl ManagedDesktopService {
                 screenshot.height,
             )
             .map_err(core_frame_error)?;
-        Ok(ManagedControlFrame {
-            frame_id: proof.frame_id,
-            fence: proof.fence,
-            expires_at: proof.expires_at,
-            screenshot,
-        })
+        Ok((
+            ManagedControlFrame {
+                frame_id: proof.frame_id,
+                fence: proof.fence,
+                expires_at: proof.expires_at,
+                screenshot,
+            },
+            pixels,
+        ))
     }
     pub async fn control_acquire(
         &self,
@@ -2470,8 +2487,11 @@ impl ManagedDesktopService {
             "allowed",
             serde_json::json!({ "action_kind": action_kind, "count": count }),
         );
+        // Live remote boundary was already verified immediately before executing
+        // the guest action; revalidate local lease/authority post-action without
+        // paying a second remote envd round-trip or failing an applied input (P02).
         if let Err(e) = self
-            .control_check(p, id, generation, authority, smoke)
+            .control_check_local(p, id, generation, authority, smoke)
             .await
         {
             if !retain_native_refusal(retain_refusals, &e) {
@@ -3853,7 +3873,7 @@ mod tests {
             .control_acquire_inner(p, &row.id, row.generation, true, &authority, true)
             .await
             .unwrap();
-        let controller_frame = service
+        let (controller_frame, _) = service
             .capture_frame_inner(p, &row.id, row.generation, &authority, true, false)
             .await
             .unwrap();
@@ -3942,10 +3962,11 @@ mod tests {
             .last_activity_at;
         let mut observer = p.clone();
         observer.principal_id = "another-observer".into();
-        let frame = service
+        let (frame, pixels) = service
             .capture_frame_inner(&observer, &row.id, row.generation, &authority, true, true)
             .await
             .unwrap();
+        assert_eq!(pixels.width(), frame.screenshot.width);
         assert_eq!(
             service
                 .scoped(p, &row.id, row.generation)

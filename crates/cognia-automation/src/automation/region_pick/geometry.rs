@@ -50,7 +50,10 @@ pub struct CssRect {
 
 impl CssRect {
     pub fn is_finite(&self) -> bool {
-        self.x.is_finite() && self.y.is_finite() && self.width.is_finite() && self.height.is_finite()
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
     }
 }
 
@@ -469,7 +472,10 @@ mod tests {
     fn negative_origin_scaled_display_round_trips() {
         let display = windows_150_left();
         assert!((display.css_width() - 1920.0).abs() < 1e-9);
-        let css = display.desktop_to_css(DesktopPoint { x: -1440.0, y: 300.0 });
+        let css = display.desktop_to_css(DesktopPoint {
+            x: -1440.0,
+            y: 300.0,
+        });
         assert!((css.x - 960.0).abs() < 1e-9);
         assert!((css.y - 200.0).abs() < 1e-9);
         let back = display.css_to_desktop(css);

@@ -19,12 +19,12 @@
 //!   NSPanel conversion, focus restore and the Tauri commands live in the app
 //!   shell (`src-tauri/src/capture/region_picker.rs`).
 //!
-//! Linux is not supported in this version: [`capabilities`] reports
-//! `supported: false` and the shell hides every entry point.
-//!
-//! On macOS and Windows the picker and its control snapping are behind two
-//! switches ([`rollout`]) that default to off until each platform passes
-//! native acceptance; [`RegionPicker::capabilities`] applies them.
+//! - **Linux X11 & Wayland:** X11 freezes via `xcap` and snaps to windows from
+//!   `_NET_CLIENT_LIST_STACKING` (control snapping stays off until AT-SPI is
+//!   verified); Wayland invokes the interactive XDG Screenshot Portal and
+//!   delivers the selected image straight into the draft pipeline.
+//! - **Rollout switches ([`rollout`]):** each supported platform can still be
+//!   toggled independently in Settings → Desktop.
 
 pub mod frame;
 pub mod geometry;
@@ -313,6 +313,20 @@ pub struct ConfirmRequest {
     pub expected: Option<CssRect>,
 }
 
+/// Outcome of an OS-managed interactive screenshot portal (Linux Wayland).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortalCapture {
+    Image(EncodedImage),
+    Cancelled,
+}
+
+/// Session-level outcome of [`RegionPicker::capture_portal`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PortalOutcome {
+    Completed(Box<ResultMeta>),
+    Cancelled,
+}
+
 /// The picker. One per process; the shell keeps it in Tauri state.
 pub struct RegionPicker {
     store: PickStore,
@@ -320,6 +334,8 @@ pub struct RegionPicker {
     own_pid: u32,
     preferences: rollout::PreferenceStore,
     defaults: rollout::Switches,
+    active_portal_cancel:
+        parking_lot::Mutex<Option<(String, u64, tokio::sync::watch::Sender<bool>)>>,
 }
 
 impl Default for RegionPicker {
@@ -348,7 +364,14 @@ impl RegionPicker {
             own_pid: std::process::id(),
             preferences,
             defaults,
+            active_portal_cancel: parking_lot::Mutex::new(None),
         }
+    }
+
+    /// Whether this desktop runs an OS-managed screenshot portal (Linux Wayland)
+    /// instead of Cognia's full-display freeze overlay.
+    pub fn uses_system_portal(&self) -> bool {
+        platform::uses_system_portal()
     }
 
     /// The one gate every entry point reads (plan §6 回滚).
@@ -689,14 +712,124 @@ impl RegionPicker {
         Ok(reference)
     }
 
-    /// Cancel a session by id. Idempotent.
-    pub fn cancel(&self, session_id: &str) -> CancelOutcome {
-        self.store.cancel(session_id)
+    /// Run the desktop's interactive screenshot portal (Linux Wayland) for a
+    /// reserved slot, storing the confirmed image directly into the take-once
+    /// result store. Cancelling the session via [`Self::cancel`] or
+    /// [`Self::cancel_any`] closes the portal request cleanly.
+    pub async fn capture_portal(&self, ticket: &Ticket) -> Result<PortalOutcome, PickError> {
+        self.capture_portal_with(ticket, platform::capture_portal)
+            .await
     }
 
-    /// Cancel whatever is live (kill switch, account change, shutdown).
+    async fn capture_portal_with<F, Fut>(
+        &self,
+        ticket: &Ticket,
+        run_portal: F,
+    ) -> Result<PortalOutcome, PickError>
+    where
+        F: FnOnce(tokio::sync::watch::Receiver<bool>) -> Fut,
+        Fut: std::future::Future<Output = Result<PortalCapture, PickError>>,
+    {
+        if !self.rollout().enabled {
+            self.cancel(&ticket.session_id);
+            return Err(PickError::Disabled);
+        }
+        // Hold `active_portal_cancel` across BOTH the session check and cancel-handle
+        // registration so `cancel`/`cancel_any` cannot interleave between them and
+        // let a cancelled session still launch the Wayland screenshot portal (F15).
+        let rx = {
+            let mut active = self.active_portal_cancel.lock();
+            match self.store.current() {
+                Some(current)
+                    if current.session_id == ticket.session_id
+                        && current.generation == ticket.generation => {}
+                _ => return Err(PickError::Stale),
+            }
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            *active = Some((ticket.session_id.clone(), ticket.generation, tx));
+            rx
+        };
+        struct ClearPortalCancel<'a> {
+            slot: &'a parking_lot::Mutex<
+                Option<(String, u64, tokio::sync::watch::Sender<bool>)>,
+            >,
+            session_id: String,
+            generation: u64,
+        }
+        impl Drop for ClearPortalCancel<'_> {
+            fn drop(&mut self) {
+                let mut active = self.slot.lock();
+                if active
+                    .as_ref()
+                    .is_some_and(|(id, gen, _)| id == &self.session_id && *gen == self.generation)
+                {
+                    *active = None;
+                }
+            }
+        }
+        let _clear_guard = ClearPortalCancel {
+            slot: &self.active_portal_cancel,
+            session_id: ticket.session_id.clone(),
+            generation: ticket.generation,
+        };
+        if *rx.borrow() {
+            self.cancel(&ticket.session_id);
+            return Ok(PortalOutcome::Cancelled);
+        }
+        let outcome = run_portal(rx).await;
+        drop(_clear_guard);
+        match outcome {
+            Ok(PortalCapture::Image(image)) => {
+                if !self.rollout().enabled {
+                    self.cancel(&ticket.session_id);
+                    return Err(PickError::Disabled);
+                }
+                let rect = geometry::PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: image.width,
+                    height: image.height,
+                };
+                let meta = self.store.finish_direct(
+                    ticket,
+                    image,
+                    "wayland-portal".into(),
+                    rect,
+                    chrono::Utc::now().timestamp_millis(),
+                    Instant::now(),
+                )?;
+                Ok(PortalOutcome::Completed(Box::new(meta)))
+            }
+            Ok(PortalCapture::Cancelled) => {
+                self.cancel(&ticket.session_id);
+                Ok(PortalOutcome::Cancelled)
+            }
+            Err(error) => {
+                self.cancel(&ticket.session_id);
+                Err(error)
+            }
+        }
+    }
+
+    /// Cancel a session by id. Idempotent.
+    pub fn cancel(&self, session_id: &str) -> CancelOutcome {
+        let mut active = self.active_portal_cancel.lock();
+        let outcome = self.store.cancel(session_id);
+        if let Some((_, _, tx)) = active.take_if(|(id, _, _)| id == session_id) {
+            let _ = tx.send(true);
+        }
+        outcome
+    }
+
+    /// Cancel whatever is live. Used by the kill switch, an account change and
+    /// shutdown — paths that do not know the session id.
     pub fn cancel_any(&self) -> Option<Ticket> {
-        self.store.cancel_any()
+        let mut active = self.active_portal_cancel.lock();
+        let outcome = self.store.cancel_any();
+        if let Some((_, _, tx)) = active.take() {
+            let _ = tx.send(true);
+        }
+        outcome
     }
 
     pub fn result_meta(
@@ -1038,5 +1171,103 @@ mod tests {
         let json = serde_json::to_value(reply).unwrap();
         assert_eq!(json["kind"], "none");
         assert_eq!(json["displayGeneration"], 1);
+    }
+
+    #[tokio::test]
+    async fn portal_capture_delivers_image_handles_user_cancel_and_honours_external_cancel() {
+        let picker = RegionPicker::with_rollout(
+            rollout::PreferenceStore::in_memory(rollout::RegionPickerPreferences::default()),
+            rollout::Switches {
+                enabled: true,
+                element_snap: false,
+            },
+        );
+        // 1. Successful portal screenshot stores a take-once result directly.
+        let ticket = picker
+            .store
+            .begin(PickSource::Composer, 11, Instant::now())
+            .unwrap();
+        let outcome = picker
+            .capture_portal_with(&ticket, |_| async {
+                Ok(PortalCapture::Image(EncodedImage {
+                    bytes: vec![1, 2, 3, 4],
+                    mime: "image/png",
+                    width: 64,
+                    height: 32,
+                }))
+            })
+            .await
+            .unwrap();
+        let PortalOutcome::Completed(meta) = outcome else {
+            panic!("expected Completed, got {outcome:?}");
+        };
+        assert_eq!(meta.display_id, "wayland-portal");
+        assert_eq!((meta.width, meta.height), (64, 32));
+        assert_eq!(
+            picker.take_image(&meta.result_id, 11).unwrap().bytes,
+            vec![1, 2, 3, 4]
+        );
+        assert!(picker.current().is_none());
+
+        // 2. Portal cancellation frees the slot cleanly without an error.
+        let ticket = picker
+            .store
+            .begin(PickSource::Shortcut, 11, Instant::now())
+            .unwrap();
+        let cancelled = picker
+            .capture_portal_with(&ticket, |_| async { Ok(PortalCapture::Cancelled) })
+            .await
+            .unwrap();
+        assert_eq!(cancelled, PortalOutcome::Cancelled);
+        assert!(picker.current().is_none());
+
+        // 3. External cancel (e.g. kill switch) wakes the waiting portal receiver.
+        let picker = Arc::new(picker);
+        let ticket = picker
+            .store
+            .begin(PickSource::Shortcut, 11, Instant::now())
+            .unwrap();
+        let picker_for_task = Arc::clone(&picker);
+        let ticket_for_task = ticket.clone();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_for_task = Arc::clone(&started);
+        let handle = tokio::spawn(async move {
+            picker_for_task
+                .capture_portal_with(&ticket_for_task, |mut rx| async move {
+                    started_for_task.notify_one();
+                    while !*rx.borrow() {
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(PortalCapture::Cancelled)
+                })
+                .await
+        });
+        started.notified().await;
+        assert!(picker.cancel_any().is_some());
+        assert_eq!(handle.await.unwrap().unwrap(), PortalOutcome::Cancelled);
+        assert!(picker.current().is_none());
+
+        // 4. Cancelling before portal invocation must prevent `run_portal` from launching
+        //    even under concurrent lock contention (F15).
+        let ticket = picker
+            .store
+            .begin(PickSource::Shortcut, 11, Instant::now())
+            .unwrap();
+        assert!(matches!(
+            picker.cancel(&ticket.session_id),
+            CancelOutcome::Cancelled(_)
+        ));
+        let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let invoked_clone = Arc::clone(&invoked);
+        let stale = picker
+            .capture_portal_with(&ticket, |_| async move {
+                invoked_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(PortalCapture::Cancelled)
+            })
+            .await;
+        assert_eq!(stale, Err(PickError::Stale));
+        assert!(!invoked.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

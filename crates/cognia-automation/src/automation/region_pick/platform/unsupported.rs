@@ -1,17 +1,12 @@
-//! Linux (and any other target): the region picker is not available.
-//!
-//! Intentionally dormant on all three axes (CLAUDE.md rule 7): documented here
-//! and on `PlatformCapabilities.supported` (surfaced as
-//! `PickCapabilities.platformSupported`), every entry point and the Settings
-//! switches are hidden when it is `false`, and `capabilities_report_unsupported`
-//! pins it.
+//! Targets other than macOS, Windows, and Linux: the region picker is not
+//! available.
 
 use super::super::frame::FrozenFrame;
 use super::super::geometry::{DesktopPoint, DisplayGeometry, WindowSnapshot};
 use super::super::pins::{LivePin, PinLookupFailure};
 use super::super::probe::{ElementHit, ElementProbe};
 use super::super::reference::DesktopElementReference;
-use super::super::{PermissionState, PlatformCapabilities, PickError};
+use super::super::{PermissionState, PickError, PlatformCapabilities, PortalCapture};
 
 pub fn capabilities() -> PlatformCapabilities {
     PlatformCapabilities {
@@ -23,11 +18,23 @@ pub fn capabilities() -> PlatformCapabilities {
     }
 }
 
+pub fn uses_system_portal() -> bool {
+    false
+}
+
+pub async fn capture_portal(
+    _cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<PortalCapture, PickError> {
+    Err(PickError::Unsupported)
+}
+
 pub fn cursor_position() -> Option<DesktopPoint> {
     None
 }
 
-pub fn freeze_display_at(_point: DesktopPoint) -> Result<(DisplayGeometry, FrozenFrame), PickError> {
+pub fn freeze_display_at(
+    _point: DesktopPoint,
+) -> Result<(DisplayGeometry, FrozenFrame), PickError> {
     Err(PickError::Unsupported)
 }
 

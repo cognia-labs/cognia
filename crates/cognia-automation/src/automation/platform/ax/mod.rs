@@ -77,7 +77,7 @@ pub struct AxBackend {
     /// when the last one goes away. Interior mutability because the trait takes
     /// `&self`; nothing here awaits, so no guard ever crosses a suspend point.
     events: Mutex<Option<observer::AxObserverHandle>>,
-    subscriptions: Mutex<HashMap<u64, EventFilter>>,
+    subscriptions: observer::Subscriptions,
     elements: Mutex<HashMap<String, AxElement>>,
     capture_stream: Mutex<Option<screen_capture::ActiveWindowCapture>>,
     next_subscription: AtomicU64,
@@ -158,15 +158,20 @@ impl AxBackend {
         &self,
         pid: u32,
         process_name: Option<&str>,
-        budget: TreeBudget,
+        mut budget: TreeBudget,
+        observation_deadline: Option<Instant>,
     ) -> Result<Vec<ElementInfo>> {
         screen_off_prepare(pid)?;
         let app = AxElement::application(pid);
         raw::set_messaging_timeout(&app, 0.25);
         raw::activate_web_a11y(&app);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !raw::has_visible_windows(&app) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(25));
+        if observation_deadline.is_none() {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !raw::has_visible_windows(&app) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        } else if !raw::has_visible_windows(&app) {
+            return Err(AutomationError::StaleElement);
         }
         let root = raw::resolve_window_root(&app);
         // Keep native identities across app observations. Expired bindings
@@ -197,7 +202,19 @@ impl AxBackend {
         let children = |element: &AxElement, limit: usize| -> Vec<AxElement> {
             raw::read_children_page(element, 0, limit)
         };
+        if let Some(deadline) = observation_deadline {
+            budget.max_duration = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(AutomationError::StaleElement)?;
+        }
         let mut tree = tree_shape::walk_tree(&root, budget, &to_info, &children);
+        // A partial post-action tree would report every unvisited node as
+        // removed. Let the worker report unknown until the next snapshot.
+        if observation_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(AutomationError::BackendError {
+                message: "post-action observation exceeded its time budget".into(),
+            });
+        }
 
         // Stamp re-resolvable locators over the materialized tree. Derived from
         // the already-read fields, so this costs zero extra AX round-trips —
@@ -683,6 +700,7 @@ impl AutomationBackend for AxBackend {
             pid,
             snap.process_name.as_deref(),
             TreeBudget::from_opts(opts.max_depth),
+            None,
         )
     }
 
@@ -701,6 +719,23 @@ impl AutomationBackend for AxBackend {
             app.process_id,
             Some(app.display_name.as_str()),
             TreeBudget::from_opts(opts.max_depth),
+            None,
+        )
+    }
+
+    fn read_post_action_tree(&self, app: &ResolvedApplication) -> Result<Vec<ElementInfo>> {
+        if !raw::is_trusted() {
+            return Err(AutomationError::PermissionDenied {
+                reason: "macOS Accessibility permission not granted".into(),
+            });
+        }
+        // Spend at most one AX messaging timeout on the walk. An individual
+        // native call already in progress can still finish after the budget.
+        self.read_tree_for_application(
+            app.process_id,
+            Some(&app.display_name),
+            TreeBudget::DEFAULT,
+            Some(Instant::now() + Duration::from_millis(250)),
         )
     }
 
@@ -917,20 +952,53 @@ impl AutomationBackend for AxBackend {
                 message: "subscribe_events: kinds must not be empty".into(),
             });
         }
+        // The AX observer registers only these two signals. Mixed platform
+        // filters still receive the supported subset.
+        if f.kinds.as_ref().is_some_and(|kinds| {
+            !kinds.iter().any(|kind| {
+                matches!(
+                    kind,
+                    EventKind::FocusChanged | EventKind::TextSelectionChanged
+                )
+            })
+        }) {
+            return Err(AutomationError::UnsupportedPlatform);
+        }
+        // A native capture belongs to the worker. Only a replayable locator can
+        // cross to the observer thread, where it is checked against each event.
+        let scope = f
+            .scope
+            .as_ref()
+            .map(|reference| {
+                let element = self.resolve_element(reference)?;
+                let pid = raw::element_pid(&element).ok_or(AutomationError::StaleElement)?;
+                let locator = element_locator::ElementLocator::decode(&reference.0)
+                    .filter(|locator| locator.capture_id.is_none())
+                    .or_else(|| locator::locator_for_element(&element, pid, None, None))
+                    .ok_or(AutomationError::StaleElement)?;
+                Ok::<_, AutomationError>(std::sync::Arc::new(locator))
+            })
+            .transpose()?;
         let id = self.next_subscription.fetch_add(1, Ordering::Relaxed) + 1;
         let mut events = self.events.lock().map_err(poisoned)?;
         if events.is_none() {
             *events = Some(
-                observer::AxObserverHandle::install(id)
+                observer::AxObserverHandle::install(self.subscriptions.clone())
                     .map_err(|message| AutomationError::BackendError { message })?,
             );
         }
-        drop(events);
-        self.subscriptions.lock().map_err(poisoned)?.insert(id, f);
+        self.subscriptions.lock().map_err(poisoned)?.insert(
+            id,
+            observer::Subscription {
+                kinds: f.kinds,
+                scope,
+            },
+        );
         Ok(SubscriptionId(id))
     }
 
     fn unsubscribe(&self, s: SubscriptionId) -> Result<()> {
+        let mut events = self.events.lock().map_err(poisoned)?;
         let mut subscriptions = self.subscriptions.lock().map_err(poisoned)?;
         if subscriptions.remove(&s.0).is_none() {
             return Err(AutomationError::BackendError {
@@ -942,7 +1010,7 @@ impl AutomationBackend for AxBackend {
         if empty {
             // Last one out stops the thread; an idle observer would keep
             // re-targeting on every app switch for nobody.
-            self.events.lock().map_err(poisoned)?.take();
+            events.take();
         }
         Ok(())
     }
@@ -1714,6 +1782,27 @@ fn focused_to_element_info(snap: &FocusedSnapshot) -> ElementInfo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unsupported_ax_filters_are_rejected_before_resolving_a_scope() {
+        use super::*;
+        let backend = AxBackend::default();
+        for kinds in [
+            vec![EventKind::StructureChanged],
+            vec![EventKind::PropertyChanged],
+            vec![EventKind::PropertyChanged, EventKind::StructureChanged],
+        ] {
+            let result = backend.subscribe_events(EventFilter {
+                kinds: Some(kinds),
+                scope: Some(ElementRef("unknown".into())),
+            });
+            assert!(
+                matches!(result, Err(AutomationError::UnsupportedPlatform)),
+                "{result:?}"
+            );
+            assert!(backend.events.lock().unwrap().is_none());
+        }
+    }
+
     #[test]
     fn scroll_adapter_receives_notches_and_stops_on_guard_denial() {
         use super::*;

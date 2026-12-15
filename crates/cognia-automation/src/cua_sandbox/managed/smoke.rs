@@ -521,13 +521,13 @@ impl ManagedDesktopProvider for FailOneDelete {
     ) -> Result<Vec<ProviderDesktop>> {
         self.inner.list(c, k, m).await
     }
-    async fn delete(&self, c: &ManagedDesktopConfig, k: &ProviderSecret, id: &str) -> Result<()> {
+    async fn delete(&self, c: &ManagedDesktopConfig, k: &ProviderSecret, id: &str) -> Result<bool> {
         if self.fail.swap(false, Ordering::SeqCst) {
             Err(retryable("managed_desktop_smoke_injected_delete_timeout"))
         } else {
-            self.inner.delete(c, k, id).await?;
+            let deleted = self.inner.delete(c, k, id).await?;
             self.retry_delete_succeeded.store(true, Ordering::SeqCst);
-            Ok(())
+            Ok(deleted)
         }
     }
     async fn bootstrap(&self, r: &DesktopRecord, s: &DesktopSecrets) -> Result<()> {

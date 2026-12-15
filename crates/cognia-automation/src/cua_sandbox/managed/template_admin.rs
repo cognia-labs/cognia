@@ -118,13 +118,55 @@ impl ManagedDesktopService {
         let Some(identity) = row.identity.clone() else {
             return self.forget_template(id).await;
         };
+        let mut used_fallback_key = false;
         let outcome = match self.secrets.provider_key(&row.config).await {
             Ok(key) => {
-                self.provider
+                match self
+                    .provider
                     .delete_template(&row.config, &key, &identity.template_id)
                     .await
+                {
+                    Err(error) if error.code == "managed_desktop_provider_unauthorized" => {
+                        if let Some((cfg, fallback_key)) =
+                            self.fallback_cleanup_config(&row.config).await
+                        {
+                            used_fallback_key = true;
+                            self.provider
+                                .delete_template(&cfg, &fallback_key, &identity.template_id)
+                                .await
+                        } else {
+                            Err(error)
+                        }
+                    }
+                    other => other,
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "managed_desktop_missing_credentials"
+                        | "managed_desktop_provider_unauthorized"
+                ) =>
+            {
+                if let Some((cfg, fallback_key)) = self.fallback_cleanup_config(&row.config).await {
+                    used_fallback_key = true;
+                    self.provider
+                        .delete_template(&cfg, &fallback_key, &identity.template_id)
+                        .await
+                } else {
+                    Err(error)
+                }
             }
             Err(error) => Err(error),
+        };
+        // A 404 (`Ok(false)`) from a rotated fallback key does not prove the
+        // template is gone when the rotation crossed provider accounts; templates
+        // have no TTL, so keep Deleting visible instead of silently forgetting (C05).
+        let outcome = match outcome {
+            Ok(false) if used_fallback_key => {
+                Err(retryable("managed_desktop_template_cleanup_account_mismatch"))
+            }
+            other => other,
         };
         match outcome {
             Ok(_) => self.forget_template(id).await,

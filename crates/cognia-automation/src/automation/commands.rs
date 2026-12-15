@@ -1254,8 +1254,16 @@ pub struct LaunchAppArgs {
 /// child; "did it open" is observable through the next screenshot/find.
 fn spawn_app(app: &str) -> Result<()> {
     let result = if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", app])
+        // Pass the application as data. Start-Process also handles registered
+        // document types without reparsing the name as a cmd.exe command.
+        std::process::Command::new("powershell")
+            .env("COGNIA_LAUNCH_TARGET", app)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Process -FilePath $env:COGNIA_LAUNCH_TARGET -ErrorAction Stop",
+            ])
             .spawn()
     } else if cfg!(target_os = "macos") {
         std::process::Command::new("open").args(["-a", app]).spawn()
@@ -1623,7 +1631,7 @@ pub async fn virtual_display_health_probe(
 pub async fn virtual_display_setup() -> std::result::Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use std::process::Command;
+        use tokio::process::Command;
         let exe = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("cognia-vdd-setup.exe")))
@@ -1639,6 +1647,7 @@ pub async fn virtual_display_setup() -> std::result::Result<(), String> {
         Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
             .status()
+            .await
             .map_err(|e| format!("elevation launch failed: {e}"))?;
         let installed = virtual_display::marker_path()
             .map(|p| p.exists())

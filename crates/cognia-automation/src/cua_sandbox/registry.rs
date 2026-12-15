@@ -75,6 +75,10 @@ pub struct CuaSandboxRegistry {
     /// Live driver connections only. Rebuildable at any time from Docker.
     clients: Arc<Mutex<HashMap<String, Arc<CuaRemoteClient>>>>,
     desktops: Arc<Mutex<DesktopConnections>>,
+    // Restored by inspecting the local connection directory on main-window
+    // startup. This is only a candidate list; admission and Docker state are
+    // both checked again before a target can appear.
+    native_candidates: Arc<parking_lot::RwLock<std::collections::BTreeSet<String>>>,
     /// Selkies session tables (ADR-0234 Phase 4), one writer per connection.
     pub(crate) streams: super::stream::StreamSlots,
     pub(crate) stream_backend: super::stream::StreamBackendHandle,
@@ -119,7 +123,7 @@ impl CuaSandboxRegistry {
     pub(crate) async fn native_connection_ids(&self) -> Vec<String> {
         let mut ids: std::collections::BTreeSet<_> =
             self.clients.lock().await.keys().cloned().collect();
-        ids.extend(self.desktops.lock().await.keys().cloned());
+        ids.extend(self.native_candidates.read().iter().cloned());
         ids.into_iter()
             .filter(|id| {
                 !id.starts_with("managed:")
@@ -177,6 +181,11 @@ impl CuaSandboxRegistry {
             .await
             .entry(connection_id.to_owned())
             .or_insert_with(|| {
+                if resolved_id.is_none() {
+                    self.native_candidates
+                        .write()
+                        .insert(connection_id.to_owned());
+                }
                 let preempt = Arc::new(DesktopPreemption::default());
                 let desktop = RemoteDesktop::for_target(connection_id.to_owned(), preempt.clone());
                 (Arc::new(Mutex::new(desktop)), preempt)
@@ -335,7 +344,9 @@ impl CuaSandboxRegistry {
         self.clients.lock().await.remove(connection_id);
         self.stream_forget(connection_id).await;
         let name = self.require_container(connection_id).await?;
-        docker_pause(&name).await
+        docker_pause(&name).await?;
+        self.native_candidates.write().remove(connection_id);
+        Ok(())
     }
 
     pub async fn resume(&self, connection_id: &str) -> Result<SandboxPlacement> {
@@ -391,6 +402,7 @@ impl CuaSandboxRegistry {
         // as a failure would leave the user unable to settle the row.
         match docker_inspect(&name).await? {
             None => {
+                self.native_candidates.write().remove(connection_id);
                 desktop.confirm_quiescence();
                 return Ok(());
             }
@@ -402,6 +414,7 @@ impl CuaSandboxRegistry {
             _ => {}
         }
         docker_stop(&name).await?;
+        self.native_candidates.write().remove(connection_id);
         desktop.confirm_quiescence();
         Ok(())
     }
@@ -415,10 +428,12 @@ impl CuaSandboxRegistry {
         self.stream_forget(connection_id).await;
         let name = container_name_for_connection(connection_id)?;
         if docker_inspect(&name).await?.is_none() {
+            self.native_candidates.write().remove(connection_id);
             desktop.confirm_quiescence();
             return Ok(());
         }
         docker_remove(&name).await?;
+        self.native_candidates.write().remove(connection_id);
         desktop.confirm_quiescence();
         Ok(())
     }
@@ -426,7 +441,18 @@ impl CuaSandboxRegistry {
     /// Docker's own view of the container, or `None` when it does not exist.
     pub async fn inspect(&self, connection_id: &str) -> Result<Option<ContainerState>> {
         require_unmanaged(connection_id)?;
-        docker_inspect(&container_name_for_connection(connection_id)?).await
+        let name = container_name_for_connection(connection_id)?;
+        self.native_candidates
+            .write()
+            .insert(connection_id.to_owned());
+        let state = docker_inspect(&name).await?;
+        if !state
+            .as_ref()
+            .is_some_and(|state| state.running && !state.paused)
+        {
+            self.native_candidates.write().remove(connection_id);
+        }
+        Ok(state)
     }
 
     /// Both workspace execution and GUI capture must answer. Cold driver
@@ -921,6 +947,7 @@ impl CuaSandboxRegistry {
             lume.shutdown().await;
         }
         self.clients.lock().await.clear();
+        self.native_candidates.write().clear();
         self.streams.lock().await.clear();
         let desktops: Vec<_> = self.desktops.lock().await.values().cloned().collect();
         for (desktop, _) in desktops {
@@ -1350,6 +1377,18 @@ mod tests {
         drop(guard);
     }
 
+    #[tokio::test]
+    async fn inventory_keeps_original_ids_but_does_not_relist_retired_slots() {
+        let registry = CuaSandboxRegistry::default();
+        registry.desktop_slot("Former/VM").await;
+        registry.native_candidates.write().remove("Former/VM");
+        registry
+            .native_candidates
+            .write()
+            .insert("Active/VM".into());
+        assert_eq!(registry.native_connection_ids().await, ["Active/VM"]);
+        assert!(registry.desktops.lock().await.contains_key("Former/VM"));
+    }
     #[test]
     fn container_name_sanitizes_connection_id_for_docker() {
         assert_eq!(

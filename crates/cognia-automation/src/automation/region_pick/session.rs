@@ -313,6 +313,51 @@ impl PickStore {
         Ok(meta)
     }
 
+    /// Store a result that bypassed the overlay (`Freezing` → done), used by
+    /// system-managed selectors such as the Linux Wayland screenshot portal.
+    /// Still enforces exact session id, generation, and account epoch so a
+    /// late response after cancel or account switch is discarded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_direct(
+        &self,
+        ticket: &Ticket,
+        image: EncodedImage,
+        display_id: String,
+        rect: PixelRect,
+        captured_at: i64,
+        now: Instant,
+    ) -> Result<ResultMeta, PickError> {
+        let mut inner = self.inner.lock();
+        let slot = live_slot(&mut inner, &ticket.session_id, ticket.generation)?;
+        if slot.phase != Phase::Freezing || slot.account_epoch != ticket.account_epoch {
+            return Err(PickError::Stale);
+        }
+        let meta = ResultMeta {
+            result_id: uuid::Uuid::new_v4().to_string(),
+            session_id: ticket.session_id.clone(),
+            source: ticket.source,
+            mime: image.mime.to_string(),
+            width: image.width,
+            height: image.height,
+            byte_length: image.bytes.len(),
+            display_id,
+            rect,
+            element: None,
+            captured_at,
+        };
+        inner.slot = None;
+        inner.results.insert(
+            meta.result_id.clone(),
+            StoredResult {
+                meta: meta.clone(),
+                image: Some(image),
+                created_at: now,
+                account_epoch: ticket.account_epoch,
+            },
+        );
+        Ok(meta)
+    }
+
     /// Cancel by id. Idempotent.
     pub fn cancel(&self, session_id: &str) -> CancelOutcome {
         let mut inner = self.inner.lock();
@@ -490,7 +535,9 @@ mod tests {
     #[test]
     fn a_freeze_that_finishes_after_cancel_is_discarded() {
         let store = PickStore::new();
-        let ticket = store.begin(PickSource::Shortcut, 1, Instant::now()).unwrap();
+        let ticket = store
+            .begin(PickSource::Shortcut, 1, Instant::now())
+            .unwrap();
         store.cancel(&ticket.session_id);
         assert_eq!(store.install(&ticket, frozen()), Err(PickError::Stale));
         assert!(store.current().is_none());
@@ -499,7 +546,9 @@ mod tests {
     #[test]
     fn a_reused_session_id_with_an_old_generation_is_stale() {
         let store = PickStore::new();
-        let ticket = store.begin(PickSource::Shortcut, 1, Instant::now()).unwrap();
+        let ticket = store
+            .begin(PickSource::Shortcut, 1, Instant::now())
+            .unwrap();
         let forged = Ticket {
             generation: ticket.generation + 1,
             ..ticket.clone()
@@ -511,7 +560,9 @@ mod tests {
     #[test]
     fn confirm_is_single_flight_and_recoverable() {
         let store = PickStore::new();
-        let ticket = store.begin(PickSource::Shortcut, 1, Instant::now()).unwrap();
+        let ticket = store
+            .begin(PickSource::Shortcut, 1, Instant::now())
+            .unwrap();
         store.install(&ticket, frozen()).unwrap();
         let snapshot = store.begin_confirm(&ticket.session_id).unwrap();
         assert_eq!(snapshot.phase, Phase::Confirming);
@@ -526,7 +577,9 @@ mod tests {
     #[test]
     fn re_freezing_bumps_the_display_generation() {
         let store = PickStore::new();
-        let ticket = store.begin(PickSource::Shortcut, 1, Instant::now()).unwrap();
+        let ticket = store
+            .begin(PickSource::Shortcut, 1, Instant::now())
+            .unwrap();
         assert_eq!(store.install(&ticket, frozen()).unwrap(), 1);
         assert_eq!(
             store
@@ -556,7 +609,10 @@ mod tests {
         assert_eq!(meta.byte_length, 3);
         assert_eq!(meta.source, PickSource::Composer);
         assert_eq!(store.result_meta(&meta.result_id, 7, now).unwrap(), meta);
-        assert_eq!(store.take_image(&meta.result_id, 7, now).unwrap(), encoded());
+        assert_eq!(
+            store.take_image(&meta.result_id, 7, now).unwrap(),
+            encoded()
+        );
         assert_eq!(
             store.take_image(&meta.result_id, 7, now),
             Err(PickError::Stale)
@@ -652,7 +708,10 @@ mod tests {
             store.cancel(&ticket.session_id),
             CancelOutcome::Cancelled(_)
         ));
-        assert_eq!(store.cancel(&ticket.session_id), CancelOutcome::AlreadyEnded);
+        assert_eq!(
+            store.cancel(&ticket.session_id),
+            CancelOutcome::AlreadyEnded
+        );
 
         let ticket = store.begin(PickSource::Shortcut, 1, now).unwrap();
         store.install(&ticket, frozen()).unwrap();
@@ -662,5 +721,45 @@ mod tests {
             .unwrap();
         assert_eq!(store.revoke_results(), 1);
         assert!(store.cancel_any().is_none());
+    }
+
+    #[test]
+    fn finish_direct_stores_a_portal_result_and_rejects_cancelled_tickets() {
+        let store = PickStore::new();
+        let now = Instant::now();
+        let ticket = store.begin(PickSource::Composer, 7, now).unwrap();
+        let meta = store
+            .finish_direct(
+                &ticket,
+                encoded(),
+                "wayland-portal".into(),
+                rect(),
+                1234,
+                now,
+            )
+            .unwrap();
+        assert!(store.current().is_none());
+        assert_eq!(meta.display_id, "wayland-portal");
+        assert!(meta.element.is_none());
+        assert_eq!(store.result_meta(&meta.result_id, 7, now).unwrap(), meta);
+        assert_eq!(
+            store.take_image(&meta.result_id, 7, now).unwrap(),
+            encoded()
+        );
+
+        // A session cancelled while the portal was open cannot deliver late.
+        let cancelled = store.begin(PickSource::Shortcut, 7, now).unwrap();
+        store.cancel(&cancelled.session_id);
+        assert_eq!(
+            store.finish_direct(
+                &cancelled,
+                encoded(),
+                "wayland-portal".into(),
+                rect(),
+                1235,
+                now,
+            ),
+            Err(PickError::Stale)
+        );
     }
 }

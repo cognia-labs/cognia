@@ -174,6 +174,12 @@ pub trait AutomationBackend {
         Err(AutomationError::UnsupportedPlatform)
     }
 
+    /// Refresh an existing session after dispatch. A backend that waits for
+    /// application startup must skip that wait for this observation.
+    fn read_post_action_tree(&self, app: &ResolvedApplication) -> Result<Vec<ElementInfo>> {
+        self.read_application_tree(app, TreeOpts::default())
+    }
+
     /// Capture only the Native window identity, without renderer activation or a tree walk.
     fn application_window_binding(&self, _app: &ResolvedApplication) -> Result<ElementInfo> {
         Err(AutomationError::UnsupportedPlatform)
@@ -681,6 +687,10 @@ mod tests {
         }
         assert!(matches!(
             backend.read_application_tree(&app(), TreeOpts::default()),
+            Err(AutomationError::UnsupportedPlatform)
+        ));
+        assert!(matches!(
+            backend.read_post_action_tree(&app()),
             Err(AutomationError::UnsupportedPlatform)
         ));
         assert_eq!(
