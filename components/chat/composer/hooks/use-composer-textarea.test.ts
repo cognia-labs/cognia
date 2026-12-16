@@ -208,3 +208,49 @@ describe("fill (a picked starter, ADR-0270 §6)", () => {
     expect(deps.textInput.value).toBe("Explore the project, then the docs\nRun the tests")
   })
 })
+
+describe("openModelPicker (the welcome's quota notice, ADR-0270 amendment A1)", () => {
+  function setupPicker(trigger: { disabled?: boolean } | null) {
+    const handleRef = createRef<ComposerHandle>()
+    const { textarea } = setup({ props: { session: null, handleRef } })
+    const root = document.createElement("div")
+    root.setAttribute("data-composer-root", "")
+    root.appendChild(textarea)
+    const onClick = jest.fn()
+    if (trigger) {
+      const button = document.createElement("button")
+      button.setAttribute("data-model-select-trigger", "")
+      button.disabled = trigger.disabled ?? false
+      button.addEventListener("click", onClick)
+      root.appendChild(button)
+    }
+    document.body.appendChild(root)
+    return { handle: () => handleRef.current!, onClick }
+  }
+
+  it("activates this composer's model chip, as the user's click would", () => {
+    const { handle, onClick } = setupPicker({})
+    expect(handle().openModelPicker()).toBe(true)
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves another composer's chip alone", () => {
+    const other = document.createElement("div")
+    other.setAttribute("data-composer-root", "")
+    const otherTrigger = document.createElement("button")
+    otherTrigger.setAttribute("data-model-select-trigger", "")
+    const otherClick = jest.fn()
+    otherTrigger.addEventListener("click", otherClick)
+    other.appendChild(otherTrigger)
+    document.body.appendChild(other)
+    const { handle } = setupPicker(null)
+    expect(handle().openModelPicker()).toBe(false)
+    expect(otherClick).not.toHaveBeenCalled()
+  })
+
+  it("reports false when the chip is disabled (a running turn)", () => {
+    const { handle, onClick } = setupPicker({ disabled: true })
+    expect(handle().openModelPicker()).toBe(false)
+    expect(onClick).not.toHaveBeenCalled()
+  })
+})

@@ -5,7 +5,12 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
-import { ModelSelect, groupByProvider, resolveOptionModelName } from "./model-select"
+import {
+  MODEL_SELECT_TRIGGER_ATTRIBUTE,
+  ModelSelect,
+  groupByProvider,
+  resolveOptionModelName,
+} from "./model-select"
 import { useSettingsStore } from "@/stores/settings"
 import { useModelPickerPreferencesStore } from "@/stores/shared/model-picker-preferences-store"
 import { PROVIDERS } from "@cognia/provider-types/provider"
@@ -269,6 +274,16 @@ describe("ModelSelect placeholder", () => {
 })
 
 describe("ModelSelect shells", () => {
+  // ADR-0270 amendment A1: the composer opens the picker for the welcome's
+  // quota notice by activating the marked trigger.
+  it("marks its trigger so a host can open it exactly as a click would", () => {
+    renderSelect({ onSelectAuto: undefined })
+    const trigger = document.querySelector<HTMLButtonElement>(`[${MODEL_SELECT_TRIGGER_ATTRIBUTE}]`)
+    expect(trigger).toBe(screen.getByRole("button", { name: /switch model/i }))
+    act(() => trigger!.click())
+    expect(screen.getByTestId("model-select-panel")).toBeInTheDocument()
+  })
+
   it("opens an anchored panel carrying the overlay tier on a desktop pane", () => {
     renderSelect({ onSelectAuto: undefined })
     fireEvent.click(screen.getByRole("button", { name: /switch model/i }))

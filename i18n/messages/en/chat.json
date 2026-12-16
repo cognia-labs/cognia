@@ -3658,5 +3658,13 @@
       "spansVolumes": "they are on different disks",
       "unportableName": "a folder name along the path cannot be recreated there, or two repository paths differ only in letter case"
     }
+  },
+  "welcomeNotice": {
+    "quota": {
+      "title": "{account} is out of quota",
+      "resets": "Resets {when}",
+      "resetUnknown": "The provider did not say when it resets",
+      "switchModel": "Pick another model"
+    }
   }
 }

@@ -16,7 +16,7 @@ import type { AccountSummary, ProviderPreset } from "@/types/subscription"
 
 const isTauriMock = jest.fn(() => true)
 const localAccount = { unlockedAccountId: "local-a" as string | null }
-const settingsState = { settings: { customProviders: [] } }
+const settingsState: { settings: Record<string, unknown> } = { settings: { customProviders: [] } }
 jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: (selector: (state: unknown) => unknown) => selector(settingsState),
 }))
@@ -64,11 +64,15 @@ jest.mock("./account-lifecycle", () => ({
 }))
 
 import {
+  findSubscriptionDefinition,
+  resolveEffectiveSubscriptionAccount,
   useAccounts,
+  useEffectiveSubscriptionAccount,
   useProviderPresets,
   useSubscriptionAccounts,
   useSubscriptionWriteOwner,
 } from "./hooks"
+import { listSubscriptionProviders } from "./provider-registry"
 import { notifySubscriptionChanged } from "./subscription-events"
 
 const PRESET_A: ProviderPreset = { id: "a", label: "Bedrock", baseUrl: "https://a.example" }
@@ -76,6 +80,7 @@ const PRESET_B: ProviderPreset = { id: "b", label: "Azure", baseUrl: "https://b.
 
 beforeEach(() => {
   jest.clearAllMocks()
+  settingsState.settings = { customProviders: [] }
   isTauriMock.mockReturnValue(true)
   localAccount.unlockedAccountId = "local-a"
   transport.listSubscriptionProviderIds.mockResolvedValue([
@@ -386,5 +391,117 @@ describe("useSubscriptionWriteOwner", () => {
     localAccount.unlockedAccountId = "local-a"
     const { result } = renderHook(() => useSubscriptionWriteOwner(true))
     expect(result.current).toBe("local-a")
+  })
+})
+
+describe("findSubscriptionDefinition", () => {
+  const providers = listSubscriptionProviders()
+
+  it("matches a subscription provider by its own id or by a plan's chat provider", () => {
+    expect(findSubscriptionDefinition(providers, "anthropic")?.id).toBe("anthropic")
+    expect(findSubscriptionDefinition(providers, "opencode-go")?.id).toBe("opencode")
+  })
+
+  it("finds nothing for a provider no subscription serves", () => {
+    expect(findSubscriptionDefinition(providers, "openai")).toBeUndefined()
+  })
+})
+
+describe("resolveEffectiveSubscriptionAccount", () => {
+  const providers = listSubscriptionProviders()
+  const anthropic = findSubscriptionDefinition(providers, "anthropic")
+  const opencode = findSubscriptionDefinition(providers, "opencode")
+  const ACCOUNTS = [
+    { id: "acct-1", label: "Personal" },
+    { id: "acct-2", label: "Work" },
+  ] as AccountSummary[]
+  const base = {
+    providerId: "anthropic",
+    definition: anthropic,
+    accounts: ACCOUNTS,
+    activeAccountId: "acct-1",
+    defaultAccountIds: undefined,
+    providerSettings: undefined,
+  }
+
+  it("walks the conversation's pin, the character's, the app default, then the active account", () => {
+    expect(
+      resolveEffectiveSubscriptionAccount({
+        ...base,
+        sessionAccountId: "s",
+        characterAccountIdOverride: "c",
+        defaultAccountIds: { anthropic: "d" },
+      }).effectiveAccountId
+    ).toBe("s")
+    expect(
+      resolveEffectiveSubscriptionAccount({
+        ...base,
+        characterAccountIdOverride: "c",
+        defaultAccountIds: { anthropic: "d" },
+      })
+    ).toMatchObject({ inheritedAccountId: "c", effectiveAccountId: "c" })
+    expect(
+      resolveEffectiveSubscriptionAccount({ ...base, defaultAccountIds: { anthropic: "d" } })
+        .effectiveAccountId
+    ).toBe("d")
+    expect(resolveEffectiveSubscriptionAccount(base)).toMatchObject({
+      subscriptionProvider: "anthropic",
+      inheritedAccountId: "acct-1",
+      effectiveAccountId: "acct-1",
+      usesManualKey: false,
+    })
+  })
+
+  it("runs on a saved key when nothing pins an account, and names no account then", () => {
+    const keyed = { ...base, providerId: "opencode", definition: opencode }
+    const providerSettings = { enabled: true, apiKey: "sk-test" }
+    expect(resolveEffectiveSubscriptionAccount({ ...keyed, providerSettings })).toMatchObject({
+      inheritsManualKey: true,
+      usesManualKey: true,
+      effectiveAccountId: undefined,
+    })
+    // The conversation's own pin wins over the key.
+    expect(
+      resolveEffectiveSubscriptionAccount({
+        ...keyed,
+        providerSettings,
+        sessionAccountId: "acct-2",
+      })
+    ).toMatchObject({ usesManualKey: false, effectiveAccountId: "acct-2" })
+  })
+
+  it("never treats an OAuth-only provider as running on a key", () => {
+    expect(
+      resolveEffectiveSubscriptionAccount({
+        ...base,
+        providerSettings: { enabled: true, apiKey: "sk-test" },
+      })
+    ).toMatchObject({ inheritsManualKey: false, effectiveAccountId: "acct-1" })
+  })
+
+  it("names no account for a provider no subscription serves", () => {
+    expect(
+      resolveEffectiveSubscriptionAccount({ ...base, providerId: "openai", definition: undefined })
+    ).toMatchObject({ subscriptionProvider: null, accounts: [], effectiveAccountId: undefined })
+  })
+})
+
+describe("useEffectiveSubscriptionAccount", () => {
+  it("resolves the live accounts and the app default for the route's provider", async () => {
+    settingsState.settings = { customProviders: [], defaultAccountIds: { anthropic: "acct-2" } }
+    transport.listAccounts.mockResolvedValue([
+      { id: "acct-1", label: "Personal" },
+      { id: "acct-2", label: "Work" },
+    ] as AccountSummary[])
+    transport.getActiveAccount.mockResolvedValue({ activeAccountId: "acct-1", env: [] })
+    const { result } = renderHook(() =>
+      useEffectiveSubscriptionAccount({ providerId: "anthropic" })
+    )
+    await waitFor(() => expect(result.current.accounts).toHaveLength(2))
+    expect(result.current).toMatchObject({
+      subscriptionProvider: "anthropic",
+      inheritedAccountId: "acct-2",
+      effectiveAccountId: "acct-2",
+    })
   })
 })

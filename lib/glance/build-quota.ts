@@ -18,7 +18,7 @@
 import { redactText } from "@cognia/redact"
 
 import { truncateLine } from "@/lib/fleet/format"
-import { LIMITS_QUERY_MIN_INTERVAL_MS } from "@/lib/subscription/limits/coalesce"
+import { LIMITS_READING_STALE_MS } from "@/lib/subscription/limits/exhaustion"
 import type { LimitsMeter, LimitsMeterStatus, ProviderLimits } from "@/types/subscription"
 
 import type {
@@ -29,12 +29,13 @@ import type {
 } from "./snapshot"
 
 /**
- * A reading older than this is `stale`. Three automatic query intervals: the
- * panel refreshes on open, so a reading this old means refreshes have been
- * failing silently or the source stopped answering, not that the user simply
- * opened the panel between two scheduled queries.
+ * A reading older than this is `stale`. The subscription kernel's freshness
+ * window (`LIMITS_READING_STALE_MS`), so the panel and the welcome's quota
+ * notice agree on when a reading stops answering for "now": the panel
+ * refreshes on open, so a reading this old means refreshes have been failing
+ * silently or the source stopped answering.
  */
-export const GLANCE_QUOTA_STALE_MS = 3 * LIMITS_QUERY_MIN_INTERVAL_MS
+export const GLANCE_QUOTA_STALE_MS = LIMITS_READING_STALE_MS
 
 const ERROR_MAX = 160
 

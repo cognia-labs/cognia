@@ -12116,6 +12116,14 @@
       "title": "信任此工作区？",
       "trust": "信任工作区",
       "workspaceLabel": "工作区"
+    },
+    "welcomeNotice": {
+      "quota": {
+        "title": "{account} 的额度已用完",
+        "resets": "{when}恢复",
+        "resetUnknown": "服务方没有给出恢复时间",
+        "switchModel": "换个模型"
+      }
     }
   },
   "chatCollaboration": {

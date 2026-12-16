@@ -5,6 +5,8 @@ import type { ComposerInnerProps } from "../../composer"
 import { type UseInputHistory } from "./use-input-history"
 import { type TextInputContext } from "@/components/ai-elements/prompt-input"
 import { type LinkFolding } from "@/components/chat/composer/hooks/use-link-folding"
+import { COMPOSER_ROOT_ATTRIBUTE } from "@/components/chat/composer/composer-popover-boundary"
+import { MODEL_SELECT_TRIGGER_ATTRIBUTE } from "@/components/shared/model-select"
 import { requestBrowserUrl } from "@/lib/browser/open-url-request"
 import { type ParamSegment } from "@/lib/slash-commands/parse-segments"
 import { type CommandError } from "@/lib/slash-commands/run-segments"
@@ -230,6 +232,18 @@ export function useComposerTextarea(input: ComposerTextareaInput) {
             ta.focus()
           }
         })
+      },
+      openModelPicker: () => {
+        // The chip lives in this composer's toolbar; activating its trigger
+        // opens the picker the way the user's own click does, whichever
+        // layout the row is in.
+        const root = textareaRef.current?.closest(`[${COMPOSER_ROOT_ATTRIBUTE}]`)
+        const trigger = root?.querySelector<HTMLButtonElement>(
+          `[${MODEL_SELECT_TRIGGER_ATTRIBUTE}]:not(:disabled)`
+        )
+        if (!trigger) return false
+        trigger.click()
+        return true
       },
     }),
     [textInput, setCaret, textareaRef, acceptedPredictionRef]

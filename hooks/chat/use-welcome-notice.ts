@@ -19,6 +19,7 @@ import { createContext, useContext, useEffect, useId } from "react"
 import {
   pickWelcomeNotice,
   type WelcomeNotice,
+  type WelcomeNoticeEntry,
   type WelcomeNoticeSourceKey,
 } from "@/lib/chat/welcome-notice"
 import { useWelcomeNoticeStore } from "@/stores/chat/welcome-notice-store"
@@ -53,7 +54,15 @@ export function useWelcomeNotice(notice: WelcomeNotice | null): void {
   useReportWelcomeNotice(scope, notice)
 }
 
-/** The notice the welcome draws right now, or `null`. */
-export function useCurrentWelcomeNotice(): WelcomeNotice | null {
-  return useWelcomeNoticeStore((s) => pickWelcomeNotice(Object.values(s.entries))?.notice ?? null)
+/**
+ * The notice a welcome draws right now, or `null`: the queue's, weighed by
+ * priority against one the pane computes for its own route (the quota notice,
+ * whose answer differs between the home welcome and an empty conversation).
+ */
+export function useCurrentWelcomeNotice(
+  local: WelcomeNoticeEntry | null = null
+): WelcomeNotice | null {
+  const queued = useWelcomeNoticeStore((s) => pickWelcomeNotice(Object.values(s.entries)))
+  if (!local) return queued?.notice ?? null
+  return pickWelcomeNotice(queued ? [queued, local] : [local])?.notice ?? null
 }

@@ -144,6 +144,13 @@ export interface ModelSelectChoice {
   modelId: string
 }
 
+/**
+ * Marks the picker's trigger. A host that offers to open the picker (the
+ * welcome's quota notice, through the composer) activates the trigger inside
+ * its own subtree, so it opens exactly as a click would, popover or drawer.
+ */
+export const MODEL_SELECT_TRIGGER_ATTRIBUTE = "data-model-select-trigger"
+
 export interface ModelSelectProps {
   /** Active model id. `"auto"` selects the routing row. */
   model: string
@@ -925,6 +932,9 @@ export function ModelSelect({
                 className
               )}
               aria-label={accessibleModelLabel}
+              // The hook a host uses to open this picker on the user's behalf
+              // (the composer's `openModelPicker`, ADR-0270 amendment A1).
+              {...{ [MODEL_SELECT_TRIGGER_ATTRIBUTE]: "" }}
             >
               {triggerIcon ?? <CpuIcon className="size-3.5 shrink-0" />}
               {autoActive && !triggerLabel ? (

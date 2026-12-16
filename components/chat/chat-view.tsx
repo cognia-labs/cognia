@@ -50,6 +50,7 @@ import { WelcomeNoticeChoiceCards } from "./welcome/welcome-notice-choices"
 import { ModuleWelcomeNoticeSources } from "./welcome/welcome-notice-sources"
 import { WelcomeNoticeStripSlot } from "./welcome/welcome-notice-strip"
 import { useCurrentWelcomeNotice } from "@/hooks/chat/use-welcome-notice"
+import { useWelcomeQuotaNotice } from "@/hooks/chat/use-welcome-quota-notice"
 import { DiagnosticCard, InlineError } from "@/components/error/diagnostic-card"
 import type { SettingsSectionId } from "@/components/settings/settings-nav-config"
 import { PROVIDER_SETTINGS_PARAM } from "@/lib/settings/deep-link"
@@ -573,17 +574,6 @@ function ChatPaneContent({
   // (`lib/chat/history-preview.ts`); that already counts as history to show.
   const historyPreview = useHistoryPreview(boundId)
   const hasHistory = hasMessages || usesCompanionTranscript || historyPreview !== null
-  // The welcome's notice (ADR-0270 amendment A1), on the home and in an empty
-  // conversation of a pane that draws it. A first-run notice takes the starter
-  // row; any other sits on the composer as a strip.
-  const queuedNotice = useCurrentWelcomeNotice()
-  const welcomeNotice = welcomeNotices ? queuedNotice : null
-  const stripNotice = welcomeNotice && welcomeNotice.placement !== "starters" ? welcomeNotice : null
-  const startersNotice =
-    welcomeNotice?.placement === "starters" ? (
-      // The composer's own column padding, so the cards share its side edges.
-      <WelcomeNoticeChoiceCards notice={welcomeNotice} className="px-3 sm:px-5" />
-    ) : undefined
   // Snapshot each turn into the durable run-records table (Run Panel "second
   // clock") — runs regardless of whether the panel is expanded or rendered.
   useRunRecordPersistence(boundId)
@@ -681,6 +671,39 @@ function ChatPaneContent({
     },
     [activeSession]
   )
+
+  // The welcome's notice (ADR-0270 amendment A1), on the home and in an empty
+  // conversation of a pane that draws it: the queue's, or this pane's own
+  // quota notice when it ranks higher. A first-run notice takes the starter
+  // row; any other sits on the composer as a strip.
+  const openWelcomeModelPicker = useCallback(() => {
+    ;(activeSession ? internalComposerRef : heroComposerRef).current?.openModelPicker()
+  }, [activeSession])
+  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
+  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const routeDefaults = useMemo(
+    () => ({ defaultModel, defaultProvider, autoRouting }),
+    [defaultModel, defaultProvider, autoRouting]
+  )
+  const quotaNotice = useWelcomeQuotaNotice({
+    // History only counts inside a conversation: on the home the store can
+    // still hold the last conversation's messages.
+    enabled: welcomeNotices && (!activeSession || !hasHistory),
+    session: activeSession ?? null,
+    appSettings: routeDefaults,
+    // A group chat routes each turn by member (ADR-0270 §5).
+    room: activeSession ? activeSession.kind === "team" : welcomeRoomTeamId !== undefined,
+    onSwitchModel: openWelcomeModelPicker,
+  })
+  const queuedNotice = useCurrentWelcomeNotice(quotaNotice)
+  const welcomeNotice = welcomeNotices ? queuedNotice : null
+  const stripNotice = welcomeNotice && welcomeNotice.placement !== "starters" ? welcomeNotice : null
+  const startersNotice =
+    welcomeNotice?.placement === "starters" ? (
+      // The composer's own column padding, so the cards share its side edges.
+      <WelcomeNoticeChoiceCards notice={welcomeNotice} className="px-3 sm:px-5" />
+    ) : undefined
 
   // After a swap that remounts the composer — the centered→docked swap inside
   // a conversation, or arriving in a conversation from home — pull focus back

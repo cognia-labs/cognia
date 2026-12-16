@@ -4,12 +4,14 @@
 //
 // Hooks:
 //   * useAccounts(provider)         — live list of accounts + active pointer
+//   * useEffectiveSubscriptionAccount(route) — the account a route's send uses
 //   * useActiveAccount(provider)    — the active account's ActiveSnapshot
 //   * useProviderPresets(provider)  — the preset library + default pointer
 //
 // All hooks degrade to no-ops outside Tauri (return empty arrays / null).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { getActiveCredential } from "@cognia/provider-core/providers/completeness"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useAccountStore } from "@/stores/account/account-store"
 import {
@@ -421,6 +423,151 @@ export function useAccounts(provider: ProviderId): UseAccountsResult {
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+// ---------------------------------------------------------------------------
+// useEffectiveSubscriptionAccount(route)
+// ---------------------------------------------------------------------------
+
+export interface EffectiveSubscriptionAccountInput {
+  /** The route's provider: a chat provider id, or a subscription provider's. */
+  providerId: string
+  /** The conversation's own account pin. */
+  sessionAccountId?: string | null
+  /** The character's account pin. */
+  characterAccountIdOverride?: string | null
+}
+
+export interface EffectiveSubscriptionAccount {
+  /** The subscription provider entry that serves the route, if any. */
+  definition: SubscriptionProviderDefinition | undefined
+  /** Its id: whose accounts serve this route. `null` when no subscription does. */
+  subscriptionProvider: ProviderId | null
+  /** That provider's accounts (empty without one, or outside Tauri). */
+  accounts: AccountSummary[]
+  /** The account without the conversation's pin: character, app default, then active. */
+  inheritedAccountId: string | undefined
+  /**
+   * With no account pinned, a key saved with the provider serves the route
+   * instead of a subscription account. Never for an OAuth-only provider, and
+   * not past a character's pin.
+   */
+  inheritsManualKey: boolean
+  /** The route runs on the provider's key: nothing pins an account and a key is saved. */
+  usesManualKey: boolean
+  /**
+   * The account a send on this route uses: the conversation's pin, else the
+   * inherited account. Undefined on a key, or with no account at all.
+   */
+  effectiveAccountId: string | undefined
+}
+
+/** The subscription provider entry that serves a chat provider id, if any. */
+export function findSubscriptionDefinition(
+  providers: readonly SubscriptionProviderDefinition[],
+  providerId: string
+): SubscriptionProviderDefinition | undefined {
+  return providers.find(
+    (entry) =>
+      entry.id === providerId || entry.plans?.some((plan) => plan.chatProviderId === providerId)
+  )
+}
+
+export interface ResolveEffectiveSubscriptionAccountInput extends EffectiveSubscriptionAccountInput {
+  definition: SubscriptionProviderDefinition | undefined
+  /** The subscription provider's accounts and active pointer. */
+  accounts: readonly AccountSummary[]
+  activeAccountId: string | null
+  defaultAccountIds: Partial<Record<string, string>> | undefined
+  /** The route provider's saved settings, for its key. */
+  providerSettings: Parameters<typeof getActiveCredential>[0]
+}
+
+/**
+ * The subscription account a route's send uses (ADR-0028 precedence): the
+ * conversation's pin, then the character's, then the app default for the
+ * provider, then the provider's active account, unless a key saved with the
+ * provider serves the route. Pure; `useEffectiveSubscriptionAccount` feeds it.
+ */
+export function resolveEffectiveSubscriptionAccount({
+  sessionAccountId,
+  characterAccountIdOverride,
+  definition,
+  accounts,
+  activeAccountId,
+  defaultAccountIds,
+  providerSettings,
+}: ResolveEffectiveSubscriptionAccountInput): EffectiveSubscriptionAccount {
+  const subscriptionProvider = definition?.id ?? null
+  const inheritedAccountId = subscriptionProvider
+    ? (characterAccountIdOverride ??
+      defaultAccountIds?.[subscriptionProvider] ??
+      activeAccountId ??
+      undefined)
+    : undefined
+  const inheritsManualKey =
+    definition?.authMode !== "anthropic-oauth" &&
+    !characterAccountIdOverride &&
+    Boolean(getActiveCredential(providerSettings))
+  const usesManualKey = !sessionAccountId && inheritsManualKey
+  const effectiveAccountId =
+    subscriptionProvider && !usesManualKey
+      ? (sessionAccountId ?? inheritedAccountId ?? undefined)
+      : undefined
+  return {
+    definition,
+    subscriptionProvider,
+    accounts: subscriptionProvider ? [...accounts] : NO_ACCOUNTS,
+    inheritedAccountId,
+    inheritsManualKey,
+    usesManualKey,
+    effectiveAccountId,
+  }
+}
+
+/**
+ * The account a route's send uses, live: the account switcher shows it and the
+ * welcome's quota notice reads its quota (ADR-0270 amendment A1), so both name
+ * the same account. See `resolveEffectiveSubscriptionAccount`.
+ */
+export function useEffectiveSubscriptionAccount({
+  providerId,
+  sessionAccountId,
+  characterAccountIdOverride,
+}: EffectiveSubscriptionAccountInput): EffectiveSubscriptionAccount {
+  const defaultAccountIds = useSettingsStore((state) => state.settings?.defaultAccountIds)
+  const providerSettings = useSettingsStore(
+    (state) => state.settings?.providerSettings?.[providerId]
+  )
+  const definition = findSubscriptionDefinition(useSubscriptionProviders(), providerId)
+  // A hook cannot be skipped: with no subscription provider the list is read
+  // for a placeholder and never used.
+  const live = useAccounts(definition?.id ?? "anthropic")
+  return useMemo(
+    () =>
+      resolveEffectiveSubscriptionAccount({
+        providerId,
+        sessionAccountId,
+        characterAccountIdOverride,
+        definition,
+        accounts: live.accounts,
+        activeAccountId: live.activeAccountId,
+        defaultAccountIds,
+        providerSettings,
+      }),
+    [
+      providerId,
+      sessionAccountId,
+      characterAccountIdOverride,
+      definition,
+      live.accounts,
+      live.activeAccountId,
+      defaultAccountIds,
+      providerSettings,
+    ]
+  )
+}
+
+const NO_ACCOUNTS: AccountSummary[] = []
 
 // ---------------------------------------------------------------------------
 // useActiveAccount(provider)

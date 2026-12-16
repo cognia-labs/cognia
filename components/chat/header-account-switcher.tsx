@@ -4,12 +4,11 @@
 // always shows the effective account, including inherited character/app/active
 // choices; selecting "Use inherited account" clears only the session pin.
 
-import { useMemo, useState } from "react"
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { UserIcon } from "lucide-react"
 
-import { getActiveCredential } from "@cognia/provider-core/providers/completeness"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -19,12 +18,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { updateSession } from "@/lib/db/sessions"
-import { subscriptionAccountProviderFor } from "@/lib/ai/agent/execution/account-environment"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
-import { useAccounts, useSubscriptionProviders } from "@/lib/subscription/core/hooks"
+import { useEffectiveSubscriptionAccount } from "@/lib/subscription/core/hooks"
 import { useSettingsStore } from "@/stores/settings"
-import type { AccountSummary, ProviderId } from "@/types/subscription"
+import type { AccountSummary } from "@/types/subscription"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 type DisplayAccount = Pick<AccountSummary, "id" | "label" | "email">
@@ -58,16 +56,6 @@ export function HeaderAccountSwitcher({
     characterProviderId ??
     resolveAppDefaultModel(settings).provider ??
     "anthropic"
-  const providers = useSubscriptionProviders()
-  const definition = providers.find(
-    (entry) =>
-      entry.id === rawProviderId ||
-      entry.plans?.some((plan) => plan.chatProviderId === rawProviderId)
-  )
-  const subscriptionProvider = definition?.id ?? subscriptionAccountProviderFor(rawProviderId)
-  const providerId: ProviderId = subscriptionProvider ?? "anthropic"
-  const live = useAccounts(providerId)
-  const accounts = testAccounts ?? live.accounts
   const [sessionSelection, setSessionSelection] = useState({
     sessionId: session?.id,
     providerAccountId: session?.accountId,
@@ -90,19 +78,15 @@ export function HeaderAccountSwitcher({
       ? sessionSelection.providerAccountId
       : session?.accountId
 
-  const inheritedAccountId = useMemo(
-    () =>
-      characterAccountIdOverride ??
-      settings?.defaultAccountIds?.[providerId] ??
-      live.activeAccountId ??
-      undefined,
-    [characterAccountIdOverride, live.activeAccountId, providerId, settings?.defaultAccountIds]
-  )
-  const inheritsManualKey =
-    definition?.authMode !== "anthropic-oauth" &&
-    !characterAccountIdOverride &&
-    Boolean(getActiveCredential(settings?.providerSettings?.[rawProviderId]))
-  const usesManualKey = !sessionAccountId && inheritsManualKey
+  // The account a send on this route uses, shared with the welcome's quota
+  // notice so both name the same account (ADR-0028, ADR-0270 amendment A1).
+  const route = useEffectiveSubscriptionAccount({
+    providerId: rawProviderId,
+    sessionAccountId,
+    characterAccountIdOverride,
+  })
+  const { subscriptionProvider, inheritedAccountId, inheritsManualKey, usesManualKey } = route
+  const accounts = testAccounts ?? route.accounts
   const inheritedLabel =
     accountLabel(accounts.find((account) => account.id === inheritedAccountId)) ?? t("noOverride")
   const effectiveAccountId = sessionAccountId ?? inheritedAccountId

@@ -12116,6 +12116,14 @@
       "title": "Trust this workspace?",
       "trust": "Trust workspace",
       "workspaceLabel": "Workspace"
+    },
+    "welcomeNotice": {
+      "quota": {
+        "title": "{account} is out of quota",
+        "resets": "Resets {when}",
+        "resetUnknown": "The provider did not say when it resets",
+        "switchModel": "Pick another model"
+      }
     }
   },
   "chatCollaboration": {

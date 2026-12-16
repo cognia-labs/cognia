@@ -39,6 +39,7 @@ jest.mock("@/components/agent/plan/plan-approval-dock", () => ({
 
 const mockComposerFocus = jest.fn()
 const mockComposerFill = jest.fn()
+const mockComposerOpenModelPicker = jest.fn(() => true)
 const mockComposerProps: Array<Record<string, unknown>> = []
 jest.mock("./composer", () => {
   const react = jest.requireActual<typeof import("react")>("react")
@@ -51,13 +52,37 @@ jest.mock("./composer", () => {
       mockComposerProps.push(props)
       react.useImperativeHandle(
         ref,
-        () => ({ insertMention: () => {}, focus: mockComposerFocus, fill: mockComposerFill }),
+        () => ({
+          insertMention: () => {},
+          focus: mockComposerFocus,
+          fill: mockComposerFill,
+          openModelPicker: mockComposerOpenModelPicker,
+        }),
         []
       )
       return react.createElement("div", { "data-testid": "composer" })
     }),
   }
 })
+// The quota notice's own suite covers when it speaks; here the pane's part:
+// what route it hands over and what it does with the answer.
+const mockQuotaInputs: Array<Record<string, unknown>> = []
+let mockQuotaTitle: string | null = null
+jest.mock("@/hooks/chat/use-welcome-quota-notice", () => ({
+  useWelcomeQuotaNotice: (input: Record<string, unknown> & { onSwitchModel: () => void }) => {
+    mockQuotaInputs.push(input)
+    if (!mockQuotaTitle || !input.enabled) return null
+    return {
+      id: "quota",
+      priority: 900,
+      notice: {
+        title: mockQuotaTitle,
+        blocksSend: false,
+        action: { kind: "run", label: "Pick another model", onSelect: input.onSwitchModel },
+      },
+    }
+  },
+}))
 jest.mock("./welcome-room-scope", () => ({
   WelcomeRoomScope: ({ teamId }: { teamId: string }) => (
     <div data-testid="welcome-room-scope-stub" data-team={teamId} />
@@ -376,6 +401,9 @@ function queueWelcomeNotice(notice: WelcomeNotice) {
 }
 afterEach(() => {
   useWelcomeNoticeStore.setState({ entries: {} })
+  mockQuotaTitle = null
+  mockQuotaInputs.length = 0
+  mockComposerOpenModelPicker.mockClear()
 })
 
 const { __unarchive: unarchiveMock } = jest.requireMock(
@@ -1653,6 +1681,46 @@ describe("ChatPane", () => {
       }
     })
 
+    // Amendment A1: the quota notice is the pane's own, for its own route.
+    it("draws its own quota notice on an empty conversation and opens that composer's picker", async () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      mockQuotaTitle = "Personal is out of quota"
+      try {
+        render(<ChatPane {...makeProps()} welcomeNotices />)
+        const input = mockQuotaInputs.at(-1)
+        expect(input).toMatchObject({ enabled: true, room: false })
+        expect((input?.session as { id?: string } | null)?.id).toBe(mockSession.id)
+        expect(screen.getByTestId("welcome-notice-strip")).toHaveTextContent(
+          "Personal is out of quota"
+        )
+        fireEvent.click(screen.getByTestId("welcome-notice-action"))
+        expect(mockComposerOpenModelPicker).toHaveBeenCalledTimes(1)
+      } finally {
+        storeState.messages = saved
+      }
+    })
+
+    it("lets a queued missing model outrank the quota notice", () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      mockQuotaTitle = "Personal is out of quota"
+      queueWelcomeNotice(STRIP_NOTICE)
+      try {
+        render(<ChatPane {...makeProps()} welcomeNotices />)
+        expect(screen.getByTestId("welcome-notice-strip")).toHaveTextContent(
+          "No model connected yet"
+        )
+      } finally {
+        storeState.messages = saved
+      }
+    })
+
+    it("asks for no quota notice once the conversation has history", () => {
+      render(<ChatPane {...makeProps()} welcomeNotices />)
+      expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false })
+    })
+
     it("leaves a conversation with history free to send", () => {
       mockComposerProps.length = 0
       queueWelcomeNotice(STRIP_NOTICE)
@@ -2115,6 +2183,28 @@ describe("ChatPane — welcome personalization reaches the welcome page", () => 
     render(<>{props?.composerSlot}</>)
     expect(screen.queryByTestId("welcome-notice-strip")).toBeNull()
     expect(mockComposerProps.at(-1)?.welcomeNotice).toBe(STARTERS_NOTICE)
+  })
+
+  it("hands the home welcome's route to the quota notice and opens the hero's picker", () => {
+    mockQuotaTitle = "Personal is out of quota"
+    render(<ChatPane {...makeProps()} activeSession={null} onHeroSend={jest.fn()} welcomeNotices />)
+    expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: true, session: null, room: false })
+    render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
+    fireEvent.click(screen.getByTestId("welcome-notice-action"))
+    expect(mockComposerOpenModelPicker).toHaveBeenCalledTimes(1)
+  })
+
+  it("tells the quota notice when the welcome starts a group chat", () => {
+    render(
+      <ChatPane
+        {...makeProps()}
+        activeSession={null}
+        onHeroSend={jest.fn()}
+        welcomeNotices
+        welcomeRoomTeamId="team-1"
+      />
+    )
+    expect(mockQuotaInputs.at(-1)).toMatchObject({ room: true })
   })
 
   it("draws no starter-row notice on a welcome without a composer of its own", () => {

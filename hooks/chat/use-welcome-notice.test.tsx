@@ -106,4 +106,29 @@ describe("useCurrentWelcomeNotice", () => {
     })
     expect(reads.at(-1)).toBe(MODULE_NOTICE)
   })
+
+  it("weighs a pane's own notice against the queue's by priority", () => {
+    const QUOTA: WelcomeNotice = { title: "Out of quota", blocksSend: false }
+    const local = { id: "quota", priority: 900, notice: QUOTA }
+    const reads: (WelcomeNotice | null)[] = []
+    function LocalReader() {
+      reads.push(useCurrentWelcomeNotice(local))
+      return null
+    }
+    render(<LocalReader />)
+    // Alone, the pane's own notice is the one drawn.
+    expect(reads.at(-1)).toBe(QUOTA)
+
+    act(() => {
+      useWelcomeNoticeStore
+        .getState()
+        .report({ id: "delivery:review", priority: 40 }, "m", MODULE_NOTICE)
+    })
+    expect(reads.at(-1)).toBe(QUOTA)
+
+    act(() => {
+      useWelcomeNoticeStore.getState().report({ id: "model", priority: 1000 }, "b", MODEL_NOTICE)
+    })
+    expect(reads.at(-1)).toBe(MODEL_NOTICE)
+  })
 })

@@ -3658,5 +3658,13 @@
       "spansVolumes": "它们位于不同的磁盘上",
       "unportableName": "路径上有目录名无法在副本中重建，或有两个仓库路径仅大小写不同"
     }
+  },
+  "welcomeNotice": {
+    "quota": {
+      "title": "{account} 的额度已用完",
+      "resets": "{when}恢复",
+      "resetUnknown": "服务方没有给出恢复时间",
+      "switchModel": "换个模型"
+    }
   }
 }

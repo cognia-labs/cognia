@@ -1,3 +1,4 @@
+import { LIMITS_READING_STALE_MS } from "@/lib/subscription/limits/exhaustion"
 import type { LimitsMeter, LimitsMeterStatus, ProviderLimits } from "@/types/subscription"
 
 import {
@@ -74,6 +75,10 @@ describe("quotaKey", () => {
 describe("GLANCE_QUOTA_STALE_MS", () => {
   it("is three automatic query intervals", () => {
     expect(GLANCE_QUOTA_STALE_MS).toBe(15 * 60_000)
+  })
+
+  it("is the subscription kernel's freshness window, shared with the welcome's quota notice", () => {
+    expect(GLANCE_QUOTA_STALE_MS).toBe(LIMITS_READING_STALE_MS)
   })
 })
 

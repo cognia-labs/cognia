@@ -175,10 +175,10 @@ jest.mock("@/lib/chat/attachments/prepare", () => {
 import { toast } from "sonner"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { act } from "react"
+import { act, createRef } from "react"
 import type { ReactNode } from "react"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { Composer } from "./composer"
+import { Composer, type ComposerHandle } from "./composer"
 import { useFollowUpSuggestions } from "@/hooks/chat/use-follow-up-suggestions"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
@@ -1365,6 +1365,31 @@ describe("Composer — send protection", () => {
     expect(send).toBeDisabled()
     expect(send).toHaveAccessibleDescription("Connect a model to send")
     expect(screen.getByTestId("composer-model-unavailable")).toHaveTextContent("No model connected")
+  })
+
+  // The quota notice's way out (ADR-0270 amendment A1): the handle opens this
+  // composer's own model picker.
+  it("opens its model picker through the handle", async () => {
+    const ref = createRef<ComposerHandle>()
+    const Wrapper = withAdapter(makeAdapter())
+    render(
+      <Wrapper>
+        <Composer
+          ref={ref}
+          session={null}
+          onStartNewSession={async () => undefined}
+          onOpenSettings={() => undefined}
+          onSend={async () => true}
+          onStop={async () => undefined}
+        />
+      </Wrapper>
+    )
+    let opened = false
+    await act(async () => {
+      opened = ref.current?.openModelPicker() ?? false
+    })
+    expect(opened).toBe(true)
+    expect(await screen.findByTestId("model-select-panel")).toBeInTheDocument()
   })
 
   it("sends normally under a welcome notice that does not hold the send", async () => {

@@ -321,6 +321,13 @@ export interface ComposerHandle {
    * after them; a starter picked right after another replaces that one.
    */
   fill: (text: string) => void
+  /**
+   * Open this composer's model picker, as a click on its chip would (the
+   * welcome's quota notice offers it, ADR-0270 amendment A1). False when the
+   * row has no enabled model chip to open (a Squad-bound conversation, a
+   * running turn).
+   */
+  openModelPicker: () => boolean
 }
 
 // --- Helpers ---------------------------------------------------------------

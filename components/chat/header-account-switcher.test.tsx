@@ -12,13 +12,43 @@ jest.mock("@/lib/db/sessions", () => ({
 const useAccountsMock = jest.fn()
 let mockAdditionalProviders: Array<{ id: string; name: string; authMode: string; source: string }> =
   []
-jest.mock("@/lib/subscription/core/hooks", () => ({
-  useSubscriptionProviders: () => [
-    ...jest.requireActual("@/lib/subscription/core/provider-registry").listSubscriptionProviders(),
-    ...mockAdditionalProviders,
-  ],
-  useAccounts: (...args: unknown[]) => useAccountsMock(...args),
-}))
+// The live hook is fed from this file's providers, accounts and settings, and
+// resolves through the real precedence rules (`resolveEffectiveSubscriptionAccount`).
+jest.mock("@/lib/subscription/core/hooks", () => {
+  const actual = jest.requireActual<typeof import("@/lib/subscription/core/hooks")>(
+    "@/lib/subscription/core/hooks"
+  )
+  return {
+    useEffectiveSubscriptionAccount: (input: {
+      providerId: string
+      sessionAccountId?: string | null
+      characterAccountIdOverride?: string | null
+    }) => {
+      const providers = [
+        ...jest
+          .requireActual("@/lib/subscription/core/provider-registry")
+          .listSubscriptionProviders(),
+        ...mockAdditionalProviders,
+      ]
+      const definition = actual.findSubscriptionDefinition(providers, input.providerId)
+      const live = useAccountsMock(definition?.id ?? "anthropic")
+      const providerSettings = settings.providerSettings as
+        | Record<
+            string,
+            Parameters<typeof actual.resolveEffectiveSubscriptionAccount>[0]["providerSettings"]
+          >
+        | undefined
+      return actual.resolveEffectiveSubscriptionAccount({
+        ...input,
+        definition,
+        accounts: live.accounts,
+        activeAccountId: live.activeAccountId,
+        defaultAccountIds: settings.defaultAccountIds as Record<string, string> | undefined,
+        providerSettings: providerSettings?.[input.providerId],
+      })
+    },
+  }
+})
 
 let settings: Record<string, unknown> = {}
 jest.mock("@/stores/settings", () => ({
