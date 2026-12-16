@@ -110,38 +110,68 @@ describe("MobileGlanceQuickModule", () => {
       expect(screen.getByTestId("mobile-quick-action-me")).toHaveTextContent("Me")
     })
 
-    it("lays the shortcuts out as one app-grid row of four, each artwork on its own plate", () => {
+    it("lays the shortcuts out as an app grid: four to a row on a phone, fixed-width tiles when wider", () => {
       setup(["workflows", "newChat", "me", "search", "discover"])
-      // Four to a row (a fifth wraps): the two-column grid of large
-      // illustrations spent two tall rows on four buttons.
-      expect(screen.getByTestId("mobile-quick-actions")).toHaveClass("grid-cols-4")
+      const grid = screen.getByTestId("mobile-quick-actions")
+      // Four to a row on a phone (a fifth wraps): the two-column grid of
+      // large illustrations spent two tall rows on four buttons.
+      expect(grid).toHaveClass("grid-cols-4")
+      // From 24rem of module width the columns stop stretching: tiles keep an
+      // app-grid width and start at the left instead of spreading four icons
+      // across a wide card.
+      expect(grid).toHaveClass(
+        "@sm/glance:grid-cols-[repeat(auto-fill,5.25rem)]",
+        "@sm/glance:justify-start"
+      )
+      // The query is against the module section, which declares the container.
+      expect(grid.closest("section")).toHaveClass("@container/glance")
       for (const id of ["workflows", "newChat", "me", "search", "discover"]) {
         const tile = screen.getByTestId(`mobile-quick-action-${id}`)
-        const plate = tile.querySelector('[data-slot="quick-action-plate"]')
-        expect(plate).not.toBeNull()
-        expect(plate).toHaveAttribute("aria-hidden")
-        // The label sits under the plate and truncates rather than wrapping.
-        expect(plate!.nextElementSibling).toHaveClass("truncate")
+        const icon = tile.querySelector('[data-slot="quick-action-icon"]')
+        expect(icon).not.toBeNull()
+        expect(icon).toHaveAttribute("aria-hidden")
+        // The label sits under the icon and truncates rather than wrapping.
+        expect(icon!.nextElementSibling).toHaveClass("truncate")
       }
     })
 
-    it("frames illustrations on a plate and leaves ordinary line icons bare", () => {
+    it.each(["anime", "ordinary"] as const)(
+      "stands %s icons bare on the card, with a round highlight only on hover or press",
+      (style) => {
+        act(() => useSettingsStore.setState({ settings: { settingsIconStyle: style } as never }))
+        setup(["squads", "inbox"])
+        const icons = Array.from(document.querySelectorAll('[data-slot="quick-action-icon"]'))
+        expect(icons).toHaveLength(2)
+        for (const icon of icons) {
+          // No plate at rest: a grey plate in the grey card read as a card of
+          // cards and cropped the artwork square.
+          const resting = icon.className
+            .split(/\s+/)
+            .filter((name) => !name.includes(":"))
+          expect(resting.some((name) => name.startsWith("bg-"))).toBe(false)
+          expect(resting.some((name) => name.startsWith("shadow-"))).toBe(false)
+          expect(icon).toHaveClass("rounded-full", "group-hover:bg-foreground/[0.05]")
+        }
+      }
+    )
+
+    it("shows artwork larger with a soft drop shadow, and line icons at the label's tone", () => {
       setup(["squads", "inbox"])
-      const plates = () =>
-        Array.from(document.querySelectorAll('[data-slot="quick-action-plate"]'))
-      // Illustrated (the default): the artwork sits on a soft filled plate.
-      for (const plate of plates()) {
-        expect(plate).toHaveAttribute("data-style", "plate")
-        expect(plate).toHaveClass("size-14", "bg-foreground/[0.05]")
+      const icons = () => Array.from(document.querySelectorAll('[data-slot="quick-action-icon"]'))
+      for (const icon of icons()) {
+        expect(icon).toHaveAttribute("data-style", "artwork")
+        expect(icon).toHaveClass("size-14", "group-active:bg-foreground/[0.09]")
+        expect(icon.className).toContain("*:drop-shadow-")
+        const art = icon.querySelector("[data-navigation-artwork]") as HTMLElement
+        expect(art.style.width).toBe("52px")
+        expect(art.style.height).toBe("52px")
       }
       act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never }))
-      // Ordinary: no fill and no ring at rest; only a press paints one.
-      for (const plate of plates()) {
-        expect(plate).toHaveAttribute("data-style", "plain")
-        expect(plate).not.toHaveClass("bg-foreground/[0.05]")
-        expect(plate.className).not.toContain("shadow-")
-        expect(plate).toHaveClass("group-active:bg-foreground/[0.07]")
-        expect(plate.querySelector("svg")).toHaveClass("size-6", "stroke-[1.5]")
+      for (const icon of icons()) {
+        expect(icon).toHaveAttribute("data-style", "glyph")
+        expect(icon).toHaveClass("size-12", "text-foreground/85", "group-active:bg-foreground/[0.07]")
+        expect(icon.className).not.toContain("drop-shadow")
+        expect(icon.querySelector("svg")).toHaveClass("size-6", "stroke-[1.5]")
       }
     })
 

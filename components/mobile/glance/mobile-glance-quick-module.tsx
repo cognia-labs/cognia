@@ -4,9 +4,10 @@
  * The quick module on a phone (ADR-0225 §9): the layout's shortcut list,
  * which used to be the home screen's quick-action grid.
  *
- * `standard` is an app-grid row of four (wrapping in rows of four): the
- * illustrated style sets each artwork on a soft plate, the ordinary style a
- * bare line icon; `compact` is one row of icons. Tiles are buttons on the
+ * `standard` is an app grid: four to a row on a phone, tiles of a fixed width
+ * from the left once the module is wider. Both icon styles stand bare on the
+ * module's surface, and only a hover or press paints a round highlight behind
+ * them; `compact` is one row of icons. Tiles are buttons on the
  * module's surface, not cards: the module already sits in the glance container, and a card in it would be
  * a card in a card (§3). Editing the list is the layout editor's job; the
  * module's own "Edit" opens it.
@@ -112,14 +113,18 @@ export function MobileGlanceQuickModule({ size }: { size: GlanceModuleSize }) {
         </GlanceLinkButton>
       }
     >
-      {/* One row of four, like a phone's app grid: each shortcut is its
-          icon (on a soft plate when illustrated) with a short label under
-          it, and a fifth wraps to a second row of four. The two-column grid
-          of large illustrations it replaced spent two tall rows (~200px) on
-          four buttons and pushed the usage module below the fold. The tiles
-          deal themselves in on a first launch, and each takes a press. */}
+      {/* A phone's app grid: each shortcut is its icon with a short label
+          under it. On a phone that is a row of four and a fifth wraps; the
+          two-column grid of large illustrations it replaced spent two tall
+          rows (~200px) on four buttons and pushed the usage module below the
+          fold. Once the module is 24rem wide (a large phone held sideways, a
+          narrow desktop window) the columns stop stretching: four equal
+          columns spread four icons across the whole card, so the tiles keep
+          an app-grid width, start at the left and continue along the row.
+          The tiles deal themselves in on a first launch, and each takes a
+          press. */}
       <motion.div
-        className="-mx-1 grid grid-cols-4 gap-x-1 gap-y-2"
+        className="-mx-1 grid grid-cols-4 gap-x-1 gap-y-2 @sm/glance:grid-cols-[repeat(auto-fill,5.25rem)] @sm/glance:justify-start @sm/glance:gap-x-2.5"
         variants={reduce ? undefined : STAGGER_CONTAINER}
         initial={reduce ? false : "initial"}
         animate="animate"
@@ -137,26 +142,28 @@ export function MobileGlanceQuickModule({ size }: { size: GlanceModuleSize }) {
             transition={MOBILE_SPRING}
             className="group flex min-w-0 flex-col items-center gap-1.5 rounded-xl px-0.5 py-1 text-center focus-visible:outline-none"
           >
+            {/* No frame for either style. A grey plate under each artwork,
+                inside the module's own grey card, read as grey on grey and a
+                card of cards, and its square cropped the round artwork. The
+                artwork stands on the card a little larger with a soft drop
+                shadow, the glyph at the label's tone, and a round highlight
+                shows only under a hover, a press or keyboard focus. */}
             <span
               aria-hidden
-              data-slot="quick-action-plate"
-              data-style={illustrated ? "plate" : "plain"}
+              data-slot="quick-action-icon"
+              data-style={illustrated ? "artwork" : "glyph"}
               className={cn(
-                "grid place-items-center rounded-stage transition-colors group-focus-visible:ring-2 group-focus-visible:ring-ring/50",
+                "grid place-items-center rounded-full transition-colors group-hover:bg-foreground/[0.05] group-focus-visible:ring-2 group-focus-visible:ring-ring/50",
                 illustrated
-                  ? "size-14 overflow-hidden bg-foreground/[0.05] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_7%,transparent)] group-active:bg-foreground/[0.1]"
-                  : // A line icon needs no frame: the plate boxed each glyph
-                    // in a grey tile, and four of them in a card made a card
-                    // of cards. The glyph stands on the card at the label's
-                    // tone and only the press paints a fill.
-                    "size-12 text-foreground/85 group-hover:text-foreground group-active:bg-foreground/[0.07] group-active:text-foreground"
+                  ? "size-14 group-active:bg-foreground/[0.09] *:drop-shadow-[0_2px_3px_rgb(0_0_0/0.1)]"
+                  : "size-12 text-foreground/85 group-hover:text-foreground group-active:bg-foreground/[0.07] group-active:text-foreground"
               )}
             >
               <NavigationIcon
                 id={item.id}
                 defaultArtwork={item.spotIcon}
                 fallback={item.Icon}
-                size={44}
+                size={52}
                 className={illustrated ? "size-7" : "size-6 stroke-[1.5]"}
               />
             </span>
