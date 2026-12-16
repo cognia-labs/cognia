@@ -232,7 +232,7 @@ description: "以前打开 Cognia 会恢复上一个对话，欢迎页很少被�
 - **日期后的一行摘要**，例如「2 件事等你 · 1 个任务在跑」，数字来自 `fleet` 切片（等待 + 出错；运行中 + 运行中的工作流）。速览卡片在屏幕上时，点击每一部分滚动到对应卡片；否则这一行是纯文本。没有可报告的内容时不显示摘要。
 - **起手建议下方的 Glance 模块**，排成随面板宽度换行的网格，数据来自主窗口已经为托盘构建的快照（`useGlanceSources`，平台 `desktop`）。布局是独立的设置 `AppSettings.welcomeGlanceLayout`（`GlanceHomeSettings`），和托盘、手机的布局一样带版本号，可以从任一方复制。「自定义」按钮打开同一个 `GlanceLayoutEditor` 和预设。默认显示 `fleet`、`recents`、`agenda`、`quota`、`usage`；`activity` 和 `pet` 可选但默认隐藏；欢迎页不提供 `quick`，因为输入框和图标栏本身就是快捷操作。
 - **插件模块**（通过 `manifest.glanceModules[]` 或 `ctx.glance.register()` 声明）出现在编辑器的列表里，用户打开后才显示，和托盘、手机一样（ADR-0225：新条目需要手动开启）。宿主用自己的组件绘制它们。
-- **没内容的模块不显示。** 当前没有内容可说的模块不绘制（`speaksOnHome`，从手机移到 `lib/glance/` 共用）。新设备看到的是「上手」模块（`start`，新增的内置 Glance 模块）：连接模型、打开项目文件夹、在群聊里 @ 一个 Agent、创建一个定时任务。每一项都根据实时状态判断完成与否，全部完成或被用户隐藏后模块消失。
+- **没内容的模块不显示。** 当前没有内容可说的模块不绘制（`speaksOnHome`，从手机移到 `lib/glance/` 共用）。新设备看到的是「上手」模块（`start`，新增的内置 Glance 模块）：打开项目文件夹、在群聊里开始一个对话、创建一个定时任务。每一项都根据实时状态判断：有根目录的工作区、发过消息的群聊对话、一个定时任务。全部完成或被用户隐藏后模块消失。缺模型不是其中一项：欢迎页的提示已经负责它（A1、A2）。
 
 删除 `WelcomeStats`、`lib/chat/welcome-stats-prefs.ts` 和 `AppSettings.welcomeStats`：数字由 `usage` 模块承担，花费仍需显式开启（ADR-0165 §2），热力图由 `activity` 承担。手机的丰富欢迎页本来就是 Glance 界面，只新增共用的隐藏规则和 `start` 模块。
 

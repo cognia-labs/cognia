@@ -42,48 +42,52 @@
 
 ## 分阶段
 
-### W0 核对（不改产品代码，结论写回本计划）
+### W0 核对（2026-12-16 完成，不改产品代码）
 
-1. **额度路由能否对上读数。** 输入框所选模型最终走的 provider 和账户，能否得到 `build-quota.ts` 的同一个键。对不上就停在这里，带证据回来问使用者（ADR 修订已写明）。
-2. **贡献注册表怎么到达欢迎页。** 参照 `components/modules/slots.tsx` 读取 `slots` 的方式，确定 `welcomeNotices`、`welcomeStarters` 由谁读取、挂载，满足 G2（kernel 不引用模块和 shell）。
-3. **`start` 模块四项的信号。** 连接模型、打开项目文件夹、在群聊里 @ Agent、创建定时任务，每一项都要能在主窗口快照里构建（Glance 模块只读快照，不读 store）。哪一项没有可靠信号就回来问。
-4. **第一个真实的起手建议贡献。** 从现有清单模块（`components/*/module.ui.ts`）里挑一个提示能端到端完成的（Agent 有对应工具），记下证据。
-5. **网格排布。** `GlanceStack` 加网格变体，还是欢迎页自己按模块尺寸排网格；模块尺寸到列跨度的映射。
+1. **额度路由对得上。** `components/chat/header-account-switcher.tsx` 已经按 ADR-0028 的顺序算出实际账户：订阅 provider 由 `useSubscriptionProviders` / `subscriptionAccountProviderFor` 得出，账户 = 对话 `accountId` ?? 角色 `accountIdOverride` ?? `defaultAccountIds[provider]` ?? `useAccounts(provider).activeAccountId`；走手动密钥时没有账户，也就没有额度读数。`build-quota.ts` 的键是 `quotaKey(account.provider, account.providerAccountId)`，provider 与 `useAccounts` 同一套 id。结论：W2 可做，先把这段计算抽成共用 hook，账户切换器和额度来源一起用它。
+2. **注册表分层。** `modules`、`chat`、`plugin` 都是 kernel，kernel 之间可以互相引用。欢迎页可以像 `components/modules/slots.tsx` 那样读 `activeUiModules()`（`components/modules/registry.ts`，`experimental` 模块自动不参与），自己挂载 `welcomeNotices` 来源、合并 `welcomeStarters`。缺模型来源读 `useLiveModelAccess`（`hooks/onboarding`，属于 shell），只能由外壳挂载。Glance（模块）组件和 `useGlanceSources` 不能被 chat 引用，所以桌面速览和手机一样由外壳渲染、以属性传进欢迎页（手机现在用 `welcomeExtras.quickActions` 传 `MobileGlanceHome`）。`check-modules.mjs` 对 UI 清单各字段有专门校验，新字段要补对应校验。
+3. **「上手」的信号。** 使用者 2026-12-16 确认改为三项：打开项目文件夹（工作区有根目录，`stores/project/project-store.ts` 的 `roots`）、在群聊里开始一个对话（对话列表里有群聊对话且有 `lastMessageAt`，`SESSION_LIST_FIELDS` 含 `kind`、`teamId`、`lastMessageAt`）、创建一个定时任务（定时任务存在，`build-agenda.ts` 已读取）。去掉「连接模型」（欢迎页提示负责，且模型可用性属于 onboarding shell）；「@ Agent」改为「开始一个对话」（判断是否 @ 过要扫描消息正文，没有可靠信号）。ADR 已同步。
+4. **第一个真实的起手建议。** `project-coordinator`（`stable`）的工具在有对话和项目时可用（`when: { requires: ["session", "project"] }`），`propose_threads` 先列出建议的并行对话再由使用者确认（`consent: "allow"`）。贡献一条 `workspace` 上下文的建议，大意「把这个项目接下来要做的拆成几条并行对话，先列给我确认」。W3 用真实模型在浏览器里走通一次再提交。
+5. **网格。** `GlanceStack` 已有 `variant: "cards"`（手机首页用，每个模块一张卡）。加 `variant: "grid"`：同样的卡片放进容器查询网格，`expanded` 占两列，`compact`、`standard` 占一列。
 
 ### W1 提示队列与缺模型（A1、A2）
 
 - **队列（chat）：** 提示数据类型（标题、说明、`blocksSend`、操作）、按 id 和优先级的队列 store、`useWelcomeNotice`、输入框顶边提示条组件（上下文条上方、同一边框，收起动画尊重减少动态效果）。`EmptyChatState` 删除 `noticeSlot`；`ChatView`、`ChatPaneGroup` 删除 `welcomeNotice` / `welcomeSendBlocked`，发送拦截改读队列。
-- **缺模型来源（外壳）：** 桌面和手机外壳挂载，读 `useLiveModelAccess`；首次运行（无 `completedAt`）时把起手建议行换成三张接法卡片，否则走提示条。
+- **缺模型来源（外壳）：** 桌面和手机外壳挂载，读 `useLiveModelAccess`（W0-2：只有外壳能读）；首次运行（无 `completedAt`）时把起手建议行换成三张接法卡片，否则走提示条。
 - **模型芯片与发送：** 缺模型时芯片显示「未连接模型」（虚线、钥匙），点开是三种接法；禁用的发送按钮有悬停说明和 `aria-describedby`。
 - **onboarding 路由：** focus 增加接法（订阅、密钥、本机），模型步骤按它预选分组。
-- **模块贡献：** UI 清单新增 `welcomeNotices`（类型、`define` 校验、生成注册表、`MODULES.md`、`check-modules` 门禁），外壳挂载；本阶段没有模块贡献者时，用门禁和注册表生成测试覆盖。
+- **模块贡献：** UI 清单新增 `welcomeNotices`（类型、`check-modules` 校验、`MODULES.md`），欢迎页从 `activeUiModules()` 读取并挂载（W0-2）；本阶段没有模块贡献者，用门禁和注册表测试覆盖。
 - **删除：** `WelcomeNoModelCard`、`components/mobile/chat/welcome-model-notice.tsx` 及其测试和文案。
 - **测试：** 队列排序与拦截、提示条、芯片、首次运行切换、两个外壳的挂载、路由 focus 解析。
 
 ### W2 额度提示（A1 第二个来源，取决于 W0-1）
 
-- subscription 读数 → 当前路由对应的读数为 `exhausted` 时上报提示：重置时间 + 「换个模型」（打开模型选择）。不拦发送。
+- 把 `header-account-switcher.tsx` 里的实际账户计算抽成共用 hook（W0-1），账户切换器改用它。
+- 额度来源：所选模型的实际账户对应的读数为 `exhausted` 时上报提示：重置时间 + 「换个模型」（打开模型选择）。不拦发送。走手动密钥时不上报。
 - 测试：对应成功 / 对不上 / 读数过期三种情况。
 
 ### W3 起手建议贡献（A4）
 
 - UI 清单新增 `welcomeStarters`（id、Lucide 图标名、标题和提示 i18n 键、`context`、`order`），生成注册表，`MODULES.md` 和门禁。
 - 欢迎页合并：内置编码类 / 通用类排序 10–40，贡献按 `order` 插入；显示前四条，其余在「更多建议」弹层；点击只填入。`chat-view.tsx` 里输入框提示词的兜底改读合并后的列表。
-- W0-4 选定的真实贡献随本阶段上线。
+- 欢迎页从 `activeUiModules()` 读取贡献（W0-2）。
+- 第一个真实贡献：`components/project-coordinator/module.ui.ts` 的一条 `workspace` 建议（W0-4），真实模型走通后提交。
 - 测试：上下文过滤、排序、溢出、群聊与角色示例仍然优先。
 
 ### W4 丰富模式速览（A3）
 
 - **plugin-contract：** `GlanceHomeSettings` 与 `AppSettings.welcomeGlanceLayout`；删除 `welcomeStats` 与 `welcome-stats-prefs`。
 - **lib/glance：** 规范化与默认（`fleet`、`recents`、`agenda`、`quota`、`usage` 显示，`activity`、`pet` 隐藏，不提供 `quick`）；`speaksOnHome` 从手机移到这里共用，手机首页改用它。
-- **欢迎页：** 桌面丰富模式用 `useGlanceSources` 的快照绘制网格；「自定义」打开 `GlanceLayoutEditor`（可从托盘或手机复制）；日期后摘要（`fleet` 计数，卡片在屏时点击滚动到它）。
+- **GlanceStack：** 新增 `variant: "grid"`（W0-5）。
+- **欢迎页：** 速览组件放在 glance 一侧，由桌面外壳渲染并以属性传进 `ChatView`（W0-2，和手机的 `welcomeExtras.quickActions` 同一方式）；它用 `useGlanceSources` 的快照绘制网格。「自定义」打开 `GlanceLayoutEditor`（可从托盘或手机复制）。日期后摘要用 `fleet` 计数，卡片在屏时点击滚动到它；摘要数字也由外壳传入。
 - **删除：** `components/chat/welcome/welcome-stats.tsx` 及测试、`statsSlot`、设置页里使用概览的恢复入口和文案。
 - **测试：** 规范化、隐藏规则、网格、摘要、编辑器接线、设置页改动。
 
 ### W5 「上手」模块（A3）
 
 - `GlanceModuleId` 增加 `start`（plugin-contract），构建器 `lib/glance/build-start.ts`，模块组件 `components/glance/modules/glance-start-module.tsx`。
-- 所有界面的编辑器都可添加；两个欢迎页默认显示；四项全部完成或被隐藏后不再出现。
+- 三项：打开项目文件夹、在群聊里开始一个对话、创建一个定时任务（W0-3），信号进 `useGlanceSources` 的快照。每项带一个入口：打开文件夹、打开群聊欢迎页、新建定时任务。
+- 所有界面的编辑器都可添加；两个欢迎页默认显示；三项全部完成或被隐藏后不再出现。
 - 测试：每一项的判定、全部完成后消失、手机与桌面默认值。
 
 ### W6 `welcome.section` 扩展点（A5）
@@ -110,14 +114,14 @@
 
 ## 进度
 
-| 阶段                             | 状态   | 提交 |
-| -------------------------------- | ------ | ---- |
-| ADR-0270 / ADR-0225 修订、本计划 | 待审   | —    |
-| W0 核对                          | 未开始 | —    |
-| W1 提示队列与缺模型              | 未开始 | —    |
-| W2 额度提示                      | 未开始 | —    |
-| W3 起手建议贡献                  | 未开始 | —    |
-| W4 丰富模式速览                  | 未开始 | —    |
-| W5 「上手」模块                  | 未开始 | —    |
-| W6 `welcome.section`             | 未开始 | —    |
-| W7 验收                          | 未开始 | —    |
+| 阶段                             | 状态   | 提交       |
+| -------------------------------- | ------ | ---------- |
+| ADR-0270 / ADR-0225 修订、本计划 | 已审过 | af66c57e63 |
+| W0 核对                          | 已完成 | 本文       |
+| W1 提示队列与缺模型              | 未开始 | —          |
+| W2 额度提示                      | 未开始 | —          |
+| W3 起手建议贡献                  | 未开始 | —          |
+| W4 丰富模式速览                  | 未开始 | —          |
+| W5 「上手」模块                  | 未开始 | —          |
+| W6 `welcome.section`             | 未开始 | —          |
+| W7 验收                          | 未开始 | —          |
