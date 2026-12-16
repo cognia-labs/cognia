@@ -116,6 +116,16 @@
 - **删除：** `components/chat/welcome/welcome-stats.tsx` 及测试、`statsSlot`、设置页里使用概览的恢复入口和文案。
 - **测试：** 规范化、隐藏规则、网格、摘要、编辑器接线、设置页改动。
 
+**W4 实际落地（d3c7a8d07b）与上面的出入：**
+
+- **欢迎页有自己的预设表**（`lib/glance/home-layout.ts`），不复用托盘的：托盘的四个预设都带 `quick`，而且按纵向列表排。欢迎页的网格宽时两列、`expanded` 占两列，每个预设都排满整行；默认（Balanced）是运行中、最近、计划、额度各一列，用量占两列。
+- **摘要在卡片隐藏时也有。** 欢迎页的构建总是带上 `fleet`（`homeSourceConfig`），卡片隐藏或安静时摘要是纯文本，卡片在网格里时每一部分是按钮，滚动并聚焦到运行中卡片。先聚焦再滚动：先滚动再 `focus()` 会让 Chromium 打断平滑滚动，卡片停在原处。
+- **托盘的请求执行器移到 `lib/glance/desktop-requests.ts`。** 欢迎页（glance 模块）不能引用 initializers 外壳，所以把路由、额度、桌宠和插件动作抽成两边共用的执行器；布局请求由各自的界面处理，欢迎页没有宽度、高度和委派栏，这三种请求返回 `errors.requestFailed`。
+- **外壳经 `welcomeExtras` 传入。** 桌面外壳调用 `useWelcomeGlanceSlots`，把速览节点和摘要放进 `welcomeExtras.overview` / `.summary`，经 `ChatPaneGroup` 传给每个窗格；内嵌的 `ChatPane`（Agent 构建器、工作台聊天）不再显示概览。速览挂载时才登记，精简模式、对话中或窗口隐藏时不构建。
+- **一并删除** `useActivityStats`（只有 `WelcomeStats` 用它）和 `chat.empty.stats` 文案；`SectionHeading` 留下，速览的标题和「自定义」用它。设置页的恢复入口只管起手建议；「丰富」的说明改为日期、摘要和速览。
+- **子系统文档** `subsystems/tray-panel` 中英文各加「桌面欢迎页」一节和代码位置。
+- 验证：相关 Jest 2290 项通过；唯一失败是 `tray-panel-settings.test.tsx` 期望默认宽度 `standard`，代码与 HEAD 都是 `wide`，两个文件都没改过，W4 之前就存在。tsc、eslint、prettier、`lint:i18n`、`i18n:build:check`、`lint:claude-md`、`gen-settings-sync --check`、`audit:colocated-tests` 通过；`audit:modules` 只剩其他会话的 squads → terminal G3，`settingsStoreImporters` 降到 531。浏览器（1280 宽）：新设备上运行中、最近、用量安静不显示，计划和额度两列；写入一条运行中的工作流后摘要出现「1 task running」，运行中卡片加入网格，点击摘要在 600 高的视口里把卡片滚到可见并聚焦；「自定义」对话框在网页版没有托盘复制、手机复制按钮禁用并有说明，添加桌宠、应用 Usage first 后网格立即更新，刷新后仍保留。
+
 ### W5 「上手」模块（A3）
 
 - `GlanceModuleId` 增加 `start`（plugin-contract），构建器 `lib/glance/build-start.ts`，模块组件 `components/glance/modules/glance-start-module.tsx`。
@@ -154,7 +164,7 @@
 | W1 提示队列与缺模型              | 已完成 | e8d21b5977 |
 | W2 额度提示                      | 已完成 | 5b6e5429a7 |
 | W3 起手建议贡献                  | 已完成 | 29f25358d8 |
-| W4 丰富模式速览                  | 未开始 | —          |
+| W4 丰富模式速览                  | 已完成 | d3c7a8d07b |
 | W5 「上手」模块                  | 未开始 | —          |
 | W6 `welcome.section`             | 未开始 | —          |
 | W7 验收                          | 未开始 | —          |
