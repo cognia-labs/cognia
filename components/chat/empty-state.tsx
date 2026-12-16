@@ -13,6 +13,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import {
+  PluginExtensionSlot,
+  usePluginSlotHasExtensions,
+} from "@/components/plugins/plugin-extension-slot"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AtSignIcon, EllipsisIcon, PlusIcon, SparklesIcon, XIcon } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
@@ -135,6 +139,14 @@ interface Props {
    * without one it is plain text. Empty or absent: no summary.
    */
   summary?: readonly WelcomeSummaryPart[]
+  /**
+   * Mount the `welcome.section` plugin point at the end of the rich welcome
+   * (ADR-0270 amendment A5): plugins, and modules through their UI manifest's
+   * `slots`, draw full-width sections there, under the Glance overview on the
+   * desktop and under the Glance home on the phone. The chat pane sets it on
+   * the shells' own welcome only; the minimal style never mounts the point.
+   */
+  pluginSection?: boolean
   /** New-chat execution controls shown beside the primary creation action. */
   executionControlsSlot?: ReactNode
   /**
@@ -271,6 +283,7 @@ export function EmptyChatState({
   quickActionsSlot,
   overviewSlot,
   summary = NO_SUMMARY,
+  pluginSection = false,
   executionControlsSlot,
   startersNoticeSlot,
   composerSlot,
@@ -376,7 +389,17 @@ export function EmptyChatState({
   // screen. An existing empty conversation draws this same layout with no
   // composer of its own (its conversation composer sits below).
   const showChips = aiPrompts.length > 0 || contextPrompts.length > 0 || showStarters
-  const dashboard = Boolean(overviewSlot)
+  // The plugin point closes the rich welcome (ADR-0270 amendment A5). It is
+  // mounted whenever it is on, even empty: a plugin that activates on
+  // `onView:welcome.section` is only woken by the mount. It joins the
+  // dashboard band once something fills it, so an empty point never moves
+  // the first screen.
+  const sectionOn = rich && pluginSection
+  const sectionFilled = usePluginSlotHasExtensions("welcome.section")
+  const section = sectionOn ? (
+    <PluginExtensionSlot point="welcome.section" className="flex w-full flex-col gap-8" />
+  ) : null
+  const dashboard = Boolean(overviewSlot) || (sectionOn && sectionFilled)
   // Docked, the composer leaves the column (see `composerDock`): the rest
   // sits on 1:2 spacers, a third of the way down the space above the box,
   // and collapses to the top once the modules outgrow it.
@@ -713,8 +736,9 @@ export function EmptyChatState({
         />
       </div>
 
-      {/* The dashboard band: the Glance overview. One width and one left
-          edge, the composer's, so the page hangs on a single axis. */}
+      {/* The dashboard band: the Glance overview, then the plugins'
+          sections. One width and one left edge, the composer's, so the page
+          hangs on a single axis. */}
       {dashboard ? (
         // `flex-[3_1_0%]` with the default `min-height: auto`: the item
         // takes 3/5 of the free space, but never less than the band.
@@ -728,9 +752,14 @@ export function EmptyChatState({
                 {overviewSlot}
               </div>
             ) : null}
+            {section}
           </div>
         </div>
-      ) : null}
+      ) : (
+        // Empty, the point draws nothing; it is mounted only to wake the
+        // plugins that activate on it.
+        section
+      )}
     </div>
   )
   if (!docked) return scroller

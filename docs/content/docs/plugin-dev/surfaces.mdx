@@ -67,7 +67,7 @@ export default definePlugin({
 
 | Argument    | Meaning                                                                                                    |
 | ----------- | ---------------------------------------------------------------------------------------------------------- |
-| `point`     | One of the 57 canonical ids. An unknown id is rejected (or warned, per governance mode).                    |
+| `point`     | An id in `CANONICAL_EXTENSION_POINTS`. An unknown id is rejected (or warned, per governance mode).         |
 | `component` | A React component. Receives `pluginId`, `extensionId`, `formFactor`, and a slot-specific `context` bag.     |
 | `priority`  | Higher sorts first within the slot. Default `0`.                                                            |
 | `when`      | Declarative visibility clause over the context-key store, e.g. `"chat.active"`. Re-evaluated automatically. |

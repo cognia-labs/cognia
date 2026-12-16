@@ -1037,6 +1037,11 @@ function ChatPaneContent({
   const richWelcome = !emptyState && welcomeStyle === "rich"
   const welcomeOverview = richWelcome ? welcomeExtras?.overview : undefined
   const welcomeSummary = richWelcome ? welcomeExtras?.summary : undefined
+  // The `welcome.section` plugin point (ADR-0270 amendment A5) closes the
+  // shells' own rich welcome: the desktop and phone shells pass
+  // `welcomeExtras`, an embedded pane (the agent builder's test chat, a
+  // workbench chat) passes none and gets no plugin sections.
+  const welcomePluginSection = richWelcome && welcomeExtras !== undefined
 
   // Every surface this pane can show goes through one `ChatSurfaceTransition`
   // at the same tree position, so moving between them — home, notice,
@@ -1106,6 +1111,7 @@ function ChatPaneContent({
           startersNoticeSlot={heroComposer ? startersNotice : undefined}
           overviewSlot={welcomeOverview}
           summary={welcomeSummary}
+          pluginSection={welcomePluginSection}
           hiddenSections={welcomeHidden}
           onDismissSection={handleDismissSection}
           // These three were declared on `EmptyChatState` and rendered a style
@@ -1483,6 +1489,7 @@ function ChatPaneContent({
                       starters={welcomeStarters}
                       overviewSlot={welcomeOverview}
                       summary={welcomeSummary}
+                      pluginSection={welcomePluginSection}
                       hiddenSections={welcomeHidden}
                       onDismissSection={handleDismissSection}
                       // Same density and name as the no-session welcome.

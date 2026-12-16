@@ -1363,6 +1363,8 @@ describe("ChatPane", () => {
       // summary are the desktop shell's.
       expect(props.overviewSlot).toBeUndefined()
       expect(props.summary).toBeUndefined()
+      // The plugins' welcome sections close it on every shell (A5).
+      expect(props.pluginSection).toBe(true)
     } finally {
       isCompactLayout = false
       settingsState.settings = null
@@ -1384,6 +1386,7 @@ describe("ChatPane", () => {
       const props = EmptyChatState.mock.calls[0][0]
       expect(props.welcomeStyle).toBe("minimal")
       expect(props.quickActionsSlot).toBeUndefined()
+      expect(props.pluginSection).toBe(false)
     } finally {
       isCompactLayout = false
     }
@@ -1866,6 +1869,7 @@ describe("ChatPane", () => {
       const props = EmptyChatState.mock.calls.at(-1)?.[0]
       expect(props?.overviewSlot).toBeUndefined()
       expect(props?.summary).toBeUndefined()
+      expect(props?.pluginSection).toBe(false)
       storeState.messages = saved
     })
 
@@ -1882,6 +1886,8 @@ describe("ChatPane", () => {
         expect(props?.welcomeStyle).toBe("minimal")
         expect(props?.overviewSlot).toBeUndefined()
         expect(props?.summary).toBeUndefined()
+        // The minimal welcome has no plugin point (ADR-0270 amendment A5).
+        expect(props?.pluginSection).toBe(false)
       } finally {
         settingsState.settings = null
         storeState.messages = saved
@@ -1900,6 +1906,7 @@ describe("ChatPane", () => {
         const props = EmptyChatState.mock.calls.at(-1)?.[0]
         expect(props?.overviewSlot).toBe(extras.overview)
         expect(props?.summary).toBe(extras.summary)
+        expect(props?.pluginSection).toBe(true)
       } finally {
         settingsState.settings = null
         storeState.messages = saved
@@ -1916,6 +1923,7 @@ describe("ChatPane", () => {
         const props = EmptyChatState.mock.calls.at(-1)?.[0]
         expect(props?.overviewSlot).toBe(extras.overview)
         expect(props?.summary).toBe(extras.summary)
+        expect(props?.pluginSection).toBe(true)
       } finally {
         settingsState.settings = null
       }
@@ -1931,6 +1939,8 @@ describe("ChatPane", () => {
         // Embedded panes (the agent builder, a workbench chat) pass no extras.
         render(<ChatPane {...makeProps()} />)
         expect(EmptyChatState.mock.calls.at(-1)?.[0]?.overviewSlot).toBeUndefined()
+        // Nor the plugins' welcome sections: they belong to the shells' welcome.
+        expect(EmptyChatState.mock.calls.at(-1)?.[0]?.pluginSection).toBe(false)
       } finally {
         settingsState.settings = null
         storeState.messages = saved
@@ -1956,6 +1966,7 @@ describe("ChatPane", () => {
         const props = EmptyChatState.mock.calls.at(-1)?.[0]
         expect(props?.overviewSlot).toBeUndefined()
         expect(props?.summary).toBeUndefined()
+        expect(props?.pluginSection).toBe(false)
       } finally {
         settingsState.settings = null
         storeState.messages = saved

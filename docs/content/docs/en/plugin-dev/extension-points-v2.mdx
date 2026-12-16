@@ -286,6 +286,47 @@ Two previously deprecated slots are revived in v2:
 - **`panel.header` / `panel.footer`** — immediately around the active
   Context Workbench panel.
 
+## The welcome section
+
+`welcome.section` (form factor `block`) closes the rich welcome
+(ADR-0270 amendment A5). A contribution draws a full-width section at the end
+of the page: under the Glance overview on the desktop, under the Glance home
+on the phone, on the home and in an empty conversation alike.
+
+```json title="plugin.json"
+{
+  "permissions": ["extension:ui"],
+  "capabilities": ["components"],
+  "extensions": [
+    {
+      "point": "welcome.section",
+      "entry": "dist/index.js",
+      "export": "ReleaseNotesSection",
+      "priority": 10
+    }
+  ]
+}
+```
+
+- **Rich style only.** The minimal welcome mounts no point: the composer's
+  `chat.input.*` slots stay its only extension surface, so nothing competes
+  with the box.
+- **The shells' welcome only.** A surface with its own welcome copy (the
+  workflow editor's chat tab) and an embedded chat (the agent builder's test
+  chat, a workbench chat) draw no sections.
+- **No context bag.** Use `when` clauses for visibility and your own APIs for
+  data.
+- **Lazy activation works.** The point is mounted, empty, whenever the rich
+  welcome is up, so `onView:welcome.section` wakes a lazily activated plugin.
+  An empty point takes no room and never moves the composer.
+- **Ordering.** Modules that fill the point through `slots` in their UI
+  manifest come first, in module id order, then plugins by `priority`. Each
+  plugin section is wrapped in `PluginSurface`, so a section that throws shows
+  an inline diagnostic with a retry instead of breaking the page.
+
+Keep a section short. It shares the page with the composer and the overview,
+and one taller than a screen pushes them out of reach.
+
 ## Resource panels in the Context Workbench
 
 Trusted frontend plugins can contribute panels declaratively:

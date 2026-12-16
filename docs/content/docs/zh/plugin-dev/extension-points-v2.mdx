@@ -216,6 +216,33 @@ v2 复活两个之前 deprecated 的槽位：
 - **`sidebar.right.top` / `sidebar.right.bottom`** — 共享 Context Workbench 内资源面板的上方与下方。
 - **`panel.header` / `panel.footer`** — 活动 Context Workbench 面板的紧邻头部与尾部。
 
+## 欢迎页区块
+
+`welcome.section`（form factor `block`）是丰富欢迎页的最后一段（ADR-0270 修订 A5）。贡献会在页面末尾画一个整宽区块：桌面在速览下方，手机在首页速览下方；首页和空对话的欢迎页都有。
+
+```json title="plugin.json"
+{
+  "permissions": ["extension:ui"],
+  "capabilities": ["components"],
+  "extensions": [
+    {
+      "point": "welcome.section",
+      "entry": "dist/index.js",
+      "export": "ReleaseNotesSection",
+      "priority": 10
+    }
+  ]
+}
+```
+
+- **只在丰富模式。** 精简欢迎页不挂这个点：输入框的 `chat.input.*` 槽位仍是它唯一的扩展面，不和输入框抢注意力。
+- **只在外壳自己的欢迎页。** 有自己欢迎文案的界面（工作流编辑器的聊天标签）和内嵌聊天（Agent 构建器的测试聊天、工作台聊天）不画区块。
+- **没有 context 包。** 可见性用 `when` 子句，数据用插件自己的 API。
+- **懒激活可用。** 丰富欢迎页在屏时这个点总是挂着（哪怕为空），所以 `onView:welcome.section` 能唤醒懒激活的插件。空的点不占位置，也不会移动输入框。
+- **顺序。** 模块通过 UI manifest 的 `slots` 填入的区块在前，按模块 id 排序；插件在后，按 `priority` 排序。每个插件区块都包在 `PluginSurface` 里，抛错的区块显示带重试的行内诊断，不会弄坏页面。
+
+区块要短：它和输入框、速览共用一页，超过一屏高会把它们挤到够不着的地方。
+
 ## Context Workbench 资源面板
 
 可信前端插件可以声明式贡献面板：

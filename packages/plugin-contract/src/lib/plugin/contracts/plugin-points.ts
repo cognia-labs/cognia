@@ -230,6 +230,12 @@ export const CANONICAL_EXTENSION_POINTS = [
   // part TYPE can also mount actions beneath any rendered part. Context bag:
   // `partType` / `messageId` / `sessionId` / `isStreaming`.
   "chat.message-part.actions",
+  // The rich welcome's closing band (ADR-0270 amendment A5): a full-width
+  // section under the Glance overview on the desktop and under the Glance home
+  // on the phone. Mounted only by the shells' own welcome in the rich style;
+  // the minimal welcome, a surface with its own welcome copy and an embedded
+  // chat have no section. No context bag.
+  "welcome.section",
   "artifact.toolbar",
   "artifact.actions",
   "canvas.toolbar",
@@ -356,6 +362,7 @@ const IMPLEMENTED_EXTENSION_POINTS = new Set<CanonicalExtensionPoint>([
   "chat.message.footer",
   "chat.tool-call.actions",
   "chat.message-part.actions",
+  "welcome.section",
   "artifact.toolbar",
   "artifact.actions",
   "canvas.toolbar",
@@ -482,6 +489,7 @@ export const EXTENSION_POINT_FORM_FACTORS: Record<
   "chat.input.below": "block",
   "chat.message.before": "block",
   "chat.message.after": "block",
+  "welcome.section": "block",
   "twin.panel.header": "block",
   "twin.settings.cards": "block",
   "issue.detail.panel": "block",
@@ -542,6 +550,7 @@ const IMPLEMENTED_EXTENSION_POINT_BINDINGS: Partial<Record<CanonicalExtensionPoi
   "chat.message.footer": "components/chat/message-renderer.tsx",
   "chat.tool-call.actions": "components/chat/message-renderer.tsx",
   "chat.message-part.actions": "components/chat/message-renderer.tsx",
+  "welcome.section": "components/chat/empty-state.tsx",
   "artifact.toolbar": "components/artifacts/artifact-panel-content.tsx",
   "artifact.actions": "components/artifacts/artifact-panel-content.tsx",
   "canvas.toolbar": "components/canvas/canvas-panel.tsx",

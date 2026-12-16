@@ -2,13 +2,37 @@
  * @jest-environment jsdom
  */
 import { useState } from "react"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { FolderTreeIcon, SparklesIcon } from "lucide-react"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { activeUiModules } from "@/components/modules/registry"
+import { __resetModuleSlotsForTests } from "@/components/modules/slots"
+import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
+import {
+  clearAllMockExtensions,
+  registerMockExtension,
+} from "@/components/plugins/test-utils/register-mock-extension"
 
 import { EmptyChatState, SectionHeading, type StarterSample } from "./empty-state"
+
+// The modules filling `welcome.section` through their UI manifest's `slots`
+// (read at import time too, hence a factory-owned mock).
+jest.mock("@/components/modules/registry", () => ({
+  activeUiModules: jest.fn(() => []),
+}))
+const mockActiveUiModules = activeUiModules as unknown as jest.Mock
+
+// The real slot, watched: an empty point renders nothing, so whether it is
+// mounted at all (which is what wakes `onView:` plugins) shows only here.
+jest.mock("@/components/plugins/plugin-extension-slot", () => {
+  const actual = jest.requireActual("@/components/plugins/plugin-extension-slot")
+  return { ...actual, PluginExtensionSlot: jest.fn(actual.PluginExtensionSlot) }
+})
+const mockPluginSlot = PluginExtensionSlot as unknown as jest.Mock
+const mountedPoints = () =>
+  mockPluginSlot.mock.calls.map(([props]) => (props as { point: string }).point)
 
 // next-intl: echo the key (and any values, in order) so assertions can target
 // stable strings; stub the locale-aware date formatter used under the rich
@@ -784,6 +808,136 @@ describe("<EmptyChatState />", () => {
       (child) => child.getAttribute("aria-hidden") === "true"
     )
     expect(spacers.map((spacer) => spacer.className)).toEqual(["min-h-6 flex-1", "min-h-6 flex-1"])
+  })
+
+  // ── welcome.section plugin point (ADR-0270 amendment A5) ──────────────
+  describe("the welcome.section plugin point (ADR-0270 amendment A5)", () => {
+    afterEach(() => {
+      clearAllMockExtensions()
+      mockActiveUiModules.mockReturnValue([])
+      __resetModuleSlotsForTests()
+    })
+
+    const Section = () => <section data-testid="plugin-section">plugin</section>
+    const sectionSlot = () =>
+      document.querySelector<HTMLElement>('[data-plugin-extension-slot="welcome.section"]')
+
+    it("closes the rich welcome with the plugins' sections, under the overview", () => {
+      registerMockExtension("welcome.section", Section)
+      render(
+        <EmptyChatState
+          {...baseProps()}
+          welcomeStyle="rich"
+          pluginSection
+          overviewSlot={<div data-testid="stats" />}
+        />
+      )
+      const slot = sectionSlot()
+      expect(slot).toContainElement(screen.getByTestId("plugin-section"))
+      // A full-width band, on the overview's column.
+      expect(slot).toHaveAttribute("data-form-factor", "block")
+      expect(screen.getByTestId("welcome-dashboard")).toContainElement(slot)
+      expect(
+        screen.getByTestId("welcome-overview-slot").compareDocumentPosition(slot!) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    })
+
+    it("draws a module's `slots` contribution there too", async () => {
+      mockActiveUiModules.mockReturnValue([
+        {
+          id: "demo",
+          slots: {
+            "welcome.section": async () => ({
+              default: ({ formFactor }: { formFactor: string }) => (
+                <p>module section {formFactor}</p>
+              ),
+            }),
+          },
+        },
+      ])
+      render(<EmptyChatState {...baseProps()} welcomeStyle="rich" pluginSection />)
+      const drawn = await screen.findByText("module section block")
+      expect(screen.getByTestId("welcome-dashboard")).toContainElement(drawn)
+    })
+
+    it("gives the sections the band under the first screen when there is no overview", () => {
+      registerMockExtension("welcome.section", Section)
+      render(<EmptyChatState {...baseProps()} welcomeStyle="rich" pluginSection />)
+      expect(screen.queryByTestId("welcome-overview-slot")).not.toBeInTheDocument()
+      expect(screen.getByTestId("welcome-dashboard")).toContainElement(sectionSlot())
+      // The first screen sits on the dashboard's 2:3 spacers, as with an overview.
+      expect(screen.getByTestId("welcome-first-screen").className).not.toContain("flex-1")
+    })
+
+    it("keeps an empty point out of the layout, mounted only to wake its plugins", () => {
+      render(<EmptyChatState {...baseProps()} welcomeStyle="rich" pluginSection />)
+      expect(mountedPoints()).toContain("welcome.section")
+      expect(sectionSlot()).toBeNull()
+      // Nothing below the first screen, so it stays centred where it was.
+      expect(screen.queryByTestId("welcome-dashboard")).not.toBeInTheDocument()
+      expect(screen.getByTestId("welcome-first-screen").className).toContain("flex-1")
+    })
+
+    it("draws a section a plugin registers while the welcome is up", () => {
+      render(<EmptyChatState {...baseProps()} welcomeStyle="rich" pluginSection />)
+      expect(screen.queryByTestId("plugin-section")).not.toBeInTheDocument()
+      act(() => {
+        registerMockExtension("welcome.section", Section)
+      })
+      expect(screen.getByTestId("welcome-dashboard")).toContainElement(
+        screen.getByTestId("plugin-section")
+      )
+    })
+
+    it("never mounts the point on the minimal welcome", () => {
+      registerMockExtension("welcome.section", Section)
+      render(
+        <EmptyChatState
+          {...baseProps()}
+          welcomeStyle="minimal"
+          pluginSection
+          overviewSlot={<div data-testid="stats" />}
+        />
+      )
+      expect(screen.queryByTestId("plugin-section")).not.toBeInTheDocument()
+      expect(mountedPoints()).not.toContain("welcome.section")
+    })
+
+    it("leaves it off a rich welcome the pane did not open it on", () => {
+      registerMockExtension("welcome.section", Section)
+      render(
+        <EmptyChatState
+          {...baseProps()}
+          welcomeStyle="rich"
+          overviewSlot={<div data-testid="stats" />}
+        />
+      )
+      expect(screen.queryByTestId("plugin-section")).not.toBeInTheDocument()
+      expect(mountedPoints()).not.toContain("welcome.section")
+    })
+
+    it("closes the phone's rich welcome too, under its Glance home", () => {
+      registerMockExtension("welcome.section", Section)
+      render(
+        <EmptyChatState
+          {...baseProps()}
+          welcomeStyle="rich"
+          pluginSection
+          composerDock
+          composerSlot={<div data-testid="hero-composer" />}
+          quickActionsSlot={<div data-testid="home-modules" />}
+        />
+      )
+      const section = screen.getByTestId("plugin-section")
+      // It scrolls with the body; the docked composer stays put below.
+      expect(screen.getByTestId("welcome-body")).toContainElement(section)
+      expect(screen.getByTestId("welcome-composer")).not.toContainElement(section)
+      expect(
+        screen.getByTestId("home-modules").compareDocumentPosition(section) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    })
   })
 
   describe("switching between rich and minimal", () => {

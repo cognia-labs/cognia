@@ -1937,6 +1937,15 @@ PLUGIN_POINT_CONTRACTS = [
         "formFactor": "row",
     },
     {
+        "id": "welcome.section",
+        "kind": "ui-slot",
+        "stability": "stable",
+        "status": "implemented",
+        "introducedIn": "0.1.0",
+        "permission": "extension:ui",
+        "formFactor": "block",
+    },
+    {
         "id": "artifact.toolbar",
         "kind": "ui-slot",
         "stability": "stable",
