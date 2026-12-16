@@ -152,6 +152,16 @@
 - 插件作者文档（文档站扩展点页）补充这一项；`pnpm audit:slots` 通过。
 - 测试：只在丰富模式挂载；模块 `slots` 贡献能渲染。
 
+**W6 实际落地（cfa7224a68）与上面的出入：**
+
+- **只在外壳自己的欢迎页挂。** `EmptyChatState` 新增 `pluginSection` 属性，由聊天窗格决定：`richWelcome && welcomeExtras !== undefined`。桌面和手机外壳都传 `welcomeExtras`，内嵌窗格（Agent 构建器的测试聊天、工作台聊天）不传，有自己欢迎文案的界面（工作流编辑器聊天标签）`richWelcome` 为假，都没有区块。首页和空对话的欢迎页都挂，和速览一致。
+- **空的点也挂上。** 只在有贡献时挂会让 `onView:welcome.section` 永远不触发，懒激活的插件醒不过来。所以开着就挂，空时什么都不画；用 `usePluginSlotHasExtensions` 判断是否有内容，有内容才并入下方区带（触发 2:3 布局），空的点不移动首屏。手机没有速览时，区块自己成为区带，位于首页速览之后、随页面滚动，输入框仍停靠在底部。
+- **没有 context 包**，文档写明；可见性用 `when`。
+- **生成文件按 HEAD 重新生成再提交。** 其他会话改了 `catalog.json`，工作区里 `generate-contract.mjs` 的输出含有它们的改动；在 HEAD 快照（`git archive` + 我的 `plugin-points.ts`）里生成，`plugin-points.json`、CLI 的 `contract.rs`、Python 的 `_generated_contract.py` 都只多出这一项。
+- **`author-types.json` 留给 W7。** 它在 HEAD 上早已过期（W4、W5 的 Glance 类型以及其他会话的改动都没进去），与 kit 一起在 W7 重建。
+- **文档：** 文档站扩展点页（中英文）加「欢迎页区块」一节；`extension-point-consumers.md` 加一行；`surfaces.mdx` 里写死的「57 个」已过时（HEAD 已是 60），改为指向 `CANONICAL_EXTENSION_POINTS`。
+- 验证：`empty-state` 与 `chat-view` 测试 230 项通过（新增 8 项：贡献在速览之后、模块 `slots`、无速览时独立区带、空的点不占位但已挂载、运行中注册立即出现、精简不挂、窗格未开不挂、手机在首页速览之后）；契约、SDK 对齐与槽位覆盖套件 527 项通过，唯一失败 `runtime-proof-audit` 是其他会话删除 `app/(app)/chat-copilot/page.tsx` 导致的。`audit:slots`（61 个已实现，`welcome.section` 绑定 `empty-state.tsx`）、tsc、eslint、prettier、`lint:i18n`、`audit:colocated-tests`、`lint:claude-md` 通过；HEAD 快照里 `generate-contract.mjs --check` 通过；`audit:modules` 只剩其他会话的 squads → terminal G3。浏览器：通过一个内置插件的 context 临时注册区块（不持久），1280 宽丰富模式下出现在速览之后、与速览同一左边和宽度；切到精简后消失；390 宽手机在首页速览之后、随页面滚动；注销后手机首屏恢复居中、无区带。
+
 ### W7 验收
 
 - **每阶段：** 受影响套件的单元测试、`pnpm typecheck`、`pnpm lint`、`pnpm audit:colocated-tests`、`pnpm audit:modules`、`pnpm lint:i18n`、`pnpm i18n:build:check`；W6 加 `pnpm audit:slots`。
@@ -178,5 +188,5 @@
 | W3 起手建议贡献                  | 已完成 | 29f25358d8 |
 | W4 丰富模式速览                  | 已完成 | d3c7a8d07b |
 | W5 「上手」模块                  | 已完成 | 7ca1a4e512 |
-| W6 `welcome.section`             | 未开始 | —          |
+| W6 `welcome.section`             | 已完成 | cfa7224a68 |
 | W7 验收                          | 未开始 | —          |
