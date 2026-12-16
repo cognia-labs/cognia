@@ -171,6 +171,21 @@
 - **桌面壳：** Tauri 冒烟检查欢迎页两种模式。
 - **kit：** 合入后按 `cognia-plugins` 的流程重建 authoring kit。
 
+**W7 实际结果（2026-12-16）：**
+
+- **每阶段的门禁**已在 W1–W6 各自提交前跑过（见各阶段记录）；W7 没有新的产品代码。
+- **文档：** `pnpm docs:build` 的 Next 构建通过，1100 多个页面全部预渲染，没有 MDX 错误（ADR-0270、ADR-0225 修订、tray-panel 与扩展点文档都在其中）。随后 `prepare-docs-pages.mjs` 失败：压缩后的搜索索引 25.53 MiB，超过 Cloudflare Pages 的 25 MiB 上限（原始 127.8 MiB）。本计划在文档里加的内容压缩后只有几 KB，超出的约 0.5 MiB 是文档总量越过上限，需要单独处理（裁剪索引内容或分片）。
+- **E2E：** 没有用例引用被删除或改名的 test id（`welcome-no-model`、`WelcomeStats`、丰富模式的 testid）；经过欢迎页的用例只用 `welcome-composer`，未变。静态 E2E 构建（`pnpm test:e2e:build`）在 webpack 缓存写到 12 GB 时磁盘写满（ENOSPC）失败，已删除这次构建自己生成的 `.next/cache`，`out/` 未被改动。用户决定这次不跑 E2E，记为**未验证**：`web/chat-lifecycle`、`web/standalone-chat`、`web/dock-narrow-window`、`web/codex-workflow-entry`、`mobile/chat-surface`、`mobile/standalone-chat` 待磁盘宽裕时在静态构建上跑。
+- **浏览器验收**（dev server；需要改状态的部分用 `127.0.0.1:3000`，它是独立的源，存储全新，不动共享的 localhost 开发账户）：
+  - 1440：丰富模式，首次运行时三种连接方式占住起手建议行，输入框有「No model connected」芯片、发送禁用；速览为上手（expanded，占两列）、计划、额度；「自定义」对话框列出上手在首位（Balanced），可添加 Activity、Pet。
+  - 新设备（127.0.0.1）：默认精简，首次运行卡片代替起手建议，发送禁用。点「API key」卡片打开 `onboarding?focus=model&way=key`；保存一个假 key 后显示「You're connected」，回到欢迎页提示消失、芯片消失，起手建议恢复（Draft a document、Organise material、Research a topic、Build a small tool）。
+  - 900：桌面外壳，速览两列与输入框同一左边和宽度（left 328、width 556），无横向滚动。
+  - 390：手机外壳，起手建议 + ⋯ 更多，上手在 Quick actions 之上，输入框停靠底部，无横向滚动。小问题：起手建议的 ✕ 换到单独一行。
+  - **没覆盖：**「之后」的提示条（`completedAt` 已盖章但没有模型）。跳过设置会清掉盖章（设计如此），要走到这一状态得先用真实模型跑完首个任务，假 key 做不到；该状态由 W1 的单元测试和当时的浏览器检查覆盖。`welcome.section` 挂载在 W6 已于浏览器验证。
+- **桌面壳：** 用户决定这次**跳过** Tauri 冒烟（其他会话有未提交的 Rust 和 `Cargo.lock` 改动，cargo 会重编不少，而磁盘只剩约 12 GiB）。上手里的「打开项目文件夹」一步只在桌面壳出现，仍未在真实桌面壳里看过。
+- **author-types：** 在干净的 `~/kit-wt`（detached，位于 dev）重新生成 `crates/cognia-cli/assets/author-types.json`，`--check` 通过，提交 3613087c01；它同时带上了其他会话已提交的 provider 类型改动，没有任何未提交的源码。
+- **kit：** 按用户 12-12 的决定，**仍等订阅相关的契约改动落地**后与 cognia-plugins v0.2.8 一起重建并推送；W4–W6 的契约改动（`start`、`GlanceHomeSettings`、`welcomeGlanceLayout`、`welcome.section`）会随那次重建进入 kit。
+
 ## 暂不做
 
 - 插件贡献起手建议、插件贡献提示。
@@ -179,14 +194,14 @@
 
 ## 进度
 
-| 阶段                             | 状态   | 提交       |
-| -------------------------------- | ------ | ---------- |
-| ADR-0270 / ADR-0225 修订、本计划 | 已审过 | af66c57e63 |
-| W0 核对                          | 已完成 | 本文       |
-| W1 提示队列与缺模型              | 已完成 | e8d21b5977 |
-| W2 额度提示                      | 已完成 | 5b6e5429a7 |
-| W3 起手建议贡献                  | 已完成 | 29f25358d8 |
-| W4 丰富模式速览                  | 已完成 | d3c7a8d07b |
-| W5 「上手」模块                  | 已完成 | 7ca1a4e512 |
-| W6 `welcome.section`             | 已完成 | cfa7224a68 |
-| W7 验收                          | 未开始 | —          |
+| 阶段                             | 状态                                     | 提交       |
+| -------------------------------- | ---------------------------------------- | ---------- |
+| ADR-0270 / ADR-0225 修订、本计划 | 已审过                                   | af66c57e63 |
+| W0 核对                          | 已完成                                   | 本文       |
+| W1 提示队列与缺模型              | 已完成                                   | e8d21b5977 |
+| W2 额度提示                      | 已完成                                   | 5b6e5429a7 |
+| W3 起手建议贡献                  | 已完成                                   | 29f25358d8 |
+| W4 丰富模式速览                  | 已完成                                   | d3c7a8d07b |
+| W5 「上手」模块                  | 已完成                                   | 7ca1a4e512 |
+| W6 `welcome.section`             | 已完成                                   | cfa7224a68 |
+| W7 验收                          | 部分完成：E2E、Tauri 未跑，kit 待 v0.2.8 | 3613087c01 |
