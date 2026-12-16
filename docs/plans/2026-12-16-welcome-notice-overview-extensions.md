@@ -77,6 +77,16 @@
 - 额度来源：所选模型的实际账户对应的读数为 `exhausted` 时上报提示：重置时间 + 「换个模型」（打开模型选择）。不拦发送。走手动密钥时不上报。
 - 测试：对应成功 / 对不上 / 读数过期三种情况。
 
+**W2 实际落地（5b6e5429a7）与上面的出入：**
+
+- 额度提示不进队列：路由是每个窗格自己的（对话的账户、角色、草稿模型），由窗格用 `hooks/chat/use-welcome-quota-notice.ts` 算出，`useCurrentWelcomeNotice(local)` 按优先级和队列里的提示比较（额度 900，缺模型 1000 仍然优先）。
+- 共用 hook 是 `lib/subscription/core/hooks.ts` 的 `useEffectiveSubscriptionAccount`，拆成纯函数 `resolveEffectiveSubscriptionAccount`（加 `findSubscriptionDefinition`）和 hook；账户切换器的测试整体 mock 了这个模块，mock 里组合真实的纯函数。
+- 除了手动密钥，以下情况也不上报：Auto、群聊、外部运行时、Host 承接的对话、角色还没加载完。
+- 「读数过期」定为最短查询间隔的三倍（15 分钟），常量 `LIMITS_READING_STALE_MS` 放在 `lib/subscription/limits/exhaustion.ts`，Glance 额度卡片的过期窗口改读同一个常量。重置时间已过的计量不算；重置时间取用完的计量里最晚的一个，有一个没给就显示「没有给出恢复时间」。
+- 只读已有的读数，不主动刷新；相对时间只在有用完的计量时每 30 秒更新一次。
+- 「换个模型」通过 `ComposerHandle.openModelPicker()` 点输入框自己的模型按钮（`data-model-select-trigger`），弹层和手机抽屉都和点按一样打开。
+- 验证：相关 10 个测试文件 419 项里 414 项通过，失败的 5 项还是 `composer.test.tsx` 里其他会话的附件 / 转交改动；`audit:modules` 剩下的 G3 报错仍是 squads → terminal。浏览器用 Tauri stub（订阅账户）加预置的 `providerLimits` 读数在真实页面上看过：提示条出现、「换个模型」打开模型选择、有内容时发送可用；别的账户的读数和过期读数都不显示。
+
 ### W3 起手建议贡献（A4）
 
 - UI 清单新增 `welcomeStarters`（id、Lucide 图标名、标题和提示 i18n 键、`context`、`order`），生成注册表，`MODULES.md` 和门禁。
@@ -130,7 +140,7 @@
 | ADR-0270 / ADR-0225 修订、本计划 | 已审过 | af66c57e63 |
 | W0 核对                          | 已完成 | 本文       |
 | W1 提示队列与缺模型              | 已完成 | e8d21b5977 |
-| W2 额度提示                      | 未开始 | —          |
+| W2 额度提示                      | 已完成 | 5b6e5429a7 |
 | W3 起手建议贡献                  | 未开始 | —          |
 | W4 丰富模式速览                  | 未开始 | —          |
 | W5 「上手」模块                  | 未开始 | —          |
