@@ -459,5 +459,11 @@
     "body": "{count, plural, one {The app's entry and its saved data are removed.} other {The apps' entries and their saved data are removed.}}",
     "inline": "{count, plural, one {Deleting the data also uninstalls the Artifact App {names} and its saved data.} other {Deleting the data also uninstalls # Artifact Apps ({names}) and their saved data.}}",
     "uninstallFailed": "{count, plural, one {Couldn't uninstall {names}, so it and its artifact were kept. Try again in Settings → Artifact Apps.} other {Couldn't uninstall # apps ({names}), so they and their artifacts were kept. Try again in Settings → Artifact Apps.}}"
+  },
+  "welcomeStarters": {
+    "tool": {
+      "title": "Build a small tool",
+      "prompt": "Build a small Pomodoro timer as an artifact I can use right here, with start, pause and reset buttons."
+    }
   }
 }

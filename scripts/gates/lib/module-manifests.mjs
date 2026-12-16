@@ -54,7 +54,14 @@ export const HOST_FIELDS = [
   "messages",
 ]
 /** Top-level fields of `UiModuleManifest`. */
-export const UI_FIELDS = ["id", "slots", "settingsSections", "effects", "welcomeNotices"]
+export const UI_FIELDS = [
+  "id",
+  "slots",
+  "settingsSections",
+  "effects",
+  "welcomeNotices",
+  "welcomeStarters",
+]
 /** Fields of `ModuleSlashCommand`. */
 export const SLASH_COMMAND_FIELDS = [
   "name",
@@ -108,6 +115,19 @@ export const WELCOME_NOTICE_FIELDS = ["id", "priority", "load"]
  * so a module can never hide a missing model behind its own notice.
  */
 export const WELCOME_NOTICE_MODULE_MAX_PRIORITY = 899
+export const WELCOME_STARTER_FIELDS = [
+  "id",
+  "icon",
+  "title",
+  "prompt",
+  "context",
+  "setting",
+  "order",
+]
+/** A dotted path into `AppSettings`: `artifacts.agentAuthoring`. */
+const SETTING_PATH = /^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)*$/
+/** `WelcomeStarterContext` (`lib/modules/manifest-types.ts`). */
+export const WELCOME_STARTER_CONTEXTS = ["workspace", "general", "any"]
 /** Fields of `ModulePortProvision`. */
 export const PORT_PROVISION_FIELDS = ["port", "load"]
 
@@ -645,6 +665,66 @@ function welcomeNoticeErrors(notices) {
   return errors
 }
 
+/** The message at a dotted key of a locale's catalog, when it is one. */
+function messageAt(catalog, key) {
+  let node = catalog
+  for (const part of key.split(".")) {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return undefined
+    node = node[part]
+  }
+  return typeof node === "string" ? node : undefined
+}
+
+/**
+ * A UI manifest's `welcomeStarters` (ADR-0270 amendment A4). Plain data the
+ * welcome draws itself, so the icon must be one the catalog can draw, both
+ * keys must have a message in every locale (`messages`) and a `setting` must
+ * start at an `AppSettings` key (`appSettingsKeys`), when the caller can read
+ * them.
+ */
+function welcomeStarterErrors(starters, { iconNames, messages, appSettingsKeys } = {}) {
+  if (!Array.isArray(starters)) return ["welcomeStarters is a list of starters"]
+  const errors = []
+  const ids = new Set()
+  starters.forEach((starter, index) => {
+    const at = `welcomeStarters[${index}]`
+    if (!starter || typeof starter !== "object" || Array.isArray(starter)) {
+      errors.push(`${at} is not an object`)
+      return
+    }
+    errors.push(...unknownFields(starter, WELCOME_STARTER_FIELDS, at))
+    if (!RUNTIME_NAME.test(starter.id ?? "")) errors.push(`${at}.id is lower-case kebab`)
+    else if (ids.has(starter.id)) errors.push(`${at}.id "${starter.id}" is listed twice`)
+    ids.add(starter.id)
+    if (!isText(starter.icon)) errors.push(`${at}.icon is required`)
+    else if (iconNames && !iconNames.has(starter.icon))
+      errors.push(`${at}.icon "${starter.icon}" is not a Lucide icon name (e.g. "Wrench")`)
+    for (const field of ["title", "prompt"]) {
+      const key = starter[field]
+      if (!isText(key)) errors.push(`${at}.${field} is required`)
+      else if (!key.includes("."))
+        errors.push(`${at}.${field} is a full i18n key ("<namespace>.<key>")`)
+      else
+        for (const [locale, catalog] of Object.entries(messages ?? {}))
+          if (messageAt(catalog, key) === undefined)
+            errors.push(`${at}.${field} "${key}" has no ${locale} message`)
+    }
+    if (!WELCOME_STARTER_CONTEXTS.includes(starter.context))
+      errors.push(`${at}.context is one of ${WELCOME_STARTER_CONTEXTS.join(", ")}`)
+    if (starter.setting !== undefined) {
+      if (typeof starter.setting !== "string" || !SETTING_PATH.test(starter.setting))
+        errors.push(
+          `${at}.setting is a dotted path into AppSettings (e.g. "artifacts.agentAuthoring")`
+        )
+      else if (appSettingsKeys && !appSettingsKeys.has(starter.setting.split(".")[0]))
+        errors.push(`${at}.setting "${starter.setting}" does not start at an AppSettings key`)
+    }
+    if (!Number.isInteger(starter.order) || starter.order < 1)
+      errors.push(`${at}.order is a positive integer; the built-in starters hold 10, 20, 30 and 40`)
+  })
+  return errors
+}
+
 /**
  * The ports the kernel's contracts declare (`types/modules/ports/<id>.ts`,
  * tests aside), each `"one"` (`PortMap`: one provider) or `"many"`
@@ -719,8 +799,10 @@ function slotErrors(slots, extensionPoints) {
 /**
  * `vocabulary` holds the name sets the caller can read from the tree:
  * `iconNames` (the Lucide catalog), `spotIconNames` (`MobileSpotIconName`),
- * `extensionPoints` (`CANONICAL_EXTENSION_POINTS`) and `ports` (the contracts
- * under `types/modules/ports/`). An absent set is not checked.
+ * `extensionPoints` (`CANONICAL_EXTENSION_POINTS`), `ports` (the contracts
+ * under `types/modules/ports/`), `messages` (each locale's message catalog,
+ * by locale) and `appSettingsKeys` (the top-level `AppSettings` keys). An
+ * absent set is not checked.
  */
 export function validateHostManifest(manifest, id, vocabulary = {}) {
   const errors = []
@@ -928,6 +1010,8 @@ export function validateUiManifest(manifest, id, vocabulary = {}) {
   if (manifest.effects !== undefined) errors.push(...effectErrors(manifest.effects))
   if (manifest.welcomeNotices !== undefined)
     errors.push(...welcomeNoticeErrors(manifest.welcomeNotices))
+  if (manifest.welcomeStarters !== undefined)
+    errors.push(...welcomeStarterErrors(manifest.welcomeStarters, vocabulary))
   return errors
 }
 

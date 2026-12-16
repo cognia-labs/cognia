@@ -1495,6 +1495,7 @@
       "repoLabel": "仓库"
     },
     "dismiss": "隐藏此区块",
+    "moreSamples": "更多建议",
     "execution": {
       "baseLabel": "基准",
       "bases": {

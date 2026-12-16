@@ -117,6 +117,32 @@ describe("manifest-types", () => {
     expect(manifest.settingsSections).toHaveLength(1)
   })
 
+  it("takes welcome starters as plain data in one of three contexts", () => {
+    const manifest: UiModuleManifest = {
+      id: "artifact",
+      welcomeStarters: [
+        {
+          id: "tool",
+          icon: "Wrench",
+          title: "artifacts.welcomeStarters.tool.title",
+          prompt: "artifacts.welcomeStarters.tool.prompt",
+          context: "any",
+          order: 35,
+        },
+        {
+          id: "chart",
+          icon: "ChartBar",
+          title: "artifacts.welcomeStarters.chart.title",
+          prompt: "artifacts.welcomeStarters.chart.prompt",
+          // @ts-expect-error -- a starter fits workspace, general or any.
+          context: "coding",
+          order: 50,
+        },
+      ],
+    }
+    expect(manifest.welcomeStarters?.map((starter) => starter.id)).toEqual(["tool", "chart"])
+  })
+
   it("loads a slash command's handler and a section's component, nothing else", () => {
     const command: ModuleSlashCommand = {
       name: "pet",

@@ -139,8 +139,6 @@ jest.mock("@/hooks/chat/use-session-archive-actions", () => {
   return { useSessionArchiveActions: () => ({ archive, unarchive }), __unarchive: unarchive }
 })
 jest.mock("./empty-state", () => ({
-  // The starter lists are data the pane reads for its hint carousel.
-  ...jest.requireActual<typeof import("./empty-state")>("./empty-state"),
   EmptyChatState: jest.fn(() => null),
 }))
 // A group chat's members, by team id (ADR-0270 §6 @-examples).
@@ -415,6 +413,7 @@ const settingsState = useSettingsStore.getState() as unknown as {
     welcomeHidden?: { tryPrompt?: boolean }
     welcomeStyle?: "rich" | "minimal"
     userName?: string
+    artifacts?: { agentAuthoring?: boolean }
   } | null
   completeOnboarding: jest.Mock<Promise<void>, []>
   skipOnboarding: jest.Mock<Promise<void>, [string, string]>
@@ -1400,10 +1399,34 @@ describe("ChatPane", () => {
     mockCanRunShell = shell
     try {
       render(<ChatPane {...makeProps()} activeSession={null} />)
-      expect(EmptyChatState.mock.calls[0][0].workspaceAvailable).toBe(expected)
+      const keys = (EmptyChatState.mock.calls[0][0].starters as { key: string }[]).map(
+        (starter) => starter.key
+      )
+      // The modules' starters ride along in both contexts (ADR-0270 amendment A4).
+      expect(keys).toContain("artifact:tool")
+      expect(keys.includes("explore")).toBe(expected)
+      expect(keys.includes("write")).toBe(!expected)
     } finally {
       mockEffectiveCwd = "/repo"
       mockCanRunShell = true
+    }
+  })
+
+  it("leaves out a module's starter while the setting it depends on is off", () => {
+    const { EmptyChatState } = jest.requireMock("./empty-state") as { EmptyChatState: jest.Mock }
+    const starterKeys = () =>
+      (EmptyChatState.mock.calls.at(-1)?.[0].starters as { key: string }[]).map((s) => s.key)
+    EmptyChatState.mockClear()
+    render(<ChatPane {...makeProps()} activeSession={null} />)
+    expect(starterKeys()).toContain("artifact:tool")
+    settingsState.settings = { artifacts: { agentAuthoring: false } }
+    try {
+      EmptyChatState.mockClear()
+      render(<ChatPane {...makeProps()} activeSession={null} />)
+      expect(starterKeys()).not.toContain("artifact:tool")
+      expect(starterKeys()).toContain("explore")
+    } finally {
+      settingsState.settings = null
     }
   })
 

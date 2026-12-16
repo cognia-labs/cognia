@@ -459,5 +459,11 @@
     "body": "应用的系统入口和已保存的数据会一并删除。",
     "inline": "{count, plural, other {删除数据会同时卸载 # 个 Artifact 应用（{names}）及其已保存的数据。}}",
     "uninstallFailed": "{count, plural, other {无法卸载 {names}，应用及其 Artifact 已保留。请在“设置 → Artifact 应用”中重试。}}"
+  },
+  "welcomeStarters": {
+    "tool": {
+      "title": "做个小工具",
+      "prompt": "做一个番茄钟产物，可以直接在这里用，带开始、暂停和重置按钮。"
+    }
   }
 }

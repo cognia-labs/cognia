@@ -4,7 +4,9 @@
 import { useState } from "react"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { SparklesIcon } from "lucide-react"
+import { FolderTreeIcon, SparklesIcon } from "lucide-react"
+
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 import { EmptyChatState, SectionHeading, type StarterSample } from "./empty-state"
 
@@ -36,10 +38,22 @@ afterEach(() => {
   jest.clearAllMocks()
 })
 
+// The welcome's starters as `useWelcomeStarters` hands them over, with the
+// key-echoing translator's strings.
+const starterSet = (ids: readonly string[]): StarterSample[] =>
+  ids.map((id) => ({
+    key: id,
+    icon: FolderTreeIcon,
+    title: `samples.${id}Title`,
+    prompt: `samples.${id}Prompt`,
+  }))
+const CODING = starterSet(["explore", "review", "draft", "tests"])
+
 function baseProps() {
   return {
     onCreate: jest.fn(),
     onUseSample: jest.fn(),
+    starters: CODING,
   }
 }
 
@@ -527,38 +541,130 @@ describe("<EmptyChatState />", () => {
     expect(screen.queryByTestId("welcome-chips")).not.toBeInTheDocument()
   })
 
-  it("offers general starters instead of the coding ones when there is no working directory", async () => {
-    // A host-less phone was offered "run `git diff HEAD~3..HEAD`" and "list the
-    // files in the working directory": prompts that can only fail there. It
-    // gets a document to draft, material to organise, research and a plan
-    // instead (ADR-0270 §6), so the row is never empty.
+  it("draws the starters it is given, in their order", async () => {
+    // The list follows the context (`useWelcomeStarters`): a host-less phone
+    // gets the general set, never "run `git diff`" (ADR-0270 §6).
     const props = baseProps()
     const user = userEvent.setup()
-    render(<EmptyChatState {...props} workspaceAvailable={false} />)
-    for (const id of ["explore", "review", "draft", "tests"]) {
-      expect(
-        screen.queryByRole("button", { name: new RegExp(`samples.${id}Title`) })
-      ).not.toBeInTheDocument()
-    }
-    for (const id of ["write", "organize", "research", "plan"]) {
-      expect(screen.getByRole("button", { name: `samples.${id}Title` })).toBeInTheDocument()
-    }
+    render(
+      <EmptyChatState {...props} starters={starterSet(["write", "organize", "research", "plan"])} />
+    )
+    const titles = screen
+      .getAllByRole("button", { name: /^samples\./ })
+      .map((button) => button.getAttribute("aria-label"))
+    expect(titles).toEqual([
+      "samples.writeTitle",
+      "samples.organizeTitle",
+      "samples.researchTitle",
+      "samples.planTitle",
+    ])
     await user.click(screen.getByRole("button", { name: "samples.planTitle" }))
     expect(props.onUseSample).toHaveBeenCalledWith("samples.planPrompt")
   })
 
-  it("offers only the coding starters where there is a working directory", () => {
-    render(<EmptyChatState {...baseProps()} />)
-    expect(screen.getByRole("button", { name: "samples.testsTitle" })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "samples.writeTitle" })).not.toBeInTheDocument()
+  it("draws no starter row without starters", () => {
+    render(<EmptyChatState {...baseProps()} starters={undefined} />)
+    expect(screen.queryByTestId("welcome-chips")).not.toBeInTheDocument()
   })
 
-  it("never filters a caller's own starters by workspace", () => {
-    const samples: StarterSample[] = [
-      { key: "build", icon: SparklesIcon, title: "Scaffold a workflow", prompt: "Build it" },
-    ]
-    render(<EmptyChatState {...baseProps()} workspaceAvailable={false} override={{ samples }} />)
-    expect(screen.getByRole("button", { name: /Scaffold a workflow/ })).toBeInTheDocument()
+  // ── More suggestions (ADR-0270 amendment A4) ──────────────────────────
+  const SIX = starterSet(["explore", "review", "draft", "tool", "tests", "split"])
+
+  it("shows the first four starters and puts the rest behind More suggestions", async () => {
+    const props = baseProps()
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <EmptyChatState {...props} starters={SIX} onDismissSection={jest.fn()} />
+      </TooltipProvider>
+    )
+    const chips = screen.getByTestId("welcome-chips")
+    for (const id of ["explore", "review", "draft", "tool"])
+      expect(chips).toContainElement(screen.getByRole("button", { name: `samples.${id}Title` }))
+    for (const id of ["tests", "split"])
+      expect(screen.queryByRole("button", { name: `samples.${id}Title` })).not.toBeInTheDocument()
+    const more = screen.getByTestId("welcome-more-starters")
+    expect(more).toHaveAccessibleName("moreSamples")
+    // The chip sits after the starters and before the ✕.
+    const dismiss = screen.getByRole("button", { name: "dismiss" })
+    expect(more.compareDocumentPosition(dismiss) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    await user.click(more)
+    const items = await screen.findAllByRole("menuitem")
+    expect(items.map((item) => item.textContent)).toEqual([
+      "samples.testsTitlesamples.testsPrompt",
+      "samples.splitTitlesamples.splitPrompt",
+    ])
+    await user.click(items[1])
+    expect(props.onUseSample).toHaveBeenCalledWith("samples.splitPrompt")
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+  })
+
+  it("leaves the focus where the pick put it, and returns it to the chip on Escape", async () => {
+    const user = userEvent.setup()
+    function Host() {
+      return (
+        <>
+          <textarea aria-label="composer" />
+          <EmptyChatState
+            {...baseProps()}
+            starters={SIX}
+            onUseSample={(prompt) => {
+              const composer = document.querySelector("textarea")!
+              composer.value = prompt
+              composer.focus()
+            }}
+          />
+        </>
+      )
+    }
+    render(
+      <TooltipProvider>
+        <Host />
+      </TooltipProvider>
+    )
+    const more = screen.getByTestId("welcome-more-starters")
+    await user.click(more)
+    await user.click((await screen.findAllByRole("menuitem"))[0])
+    // Filled after the menu closed, so the composer keeps the focus it took.
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: "composer" })).toHaveValue("samples.testsPrompt")
+    expect(screen.getByRole("textbox", { name: "composer" })).toHaveFocus()
+
+    await user.click(more)
+    await screen.findAllByRole("menuitem")
+    await user.keyboard("{Escape}")
+    expect(more).toHaveFocus()
+  })
+
+  it("has no More suggestions at four starters or fewer", () => {
+    render(<EmptyChatState {...baseProps()} />)
+    expect(screen.queryByTestId("welcome-more-starters")).not.toBeInTheDocument()
+  })
+
+  it("hides More suggestions with the row: dismissed, a character's examples, hideSamples", () => {
+    const { rerender } = render(
+      <EmptyChatState {...baseProps()} starters={SIX} hiddenSections={{ tryPrompt: true }} />
+    )
+    expect(screen.queryByTestId("welcome-more-starters")).not.toBeInTheDocument()
+    rerender(<EmptyChatState {...baseProps()} starters={SIX} characterSamples={["Hi"]} />)
+    expect(screen.queryByTestId("welcome-more-starters")).not.toBeInTheDocument()
+    rerender(<EmptyChatState {...baseProps()} starters={SIX} hideSamples />)
+    expect(screen.queryByTestId("welcome-more-starters")).not.toBeInTheDocument()
+  })
+
+  it("puts a caller's own starters on the row in place of the welcome's, all of them", () => {
+    const samples: StarterSample[] = ["a", "b", "c", "d", "e"].map((id) => ({
+      key: id,
+      icon: SparklesIcon,
+      title: `Workflow ${id}`,
+      prompt: `Build ${id}`,
+    }))
+    render(<EmptyChatState {...baseProps()} starters={SIX} override={{ samples }} />)
+    for (const id of ["a", "b", "c", "d", "e"])
+      expect(screen.getByRole("button", { name: `Workflow ${id}` })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /samples\.exploreTitle/ })).not.toBeInTheDocument()
+    expect(screen.queryByTestId("welcome-more-starters")).not.toBeInTheDocument()
   })
 
   it("renders headerExtraSlot above the greeting", () => {

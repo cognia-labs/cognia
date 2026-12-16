@@ -10,6 +10,7 @@ import ts from "typescript"
 import {
   BASELINE_FILE,
   HOST_FIELDS,
+  MESSAGE_CATALOGS,
   OWNERSHIP_FILE,
   SETTINGS_SECTION_FIELDS,
   SLASH_COMMAND_FIELDS,
@@ -710,6 +711,67 @@ test("G5: contributions are checked for shape, icon and clashes between modules"
   assert.ok(
     result.errors.some((e) => e.includes('slash command /crew is also contributed by "crew"'))
   )
+})
+
+test("G5: a welcome starter's keys resolve in every locale's message catalog", () => {
+  const ui = UI_MANIFEST.replace(
+    "settingsSections: [",
+    `welcomeStarters: [
+    {
+      id: "brief",
+      icon: "Users",
+      title: "crew.welcomeStarters.brief.title",
+      prompt: "crew.welcomeStarters.brief.prompt",
+      context: "any",
+      order: 35,
+    },
+  ],
+  settingsSections: [`
+  )
+  const catalog = (withPrompt) => ({
+    crew: {
+      welcomeStarters: {
+        brief: { title: "Brief the crew", ...(withPrompt ? { prompt: "Brief the crew on…" } : {}) },
+      },
+    },
+  })
+  const starterErrors = (extra) =>
+    run(moduleTree({ "components/crew/module.ui.ts": ui, ...extra })).errors.filter((e) =>
+      e.includes("welcomeStarters")
+    )
+  assert.deepEqual(
+    starterErrors({
+      [MESSAGE_CATALOGS.en]: catalog(true),
+      [MESSAGE_CATALOGS["zh-CN"]]: catalog(false),
+    }),
+    [
+      'components/crew/module.ui.ts: welcomeStarters[0].prompt "crew.welcomeStarters.brief.prompt" has no zh-CN message',
+    ]
+  )
+  assert.deepEqual(
+    starterErrors({
+      [MESSAGE_CATALOGS.en]: catalog(true),
+      [MESSAGE_CATALOGS["zh-CN"]]: catalog(true),
+    }),
+    []
+  )
+  // A tree without the generated catalogs checks the shape only.
+  assert.deepEqual(starterErrors({}), [])
+  // A setting is checked against the AppSettings declaration.
+  const withSetting = (setting) =>
+    run(
+      moduleTree({
+        "components/crew/module.ui.ts": ui.replace(
+          'context: "any",',
+          `context: "any",\n      setting: "${setting}",`
+        ),
+        "packages/plugin-contract/src/types/agent-config/index.ts": APP_SETTINGS,
+      })
+    ).errors.filter((e) => e.includes("welcomeStarters"))
+  assert.deepEqual(withSetting("crewMode"), [])
+  assert.deepEqual(withSetting("crewBriefs.enabled"), [
+    'components/crew/module.ui.ts: welcomeStarters[0].setting "crewBriefs.enabled" does not start at an AppSettings key',
+  ])
 })
 
 const NAV_ENTRY = {

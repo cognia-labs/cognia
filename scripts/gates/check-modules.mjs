@@ -129,6 +129,14 @@ export const TABLE_CATALOG_FILE = "lib/data-governance/table-catalog.ts"
 /** The Lucide catalog's names, which a settings section's `icon` must be one of. */
 export const LUCIDE_NAMES_FILE =
   "packages/plugin-contract/src/lib/icons/lucide-icon-names.generated.json"
+/**
+ * Each locale's generated message catalog, in which a welcome starter's title
+ * and prompt keys must resolve (`pnpm i18n:build` writes them).
+ */
+export const MESSAGE_CATALOGS = {
+  en: "i18n/messages/en.json",
+  "zh-CN": "i18n/messages/zh-CN.json",
+}
 /** `MOBILE_SPOT_ICON_NAMES`, which a nav entry's `mobileShortcut.spotIcon` must be one of. */
 export const SPOT_ICON_FILE = "components/mobile/mobile-spot-icon.tsx"
 /** `CANONICAL_EXTENSION_POINTS`, which a UI manifest's `slots` keys must be. */
@@ -224,6 +232,13 @@ function pluginContractVocabulary(ctx) {
   }
 }
 
+/** The locales' message catalogs; absent when any is missing (fixture trees). */
+function messageCatalogs(ctx) {
+  const entries = Object.entries(MESSAGE_CATALOGS)
+  if (!entries.every(([, file]) => ctx.exists(file))) return undefined
+  return Object.fromEntries(entries.map(([locale, file]) => [locale, JSON.parse(ctx.read(file))]))
+}
+
 function collectManifests(ctx, files) {
   const errors = []
   const warnings = []
@@ -240,6 +255,8 @@ function collectManifests(ctx, files) {
     spotIconNames: constStringList(ctx, SPOT_ICON_FILE, "MOBILE_SPOT_ICON_NAMES"),
     extensionPoints: constStringList(ctx, EXTENSION_POINTS_FILE, "CANONICAL_EXTENSION_POINTS"),
     ports: declaredPorts(files, (file) => ctx.read(file)),
+    messages: messageCatalogs(ctx),
+    appSettingsKeys: ctx.exists(APP_SETTINGS_FILE) ? appSettingsKeys(ctx) : undefined,
     ...pluginContractVocabulary(ctx),
   }
   for (const file of files) {

@@ -1495,6 +1495,7 @@
       "repoLabel": "Repository"
     },
     "dismiss": "Hide this section",
+    "moreSamples": "More suggestions",
     "execution": {
       "baseLabel": "Base",
       "bases": {

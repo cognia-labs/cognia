@@ -13,6 +13,7 @@ import {
   type Ref,
 } from "react"
 import { useTranslations } from "next-intl"
+import { useShallow } from "zustand/react/shallow"
 import { AlertTriangle, MessageCircleMore } from "lucide-react"
 import { Composer, type ComposerHandle, type ComposerTurnMetadata } from "./composer"
 import type { ComposerMoreItem } from "./composer/bottom-toolbar"
@@ -36,9 +37,7 @@ import { ArchivedConversationBanner } from "./archived-conversation-banner"
 import { HandedOffBanner } from "@/components/thread-handoff/handed-off-banner"
 import { useUnarchiveOnUserTurn } from "@/hooks/chat/use-unarchive-on-user-turn"
 import {
-  CODING_STARTERS,
   EmptyChatState,
-  GENERAL_STARTERS,
   type WelcomeStyle,
   type EmptyStateOverride,
   type WelcomeSection,
@@ -46,6 +45,7 @@ import {
 import { useTeamMembers } from "@/hooks/use-team-members"
 import { WelcomeRoomScope } from "./welcome-room-scope"
 import { WelcomeStats } from "./welcome/welcome-stats"
+import { useWelcomeStarters, welcomeStarterSettingPaths } from "./welcome/welcome-starters"
 import { WelcomeNoticeChoiceCards } from "./welcome/welcome-notice-choices"
 import { ModuleWelcomeNoticeSources } from "./welcome/welcome-notice-sources"
 import { WelcomeNoticeStripSlot } from "./welcome/welcome-notice-strip"
@@ -65,6 +65,7 @@ import { useHeldPaneSession } from "@/hooks/chat/use-held-pane-session"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 import { useHistoryPreview } from "@/hooks/chat/use-history-preview"
 import { getHistoryPreview, whenFullHistory } from "@/lib/chat/history-preview"
+import { settingReadsOff } from "@/lib/chat/welcome-starters"
 import { HistoryWaitStrip, PaneSwitchingIndicator } from "./pending-history-feedback"
 import { selectVisibleMessages } from "@/stores/chat/chat-store"
 import { useComposerCharacterId } from "@/stores/chat/new-chat-draft-store"
@@ -995,9 +996,16 @@ function ChatPaneContent({
   // Appearance → Personalization) replaces the generated pool entirely — a
   // custom list that still mixed in generic prompts would read as noise the
   // user explicitly removed. Otherwise: AI starters and character exemplars
-  // first (they personalise), then the curated hint list, with the built-in
-  // starters the welcome offers here (coding or general) as the floor so the
-  // carousel never runs empty.
+  // first (they personalise), then the curated hint list, with the starters
+  // the welcome offers here (coding or general, the modules' among them) as
+  // the floor so the carousel never runs empty.
+  // Starters a setting can switch off (artifacts' needs agent authoring): the
+  // ones whose setting reads `false` now, for `useWelcomeStarters` to leave out.
+  const starterSettingPaths = useMemo(() => welcomeStarterSettingPaths(), [])
+  const starterSettingsOff = useSettingsStore(
+    useShallow((s) => starterSettingPaths.filter((path) => settingReadsOff(s.settings, path)))
+  )
+  const welcomeStarters = useWelcomeStarters(workspaceAvailable, starterSettingsOff)
   const heroHints = useMemo(() => {
     const custom = (customHints ?? []).map((p) => p.trim()).filter((p) => p.length > 0)
     if (custom.length > 0) return Array.from(new Set(custom)).slice(0, 10)
@@ -1007,15 +1015,13 @@ function ChatPaneContent({
     const curated = Array.from({ length: 8 }, (_, i) => i + 1)
       .filter((n) => workspaceAvailable || !WORKSPACE_HINT_NUMBERS.has(n))
       .map((n) => tEmpty(`hints.h${n}`))
-    // The same built-in set `EmptyChatState` offers: the coding starters
-    // drive a shell in the working directory, the general ones need none.
-    const samples = (workspaceAvailable ? CODING_STARTERS : GENERAL_STARTERS).map(({ id }) =>
-      tEmpty(`samples.${id}Prompt`)
-    )
+    // The same list `EmptyChatState` offers: the coding starters drive a shell
+    // in the working directory, the general ones need none.
+    const samples = welcomeStarters.map((starter) => starter.prompt)
     return Array.from(
       new Set([...dynamic, ...curated, ...samples].map((p) => p.trim()).filter((p) => p.length > 0))
     ).slice(0, 10)
-  }, [aiStarters, characterSamples, customHints, tEmpty, workspaceAvailable])
+  }, [aiStarters, characterSamples, customHints, tEmpty, welcomeStarters, workspaceAvailable])
 
   // Usage dashboard — only on the generic chat welcome. Surfaces that replace
   // the welcome copy entirely (the workflow-editor chat tab passes
@@ -1088,7 +1094,7 @@ function ChatPaneContent({
           // The examples of the character the welcome draft starts as
           // (ADR-0270 §7), ahead of the built-in starters.
           characterSamples={characterSamples}
-          workspaceAvailable={workspaceAvailable}
+          starters={welcomeStarters}
           hideCreateAction={welcomeExtras?.hideNewChatAction}
           headerExtraSlot={welcomeExtras?.header}
           quickActionsSlot={welcomeStyle === "rich" ? welcomeExtras?.quickActions : undefined}
@@ -1469,7 +1475,7 @@ function ChatPaneContent({
                       roomMembers={roomMemberNames}
                       aiSamples={aiStarters}
                       override={emptyState}
-                      workspaceAvailable={workspaceAvailable}
+                      starters={welcomeStarters}
                       statsSlot={statsSlot}
                       hiddenSections={welcomeHidden}
                       onDismissSection={handleDismissSection}

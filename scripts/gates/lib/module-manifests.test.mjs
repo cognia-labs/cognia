@@ -209,6 +209,93 @@ test("a welcome notice source is a kebab id, a module-range priority and a lazy 
   ])
 })
 
+test("a welcome starter is data: a kebab id, a catalog icon, full keys, a context and an order", () => {
+  const starter = {
+    id: "tool",
+    icon: "Wrench",
+    title: "artifacts.welcomeStarters.tool.title",
+    prompt: "artifacts.welcomeStarters.tool.prompt",
+    context: "any",
+    order: 35,
+  }
+  const vocabulary = {
+    iconNames: new Set(["Wrench"]),
+    messages: {
+      en: { artifacts: { welcomeStarters: { tool: { title: "Build a tool", prompt: "Make…" } } } },
+      "zh-CN": { artifacts: { welcomeStarters: { tool: { title: "做个小工具" } } } },
+    },
+  }
+  const ui = (starters, vocab = {}) =>
+    validateUiManifest({ id: "artifact", welcomeStarters: starters }, "artifact", vocab)
+  assert.deepEqual(ui([starter]), [])
+  for (const context of ["workspace", "general"])
+    assert.deepEqual(ui([{ ...starter, context }]), [])
+  const errors = ui(
+    [
+      { ...starter, id: "Tool", icon: "wrench-x", load: "./tool" },
+      { ...starter, title: "toolTitle", prompt: "" },
+      { ...starter, id: "plain", context: "coding", order: 0 },
+      { ...starter, id: "half", order: 2.5 },
+      starter,
+      starter,
+      "starter",
+    ],
+    vocabulary
+  )
+  for (const expected of [
+    "welcomeStarters[0].id is lower-case kebab",
+    'welcomeStarters[0].icon "wrench-x" is not a Lucide icon name',
+    'welcomeStarters[1].title is a full i18n key ("<namespace>.<key>")',
+    "welcomeStarters[1].prompt is required",
+    "welcomeStarters[2].context is one of workspace, general, any",
+    "welcomeStarters[2].order is a positive integer",
+    "welcomeStarters[3].order is a positive integer",
+    'welcomeStarters[4].prompt "artifacts.welcomeStarters.tool.prompt" has no zh-CN message',
+    'welcomeStarters[5].id "tool" is listed twice',
+    "welcomeStarters[6] is not an object",
+  ])
+    assert.ok(
+      errors.some((e) => e.startsWith(expected)),
+      `${expected} in ${errors}`
+    )
+  assert.ok(
+    errors.some((e) => e.startsWith("welcomeStarters[0]") && e.includes("load")),
+    `unknown field reported in ${errors}`
+  )
+  assert.ok(
+    !errors.some((e) => e.includes("has no en message")),
+    `every en key resolves in ${errors}`
+  )
+  assert.deepEqual(ui({ starter }), ["welcomeStarters is a list of starters"])
+})
+
+test("a welcome starter's setting is a dotted path from an AppSettings key", () => {
+  const starter = {
+    id: "tool",
+    icon: "Wrench",
+    title: "artifacts.welcomeStarters.tool.title",
+    prompt: "artifacts.welcomeStarters.tool.prompt",
+    context: "any",
+    order: 35,
+  }
+  const vocabulary = { appSettingsKeys: new Set(["artifacts"]) }
+  const ui = (setting) =>
+    validateUiManifest(
+      { id: "artifact", welcomeStarters: [{ ...starter, setting }] },
+      "artifact",
+      vocabulary
+    )
+  assert.deepEqual(ui("artifacts.agentAuthoring"), [])
+  assert.deepEqual(ui("artifacts"), [])
+  assert.deepEqual(ui("canvas.enabled"), [
+    'welcomeStarters[0].setting "canvas.enabled" does not start at an AppSettings key',
+  ])
+  for (const bad of ["artifacts..agentAuthoring", "artifacts.agent-authoring", "", 3])
+    assert.deepEqual(ui(bad), [
+      'welcomeStarters[0].setting is a dotted path into AppSettings (e.g. "artifacts.agentAuthoring")',
+    ])
+})
+
 test("renderRegistries imports every manifest in id order and lists it", () => {
   const files = renderRegistries({
     host: [

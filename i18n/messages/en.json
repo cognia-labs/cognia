@@ -5490,6 +5490,12 @@
     "typeSvg": "SVG",
     "versionHistory": "Version History",
     "versionRestored": "Version restored",
+    "welcomeStarters": {
+      "tool": {
+        "prompt": "Build a small Pomodoro timer as an artifact I can use right here, with start, pause and reset buttons.",
+        "title": "Build a small tool"
+      }
+    },
     "words": "words",
     "workspace": {
       "allWorkspace": "All workspace",
@@ -10001,6 +10007,7 @@
         "h7": "Turn my unread inbox messages into a prioritized list.",
         "h8": "Sketch a workflow that summarizes new issues every morning."
       },
+      "moreSamples": "More suggestions",
       "newChat": "New conversation",
       "roomSamples": {
         "approach": "@{name} How would you approach this? List the steps before you start.",
@@ -12045,6 +12052,14 @@
       "tone": "Tone",
       "translate": "Translate"
     },
+    "welcomeNotice": {
+      "quota": {
+        "resetUnknown": "The provider did not say when it resets",
+        "resets": "Resets {when}",
+        "switchModel": "Pick another model",
+        "title": "{account} is out of quota"
+      }
+    },
     "workSubmission": {
       "blocked": {
         "body": "Your message is saved. It will run automatically once this device reaches the execution host again.",
@@ -12116,14 +12131,6 @@
       "title": "Trust this workspace?",
       "trust": "Trust workspace",
       "workspaceLabel": "Workspace"
-    },
-    "welcomeNotice": {
-      "quota": {
-        "title": "{account} is out of quota",
-        "resets": "Resets {when}",
-        "resetUnknown": "The provider did not say when it resets",
-        "switchModel": "Pick another model"
-      }
     }
   },
   "chatCollaboration": {
@@ -35740,27 +35747,27 @@
       "sub": "About a minute either way. Both paths end with the agent finishing one real task."
     },
     "welcomeModel": {
-      "title": "No model connected yet",
-      "description": "Write your message now; it sends once a model is connected.",
+      "chipLabel": "No model connected",
       "cta": "Connect model",
+      "description": "Write your message now; it sends once a model is connected.",
       "firstRunTitle": "Connect a model, and what you write can be sent",
       "sendHint": "Connect a model to send",
-      "chipLabel": "No model connected",
-      "waysHeading": "Choose how to connect",
+      "title": "No model connected yet",
       "ways": {
-        "subscription": {
-          "title": "Sign in with a subscription",
-          "description": "Claude Pro / Max, ChatGPT Plus / Pro, OpenCode Zen"
-        },
         "key": {
-          "title": "API key",
-          "description": "OpenAI, Google, DeepSeek, or any provider in the catalog"
+          "description": "OpenAI, Google, DeepSeek, or any provider in the catalog",
+          "title": "API key"
         },
         "local": {
-          "title": "A model on this machine",
-          "description": "Ollama or another local server, no key needed"
+          "description": "Ollama or another local server, no key needed",
+          "title": "A model on this machine"
+        },
+        "subscription": {
+          "description": "Claude Pro / Max, ChatGPT Plus / Pro, OpenCode Zen",
+          "title": "Sign in with a subscription"
         }
-      }
+      },
+      "waysHeading": "Choose how to connect"
     },
     "wordmark": "Cognia",
     "workspace": {

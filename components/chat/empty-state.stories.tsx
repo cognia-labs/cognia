@@ -1,12 +1,24 @@
+import type { ComponentProps } from "react"
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 import { useTranslations } from "next-intl"
 import { fn } from "storybook/test"
 
 import { EmptyChatState } from "./empty-state"
+import { useWelcomeStarters } from "./welcome/welcome-starters"
+
+/** The welcome as the pane draws it: the starters for its context, the modules' among them. */
+function WelcomeWithStarters({
+  workspace = true,
+  ...props
+}: ComponentProps<typeof EmptyChatState> & { workspace?: boolean }) {
+  const starters = useWelcomeStarters(workspace)
+  return <EmptyChatState starters={starters} {...props} />
+}
 
 const meta = {
   title: "Chat/EmptyChatState",
   component: EmptyChatState,
+  render: (args) => <WelcomeWithStarters {...args} />,
   args: {
     onCreate: fn(),
     onUseSample: fn(),
@@ -92,7 +104,8 @@ export const WithComposer: Story = {
 
 /** No working directory: the general starters instead of the coding ones. */
 export const NoWorkspace: Story = {
-  args: { aiSamples: [], workspaceAvailable: false, composerSlot: <ComposerFixture /> },
+  args: { aiSamples: [], composerSlot: <ComposerFixture /> },
+  render: (args) => <WelcomeWithStarters {...args} workspace={false} />,
   parameters: { layout: "fullscreen" },
 }
 

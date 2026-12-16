@@ -1055,6 +1055,41 @@ export interface ModuleWelcomeNotice {
   load: LazyModule<ModuleComponentModule>
 }
 
+/**
+ * Where a welcome starter fits (ADR-0270 amendment A4): `workspace` beside the
+ * coding starters (the conversation has a working directory with a shell),
+ * `general` beside the general ones (it has none), `any` in both.
+ */
+export type WelcomeStarterContext = "workspace" | "general" | "any"
+
+/**
+ * A starter suggestion on the welcome (ADR-0270 amendment A4). Plain data: the
+ * welcome draws it as a chip among the built-in starters for the context, and
+ * a click fills the composer with the prompt and never sends.
+ */
+export interface ModuleWelcomeStarter {
+  /** Lower-case kebab, unique within the module. */
+  id: string
+  /** A Lucide icon name from the catalog (`lib/icons/lucide-catalog.tsx`), e.g. `"Wrench"`. */
+  icon: string
+  /** Full i18n keys, in the module's own namespace: `"artifacts.welcomeStarters.tool.title"`. */
+  title: string
+  prompt: string
+  context: WelcomeStarterContext
+  /**
+   * An on-by-default boolean setting the prompt depends on, as a dotted path
+   * into `AppSettings` (`"artifacts.agentAuthoring"`): the starter is hidden
+   * while it reads `false`, since the turn could not do what the prompt asks.
+   */
+  setting?: string
+  /**
+   * Position among the context's starters, a positive integer. The built-in
+   * sets hold 10, 20, 30 and 40, and a built-in starter goes first on a tie.
+   * The row shows the first four; the rest wait behind More suggestions.
+   */
+  order: number
+}
+
 export interface UiModuleManifest {
   /** Equals the directory name: `components/<id>/module.ui.ts`. */
   id: string
@@ -1069,4 +1104,5 @@ export interface UiModuleManifest {
   settingsSections?: readonly ModuleSettingsSection[]
   effects?: readonly ModuleEffect[]
   welcomeNotices?: readonly ModuleWelcomeNotice[]
+  welcomeStarters?: readonly ModuleWelcomeStarter[]
 }

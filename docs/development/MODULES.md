@@ -92,6 +92,7 @@ agent loaders named by bare file name live in
 | Slot component       | `slots` (UI)              | `components/modules/slots.tsx`                              | a direct import into the slot's host                                                   |
 | React-side effect    | `effects` (UI)            | `components/providers/initializers/module-effects-host.tsx` | a hand-mounted initializer                                                             |
 | Welcome notice       | `welcomeNotices` (UI)     | `components/chat/welcome/welcome-notice-sources.tsx`        | a source mounted by a shell, a branch in `chat-view.tsx`                               |
+| Welcome starter      | `welcomeStarters` (UI)    | `components/chat/welcome/welcome-starters.ts`               | an entry in `CODING_STARTERS` / `GENERAL_STARTERS`                                     |
 | Runtime              | `runtimes`                | §6                                                          | a provider initializer, `lib/headless/runtimes/`                                       |
 | Port implementation  | `provides`                | `lib/modules/ports.ts`                                      | callers importing it                                                                   |
 | Settings keys        | `settings`                | `stores/settings/view.ts`                                   | `SettingsState`, `SECTION_OWNED_KEYS`                                                  |
@@ -119,6 +120,15 @@ agent loaders named by bare file name live in
   draws the winner on its composer. Only a condition that stops or degrades
   the next send is a notice. Priority is `1..899`; the built-in sources (a
   missing model, exhausted quota) rank above every module's.
+- **Welcome starters** (ADR-0270 amendment A4) are data: an id, a Lucide
+  icon name, full i18n keys for the title and the prompt (the gate checks
+  both have a message in every locale), a context (`workspace`, `general` or
+  `any`), an order and, optionally, `setting`: an on-by-default boolean
+  setting (a dotted path into `AppSettings`) the prompt depends on, which
+  hides the starter while it reads `false`. The built-in starters hold 10, 20,
+  30 and 40 and win a tie. The welcome shows the first four for the context
+  and the rest behind More suggestions; a click fills the composer and never
+  sends.
 - **Single owner.** Every table, command, namespace, bridge, task type and
   tool name has one owner.
 

@@ -6,24 +6,19 @@ import { useTranslations, useFormatter, useNow } from "next-intl"
 import { motion, useReducedMotion } from "motion/react"
 import { Suggestion } from "@/components/ai-elements/suggestion"
 import { Button } from "@/components/ui/button"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
-  AtSignIcon,
-  CodeIcon,
-  FileTextIcon,
-  FolderTreeIcon,
-  LayersIcon,
-  ListChecksIcon,
-  PenLineIcon,
-  PlusIcon,
-  SearchIcon,
-  SparklesIcon,
-  TerminalIcon,
-  XIcon,
-} from "lucide-react"
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { AtSignIcon, EllipsisIcon, PlusIcon, SparklesIcon, XIcon } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { greetingSlot } from "@/lib/chat/greeting"
+import { splitWelcomeStarters } from "@/lib/chat/welcome-starters"
 import { cn } from "@/lib/utils"
 
 export interface StarterSample {
@@ -52,28 +47,7 @@ export type WelcomeStyle = "rich" | "minimal"
 /** Dismissable welcome sections (persisted in `AppSettings.welcomeHidden`). */
 export type WelcomeSection = "tryPrompt"
 
-/**
- * The coding starters. Each one drives a shell in the working directory ("list
- * the files", `git diff`, "run the tests"), so they are offered only where the
- * conversation has one; elsewhere each is a prompt guaranteed to fail.
- */
-export const CODING_STARTERS = [
-  { id: "explore", icon: FolderTreeIcon },
-  { id: "review", icon: CodeIcon },
-  { id: "draft", icon: FileTextIcon },
-  { id: "tests", icon: TerminalIcon },
-] as const satisfies readonly { id: string; icon: LucideIcon }[]
-
-/**
- * The general starters, for a conversation with no working directory: draft a
- * document, organise material, research, plan (ADR-0270 §6).
- */
-export const GENERAL_STARTERS = [
-  { id: "write", icon: PenLineIcon },
-  { id: "organize", icon: LayersIcon },
-  { id: "research", icon: SearchIcon },
-  { id: "plan", icon: ListChecksIcon },
-] as const satisfies readonly { id: string; icon: LucideIcon }[]
+const NO_STARTERS: readonly StarterSample[] = []
 
 /** A group chat's @-mention examples, each addressed to a member in turn. */
 const ROOM_STARTER_KEYS = ["approach", "review", "research"] as const
@@ -116,13 +90,15 @@ interface Props {
    */
   hideSamples?: boolean
   /**
-   * Whether the conversation has a working directory with a shell to run in:
-   * the built-in starters are the coding set when it does and the general set
-   * when it does not, so a host-less phone is offered a document to draft, not
-   * `git diff`. Custom `override.samples` are the caller's own and are used
-   * either way. Defaults to `true`.
+   * The welcome's own starters in row order (`useWelcomeStarters`): the coding
+   * set where the conversation has a working directory with a shell and the
+   * general set where it has none, so a host-less phone is offered a document
+   * to draft, not `git diff`, with the modules' starters among them (ADR-0270
+   * amendment A4). The first four go on the row, the rest behind More
+   * suggestions. A surface's own `override.samples` replace them, all of them
+   * on the row.
    */
-  workspaceAvailable?: boolean
+  starters?: readonly StarterSample[]
   /**
    * Drop the demoted "New chat" button under the composer.
    *
@@ -269,7 +245,7 @@ export function EmptyChatState({
   aiSamples,
   override,
   hideSamples,
-  workspaceAvailable = true,
+  starters: welcomeStarters = NO_STARTERS,
   hideCreateAction,
   headerExtraSlot,
   quickActionsSlot,
@@ -346,16 +322,24 @@ export function EmptyChatState({
         )
       : []
   const contextPrompts = roomPrompts.length > 0 ? roomPrompts : charPrompts
-  const starters: readonly StarterSample[] =
-    override?.samples ??
-    (workspaceAvailable ? CODING_STARTERS : GENERAL_STARTERS).map(({ id, icon }) => ({
-      key: id,
-      icon,
-      title: t(`samples.${id}Title`),
-      prompt: t(`samples.${id}Prompt`),
-    }))
+  // The welcome's own starters, the modules' among them (ADR-0270 amendment
+  // A4): the first four on the row, the rest behind More suggestions. A
+  // surface's own `override.samples` all go on the row.
+  const {
+    shown: starters,
+    more: moreStarters,
+  }: {
+    shown: readonly StarterSample[]
+    more: readonly StarterSample[]
+  } = override?.samples
+    ? { shown: override.samples, more: [] }
+    : splitWelcomeStarters(welcomeStarters)
   const showStarters =
     contextPrompts.length === 0 && !hideSamples && !hiddenSections?.tryPrompt && starters.length > 0
+  // A pick from More suggestions fills the composer once the menu has closed:
+  // until then its focus trap would pull the focus back from the composer,
+  // and closing would hand it to the chip.
+  const pickedMoreRef = useRef<string | null>(null)
 
   // Where the "New chat" action lives. A live composer already creates the
   // conversation on first send — a second, louder button for the same outcome
@@ -593,6 +577,59 @@ export function EmptyChatState({
                     </Suggestion>
                   ))
                 : null}
+              {showStarters && moreStarters.length > 0 ? (
+                <DropdownMenu>
+                  {/* A glyph, like the ✕ beside it: a spelled-out chip
+                    pushed itself and the ✕ onto a second line under the
+                    four starters even at desktop widths. */}
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon-sm"
+                          aria-label={t("moreSamples")}
+                          className="cursor-pointer rounded-pill text-muted-foreground hover:text-foreground"
+                          data-testid="welcome-more-starters"
+                        >
+                          <EllipsisIcon className="size-4" aria-hidden />
+                        </Button>
+                      </DropdownMenuTrigger>
+                    </TooltipTrigger>
+                    <TooltipContent>{t("moreSamples")}</TooltipContent>
+                  </Tooltip>
+                  <DropdownMenuContent
+                    align="center"
+                    className="w-72"
+                    onCloseAutoFocus={(event) => {
+                      const picked = pickedMoreRef.current
+                      if (picked === null) return
+                      pickedMoreRef.current = null
+                      event.preventDefault()
+                      onUseSample(picked)
+                    }}
+                  >
+                    {moreStarters.map(({ key, icon: Icon, title, prompt }) => (
+                      <DropdownMenuItem
+                        key={key}
+                        className="items-start gap-2"
+                        onSelect={() => {
+                          pickedMoreRef.current = prompt
+                        }}
+                      >
+                        <Icon className="mt-0.5 size-4 shrink-0" aria-hidden />
+                        <span className="flex min-w-0 flex-col gap-0.5">
+                          <span>{title}</span>
+                          <span className="line-clamp-2 text-xs text-muted-foreground">
+                            {prompt}
+                          </span>
+                        </span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
               {showStarters && onDismissSection ? (
                 <Button
                   type="button"
