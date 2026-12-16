@@ -24139,6 +24139,34 @@
         "loading": "正在读取对话…",
         "resume": "继续「{title}」"
       },
+      "start": {
+        "allDone": "都完成了：上手步骤已全部完成。",
+        "done": "已完成",
+        "hide": "隐藏",
+        "hideLabel": "隐藏「上手」",
+        "label": "上手",
+        "loading": "正在检查上手步骤…",
+        "progress": "已完成 {done}/{total}",
+        "stepLabel": "{step}：{action}",
+        "steps": {
+          "folder": {
+            "action": "打开文件夹",
+            "description": "Agent 会读取和修改其中的文件。",
+            "title": "打开项目文件夹"
+          },
+          "groupChat": {
+            "action": "打开群聊",
+            "create": "创建群聊",
+            "description": "几个 Agent 一起回答；@ 某一个单独问它。",
+            "title": "在群聊里开始一个对话"
+          },
+          "schedule": {
+            "action": "新建任务",
+            "description": "按时间自动运行的提示，比如每天早上的摘要。",
+            "title": "创建一个定时任务"
+          }
+        }
+      },
       "usage": {
         "allToolsCancel": "暂不",
         "allToolsConfirm": "统计全部工具",

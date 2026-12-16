@@ -205,6 +205,34 @@
       "turns": "{count, plural, =0 {no turns} one {# turn} other {# turns}}",
       "week": "7 days",
       "workspaceOnly": "This workspace"
+    },
+    "start": {
+      "label": "Get started",
+      "loading": "Checking your first steps…",
+      "progress": "{done} of {total} done",
+      "allDone": "All set: every first step is done.",
+      "done": "Done",
+      "hide": "Hide",
+      "hideLabel": "Hide Get started",
+      "stepLabel": "{step}: {action}",
+      "steps": {
+        "folder": {
+          "title": "Open a project folder",
+          "description": "Agents read and change the files in it.",
+          "action": "Open folder"
+        },
+        "groupChat": {
+          "title": "Talk in a group chat",
+          "description": "Several agents answer together; @ one to ask it.",
+          "action": "Open group chat",
+          "create": "Create group chat"
+        },
+        "schedule": {
+          "title": "Create a scheduled task",
+          "description": "A prompt that runs on a schedule, like a morning digest.",
+          "action": "New task"
+        }
+      }
     }
   },
   "presets": {

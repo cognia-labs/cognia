@@ -64,7 +64,7 @@ function renderedModuleIds(container: HTMLElement): string[] {
 describe("GlanceStack", () => {
   it("has a default renderer for every module except quick", () => {
     expect(Object.keys(DEFAULT_GLANCE_RENDERERS).sort()).toEqual(
-      ["activity", "agenda", "fleet", "pet", "quota", "recents", "usage"].sort()
+      ["activity", "agenda", "fleet", "pet", "quota", "recents", "start", "usage"].sort()
     )
     expect(DEFAULT_GLANCE_RENDERERS.quick).toBeUndefined()
   })

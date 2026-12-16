@@ -29,6 +29,7 @@ describe("GLANCE_HOME_MODULES", () => {
       "activity",
       "recents",
       "pet",
+      "start",
     ])
   })
 })
@@ -54,10 +55,22 @@ describe("homeLayoutFromPreset", () => {
   })
 })
 
+describe("Get started on the welcome", () => {
+  it.each(["usage-first", "agent-ops", "minimal"] as const)("%s leaves it hidden", (preset) => {
+    expect(homeLayoutFromPreset(preset).find((e) => e.id === "start")?.hidden).toBe(true)
+  })
+
+  it("arrives hidden in a stored layout that predates it", () => {
+    const stored = homeLayoutFromPreset("balanced").filter((e) => e.id !== "start")
+    expect(normalizeHomeEntries(stored).find((e) => e.id === "start")?.hidden).toBe(true)
+  })
+})
+
 describe("DEFAULT_GLANCE_HOME_SETTINGS", () => {
-  it("shows fleet, recents, agenda, quota and usage; activity and pet are hidden", () => {
+  it("opens with Get started across the row, then fleet, recents, agenda, quota and usage", () => {
     const entries = DEFAULT_GLANCE_HOME_SETTINGS.entries
-    expect(shown(entries)).toEqual(["fleet", "recents", "agenda", "quota", "usage"])
+    expect(shown(entries)).toEqual(["start", "fleet", "recents", "agenda", "quota", "usage"])
+    expect(entries[0]).toEqual({ id: "start", size: "expanded", hidden: false })
     expect(entries.find((e) => e.id === "activity")?.hidden).toBe(true)
     expect(entries.find((e) => e.id === "pet")?.hidden).toBe(true)
     expect(entries.some((e) => e.id === "quick")).toBe(false)

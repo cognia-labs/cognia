@@ -9,10 +9,17 @@
  * `lib/glance/presets.ts`.
  */
 
-/** Every first-party glance module. Plugin modules are {@link GlancePluginEntryId}s. */
+/**
+ * Every first-party glance module. Plugin modules are {@link GlancePluginEntryId}s.
+ * `start` is the first steps on a new device (ADR-0270 amendment A3).
+ */
 export type GlanceModuleId =
-  "fleet" | "usage" | "quota" | "agenda" | "activity" | "quick" | "recents" | "pet"
+  "fleet" | "usage" | "quota" | "agenda" | "activity" | "quick" | "recents" | "pet" | "start"
 
+/**
+ * Catalogue order. A stored layout that predates a module gets it appended
+ * hidden, so a new id goes at the end.
+ */
 export const GLANCE_MODULE_IDS: readonly GlanceModuleId[] = [
   "fleet",
   "usage",
@@ -22,6 +29,7 @@ export const GLANCE_MODULE_IDS: readonly GlanceModuleId[] = [
   "quick",
   "recents",
   "pet",
+  "start",
 ]
 
 /**

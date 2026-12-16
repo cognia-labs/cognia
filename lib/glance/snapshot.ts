@@ -236,6 +236,38 @@ export interface GlancePetSlice {
   bond: number
 }
 
+/* ── Get started (ADR-0270 amendment A3) ─────────────────────────────── */
+
+/** The first steps, in the order they are listed. */
+export const GLANCE_START_STEP_IDS = ["folder", "group-chat", "schedule"] as const
+
+export type GlanceStartStepId = (typeof GLANCE_START_STEP_IDS)[number]
+
+/**
+ * One first step, checked against live state: a workspace with a root folder,
+ * a group-chat conversation with a message, a scheduled task.
+ */
+export type GlanceStartStep =
+  | { id: "folder"; done: boolean }
+  | {
+      id: "group-chat"
+      done: boolean
+      /** No group chat exists to start in, so the step's door creates one first. */
+      create: boolean
+    }
+  | { id: "schedule"; done: boolean }
+
+export interface GlanceStartSlice {
+  updatedAt: number
+  /**
+   * The steps this device can take, in {@link GLANCE_START_STEP_IDS} order. A
+   * step it cannot take and has not taken is left out (a browser with no folder
+   * to open and no host to walk; scheduled tasks that run on another host,
+   * which this device cannot read), so the module never waits on one.
+   */
+  steps: GlanceStartStep[]
+}
+
 /* ── Plugin modules (ADR-0225 §6) ─────────────────────────────────────── */
 
 /**
@@ -311,6 +343,12 @@ export interface GlanceSnapshotV1 {
   activity: GlanceActivitySlice | null
   recents: GlanceRecentsSlice | null
   pet: GlancePetSlice | null
+  /**
+   * Get started. Always built on the device that shows it, never taken from a
+   * paired desktop: the steps are this device's. Absent on a snapshot built
+   * before the module existed, which reads as "nothing to show".
+   */
+  start?: GlanceStartSlice | null
   /**
    * Plugin modules. Absent on a snapshot from a desktop that predates them
    * (a paired phone may be talking to one), which reads as "no plugin

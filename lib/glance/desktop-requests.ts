@@ -3,8 +3,8 @@
  * every desktop surface: the tray panel (through the publisher) and the rich
  * welcome's overview (ADR-0270 amendment A3).
  *
- * Routes, quota actions, pet care and plugin actions mean the same thing on
- * each surface. Layout requests do not: each surface edits its own stored
+ * Routes, quota actions, pet care, plugin actions and Get started steps mean
+ * the same thing on each surface. Layout requests do not: each surface edits its own stored
  * layout, so it passes `applyLayout`, and a surface without some setting (the
  * welcome has no width, height or delegate bar) answers with an error key.
  *
@@ -26,6 +26,7 @@ import type { GlanceUsageScope } from "@/types/glance/layout"
 import { glanceOwnerHref } from "./owner-routes"
 import { runGlancePluginAction } from "./plugin-actions"
 import type { GlanceRequestBody } from "./requests"
+import { runGlanceStartStep } from "./start-steps"
 
 /** The requests that edit a surface's stored layout. */
 export type GlanceLayoutRequest = Extract<
@@ -41,6 +42,7 @@ export type GlanceLayoutRequest = Extract<
       | "set-layout"
       | "apply-preset"
       | "set-delegate-visible"
+      | "hide-module"
   }
 >
 
@@ -135,6 +137,7 @@ export async function executeDesktopGlanceRequest(
     case "set-layout":
     case "apply-preset":
     case "set-delegate-visible":
+    case "hide-module":
       return deps.applyLayout(request)
     case "pet-care":
       if (!getCommand(request.command)) return "errors.commandUnavailable"
@@ -142,5 +145,11 @@ export async function executeDesktopGlanceRequest(
       return null
     case "plugin-action":
       return runGlancePluginAction(request.entryId, request.actionId)
+    case "start-step": {
+      // The step's door is in the main window: bring it forward first, so a
+      // folder chooser or a create sheet opened from the tray is in view.
+      await focusMainWindow()
+      return runGlanceStartStep(request.step, { navigate: deps.navigate, platform: "desktop" })
+    }
   }
 }

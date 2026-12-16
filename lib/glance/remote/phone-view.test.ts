@@ -201,13 +201,21 @@ describe("phoneLocalConfig", () => {
   it("turns on only the needed modules on a standalone phone, host modules included", () => {
     const needed = neededEntries(settings.entries, false)
     const config = phoneLocalConfig(settings, needed, false)
-    expect(visibleIds(config.entries)).toEqual(["fleet", "quick", "usage", "activity", "recents"])
+    expect(visibleIds(config.entries)).toEqual([
+      "start",
+      "fleet",
+      "quick",
+      "usage",
+      "activity",
+      "recents",
+    ])
   })
 
   it("hides the host-sourced modules when paired", () => {
     const needed = neededEntries(settings.entries, true)
     const config = phoneLocalConfig(settings, needed, true)
-    expect(visibleIds(config.entries)).toEqual(["quick", "recents"])
+    // Get started is this phone's own, paired or not: its steps are this device's.
+    expect(visibleIds(config.entries)).toEqual(["start", "quick", "recents"])
   })
 
   it("keeps the phone's order and sizes, its preset, scope and options", () => {

@@ -24139,6 +24139,34 @@
         "loading": "Reading conversations…",
         "resume": "Resume “{title}”"
       },
+      "start": {
+        "allDone": "All set: every first step is done.",
+        "done": "Done",
+        "hide": "Hide",
+        "hideLabel": "Hide Get started",
+        "label": "Get started",
+        "loading": "Checking your first steps…",
+        "progress": "{done} of {total} done",
+        "stepLabel": "{step}: {action}",
+        "steps": {
+          "folder": {
+            "action": "Open folder",
+            "description": "Agents read and change the files in it.",
+            "title": "Open a project folder"
+          },
+          "groupChat": {
+            "action": "Open group chat",
+            "create": "Create group chat",
+            "description": "Several agents answer together; @ one to ask it.",
+            "title": "Talk in a group chat"
+          },
+          "schedule": {
+            "action": "New task",
+            "description": "A prompt that runs on a schedule, like a morning digest.",
+            "title": "Create a scheduled task"
+          }
+        }
+      },
       "usage": {
         "allToolsCancel": "Not now",
         "allToolsConfirm": "Count all tools",

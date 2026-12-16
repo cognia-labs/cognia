@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 
 import type { GlancePhoneState } from "@/lib/glance/remote/phone-store"
 import type { GlanceRequestBody } from "@/lib/glance/requests"
@@ -11,6 +11,8 @@ jest.mock("@/hooks/use-document-hidden", () => ({ useDocumentHidden: jest.fn() }
 jest.mock("@/lib/pet/remote/client", () => ({ createPetRemoteClient: jest.fn() }))
 jest.mock("@/lib/tauri", () => ({ transport: { marker: "transport" } }))
 jest.mock("@/lib/glance/plugin-actions", () => ({ runGlancePluginAction: jest.fn() }))
+jest.mock("@/lib/glance/start-steps", () => ({ runGlanceStartStep: jest.fn() }))
+jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 jest.mock("@/stores/settings", () => {
   const state = {
     settings: {} as Record<string, unknown> | null,
@@ -67,7 +69,9 @@ import { glanceDemandOf } from "@/lib/glance/remote/demand"
 import { neededEntries, phoneLocalConfig } from "@/lib/glance/remote/phone-view"
 import { createPetRemoteClient } from "@/lib/pet/remote/client"
 import { runGlancePluginAction } from "@/lib/glance/plugin-actions"
+import { runGlanceStartStep } from "@/lib/glance/start-steps"
 import { useProjectStore } from "@/stores/project/project-store"
+import { toast } from "sonner"
 import { useSettingsStore } from "@/stores/settings"
 
 import { useGlanceSources } from "./use-glance-sources"
@@ -77,6 +81,7 @@ const sourcesMock = useGlanceSources as jest.Mock
 const runtimeMock = useRuntimeSnapshot as jest.Mock
 const hiddenMock = useDocumentHidden as jest.Mock
 const petClientMock = createPetRemoteClient as jest.Mock
+const startStepMock = runGlanceStartStep as jest.Mock
 const phoneStore = phoneStoreModule.glancePhoneStore as unknown as {
   hold: jest.Mock
   setDemand: jest.Mock
@@ -244,6 +249,7 @@ describe("useMobileGlance", () => {
       const call = lastSourcesCall()
       expect(call.active).toBe(true)
       expect(visibleIds(call.config.entries)).toEqual([
+        "start",
         "fleet",
         "quick",
         "usage",
@@ -262,6 +268,7 @@ describe("useMobileGlance", () => {
     it("builds every visible module while the drawer is open", () => {
       render({ drawerOpen: true, homeVisible: false })
       expect(visibleIds(lastSourcesCall().config.entries)).toEqual([
+        "start",
         "fleet",
         "quick",
         "usage",
@@ -283,7 +290,8 @@ describe("useMobileGlance", () => {
     it("builds only the local modules when paired", () => {
       runtimeMock.mockReturnValue(pairedRuntime())
       render({ drawerOpen: true, homeVisible: false })
-      expect(visibleIds(lastSourcesCall().config.entries)).toEqual(["quick", "recents"])
+      // Get started is the phone's own, paired or not.
+      expect(visibleIds(lastSourcesCall().config.entries)).toEqual(["start", "quick", "recents"])
     })
 
     it("hands the active project to the phone's own build", () => {
@@ -540,6 +548,35 @@ describe("useMobileGlance", () => {
         expect(onRouted).not.toHaveBeenCalled()
       })
 
+      it("start-step runs on the phone and steps the drawer aside", async () => {
+        startStepMock.mockResolvedValue(null)
+        const { out } = await send({ kind: "start-step", step: "schedule" })
+        expect(out).toBeNull()
+        expect(startStepMock).toHaveBeenCalledWith("schedule", { navigate, platform: "mobile" })
+        expect(onRouted).toHaveBeenCalledTimes(1)
+      })
+
+      it("start-step keeps the drawer open and passes back a door that is not there", async () => {
+        startStepMock.mockResolvedValue("errors.commandUnavailable")
+        const { out } = await send({ kind: "start-step", step: "folder" })
+        expect(out).toBe("errors.commandUnavailable")
+        expect(onRouted).not.toHaveBeenCalled()
+      })
+
+      it("route takes a start step and says so when it fails", async () => {
+        startStepMock.mockResolvedValue("errors.commandUnavailable")
+        const { result } = render()
+        act(() => result.current.glance.route({ kind: "start-step", step: "folder" }))
+        await waitFor(() =>
+          expect(toast.error).toHaveBeenCalledWith("That command isn't available right now.")
+        )
+        expect(onRouted).not.toHaveBeenCalled()
+        startStepMock.mockResolvedValue(null)
+        act(() => result.current.glance.route({ kind: "start-step", step: "group-chat" }))
+        await waitFor(() => expect(onRouted).toHaveBeenCalledTimes(1))
+        expect(toast.error).toHaveBeenCalledTimes(1)
+      })
+
       it("route works without an onRouted callback", () => {
         const { result } = renderHook(() =>
           useMobileGlance({
@@ -675,6 +712,26 @@ describe("useMobileGlance", () => {
             out.entries.map((e) => ({ ...e }))
           )
         )
+      })
+
+      it("hide-module hides it off the drawer and the home screen, marking the layout custom", async () => {
+        const { out } = await send({ kind: "hide-module", id: "start" })
+        expect(out).toBeNull()
+        const after = saved()
+        expect(after.preset).toBe("custom")
+        expect(after.entries.find((e) => e.id === "start")).toEqual({
+          id: "start",
+          size: "standard",
+          hidden: true,
+          home: false,
+        })
+        // Everything else keeps its place and pin.
+        expect(after.entries.filter((e) => !e.hidden).map((e) => [e.id, e.home])).toEqual(
+          DEFAULT_GLANCE_MOBILE_SETTINGS.entries
+            .filter((e) => !e.hidden && e.id !== "start")
+            .map((e) => [e.id, e.home])
+        )
+        expect(after.shortcuts).toEqual(DEFAULT_GLANCE_MOBILE_SETTINGS.shortcuts)
       })
 
       it("apply-preset saves the phone's preset, keeping shortcuts", async () => {

@@ -33,7 +33,9 @@ import { effectiveSize, glanceModule, GLANCE_MODULES } from "./registry"
  * The visible entries of each preset on a phone, in order, with their home
  * pin. Everything else is hidden. `balanced` is the home screen as it was
  * before ADR-0225: the running-work line, the shortcut grid, the usage and
- * activity dashboard, recent conversations.
+ * activity dashboard, recent conversations. It opens with Get started
+ * (ADR-0270 amendment A3), a new phone's first steps, which leave the home
+ * once they are done.
  */
 export const GLANCE_MOBILE_PRESETS: Readonly<
   Record<
@@ -42,6 +44,7 @@ export const GLANCE_MOBILE_PRESETS: Readonly<
   >
 > = {
   balanced: [
+    ["start", "standard", true],
     ["fleet", "compact", true],
     ["quick", "standard", true],
     ["usage", "standard", true],

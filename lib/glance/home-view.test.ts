@@ -130,6 +130,31 @@ describe("speaksOnHome", () => {
     })
   })
 
+  describe("start", () => {
+    const withStart = (start: GlanceSnapshotV1["start"]) => ({ ...snapshot(null), start })
+
+    it("speaks while a first step is left", () => {
+      const start = {
+        updatedAt: 1,
+        steps: [
+          { id: "folder" as const, done: true },
+          { id: "schedule" as const, done: false },
+        ],
+      }
+      expect(speaksOnHome(entry("start"), withStart(start), [], null)).toBe(true)
+    })
+
+    it("leaves the home once every step is done", () => {
+      const start = { updatedAt: 1, steps: [{ id: "folder" as const, done: true }] }
+      expect(speaksOnHome(entry("start"), withStart(start), [], null)).toBe(false)
+    })
+
+    it("is quiet before its first read and on a snapshot built without it", () => {
+      expect(speaksOnHome(entry("start"), withStart(null), [], null)).toBe(false)
+      expect(speaksOnHome(entry("start"), snapshot(null), [], null)).toBe(false)
+    })
+  })
+
   it.each<GlanceModuleId>(["quota", "agenda", "pet"])("always lets %s speak", (id) => {
     expect(speaksOnHome(entry(id), snapshot(null), [], null)).toBe(true)
     expect(

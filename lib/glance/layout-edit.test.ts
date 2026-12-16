@@ -64,8 +64,8 @@ describe("reorderVisible", () => {
       "activity",
     ])
     expect(visibleIds(out)).toEqual(["quick", "fleet", "usage", "quota", "agenda", "activity"])
-    expect(hiddenIds(out)).toEqual(["recents", "pet"])
-    expect(ids(out).slice(-2)).toEqual(["recents", "pet"])
+    expect(hiddenIds(out)).toEqual(["recents", "pet", "start"])
+    expect(ids(out).slice(-3)).toEqual(["recents", "pet", "start"])
     expectWellFormed(out)
   })
 
@@ -79,7 +79,7 @@ describe("reorderVisible", () => {
     ])
     // pet and recents are hidden and stay hidden; usage and fleet lead.
     expect(visibleIds(out).slice(0, 2)).toEqual(["usage", "fleet"])
-    expect(hiddenIds(out)).toEqual(["recents", "pet"])
+    expect(hiddenIds(out)).toEqual(["recents", "pet", "start"])
     expectWellFormed(out)
   })
 
@@ -189,7 +189,7 @@ describe("hideEntry", () => {
   it("moves the entry to the head of the hidden group", () => {
     const out = hideEntry(balanced(), "usage")
     expect(visibleIds(out)).toEqual(["fleet", "quota", "agenda", "activity", "quick"])
-    expect(hiddenIds(out)).toEqual(["usage", "recents", "pet"])
+    expect(hiddenIds(out)).toEqual(["usage", "recents", "pet", "start"])
     expect(out.find((e) => e.id === "usage")?.hidden).toBe(true)
     expectWellFormed(out)
   })
@@ -228,13 +228,13 @@ describe("showEntry", () => {
       "quick",
       "pet",
     ])
-    expect(hiddenIds(out)).toEqual(["recents"])
+    expect(hiddenIds(out)).toEqual(["recents", "start"])
     expectWellFormed(out)
   })
 
   it("keeps the remaining hidden entries in order", () => {
     const out = showEntry(balanced(), "recents", ALL)
-    expect(hiddenIds(out)).toEqual(["pet"])
+    expect(hiddenIds(out)).toEqual(["pet", "start"])
   })
 
   it("refuses an id the platform does not offer", () => {
@@ -365,7 +365,8 @@ describe("generic edits keep the home pin", () => {
   it("moveVisible", () => {
     const before = mobile()
     const out = moveVisible(before, "usage", -2)
-    expect(visibleIds(out).slice(0, 3)).toEqual(["usage", "fleet", "quick"])
+    // The phone's Balanced opens with Get started, then fleet and quick.
+    expect(visibleIds(out).slice(0, 4)).toEqual(["start", "usage", "fleet", "quick"])
     expect(pins(out)).toEqual(pins(before))
   })
 

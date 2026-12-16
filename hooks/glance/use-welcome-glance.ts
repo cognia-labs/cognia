@@ -14,8 +14,10 @@
  * height or delegate bar.
  */
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import type { GlanceContextValue } from "@/components/glance/glance-context"
 import { useDocumentHidden } from "@/hooks/use-document-hidden"
@@ -29,7 +31,7 @@ import {
   normalizeGlanceHomeSettings,
 } from "@/lib/glance/home-layout"
 import { homeFleetSummary, speaksOnHome, type HomeFleetSummary } from "@/lib/glance/home-view"
-import { withEditedHomeEntries, withHomePreset } from "@/lib/glance/layout-edit"
+import { hideEntry, withEditedHomeEntries, withHomePreset } from "@/lib/glance/layout-edit"
 import { normalizeGlanceMobileSettings } from "@/lib/glance/mobile-layout"
 import { normalizeGlancePanelSettings } from "@/lib/glance/presets"
 import type { GlanceRequestBody } from "@/lib/glance/requests"
@@ -114,6 +116,8 @@ function applyWelcomeLayout(request: GlanceLayoutRequest): Promise<string | null
       return saveLayout(withEditedHomeEntries(current, request.entries))
     case "apply-preset":
       return saveLayout(withHomePreset(current, request.preset))
+    case "hide-module":
+      return saveLayout(withEditedHomeEntries(current, hideEntry(current.entries, request.id)))
     // The tray panel's own geometry and delegate bar: the welcome has neither.
     case "set-max-height":
     case "set-width":
@@ -158,9 +162,20 @@ export function useWelcomeGlance(): UseWelcomeGlanceResult {
       }),
     [quota, refreshUsage, navigate]
   )
+  // A route that fails says so: the welcome has no failure line of its own,
+  // unlike the tray, and a click that does nothing reads as a broken button.
+  // The translator is read when the failure arrives, not captured: its
+  // identity is not guaranteed stable, and the context must stay so.
+  const tGlance = useTranslations("glance")
+  const tGlanceRef = useRef(tGlance)
+  useEffect(() => {
+    tGlanceRef.current = tGlance
+  }, [tGlance])
   const route = useCallback(
     (request: GlanceRequestBody) => {
-      void send(request)
+      void send(request).then((errorKey) => {
+        if (errorKey) toast.error(tGlanceRef.current(errorKey))
+      })
     },
     [send]
   )

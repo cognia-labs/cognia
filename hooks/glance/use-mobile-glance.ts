@@ -22,11 +22,18 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import type { GlanceContextValue } from "@/components/glance/glance-context"
 import { useDocumentHidden } from "@/hooks/use-document-hidden"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
-import { pinEntryHome, withEditedMobileEntries, withMobilePreset } from "@/lib/glance/layout-edit"
+import {
+  hideEntry,
+  pinEntryHome,
+  withEditedMobileEntries,
+  withMobilePreset,
+} from "@/lib/glance/layout-edit"
 import { runGlancePluginAction } from "@/lib/glance/plugin-actions"
 import { normalizeGlanceMobileSettings } from "@/lib/glance/mobile-layout"
 import { glanceMobileOwnerHref } from "@/lib/glance/owner-routes"
@@ -42,6 +49,8 @@ import {
   type GlanceModuleOrigin,
 } from "@/lib/glance/remote/phone-view"
 import type { GlanceRequestBody, GlancePetCommand } from "@/lib/glance/requests"
+import type { GlanceStartStepId } from "@/lib/glance/snapshot"
+import { runGlanceStartStep } from "@/lib/glance/start-steps"
 import {
   GLANCE_SNAPSHOT_VERSION,
   type GlancePluginCatalogEntry,
@@ -200,9 +209,33 @@ export function useMobileGlance({
     [saveSettings]
   )
 
+  // A Get started step runs here, on the phone: its doors (the folder picker,
+  // a group chat's welcome, the scheduler's create sheet) are this device's.
+  // The drawer steps aside once the door opened.
+  const takeStartStep = useCallback(
+    async (step: GlanceStartStepId): Promise<string | null> => {
+      const errorKey = await runGlanceStartStep(step, { navigate, platform: "mobile" })
+      if (!errorKey) onRouted?.()
+      return errorKey
+    },
+    [navigate, onRouted]
+  )
+
+  // Read when a failure arrives, not captured: the translator's identity is
+  // not guaranteed stable, and the context must stay so.
+  const tGlance = useTranslations("glance")
+  const tGlanceRef = useRef(tGlance)
+  useEffect(() => {
+    tGlanceRef.current = tGlance
+  }, [tGlance])
   const route = useCallback(
     (body: GlanceRequestBody) => {
       switch (body.kind) {
+        case "start-step":
+          void takeStartStep(body.step).then((errorKey) => {
+            if (errorKey) toast.error(tGlanceRef.current(errorKey))
+          })
+          return
         case "open-fleet":
           navigate(glanceMobileOwnerHref("fleet") as string)
           break
@@ -220,7 +253,7 @@ export function useMobileGlance({
       }
       onRouted?.()
     },
-    [navigate, editShortcuts, openSession, onRouted]
+    [navigate, editShortcuts, openSession, onRouted, takeStartStep]
   )
 
   const fromDesktop = paired && supported === true
@@ -278,6 +311,19 @@ export function useMobileGlance({
         }
         case "apply-preset":
           return patch((c) => withMobilePreset(c, body.preset))
+        case "hide-module":
+          // Off the drawer and off the home screen: showing it again from the
+          // editor is a fresh choice of where it goes.
+          return patch((c) =>
+            withEditedMobileEntries(
+              c,
+              hideEntry(c.entries, body.id).map((entry) =>
+                entry.id === body.id ? { ...entry, home: false } : entry
+              )
+            )
+          )
+        case "start-step":
+          return takeStartStep(body.step)
         case "pet-care": {
           if (!petRemote) return "errors.commandUnavailable"
           try {
@@ -303,7 +349,7 @@ export function useMobileGlance({
           return "errors.requestFailed"
       }
     },
-    [fromDesktop, local.quota, paired, petRemote, route, save, settings]
+    [fromDesktop, local.quota, paired, petRemote, route, save, settings, takeStartStep]
   )
 
   const glance = useMemo<GlanceContextValue>(

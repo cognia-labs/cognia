@@ -13,6 +13,7 @@ jest.mock("@/lib/tauri/fleet", () => ({
 }))
 jest.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: jest.fn() }))
 jest.mock("./plugin-actions", () => ({ runGlancePluginAction: jest.fn() }))
+jest.mock("./start-steps", () => ({ runGlanceStartStep: jest.fn() }))
 jest.mock("@/stores/chat", () => {
   const state = { setActiveSession: jest.fn() }
   return { useChatStore: { getState: () => state } }
@@ -39,6 +40,7 @@ import {
 } from "./desktop-requests"
 import { runGlancePluginAction } from "./plugin-actions"
 import type { GlanceRequestBody } from "./requests"
+import { runGlanceStartStep } from "./start-steps"
 
 const requestFocusMock = requestIslandFocus as jest.Mock
 const projectionMock = getIslandProjection as jest.Mock
@@ -48,6 +50,7 @@ const executeCommandMock = executeCommand as jest.Mock
 const isTauriMock = isTauri as jest.Mock
 const getCurrentWindowMock = getCurrentWindow as jest.Mock
 const pluginActionMock = runGlancePluginAction as jest.Mock
+const startStepMock = runGlanceStartStep as jest.Mock
 
 function makeDeps(overrides: Partial<DesktopGlanceRequestDeps> = {}): DesktopGlanceRequestDeps {
   return {
@@ -182,6 +185,7 @@ describe("executeDesktopGlanceRequest", () => {
       { kind: "set-layout", entries: [] },
       { kind: "apply-preset", preset: "minimal" },
       { kind: "set-delegate-visible", visible: false },
+      { kind: "hide-module", id: "start" },
     ]
 
     it.each(requests.map((r) => [r.kind, r] as const))(
@@ -226,6 +230,34 @@ describe("executeDesktopGlanceRequest", () => {
         )
       ).resolves.toBe("errors.commandUnavailable")
       expect(pluginActionMock).toHaveBeenCalledWith("plugin:acme:x", "go")
+    })
+
+    it("brings the main window forward, then takes a Get started step there", async () => {
+      const order: string[] = []
+      windowShow.mockImplementation(async () => {
+        order.push("show")
+      })
+      startStepMock.mockImplementation(async () => {
+        order.push("step")
+        return null
+      })
+      const deps = makeDeps()
+      await expect(
+        executeDesktopGlanceRequest({ kind: "start-step", step: "schedule" }, deps)
+      ).resolves.toBeNull()
+      expect(startStepMock).toHaveBeenCalledWith("schedule", {
+        navigate: deps.navigate,
+        platform: "desktop",
+      })
+      expect(order).toEqual(["show", "step"])
+      expect(deps.applyLayout).not.toHaveBeenCalled()
+    })
+
+    it("passes back a step whose door is not there", async () => {
+      startStepMock.mockResolvedValue("errors.commandUnavailable")
+      await expect(
+        executeDesktopGlanceRequest({ kind: "start-step", step: "folder" }, makeDeps())
+      ).resolves.toBe("errors.commandUnavailable")
     })
   })
 })

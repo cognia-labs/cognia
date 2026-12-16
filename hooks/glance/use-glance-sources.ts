@@ -62,6 +62,7 @@ import { useGlanceActivity } from "./use-glance-activity"
 import { useGlanceAgenda } from "./use-glance-agenda"
 import { useGlanceNow } from "./use-glance-now"
 import { useGlanceQuota, type UseGlanceQuotaResult } from "./use-glance-quota"
+import { useGlanceStart } from "./use-glance-start"
 
 export { GLANCE_TICK_MS } from "./use-glance-now"
 
@@ -226,6 +227,9 @@ export function useGlanceSources(
   const petOn = on("pet")
   const petStatus = useTopic("pet.status")
 
+  // Get started: this device's first steps, never a paired desktop's.
+  const start = useGlanceStart(on("start"), now)
+
   // Plugin modules: the catalogue always (an editor needs it before anything
   // is shown), data for the visible ones while a consumer looks. This build
   // reports what it shows, so a plugin knows when it may stop computing.
@@ -290,6 +294,7 @@ export function useGlanceSources(
       activity,
       recents: recentsOn ? buildRecentsSlice(recentRows, activeSessionId, now) : null,
       pet: petOn ? buildPetSlice(petStatus, now) : null,
+      start,
       plugins,
     }),
     [
@@ -313,6 +318,7 @@ export function useGlanceSources(
       activeSessionId,
       petOn,
       petStatus,
+      start,
       plugins,
     ]
   )

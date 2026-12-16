@@ -36,6 +36,7 @@ import { GlancePetModule } from "./modules/glance-pet-module"
 import { GlancePluginModule } from "./modules/glance-plugin-module"
 import { GlanceQuotaModule } from "./modules/glance-quota-module"
 import { GlanceRecentsModule } from "./modules/glance-recents-module"
+import { GlanceStartModule } from "./modules/glance-start-module"
 import { GlanceUsageModule } from "./modules/glance-usage-module"
 
 export type GlanceModuleRenderer = ComponentType<{ size: GlanceModuleSize }>
@@ -48,6 +49,7 @@ export const DEFAULT_GLANCE_RENDERERS: Partial<Record<GlanceModuleId, GlanceModu
   activity: GlanceActivityModule,
   recents: GlanceRecentsModule,
   pet: GlancePetModule,
+  start: GlanceStartModule,
 }
 
 export interface GlanceStackProps {

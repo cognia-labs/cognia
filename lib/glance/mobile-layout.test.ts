@@ -59,14 +59,39 @@ describe("mobileLayoutFromPreset", () => {
     }
   )
 
-  it("balanced reproduces the pre-ADR-0225 home screen", () => {
+  it("balanced opens with Get started, then reproduces the pre-ADR-0225 home screen", () => {
     expect(pinned(mobileLayoutFromPreset("balanced"))).toEqual([
+      "start",
       "fleet",
       "quick",
       "usage",
       "activity",
       "recents",
     ])
+    expect(mobileLayoutFromPreset("balanced")[0]).toEqual({
+      id: "start",
+      size: "standard",
+      hidden: false,
+      home: true,
+    })
+  })
+
+  it.each(["usage-first", "agent-ops", "minimal"] as const)(
+    "%s leaves Get started hidden and off the home screen",
+    (preset) => {
+      expect(mobileLayoutFromPreset(preset).find((e) => e.id === "start")).toEqual({
+        id: "start",
+        size: "compact",
+        hidden: true,
+        home: false,
+      })
+    }
+  )
+
+  it("gives a stored layout that predates Get started the module hidden, off the home screen", () => {
+    const stored = mobileLayoutFromPreset("balanced").filter((e) => e.id !== "start")
+    const out = normalizeMobileEntries(stored)
+    expect(out.at(-1)).toEqual({ id: "start", size: "compact", hidden: true, home: false })
   })
 
   it("returns a fresh list each call", () => {

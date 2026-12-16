@@ -1,6 +1,6 @@
 ---
 title: 托盘面板
-description: 点击桌面托盘图标打开的速览面板 —— 由模块组装的 Fleet、用量、额度、日程、活跃度、快捷操作、最近会话、宠物与插件模块，只做摘要与路由，数据来自主窗口发布的同一份快照。同一套模块也组成手机首页与速览抽屉；可组合的菜单栏标题与 Capacity Dock 读取同样的数据源。
+description: 点击桌面托盘图标打开的速览面板 —— 由模块组装的 Fleet、用量、额度、日程、活跃度、快捷操作、最近会话、宠物、上手与插件模块，只做摘要与路由，数据来自主窗口发布的同一份快照。同一套模块也组成手机首页与速览抽屉；可组合的菜单栏标题与 Capacity Dock 读取同样的数据源。
 ---
 
 # 托盘面板
@@ -42,6 +42,7 @@ description: 点击桌面托盘图标打开的速览面板 —— 由模块组�
 | `quick`    | compact · standard            | 桌面：主操作之外的托盘操作；手机：布局自己的快捷入口网格             | 设置 › 桌面 / 手机的布局编辑器    |
 | `recents`  | compact · standard            | 最近几次会话                                                          | 对应会话                          |
 | `pet`      | compact · standard            | 宠物状态，以及喂食 / 玩耍 / 抚摸 / 睡觉 / 清洁                         | 宠物页                            |
+| `start`    | compact · standard · expanded | 新设备的上手步骤，每一项按实时状态判断（见[上手](#上手)）              | 每一步各自的入口，没有单一归属界面 |
 | `plugin:<插件>:<id>` | 由插件声明                 | 插件发布的统计、行与动作（见[插件模块](#插件模块)）                    | 插件自己的命令                    |
 
 预设（`balanced`、`usage-first`、`agent-ops`、`minimal`）位于 `lib/glance/presets.ts`。
@@ -145,7 +146,7 @@ ADR-0225 之前，目录保存在 Tauri store 的 `trayPanel.actions.v1` 下，�
 
 ### 已配对的手机
 
-独立运行的手机用本机数据构建所有切片。已配对的手机自己构建最近会话（会话会同步），其余切片来自桌面：Fleet（Island 只存在于桌面内存）、
+独立运行的手机用本机数据构建所有切片。已配对的手机自己构建最近会话（会话会同步）和上手（步骤属于这台手机），其余切片来自桌面：Fleet（Island 只存在于桌面内存）、
 用量与活跃度（`sessionUsage` 不同步）、额度（`providerLimits` 与已解锁的保险库）、日程，以及宠物（宠物是否开启是桌面专属设置）。
 
 ```
@@ -188,7 +189,7 @@ ADR-0225 之前，首页有自己的模型 `mobileHomeLayout`（快捷网格加�
 - **速览。** 起手建议下方，把此刻有内容的可见模块（与手机首页同一条 `speaksOnHome` 规则，位于 `lib/glance/home-view.ts`）
   以卡片排成网格，随窗格宽度重排：窄时一列，空间足够时两列，`expanded` 模块横跨两列（`GlanceStack` 的 `variant="grid"`）。
   欢迎页不提供 `quick`：输入框和侧栏本身就是它的快捷操作。
-- **默认与预设。** 默认显示运行中、最近、计划、额度和用量；活动与桌宠可添加但默认隐藏。欢迎页有自己的预设表
+- **默认与预设。** 默认显示上手（expanded，占满一行）、运行中、最近、计划、额度和用量；活动与桌宠可添加但默认隐藏。欢迎页有自己的预设表
   （`lib/glance/home-layout.ts`），每个预设都排满网格的行。
 - **摘要。** 日期后一行，例如「2 件事等你 · 1 个任务在跑」，数字来自 Fleet 切片（等待 + 出错；运行中 + 运行中的工作流）。
   Fleet 卡片在网格里时，点击每一部分把它滚动到视野中；否则是纯文本。无论卡片是否显示都会构建 Fleet，
@@ -199,6 +200,26 @@ ADR-0225 之前，首页有自己的模型 `mobileHomeLayout`（快捷网格加�
 
 chat 内核不能引用速览，所以由桌面外壳调用 `useWelcomeGlanceSlots`，经 `welcomeExtras` 把速览和摘要传给欢迎页，
 与手机传入首页的方式相同。速览挂载期间才登记自己：精简模式、对话中或窗口隐藏时什么都不构建。
+
+## 上手
+
+`start`（ADR-0270 修订 A3）列出三个上手步骤，每一项都在显示它的设备上按实时状态判断
+（`hooks/glance/use-glance-start.ts`、`lib/glance/build-start.ts`）：
+
+| 步骤 | 何时算完成 | 打开什么 |
+| ---- | ---------- | -------- |
+| 打开项目文件夹 | 有一个未归档的工作区带根目录（默认工作区没有） | 工作区对话框宿主的「打开文件夹」：桌面上是系统选择器，已配对的客户端是主机文件系统选择器 |
+| 在群聊里开始一个对话 | 列表里有一个群聊对话发过消息 | 最近更新的群聊的欢迎页，与群聊行上的「+」相同；没有群聊时打开设置 › 群聊 |
+| 创建一个定时任务 | 有一个用户自己设置的定时任务（应用预置的维护任务和插件创建的任务不算） | 定时任务的新建面板，经输入框同一条草稿交接传入空草稿（手机上直接打开 `/me/scheduler`） |
+
+- **设备做不到的步骤不列出**，已完成的除外：未配对的浏览器没有文件夹这一步（`useCanOpenFolder`，与工作区切换器同一个判断），
+  定时任务在另一台主机上运行时没有定时任务这一步。模块不会等一个用户做不到的步骤。
+- **在哪里显示。** 所有界面的编辑器都可添加；只有两个欢迎页默认显示：桌面欢迎页和手机的「均衡」预设都以它开头。
+  早于它保存的布局会把它追加为隐藏。
+- **何时消失。** 首页类界面在全部完成后不再绘制它（`speaksOnHome`）；托盘和速览抽屉绘制所有可见模块，改为显示一行「都完成了」。
+  **隐藏** 发送 `hide-module`，各界面作用于自己保存的布局（手机上同时取消首页固定）。
+- **请求。** 每一步是 `start-step`。桌面主窗口先把自己调到前面再执行（经共用执行器调用 `lib/glance/start-steps.ts`）；
+  手机在本机执行并关闭抽屉。入口不在时返回 `errors.commandUnavailable`，欢迎页和手机以 toast 提示，托盘显示在它的失败行。
 
 ## 菜单栏标题
 
@@ -242,6 +263,7 @@ Capacity Dock 的**套餐额度**模式按每个正在查询的额度来源各�
 | 配对手机通道         | `lib/glance/remote/`（命令、需求、桌面端 hub 与分发、手机端 store 与视图）                                                                                          |
 | 手机界面             | `hooks/glance/use-mobile-glance.ts`、`components/mobile/glance/`                                                                                                    |
 | 桌面欢迎页           | `lib/glance/{home-layout,home-view,desktop-requests}.ts`、`hooks/glance/use-welcome-glance.ts`、`components/glance/welcome-glance{,-editor}.tsx`                    |
+| 上手                 | `lib/glance/{build-start,start-steps}.ts`、`hooks/glance/use-glance-start.ts`、`hooks/workspace/use-can-open-folder.ts`、`components/glance/modules/glance-start-module.tsx` |
 | 插件模块             | `lib/glance/plugin-{data,registry,actions}.ts`、`lib/glance/build-plugins.ts`、`components/glance/modules/glance-plugin-module.tsx`、`lib/plugin/api/glance-api.ts` |
 | 菜单栏标题           | `lib/tray/title{,-format}.ts`、`components/settings/tray-title-fields-editor.tsx`                                                                                   |
 | Capacity Dock 额度行 | `lib/usage-dock/rows.ts`、`components/providers/initializers/usage-dock-initializer.tsx`                                                                            |

@@ -205,6 +205,34 @@
       "turns": "{count, plural, =0 {无对话轮次} other {# 轮}}",
       "week": "7 天",
       "workspaceOnly": "仅本工作区"
+    },
+    "start": {
+      "label": "上手",
+      "loading": "正在检查上手步骤…",
+      "progress": "已完成 {done}/{total}",
+      "allDone": "都完成了：上手步骤已全部完成。",
+      "done": "已完成",
+      "hide": "隐藏",
+      "hideLabel": "隐藏「上手」",
+      "stepLabel": "{step}：{action}",
+      "steps": {
+        "folder": {
+          "title": "打开项目文件夹",
+          "description": "Agent 会读取和修改其中的文件。",
+          "action": "打开文件夹"
+        },
+        "groupChat": {
+          "title": "在群聊里开始一个对话",
+          "description": "几个 Agent 一起回答；@ 某一个单独问它。",
+          "action": "打开群聊",
+          "create": "创建群聊"
+        },
+        "schedule": {
+          "title": "创建一个定时任务",
+          "description": "按时间自动运行的提示，比如每天早上的摘要。",
+          "action": "新建任务"
+        }
+      }
     }
   },
   "presets": {

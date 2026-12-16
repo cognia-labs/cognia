@@ -37,7 +37,7 @@ export type GlanceOwnerSurface =
  * phone's layout on a phone. Neither crosses to the other platform.
  */
 export type GlanceSliceKey =
-  "fleet" | "usage" | "quota" | "agenda" | "activity" | "recents" | "pet" | "actions"
+  "fleet" | "usage" | "quota" | "agenda" | "activity" | "recents" | "pet" | "start" | "actions"
 
 export interface GlanceModuleDefinition {
   id: GlanceModuleId
@@ -48,7 +48,12 @@ export interface GlanceModuleDefinition {
   /** Supported sizes, smallest first. The first is the fallback. */
   sizes: readonly GlanceModuleSize[]
   slice: GlanceSliceKey
-  owner: GlanceOwnerSurface
+  /**
+   * Null when no one surface owns the subject: `start` lists first steps that
+   * each open a different place (a folder chooser, a group chat's welcome,
+   * the scheduler's create sheet), each through a request of its own.
+   */
+  owner: GlanceOwnerSurface | null
   /** Narrowed by the header's workspace filter (§8). */
   scopeable: boolean
   /** Surfaces that can render it. */
@@ -135,6 +140,16 @@ export const GLANCE_MODULES: Readonly<Record<GlanceModuleId, GlanceModuleDefinit
     sizes: ["compact", "standard"],
     slice: "pet",
     owner: "pet",
+    scopeable: false,
+    platforms: EVERYWHERE,
+  },
+  start: {
+    id: "start",
+    labelKey: "modules.start.label",
+    icon: "list-checks",
+    sizes: ["compact", "standard", "expanded"],
+    slice: "start",
+    owner: null,
     scopeable: false,
     platforms: EVERYWHERE,
   },

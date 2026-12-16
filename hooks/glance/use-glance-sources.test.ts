@@ -58,6 +58,7 @@ jest.mock("@/stores/settings", () => {
 jest.mock("./use-glance-activity", () => ({ useGlanceActivity: jest.fn() }))
 jest.mock("./use-glance-agenda", () => ({ useGlanceAgenda: jest.fn() }))
 jest.mock("./use-glance-quota", () => ({ useGlanceQuota: jest.fn() }))
+jest.mock("./use-glance-start", () => ({ useGlanceStart: jest.fn() }))
 
 import { useLiveQuery } from "dexie-react-hooks"
 
@@ -78,6 +79,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { useGlanceActivity } from "./use-glance-activity"
 import { useGlanceAgenda } from "./use-glance-agenda"
 import { useGlanceQuota } from "./use-glance-quota"
+import { useGlanceStart } from "./use-glance-start"
 import { resolveTrayPanelActions } from "@/lib/tray-panel/catalogue"
 import { DEFAULT_TRAY_PANEL_ACTIONS } from "@/lib/tray-panel/defaults"
 import type { TrayPanelAction } from "@/lib/tray-panel/types"
@@ -99,6 +101,7 @@ const trayMock = useTrayStateSnapshot as jest.Mock
 const activityMock = useGlanceActivity as jest.Mock
 const agendaMock = useGlanceAgenda as jest.Mock
 const quotaMock = useGlanceQuota as jest.Mock
+const startMock = useGlanceStart as jest.Mock
 
 const chatState = (
   useChatStore as unknown as { getState: () => { activeSessionId: string | null } }
@@ -135,8 +138,18 @@ const NOW = new Date(2026, 9, 10, 12, 0, 0).getTime()
 const QUOTA_SLICE: GlanceQuotaSlice = { updatedAt: NOW, refreshing: false, sources: [] }
 const AGENDA_SLICE = { marker: "agenda" }
 const ACTIVITY_SLICE = { marker: "activity" }
+const START_SLICE = { marker: "start" }
 
-const ALL_MODULES = ["fleet", "usage", "quota", "agenda", "activity", "recents", "pet"] as const
+const ALL_MODULES = [
+  "fleet",
+  "usage",
+  "quota",
+  "agenda",
+  "activity",
+  "recents",
+  "pet",
+  "start",
+] as const
 
 /** A layout with exactly these modules visible (the rest are appended hidden). */
 function layoutWith(visible: readonly GlanceModuleId[], extra: Record<string, unknown> = {}) {
@@ -182,6 +195,7 @@ describe("useGlanceSources", () => {
     trayMock.mockReturnValue({ running: false, marker: "tray", usage: { stale: true } })
     activityMock.mockImplementation((enabled: boolean) => (enabled ? ACTIVITY_SLICE : null))
     agendaMock.mockImplementation((enabled: boolean) => (enabled ? AGENDA_SLICE : null))
+    startMock.mockImplementation((enabled: boolean) => (enabled ? START_SLICE : null))
     quotaMock.mockImplementation((enabled: boolean) => ({
       slice: enabled ? QUOTA_SLICE : null,
       refreshAll,
@@ -226,6 +240,7 @@ describe("useGlanceSources", () => {
       quota: quotaMock.mock.calls.at(-1)?.[0],
       agenda: agendaMock.mock.calls.at(-1)?.[0],
       activity: activityMock.mock.calls.at(-1)?.[0],
+      start: startMock.mock.calls.at(-1)?.[0],
     }
   }
 
@@ -240,8 +255,15 @@ describe("useGlanceSources", () => {
         activity: null,
         recents: null,
         pet: null,
+        start: null,
       })
-      expect(enabledFlags()).toEqual({ usage: false, quota: false, agenda: false, activity: false })
+      expect(enabledFlags()).toEqual({
+        usage: false,
+        quota: false,
+        agenda: false,
+        activity: false,
+        start: false,
+      })
       expect(petSliceMock).not.toHaveBeenCalled()
     })
 
@@ -309,7 +331,14 @@ describe("useGlanceSources", () => {
       expect(body.activity).toBe(ACTIVITY_SLICE)
       expect(body.recents).toMatchObject({ rows: [] })
       expect(body.pet).toEqual({ marker: "pet-slice" })
-      expect(enabledFlags()).toEqual({ usage: true, quota: true, agenda: true, activity: true })
+      expect(body.start).toBe(START_SLICE)
+      expect(enabledFlags()).toEqual({
+        usage: true,
+        quota: true,
+        agenda: true,
+        activity: true,
+        start: true,
+      })
     })
 
     it("with the default layout shows fleet, usage, quota, agenda, activity but not recents or pet", () => {
@@ -323,6 +352,9 @@ describe("useGlanceSources", () => {
       expect(body.activity).toBe(ACTIVITY_SLICE)
       expect(body.recents).toBeNull()
       expect(body.pet).toBeNull()
+      // The tray offers Get started but does not show it by default.
+      expect(body.start).toBeNull()
+      expect(enabledFlags().start).toBe(false)
     })
 
     it("falls back to the default layout when settings are not loaded", () => {
@@ -346,11 +378,13 @@ describe("useGlanceSources", () => {
       expect(body.activity !== null).toBe(only === "activity")
       expect(body.recents !== null).toBe(only === "recents")
       expect(body.pet !== null).toBe(only === "pet")
+      expect(body.start !== null).toBe(only === "start")
       expect(enabledFlags()).toEqual({
         usage: only === "usage",
         quota: only === "quota",
         agenda: only === "agenda",
         activity: only === "activity",
+        start: only === "start",
       })
     })
 
@@ -697,11 +731,12 @@ describe("useGlanceSources", () => {
       expect(result.current.body.generatedAt).toBe(NOW + 3_600_000 + GLANCE_TICK_MS)
     })
 
-    it("hands the clock to the quota, agenda and activity hooks", () => {
+    it("hands the clock to the quota, agenda, activity and start hooks", () => {
       render(true)
       expect(quotaMock.mock.calls.at(-1)![1]).toBe(NOW)
       expect(agendaMock.mock.calls.at(-1)![1]).toBe(NOW)
       expect(activityMock.mock.calls.at(-1)![4]).toBe(NOW)
+      expect(startMock.mock.calls.at(-1)![1]).toBe(NOW)
     })
 
     it("stops ticking when it goes inactive", () => {

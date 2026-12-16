@@ -190,6 +190,27 @@ const valid: Array<[string, Record<string, unknown>, Record<string, unknown>]> =
     { kind: "plugin-action", entryId: "plugin:com.ci:status", actionId: "open" },
     { kind: "plugin-action", entryId: "plugin:com.ci:status", actionId: "open" },
   ],
+  [
+    "start-step (folder)",
+    { kind: "start-step", step: "folder" },
+    { kind: "start-step", step: "folder" },
+  ],
+  [
+    "start-step (group-chat)",
+    { kind: "start-step", step: "group-chat" },
+    { kind: "start-step", step: "group-chat" },
+  ],
+  [
+    "start-step (schedule)",
+    { kind: "start-step", step: "schedule" },
+    { kind: "start-step", step: "schedule" },
+  ],
+  ["hide-module", { kind: "hide-module", id: "start" }, { kind: "hide-module", id: "start" }],
+  [
+    "hide-module (plugin entry)",
+    { kind: "hide-module", id: "plugin:com.ci:status" },
+    { kind: "hide-module", id: "plugin:com.ci:status" },
+  ],
 ]
 
 describe("parseGlanceRequest", () => {
@@ -347,6 +368,18 @@ describe("parseGlanceRequest", () => {
     it("rejects a malformed plugin entry id", () => {
       reject({ kind: "set-layout", entries: [entry({ id: "plugin:p" })] })
       reject({ kind: "set-layout", entries: [entry({ id: "plugin:a b:c" })] })
+    })
+
+    it("rejects a start step this build does not know", () => {
+      reject({ kind: "start-step", step: "connect-model" })
+      reject({ kind: "start-step" })
+      reject({ kind: "start-step", step: 1 })
+    })
+
+    it("rejects hiding something that is not a module or a plugin entry", () => {
+      reject({ kind: "hide-module", id: "nope" })
+      reject({ kind: "hide-module", id: "plugin:p" })
+      reject({ kind: "hide-module" })
     })
 
     it("rejects a plugin action without a plugin entry or a valid action id", () => {

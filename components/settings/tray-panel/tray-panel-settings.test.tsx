@@ -382,6 +382,7 @@ describe("TrayPanelSettings", () => {
           { id: "usage", size: "standard", hidden: true },
           { id: "recents", size: "compact", hidden: true },
           { id: "pet", size: "compact", hidden: true },
+          { id: "start", size: "compact", hidden: true },
         ],
       })
     })

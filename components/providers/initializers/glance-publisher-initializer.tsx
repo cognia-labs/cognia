@@ -36,7 +36,7 @@ import {
   executeDesktopGlanceRequest,
   type GlanceLayoutRequest,
 } from "@/lib/glance/desktop-requests"
-import { withEditedEntries, withPreset } from "@/lib/glance/layout-edit"
+import { hideEntry, withEditedEntries, withPreset } from "@/lib/glance/layout-edit"
 import { normalizeGlancePanelSettings } from "@/lib/glance/presets"
 import { parseGlanceRequest, type GlanceRequest } from "@/lib/glance/requests"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
@@ -134,6 +134,9 @@ async function applyTrayLayout(request: GlanceLayoutRequest): Promise<string | n
       return null
     case "set-delegate-visible":
       await patchLayout((c) => ({ ...c, showDelegate: request.visible }))
+      return null
+    case "hide-module":
+      await patchLayout((c) => withEditedEntries(c, hideEntry(c.entries, request.id)))
       return null
   }
 }

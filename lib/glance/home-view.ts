@@ -8,6 +8,7 @@
  * phone's Glance drawer show every visible module, quiet or not.
  */
 
+import { nextStartStep } from "./build-start"
 import type { GlanceModuleOrigin } from "./remote/phone-view"
 import type { GlanceFleetSlice, GlanceSnapshotV1 } from "./snapshot"
 import type { GlanceLayoutEntry } from "@/types/glance/layout"
@@ -16,8 +17,8 @@ import type { GlanceLayoutEntry } from "@/types/glance/layout"
  * Whether a module has something to say on a home surface right now. Fleet
  * speaks only while something is running, waiting or failed; usage, activity
  * and recents only once there is some; the quick module only with shortcuts
- * (the welcome never shows it, so it passes none). Everything else always
- * speaks. `origin` is where the module's data came from when not from this
+ * (the welcome never shows it, so it passes none); Get started only while a
+ * step is left. Everything else always speaks. `origin` is where the module's data came from when not from this
  * device: a phone's Fleet is quiet while its desktop cannot supply it.
  */
 export function speaksOnHome(
@@ -39,6 +40,8 @@ export function speaksOnHome(
   if (entry.id === "usage") return (snapshot.usage?.month.turns ?? 0) > 0
   if (entry.id === "activity") return (snapshot.activity?.activeDays ?? 0) > 0
   if (entry.id === "recents") return (snapshot.recents?.rows.length ?? 0) > 0
+  // First steps leave the home once they are all taken (ADR-0270 A3).
+  if (entry.id === "start") return snapshot.start ? nextStartStep(snapshot.start) !== null : false
   return true
 }
 

@@ -1,6 +1,6 @@
 ---
 title: Tray Panel
-description: The desktop tray icon opens a glance surface — Fleet, usage, quota, agenda, activity, quick actions, recents, pet and plugin modules, assembled from modules — that summarizes and routes, fed by one snapshot the main window publishes. The same modules make up the phone's home screen and its Glance drawer; a composable menu-bar title and the Capacity Dock read the same sources.
+description: The desktop tray icon opens a glance surface — Fleet, usage, quota, agenda, activity, quick actions, recents, pet, Get started and plugin modules, assembled from modules — that summarizes and routes, fed by one snapshot the main window publishes. The same modules make up the phone's home screen and its Glance drawer; a composable menu-bar title and the Capacity Dock read the same sources.
 ---
 
 # Tray Panel
@@ -45,6 +45,7 @@ owner surface it routes to. A size a module does not support degrades to the nea
 | `quick`    | compact · standard            | Desktop: the tray actions other than the primary. Phone: the layout's shortcut grid        | Settings › Desktop / the phone's layout editor |
 | `recents`  | compact · standard            | The last few conversations                                                                  | That conversation                            |
 | `pet`      | compact · standard            | Pet needs, and feed / play / pet / sleep / clean                                            | The pet page                                 |
+| `start`    | compact · standard · expanded | First steps on a new device, each checked against live state (see [Get started](#get-started)) | Each step's own door; no single owner      |
 | `plugin:<plugin>:<id>` | as the plugin declares | The stats, rows and actions a plugin publishes (see [Plugin modules](#plugin-modules))   | The plugin's own commands                    |
 
 Presets (`balanced`, `usage-first`, `agent-ops`, `minimal`) live in `lib/glance/presets.ts`.
@@ -197,10 +198,11 @@ while the drawer is open, nothing in the background.
 
 ### Paired phones
 
-A standalone phone builds every slice from its own data. A paired phone builds recents itself (sessions
-sync) and takes the rest from the desktop: Fleet (the island lives in desktop memory), usage and
-activity (`sessionUsage` does not sync), quota (`providerLimits` and the unlocked vault), the agenda,
-and the pet (whether it is on is a desktop setting).
+A standalone phone builds every slice from its own data. A paired phone builds recents (sessions
+sync) and Get started (its steps are the phone's) itself, and takes the rest from the desktop: Fleet
+(the island lives in desktop memory), usage and activity (`sessionUsage` does not sync), quota
+(`providerLimits` and the unlocked vault), the agenda, and the pet (whether it is on is a desktop
+setting).
 
 ```
 phone                                      desktop main window
@@ -256,9 +258,9 @@ in settings sync):
   `speaksOnHome` rule) render as cards in a grid that reflows with the pane: one column when narrow,
   two once there is room, an `expanded` module spanning both (`GlanceStack` `variant="grid"`).
   `quick` is never offered: the composer and the rail already are the welcome's quick actions.
-- **Defaults and presets.** Fleet, recents, agenda, quota and usage show; activity and pet are
-  available but hidden. The welcome has its own preset table (`lib/glance/home-layout.ts`), each
-  laid out to fill the grid's rows.
+- **Defaults and presets.** Get started (expanded, across the row), fleet, recents, agenda, quota
+  and usage show; activity and pet are available but hidden. The welcome has its own preset table
+  (`lib/glance/home-layout.ts`), each laid out to fill the grid's rows.
 - **Summary.** After the date, "2 things need you · 1 task running", from the fleet slice (awaiting
   plus failed; working plus running workflows). Each part brings the fleet card into view while it
   is in the grid, and is plain text otherwise. The build always includes fleet, shown or not, so the
@@ -273,6 +275,32 @@ The chat kernel cannot import Glance, so the desktop shell calls `useWelcomeGlan
 the overview and the summary to the welcome through `welcomeExtras`, as the phone passes its home.
 The overview registers itself while mounted: in minimal style, in a conversation or with the window
 hidden, nothing is built.
+
+## Get started
+
+`start` (ADR-0270 amendment A3) lists three first steps, each checked against live state on the
+device that shows it (`hooks/glance/use-glance-start.ts`, `lib/glance/build-start.ts`):
+
+| Step | Done when | Opens |
+| ---- | --------- | ----- |
+| Open a project folder | A workspace that is not archived has a root folder (the Default workspace has none) | The workspace dialog host's Open folder: the native chooser on the desktop, the host-filesystem picker on a paired client |
+| Talk in a group chat | A group-chat conversation in the list has a message | The welcome of the most recently updated group chat, as its row's "+" opens it; with no group chat, Settings › Group chats |
+| Create a scheduled task | The scheduler holds a task the user set up (the app's seeded upkeep and plugins' tasks do not count) | The scheduler's create sheet, through the composer's draft handoff with a blank draft (`/me/scheduler` on a phone) |
+
+- **Steps a device cannot take are left out**, unless already done: no folder step on an unpaired
+  browser (`useCanOpenFolder`, the switcher's own answer), no schedule step while scheduled tasks run
+  on another host. The module never waits on a step the user cannot do.
+- **Where it shows.** Every surface offers it in the editor. Only the two welcomes show it by
+  default: the desktop welcome's and the phone's Balanced presets open with it. A stored layout
+  that predates it gains it hidden.
+- **Leaving.** On a home surface it is quiet once every step is done (`speaksOnHome`). The tray and
+  the Glance drawer, which draw every visible module, show an "all set" line instead. **Hide** sends
+  `hide-module`, which each surface applies to its own stored layout (on a phone, off the home
+  screen too).
+- **Requests.** A step is `start-step`. The desktop's main window runs it after bringing itself
+  forward (`lib/glance/start-steps.ts` through the shared executor); a phone runs it locally and
+  closes the drawer. A step whose door is missing answers `errors.commandUnavailable`, which the
+  welcome and the phone show as a toast and the tray as its failure line.
 
 ## Menu-bar title
 
@@ -323,6 +351,7 @@ is up; budget mode reads no quota at all.
 | Paired-phone channel           | `lib/glance/remote/` (commands, demand, host hub and dispatch, phone store and view)                                                                                |
 | Phone surfaces                 | `hooks/glance/use-mobile-glance.ts`, `components/mobile/glance/`                                                                                                    |
 | Desktop welcome                | `lib/glance/{home-layout,home-view,desktop-requests}.ts`, `hooks/glance/use-welcome-glance.ts`, `components/glance/welcome-glance{,-editor}.tsx`                    |
+| Get started                    | `lib/glance/{build-start,start-steps}.ts`, `hooks/glance/use-glance-start.ts`, `hooks/workspace/use-can-open-folder.ts`, `components/glance/modules/glance-start-module.tsx` |
 | Plugin modules                 | `lib/glance/plugin-{data,registry,actions}.ts`, `lib/glance/build-plugins.ts`, `components/glance/modules/glance-plugin-module.tsx`, `lib/plugin/api/glance-api.ts` |
 | Menu-bar title                 | `lib/tray/title{,-format}.ts`, `components/settings/tray-title-fields-editor.tsx`                                                                                   |
 | Capacity Dock quota rows       | `lib/usage-dock/rows.ts`, `components/providers/initializers/usage-dock-initializer.tsx`                                                                            |

@@ -15,7 +15,7 @@ import type { GlancePluginCatalogEntry } from "@/lib/glance/snapshot"
 
 import { defaultPluginSize, GlanceLayoutEditor } from "./glance-layout-editor"
 
-// balanced: fleet, usage, quota, agenda, activity, quick shown; recents, pet hidden.
+// balanced: fleet, usage, quota, agenda, activity, quick shown; recents, pet, start hidden.
 const ENTRIES = layoutFromPreset("balanced")
 const ALL: readonly GlanceModuleId[] = [
   "fleet",
@@ -26,6 +26,7 @@ const ALL: readonly GlanceModuleId[] = [
   "quick",
   "recents",
   "pet",
+  "start",
 ]
 const NO_QUICK = ALL.filter((id) => id !== "quick")
 
@@ -394,7 +395,7 @@ describe("GlanceLayoutEditor", () => {
         "quick",
       ])
       // Hidden modules stay after the shown ones.
-      expect(next.slice(-2).map((e) => e.id)).toEqual(["recents", "pet"])
+      expect(next.slice(-3).map((e) => e.id)).toEqual(["recents", "pet", "start"])
     })
 
     it("moves a module up with ArrowUp", async () => {

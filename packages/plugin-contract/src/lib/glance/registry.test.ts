@@ -37,8 +37,22 @@ describe("GLANCE_MODULES", () => {
     expect(def.labelKey.length).toBeGreaterThan("modules.".length)
     expect(def.icon.length).toBeGreaterThan(0)
     expect(def.slice.length).toBeGreaterThan(0)
-    expect(OWNERS).toContain(def.owner)
+    // Get started has no one owner: each step opens its own door.
+    if (id === "start") expect(def.owner).toBeNull()
+    else expect(OWNERS).toContain(def.owner)
     expect(typeof def.scopeable).toBe("boolean")
+  })
+
+  it("start is everywhere, unscoped, and reads its own slice", () => {
+    expect(GLANCE_MODULES.start).toMatchObject({
+      slice: "start",
+      owner: null,
+      scopeable: false,
+      platforms: ["desktop", "mobile"],
+      sizes: ["compact", "standard", "expanded"],
+    })
+    // A new id goes last, so stored layouts gain it at the end, hidden.
+    expect(GLANCE_MODULE_IDS[GLANCE_MODULE_IDS.length - 1]).toBe("start")
   })
 
   it.each(GLANCE_MODULE_IDS.map((id) => [id]))("%s lists sizes smallest first", (id) => {

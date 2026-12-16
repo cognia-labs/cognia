@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 
 import type { GlanceFleetSlice } from "@/lib/glance/snapshot"
 import type { GlanceHomeSettings, GlanceLayoutEntry } from "@/types/glance/layout"
@@ -7,6 +7,7 @@ jest.mock("./use-glance-sources", () => ({ useGlanceSources: jest.fn() }))
 jest.mock("@/hooks/use-document-hidden", () => ({ useDocumentHidden: jest.fn() }))
 jest.mock("@/lib/glance/desktop-requests", () => ({ executeDesktopGlanceRequest: jest.fn() }))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn() }))
+jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 const mockPush = jest.fn()
 // Next's router is one stable instance.
 const mockRouter = { push: mockPush }
@@ -39,6 +40,7 @@ import { DEFAULT_GLANCE_MOBILE_SETTINGS } from "@/lib/glance/mobile-layout"
 import { DEFAULT_GLANCE_PANEL_SETTINGS, layoutFromPreset } from "@/lib/glance/presets"
 import { isTauri } from "@/lib/tauri"
 import { useSettingsStore } from "@/stores/settings"
+import { toast } from "sonner"
 
 import { useGlanceSources } from "./use-glance-sources"
 import { useWelcomeGlance } from "./use-welcome-glance"
@@ -269,6 +271,20 @@ describe("useWelcomeGlance", () => {
       )
     })
 
+    it("says so when a routed click fails, and stays quiet when it works", async () => {
+      const { result } = renderHook(() => useWelcomeGlance())
+      executeMock.mockResolvedValueOnce(null)
+      result.current.glance.route({ kind: "start-step", step: "schedule" })
+      await waitFor(() => expect(executeMock).toHaveBeenCalledTimes(1))
+      await Promise.resolve()
+      expect(toast.error).not.toHaveBeenCalled()
+      executeMock.mockResolvedValueOnce("errors.commandUnavailable")
+      result.current.glance.route({ kind: "start-step", step: "folder" })
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith("That command isn't available right now.")
+      )
+    })
+
     it("reads the usage scope of the welcome's layout when asked", async () => {
       const { result } = renderHook(() => useWelcomeGlance())
       await result.current.glance.send({ kind: "refresh" })
@@ -316,6 +332,19 @@ describe("useWelcomeGlance", () => {
           { id: "pet", size: "standard", hidden: false },
         ])
         expect(saved().entries.some((e: GlanceLayoutEntry) => e.id === "quick")).toBe(false)
+      })
+
+      it("hides one module, keeping its size, and marks the layout custom", async () => {
+        await expect(apply({ kind: "hide-module", id: "start" })).resolves.toBeNull()
+        const entry = saved().entries.find((e: GlanceLayoutEntry) => e.id === "start")
+        expect(entry).toEqual({ id: "start", size: "expanded", hidden: true })
+        expect(saved().preset).toBe("custom")
+        // The rest of the default stays as it was.
+        expect(
+          saved()
+            .entries.filter((e: GlanceLayoutEntry) => !e.hidden)
+            .map((e: GlanceLayoutEntry) => e.id)
+        ).toEqual(["fleet", "recents", "agenda", "quota", "usage"])
       })
 
       it("applies the welcome's own preset", async () => {

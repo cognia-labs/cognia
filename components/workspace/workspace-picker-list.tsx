@@ -76,7 +76,7 @@ import {
 } from "@/lib/workspace/host-trust"
 import { openFolderAsWorkspace } from "@/lib/workspace/open-folder"
 import { useAdoptionCandidates } from "@/hooks/workspace/use-adoption-candidates"
-import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
+import { useCanOpenFolder } from "@/hooks/workspace/use-can-open-folder"
 import { WorkspaceFolderPicker } from "@/components/shell/workspace-folder-picker"
 import { WorkspaceManageDialog } from "@/components/shell/workspace-manage-dialog"
 import { NewWorkspaceDialog } from "@/components/workspace/new-workspace-dialog"
@@ -107,17 +107,6 @@ export interface WorkspacePickerActions {
   manage: (workspaceId?: string) => void
   /** False on an unpaired browser: no native dialog and no host to walk. */
   canOpenFolder: boolean
-}
-
-/**
- * The desktop has a native dialog. A paired phone or browser has no local
- * filesystem worth opening but CAN walk the host's, which is the machine the
- * agent will actually run on. Only an unpaired browser has neither.
- */
-function useCanOpenFolder(): boolean {
-  const gate = useWorkspaceCommandGate()
-  const pairedClient = useIsPairedWorkspaceClient()
-  return (!pairedClient && isTauri()) || gate("fs_list_workspace_dir").available
 }
 
 /**

@@ -27,10 +27,14 @@ describe("glanceOwnerHref", () => {
     expect(href.length).toBeGreaterThan(1)
   })
 
-  it("gives every module's owner a route", () => {
+  it("gives every module's owner a route; only Get started has no single owner", () => {
+    const ownerless: string[] = []
     for (const def of Object.values(GLANCE_MODULES)) {
-      expect(glanceOwnerHref(def.owner)).toMatch(/^\//)
+      if (def.owner === null) ownerless.push(def.id)
+      else expect(glanceOwnerHref(def.owner)).toMatch(/^\//)
     }
+    // Its steps each open their own door through `start-step`.
+    expect(ownerless).toEqual(["start"])
   })
 
   it("routes usage to the subscription settings usage tab", () => {

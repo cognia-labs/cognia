@@ -616,6 +616,33 @@ describe("executeGlanceRequest", () => {
       })
     })
 
+    describe("hide-module", () => {
+      it("hides one module in the tray's layout, keeping width and options, as custom", async () => {
+        settingsState.settings = {
+          trayPanelLayout: {
+            version: 1,
+            preset: "balanced",
+            width: "narrow",
+            entries: [
+              { id: "start", size: "standard", hidden: false },
+              { id: "fleet", size: "standard", hidden: false },
+            ],
+          },
+        }
+        await expect(run(request({ kind: "hide-module", id: "start" }))).resolves.toBeNull()
+        const saved = settingsState.save.mock.calls[0][0].trayPanelLayout
+        expect(saved).toMatchObject({ preset: "custom", width: "narrow" })
+        expect(saved.entries.find((e: { id: string }) => e.id === "start")).toEqual({
+          id: "start",
+          size: "standard",
+          hidden: true,
+        })
+        expect(saved.entries.filter((e: { hidden: boolean }) => !e.hidden)).toEqual([
+          { id: "fleet", size: "standard", hidden: false },
+        ])
+      })
+    })
+
     it("propagates a failed save", async () => {
       settingsState.save.mockRejectedValue(new Error("disk full"))
       await expect(run(request({ kind: "set-width", width: "wide" }))).rejects.toThrow("disk full")

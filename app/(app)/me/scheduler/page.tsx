@@ -849,9 +849,13 @@ function MobileSchedulerBody() {
           {/* Inset like the header above: flush, the form ran into the
               screen edge on a phone. */}
           <div className="px-4 pb-6" data-testid="mobile-scheduler-create-body">
+            {/* The saved defaults sit under a handed draft, as on the
+                desktop (`scheduler-dialogs.tsx`): a draft names what it
+                knows, and a blank one (Get started's "New task") is only a
+                request to open the sheet. */}
             <TaskForm
-              key={createDraft ? "draft" : JSON.stringify(taskDefaults ?? "no-defaults")}
-              initialValues={createDraft?.input ?? seedTaskDefaults(taskDefaults)}
+              key={JSON.stringify([createDraft?.input ?? "blank", taskDefaults ?? "no-defaults"])}
+              initialValues={seedTaskDefaults(taskDefaults, createDraft?.input)}
               defaultTimezone={defaultTaskTimezone(taskDefaults)}
               onSubmit={handleCreate}
               onCancel={() => setShowCreateSheet(false)}

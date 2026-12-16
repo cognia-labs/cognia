@@ -213,6 +213,7 @@ jest.mock("@/components/scheduler", () => ({
     <button
       data-testid="task-form"
       data-name={initialValues?.name ?? ""}
+      data-initial={JSON.stringify(initialValues ?? null)}
       onClick={() => onSubmit({ name: "x" })}
     />
   ),
@@ -447,6 +448,33 @@ describe("MobileSchedulerPage", () => {
     })
     expect(createTaskMock).toHaveBeenCalled()
     expect(routerReplace).toHaveBeenLastCalledWith("/me/scheduler?item=app%3Anew")
+  })
+
+  it("keeps the saved task defaults under a handed draft, blank or not", async () => {
+    const policy = useSchedulerStore.getState().permissionPolicy
+    useSchedulerStore.setState({
+      permissionPolicy: {
+        ...policy,
+        taskDefaults: { execution: { maxRetries: 4 }, notification: { onError: true } },
+      },
+    })
+    try {
+      // Get started's "New task" hands a blank draft: only a request to open the sheet.
+      draftRef.current = { input: {} }
+      render(<MobileSchedulerPage />)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      const initial = JSON.parse(screen.getByTestId("task-form").dataset.initial ?? "null")
+      expect(initial).toMatchObject({
+        config: { maxRetries: 4 },
+        notification: { onError: true },
+      })
+      // No summary to show: the sheet keeps its own description.
+      expect(screen.getByText("Set up a new scheduled task")).toBeInTheDocument()
+    } finally {
+      useSchedulerStore.setState({ permissionPolicy: policy })
+    }
   })
 
   it("insets the create form from the screen edge", async () => {

@@ -21,6 +21,7 @@ import {
   GLANCE_WIDTH_STEPS,
   isPluginEntryId,
   type GlanceActivityRange,
+  type GlanceEntryId,
   type GlanceLayoutEntry,
   type GlanceModuleId,
   type GlanceModuleSize,
@@ -33,6 +34,7 @@ import {
 
 import { isGlancePluginLocalId } from "./plugin-data"
 import type { GlanceOwnerSurface } from "./registry"
+import { GLANCE_START_STEP_IDS, type GlanceStartStepId } from "./snapshot"
 
 /** Pet care commands a glance may run. Exactly the tray menu's pet submenu. */
 export const GLANCE_PET_COMMANDS = [
@@ -78,6 +80,18 @@ export type GlanceRequestBody =
    * anything the plugin did not offer.
    */
   | { kind: "plugin-action"; entryId: GlancePluginEntryId; actionId: string }
+  /**
+   * Take one of the Get started module's first steps (ADR-0270 amendment A3):
+   * the folder chooser, a group chat's welcome (or creating one), or the
+   * scheduler's create sheet. Each opens the step's existing door; nothing is
+   * created on the user's behalf.
+   */
+  | { kind: "start-step"; step: GlanceStartStepId }
+  /**
+   * Hide one entry from the asking surface's own layout: a module's own
+   * "Hide", the same edit as hiding it in the layout editor.
+   */
+  | { kind: "hide-module"; id: GlanceEntryId }
 
 export type GlanceRequest = GlanceRequestBody & {
   requestId: string
@@ -237,6 +251,14 @@ export function parseGlanceRequest(value: unknown): GlanceRequest | null {
     case "plugin-action":
       return isPluginEntryId(v.entryId) && isGlancePluginLocalId(v.actionId)
         ? { ...base, kind: "plugin-action", entryId: v.entryId, actionId: v.actionId }
+        : null
+    case "start-step":
+      return (GLANCE_START_STEP_IDS as readonly string[]).includes(v.step as string)
+        ? { ...base, kind: "start-step", step: v.step as GlanceStartStepId }
+        : null
+    case "hide-module":
+      return GLANCE_MODULE_IDS.includes(v.id as GlanceModuleId) || isPluginEntryId(v.id)
+        ? { ...base, kind: "hide-module", id: v.id as GlanceEntryId }
         : null
     default:
       return null

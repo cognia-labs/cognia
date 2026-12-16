@@ -36,11 +36,16 @@ export const GLANCE_HOME_MODULES: readonly GlanceModuleId[] = glanceModulesFor("
  * The visible entries of each preset on the welcome, in order. The grid is
  * two columns wide when the pane allows and an `expanded` module spans both,
  * so each preset is laid out to fill its rows.
+ *
+ * Balanced, the default, opens with Get started across the full row: a new
+ * device's first steps, which leave once they are done. The other presets
+ * are for a user who picked a layout, and leave it out.
  */
 export const GLANCE_HOME_PRESETS: Readonly<
   Record<GlancePresetId, ReadonlyArray<readonly [GlanceModuleId, GlanceModuleSize]>>
 > = {
   balanced: [
+    ["start", "expanded"],
     ["fleet", "standard"],
     ["recents", "standard"],
     ["agenda", "standard"],
