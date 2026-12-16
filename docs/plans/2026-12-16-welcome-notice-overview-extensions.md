@@ -95,6 +95,18 @@
 - 第一个真实贡献：`components/project-coordinator/module.ui.ts` 的一条 `workspace` 建议（W0-4），真实模型走通后提交。
 - 测试：上下文过滤、排序、溢出、群聊与角色示例仍然优先。
 
+**W3 实际落地（29f25358d8）与上面的出入：**
+
+- **W0-4 的结论有误。** `propose_threads` 和其余协调工具只提供给「已开启协调的工作区里的协调者对话」（`toolFamily.surface` → `projectRoleToolsApply`），欢迎页新开的普通对话拿不到，那条建议发出去会落空。使用者 2026-12-16 选定改由 artifacts 贡献「做个小工具」（`context: "any"`，`order: 35`，两种上下文里都排第 4 位，原第 4 条进「更多建议」）。
+- **新增可选字段 `setting`。** 关掉「Agent 创建产物」（`artifacts.agentAuthoring = false`）时这一轮没有产物工具，使用者选择加一个设置条件：指向一个默认开启的布尔设置，读到 `false` 时不显示这条建议。门禁检查它从 `AppSettings` 的键开始；ADR A4 和 `MODULES.md` 已同步。
+- **门禁多查一项：** 标题和提示键必须在每种语言的生成目录里都有文案（`check-modules` 新增 `messages` 词表）。
+- **不需要新的生成注册表：** 和 `welcomeNotices` 一样，欢迎页读已有的 UI 注册表（`activeUiModules()`）。
+- **列表由窗格算好再传进去：** 欢迎页代码不碰设置 store（G7 不涨），`chat-view.tsx` 读出各建议依赖的设置，用 `useWelcomeStarters` 算出列表，作为 `starters` 传给 `EmptyChatState`；`EmptyChatState` 删掉 `workspaceAvailable`，不再自己挑内置组。纯排序在 `lib/chat/welcome-starters.ts`，内置组和读注册表的 hook 在 `components/chat/welcome/welcome-starters.ts`。界面自带的 `override.samples`（工作流、Agent Builder）仍然全部放在这一行，不进「更多建议」。
+- **「更多建议」是一个 ⋯ 图标按钮**（名称和提示都是「更多建议」），写成文字时它和 ✕ 在桌面宽度也会挤到第二行。菜单里选中后等菜单关闭再填入输入框，否则菜单的焦点陷阱会把焦点从输入框拉回去。1440 宽时通用组这一行仍放不下 ✕（需要 724px，列宽 704px），✕ 换到下一行；编码组在 W3 之前就是这样。
+- **提示词点名「产物」。** 真实模型第一次收到「做一个可以在这里直接用的番茄钟」时，回复说聊天里不能运行按钮、给了一个要另存的 HTML 文件，没有调用 `artifact_create`：Cognia 循环默认不带产物路由提示（`build-options.ts` 只在 `agentAuthoring === true` 时加），这个条件影响每一轮，另一个会话正在改 `resolveSendOptions`，所以没在这里动。提示改成「做一个番茄钟产物……」后，模型调用了 `artifact_create`，产物在回复里和产物面板里都能预览。
+- **修复 W1、W2 的聚合文案顺序。** 那两次提交把新键插进 `i18n/messages/{en,zh-CN}.json` 时没按构建的排序，干净检出时 `i18n:build:check` 会失败；这次通过仓库自己的 `serialize()` 写聚合，并用 `build-messages` 对提交树重建核对过。
+- 验证：相关 6 个测试文件 252 项通过，门禁测试 98 项通过；`audit:modules` 剩下的 G3 报错仍是其他会话的 squads → terminal 引用。浏览器：预览里看过这一行、「更多建议」菜单、选中后填入并聚焦输入框、「做个小工具」填入；真实模型在独立的 Playwright 配置里经临时中转（用完即停）走通。模型用的是代理目录里的 `gpt-6.1-sol`：浏览器里的 OpenAI 模型选择只列目录模型，`gemini-4-neon` 要先配置自定义提供方。第一次发送撞上已知的 X4（开发服务器上 `goal/active-goal` 贡献 2000 ms 超时），重发后正常。
+
 ### W4 丰富模式速览（A3）
 
 - **plugin-contract：** `GlanceHomeSettings` 与 `AppSettings.welcomeGlanceLayout`；删除 `welcomeStats` 与 `welcome-stats-prefs`。
@@ -141,7 +153,7 @@
 | W0 核对                          | 已完成 | 本文       |
 | W1 提示队列与缺模型              | 已完成 | e8d21b5977 |
 | W2 额度提示                      | 已完成 | 5b6e5429a7 |
-| W3 起手建议贡献                  | 未开始 | —          |
+| W3 起手建议贡献                  | 已完成 | 29f25358d8 |
 | W4 丰富模式速览                  | 未开始 | —          |
 | W5 「上手」模块                  | 未开始 | —          |
 | W6 `welcome.section`             | 未开始 | —          |
