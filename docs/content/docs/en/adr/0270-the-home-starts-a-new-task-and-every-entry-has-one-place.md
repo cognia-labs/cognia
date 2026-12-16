@@ -5,7 +5,7 @@ description: "Opening Cognia resumed the last conversation, so the welcome was r
 
 # ADR 0270 — The home starts a new task and every entry has one place
 
-**Status:** Accepted, implemented (2026-12-13): plan stages H1–H7; acceptance (H8) has not started.
+**Status:** Accepted, implemented (2026-12-13): plan stages H1–H7; acceptance (H8) has not started. Amended 2026-12-16 (§6, §8): the welcome's notice, the rich overview and its extension points; see the amendment at the end.
 **Date:** 2026-12-12
 
 **Related:**
@@ -15,9 +15,11 @@ description: "Opening Cognia resumed the last conversation, so the welcome was r
 - [ADR-0191](./0191-the-web-shell-lets-each-column-draw-its-own-header): the web rail header no longer carries the workspace switcher; the icon rail does (§2). Amended.
 - [ADR-0252](./0252-a-room-talks-a-squad-works-a-delegation-promises): Room and Squad. A Room's UI name becomes 群聊 / Group chat (§11), and `CONTEXT.md` follows.
 - [ADR-0122](./0122-first-run-onboarding): a first-run starter task still lands inside its conversation.
-- [ADR-0193](./0193-one-guide-kit): setup reminders. The missing-model gap moves from the finish bar to the welcome (§8).
+- [ADR-0193](./0193-one-guide-kit): setup reminders. The missing-model gap moves from the finish bar to the welcome (§8). Since the 2026-12-16 amendment it is drawn on the composer, not as a guide callout.
 - [ADR-0214](./0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task): the chat dock. Unchanged apart from §10.
-- [ADR-0225](./0225-the-tray-panel-is-a-glance-surface-assembled-from-modules): Glance. On the phone it shows only on the rich welcome (§12).
+- [ADR-0225](./0225-the-tray-panel-is-a-glance-surface-assembled-from-modules): Glance. On the phone it shows only on the rich welcome (§12). Since the 2026-12-16 amendment the desktop's rich welcome is a Glance surface too. Amended.
+- [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds): module manifests (§14). The 2026-12-16 amendment adds two UI-manifest contributions, `welcomeNotices` and `welcomeStarters`.
+- [ADR-0165](./0165-ambient-cost-visibility-and-the-optimization-loop): spend stays opt-in on the rich overview.
 - [ADR-0144](./0144-workspace-as-the-unit-of-work): the sidebar shows the current workspace, and the rail switches it.
 
 **Evidence:** a 2026-12-12 design session on the default interface, which ended with a clickable prototype of each open choice. Code facts below were read on `dev` at `e1187dbdce`.
@@ -127,6 +129,8 @@ Top to bottom:
 
 The minimal/rich switch stays and shows the current mode as a two-state control (it used to name the other mode). Minimal is the default. Rich adds the date, a larger greeting and the usage overview. The "Continue" list is removed in both modes.
 
+**Amended 2026-12-16:** Rich replaces the usage overview with a summary line and a Glance overview (A3), modules can add starter suggestions (A4), and the rich welcome gains one plugin point (A5).
+
 ### 7. The welcome's choices belong to the conversation it starts
 
 Every choice on the welcome applies to the conversation it will create. A changed control offers **设为默认 / Set as default**, which is the only way the welcome writes a default.
@@ -136,6 +140,8 @@ The branch chosen in the context bar is checked out when the first message is se
 ### 8. A missing model is said on the welcome
 
 When no model can be reached (the gap `deriveSetupGaps` already detects), the welcome shows an inline card, "还没有连接模型" (No model connected yet), with a Connect model action, and the send button is disabled. This applies to everyone, not only to people who skipped onboarding. The finish-setup bar drops this gap and keeps the others. The runtime gate, which replaces the welcome when a paired Host is unreachable, is unchanged.
+
+**Amended 2026-12-16:** the card becomes a strip on the composer fed by a notice queue (A1), or the starter row on a first run (A2), and the model chip stops naming a model it cannot reach.
 
 ### 9. The title bar and the status bar
 
@@ -191,3 +197,69 @@ The insides of the phone's Workflows, Discover and Me tabs (Me lists 63 entries)
 - **Shared code.** The desktop sidebar, the phone drawer and the `/conversations` manager share `conversation-list-model.ts`. The live band is added to the list model once and drawn by both lists. The manager page keeps its flat list.
 - **E2E.** Specs that relied on auto-resume or on the sidebar's navigation rows need updating.
 - **Phasing.** The phases are in `docs/plans/2026-12-12-home-and-shell.md`.
+
+## Amendment — 2026-12-16: the welcome's notice, the rich overview and its extension points
+
+**Evidence:** a review of the shipped welcome on 2026-12-16, with a clickable prototype of four notice placements and two rich layouts. Code facts below were read on `dev` at `c945a28799`.
+
+### Why
+
+- **The missing-model card did not belong.** §8 shipped as a `GuideCallout` card in `EmptyChatState`'s `noticeSlot`, between the greeting and the composer (`components/onboarding/welcome-no-model-card.tsx`). It was the only tinted block on a neutral page, wider than the composer and drawn in another visual language, and it pushed the composer about 180px down. The model chip under it still named a model while none could be reached, and the disabled send gave no reason. The card offered one "Connect model" and did not say that there are three ways to connect: subscription sign-in, an API key, or a model running locally.
+- **Rich was thin.** It added a bloom, a larger greeting with the date, and `WelcomeStats`: tiles and a heatmap of past usage. None of it says what needs attention now. The modules that do (what is running or waiting, today's scheduled tasks, recent conversations, quota) already exist as Glance modules (ADR-0225) and render on the tray panel and on the phone's rich welcome, but not on the desktop's.
+- **The welcome could not be extended.** `plugin-points.ts` declares no `welcome.*` point. `headerExtraSlot`, `noticeSlot`, `quickActionsSlot`, `statsSlot` and `executionControlsSlot` on `EmptyChatState` are host props, and a module's UI manifest can only fill canonical points, so neither plugins nor modules reach the greeting, the notice, the starters or the rich band. Two things do reach the welcome: the `chat.input.*` slots, because the welcome composer is the real `Composer`, and, on the phone, plugin Glance modules, because the phone's rich welcome renders `MobileGlanceHome`.
+
+### A1. A notice sits on the composer
+
+The welcome shows at most one notice, and it is part of the composer: a one-line strip inside the composer's border, above the context bar. It names the problem, says what still works, and carries one action. When the notice clears, the strip collapses and nothing else moves. A conversation's own composer keeps its existing warnings.
+
+Notices come from a queue that the welcome owns. A source is a component that renders nothing and reports, as data, the notice it has right now (`useWelcomeNotice`), under an id and a static priority. The shells mount the built-in sources, and a manifest module contributes its own in its UI manifest (`welcomeNotices`, ADR-0250 §14), while the welcome is on screen. The welcome takes the active notice with the highest priority and draws it itself, so every notice looks the same. A notice may hold the send (`blocksSend`): the send button stays disabled with the notice's reason as its tooltip, and the box stays writable. Plugins cannot contribute notices, because a notice can hold the user's send.
+
+A notice is only for a condition that stops or degrades the next send from this composer. Two built-in sources ship:
+
+- **No model can be reached** (from the setup status, highest priority, holds the send). Its action offers the three ways to connect; each opens the setup flow at the model step with that way chosen.
+- **The selected model's account is out of quota** (from the subscription quota readings, does not hold the send). It says when the window resets and offers to pick another model. It applies only where the composer's route can be matched to a quota reading, which `build-quota.ts` keys by `${provider}:${providerAccountId}`.
+
+An unreachable paired Host keeps the runtime gate that replaces the welcome (§8). An available update keeps the update center, and the other setup gaps keep the finish-setup bar: none of them is about this send.
+
+### A2. A missing model on a first run
+
+On a first run, meaning the setup flow has never reached a first real output on this device (`OnboardingProgress.completedAt` is absent), the missing-model notice takes the starter row instead of the strip: the row shows the three ways to connect as three small cards, since no starter can be sent without a model. After a first run the strip (A1) is used. Either way the model chip reads 未连接模型 / No model connected, dashed with a key, and opens the three ways instead of a model list, and the disabled send explains itself on hover. `WelcomeNoModelCard` and the `noticeSlot` prop are deleted.
+
+### A3. The rich welcome shows a Glance overview
+
+Minimal stays the default launcher, unchanged. Rich becomes the opt-in overview:
+
+- **A summary after the date**, such as "2 things need you · 1 task running", from the `fleet` slice's counts (awaiting plus failed; working plus running workflows). Each part scrolls to the fleet card when that card is on screen; otherwise the line is plain text. With nothing to report there is no summary.
+- **The Glance modules below the starters**, in a grid that reflows with the pane's width, from the snapshot the main window already builds for the tray (`useGlanceSources`, platform `desktop`). The layout is its own setting, `AppSettings.welcomeGlanceLayout` (`GlanceHomeSettings`), versioned like the tray's and the phone's and able to copy either. A **Customize** button opens the same `GlanceLayoutEditor` and presets. By default `fleet`, `recents`, `agenda`, `quota` and `usage` show; `activity` and `pet` are available but hidden; `quick` is not offered on the welcome, whose composer and rail already are the quick actions.
+- **Plugin modules**, declared through `manifest.glanceModules[]` or `ctx.glance.register()`, are listed in the editor and show once the user turns them on, as on the tray and the phone (ADR-0225: new entries are opt-in). The host draws them with its own components.
+- **Quiet modules stay off.** A module with nothing to say right now is not drawn (`speaksOnHome`, moved from the phone into `lib/glance/` and shared). A new device sees a **Get started** module instead (`start`, a new built-in Glance module): connect a model, open a project folder, @ an Agent in a group chat, create a scheduled task. Each item is checked against live state, and the module goes away when every item is done or the user hides it.
+
+`WelcomeStats`, `lib/chat/welcome-stats-prefs.ts` and `AppSettings.welcomeStats` are deleted: the `usage` module carries the numbers, with spend still opt-in (ADR-0165 §2), and `activity` carries the heatmap. The phone's rich welcome already is a Glance surface; it gains only the shared quiet rule and the `start` module.
+
+This is not the dashboard home rejected above. The home is still the minimal launcher by default, and the overview is the modules the tray and the phone already show, not another surface to keep consistent.
+
+### A4. Modules can add starter suggestions
+
+The starter row keeps its precedence: a group chat's @-examples, else the chosen character's examples, else the suggestions for the workspace's context. Modules can add to those suggestions. A manifest module lists them in its UI manifest (`welcomeStarters`): an id, a Lucide icon name, full i18n keys for the title and the prompt, the context it fits (`workspace`, `general` or `any`) and an order. The built-in coding and general sets stay the welcome's own, ordered 10 to 40, and a contribution may sort between them. The row shows the first four for the context and puts the rest behind a More suggestions chip. A click still fills the composer and never sends (§6). Plugin starters are not part of this amendment.
+
+### A5. One plugin point on the rich welcome
+
+A canonical UI point, `welcome.section` (form factor `block`), is mounted at the end of the rich welcome, below the overview, on every shell. Plugins, and modules through `slots`, can draw a full-width section there. The minimal welcome gets no new point: the composer's `chat.input.*` slots and the starter row stay its only extension surfaces, so nothing competes with the box. The greeting and the notice strip have no points.
+
+### Considered options
+
+- **Only the model chip carries the missing model.** Rejected: a first-time user may never read the toolbar, and nothing says why the send is held.
+- **A status pill under the greeting.** Rejected: it sits farthest from the send it explains, and it wraps in a split pane.
+- **A two-column rich welcome** with a sticky column of Glance modules. Rejected: the composer leaves the centre, switching modes moves it further, and a split pane cannot hold two columns.
+- **Keep `WelcomeStats` next to the overview.** Rejected: two readouts of the same usage.
+- **Plugin notices.** Rejected: a plugin could hold the user's send.
+- **`welcome.*` points on the greeting or on the minimal welcome.** Rejected: the minimal welcome's job is the composer.
+
+### Consequences
+
+- **`packages/plugin-contract` changes:** the `start` module id, `GlanceHomeSettings` and `AppSettings.welcomeGlanceLayout`, the removal of `welcomeStats` and its prefs, and the `welcome.section` point. The authoring-kit pin is invalidated and rebuilt after merge.
+- **The module kernel gains two UI-manifest contributions,** `welcomeNotices` and `welcomeStarters`, with their generated registries, `MODULES.md` and the module gates.
+- **The onboarding route** accepts the chosen way to connect, so each of the three ways opens the model step on that choice.
+- **The quota notice depends on matching a route to a reading.** If the composer's route cannot be matched to a quota reading, that source does not ship and the plan returns to this decision.
+- **Tests and E2E** that rely on `welcome-no-model` or `WelcomeStats` change with them.
+- **Phasing** is in `docs/plans/2026-12-16-welcome-notice-overview-extensions.md`.

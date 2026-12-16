@@ -179,3 +179,12 @@ Phase 4 settled five points the sections above left open or got wrong:
 - **Visibility** arrives through a new canonical hook, `onGlanceVisibilityChange` (`{ moduleId, visible }`), the twin of the callback: delivered only to the module's own plugin, once with the current state when the plugin starts listening or the module is declared, then on every flip. It is reconciled from the registry in one place (`lib/plugin/messaging/glance-visibility-hook-source.ts`), so a Python plugin, whose hooks register after its manifest modules, still hears the first state.
 - The SDK's `cognia.glance` builds manifest entries and checks published data in tests; the host's own `cognia` module, which a plugin runs against, carries only `ctx`, so plugins publish plain dicts.
 - References: `plugins/cognia-glance-example` (TypeScript, opt-in) and the module in `plugins/cognia-python-demo`; `cognia plugin new --kind glance` scaffolds one.
+
+## Amendment (2026-12-16): the desktop's rich welcome is a Glance surface
+
+[ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place)'s 2026-12-16 amendment (A3) draws Glance modules on the desktop's rich welcome, from the snapshot the main window already builds.
+
+- **Its own layout**, `AppSettings.welcomeGlanceLayout` (`GlanceHomeSettings`), beside `trayPanelLayout` and `mobileGlanceLayout`, versioned the same way and able to copy either. It is edited with the same `GlanceLayoutEditor` and presets. `quick` is not offered there.
+- **One quiet rule.** `speaksOnHome` moves from the phone into `lib/glance/`; the phone's home and the desktop welcome both skip a module with nothing to say. The tray panel and the Glance drawer still draw every visible module.
+- **A new built-in module, `start`**, lists first steps on a new device and leaves when they are done. Every surface offers it; only the two welcomes show it by default.
+- **Plugin modules** stay opt-in there as everywhere: they appear in the editor and show once turned on.

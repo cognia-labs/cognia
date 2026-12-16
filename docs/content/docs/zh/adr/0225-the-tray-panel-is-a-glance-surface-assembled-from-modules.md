@@ -179,3 +179,12 @@ description: "托盘快捷面板升级为迷你控制中心：一列已注册的
 - **可见性**通过新的规范钩子 `onGlanceVisibilityChange`（`{ moduleId, visible }`）送达，它是回调的孪生：只发给模块所属的插件；插件开始监听或模块被声明时先给一次当前状态，之后每次翻转再通知。它在一处依据注册表对账（`lib/plugin/messaging/glance-visibility-hook-source.ts`），所以钩子晚于清单模块注册的 Python 插件也能收到第一次状态。
 - SDK 的 `cognia.glance` 用于生成清单条目并在测试中检查发布的数据；插件实际运行时使用的是宿主自己的 `cognia` 模块，它只提供 `ctx`，所以插件发布的是普通字典。
 - 参考实现：`plugins/cognia-glance-example`（TypeScript，需手动开启）和 `plugins/cognia-python-demo` 中的模块；`cognia plugin new --kind glance` 可生成一个骨架。
+
+## 修订（2026-12-16）：桌面丰富模式的欢迎页是 Glance 界面
+
+[ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place) 的 2026-12-16 修订（A3）在桌面丰富模式的欢迎页上绘制 Glance 模块，数据来自主窗口已经构建的快照。
+
+- **独立的布局** `AppSettings.welcomeGlanceLayout`（`GlanceHomeSettings`），与 `trayPanelLayout`、`mobileGlanceLayout` 并列，版本方式相同，可以从任一方复制。用同一个 `GlanceLayoutEditor` 和预设编辑。那里不提供 `quick`。
+- **统一的隐藏规则。** `speaksOnHome` 从手机移到 `lib/glance/`；手机首页和桌面欢迎页都跳过没有内容可说的模块。托盘面板和 Glance 抽屉仍绘制所有可见模块。
+- **新增内置模块 `start`**，在新设备上列出上手步骤，完成后消失。所有界面都可以添加它，只有两个欢迎页默认显示。
+- **插件模块**在那里和其它地方一样需要手动开启：出现在编辑器里，打开后才显示。
