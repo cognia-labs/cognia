@@ -60,6 +60,17 @@
 - **删除：** `WelcomeNoModelCard`、`components/mobile/chat/welcome-model-notice.tsx` 及其测试和文案。
 - **测试：** 队列排序与拦截、提示条、芯片、首次运行切换、两个外壳的挂载、路由 focus 解析。
 
+**W1 实际落地（e8d21b5977）与上面的出入：**
+
+- `components/mobile/chat/welcome-model-notice.tsx` 没有删，改成转出 onboarding 的来源组件：app shell 只能经手机外壳碰到 onboarding（W0-2 的分层）。
+- 「是否首次运行」放在 `hooks/onboarding/use-setup-status.ts` 的 `useSetupCompleted`，来源组件不直接读设置 store（G7 设置 store 引用数不涨）。
+- `lib/chat` 属于 kernel，模块可以直接引用，所以 `module-ownership.json` 只把 `hooks/chat/use-welcome-notice.ts` 列为 `api`。
+- 接法参数是 `?focus=model&way=subscription|key|local`；密钥和本机两种直接打开填密钥面板（本机预选 Ollama 并填好地址），订阅打开选择页。
+- 浏览器（独立模式）只给密钥和本机两种接法；卡片列数跟接法数走。
+- 提示条在窄宽度只留标题（说明在手机宽度隐藏、中等宽度省略），出现和收起按高度动画，减少动态效果时直接切换；对话里的输入框始终包一层，提示条消失时输入框不会重新挂载。
+- 未发布的 `.changeset/welcome-no-model-card.md` 并入 `welcome-model-notice.md`，免得更新日志写一张已经不存在的卡片。
+- 验证：相关 23 个测试文件 850 项里 845 项通过，失败的 5 项在 `composer.test.tsx`，换回 HEAD 的 `composer.tsx` 同样失败，来自其他会话未提交的附件改动；`audit:modules` 剩下的 G3 报错是其他会话的 squads → terminal 引用。浏览器在 1440 / 900 / 375 宽度看过首次运行卡片、提示条、芯片菜单、发送按钮说明和两种接法的跳转。
+
 ### W2 额度提示（A1 第二个来源，取决于 W0-1）
 
 - 把 `header-account-switcher.tsx` 里的实际账户计算抽成共用 hook（W0-1），账户切换器改用它。
@@ -118,7 +129,7 @@
 | -------------------------------- | ------ | ---------- |
 | ADR-0270 / ADR-0225 修订、本计划 | 已审过 | af66c57e63 |
 | W0 核对                          | 已完成 | 本文       |
-| W1 提示队列与缺模型              | 未开始 | —          |
+| W1 提示队列与缺模型              | 已完成 | e8d21b5977 |
 | W2 额度提示                      | 未开始 | —          |
 | W3 起手建议贡献                  | 未开始 | —          |
 | W4 丰富模式速览                  | 未开始 | —          |
