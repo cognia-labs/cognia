@@ -133,6 +133,18 @@
 - 所有界面的编辑器都可添加；两个欢迎页默认显示；三项全部完成或被隐藏后不再出现。
 - 测试：每一项的判定、全部完成后消失、手机与桌面默认值。
 
+**W5 实际落地（7ca1a4e512）与上面的出入：**
+
+- **`start` 没有所属界面**（`owner: null`），不能按工作区限定，排在 `GLANCE_MODULE_IDS` 末尾。配对手机不从桌面取它（不在 `GLANCE_HOST_MODULES`），每台设备按自己的状态判断；远程请求白名单不变。
+- **做不到的一步不列出。** 打开文件夹只在本机能选文件夹（Tauri 或已配对主机提供 `fs_list_workspace_dir`）或已有带根目录的工作区时列出，网页版因此只有两步；定时任务只在调度器跑在本机时列出；群聊总是列出，没有群聊时入口改为「创建群聊」，打开设置 › 群聊。`useCanOpenFolder` 从 `workspace-picker-list.tsx` 移到 `hooks/workspace/use-can-open-folder.ts` 共用。
+- **定时任务只算用户自己的。** 浏览器里打开 `/scheduler` 后这一步立刻变成完成：调度器会种入系统维护任务（`createdBySource` 也是 `user`）和插件任务。`isUserScheduledTask` 排除 `isMaintenanceTask` 和 `createdBy.kind === "plugin"`。
+- **两个新请求。** `start-step` 走各自的执行器：桌面先把主窗口带到前面再执行（托盘与欢迎页共用 `desktop-requests.ts`），手机直接执行，失败时以 toast 报告；`hide-module` 由托盘、欢迎页、手机各自的布局写入处理，隐藏后预设变为自定义。
+- **默认值。** 欢迎页 Balanced 把 `start`（expanded）放在第一位，手机 Balanced 放 `start`（standard）第一位；其他预设和已保存的布局补上隐藏的 `start`，老用户在编辑器里添加或重新应用 Balanced 才会看到。全部完成后在首页界面安静（`speaksOnHome`）；托盘和抽屉画出每个可见模块，显示「全部完成」和隐藏按钮。
+- **样式。** 展开尺寸的步骤格子不加边框（与 Quick actions 去底板一致），网格用 `auto-fit minmax(12rem,1fr)`，两步时不留空列。英文第二步标题改为 "Talk in a group chat"，390 宽不截断。
+- **顺带修正**手机定时任务页：暂存的草稿与任务默认值合并（默认值在下），和桌面一致，空草稿不再丢掉默认值。
+- **子系统文档** `subsystems/tray-panel` 中英文加「上手」一节（步骤表、省略规则、出现位置、隐藏与请求）和代码位置。
+- 验证：相关 Jest 71 个套件 2063 项通过，唯一失败仍是 W4 之前就有的 `tray-panel-settings.test.tsx` 默认宽度用例；手机定时任务页 15 项通过。tsc（只剩其他会话 logging 的错误）、eslint、prettier、`lint:i18n`、`i18n:build:check`、`lint:claude-md`、`audit:colocated-tests` 通过；`audit:modules` 只剩其他会话的 squads → terminal G3。浏览器：1280 宽编辑器可添加「上手」，应用 Balanced 后排第一；网页版两步，「New task」打开创建对话框、取消后仍未完成，「Open group chat」打开带群聊范围的欢迎页，隐藏后预设变自定义；390 宽手机首页「上手」在 Quick actions 上方。
+
 ### W6 `welcome.section` 扩展点（A5）
 
 - `plugin-points.ts` 登记 `welcome.section`：`ui-slot`、`block`、`binding` 为 `components/chat/empty-state.tsx`、文档与 `requiredTests`。
@@ -165,6 +177,6 @@
 | W2 额度提示                      | 已完成 | 5b6e5429a7 |
 | W3 起手建议贡献                  | 已完成 | 29f25358d8 |
 | W4 丰富模式速览                  | 已完成 | d3c7a8d07b |
-| W5 「上手」模块                  | 未开始 | —          |
+| W5 「上手」模块                  | 已完成 | 7ca1a4e512 |
 | W6 `welcome.section`             | 未开始 | —          |
 | W7 验收                          | 未开始 | —          |
