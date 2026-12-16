@@ -94,16 +94,12 @@ describe("ChatPaneGroup", () => {
     expect(paneRenders.at(-1)?.heroRouting).toBe(false)
   })
 
-  it("relays the welcome's missing-model notice and send hold to every pane (ADR-0270 §8)", () => {
+  it("has every pane draw the welcome's notice (ADR-0270 amendment A1)", () => {
     // An empty conversation in either half of a split is the welcome too.
     chatState.splitSessionId = "b"
-    const welcomeNotice = <div>No model connected yet</div>
-    render(<ChatPaneGroup {...makeProps({ welcomeNotice, welcomeSendBlocked: true })} />)
+    render(<ChatPaneGroup {...makeProps()} />)
     expect(paneRenders).toHaveLength(2)
-    for (const pane of paneRenders) {
-      expect(pane.welcomeNotice).toBe(welcomeNotice)
-      expect(pane.welcomeSendBlocked).toBe(true)
-    }
+    for (const pane of paneRenders) expect(pane.welcomeNotices).toBe(true)
   })
 
   it("relays the shell's rows for the welcome composer's More menu", () => {

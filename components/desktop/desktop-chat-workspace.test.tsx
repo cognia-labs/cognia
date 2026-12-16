@@ -280,13 +280,10 @@ jest.mock("@/lib/db/session-state", () => ({
   markSessionRead: jest.fn().mockResolvedValue(undefined),
 }))
 
-// Whether any model is reachable (ADR-0270 §8): `null` is "cannot say yet".
-let mockLiveModelAccess: boolean | null = true
-jest.mock("@/hooks/onboarding/use-setup-status", () => ({
-  ...jest.requireActual<typeof import("@/hooks/onboarding/use-setup-status")>(
-    "@/hooks/onboarding/use-setup-status"
-  ),
-  useLiveModelAccess: () => mockLiveModelAccess,
+// The missing-model notice source has its own suite; here only that the
+// workspace mounts it for its panes' welcome (ADR-0270 amendment A1).
+jest.mock("@/components/onboarding/welcome-model-notice-source", () => ({
+  WelcomeModelNoticeSource: () => <span data-testid="welcome-model-notice-source" />,
 }))
 
 // How a draft's branch is applied is the hook's suite; here only what the
@@ -354,7 +351,6 @@ jest.mock("@/components/chat/tool-approval-dialog", () => ({
 
 import { requestComposerMention } from "@/lib/chat/composer-mention-request"
 import { DesktopChatWorkspace } from "./desktop-chat-workspace"
-import { WelcomeNoModelCard } from "@/components/onboarding/welcome-no-model-card"
 import { ImNotifyControl } from "@/components/chat/composer/im-notify-control"
 import type { ComposerMoreItem } from "@/components/chat/composer/bottom-toolbar"
 import { ContextBar } from "@/components/chat/composer/context-bar"
@@ -410,7 +406,6 @@ beforeEach(() => {
   sessionSlicesRef.current = {}
   branchWholeConversation.mockClear()
   paneGroupPropsLog.length = 0
-  mockLiveModelAccess = true
   mockPrepareDraftCheckout
     .mockReset()
     .mockImplementation(async (draft: { checkoutBranch?: string }) => {
@@ -518,25 +513,14 @@ test.each([
   expect(paneGroupPropsLog.at(-1)?.welcomeRoomTeamId).toBe(id)
 })
 
-describe("the welcome with no model reachable (ADR-0270 §8)", () => {
-  test("shows the missing-model card and holds the send", () => {
-    mockLiveModelAccess = false
+describe("the welcome's missing-model notice (ADR-0270 §8, amendment A1)", () => {
+  test("mounts the notice source beside the panes, which read it from the queue", () => {
     render(<DesktopChatWorkspace />)
+    expect(screen.getByTestId("welcome-model-notice-source")).toBeInTheDocument()
+    // The notice reaches the panes through the welcome's queue, not props.
     const props = paneGroupPropsLog.at(-1)
-    const notice = props?.welcomeNotice
-    expect(isValidElement(notice) && notice.type).toBe(WelcomeNoModelCard)
-    expect(props?.welcomeSendBlocked).toBe(true)
-  })
-
-  test.each([
-    ["a model is reachable", true],
-    ["the answer is not known yet", null],
-  ])("shows no card and leaves the send alone while %s", (_label, access) => {
-    mockLiveModelAccess = access
-    render(<DesktopChatWorkspace />)
-    const props = paneGroupPropsLog.at(-1)
-    expect(props?.welcomeNotice).toBeUndefined()
-    expect(props?.welcomeSendBlocked).toBe(false)
+    expect(props).not.toHaveProperty("welcomeNotice")
+    expect(props).not.toHaveProperty("welcomeSendBlocked")
   })
 })
 

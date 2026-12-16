@@ -1,0 +1,59 @@
+"use client"
+
+/**
+ * Reporting to and reading from the welcome's notice queue (ADR-0270,
+ * amendment A1).
+ *
+ * A source is a component that renders nothing. A built-in source names its
+ * own id and priority (`useReportWelcomeNotice`); a module's source, mounted
+ * by the welcome from its UI manifest (`welcomeNotices`), gets them from the
+ * scope the welcome wraps it in and calls `useWelcomeNotice`. Either way the
+ * report is withdrawn when the source unmounts.
+ *
+ * Memoize the notice you report: a new object on every render replaces the
+ * queue entry on every render.
+ */
+
+import { createContext, useContext, useEffect, useId } from "react"
+
+import {
+  pickWelcomeNotice,
+  type WelcomeNotice,
+  type WelcomeNoticeSourceKey,
+} from "@/lib/chat/welcome-notice"
+import { useWelcomeNoticeStore } from "@/stores/chat/welcome-notice-store"
+
+/** A built-in source's report, under its own id and priority. */
+export function useReportWelcomeNotice(
+  source: WelcomeNoticeSourceKey,
+  notice: WelcomeNotice | null
+): void {
+  const report = useWelcomeNoticeStore((s) => s.report)
+  const instance = useId()
+  const { id, priority } = source
+  useEffect(() => {
+    report({ id, priority }, instance, notice)
+  }, [report, id, priority, instance, notice])
+  useEffect(() => () => report({ id, priority }, instance, null), [report, id, priority, instance])
+}
+
+/** The id and priority the welcome gives a module's notice source. */
+export const WelcomeNoticeSourceScope = createContext<WelcomeNoticeSourceKey | null>(null)
+
+/**
+ * A module source's report. Must render inside the welcome's
+ * `WelcomeNoticeSourceScope`, which is how the source gets the id and the
+ * priority its manifest declared.
+ */
+export function useWelcomeNotice(notice: WelcomeNotice | null): void {
+  const scope = useContext(WelcomeNoticeSourceScope)
+  if (!scope) {
+    throw new Error("useWelcomeNotice must run inside a welcome notice source scope")
+  }
+  useReportWelcomeNotice(scope, notice)
+}
+
+/** The notice the welcome draws right now, or `null`. */
+export function useCurrentWelcomeNotice(): WelcomeNotice | null {
+  return useWelcomeNoticeStore((s) => pickWelcomeNotice(Object.values(s.entries))?.notice ?? null)
+}

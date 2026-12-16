@@ -97,6 +97,26 @@ export function groupOnboardingProviders(
   })).filter((group) => group.options.length > 0)
 }
 
+/** The local server the "run a model on this machine" way opens on. */
+const PREFERRED_LOCAL_PROVIDER = "ollama"
+
+/**
+ * Which provider the key panel opens on when the user chose to connect a model
+ * running on this machine: Ollama when the catalog has it (the most common
+ * local server), else the first local entry in display order. `undefined` only
+ * if the catalog has no local provider at all.
+ */
+export function defaultLocalProviderId(
+  options: readonly OnboardingProviderOption[] = listOnboardingProviders()
+): string | undefined {
+  const local = groupOnboardingProviders(options).find((group) => group.category === "local")
+  if (!local) return undefined
+  return (
+    local.options.find((option) => option.id === PREFERRED_LOCAL_PROVIDER)?.id ??
+    local.options[0]?.id
+  )
+}
+
 /** What the form starts with for a provider — the local default, or blank. */
 export function initialProviderDraft(option: OnboardingProviderOption): {
   apiKey: string

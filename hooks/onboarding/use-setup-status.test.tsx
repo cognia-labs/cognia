@@ -36,7 +36,14 @@ jest.mock("@/stores/settings/settings-store", () => ({
     selector(settingsStoreState),
 }))
 
-import { useBuiltInModelAccess, useLiveModelAccess, useSetupStatus } from "./use-setup-status"
+import { renderHook } from "@testing-library/react"
+
+import {
+  useBuiltInModelAccess,
+  useLiveModelAccess,
+  useSetupCompleted,
+  useSetupStatus,
+} from "./use-setup-status"
 
 function Probe() {
   const status = useSetupStatus()
@@ -124,5 +131,29 @@ describe("useSetupStatus", () => {
     sessions.count = undefined
     render(<Probe />)
     expect(read()).toMatchObject({ gaps: [] })
+  })
+})
+
+describe("useSetupCompleted", () => {
+  it("is true once setup has run to its end", () => {
+    settingsStoreState.settings = {
+      id: "singleton",
+      onboardingProgress: {
+        version: ONBOARDING_STATE_VERSION,
+        path: "completed",
+        completedAt: "2026-09-01T00:00:00.000Z",
+      },
+    }
+    expect(renderHook(() => useSetupCompleted()).result.current).toBe(true)
+  })
+
+  it("is false for a skipped setup, and before any setup at all", () => {
+    settingsStoreState.settings = {
+      id: "singleton",
+      onboardingProgress: skipped("runtime_skipped"),
+    }
+    expect(renderHook(() => useSetupCompleted()).result.current).toBe(false)
+    settingsStoreState.settings = { id: "singleton" }
+    expect(renderHook(() => useSetupCompleted()).result.current).toBe(false)
   })
 })

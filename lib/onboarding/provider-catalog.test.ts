@@ -1,4 +1,5 @@
 import {
+  defaultLocalProviderId,
   groupOnboardingProviders,
   initialProviderDraft,
   listOnboardingProviders,
@@ -78,5 +79,24 @@ describe("initialProviderDraft", () => {
   it("starts blank for a cloud provider that supplies its own host", () => {
     const anthropic = onboardingProviderOption("anthropic")!
     expect(initialProviderDraft(anthropic).apiKey).toBe("")
+  })
+})
+
+describe("defaultLocalProviderId", () => {
+  it("opens the local way on Ollama", () => {
+    expect(defaultLocalProviderId()).toBe("ollama")
+  })
+
+  it("falls back to the first local provider in display order without Ollama", () => {
+    const options = listOnboardingProviders().filter((option) => option.id !== "ollama")
+    const firstLocal = groupOnboardingProviders(options).find((g) => g.category === "local")
+      ?.options[0]?.id
+    expect(firstLocal).toBeDefined()
+    expect(defaultLocalProviderId(options)).toBe(firstLocal)
+  })
+
+  it("is undefined for a catalog with no local provider", () => {
+    const options = listOnboardingProviders().filter((option) => !option.isLocal)
+    expect(defaultLocalProviderId(options)).toBeUndefined()
   })
 })

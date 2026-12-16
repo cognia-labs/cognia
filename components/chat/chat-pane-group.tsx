@@ -81,10 +81,6 @@ export interface ChatPaneGroupProps {
   welcomeContextBarSlot?: ReactNode
   /** See `ChatView`'s `welcomeComposerMore`. */
   welcomeComposerMore?: readonly ComposerMoreItem[]
-  /** See `ChatView`'s `welcomeNotice`. */
-  welcomeNotice?: ReactNode
-  /** See `ChatView`'s `welcomeSendBlocked`. */
-  welcomeSendBlocked?: boolean
   /** See `ChatView`'s `welcomeRoomTeamId`. */
   welcomeRoomTeamId?: string
   composerRef?: Ref<ComposerHandle>
@@ -127,8 +123,6 @@ export function ChatPaneGroup({
   newChatExecutionControls,
   welcomeContextBarSlot,
   welcomeComposerMore,
-  welcomeNotice,
-  welcomeSendBlocked,
   welcomeRoomTeamId,
   composerRef,
   composerDisabled,
@@ -214,8 +208,9 @@ export function ChatPaneGroup({
         newChatExecutionControls={newChatExecutionControls}
         welcomeContextBarSlot={welcomeContextBarSlot}
         welcomeComposerMore={welcomeComposerMore}
-        welcomeNotice={welcomeNotice}
-        welcomeSendBlocked={welcomeSendBlocked}
+        // The desktop's main chat draws the welcome's notice in every pane
+        // (ADR-0270 amendment A1).
+        welcomeNotices
         welcomeRoomTeamId={welcomeRoomTeamId}
         onSplitView={onSplitView}
         onExitSplit={onExitSplit}

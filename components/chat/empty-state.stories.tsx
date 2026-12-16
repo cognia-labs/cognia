@@ -50,9 +50,8 @@ function ExecutionControlsFixture() {
 function NoticeFixture() {
   const t = useTranslations("onboarding.welcomeModel")
   return (
-    <div className="rounded-lg border border-dashed p-3 text-sm">
-      <p className="font-medium">{t("title")}</p>
-      <p className="text-muted-foreground">{t("description")}</p>
+    <div className="rounded-lg border border-dashed p-3 text-center text-sm">
+      <p className="font-medium">{t("firstRunTitle")}</p>
     </div>
   )
 }
@@ -103,12 +102,12 @@ export const GroupChat: Story = {
   parameters: { layout: "fullscreen" },
 }
 
-/** The missing-model notice above the composer (ADR-0270 §8). */
-export const NoModel: Story = {
+/** A missing model on a first run takes the starter row (ADR-0270 amendment A2). */
+export const NoModelFirstRun: Story = {
   args: {
     aiSamples: [],
     composerSlot: <ComposerFixture />,
-    noticeSlot: <NoticeFixture />,
+    startersNoticeSlot: <NoticeFixture />,
   },
   parameters: { layout: "fullscreen" },
 }

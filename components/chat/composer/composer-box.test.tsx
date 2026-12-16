@@ -335,6 +335,48 @@ describe("ComposerBox — send button", () => {
     expect(screen.getByTestId("composer-review-drafts")).toBeDisabled()
   })
 
+  // ADR-0270 amendment A1: a welcome notice holds the send and says why.
+  it("holds the send with its reason when a welcome notice holds it", async () => {
+    const submit = jest.fn()
+    render(
+      <ComposerBox
+        {...props({
+          submit,
+          sendButton: { mode: "send", disabled: true, variant: "default", followUp: null },
+          sendBlockedReason: "Connect a model to send",
+        })}
+      />
+    )
+    const send = screen.getByTestId("composer-send")
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleName("ariaSend")
+    expect(send).toHaveAccessibleDescription("Connect a model to send")
+    // A disabled button fires no pointer events, so the wrapper takes focus
+    // and opens the tooltip.
+    const held = screen.getByTestId("composer-send-held")
+    expect(held).toHaveAttribute("tabindex", "0")
+    await userEvent.setup().hover(held)
+    expect((await screen.findAllByText("Connect a model to send")).length).toBeGreaterThan(1)
+    send.click()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it("never holds a running turn's Stop for a welcome notice", () => {
+    const onStop = jest.fn()
+    render(
+      <ComposerBox
+        {...props({
+          onStop,
+          sendButton: { mode: "stop", disabled: false, variant: "default", followUp: null },
+          sendBlockedReason: "Connect a model to send",
+        })}
+      />
+    )
+    expect(screen.queryByTestId("composer-send-held")).toBeNull()
+    screen.getByLabelText("ariaStop").click()
+    expect(onStop).toHaveBeenCalled()
+  })
+
   it("stops instead of sending while a turn is running", () => {
     const submit = jest.fn()
     const onStop = jest.fn()

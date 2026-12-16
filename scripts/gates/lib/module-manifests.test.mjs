@@ -164,6 +164,51 @@ test("a settings section names its group, a catalog icon, full keys and a lazy l
     )
 })
 
+test("a welcome notice source is a kebab id, a module-range priority and a lazy load", () => {
+  const notice = { id: "review-waiting", priority: 40, load: lazy("./notice") }
+  assert.deepEqual(validateUiManifest({ id: "delivery", welcomeNotices: [notice] }, "delivery"), [])
+  assert.deepEqual(
+    validateUiManifest(
+      { id: "delivery", welcomeNotices: [{ ...notice, priority: 899 }] },
+      "delivery"
+    ),
+    []
+  )
+  const errors = validateUiManifest(
+    {
+      id: "delivery",
+      welcomeNotices: [
+        { ...notice, id: "Review", priority: 900, load: "./notice", tone: "warning" },
+        { ...notice, priority: 0 },
+        { ...notice, priority: 1.5 },
+        notice,
+        "notice",
+      ],
+    },
+    "delivery"
+  )
+  for (const expected of [
+    "welcomeNotices[0].id is lower-case kebab",
+    "welcomeNotices[0].priority is an integer from 1 to 899",
+    "welcomeNotices[0].load is a lazy entry",
+    "welcomeNotices[1].priority is an integer from 1 to 899",
+    "welcomeNotices[2].priority is an integer from 1 to 899",
+    'welcomeNotices[3].id "review-waiting" is listed twice',
+    "welcomeNotices[4] is not an object",
+  ])
+    assert.ok(
+      errors.some((e) => e.startsWith(expected)),
+      `${expected} in ${errors}`
+    )
+  assert.ok(
+    errors.some((e) => e.includes("tone")),
+    `unknown field reported in ${errors}`
+  )
+  assert.deepEqual(validateUiManifest({ id: "delivery", welcomeNotices: { notice } }, "delivery"), [
+    "welcomeNotices is a list of notice sources",
+  ])
+})
+
 test("renderRegistries imports every manifest in id order and lists it", () => {
   const files = renderRegistries({
     host: [

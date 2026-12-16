@@ -15,6 +15,7 @@ import {
   connectSubscriptionAccount,
   saveBuiltInProviderKey,
 } from "@/lib/onboarding/connect-provider"
+import type { OnboardingConnectWay } from "@/lib/onboarding/route"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { loggers } from "@cognia/logging"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -28,6 +29,13 @@ const DEFAULT_PROVIDER = "anthropic"
 interface ExpressSignInProps {
   /** Fired once a credential is in and persisted. */
   onConnected?: () => void
+  /**
+   * The way to connect the user already chose on the welcome's missing-model
+   * notice (ADR-0270 amendment A1). Any choice opens the full sign-in step on
+   * it: the collapsed form offers only the shell's single most likely option,
+   * which is not necessarily the one the user asked for.
+   */
+  initialWay?: OnboardingConnectWay | null
 }
 
 /**
@@ -53,13 +61,13 @@ interface ExpressSignInProps {
  * dialogs, the 77-provider catalogue, the same readiness validation. A second
  * cut-down provider picker living here is exactly the drift this avoids.
  */
-export function ExpressSignIn({ onConnected }: ExpressSignInProps) {
+export function ExpressSignIn({ onConnected, initialWay }: ExpressSignInProps) {
   const t = useTranslations("onboarding")
   const setApiKey = useSettingsStore((s) => s.setApiKey)
   const setProviderConfig = useSettingsStore((s) => s.setProviderConfig)
   const setDefaultProvider = useSettingsStore((s) => s.setDefaultProvider)
 
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(() => Boolean(initialWay))
   const [dialogOpen, setDialogOpen] = useState(false)
   const [keyInput, setKeyInput] = useState("")
   const [busy, setBusy] = useState(false)
@@ -140,7 +148,11 @@ export function ExpressSignIn({ onConnected }: ExpressSignInProps) {
   if (expanded) {
     return (
       <div className="flex flex-col gap-3" data-testid="onboarding-express-sign-in-expanded">
-        <ProviderStep heading={false} onConnected={() => finish(t("provider.loggedInBadge"))} />
+        <ProviderStep
+          heading={false}
+          initialWay={initialWay}
+          onConnected={() => finish(t("provider.loggedInBadge"))}
+        />
         <Button
           variant="link"
           size="sm"

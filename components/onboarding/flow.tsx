@@ -42,7 +42,11 @@ import { queuePendingChatPrompt } from "@/lib/chat/pending-prompt"
 import { createOnboardingRequest } from "@/lib/onboarding/request"
 import { onboardingSkillRowId } from "@/lib/onboarding/skill"
 import { resolveOnboardingShell } from "@/lib/onboarding/shell"
-import { readOnboardingFocus } from "@/lib/onboarding/route"
+import {
+  connectWayOpensKeyPanel,
+  readOnboardingConnectWay,
+  readOnboardingFocus,
+} from "@/lib/onboarding/route"
 import { setMobileRuntimeMode, type MobileRuntimeMode } from "@/lib/runtime/standalone-mode"
 import { useClientLiveQuery } from "@/hooks/data"
 import { useHistoryImport } from "@/hooks/onboarding/use-history-import"
@@ -123,6 +127,9 @@ export function OnboardingFlow() {
   // holds the page the user came from.
   const searchParams = useSearchParams()
   const [focus] = useState(() => readOnboardingFocus(searchParams?.toString()))
+  // The way to connect chosen on the welcome's missing-model notice, which the
+  // sign-in step opens on (ADR-0270 amendment A1). Same read-once rule.
+  const [connectWay] = useState(() => readOnboardingConnectWay(searchParams?.toString()))
 
   // Whether this device arrived with model access, latched at the first
   // settled probe. See `useModelAccess` for why it is latched rather than
@@ -159,7 +166,11 @@ export function OnboardingFlow() {
   // row is: while the key panel is up it carries the step's primary button,
   // and a second Continue beside it would be two ways to leave one screen with
   // different meanings.
-  const [providerView, setProviderView] = useState<ProviderView>("chooser")
+  // A way that opens the key panel (see `ProviderStep`) puts the action row in
+  // the same state the panel would report.
+  const [providerView, setProviderView] = useState<ProviderView>(() =>
+    connectWayOpensKeyPanel(connectWay) ? "apiKey" : "chooser"
+  )
 
   const characters = useClientLiveQuery<Character[]>(() => listCharacters(), [], [])
   // Someone with chats on this device (a Settings re-run, or a long-time user
@@ -554,7 +565,7 @@ export function OnboardingFlow() {
                 {t("scan.pairedCta")}
               </Button>
             ) : (
-              <ExpressSignIn />
+              <ExpressSignIn initialWay={connectWay} />
             )
           }
         >
@@ -582,7 +593,9 @@ export function OnboardingFlow() {
         />
       )}
 
-      {currentStep === "provider" && <ProviderStep onViewChange={setProviderView} />}
+      {currentStep === "provider" && (
+        <ProviderStep initialWay={connectWay} onViewChange={setProviderView} />
+      )}
 
       {currentStep === "first-run" && firstRun}
     </StepShell>

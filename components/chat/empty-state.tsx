@@ -154,10 +154,12 @@ interface Props {
   /** New-chat execution controls shown beside the primary creation action. */
   executionControlsSlot?: ReactNode
   /**
-   * A notice drawn between the greeting and the composer — the missing-model
-   * card (ADR-0270 §8), right above the send it explains. Hidden when omitted.
+   * A notice that takes the starter row (ADR-0270 amendment A2): a missing
+   * model on a first run, drawn as the ways to connect, since no starter could
+   * be sent anyway. Replaces every chip while present. A notice on the strip
+   * is the composer's, not this component's.
    */
-  noticeSlot?: ReactNode
+  startersNoticeSlot?: ReactNode
   /**
    * A live composer, rendered directly under the greeting.
    *
@@ -273,7 +275,7 @@ export function EmptyChatState({
   quickActionsSlot,
   statsSlot,
   executionControlsSlot,
-  noticeSlot,
+  startersNoticeSlot,
   composerSlot,
   composerDock,
   welcomeStyle = "minimal",
@@ -512,12 +514,6 @@ export function EmptyChatState({
             ) : null}
           </motion.div>
 
-          {noticeSlot ? (
-            <motion.div className="w-full" variants={STAGGER_CHILD} data-testid="welcome-notice">
-              {noticeSlot}
-            </motion.div>
-          ) : null}
-
           {/* The primary affordance: the live composer (floored at ~4 lines —
             this surface's only job is that box), or the New chat button on
             surfaces that render no composer. */}
@@ -545,7 +541,11 @@ export function EmptyChatState({
             starters first, then the context's own (a group chat's
             @-examples or the character's), else the built-in set and the ✕
             that dismisses it. */}
-          {showChips ? (
+          {startersNoticeSlot ? (
+            <motion.div className="w-full" variants={STAGGER_CHILD} data-testid="welcome-notice">
+              {startersNoticeSlot}
+            </motion.div>
+          ) : showChips ? (
             <motion.div
               className="flex flex-wrap items-center justify-center gap-2"
               variants={STAGGER_CHILD}

@@ -748,36 +748,35 @@ describe("<EmptyChatState /> — hero composer", () => {
     expect(screen.queryByTestId("welcome-composer")).not.toBeInTheDocument()
   })
 
-  // ADR-0270 §8: the missing-model card sits right above the send it explains.
-  it("draws a notice between the greeting and the composer", () => {
+  // ADR-0270 amendment A2: on a first run the missing model takes the starter row.
+  it("draws a starter-row notice in place of the chips", () => {
     render(
       <EmptyChatState
         {...baseProps()}
         composerSlot={<div data-testid="hero-composer" />}
-        noticeSlot={<div data-testid="no-model-card" />}
+        startersNoticeSlot={<div data-testid="connect-ways" />}
       />
     )
     const notice = screen.getByTestId("welcome-notice")
-    expect(notice).toContainElement(screen.getByTestId("no-model-card"))
-    expect(screen.getByTestId("welcome-hero").compareDocumentPosition(notice)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING
-    )
-    expect(notice.compareDocumentPosition(screen.getByTestId("welcome-composer"))).toBe(
+    expect(notice).toContainElement(screen.getByTestId("connect-ways"))
+    expect(screen.queryByTestId("welcome-chips")).not.toBeInTheDocument()
+    expect(screen.getByTestId("welcome-composer").compareDocumentPosition(notice)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
   })
 
-  it("keeps the notice on a welcome with no composer of its own (an empty conversation)", () => {
+  it("keeps the starter-row notice on a welcome with no composer of its own", () => {
     render(
       <EmptyChatState
         {...baseProps()}
         hideCreateAction
-        noticeSlot={<div data-testid="no-model-card" />}
+        startersNoticeSlot={<div data-testid="connect-ways" />}
       />
     )
     expect(screen.getByTestId("welcome-notice")).toContainElement(
-      screen.getByTestId("no-model-card")
+      screen.getByTestId("connect-ways")
     )
+    expect(screen.queryByTestId("welcome-chips")).not.toBeInTheDocument()
   })
 
   it("draws no notice row when there is nothing to say", () => {

@@ -54,7 +54,7 @@ export const HOST_FIELDS = [
   "messages",
 ]
 /** Top-level fields of `UiModuleManifest`. */
-export const UI_FIELDS = ["id", "slots", "settingsSections", "effects"]
+export const UI_FIELDS = ["id", "slots", "settingsSections", "effects", "welcomeNotices"]
 /** Fields of `ModuleSlashCommand`. */
 export const SLASH_COMMAND_FIELDS = [
   "name",
@@ -101,6 +101,13 @@ export const MOBILE_SHORTCUT_FIELDS = ["after"]
 export const RUNTIME_FIELDS = ["name", "criticality", "boot", "adapters", "absent"]
 export const BRAIN_ADAPTER_FIELDS = ["module", "hosts"]
 export const EFFECT_FIELDS = ["name", "load"]
+export const WELCOME_NOTICE_FIELDS = ["id", "priority", "load"]
+/**
+ * The highest priority a module's welcome notice may declare. The built-in
+ * sources rank above it (`WELCOME_NOTICE_PRIORITY` in `lib/chat/welcome-notice.ts`),
+ * so a module can never hide a missing model behind its own notice.
+ */
+export const WELCOME_NOTICE_MODULE_MAX_PRIORITY = 899
 /** Fields of `ModulePortProvision`. */
 export const PORT_PROVISION_FIELDS = ["port", "load"]
 
@@ -610,6 +617,34 @@ function effectErrors(effects) {
   return errors
 }
 
+/** A UI manifest's `welcomeNotices` (ADR-0270 amendment A1). */
+function welcomeNoticeErrors(notices) {
+  if (!Array.isArray(notices)) return ["welcomeNotices is a list of notice sources"]
+  const errors = []
+  const ids = new Set()
+  notices.forEach((notice, index) => {
+    const at = `welcomeNotices[${index}]`
+    if (!notice || typeof notice !== "object" || Array.isArray(notice)) {
+      errors.push(`${at} is not an object`)
+      return
+    }
+    errors.push(...unknownFields(notice, WELCOME_NOTICE_FIELDS, at))
+    if (!RUNTIME_NAME.test(notice.id ?? "")) errors.push(`${at}.id is lower-case kebab`)
+    else if (ids.has(notice.id)) errors.push(`${at}.id "${notice.id}" is listed twice`)
+    ids.add(notice.id)
+    if (
+      !Number.isInteger(notice.priority) ||
+      notice.priority < 1 ||
+      notice.priority > WELCOME_NOTICE_MODULE_MAX_PRIORITY
+    )
+      errors.push(
+        `${at}.priority is an integer from 1 to ${WELCOME_NOTICE_MODULE_MAX_PRIORITY}; the built-in sources rank above it`
+      )
+    if (!isLazy(notice.load)) errors.push(`${at}.load is a lazy entry \`() => import("…")\``)
+  })
+  return errors
+}
+
 /**
  * The ports the kernel's contracts declare (`types/modules/ports/<id>.ts`,
  * tests aside), each `"one"` (`PortMap`: one provider) or `"many"`
@@ -891,6 +926,8 @@ export function validateUiManifest(manifest, id, vocabulary = {}) {
   if (manifest.slots !== undefined)
     errors.push(...slotErrors(manifest.slots, vocabulary.extensionPoints))
   if (manifest.effects !== undefined) errors.push(...effectErrors(manifest.effects))
+  if (manifest.welcomeNotices !== undefined)
+    errors.push(...welcomeNoticeErrors(manifest.welcomeNotices))
   return errors
 }
 

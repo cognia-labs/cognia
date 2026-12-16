@@ -1037,6 +1037,24 @@ export interface ModuleEffect {
   load: LazyModule<ModuleComponentModule>
 }
 
+/**
+ * A notice source on the welcome (ADR-0270 amendment A1). The welcome mounts
+ * it while it is on screen, inside the scope that gives it the id
+ * `<module>:<id>` and this priority; the component renders nothing and reports
+ * its current notice with `useWelcomeNotice` (`hooks/chat/use-welcome-notice`).
+ * Only conditions that stop or degrade the next send belong here.
+ */
+export interface ModuleWelcomeNotice {
+  /** Lower-case kebab, unique within the module. */
+  id: string
+  /**
+   * Higher wins. `1..WELCOME_NOTICE_PRIORITY.moduleMax` (899): the built-in
+   * sources rank above every module's.
+   */
+  priority: number
+  load: LazyModule<ModuleComponentModule>
+}
+
 export interface UiModuleManifest {
   /** Equals the directory name: `components/<id>/module.ui.ts`. */
   id: string
@@ -1050,4 +1068,5 @@ export interface UiModuleManifest {
   >
   settingsSections?: readonly ModuleSettingsSection[]
   effects?: readonly ModuleEffect[]
+  welcomeNotices?: readonly ModuleWelcomeNotice[]
 }

@@ -60,6 +60,16 @@ export function useLiveModelAccess(): boolean | null {
   return resolveLiveModelAccess({ ...sources, externalRuntimeReady: workingCount > 0 })
 }
 
+/**
+ * Whether setup has run to its end on this device (`completedAt` is stamped).
+ * A skip clears the stamp, so a user who left early reads as not set up yet;
+ * the welcome lays its missing-model notice out as a first run until then
+ * (ADR-0270 amendment A2).
+ */
+export function useSetupCompleted(): boolean {
+  return useSettingsStore((s) => Boolean(s.settings?.onboardingProgress?.completedAt))
+}
+
 export interface SetupStatus {
   /** What is still missing, most blocking first. */
   gaps: SetupGap[]

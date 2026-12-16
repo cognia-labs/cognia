@@ -46,6 +46,10 @@ import {
 import { useTeamMembers } from "@/hooks/use-team-members"
 import { WelcomeRoomScope } from "./welcome-room-scope"
 import { WelcomeStats } from "./welcome/welcome-stats"
+import { WelcomeNoticeChoiceCards } from "./welcome/welcome-notice-choices"
+import { ModuleWelcomeNoticeSources } from "./welcome/welcome-notice-sources"
+import { WelcomeNoticeStripSlot } from "./welcome/welcome-notice-strip"
+import { useCurrentWelcomeNotice } from "@/hooks/chat/use-welcome-notice"
 import { DiagnosticCard, InlineError } from "@/components/error/diagnostic-card"
 import type { SettingsSectionId } from "@/components/settings/settings-nav-config"
 import { PROVIDER_SETTINGS_PARAM } from "@/lib/settings/deep-link"
@@ -310,16 +314,13 @@ interface ChatPaneProps {
    */
   welcomeComposerMore?: readonly ComposerMoreItem[]
   /**
-   * A notice on the welcome, above its composer — the shell's missing-model
-   * card (ADR-0270 §8). Drawn on the home and in an empty conversation.
+   * Draw the welcome's notice (ADR-0270 amendment A1): the strip on the
+   * composer, or the starter row on a first run, with the send held when the
+   * notice says so. On the home and in an empty conversation. The main chat
+   * of each shell sets it; the embedded chats (the workflow editor's, the
+   * agent builder's, the resource workbench's) leave it off.
    */
-  welcomeNotice?: ReactNode
-  /**
-   * Hold the welcome's send while keeping the box writable: the shell sets it
-   * with `welcomeNotice` when no model can be reached. Applies to the home's
-   * composer and to an empty conversation's.
-   */
-  welcomeSendBlocked?: boolean
+  welcomeNotices?: boolean
   /**
    * The group chat the no-session welcome starts in (its team id), when the
    * shell's scope is one. The welcome names it above the composer and hides
@@ -517,8 +518,7 @@ function ChatPaneContent({
   newChatExecutionControls,
   welcomeContextBarSlot,
   welcomeComposerMore,
-  welcomeNotice,
-  welcomeSendBlocked,
+  welcomeNotices = false,
   welcomeRoomTeamId,
   composerRef,
   composerDisabled,
@@ -573,6 +573,17 @@ function ChatPaneContent({
   // (`lib/chat/history-preview.ts`); that already counts as history to show.
   const historyPreview = useHistoryPreview(boundId)
   const hasHistory = hasMessages || usesCompanionTranscript || historyPreview !== null
+  // The welcome's notice (ADR-0270 amendment A1), on the home and in an empty
+  // conversation of a pane that draws it. A first-run notice takes the starter
+  // row; any other sits on the composer as a strip.
+  const queuedNotice = useCurrentWelcomeNotice()
+  const welcomeNotice = welcomeNotices ? queuedNotice : null
+  const stripNotice = welcomeNotice && welcomeNotice.placement !== "starters" ? welcomeNotice : null
+  const startersNotice =
+    welcomeNotice?.placement === "starters" ? (
+      // The composer's own column padding, so the cards share its side edges.
+      <WelcomeNoticeChoiceCards notice={welcomeNotice} className="px-3 sm:px-5" />
+    ) : undefined
   // Snapshot each turn into the durable run-records table (Run Panel "second
   // clock") — runs regardless of whether the panel is expanded or rendered.
   useRunRecordPersistence(boundId)
@@ -1041,6 +1052,8 @@ function ChatPaneContent({
   if (!activeSession) {
     return (
       <ChatSurfaceTransition surface="home" sessionId={null} onExitComplete={restoreComposerFocus}>
+        {/* Modules' notice sources, while the welcome is on screen. */}
+        {welcomeNotices ? <ModuleWelcomeNoticeSources /> : null}
         <EmptyChatState
           onCreate={onCreate}
           onUseSample={fillWelcomeComposer}
@@ -1057,7 +1070,7 @@ function ChatPaneContent({
           headerExtraSlot={welcomeExtras?.header}
           quickActionsSlot={welcomeStyle === "rich" ? welcomeExtras?.quickActions : undefined}
           executionControlsSlot={newChatExecutionControls}
-          noticeSlot={welcomeNotice}
+          startersNoticeSlot={heroComposer ? startersNotice : undefined}
           statsSlot={statsSlot}
           hiddenSections={welcomeHidden}
           onDismissSection={handleDismissSection}
@@ -1084,6 +1097,12 @@ function ChatPaneContent({
                   strip shares the card's exact side edges. `data-ctxbar-scope`
                   on the parent is the hook the strip's scoped CSS targets. */}
                 {welcomeRoomTeamId ? <WelcomeRoomScope teamId={welcomeRoomTeamId} /> : null}
+                {/* The notice strip is the fused unit's top edge, above the
+                  context bar, in the same column geometry. */}
+                <WelcomeNoticeStripSlot
+                  notice={stripNotice}
+                  className="mx-auto w-full max-w-[52rem] px-3 sm:px-5"
+                />
                 {welcomeContextBarSlot ? (
                   <div className="mx-auto w-full max-w-[52rem] px-3 sm:px-5">
                     {welcomeContextBarSlot}
@@ -1103,7 +1122,7 @@ function ChatPaneContent({
                   onSend={heroSend}
                   onStop={composerStop}
                   disabled={composerDisabled}
-                  sendBlocked={welcomeSendBlocked}
+                  welcomeNotice={welcomeNotice}
                   welcomeMore={welcomeComposerMore ?? NO_MORE_ITEMS}
                   routing={heroRouting}
                   // A group chat routes each turn by member (ADR-0270 §5).
@@ -1125,7 +1144,7 @@ function ChatPaneContent({
   //
   // `subagent` sessions (ADR-0062) are read-only imported inner transcripts —
   // no composer at all (they have no continuation path).
-  const composerEl =
+  const composerCore =
     activeSession?.kind === "subagent" ? null : (
       // Dev-only Profiler; the chat-surface benchmark counts Composer commits
       // per keystroke from its measures. Production renders the Composer bare.
@@ -1148,13 +1167,30 @@ function ChatPaneContent({
           // "don't use that tool, do it another way", and `send` already routes a
           // message in that state into the steer queue rather than a new turn.
           disabled={(atCapacity && !activeSession.platformBinding) || composerDisabled}
-          // An empty conversation is the welcome too (ADR-0270 §8).
-          sendBlocked={welcomeSendBlocked && !hasHistory}
+          // An empty conversation is the welcome too (ADR-0270 §8, A1).
+          welcomeNotice={hasHistory ? null : welcomeNotice}
           disabledPlaceholder={composerDisabled ? composerDisabledPlaceholder : undefined}
           workflowMention={workflowMention}
           runStatus={composerRunStatus}
         />
       </PerfBoundary>
+    )
+  // An empty conversation's composer carries the welcome's notice strip as its
+  // top edge, the way the home's does (ADR-0270 A1); `data-ctxbar-scope` is
+  // the hook the strip's scoped repairs target. A pane that draws the notices
+  // always wraps its composer, so the strip coming or going (a model just
+  // connected) never remounts the Composer under the user's cursor.
+  const composerEl =
+    composerCore && welcomeNotices ? (
+      <div className="flex w-full shrink-0 flex-col" data-ctxbar-scope>
+        <WelcomeNoticeStripSlot
+          notice={hasHistory ? null : stripNotice}
+          className="mx-auto w-full max-w-[52rem] px-3 sm:px-5"
+        />
+        {composerCore}
+      </div>
+    ) : (
+      composerCore
     )
 
   // Router + Fusion progress, pinned directly above the composer. Self-hides
@@ -1405,7 +1441,7 @@ function ChatPaneContent({
                       onCreate={onCreate}
                       onUseSample={fillWelcomeComposer}
                       hideCreateAction
-                      noticeSlot={welcomeNotice}
+                      startersNoticeSlot={startersNotice}
                       characterSamples={characterSamples}
                       roomMembers={roomMemberNames}
                       aiSamples={aiStarters}
@@ -1485,6 +1521,8 @@ function ChatPaneContent({
           </ChatColumn>
         )}
         {supportPanel}
+        {/* Modules' notice sources, while this conversation is still the welcome. */}
+        {welcomeNotices && !hasHistory ? <ModuleWelcomeNoticeSources /> : null}
         {hasHistory && !showHistorySurface && runStatusEl}
         {(hasHistory || (!messagesLoadError && !showHistorySurface)) &&
           (boundId ? (

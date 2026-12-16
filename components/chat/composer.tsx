@@ -30,6 +30,7 @@ import {
 import { useSettingsStore } from "@/stores/settings"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import { externalPanelLink } from "@/lib/chat/engine-session"
+import { welcomeNoticeSendHint, type WelcomeNotice } from "@/lib/chat/welcome-notice"
 import type { SendContent, ChatSession } from "@cognia/agent-config-types"
 import {
   type AttachmentManifestEntry,
@@ -189,11 +190,12 @@ interface Props {
   onStopAndSend?: () => void | Promise<void>
   disabled?: boolean
   /**
-   * Keep the box writable but refuse to send: the welcome with no model
-   * connected (ADR-0270 §8) lets the user draft while its card says why the
-   * send button is off. `disabled` locks the box itself.
+   * The welcome's notice (ADR-0270 amendment A1), on the home's composer and
+   * an empty conversation's. One that `blocksSend` keeps the box writable but
+   * refuses to send, with the notice's reason on the send button; one with
+   * `model` replaces the model chip. `disabled` locks the box itself.
    */
-  sendBlocked?: boolean
+  welcomeNotice?: WelcomeNotice | null
   /**
    * Override the default placeholder. Useful for the team workspace which
    * needs a different hint text.
@@ -363,8 +365,8 @@ export interface ComposerInnerProps {
   session?: ChatSession | null
   status: PromptStatus
   disabled?: boolean
-  /** See the outer `Props.sendBlocked`. */
-  sendBlocked?: boolean
+  /** See the outer `Props.welcomeNotice`. */
+  welcomeNotice?: WelcomeNotice | null
   /** The voice controls live in the toolbar's More menu (the welcome). */
   voiceInMore?: boolean
   /**
@@ -489,10 +491,10 @@ function ComposerInner(props: ComposerInnerProps) {
   const touchInput = nativeMobile || coarsePointer
   const inboxReadiness = useInboxWriteReadiness()
   // Every reason the box may be written in but not sent from: a platform
-  // conversation this shell cannot deliver to, or a host that asked to hold
-  // sends (`sendBlocked`).
+  // conversation this shell cannot deliver to, or a welcome notice that holds
+  // the send (a missing model).
   const outboundBlocked =
-    !!props.sendBlocked ||
+    !!props.welcomeNotice?.blocksSend ||
     (!!props.session?.platformBinding &&
       (inboxReadiness.route === "unavailable" ||
         !canEnqueueInboxWrite(inboxReadiness.availability)))
@@ -1307,6 +1309,7 @@ function ComposerInner(props: ComposerInnerProps) {
           onDragLeave={onDragLeave}
           onDrop={onDrop}
           sendButton={sendButton}
+          sendBlockedReason={welcomeNoticeSendHint(props.welcomeNotice)}
           sendIconTransition={sendIconTransition}
           isPreparingAttachments={isPreparingAttachments}
           submit={() => void submit()}
@@ -1514,7 +1517,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
     onStop,
     onStopAndSend,
     disabled,
-    sendBlocked,
+    welcomeNotice,
     placeholder,
     disabledPlaceholder,
     workflowMention,
@@ -1540,6 +1543,8 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
   // The welcome's More menu: the host's rows, then this composer's voice
   // controls, which the menu holds open while a dictation runs.
   const [welcomeVoiceListening, setWelcomeVoiceListening] = useState(false)
+  // A notice about the model itself replaces the model chip (ADR-0270 A2).
+  const modelNotice = welcomeNotice?.model ? welcomeNotice : undefined
   const toolbarWelcomeMore = useMemo<readonly ComposerMoreItem[] | undefined>(
     () =>
       welcomeMore === undefined
@@ -1905,7 +1910,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                       : placeholder
                   }
                   disabledPlaceholder={disabledPlaceholder}
-                  sendBlocked={sendBlocked}
+                  welcomeNotice={welcomeNotice}
                   voiceInMore={welcomeMore !== undefined}
                   workflowMention={workflowMention}
                   routing={routing}
@@ -1929,6 +1934,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                         welcomeMore={toolbarWelcomeMore}
                         holdMoreOpen={welcomeVoiceListening}
                         engineHidden={engineHidden}
+                        modelNotice={modelNotice}
                       />
                     ) : null
                   }
@@ -1942,6 +1948,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                   welcomeMore={toolbarWelcomeMore}
                   holdMoreOpen={welcomeVoiceListening}
                   engineHidden={engineHidden}
+                  modelNotice={modelNotice}
                 />
               )}
               <HelperHints onOpenCheatsheet={() => setCheatsheetOpen(true)} />

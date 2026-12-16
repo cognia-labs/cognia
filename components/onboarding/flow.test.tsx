@@ -109,16 +109,25 @@ jest.mock("@/hooks/onboarding/use-model-access", () => ({
   useModelAccess: () => modelAccess,
 }))
 jest.mock("@/components/onboarding/steps/provider-step", () => ({
-  // Stubbed down to the one thing the flow reacts to: which view is showing.
-  ProviderStep: ({ onViewChange }: { onViewChange?: (v: "chooser" | "apiKey") => void }) => (
-    <div data-testid="onboarding-provider">
+  // Stubbed down to what the flow reacts to and hands over: which view is
+  // showing, and the way to connect it opens on.
+  ProviderStep: ({
+    onViewChange,
+    initialWay,
+  }: {
+    onViewChange?: (v: "chooser" | "apiKey") => void
+    initialWay?: string | null
+  }) => (
+    <div data-testid="onboarding-provider" data-initial-way={initialWay ?? ""}>
       <button data-testid="stub-pick-api-key" onClick={() => onViewChange?.("apiKey")} />
       <button data-testid="stub-back-to-chooser" onClick={() => onViewChange?.("chooser")} />
     </div>
   ),
 }))
 jest.mock("@/components/onboarding/express-sign-in", () => ({
-  ExpressSignIn: () => <div data-testid="onboarding-express-sign-in" />,
+  ExpressSignIn: ({ initialWay }: { initialWay?: string | null }) => (
+    <div data-testid="onboarding-express-sign-in" data-initial-way={initialWay ?? ""} />
+  ),
 }))
 jest.mock("@/components/shared/avatar-badge", () => ({ AvatarBadge: () => <span /> }))
 
@@ -663,6 +672,55 @@ describe("OnboardingFlow", () => {
       render(<OnboardingFlow />)
       expect(screen.getByTestId("onboarding-provider")).toBeInTheDocument()
       window.history.replaceState({}, "", "/")
+    })
+
+    // ADR-0270 amendment A1: the welcome's missing-model notice offers the ways
+    // to connect, and the sign-in opens on the one picked.
+    it("opens the sign-in on the way picked on the welcome's notice", () => {
+      settings = {
+        id: "singleton",
+        onboardingProgress: {
+          version: 2,
+          path: "provider_skipped",
+          lastStep: "scan",
+          mode: "custom",
+        },
+      } as AppSettings
+      visit("?focus=model&way=key")
+      render(<OnboardingFlow />)
+      expect(screen.getByTestId("onboarding-provider")).toHaveAttribute("data-initial-way", "key")
+      // The key panel carries the primary action, so the row stands down from
+      // the first render rather than after the panel reports in.
+      expect(screen.queryByTestId("onboarding-continue")).toBeNull()
+    })
+
+    it("keeps the action row's Continue for a subscription way, which opens the chooser", () => {
+      settings = {
+        id: "singleton",
+        onboardingProgress: {
+          version: 2,
+          path: "provider_skipped",
+          lastStep: "scan",
+          mode: "custom",
+        },
+      } as AppSettings
+      visit("?focus=model&way=subscription")
+      render(<OnboardingFlow />)
+      expect(screen.getByTestId("onboarding-provider")).toHaveAttribute(
+        "data-initial-way",
+        "subscription"
+      )
+      expect(screen.getByTestId("onboarding-continue")).toBeInTheDocument()
+    })
+
+    it("hands the picked way to the recommended screen's inline sign-in", () => {
+      settings = expressRecord()
+      visit("?focus=model&way=local")
+      render(<OnboardingFlow />)
+      expect(screen.getByTestId("onboarding-express-sign-in")).toHaveAttribute(
+        "data-initial-way",
+        "local"
+      )
     })
 
     it("takes the step-by-step path when no path is on record, instead of the intro", () => {

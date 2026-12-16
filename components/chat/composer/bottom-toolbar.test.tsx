@@ -1365,6 +1365,43 @@ describe("BottomToolbar — the welcome composer (ADR-0270 §6)", () => {
     }
   })
 
+  // ADR-0270 amendment A2: with no model to serve the send, the row says so
+  // instead of naming a model, and the credential warning stands down.
+  it("swaps the model chip for the notice's chip when no model can serve the send", () => {
+    const modelNotice = {
+      title: "No model connected yet",
+      blocksSend: true,
+      model: { chipLabel: "No model connected" },
+    }
+    movedControlsVisible = true
+    try {
+      const { unmount } = render(
+        <BottomToolbar session={null} welcomeMore={welcomeMore} modelNotice={modelNotice} />
+      )
+      expect(screen.getByTestId("composer-model-unavailable")).toHaveTextContent(
+        "No model connected"
+      )
+      unmount()
+
+      render(<BottomToolbar session={session} modelNotice={modelNotice} />)
+      expect(screen.getByTestId("composer-model-unavailable")).toBeInTheDocument()
+      expect(screen.queryByTestId("composer-credential-badge")).toBeNull()
+    } finally {
+      movedControlsVisible = false
+    }
+  })
+
+  it("keeps the model picker and the credential badge without a model notice", () => {
+    movedControlsVisible = true
+    try {
+      render(<BottomToolbar session={session} />)
+      expect(screen.queryByTestId("composer-model-unavailable")).toBeNull()
+      expect(screen.getByTestId("composer-credential-badge")).toBeInTheDocument()
+    } finally {
+      movedControlsVisible = false
+    }
+  })
+
   it("puts the welcome's Set as default in the status cluster, before More", () => {
     render(<BottomToolbar session={null} welcomeMore={welcomeMore} />)
     const cluster = screen.getByTestId("composer-status-cluster")

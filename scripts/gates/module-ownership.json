@@ -213,6 +213,7 @@
         "hooks/chat/use-session-run-status-map.ts",
         "hooks/chat/use-session-tasks.ts",
         "hooks/chat/use-sessions.ts",
+        "hooks/chat/use-welcome-notice.ts",
         "hooks/chat/use-workflow-editor-session.ts"
       ]
     },

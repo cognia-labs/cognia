@@ -1,4 +1,11 @@
-import { ONBOARDING_ROUTE, isOnboardingRoute, onboardingHref, readOnboardingFocus } from "./route"
+import {
+  ONBOARDING_ROUTE,
+  connectWayOpensKeyPanel,
+  isOnboardingRoute,
+  onboardingHref,
+  readOnboardingConnectWay,
+  readOnboardingFocus,
+} from "./route"
 
 describe("isOnboardingRoute", () => {
   it("matches the route itself and its static-export .html twin", () => {
@@ -43,6 +50,19 @@ describe("onboardingHref", () => {
   it("stays inside the takeover, so the desktop chrome is still suppressed", () => {
     expect(isOnboardingRoute(onboardingHref("task").split("?")[0])).toBe(true)
   })
+
+  it("adds the way to connect to a model focus", () => {
+    expect(onboardingHref("model", "key")).toBe(`${ONBOARDING_ROUTE}?focus=model&way=key`)
+    expect(onboardingHref("model", "local")).toBe(`${ONBOARDING_ROUTE}?focus=model&way=local`)
+    expect(onboardingHref("model", "subscription")).toBe(
+      `${ONBOARDING_ROUTE}?focus=model&way=subscription`
+    )
+  })
+
+  it("drops a way that has no model focus to belong to", () => {
+    expect(onboardingHref("task", "key")).toBe(`${ONBOARDING_ROUTE}?focus=task`)
+    expect(onboardingHref(undefined, "key")).toBe(ONBOARDING_ROUTE)
+  })
 })
 
 describe("readOnboardingFocus", () => {
@@ -61,5 +81,40 @@ describe("readOnboardingFocus", () => {
     expect(readOnboardingFocus("")).toBeNull()
     expect(readOnboardingFocus(null)).toBeNull()
     expect(readOnboardingFocus(undefined)).toBeNull()
+  })
+})
+
+describe("readOnboardingConnectWay", () => {
+  it("round-trips what onboardingHref writes", () => {
+    for (const way of ["subscription", "key", "local"] as const) {
+      expect(readOnboardingConnectWay(`?${onboardingHref("model", way).split("?")[1]}`)).toBe(way)
+    }
+  })
+
+  it("reads a way only alongside the model focus", () => {
+    expect(readOnboardingConnectWay("?way=key")).toBeNull()
+    expect(readOnboardingConnectWay("?focus=task&way=key")).toBeNull()
+  })
+
+  it("ignores values it does not know rather than trusting the URL", () => {
+    expect(readOnboardingConnectWay("?focus=model&way=oauth")).toBeNull()
+    expect(readOnboardingConnectWay("?focus=model&way=")).toBeNull()
+    expect(readOnboardingConnectWay("?focus=model")).toBeNull()
+  })
+
+  it("tolerates an empty or missing query string", () => {
+    expect(readOnboardingConnectWay("")).toBeNull()
+    expect(readOnboardingConnectWay(null)).toBeNull()
+    expect(readOnboardingConnectWay(undefined)).toBeNull()
+  })
+})
+
+describe("connectWayOpensKeyPanel", () => {
+  it("opens the key panel for a key or a local server, the chooser otherwise", () => {
+    expect(connectWayOpensKeyPanel("key")).toBe(true)
+    expect(connectWayOpensKeyPanel("local")).toBe(true)
+    expect(connectWayOpensKeyPanel("subscription")).toBe(false)
+    expect(connectWayOpensKeyPanel(null)).toBe(false)
+    expect(connectWayOpensKeyPanel(undefined)).toBe(false)
   })
 })

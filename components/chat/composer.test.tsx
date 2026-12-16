@@ -1328,6 +1328,72 @@ describe("Composer — keyboard avoidance", () => {
 })
 
 describe("Composer — send protection", () => {
+  // ADR-0270 amendment A1/A2: a welcome notice that holds the send keeps the
+  // box writable, holds Enter and the button with its reason, and replaces
+  // the model chip.
+  it("holds the send for a welcome notice while the box stays writable", async () => {
+    const onSend = jest.fn(async (..._args: unknown[]) => true)
+    const Wrapper = withAdapter(makeAdapter())
+    render(
+      <Wrapper>
+        <Composer
+          session={null}
+          onStartNewSession={async () => undefined}
+          onOpenSettings={() => undefined}
+          onSend={onSend}
+          onStop={async () => undefined}
+          welcomeNotice={{
+            title: "No model connected yet",
+            blocksSend: true,
+            sendHint: "Connect a model to send",
+            model: { chipLabel: "No model connected" },
+          }}
+        />
+      </Wrapper>
+    )
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement
+    expect(textarea).not.toBeDisabled()
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: "draft kept for later" } })
+    })
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: "Enter" })
+    })
+    expect(onSend).not.toHaveBeenCalled()
+    expect(textarea).toHaveValue("draft kept for later")
+    const send = screen.getByTestId("composer-send")
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleDescription("Connect a model to send")
+    expect(screen.getByTestId("composer-model-unavailable")).toHaveTextContent("No model connected")
+  })
+
+  it("sends normally under a welcome notice that does not hold the send", async () => {
+    const onSend = jest.fn(async (..._args: unknown[]) => true)
+    const Wrapper = withAdapter(makeAdapter())
+    render(
+      <Wrapper>
+        <Composer
+          session={mkSession()}
+          onStartNewSession={async () => undefined}
+          onOpenSettings={() => undefined}
+          onSend={onSend}
+          onStop={async () => undefined}
+          welcomeNotice={{ title: "Heads up", blocksSend: false }}
+        />
+      </Wrapper>
+    )
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: "go" } })
+    })
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: "Enter" })
+    })
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId("composer-send-held")).toBeNull()
+    expect(screen.queryByTestId("composer-model-unavailable")).toBeNull()
+  })
+
   it("uses the pane status for the Stop action instead of the focused session status", () => {
     const onStop = jest.fn()
     const Wrapper = withAdapter(makeAdapter())

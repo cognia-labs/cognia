@@ -3,6 +3,7 @@
 // MessageRenderer from re-rendering on every ChatPane re-render.
 
 import * as ReactForMocks from "react"
+import { isValidElement } from "react"
 
 const mockPaneRuntime = {
   ownsDecisions: true,
@@ -351,6 +352,31 @@ import {
 import { EmptyChatState } from "./empty-state"
 import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
+import { useWelcomeNoticeStore } from "@/stores/chat/welcome-notice-store"
+import type { WelcomeNotice } from "@/lib/chat/welcome-notice"
+
+// The welcome's notice queue (ADR-0270 amendment A1). The tests below put a
+// notice in it the way a source would, and read what the pane draws.
+const STRIP_NOTICE: WelcomeNotice = {
+  title: "No model connected yet",
+  description: "Write your message now; it sends once a model is connected.",
+  blocksSend: true,
+  model: { chipLabel: "No model connected" },
+}
+const STARTERS_NOTICE: WelcomeNotice = {
+  ...STRIP_NOTICE,
+  title: "Connect a model, and what you write can be sent",
+  placement: "starters",
+  action: { kind: "choices", label: "Connect model", heading: "Choose", choices: [] },
+}
+function queueWelcomeNotice(notice: WelcomeNotice) {
+  act(() => {
+    useWelcomeNoticeStore.getState().report({ id: "model", priority: 1000 }, "test", notice)
+  })
+}
+afterEach(() => {
+  useWelcomeNoticeStore.setState({ entries: {} })
+})
 
 const { __unarchive: unarchiveMock } = jest.requireMock(
   "@/hooks/chat/use-session-archive-actions"
@@ -1537,18 +1563,55 @@ describe("ChatPane", () => {
       EmptyChatState: jest.Mock
     }
 
-    // ADR-0270 §8: an empty conversation is the welcome too, so it carries
-    // the missing-model card and holds its own composer's send.
-    it("gives an empty conversation the missing-model notice and holds its send", () => {
+    // ADR-0270 §8 and amendment A1: an empty conversation is the welcome too,
+    // so it draws the queue's notice as its composer's strip and holds the send.
+    it("gives an empty conversation the welcome's notice strip and holds its send", () => {
       const saved = storeState.messages
       storeState.messages = []
       EmptyChatState.mockClear()
       mockComposerProps.length = 0
-      const welcomeNotice = <div>No model connected yet</div>
+      queueWelcomeNotice(STRIP_NOTICE)
       try {
-        render(<ChatPane {...makeProps()} welcomeNotice={welcomeNotice} welcomeSendBlocked />)
-        expect(EmptyChatState.mock.calls.at(-1)?.[0]?.noticeSlot).toBe(welcomeNotice)
-        expect(mockComposerProps.at(-1)?.sendBlocked).toBe(true)
+        render(<ChatPane {...makeProps()} welcomeNotices />)
+        expect(screen.getByTestId("welcome-notice-strip")).toHaveTextContent(
+          "No model connected yet"
+        )
+        expect(mockComposerProps.at(-1)?.welcomeNotice).toBe(STRIP_NOTICE)
+        expect(EmptyChatState.mock.calls.at(-1)?.[0]?.startersNoticeSlot).toBeUndefined()
+      } finally {
+        storeState.messages = saved
+      }
+    })
+
+    it("puts a first-run notice in the empty conversation's starter row instead", () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      EmptyChatState.mockClear()
+      mockComposerProps.length = 0
+      queueWelcomeNotice(STARTERS_NOTICE)
+      try {
+        render(<ChatPane {...makeProps()} welcomeNotices />)
+        expect(screen.queryByTestId("welcome-notice-strip")).toBeNull()
+        const slot = EmptyChatState.mock.calls.at(-1)?.[0]?.startersNoticeSlot
+        expect(slot?.props?.notice).toBe(STARTERS_NOTICE)
+        // Still the notice the composer holds its send for.
+        expect(mockComposerProps.at(-1)?.welcomeNotice).toBe(STARTERS_NOTICE)
+      } finally {
+        storeState.messages = saved
+      }
+    })
+
+    // Embedded chats (the agent builder, a workflow's chat tab) reuse the pane
+    // without being the welcome.
+    it("draws no notice in a pane that is not a main chat", () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      mockComposerProps.length = 0
+      queueWelcomeNotice(STRIP_NOTICE)
+      try {
+        render(<ChatPane {...makeProps()} />)
+        expect(screen.queryByTestId("welcome-notice-strip")).toBeNull()
+        expect(mockComposerProps.at(-1)?.welcomeNotice).toBeNull()
       } finally {
         storeState.messages = saved
       }
@@ -1592,8 +1655,10 @@ describe("ChatPane", () => {
 
     it("leaves a conversation with history free to send", () => {
       mockComposerProps.length = 0
-      render(<ChatPane {...makeProps()} welcomeSendBlocked />)
-      expect(mockComposerProps.at(-1)?.sendBlocked).toBe(false)
+      queueWelcomeNotice(STRIP_NOTICE)
+      render(<ChatPane {...makeProps()} welcomeNotices />)
+      expect(mockComposerProps.at(-1)?.welcomeNotice).toBeNull()
+      expect(screen.queryByTestId("welcome-notice-strip")).toBeNull()
     })
 
     // ADR-0270 §6: an empty conversation draws the home's welcome — same
@@ -2022,22 +2087,40 @@ describe("ChatPane — welcome personalization reaches the welcome page", () => 
     expect(renderWelcome().composerSlot).toBeUndefined()
   })
 
-  // ADR-0270 §8: the shell's missing-model card, right above a send held off.
-  it("hands the shell's missing-model notice to the welcome and holds the hero's send", () => {
-    const welcomeNotice = <div>No model connected yet</div>
-    render(
-      <ChatPane
-        {...makeProps()}
-        activeSession={null}
-        onHeroSend={jest.fn()}
-        welcomeNotice={welcomeNotice}
-        welcomeSendBlocked
-      />
-    )
-    expect(emptyStateMock.mock.calls.at(-1)?.[0].noticeSlot).toBe(welcomeNotice)
+  // ADR-0270 §8, amendment A1: the queue's notice is the hero composer's top
+  // edge, right above a send held off.
+  it("draws the welcome's notice as the hero composer's strip and holds its send", () => {
+    queueWelcomeNotice(STRIP_NOTICE)
+    render(<ChatPane {...makeProps()} activeSession={null} onHeroSend={jest.fn()} welcomeNotices />)
+    expect(emptyStateMock.mock.calls.at(-1)?.[0].startersNoticeSlot).toBeUndefined()
     mockComposerProps.length = 0
     render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
-    expect(mockComposerProps.at(-1)).toMatchObject({ placement: "hero", sendBlocked: true })
+    expect(screen.getByTestId("welcome-notice-strip")).toHaveTextContent("No model connected yet")
+    expect(mockComposerProps.at(-1)).toMatchObject({
+      placement: "hero",
+      welcomeNotice: STRIP_NOTICE,
+    })
+  })
+
+  // Amendment A2: on a first run the notice takes the starter row, as cards.
+  it("puts a first-run notice in the hero's starter row, not on the composer", () => {
+    queueWelcomeNotice(STARTERS_NOTICE)
+    render(<ChatPane {...makeProps()} activeSession={null} onHeroSend={jest.fn()} welcomeNotices />)
+    const props = emptyStateMock.mock.calls.at(-1)?.[0]
+    const slot = props?.startersNoticeSlot
+    expect(isValidElement<{ notice: WelcomeNotice }>(slot) && slot.props.notice).toBe(
+      STARTERS_NOTICE
+    )
+    mockComposerProps.length = 0
+    render(<>{props?.composerSlot}</>)
+    expect(screen.queryByTestId("welcome-notice-strip")).toBeNull()
+    expect(mockComposerProps.at(-1)?.welcomeNotice).toBe(STARTERS_NOTICE)
+  })
+
+  it("draws no starter-row notice on a welcome without a composer of its own", () => {
+    queueWelcomeNotice(STARTERS_NOTICE)
+    render(<ChatPane {...makeProps()} activeSession={null} welcomeNotices />)
+    expect(emptyStateMock.mock.calls.at(-1)?.[0].startersNoticeSlot).toBeUndefined()
   })
 
   // ADR-0270 §6: the hero composer runs the welcome toolbar (engine, model,

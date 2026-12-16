@@ -64,6 +64,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { PermissionModeIndicator } from "../permission-mode-indicator"
 import { WelcomeDefaultsControl } from "./welcome-defaults-control"
 import { ModelPicker } from "./model-picker"
+import { ModelUnavailableChip } from "./model-unavailable-chip"
 import { EffortChip } from "./effort-chip"
 import { FusionModeChip } from "./fusion-mode-chip"
 import { SandboxShield } from "./sandbox-shield"
@@ -87,6 +88,7 @@ import {
   resolveToolbarLayout,
   type ComposerToolbarLayout,
 } from "@/lib/chat/composer-skin"
+import type { WelcomeNotice } from "@/lib/chat/welcome-notice"
 import { useFittedToolbar } from "./use-fitted-fold-tier"
 import { ComposerPresetChip } from "./preset-chip"
 import { ThreadEngineModeControl, useThreadEngineMode } from "./thread-engine-mode-control"
@@ -132,6 +134,12 @@ interface BottomToolbarProps {
   holdMoreOpen?: boolean
   /** No engine (runtime) control anywhere on the row — see `Composer.engineHidden`. */
   engineHidden?: boolean
+  /**
+   * A welcome notice about the model itself (ADR-0270 A2): no model can serve
+   * the send. The model chip gives way to the notice's chip, and the
+   * credential badge stands down, since that chip already says it.
+   */
+  modelNotice?: WelcomeNotice
 }
 
 /**
@@ -147,6 +155,7 @@ export const BottomToolbar = memo(function BottomToolbar({
   welcomeMore,
   holdMoreOpen,
   engineHidden,
+  modelNotice,
 }: BottomToolbarProps) {
   // The workflow-editor session is the same discriminator that
   // `resolveSendOptions` keys on to inject workflow subagents + the graph
@@ -174,6 +183,7 @@ export const BottomToolbar = memo(function BottomToolbar({
       welcomeMore={welcomeMore}
       holdMoreOpen={holdMoreOpen}
       engineHidden={engineHidden}
+      modelNotice={modelNotice}
     />
   )
 })
@@ -186,6 +196,7 @@ function GenericBottomToolbar({
   welcomeMore,
   holdMoreOpen = false,
   engineHidden = false,
+  modelNotice,
 }: BottomToolbarProps) {
   const t = useTranslations("chat.composer.toolbar")
   // The cost badge's token label lived with the header these moved out of.
@@ -501,15 +512,21 @@ function GenericBottomToolbar({
   // characters, and the full name ellipsized to "Claude S…" on every Anthropic
   // model, so it switches to the short name ("Sonnet 4.6") and gives up its
   // chevron. Inside "⋯" there is room for the whole name.
-  const modelChip = (inMenu: boolean) => (
-    <ModelPicker
-      session={session}
-      disabled={isStreaming}
-      compactLabel={!inMenu && glyphChips}
-      onConfigureProvider={onOpenProviderSettings ? () => onOpenProviderSettings() : undefined}
-      className={cn(TOOLBAR_CHIP, !inMenu && tier >= 3 ? "max-w-[7rem]" : "max-w-[11rem]")}
-    />
-  )
+  const modelChip = (inMenu: boolean) =>
+    modelNotice ? (
+      <ModelUnavailableChip
+        notice={modelNotice}
+        className={cn(TOOLBAR_CHIP, !inMenu && tier >= 3 ? "max-w-[7rem]" : "max-w-[11rem]")}
+      />
+    ) : (
+      <ModelPicker
+        session={session}
+        disabled={isStreaming}
+        compactLabel={!inMenu && glyphChips}
+        onConfigureProvider={onOpenProviderSettings ? () => onOpenProviderSettings() : undefined}
+        className={cn(TOOLBAR_CHIP, !inMenu && tier >= 3 ? "max-w-[7rem]" : "max-w-[11rem]")}
+      />
+    )
 
   const runConfigChildren = (inMenu: boolean) => (
     <>
@@ -613,7 +630,7 @@ function GenericBottomToolbar({
   // were what squeezed the model chip on a phone. The accessible name and the
   // tooltip keep saying what is wrong.
   const credentialBadge = (glyphForm: boolean) =>
-    session ? (
+    session && !modelNotice ? (
       <ComposerCredentialBadge
         session={session}
         onOpenSettings={onOpenProviderSettings}
@@ -735,14 +752,18 @@ function GenericBottomToolbar({
         data-testid="composer-toolbar-embedded"
         data-toolbar-layout="folded"
       >
-        <ModelPicker
-          session={session}
-          disabled={isStreaming}
-          // The only chip on a narrow folded row (a phone's in-box composer):
-          // the short name ("Sonnet 5") instead of "Claude So…".
-          compactLabel={glyphChips}
-          className={cn(TOOLBAR_CHIP, "max-w-[9rem]")}
-        />
+        {modelNotice ? (
+          <ModelUnavailableChip notice={modelNotice} className={cn(TOOLBAR_CHIP, "max-w-[9rem]")} />
+        ) : (
+          <ModelPicker
+            session={session}
+            disabled={isStreaming}
+            // The only chip on a narrow folded row (a phone's in-box composer):
+            // the short name ("Sonnet 5") instead of "Claude So…".
+            compactLabel={glyphChips}
+            className={cn(TOOLBAR_CHIP, "max-w-[9rem]")}
+          />
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-0.5 pl-2">
           <WebGlobalStatusInline compact />
           {welcomeDefaults}

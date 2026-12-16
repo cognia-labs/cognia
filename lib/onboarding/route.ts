@@ -49,12 +49,33 @@ export function isOnboardingRoute(pathname: string | null | undefined): boolean 
  */
 export type OnboardingFocus = "model" | "task"
 
+/**
+ * Which way to connect a model, chosen before entering the flow (ADR-0270
+ * amendment A1): the welcome's missing-model notice offers the three, and the
+ * model step opens on the one picked instead of making the user find it again.
+ *
+ *  - `subscription` — sign in with a subscription account (the chooser).
+ *  - `key`          — paste an API key for a provider.
+ *  - `local`        — point at a model server running on this machine.
+ *
+ * Only meaningful with the `model` focus.
+ */
+export type OnboardingConnectWay = "subscription" | "key" | "local"
+
 const FOCUS_PARAM = "focus"
 const FOCUS_VALUES: readonly OnboardingFocus[] = ["model", "task"]
+const WAY_PARAM = "way"
+const WAY_VALUES: readonly OnboardingConnectWay[] = ["subscription", "key", "local"]
 
-/** The flow's route, optionally aimed at one thing to finish. */
-export function onboardingHref(focus?: OnboardingFocus): string {
-  return focus ? `${ONBOARDING_ROUTE}?${FOCUS_PARAM}=${focus}` : ONBOARDING_ROUTE
+/**
+ * The flow's route, optionally aimed at one thing to finish, and for the
+ * `model` focus at one way to connect.
+ */
+export function onboardingHref(focus?: OnboardingFocus, way?: OnboardingConnectWay): string {
+  if (!focus) return ONBOARDING_ROUTE
+  const params = new URLSearchParams({ [FOCUS_PARAM]: focus })
+  if (focus === "model" && way) params.set(WAY_PARAM, way)
+  return `${ONBOARDING_ROUTE}?${params.toString()}`
 }
 
 /**
@@ -67,4 +88,25 @@ export function readOnboardingFocus(search: string | null | undefined): Onboardi
   if (!search) return null
   const value = new URLSearchParams(search).get(FOCUS_PARAM)
   return FOCUS_VALUES.find((focus) => focus === value) ?? null
+}
+
+/**
+ * Whether a way to connect opens the sign-in step's key panel — a key, or a
+ * local server's address — rather than its chooser, whose cards are the
+ * subscription sign-ins.
+ */
+export function connectWayOpensKeyPanel(way: OnboardingConnectWay | null | undefined): boolean {
+  return way === "key" || way === "local"
+}
+
+/**
+ * Read the way to connect from a query string. Only a `model` focus carries
+ * one, and anything other than the three known values is ignored.
+ */
+export function readOnboardingConnectWay(
+  search: string | null | undefined
+): OnboardingConnectWay | null {
+  if (!search || readOnboardingFocus(search) !== "model") return null
+  const value = new URLSearchParams(search).get(WAY_PARAM)
+  return WAY_VALUES.find((way) => way === value) ?? null
 }

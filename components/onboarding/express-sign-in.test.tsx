@@ -38,8 +38,12 @@ jest.mock("@/components/settings/subscription/add-account-dialog/anthropic", () 
 }))
 
 jest.mock("./steps/provider-step", () => ({
-  ProviderStep: ({ heading }: { heading?: boolean }) => (
-    <div data-testid="test-provider-step" data-heading={String(heading)} />
+  ProviderStep: ({ heading, initialWay }: { heading?: boolean; initialWay?: string | null }) => (
+    <div
+      data-testid="test-provider-step"
+      data-heading={String(heading)}
+      data-initial-way={initialWay ?? ""}
+    />
   ),
 }))
 
@@ -142,4 +146,14 @@ describe("ExpressSignIn", () => {
     fireEvent.click(await screen.findByTestId("onboarding-express-sign-in-collapse"))
     expect(screen.getByTestId("onboarding-express-key")).toBeInTheDocument()
   })
+
+  // ADR-0270 amendment A1: the welcome's notice already asked how to connect.
+  it.each(["subscription", "key", "local"] as const)(
+    "opens straight into the sign-in step on the %s way picked on the welcome",
+    (way) => {
+      render(<ExpressSignIn initialWay={way} />)
+      expect(screen.getByTestId("test-provider-step")).toHaveAttribute("data-initial-way", way)
+      expect(screen.queryByTestId("onboarding-express-key")).toBeNull()
+    }
+  )
 })

@@ -17,7 +17,7 @@
  * notices follow the input without widening the box's prop surface.
  */
 
-import { useEffect } from "react"
+import { useEffect, useId } from "react"
 import type { ChangeEvent, ClipboardEvent, DragEvent, ReactNode, RefObject } from "react"
 import { AnimatePresence, motion, type Transition } from "motion/react"
 import {
@@ -302,6 +302,11 @@ export interface ComposerBoxProps {
   // ── send ────────────────────────────────────────────────────────────────
   sendButton: SendButtonState
   /**
+   * Why the send is held, when a welcome notice holds it (ADR-0270 A1): the
+   * disabled send button's tooltip and accessible description.
+   */
+  sendBlockedReason?: string
+  /**
    * Opens the connector draft review. The primary button takes this job in
    * `draft` mode (pending drafts, empty box) — see `send-button-mode.ts`.
    */
@@ -392,6 +397,7 @@ export function ComposerBox({
   onDragLeave,
   onDrop,
   sendButton,
+  sendBlockedReason,
   onReviewDrafts,
   pendingDraftCount = 0,
   sendIconTransition,
@@ -412,6 +418,10 @@ export function ComposerBox({
   // literals; every other skin sizes and shapes the button from its own
   // resolved tokens (already floored to the touch minimum on mobile by the
   // resolver).
+  // A welcome notice holding the send gives the button its reason. Only the
+  // plain send state: a running turn's Stop is never held.
+  const heldReason = sendBlockedReason && sendButton.mode === "send" ? sendBlockedReason : undefined
+  const heldReasonId = useId()
   const actionButtonClass = cn(
     "transition-transform duration-200 ease-out active:scale-90 disabled:scale-100",
     skin.isClassic
@@ -895,7 +905,28 @@ export function ComposerBox({
         ) : null}
         <Tooltip>
           <TooltipTrigger asChild>
-            {sendButton.mode === "draft" ? (
+            {heldReason ? (
+              // A disabled button fires no pointer events, so the tooltip and
+              // the focus stop live on a wrapper while the send is held.
+              <span
+                tabIndex={0}
+                className="inline-flex rounded-[var(--composer-inner-radius)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                data-testid="composer-send-held"
+              >
+                <Button
+                  aria-label={t("ariaSend")}
+                  aria-describedby={heldReasonId}
+                  className={actionButtonClass}
+                  data-testid="composer-send"
+                  disabled
+                  size="icon"
+                  type="button"
+                  variant={sendButton.variant}
+                >
+                  <ArrowUpIcon className="size-4" />
+                </Button>
+              </span>
+            ) : sendButton.mode === "draft" ? (
               <Button
                 aria-label={t("reviewDraftsAria", { count: pendingDraftCount })}
                 className={cn(
@@ -969,19 +1000,26 @@ export function ComposerBox({
             )}
           </TooltipTrigger>
           <TooltipContent>
-            {sendButton.mode === "draft"
-              ? t("reviewDraftsTooltip")
-              : sendButton.mode === "stop"
-                ? // Esc on the textarea interrupts too; name the key only
-                  // where there is one to press.
-                  touchInput
-                  ? t("stopTooltip")
-                  : t("stopTooltipKeyboard")
-                : sendButton.mode === "resume"
-                  ? t("resumeTooltip")
-                  : t("sendTooltip")}
+            {heldReason
+              ? heldReason
+              : sendButton.mode === "draft"
+                ? t("reviewDraftsTooltip")
+                : sendButton.mode === "stop"
+                  ? // Esc on the textarea interrupts too; name the key only
+                    // where there is one to press.
+                    touchInput
+                    ? t("stopTooltip")
+                    : t("stopTooltipKeyboard")
+                  : sendButton.mode === "resume"
+                    ? t("resumeTooltip")
+                    : t("sendTooltip")}
           </TooltipContent>
         </Tooltip>
+        {heldReason ? (
+          <span id={heldReasonId} className="sr-only">
+            {heldReason}
+          </span>
+        ) : null}
       </div>
     </div>
   )

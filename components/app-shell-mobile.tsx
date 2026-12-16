@@ -135,7 +135,7 @@ import { listCharacters } from "@/lib/db/characters"
 import { getTeam } from "@/lib/db/teams"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
-import { useWelcomeModelNotice } from "@/components/mobile/chat/welcome-model-notice"
+import { MobileWelcomeModelNotice } from "@/components/mobile/chat/welcome-model-notice"
 import { usePickWelcomeCharacter } from "@/hooks/chat/use-pick-welcome-character"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
@@ -254,8 +254,6 @@ export function AppShellMobile() {
   const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
 
   const { keyOk } = useCredentialStatus()
-  // Same rule as the desktop welcome (ADR-0270 §8): no model reachable at all.
-  const welcomeModel = useWelcomeModelNotice()
   // Same send gate as the desktop workspace: a paired phone whose host is
   // offline, unpaired or missing the chat grant must not offer a composer.
   const chatRuntime = useChatRuntimeGate()
@@ -1223,6 +1221,8 @@ export function AppShellMobile() {
             // bottom Sheet that opens automatically when an artifact is created;
             // without this mount an `ArtifactPart` tap had nothing to open.
             <ArtifactWorkspaceDock>
+              {/* Reports the missing-model notice to the welcome; renders nothing. */}
+              <MobileWelcomeModelNotice />
               <ChatPane
                 activeSession={activeSession}
                 // Between a switch and the new row's read, hold the current
@@ -1265,8 +1265,9 @@ export function AppShellMobile() {
                 // A group chat's welcome names it and hides the engine (ADR-0270 §5).
                 welcomeRoomTeamId={selectedGuild.kind === "team" ? selectedGuild.teamId : undefined}
                 welcomeComposerMore={welcomeComposerMore}
-                welcomeNotice={welcomeModel.notice}
-                welcomeSendBlocked={welcomeModel.sendBlocked}
+                // The welcome draws the notice queue (ADR-0270 amendment A1);
+                // the missing-model source is mounted beside this pane.
+                welcomeNotices
                 onOpenSettings={openSettings}
                 composerRef={composerRef}
                 runtimeNotice={

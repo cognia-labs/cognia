@@ -279,6 +279,34 @@ describe("ProviderStep", () => {
     expect(screen.queryByTestId("onboarding-provider-back-to-chooser")).toBeNull()
   })
 
+  // ADR-0270 amendment A1: the welcome's notice already asked how to connect.
+  it("opens on the key panel for the key way picked on the welcome", () => {
+    render(<ProviderStep initialWay="key" />)
+    expect(screen.getByLabelText("apiKeyLabel")).toBeInTheDocument()
+    expect(screen.queryByTestId("onboarding-provider-claude")).toBeNull()
+    expect(screen.getByTestId("onboarding-provider-picker")).toHaveValue("anthropic")
+  })
+
+  it("opens the key panel on a local server, address filled in, for the local way", async () => {
+    render(<ProviderStep initialWay="local" />)
+    expect(screen.getByTestId("onboarding-provider-picker")).toHaveValue("ollama")
+    expect(screen.queryByLabelText("apiKeyLabel")).toBeNull()
+    expect(screen.getByTestId("onboarding-provider-base-url")).toHaveValue("http://localhost:11434")
+    fireEvent.click(screen.getByTestId("onboarding-provider-save-key"))
+    await waitFor(() =>
+      expect(setProviderConfig).toHaveBeenCalledWith("ollama", {
+        baseURL: "http://localhost:11434",
+        enabled: true,
+      })
+    )
+  })
+
+  it("opens on the chooser for the subscription way, whose cards are the sign-ins", () => {
+    render(<ProviderStep initialWay="subscription" />)
+    expect(screen.getByTestId("onboarding-provider-claude")).toBeInTheDocument()
+    expect(screen.queryByLabelText("apiKeyLabel")).toBeNull()
+  })
+
   it("refuses a blank API key instead of advancing", async () => {
     const onConnected = jest.fn()
     render(<ProviderStep onConnected={onConnected} />)

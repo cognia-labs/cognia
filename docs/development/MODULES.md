@@ -91,6 +91,7 @@ agent loaders named by bare file name live in
 | Nav destination      | `nav`                     | `lib/shell/nav-catalog.ts`                                  | `SIDEBAR_NAV_META`, `GO_MENU_LAYOUT`, rail/phone icon tables, full-viewport list       |
 | Slot component       | `slots` (UI)              | `components/modules/slots.tsx`                              | a direct import into the slot's host                                                   |
 | React-side effect    | `effects` (UI)            | `components/providers/initializers/module-effects-host.tsx` | a hand-mounted initializer                                                             |
+| Welcome notice       | `welcomeNotices` (UI)     | `components/chat/welcome/welcome-notice-sources.tsx`        | a source mounted by a shell, a branch in `chat-view.tsx`                               |
 | Runtime              | `runtimes`                | §6                                                          | a provider initializer, `lib/headless/runtimes/`                                       |
 | Port implementation  | `provides`                | `lib/modules/ports.ts`                                      | callers importing it                                                                   |
 | Settings keys        | `settings`                | `stores/settings/view.ts`                                   | `SettingsState`, `SECTION_OWNED_KEYS`                                                  |
@@ -112,6 +113,12 @@ agent loaders named by bare file name live in
 - **Nav labels** are full i18n keys.
 - **Slots and effects.** `PluginExtensionSlot` draws module slots before
   plugin slots. Every slot and effect renders inside a `ModuleBoundary`.
+- **Welcome notices** (ADR-0270 amendment A1) are sources, not UI: the
+  component renders nothing and reports its notice as data through
+  `useWelcomeNotice` (`hooks/chat/use-welcome-notice.ts`), and the welcome
+  draws the winner on its composer. Only a condition that stops or degrades
+  the next send is a notice. Priority is `1..899`; the built-in sources (a
+  missing model, exhausted quota) rank above every module's.
 - **Single owner.** Every table, command, namespace, bridge, task type and
   tool name has one owner.
 

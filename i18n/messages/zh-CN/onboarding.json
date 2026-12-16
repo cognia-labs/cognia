@@ -317,8 +317,26 @@
   },
   "welcomeModel": {
     "title": "还没有连接模型",
-    "description": "登录或添加密钥后即可发送，现在可以先写好消息。",
-    "cta": "连接模型"
+    "description": "先写好消息，连接后即可发送",
+    "cta": "连接模型",
+    "firstRunTitle": "先接一个模型，写好的消息就能发出去",
+    "sendHint": "连接模型后即可发送",
+    "chipLabel": "未连接模型",
+    "waysHeading": "选择接入方式",
+    "ways": {
+      "subscription": {
+        "title": "订阅登录",
+        "description": "Claude Pro / Max、ChatGPT Plus / Pro、OpenCode Zen"
+      },
+      "key": {
+        "title": "API 密钥",
+        "description": "OpenAI、Google、DeepSeek，或目录里任意 provider"
+      },
+      "local": {
+        "title": "本机运行的模型",
+        "description": "Ollama 等本机服务，不需要密钥"
+      }
+    }
   },
   "wordmark": "Cognia",
   "workspace": {

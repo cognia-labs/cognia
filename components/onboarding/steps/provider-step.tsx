@@ -33,10 +33,12 @@ import {
   saveBuiltInProviderKey,
 } from "@/lib/onboarding/connect-provider"
 import {
+  defaultLocalProviderId,
   initialProviderDraft,
   onboardingProviderOption,
   type OnboardingProviderOption,
 } from "@/lib/onboarding/provider-catalog"
+import { connectWayOpensKeyPanel, type OnboardingConnectWay } from "@/lib/onboarding/route"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { loggers } from "@cognia/logging"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -87,6 +89,13 @@ interface ProviderStepProps {
    * both duplicate the line above it and break the heading order.
    */
   heading?: boolean
+  /**
+   * The way to connect the user already chose on the welcome's missing-model
+   * notice (ADR-0270 amendment A1). Read once, on mount: `key` opens the key
+   * panel, `local` opens it on a local server, `subscription` (or nothing)
+   * the chooser.
+   */
+  initialWay?: OnboardingConnectWay | null
 }
 
 interface ConnectedState {
@@ -132,7 +141,12 @@ interface ConnectedState {
  * saving a key, one walking past it — and asked everyone to read a form that
  * three of the four sign-in methods never touch.
  */
-export function ProviderStep({ onConnected, onViewChange, heading = true }: ProviderStepProps) {
+export function ProviderStep({
+  onConnected,
+  onViewChange,
+  heading = true,
+  initialWay,
+}: ProviderStepProps) {
   const t = useTranslations("onboarding")
   const subscriptionProviders = useSubscriptionProviders()
   const displayLocale = useSubscriptionDisplayLocale()
@@ -141,13 +155,23 @@ export function ProviderStep({ onConnected, onViewChange, heading = true }: Prov
   const setDefaultProvider = useSettingsStore((s) => s.setDefaultProvider)
   const [dialog, setDialog] = useState<ProviderChoice | null>(null)
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
-  const [view, setView] = useState<ProviderView>("chooser")
+  const [view, setView] = useState<ProviderView>(() =>
+    connectWayOpensKeyPanel(initialWay) ? "apiKey" : "chooser"
+  )
   const [connected, setConnected] = useState<ConnectedState | null>(null)
   // Which provider the key panel is configuring. Anthropic is the app's own
-  // default, and the card that opens this panel is still framed around it.
-  const [providerId, setProviderId] = useState(DEFAULT_KEY_PROVIDER)
+  // default, and the card that opens this panel is still framed around it —
+  // unless the user came here to connect a model running on this machine.
+  const [providerId, setProviderId] = useState(
+    () => (initialWay === "local" ? defaultLocalProviderId() : undefined) ?? DEFAULT_KEY_PROVIDER
+  )
   const [keyInput, setKeyInput] = useState("")
-  const [baseUrlInput, setBaseUrlInput] = useState("")
+  // A local server starts from its well-known address, as `pickProvider` does.
+  const [baseUrlInput, setBaseUrlInput] = useState(() =>
+    initialWay === "local"
+      ? initialProviderDraft(onboardingProviderOption(providerId) ?? FALLBACK_OPTION).baseURL
+      : ""
+  )
   const [saving, setSaving] = useState(false)
 
   const option = onboardingProviderOption(providerId)
