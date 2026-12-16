@@ -15,6 +15,7 @@
 import {
   isPluginEntryId,
   type GlanceEntryId,
+  type GlanceHomeSettings,
   type GlanceLayoutEntry,
   type GlanceMobileEntry,
   type GlanceMobileSettings,
@@ -23,6 +24,7 @@ import {
   type GlancePresetId,
 } from "@/types/glance/layout"
 
+import { homeLayoutFromPreset, normalizeHomeEntries } from "./home-layout"
 import { mobileLayoutFromPreset, normalizeMobileEntries, normalizeShortcuts } from "./mobile-layout"
 import { layoutFromPreset, normalizeEntries } from "./presets"
 import { effectiveSize, effectiveSizeIn } from "./registry"
@@ -149,6 +151,26 @@ export function withPreset(
   preset: GlancePresetId
 ): GlancePanelSettings {
   return { ...settings, preset, entries: layoutFromPreset(preset) }
+}
+
+/** The welcome overview's layout after an edit: the new entries, and `custom`. */
+export function withEditedHomeEntries(
+  settings: GlanceHomeSettings,
+  entries: readonly GlanceLayoutEntry[]
+): GlanceHomeSettings {
+  return { ...settings, preset: "custom", entries: normalizeHomeEntries(entries) }
+}
+
+/**
+ * The welcome overview's layout after applying a preset (its own presets,
+ * which never show `quick`). Scope and options are kept; plugin modules leave
+ * the grid, as on the tray.
+ */
+export function withHomePreset(
+  settings: GlanceHomeSettings,
+  preset: GlancePresetId
+): GlanceHomeSettings {
+  return { ...settings, preset, entries: homeLayoutFromPreset(preset) }
 }
 
 /**

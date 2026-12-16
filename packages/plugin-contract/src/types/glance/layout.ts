@@ -176,3 +176,22 @@ export interface GlanceMobileSettings {
   options: GlanceModuleOptions
   shortcuts: string[]
 }
+
+/* ── Welcome (ADR-0270 amendment A3) ─────────────────────────────────── */
+
+/**
+ * Persisted shape (`AppSettings.welcomeGlanceLayout`): the Glance overview on
+ * the desktop's rich welcome. Independent of the tray's `trayPanelLayout` and
+ * the phone's `mobileGlanceLayout`; it can copy either's entries.
+ *
+ * It has no geometry (the grid reflows with the pane), no delegate bar (the
+ * welcome's composer is one) and never shows the `quick` module (the composer
+ * and the rail already are the welcome's quick actions).
+ */
+export interface GlanceHomeSettings {
+  version: 1
+  preset: GlancePresetId | "custom"
+  entries: GlanceLayoutEntry[]
+  scope: GlanceScope
+  options: GlanceModuleOptions
+}

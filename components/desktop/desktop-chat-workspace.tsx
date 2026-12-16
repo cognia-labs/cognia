@@ -59,6 +59,7 @@ import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
 import { useSessionRunStatusMap } from "@/hooks/chat/use-session-run-status-map"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
 import { WelcomeModelNoticeSource } from "@/components/onboarding/welcome-model-notice-source"
+import { useWelcomeGlanceSlots } from "@/components/glance/welcome-glance"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
@@ -701,6 +702,15 @@ export function DesktopChatWorkspace() {
     [tChat]
   )
 
+  // The rich welcome's Glance overview and the summary after the date
+  // (ADR-0270 amendment A3). The overview registers itself while the welcome
+  // draws it, so in minimal style, or in a conversation, nothing is built.
+  const welcomeGlance = useWelcomeGlanceSlots()
+  const welcomeExtras = useMemo(
+    () => ({ overview: welcomeGlance.overview, summary: welcomeGlance.summary }),
+    [welcomeGlance.overview, welcomeGlance.summary]
+  )
+
   // A pick is the character the next conversation starts as (ADR-0270 §7):
   // it fills the welcome draft, and the first message creates the
   // conversation. From a conversation (the missing-character banner) it lands
@@ -821,6 +831,7 @@ export function DesktopChatWorkspace() {
                       />
                     }
                     welcomeComposerMore={welcomeComposerMore}
+                    welcomeExtras={welcomeExtras}
                     composerRef={composerRef}
                     runtimeNotice={
                       composerDisabled ? (

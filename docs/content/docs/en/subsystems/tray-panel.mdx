@@ -111,7 +111,7 @@ useGlanceConsumer ── glance://subscribe ──▶ GlanceSubscriptionRegistry
                                           useGlanceSources(active)
                                           builds only the visible slices
                     ◀── glance://snapshot ── GlancePublisherInitializer (debounced 120 ms)
-send(request) ───── glance://request ────▶ executeGlanceRequest
+send(request) ───── glance://request ────▶ executeGlanceRequest → executeDesktopGlanceRequest
                     ◀── glance://result ───
 ```
 
@@ -184,7 +184,8 @@ The phone renders the same module kit (`components/glance/`) at touch size, from
 - **Home screen.** On the rich welcome (ADR-0270 §12; minimal is the default), the visible modules
   pinned with `home` render under the composer, in layout order (`mobile-glance-home.tsx`). Fleet
   appears there only while something is running, waiting or failed, and an empty shortcut list
-  shows nothing, so the home stays as quiet as before.
+  shows nothing, so the home stays as quiet as before. The rule is `speaksOnHome`
+  (`lib/glance/home-view.ts`), shared with the desktop welcome.
 - **Quick module.** On a phone it is the layout's own shortcut grid (`shortcuts`), not the desktop's
   tray actions.
 - **One editor** (`mobile-glance-editor.tsx`) in the drawer's edit mode and in the "Home & Glance"
@@ -245,6 +246,34 @@ The layout is `shared` in settings sync, one per account. The phone's editor can
 order, sizes and visibility (its own pins stay); Settings › Desktop › Tray panel can copy the phone's
 (pins and shortcuts stay on the phone).
 
+## Desktop welcome
+
+The desktop's rich welcome (ADR-0270 amendment A3; minimal is the default) is the third Glance
+surface, with its own layout, `AppSettings.welcomeGlanceLayout` (`GlanceHomeSettings`, desktop-only
+in settings sync):
+
+- **Overview.** Under the starters, the visible modules that speak right now (the phone home's
+  `speaksOnHome` rule) render as cards in a grid that reflows with the pane: one column when narrow,
+  two once there is room, an `expanded` module spanning both (`GlanceStack` `variant="grid"`).
+  `quick` is never offered: the composer and the rail already are the welcome's quick actions.
+- **Defaults and presets.** Fleet, recents, agenda, quota and usage show; activity and pet are
+  available but hidden. The welcome has its own preset table (`lib/glance/home-layout.ts`), each
+  laid out to fill the grid's rows.
+- **Summary.** After the date, "2 things need you · 1 task running", from the fleet slice (awaiting
+  plus failed; working plus running workflows). Each part brings the fleet card into view while it
+  is in the grid, and is plain text otherwise. The build always includes fleet, shown or not, so the
+  summary is there even with the card hidden. Nothing to report: no summary.
+- **Customize** opens the same layout editor and preset menu in a dialog, and copies the tray's
+  layout (desktop app only) or the phone's (once a phone saved one).
+- **Requests.** Modules send the same requests as on the tray, run by the same executor
+  (`lib/glance/desktop-requests.ts`, which the tray's publisher also calls); layout requests edit
+  the welcome's layout, which has no width, height or delegate bar.
+
+The chat kernel cannot import Glance, so the desktop shell calls `useWelcomeGlanceSlots` and passes
+the overview and the summary to the welcome through `welcomeExtras`, as the phone passes its home.
+The overview registers itself while mounted: in minimal style, in a conversation or with the window
+hidden, nothing is built.
+
 ## Menu-bar title
 
 Settings › Desktop › Tray, under the menu-bar readout, offers **Title fields** once the readout is set
@@ -293,6 +322,7 @@ is up; budget mode reads no quota at all.
 | Phone layout and migration     | `types/glance/layout.ts`, `lib/glance/mobile-layout.ts`                                                                                                             |
 | Paired-phone channel           | `lib/glance/remote/` (commands, demand, host hub and dispatch, phone store and view)                                                                                |
 | Phone surfaces                 | `hooks/glance/use-mobile-glance.ts`, `components/mobile/glance/`                                                                                                    |
+| Desktop welcome                | `lib/glance/{home-layout,home-view,desktop-requests}.ts`, `hooks/glance/use-welcome-glance.ts`, `components/glance/welcome-glance{,-editor}.tsx`                    |
 | Plugin modules                 | `lib/glance/plugin-{data,registry,actions}.ts`, `lib/glance/build-plugins.ts`, `components/glance/modules/glance-plugin-module.tsx`, `lib/plugin/api/glance-api.ts` |
 | Menu-bar title                 | `lib/tray/title{,-format}.ts`, `components/settings/tray-title-fields-editor.tsx`                                                                                   |
 | Capacity Dock quota rows       | `lib/usage-dock/rows.ts`, `components/providers/initializers/usage-dock-initializer.tsx`                                                                            |

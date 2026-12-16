@@ -10,7 +10,7 @@
 
 import { useCallback, type ReactNode, type Ref } from "react"
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable"
-import { ChatPane } from "./chat-view"
+import { ChatPane, type ChatPaneProps } from "./chat-view"
 import type { ComposerHandle, ComposerTurnMetadata } from "./composer"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { useChatStore } from "@/stores/chat"
@@ -83,6 +83,12 @@ export interface ChatPaneGroupProps {
   welcomeComposerMore?: readonly ComposerMoreItem[]
   /** See `ChatView`'s `welcomeRoomTeamId`. */
   welcomeRoomTeamId?: string
+  /**
+   * What the desktop shell adds to the welcome: its Glance overview and the
+   * summary after the date (ADR-0270 amendment A3). See `ChatView`'s
+   * `welcomeExtras`.
+   */
+  welcomeExtras?: ChatPaneProps["welcomeExtras"]
   composerRef?: Ref<ComposerHandle>
   /** Disable every pane composer without hiding cached conversation data. */
   composerDisabled?: boolean
@@ -124,6 +130,7 @@ export function ChatPaneGroup({
   welcomeContextBarSlot,
   welcomeComposerMore,
   welcomeRoomTeamId,
+  welcomeExtras,
   composerRef,
   composerDisabled,
   runtimeNotice,
@@ -212,6 +219,7 @@ export function ChatPaneGroup({
         // (ADR-0270 amendment A1).
         welcomeNotices
         welcomeRoomTeamId={welcomeRoomTeamId}
+        welcomeExtras={welcomeExtras}
         onSplitView={onSplitView}
         onExitSplit={onExitSplit}
         composerRef={withComposerRef ? composerRef : undefined}

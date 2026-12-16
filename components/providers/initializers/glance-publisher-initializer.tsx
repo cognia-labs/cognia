@@ -23,17 +23,20 @@
  *   requests run through the executor installed on the hub, over the same
  *   sources.
  *
- * Nothing here approves, stops or answers a task: those requests do not exist
- * (ADR-0225 §1). A Fleet click opens the island on that row instead.
+ * Requests run through the executor every desktop surface shares
+ * (`lib/glance/desktop-requests.ts`): nothing there approves, stops or answers
+ * a task (ADR-0225 §1). A Fleet click opens the island on that row instead.
  */
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useRouter } from "next/navigation"
 
 import { useGlanceSources, type UseGlanceSourcesResult } from "@/hooks/glance/use-glance-sources"
+import {
+  executeDesktopGlanceRequest,
+  type GlanceLayoutRequest,
+} from "@/lib/glance/desktop-requests"
 import { withEditedEntries, withPreset } from "@/lib/glance/layout-edit"
-import { glanceOwnerHref } from "@/lib/glance/owner-routes"
-import { runGlancePluginAction } from "@/lib/glance/plugin-actions"
 import { normalizeGlancePanelSettings } from "@/lib/glance/presets"
 import { parseGlanceRequest, type GlanceRequest } from "@/lib/glance/requests"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
@@ -43,14 +46,8 @@ import { glanceConfigForDemand } from "@/lib/glance/remote/demand"
 import { glanceRemoteHub } from "@/lib/glance/remote/host-hub"
 import type { GlanceRemoteDemand } from "@/lib/glance/remote/types"
 import { publishHostEvent } from "@/lib/companion/host-event-publisher"
-import { sendIslandFocusRow } from "@/lib/island/client"
-import { requestIslandFocus } from "@/lib/island/focus-request"
-import { getIslandProjection } from "@/lib/island/projection-store"
-import { requestNotificationCenter } from "@/lib/notifications/center-request"
 import { isMainAppWindow } from "@/lib/platform/window-role"
-import { executeCommand, getCommand } from "@/lib/plugin/commands/registry"
 import { isTauri } from "@/lib/tauri"
-import { isIslandWindowOpen, openIslandWindow } from "@/lib/tauri/fleet"
 import {
   GLANCE_LEASE_TTL_MS,
   onGlanceRequest,
@@ -58,27 +55,13 @@ import {
   sendGlanceResult,
   sendGlanceSnapshot,
 } from "@/lib/tauri/glance"
-import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
-import { useUIStore } from "@/stores/ui"
 import type { GlancePanelSettings } from "@/types/glance/layout"
 
 /** Pushes are coalesced to at most one per this window. */
 export const GLANCE_PUSH_DEBOUNCE_MS = 120
 /** How often lapsed leases are swept. */
 export const GLANCE_PRUNE_INTERVAL_MS = 10_000
-
-async function focusMainWindow(): Promise<void> {
-  if (!isTauri()) return
-  try {
-    const { getCurrentWindow } = await import("@tauri-apps/api/window")
-    const window = getCurrentWindow()
-    await window.show()
-    await window.setFocus()
-  } catch {
-    // Focusing is a courtesy; the navigation already happened.
-  }
-}
 
 /** Apply a settings change to the stored glance layout. */
 async function patchLayout(apply: (current: GlancePanelSettings) => GlancePanelSettings) {
@@ -113,68 +96,9 @@ export interface GlanceRequestDeps {
   navigate: (path: string) => void
 }
 
-/** Run one validated request. Resolves to the result's `errorKey`, or null on success. */
-export async function executeGlanceRequest(
-  request: GlanceRequest,
-  deps: GlanceRequestDeps
-): Promise<string | null> {
+/** Apply a layout request to the stored tray layout, which has every layout setting. */
+async function applyTrayLayout(request: GlanceLayoutRequest): Promise<string | null> {
   switch (request.kind) {
-    case "refresh": {
-      const config = normalizeGlancePanelSettings(
-        useSettingsStore.getState().settings?.trayPanelLayout
-      )
-      await Promise.all([
-        deps.sources.quota.refreshAll(),
-        config.options.usage.scope === "all-tools"
-          ? deps.sources.refreshUsage()
-          : Promise.resolve(),
-      ])
-      return null
-    }
-    case "open-fleet": {
-      // A count click names a state, not a row: focus the first row in it, so
-      // "2 awaiting" lands on a task that is actually waiting.
-      const rowId =
-        request.rowId ??
-        (request.filter
-          ? (getIslandProjection()?.rows.find(
-              (row) =>
-                (request.filter === "awaiting" && row.status === "blocked") ||
-                (request.filter === "working" && row.status === "working") ||
-                (request.filter === "failed" && row.status === "failed")
-            )?.id ?? null)
-          : null)
-      const opened = await requestIslandFocus(rowId, {
-        isOpen: isIslandWindowOpen,
-        open: () => openIslandWindow(),
-        send: sendIslandFocusRow,
-        now: Date.now,
-      })
-      if (opened) return null
-      // No island (it failed to open): the run history lists the same work.
-      deps.navigate(glanceOwnerHref("fleet"))
-      await focusMainWindow()
-      return null
-    }
-    case "open-owner": {
-      await focusMainWindow()
-      if (request.owner === "notifications" && requestNotificationCenter()) return null
-      deps.navigate(glanceOwnerHref(request.owner, request.itemId))
-      return null
-    }
-    case "open-session": {
-      useChatStore.getState().setActiveSession(request.sessionId)
-      useUIStore.getState().setSelectedGuild({ kind: "dm" })
-      deps.navigate("/")
-      await focusMainWindow()
-      return null
-    }
-    case "quota-refresh":
-      return (await deps.sources.quota.refreshOne(request.key)) ? null : "errors.quotaRefresh"
-    case "quota-enable":
-      return (await deps.sources.quota.enable(request.provider, request.accountId))
-        ? null
-        : "errors.quotaEnable"
     case "set-scope":
       await patchLayout((c) => ({ ...c, scope: request.scope }))
       return null
@@ -211,13 +135,27 @@ export async function executeGlanceRequest(
     case "set-delegate-visible":
       await patchLayout((c) => ({ ...c, showDelegate: request.visible }))
       return null
-    case "pet-care":
-      if (!getCommand(request.command)) return "errors.commandUnavailable"
-      await executeCommand(request.command)
-      return null
-    case "plugin-action":
-      return runGlancePluginAction(request.entryId, request.actionId)
   }
+}
+
+/**
+ * Run one validated tray request through the main window's shared executor
+ * (`lib/glance/desktop-requests.ts`), against the tray's own layout.
+ * Resolves to the result's `errorKey`, or null on success.
+ */
+export async function executeGlanceRequest(
+  request: GlanceRequest,
+  deps: GlanceRequestDeps
+): Promise<string | null> {
+  return executeDesktopGlanceRequest(request, {
+    quota: deps.sources.quota,
+    refreshUsage: deps.sources.refreshUsage,
+    usageScope: () =>
+      normalizeGlancePanelSettings(useSettingsStore.getState().settings?.trayPanelLayout).options
+        .usage.scope,
+    applyLayout: applyTrayLayout,
+    navigate: deps.navigate,
+  })
 }
 
 export function GlancePublisherInitializer() {

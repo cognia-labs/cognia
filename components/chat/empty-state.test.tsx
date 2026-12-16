@@ -128,6 +128,54 @@ describe("<EmptyChatState />", () => {
     })
   })
 
+  describe("summary after the date (ADR-0270 amendment A3)", () => {
+    it("follows the date on one line, a selectable part as a button", async () => {
+      const onSelect = jest.fn()
+      render(
+        <EmptyChatState
+          {...baseProps()}
+          welcomeStyle="rich"
+          summary={[
+            { id: "needs", label: "2 things need you", hint: "Show in Glance", onSelect },
+            { id: "running", label: "1 task running" },
+          ]}
+        />
+      )
+      const line = screen.getByTestId("welcome-dateline")
+      expect(line).toContainElement(screen.getByTestId("welcome-date"))
+      expect(line).toHaveTextContent(`date:${MOCK_NOW.getTime()}·2 things need you·1 task running`)
+      const needs = screen.getByRole("button", { name: "2 things need you" })
+      expect(needs).toHaveAttribute("title", "Show in Glance")
+      expect(
+        screen.getByTestId("welcome-date").compareDocumentPosition(needs) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+      await userEvent.click(needs)
+      expect(onSelect).toHaveBeenCalledWith(needs)
+      // A part without `onSelect` is plain text.
+      expect(screen.queryByRole("button", { name: "1 task running" })).not.toBeInTheDocument()
+      expect(screen.getByTestId("welcome-summary-running").tagName).toBe("SPAN")
+    })
+
+    it("draws no separator or summary when there is nothing to report", () => {
+      render(<EmptyChatState {...baseProps()} welcomeStyle="rich" summary={[]} />)
+      expect(screen.getByTestId("welcome-dateline")).toHaveTextContent(`date:${MOCK_NOW.getTime()}`)
+      expect(screen.getByTestId("welcome-dateline")).not.toHaveTextContent("·")
+    })
+
+    it("is part of the rich style only", () => {
+      render(
+        <EmptyChatState
+          {...baseProps()}
+          welcomeStyle="minimal"
+          summary={[{ id: "needs", label: "2 things need you" }]}
+        />
+      )
+      expect(screen.queryByTestId("welcome-dateline")).not.toBeInTheDocument()
+      expect(screen.queryByText("2 things need you")).not.toBeInTheDocument()
+    })
+  })
+
   it("leaves the date out of the minimal greeting", () => {
     render(<EmptyChatState {...baseProps()} welcomeStyle="minimal" />)
     expect(screen.queryByTestId("welcome-date")).not.toBeInTheDocument()
@@ -682,26 +730,26 @@ describe("<EmptyChatState />", () => {
     expect(screen.getByTestId("quick-actions")).toBeInTheDocument()
   })
 
-  // ── Usage dashboard slot ──────────────────────────────────────────────
-  it("renders statsSlot below the fold, after the centered column", () => {
-    render(<EmptyChatState {...baseProps()} statsSlot={<div data-testid="stats" />} />)
+  // ── Glance overview slot (ADR-0270 amendment A3) ──────────────────────
+  it("renders overviewSlot below the fold, after the centered column", () => {
+    render(<EmptyChatState {...baseProps()} overviewSlot={<div data-testid="stats" />} />)
     const stats = screen.getByTestId("stats")
     const chips = screen.getByTestId("welcome-chips")
     expect(chips.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it("hangs the usage overview on a band under the first screen", () => {
+  it("hangs the Glance overview on a band under the first screen", () => {
     render(
       <EmptyChatState
         {...baseProps()}
         welcomeStyle="rich"
-        statsSlot={<div data-testid="stats" />}
+        overviewSlot={<div data-testid="stats" />}
       />
     )
     const band = screen.getByTestId("welcome-dashboard")
     const firstScreen = screen.getByTestId("welcome-first-screen")
-    expect(band).toContainElement(screen.getByTestId("welcome-stats-slot"))
-    expect(firstScreen).not.toContainElement(screen.getByTestId("welcome-stats-slot"))
+    expect(band).toContainElement(screen.getByTestId("welcome-overview-slot"))
+    expect(firstScreen).not.toContainElement(screen.getByTestId("welcome-overview-slot"))
     // The band shares the composer column's measure, so every section below
     // the fold starts on the composer's left edge.
     expect(band.className).toContain("max-w-[46rem]")
@@ -717,7 +765,7 @@ describe("<EmptyChatState />", () => {
     expect(upper.map((spacer) => spacer.className)).toEqual(["min-h-0 flex-[2_1_0%]"])
     expect(upper[0].compareDocumentPosition(firstScreen)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     // The band rides inside the lower 3/5 share, which is never shorter than
-    // the band: its height (a loading usage panel) no longer moves the
+    // the band: its height (a loading overview) no longer moves the
     // composer until it outgrows that share.
     const lower = screen.getByTestId("welcome-lower")
     expect(lower).toHaveClass("flex-[3_1_0%]")
@@ -794,9 +842,10 @@ describe("<EmptyChatState />", () => {
     })
   })
 
-  it("omits the stats section entirely when no slot is passed", () => {
+  it("omits the overview band entirely when no slot is passed", () => {
     render(<EmptyChatState {...baseProps()} />)
-    expect(screen.queryByTestId("welcome-stats-slot")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("welcome-overview-slot")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("welcome-dashboard")).not.toBeInTheDocument()
   })
 })
 
@@ -806,7 +855,7 @@ describe("<SectionHeading />", () => {
     const user = userEvent.setup()
     render(
       <SectionHeading
-        label="Your activity"
+        label="Glance"
         actions={<button type="button">range</button>}
         dismissLabel="hide"
         onDismiss={onDismiss}
@@ -820,8 +869,8 @@ describe("<SectionHeading />", () => {
   })
 
   it("renders bare when neither actions nor a dismiss handler is given", () => {
-    render(<SectionHeading label="Your activity" />)
-    expect(screen.getByRole("heading", { level: 3, name: "Your activity" })).toBeInTheDocument()
+    render(<SectionHeading label="Glance" />)
+    expect(screen.getByRole("heading", { level: 3, name: "Glance" })).toBeInTheDocument()
     expect(screen.queryByRole("button")).not.toBeInTheDocument()
   })
 

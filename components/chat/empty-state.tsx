@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react"
+import { Fragment, useCallback, useLayoutEffect, useRef, type ReactNode } from "react"
 import Image from "next/image"
 import { useTranslations, useFormatter, useNow } from "next-intl"
 import { motion, useReducedMotion } from "motion/react"
@@ -121,12 +121,20 @@ interface Props {
    */
   quickActionsSlot?: ReactNode
   /**
-   * Usage dashboard, rendered directly under the hero. The chat pane injects
-   * `<WelcomeStats />` here; it stays a slot (rather than an import) so this
-   * component keeps no database dependency and surfaces with their own copy —
-   * the workflow-editor chat tab — can leave it off.
+   * The rich desktop welcome's Glance overview (ADR-0270 amendment A3), drawn
+   * in a band under the first screen. The desktop shell renders it (the
+   * Glance modules are not this kernel's to import) and the chat pane passes
+   * it only in the rich style; surfaces with their own copy (the
+   * workflow-editor chat tab) leave it off.
    */
-  statsSlot?: ReactNode
+  overviewSlot?: ReactNode
+  /**
+   * The summary after the date on the rich welcome, such as "2 things need
+   * you · 1 task running" (ADR-0270 amendment A3). A part with `onSelect` is a
+   * button (the desktop shell brings the overview's fleet card into view);
+   * without one it is plain text. Empty or absent: no summary.
+   */
+  summary?: readonly WelcomeSummaryPart[]
   /** New-chat execution controls shown beside the primary creation action. */
   executionControlsSlot?: ReactNode
   /**
@@ -164,9 +172,9 @@ interface Props {
    * `"minimal"` (default) is the launcher: greeting, composer, starters.
    *
    * `"rich"` adds the ambient bloom, a display-size greeting with today's date
-   * under it, and what the shell adds for it: the usage overview on the
-   * desktop (`statsSlot`), the Glance home on the phone (`quickActionsSlot`).
-   * The chat pane passes each only in this style.
+   * under it, and what the shell adds for it: the summary and the Glance
+   * overview on the desktop (`summary`, `overviewSlot`), the Glance home on the
+   * phone (`quickActionsSlot`). The chat pane passes each only in this style.
    */
   welcomeStyle?: WelcomeStyle
   /**
@@ -187,6 +195,18 @@ interface Props {
   onDismissSection?: (section: WelcomeSection) => void
 }
 
+/** One part of the rich welcome's summary line (`EmptyChatState.summary`). */
+export interface WelcomeSummaryPart {
+  id: string
+  label: string
+  /** Tooltip for a selectable part: what selecting it does. */
+  hint?: string
+  /** Makes the part a button. Receives the button, so a shell can find what is near it. */
+  onSelect?: (origin: HTMLElement) => void
+}
+
+const NO_SUMMARY: readonly WelcomeSummaryPart[] = []
+
 const HEADING_TEXT_CLASS =
   "shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground"
 
@@ -194,9 +214,9 @@ const HEADING_TEXT_CLASS =
  * Section heading with a hairline rule and an optional dismiss (✕). The rule
  * is what separates groups now that the sections no longer sit inside cards.
  *
- * `actions` renders between the rule and the ✕ — the usage dashboard hangs its
- * view/range/customize controls there so every welcome section keeps one
- * heading treatment. Exported for that reuse.
+ * `actions` renders between the rule and the ✕ — the Glance overview hangs its
+ * Customize control there so every welcome section keeps one heading
+ * treatment. Exported for that reuse.
  */
 export function SectionHeading({
   label,
@@ -249,7 +269,8 @@ export function EmptyChatState({
   hideCreateAction,
   headerExtraSlot,
   quickActionsSlot,
-  statsSlot,
+  overviewSlot,
+  summary = NO_SUMMARY,
   executionControlsSlot,
   startersNoticeSlot,
   composerSlot,
@@ -350,12 +371,12 @@ export function EmptyChatState({
 
   // The centered welcome (ADR-0270 §6): greeting, one big composer, one wrap
   // of prompt chips. Every section below the composer is compressed so the
-  // box is the only thing competing for the eye; the usage overview (rich)
+  // box is the only thing competing for the eye; the Glance overview (rich)
   // sits in a band below the fold, peeking in at the bottom of the first
   // screen. An existing empty conversation draws this same layout with no
   // composer of its own (its conversation composer sits below).
   const showChips = aiPrompts.length > 0 || contextPrompts.length > 0 || showStarters
-  const dashboard = Boolean(statsSlot)
+  const dashboard = Boolean(overviewSlot)
   // Docked, the composer leaves the column (see `composerDock`): the rest
   // sits on 1:2 spacers, a third of the way down the space above the box,
   // and collapses to the top once the modules outgrow it.
@@ -416,8 +437,8 @@ export function EmptyChatState({
           The band rides INSIDE the lower spacer rather than between the
           first screen and it. Centring the whole stack made the composer's
           position depend on the band's height, and that height changes
-          after the first frame (the usage panel paints its loading state,
-          then its data; recents arrive late): the composer jumped ~20px
+          after the first frame (the overview paints its loading state, then
+          its data; recents arrive late): the composer jumped ~20px
           every time Rich was switched on. Now the band only moves the
           composer once it is taller than the lower spacer's share. */}
       {dashboard ? <div aria-hidden className="min-h-0 flex-[2_1_0%]" /> : null}
@@ -482,13 +503,34 @@ export function EmptyChatState({
             </h2>
             {/* Rich only: today's date under the greeting — a fact the page
               can state that the composer's hints cannot, formatted by the
-              locale rather than spelled out in copy. */}
+              locale rather than spelled out in copy — then the shell's
+              summary of what needs the user and what runs. */}
             {rich ? (
               <p
-                className="-mt-3 text-center text-sm text-muted-foreground tabular-nums"
-                data-testid="welcome-date"
+                className="-mt-3 flex flex-wrap items-center justify-center gap-x-1.5 text-center text-sm text-muted-foreground tabular-nums"
+                data-testid="welcome-dateline"
               >
-                {format.dateTime(now, { weekday: "long", month: "long", day: "numeric" })}
+                <span data-testid="welcome-date">
+                  {format.dateTime(now, { weekday: "long", month: "long", day: "numeric" })}
+                </span>
+                {summary.map((part) => (
+                  <Fragment key={part.id}>
+                    <span aria-hidden>·</span>
+                    {part.onSelect ? (
+                      <button
+                        type="button"
+                        title={part.hint}
+                        onClick={(event) => part.onSelect?.(event.currentTarget)}
+                        className="cursor-pointer rounded-sm text-foreground/80 underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        data-testid={`welcome-summary-${part.id}`}
+                      >
+                        {part.label}
+                      </button>
+                    ) : (
+                      <span data-testid={`welcome-summary-${part.id}`}>{part.label}</span>
+                    )}
+                  </Fragment>
+                ))}
               </p>
             ) : null}
             {override?.subtitle ? (
@@ -671,7 +713,7 @@ export function EmptyChatState({
         />
       </div>
 
-      {/* The dashboard band: the usage overview. One width and one left
+      {/* The dashboard band: the Glance overview. One width and one left
           edge, the composer's, so the page hangs on a single axis. */}
       {dashboard ? (
         // `flex-[3_1_0%]` with the default `min-height: auto`: the item
@@ -681,9 +723,9 @@ export function EmptyChatState({
             className="relative z-10 mx-auto flex w-full max-w-[46rem] shrink-0 flex-col gap-8 px-4 pb-10"
             data-testid="welcome-dashboard"
           >
-            {statsSlot ? (
-              <div className="w-full" data-testid="welcome-stats-slot">
-                {statsSlot}
+            {overviewSlot ? (
+              <div className="w-full" data-testid="welcome-overview-slot">
+                {overviewSlot}
               </div>
             ) : null}
           </div>

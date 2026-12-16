@@ -30,11 +30,7 @@ export function PersonalizationCard() {
 
   const welcomeStyle: WelcomeStyle = settings?.welcomeStyle ?? "minimal"
   const hidden = settings?.welcomeHidden ?? {}
-  // The usage dashboard is dismissed through its own `enabled` flag rather than
-  // `welcomeHidden`, but from the user's side it is the same ✕ on the same page
-  // — so one "restore" brings back everything they closed on the welcome page.
-  const statsHidden = settings?.welcomeStats?.enabled === false
-  const hasHidden = Boolean(hidden.tryPrompt) || statsHidden
+  const hasHidden = Boolean(hidden.tryPrompt)
 
   // Name is edited locally and committed on blur so we don't write a settings
   // row on every keystroke.
@@ -142,12 +138,7 @@ export function PersonalizationCard() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() =>
-              void save({
-                welcomeHidden: {},
-                welcomeStats: { ...settings?.welcomeStats, enabled: true },
-              })
-            }
+            onClick={() => void save({ welcomeHidden: {} })}
           >
             {t("personalization.restoreSections")}
           </Button>

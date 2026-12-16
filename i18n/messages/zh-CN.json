@@ -10035,40 +10035,6 @@
         "writePrompt": "帮我起草一份一页纸的方案。先问我目标和读者是谁。",
         "writeTitle": "起草文档"
       },
-      "stats": {
-        "customize": "自定义统计项",
-        "customizeTitle": "在欢迎页显示",
-        "dayCount": "{count} 天",
-        "empty": "该时间范围内还没有使用记录。",
-        "heatmap": "日历热力图",
-        "models": {
-          "empty": "该时间范围内没有模型用量。",
-          "turns": "{count} 轮",
-          "unknown": "未知模型"
-        },
-        "none": "—",
-        "range": {
-          "days": "{days} 天",
-          "label": "时间范围"
-        },
-        "tiles": {
-          "activeDays": "活跃天数",
-          "cost": "总花费",
-          "currentStreak": "当前连续",
-          "longestStreak": "最长连续",
-          "peakHour": "高峰时段",
-          "sessions": "对话数",
-          "tokens": "总 Token",
-          "topModel": "常用模型",
-          "turns": "对话轮次"
-        },
-        "title": "使用概览",
-        "view": {
-          "label": "面板视图",
-          "models": "模型",
-          "overview": "总览"
-        }
-      },
       "style": {
         "minimal": "精简",
         "rich": "丰富",
@@ -24242,6 +24208,27 @@
         "standard": "中"
       },
       "standard": "标准"
+    },
+    "welcome": {
+      "customize": "自定义",
+      "editor": {
+        "copiedPhone": "已复制手机的布局。",
+        "copiedTray": "已复制托盘面板的布局。",
+        "copyPhone": "使用手机布局",
+        "copyPhoneNone": "在手机上保存布局后，就能复制到这里。",
+        "copyTray": "使用托盘布局",
+        "description": "选择丰富欢迎页显示哪些模块，以及它们的顺序和尺寸。",
+        "preset": "预设",
+        "quietHint": "暂时没有内容的模块不会出现在欢迎页上，比如没有任务运行时的「运行中」，有内容时再显示。",
+        "title": "自定义速览"
+      },
+      "quiet": "现在没有要显示的内容。模块有新情况时会出现在这里。",
+      "summary": {
+        "needs": "{count} 件事等你",
+        "running": "{count} 个任务在跑",
+        "show": "在速览中查看"
+      },
+      "title": "速览"
     }
   },
   "globalSearch": {
@@ -51412,7 +51399,7 @@
         "nameLabel": "你的称呼",
         "namePlaceholder": "例如 Max",
         "restoreSections": "恢复已隐藏的欢迎区块",
-        "styleHint": "精简版只有问候、输入框和起手建议；丰富版加上日期、更大的问候和使用概览。移动端始终使用精简版。",
+        "styleHint": "精简版只有问候、输入框和起手建议；丰富版加上日期、更大的问候、待处理事项摘要和速览，速览的模块与托盘、手机相同。",
         "styleLabel": "欢迎页布局",
         "styleMinimal": "精简",
         "styleRich": "丰富",

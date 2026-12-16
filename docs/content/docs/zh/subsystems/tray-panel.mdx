@@ -89,7 +89,7 @@ useGlanceConsumer ── glance://subscribe ──▶ GlanceSubscriptionRegistry
                                           useGlanceSources(active)
                                           只构建可见模块的切片
                     ◀── glance://snapshot ── GlancePublisherInitializer（120 ms 防抖）
-send(request) ───── glance://request ────▶ executeGlanceRequest
+send(request) ───── glance://request ────▶ executeGlanceRequest → executeDesktopGlanceRequest
                     ◀── glance://result ───
 ```
 
@@ -180,6 +180,26 @@ ADR-0225 之前，首页有自己的模型 `mobileHomeLayout`（快捷网格加�
 该布局在设置同步中属于 `shared`，每个账号一份。手机的编辑器可以复制桌面的顺序、尺寸与可见性（手机自己的首页固定保持不变）；
 设置 › 桌面 › 托盘面板 可以复制手机的布局（首页固定与快捷入口仍只属于手机）。
 
+## 桌面欢迎页
+
+桌面的丰富欢迎页（ADR-0270 修订 A3；默认是精简版）是第三个速览界面，有自己的布局 `AppSettings.welcomeGlanceLayout`
+（`GlanceHomeSettings`，设置同步中属于 desktop-only）：
+
+- **速览。** 起手建议下方，把此刻有内容的可见模块（与手机首页同一条 `speaksOnHome` 规则，位于 `lib/glance/home-view.ts`）
+  以卡片排成网格，随窗格宽度重排：窄时一列，空间足够时两列，`expanded` 模块横跨两列（`GlanceStack` 的 `variant="grid"`）。
+  欢迎页不提供 `quick`：输入框和侧栏本身就是它的快捷操作。
+- **默认与预设。** 默认显示运行中、最近、计划、额度和用量；活动与桌宠可添加但默认隐藏。欢迎页有自己的预设表
+  （`lib/glance/home-layout.ts`），每个预设都排满网格的行。
+- **摘要。** 日期后一行，例如「2 件事等你 · 1 个任务在跑」，数字来自 Fleet 切片（等待 + 出错；运行中 + 运行中的工作流）。
+  Fleet 卡片在网格里时，点击每一部分把它滚动到视野中；否则是纯文本。无论卡片是否显示都会构建 Fleet，
+  所以卡片隐藏时摘要也在。没有可报告的内容时不显示摘要。
+- **自定义** 在对话框里打开同一个布局编辑器和预设菜单，可复制托盘的布局（仅桌面应用）或手机的布局（手机保存过布局之后）。
+- **请求。** 模块发出的请求与托盘相同，由同一个执行器处理（`lib/glance/desktop-requests.ts`，托盘的发布端也调用它）；
+  布局请求修改欢迎页自己的布局，它没有宽度、高度和委派栏。
+
+chat 内核不能引用速览，所以由桌面外壳调用 `useWelcomeGlanceSlots`，经 `welcomeExtras` 把速览和摘要传给欢迎页，
+与手机传入首页的方式相同。速览挂载期间才登记自己：精简模式、对话中或窗口隐藏时什么都不构建。
+
 ## 菜单栏标题
 
 在 设置 › 桌面 › 托盘 中，把菜单栏读数设为「标题文字」后，会出现**标题字段**：最多六个字段的有序列表，在托盘图标旁显示为一行，
@@ -221,6 +241,7 @@ Capacity Dock 的**套餐额度**模式按每个正在查询的额度来源各�
 | 手机布局与迁移       | `types/glance/layout.ts`、`lib/glance/mobile-layout.ts`                                                                                                             |
 | 配对手机通道         | `lib/glance/remote/`（命令、需求、桌面端 hub 与分发、手机端 store 与视图）                                                                                          |
 | 手机界面             | `hooks/glance/use-mobile-glance.ts`、`components/mobile/glance/`                                                                                                    |
+| 桌面欢迎页           | `lib/glance/{home-layout,home-view,desktop-requests}.ts`、`hooks/glance/use-welcome-glance.ts`、`components/glance/welcome-glance{,-editor}.tsx`                    |
 | 插件模块             | `lib/glance/plugin-{data,registry,actions}.ts`、`lib/glance/build-plugins.ts`、`components/glance/modules/glance-plugin-module.tsx`、`lib/plugin/api/glance-api.ts` |
 | 菜单栏标题           | `lib/tray/title{,-format}.ts`、`components/settings/tray-title-fields-editor.tsx`                                                                                   |
 | Capacity Dock 额度行 | `lib/usage-dock/rows.ts`、`components/providers/initializers/usage-dock-initializer.tsx`                                                                            |

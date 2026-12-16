@@ -5661,22 +5661,22 @@ export interface AppSettings {
    *  - `userName`: optional display name woven into the time-of-day greeting
    *    ("Good evening, {name}"). Empty → greeting shows without a name.
    *  - `welcomeStyle`: `"minimal"` (default — greeting, composer, starters) vs
-   *    `"rich"` (adds the date, a larger greeting and the usage overview;
-   *    ADR-0270 §6). Switched on the welcome page and in Settings →
-   *    Appearance. Mobile/narrow viewports force `"minimal"` regardless.
+   *    `"rich"` (adds the date, a larger greeting and what the shell adds for
+   *    it: a summary line and the Glance overview on the desktop, the Glance
+   *    home on the phone; ADR-0270 §6, §12, amendment A3). Switched on the
+   *    welcome page and in Settings → Appearance.
    *  - `welcomeHidden`: per-section dismissals. Once the user closes the
    *    "Try a prompt" starters, the flag keeps it hidden across reloads.
    *    (Stale `quickStart` flags from before the capability grid was removed
    *    are ignored.)
-   *  - `welcomeStats`: the usage dashboard's layout — on/off, trailing window,
-   *    active face (stat grid vs. per-model), which tiles are shown, and whether
-   *    the calendar heatmap is drawn. Partial; unset fields fall back to
-   *    `DEFAULT_WELCOME_STATS_PREFS`. See `@/lib/chat/welcome-stats-prefs`.
+   *  - `welcomeGlanceLayout`: the rich desktop welcome's Glance overview, its
+   *    own layout beside the tray's and the phone's (ADR-0270 amendment A3).
+   *    Read through `normalizeGlanceHomeSettings` (`lib/glance/home-layout.ts`).
    */
   userName?: string
   welcomeStyle?: "rich" | "minimal"
   welcomeHidden?: { tryPrompt?: boolean }
-  welcomeStats?: import("@cognia/plugin-contract/lib/chat/welcome-stats-prefs").StoredWelcomeStatsPrefs
+  welcomeGlanceLayout?: import("@cognia/plugin-contract/types/glance/layout").GlanceHomeSettings
   /**
    * User-written example prompts for the hero composer's typewriter hints.
    * When at least one non-blank entry exists the carousel rotates through

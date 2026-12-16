@@ -305,4 +305,139 @@ describe("GlanceStack variants", () => {
   })
 })
 
+describe("GlanceStack grid", () => {
+  function renderGrid(
+    entries: readonly GlanceLayoutEntry[],
+    plugins?: GlanceSnapshotV1["plugins"]
+  ) {
+    const value: GlanceContextValue = {
+      snapshot: makeSnapshot(plugins),
+      platform: "desktop",
+      width: "standard",
+      now: 5_000,
+      send: jest.fn(async () => null),
+      route: jest.fn(),
+    }
+    return render(
+      <GlanceProvider value={value}>
+        <GlanceStack entries={entries} variant="grid" className="mt-4" />
+      </GlanceProvider>
+    )
+  }
+
+  it("lays the cards in a grid that reflows with its own width", () => {
+    renderGrid([
+      { id: "fleet", size: "standard", hidden: false },
+      { id: "usage", size: "expanded", hidden: false },
+    ])
+    const stack = screen.getByTestId("glance-stack")
+    expect(stack).toHaveAttribute("data-variant", "grid")
+    // The container query reads the stack's own width, not the window's.
+    expect(stack).toHaveClass("@container", "mt-4")
+    const grid = stack.firstElementChild as HTMLElement
+    expect(grid).toHaveClass("grid", "grid-cols-1", "@lg:grid-cols-2", "grid-flow-row-dense")
+  })
+
+  it("spans an expanded module over both columns and keeps the others to one", () => {
+    renderGrid([
+      { id: "fleet", size: "compact", hidden: false },
+      { id: "recents", size: "standard", hidden: false },
+      { id: "usage", size: "expanded", hidden: false },
+    ])
+    const cards = Array.from(
+      screen.getByTestId("glance-stack").querySelectorAll<HTMLElement>("[data-slot=glance-card]")
+    )
+    expect(cards.map((card) => card.dataset.glanceEntry)).toEqual(["fleet", "recents", "usage"])
+    expect(cards.map((card) => card.classList.contains("@lg:col-span-2"))).toEqual([
+      false,
+      false,
+      true,
+    ])
+  })
+
+  it("spans by the size the module renders, not the one stored", () => {
+    // Agenda tops out at standard: a stored expanded one takes one column.
+    renderGrid([{ id: "agenda", size: "expanded", hidden: false }])
+    const card = screen.getByTestId("glance-stack").querySelector("[data-slot=glance-card]")
+    expect(card).not.toHaveClass("@lg:col-span-2")
+  })
+
+  it("spans a plugin module by the size its module declares", () => {
+    renderGrid(
+      [
+        { id: "plugin:acme:wide", size: "expanded", hidden: false },
+        { id: "plugin:acme:narrow", size: "expanded", hidden: false },
+      ],
+      {
+        updatedAt: 1_000,
+        catalog: [
+          {
+            id: "plugin:acme:wide",
+            pluginId: "acme",
+            title: "Wide",
+            icon: null,
+            sizes: ["standard", "expanded"],
+            platforms: ["desktop"],
+          },
+          {
+            id: "plugin:acme:narrow",
+            pluginId: "acme",
+            title: "Narrow",
+            icon: null,
+            sizes: ["compact"],
+            platforms: ["desktop"],
+          },
+        ],
+        modules: {},
+      }
+    )
+    const cards = screen
+      .getByTestId("glance-stack")
+      .querySelectorAll<HTMLElement>("[data-slot=glance-card]")
+    expect(cards[0]).toHaveClass("@lg:col-span-2")
+    expect(cards[1]).not.toHaveClass("@lg:col-span-2")
+  })
+
+  it("lets a card take focus without joining the tab order", () => {
+    renderGrid([{ id: "fleet", size: "standard", hidden: false }])
+    const card = screen
+      .getByTestId("glance-stack")
+      .querySelector<HTMLElement>("[data-glance-entry=fleet]")
+    expect(card).toHaveAttribute("tabindex", "-1")
+    card?.focus()
+    expect(card).toHaveFocus()
+  })
+
+  it("skips hidden entries and a plugin whose module is off", () => {
+    renderGrid([
+      { id: "fleet", size: "standard", hidden: true },
+      { id: "plugin:acme:gone", size: "standard", hidden: false },
+      { id: "recents", size: "standard", hidden: false },
+    ])
+    const cards = screen
+      .getByTestId("glance-stack")
+      .querySelectorAll<HTMLElement>("[data-slot=glance-card]")
+    expect(Array.from(cards).map((card) => card.dataset.glanceEntry)).toEqual(["recents"])
+  })
+
+  it("does not name entries or take focus in the other variants", () => {
+    const value: GlanceContextValue = {
+      snapshot: makeSnapshot(),
+      platform: "mobile",
+      width: "standard",
+      now: 5_000,
+      send: jest.fn(async () => null),
+      route: jest.fn(),
+    }
+    render(
+      <GlanceProvider value={value}>
+        <GlanceStack entries={[{ id: "fleet", size: "standard", hidden: false }]} variant="cards" />
+      </GlanceProvider>
+    )
+    const card = screen.getByTestId("glance-stack").querySelector("[data-slot=glance-card]")
+    expect(card).not.toHaveAttribute("data-glance-entry")
+    expect(card).not.toHaveAttribute("tabindex")
+  })
+})
+
 type GlanceStackRenderers = Parameters<typeof GlanceStack>[0]["renderers"]

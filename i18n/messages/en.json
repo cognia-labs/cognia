@@ -10035,40 +10035,6 @@
         "writePrompt": "Help me draft a one-page proposal. Ask me about the goal and the audience first.",
         "writeTitle": "Draft a document"
       },
-      "stats": {
-        "customize": "Customize stats",
-        "customizeTitle": "Show on the welcome page",
-        "dayCount": "{count}d",
-        "empty": "No usage recorded in this window yet.",
-        "heatmap": "Calendar heatmap",
-        "models": {
-          "empty": "No model usage in this window.",
-          "turns": "{count, plural, =1 {# turn} other {# turns}}",
-          "unknown": "Unknown model"
-        },
-        "none": "—",
-        "range": {
-          "days": "{days}d",
-          "label": "Time range"
-        },
-        "tiles": {
-          "activeDays": "Active days",
-          "cost": "Total cost",
-          "currentStreak": "Current streak",
-          "longestStreak": "Longest streak",
-          "peakHour": "Peak hour",
-          "sessions": "Conversations",
-          "tokens": "Total tokens",
-          "topModel": "Top model",
-          "turns": "Turns"
-        },
-        "title": "Your activity",
-        "view": {
-          "label": "Dashboard view",
-          "models": "Models",
-          "overview": "Overview"
-        }
-      },
       "style": {
         "minimal": "Minimal",
         "rich": "Rich",
@@ -24242,6 +24208,27 @@
         "standard": "M"
       },
       "standard": "Standard"
+    },
+    "welcome": {
+      "customize": "Customize",
+      "editor": {
+        "copiedPhone": "Copied your phone's layout.",
+        "copiedTray": "Copied the tray panel's layout.",
+        "copyPhone": "Use phone layout",
+        "copyPhoneNone": "Save a layout on your phone to copy it here.",
+        "copyTray": "Use tray layout",
+        "description": "Choose which modules the rich welcome shows, in what order and size.",
+        "preset": "Preset",
+        "quietHint": "A module with nothing to say right now, such as Running when nothing runs, stays off the welcome until it does.",
+        "title": "Customize Glance"
+      },
+      "quiet": "Nothing to show right now. Modules appear here once they have something to say.",
+      "summary": {
+        "needs": "{count, plural, one {# thing needs you} other {# things need you}}",
+        "running": "{count, plural, one {# task running} other {# tasks running}}",
+        "show": "Show in Glance"
+      },
+      "title": "Glance"
     }
   },
   "globalSearch": {
@@ -51412,7 +51399,7 @@
         "nameLabel": "Your name",
         "namePlaceholder": "e.g. Max",
         "restoreSections": "Restore hidden welcome sections",
-        "styleHint": "Minimal shows the greeting, the composer and starters; rich adds the date, a larger greeting and the usage overview. Mobile always uses minimal.",
+        "styleHint": "Minimal shows the greeting, the composer and starters; rich adds the date, a larger greeting, a one-line summary and Glance, the same modules as the tray and the phone.",
         "styleLabel": "Welcome layout",
         "styleMinimal": "Minimal",
         "styleRich": "Rich",

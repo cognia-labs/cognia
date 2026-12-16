@@ -23,7 +23,7 @@ import {
 } from "@/lib/glance/snapshot"
 import type { GlanceEntryId, GlanceMobileEntry, GlanceModuleId } from "@/types/glance/layout"
 
-import { MobileGlanceHome, speaksOnHome } from "./mobile-glance-home"
+import { MobileGlanceHome } from "./mobile-glance-home"
 import { MobileGlanceProvider } from "./mobile-glance-provider"
 
 const useMobileGlanceMock = useMobileGlance as jest.Mock
@@ -212,102 +212,4 @@ describe("MobileGlanceHome", () => {
     // An unavailable Fleet is quiet on the home screen (the drawer says why).
     expect(moduleIds(screen.getByTestId("mobile-glance-home"))).toEqual(["quota"])
   })
-})
-
-describe("speaksOnHome", () => {
-  const snapshot = (fleet: GlanceFleetSlice | null) => makeSnapshot(fleet)
-  const fleetEntry = entry("fleet")
-
-  describe("fleet", () => {
-    it("is quiet when every count and running workflow is zero", () => {
-      expect(speaksOnHome(fleetEntry, snapshot(makeFleet()), [], null)).toBe(false)
-    })
-
-    it("is quiet while the slice is null", () => {
-      expect(speaksOnHome(fleetEntry, snapshot(null), [], null)).toBe(false)
-    })
-
-    it("is quiet when the desktop cannot supply it, even with work running", () => {
-      const busy = makeFleet({ counts: { working: 3, awaiting: 1, failed: 1 } })
-      expect(
-        speaksOnHome(fleetEntry, snapshot(busy), [], { kind: "unavailable", reason: "host-offline" })
-      ).toBe(false)
-      expect(
-        speaksOnHome(fleetEntry, snapshot(busy), [], {
-          kind: "unavailable",
-          reason: "host-unsupported",
-        })
-      ).toBe(false)
-    })
-
-    it.each([
-      ["working", makeFleet({ counts: { working: 1, awaiting: 0, failed: 0 } })],
-      ["awaiting", makeFleet({ counts: { working: 0, awaiting: 1, failed: 0 } })],
-      ["failed", makeFleet({ counts: { working: 0, awaiting: 0, failed: 1 } })],
-      ["running workflows", makeFleet({ workflows: { running: 2, latest: null } })],
-    ])("speaks with %s", (_label, fleet) => {
-      expect(speaksOnHome(fleetEntry, snapshot(fleet), [], null)).toBe(true)
-    })
-
-    it("speaks with a host reading", () => {
-      const fleet = makeFleet({ workflows: { running: 1, latest: null } })
-      expect(
-        speaksOnHome(fleetEntry, snapshot(fleet), [], {
-          kind: "host",
-          host: "Mac",
-          at: 1,
-          live: false,
-        })
-      ).toBe(true)
-    })
-  })
-
-  describe("quick", () => {
-    it("is quiet with no shortcuts and speaks with any", () => {
-      expect(speaksOnHome(entry("quick"), snapshot(null), [], null)).toBe(false)
-      expect(speaksOnHome(entry("quick"), snapshot(null), ["search"], null)).toBe(true)
-    })
-  })
-
-  describe("usage, activity and recents", () => {
-    // `speaksOnHome` reads one field of each slice; the rest is irrelevant here.
-    const withSlices = (slices: Partial<GlanceSnapshotV1>): GlanceSnapshotV1 => ({
-      ...snapshot(null),
-      ...slices,
-    })
-    const usage = (turns: number) =>
-      ({ month: { turns, tokens: 0, knownCostUsd: 0 } }) as GlanceSnapshotV1["usage"]
-    const activity = (activeDays: number) => ({ activeDays }) as GlanceSnapshotV1["activity"]
-    const recents = (count: number): GlanceSnapshotV1["recents"] => ({
-      updatedAt: 1,
-      rows: Array.from({ length: count }, (_, i) => ({ id: `s${i}`, title: `S${i}`, updatedAt: 1 })),
-    })
-
-    it("are quiet on a fresh phone: no slice yet, or nothing in it", () => {
-      for (const id of ["usage", "activity", "recents"] as const) {
-        expect(speaksOnHome(entry(id), snapshot(null), [], null)).toBe(false)
-      }
-      const empty = withSlices({ usage: usage(0), activity: activity(0), recents: recents(0) })
-      expect(speaksOnHome(entry("usage"), empty, [], null)).toBe(false)
-      expect(speaksOnHome(entry("activity"), empty, [], null)).toBe(false)
-      expect(speaksOnHome(entry("recents"), empty, [], null)).toBe(false)
-    })
-
-    it("speak once there is something to show", () => {
-      const busy = withSlices({ usage: usage(3), activity: activity(1), recents: recents(2) })
-      expect(speaksOnHome(entry("usage"), busy, [], null)).toBe(true)
-      expect(speaksOnHome(entry("activity"), busy, [], null)).toBe(true)
-      expect(speaksOnHome(entry("recents"), busy, [], null)).toBe(true)
-    })
-  })
-
-  it.each<GlanceModuleId>(["quota", "agenda", "pet"])(
-    "always lets %s speak",
-    (id) => {
-      expect(speaksOnHome(entry(id), snapshot(null), [], null)).toBe(true)
-      expect(
-        speaksOnHome(entry(id), snapshot(null), [], { kind: "unavailable", reason: "host-offline" })
-      ).toBe(true)
-    }
-  )
 })

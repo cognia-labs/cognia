@@ -102,6 +102,19 @@ describe("ChatPaneGroup", () => {
     for (const pane of paneRenders) expect(pane.welcomeNotices).toBe(true)
   })
 
+  it("relays the shell's welcome extras to every pane (ADR-0270 amendment A3)", () => {
+    // An empty conversation in either half of a split draws the welcome, and
+    // with it the overview and the summary.
+    chatState.splitSessionId = "b"
+    const welcomeExtras = {
+      overview: <div data-testid="welcome-glance" />,
+      summary: [{ id: "needs", label: "2 things need you" }],
+    }
+    render(<ChatPaneGroup {...makeProps({ welcomeExtras })} />)
+    expect(paneRenders).toHaveLength(2)
+    for (const pane of paneRenders) expect(pane.welcomeExtras).toBe(welcomeExtras)
+  })
+
   it("relays the shell's rows for the welcome composer's More menu", () => {
     const welcomeComposerMore = [{ id: "character", label: "Character", control: <button /> }]
     render(<ChatPaneGroup {...makeProps({ welcomeComposerMore })} />)

@@ -1568,40 +1568,6 @@
       "writePrompt": "Help me draft a one-page proposal. Ask me about the goal and the audience first.",
       "writeTitle": "Draft a document"
     },
-    "stats": {
-      "customize": "Customize stats",
-      "customizeTitle": "Show on the welcome page",
-      "dayCount": "{count}d",
-      "empty": "No usage recorded in this window yet.",
-      "heatmap": "Calendar heatmap",
-      "models": {
-        "empty": "No model usage in this window.",
-        "turns": "{count, plural, =1 {# turn} other {# turns}}",
-        "unknown": "Unknown model"
-      },
-      "none": "—",
-      "range": {
-        "days": "{days}d",
-        "label": "Time range"
-      },
-      "tiles": {
-        "activeDays": "Active days",
-        "cost": "Total cost",
-        "currentStreak": "Current streak",
-        "longestStreak": "Longest streak",
-        "peakHour": "Peak hour",
-        "sessions": "Conversations",
-        "tokens": "Total tokens",
-        "topModel": "Top model",
-        "turns": "Turns"
-      },
-      "title": "Your activity",
-      "view": {
-        "label": "Dashboard view",
-        "models": "Models",
-        "overview": "Overview"
-      }
-    },
     "style": {
       "minimal": "Minimal",
       "rich": "Rich",

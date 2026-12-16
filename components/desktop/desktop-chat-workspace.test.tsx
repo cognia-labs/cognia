@@ -286,6 +286,16 @@ jest.mock("@/components/onboarding/welcome-model-notice-source", () => ({
   WelcomeModelNoticeSource: () => <span data-testid="welcome-model-notice-source" />,
 }))
 
+// The rich welcome's Glance overview and summary have their own suite; here
+// only that the workspace hands them to its panes (ADR-0270 amendment A3).
+const mockWelcomeGlanceSlots = {
+  overview: <div data-testid="welcome-glance" />,
+  summary: [{ id: "needs", label: "2 things need you" }],
+}
+jest.mock("@/components/glance/welcome-glance", () => ({
+  useWelcomeGlanceSlots: () => mockWelcomeGlanceSlots,
+}))
+
 // How a draft's branch is applied is the hook's suite; here only what the
 // workspace does with each outcome. The default passes the draft through.
 const mockPrepareDraftCheckout = jest.fn()
@@ -1602,6 +1612,18 @@ test("ChannelList callback props stay referentially stable across re-renders", (
   expect(secondProps.onBulkDelete).toBe(firstProps.onBulkDelete)
   expect(secondProps.onBulkSetPinned).toBe(firstProps.onBulkSetPinned)
   expect(secondProps.onTogglePinned).toBe(firstProps.onTogglePinned)
+})
+
+test("hands the rich welcome's Glance overview and summary to the panes", () => {
+  sessionsRef.current = []
+  activeSessionId = null
+  render(<DesktopChatWorkspace />)
+  const extras = paneGroupPropsLog.at(-1)?.welcomeExtras as {
+    overview: unknown
+    summary: unknown
+  }
+  expect(extras.overview).toBe(mockWelcomeGlanceSlots.overview)
+  expect(extras.summary).toBe(mockWelcomeGlanceSlots.summary)
 })
 
 // ADR-0270 §7: a character picked from the welcome's More row ("Character",

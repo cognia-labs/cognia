@@ -100,31 +100,34 @@ describe("PersonalizationCard", () => {
     storeState.settings = { welcomeHidden: { tryPrompt: true } }
     rerender(<PersonalizationCard />)
     await user.click(screen.getByRole("button", { name: "personalization.restoreSections" }))
-    // Restoring brings back everything the ✕ can hide on the welcome page —
-    // the dismissed sections AND the usage dashboard.
-    expect(save).toHaveBeenCalledWith({
-      welcomeHidden: {},
-      welcomeStats: { enabled: true },
-    })
-  })
-
-  it("offers the restore button when only the usage dashboard was dismissed", async () => {
-    const user = userEvent.setup()
-    storeState.settings = { welcomeStats: { enabled: false, rangeDays: 7 } }
-    render(<PersonalizationCard />)
-    await user.click(screen.getByRole("button", { name: "personalization.restoreSections" }))
-    // Re-enabling must not reset the rest of the dashboard's layout.
-    expect(save).toHaveBeenCalledWith({
-      welcomeHidden: {},
-      welcomeStats: { enabled: true, rangeDays: 7 },
-    })
+    // The starters are the one section the welcome's ✕ can hide; the Glance
+    // overview has no ✕ (Minimal is how to hide it).
+    expect(save).toHaveBeenCalledWith({ welcomeHidden: {} })
   })
 
   it("keeps the restore button hidden when nothing was dismissed", () => {
-    storeState.settings = { welcomeStats: { enabled: true } }
+    storeState.settings = { welcomeHidden: { tryPrompt: false } }
     render(<PersonalizationCard />)
     expect(
       screen.queryByRole("button", { name: "personalization.restoreSections" })
     ).not.toBeInTheDocument()
+  })
+
+  it("leaves the Glance overview's layout alone", async () => {
+    const user = userEvent.setup()
+    storeState.settings = {
+      welcomeHidden: { tryPrompt: true },
+      welcomeGlanceLayout: {
+        version: 1,
+        preset: "minimal",
+        entries: [],
+        scope: "all",
+        options: { usage: { scope: "cognia", showSpend: false }, activity: { range: "3m" } },
+      },
+    }
+    render(<PersonalizationCard />)
+    await user.click(screen.getByRole("button", { name: "personalization.restoreSections" }))
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0][0]).not.toHaveProperty("welcomeGlanceLayout")
   })
 })

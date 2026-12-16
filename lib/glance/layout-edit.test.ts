@@ -1,5 +1,6 @@
 import {
   GLANCE_MODULE_IDS,
+  type GlanceHomeSettings,
   type GlanceLayoutEntry,
   type GlanceMobileEntry,
   type GlanceMobileSettings,
@@ -16,11 +17,18 @@ import {
   resizeEntry,
   showEntry,
   withEditedEntries,
+  withEditedHomeEntries,
   withEditedMobileEntries,
+  withHomePreset,
   withMobilePreset,
   withPreset,
   withShortcuts,
 } from "./layout-edit"
+import {
+  DEFAULT_GLANCE_HOME_SETTINGS,
+  homeLayoutFromPreset,
+  normalizeHomeEntries,
+} from "./home-layout"
 import {
   DEFAULT_GLANCE_MOBILE_SETTINGS,
   mobileLayoutFromPreset,
@@ -489,6 +497,43 @@ describe("withMobilePreset", () => {
         options: settings.options,
         shortcuts: ["inbox", "me"],
       })
+    }
+  )
+})
+
+describe("withEditedHomeEntries", () => {
+  const settings: GlanceHomeSettings = { ...DEFAULT_GLANCE_HOME_SETTINGS, scope: "workspace" }
+
+  it("makes the welcome layout custom with normalized entries, keeping scope and options", () => {
+    const edited: GlanceLayoutEntry[] = [
+      { id: "quick", size: "standard", hidden: false },
+      { id: "agenda", size: "expanded", hidden: false },
+    ]
+    const out = withEditedHomeEntries(settings, edited)
+    expect(out.preset).toBe("custom")
+    expect(out.entries).toEqual(normalizeHomeEntries(edited))
+    expect(out.entries[0]).toEqual({ id: "agenda", size: "standard", hidden: false })
+    expect(out.entries.some((e) => e.id === "quick")).toBe(false)
+    expect(out).toMatchObject({ scope: "workspace", options: settings.options })
+  })
+})
+
+describe("withHomePreset", () => {
+  const settings: GlanceHomeSettings = {
+    ...DEFAULT_GLANCE_HOME_SETTINGS,
+    preset: "custom",
+    entries: homeLayoutFromPreset("minimal"),
+    scope: "workspace",
+    options: { usage: { scope: "all-tools", showSpend: true }, activity: { range: "1y" } },
+  }
+
+  it.each(["balanced", "usage-first", "agent-ops", "minimal"] as const)(
+    "applies the welcome's own %s preset and keeps scope and options",
+    (preset) => {
+      const out = withHomePreset(settings, preset)
+      expect(out.preset).toBe(preset)
+      expect(out.entries).toEqual(homeLayoutFromPreset(preset))
+      expect(out).toMatchObject({ scope: "workspace", options: settings.options })
     }
   )
 })

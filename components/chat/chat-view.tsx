@@ -41,10 +41,10 @@ import {
   type WelcomeStyle,
   type EmptyStateOverride,
   type WelcomeSection,
+  type WelcomeSummaryPart,
 } from "./empty-state"
 import { useTeamMembers } from "@/hooks/use-team-members"
 import { WelcomeRoomScope } from "./welcome-room-scope"
-import { WelcomeStats } from "./welcome/welcome-stats"
 import { useWelcomeStarters, welcomeStarterSettingPaths } from "./welcome/welcome-starters"
 import { WelcomeNoticeChoiceCards } from "./welcome/welcome-notice-choices"
 import { ModuleWelcomeNoticeSources } from "./welcome/welcome-notice-sources"
@@ -250,7 +250,7 @@ function HistoryLoadingIndicator({ label }: { label: string }) {
   )
 }
 
-interface ChatPaneProps {
+export interface ChatPaneProps {
   activeSession: ChatSession | null
   /**
    * Session this pane is bound to. Defaults to `activeSession?.id`. In the
@@ -414,18 +414,23 @@ interface ChatPaneProps {
    */
   emptyState?: EmptyStateOverride
   /**
-   * Mobile-home extras injected ONLY into the no-session welcome (the app
-   * launch home) — not the empty-active-session state. The mobile shell passes
-   * its glance home (the modules pinned to the home screen, ADR-0225 §9) as
-   * `quickActions`, which the pane draws on the rich welcome only: on the
-   * phone it is what "rich" adds, as the usage overview is on the desktop
-   * (ADR-0270 §12).
+   * What a shell adds to the welcome, since the Glance surfaces are not this
+   * kernel's to import (ADR-0270 amendment A3). The mobile shell passes its
+   * glance home (the modules pinned to the home screen, ADR-0225 §9) as
+   * `quickActions`, drawn on the no-session rich welcome only: on the phone it
+   * is what "rich" adds. The desktop shell passes its Glance `overview` and
+   * the `summary` after the date, drawn on the rich welcome, the home and an
+   * empty conversation alike.
    */
   welcomeExtras?: {
     quickActions?: ReactNode
     header?: ReactNode
     /** Drop the demoted "New chat" ghost under the hero composer. */
     hideNewChatAction?: boolean
+    /** The rich desktop welcome's Glance overview. */
+    overview?: ReactNode
+    /** The rich desktop welcome's summary after the date. */
+    summary?: readonly WelcomeSummaryPart[]
   }
 }
 
@@ -977,9 +982,10 @@ function ChatPaneContent({
 
   // Welcome personalization: one stored density on every shell (ADR-0270 §6,
   // §12), minimal unless the reader chose rich, with the two-state switch on
-  // the welcome. Rich adds the usage overview on the desktop and the Glance
-  // home on the phone (`welcomeExtras.quickActions`). Whether this is the
-  // phone shell is a layout question, not a runtime one: a 375px browser
+  // the welcome. Rich adds the summary and the Glance overview on the desktop
+  // (`welcomeExtras.summary`, `.overview`) and the Glance home on the phone
+  // (`welcomeExtras.quickActions`). Whether this is the phone shell is a
+  // layout question, not a runtime one: a 375px browser
   // window renders the same `AppShellMobile` (`app/(app)/page.tsx` picks the
   // shell off `useCompactLayout`; see `hooks/ui/use-compact-layout.ts`).
   const compactLayout = useCompactLayout()
@@ -1023,16 +1029,14 @@ function ChatPaneContent({
     ).slice(0, 10)
   }, [aiStarters, characterSamples, customHints, tEmpty, welcomeStarters, workspaceAvailable])
 
-  // Usage dashboard — only on the generic chat welcome. Surfaces that replace
-  // the welcome copy entirely (the workflow-editor chat tab passes
-  // `emptyState`) get their own framing and would read as off-topic with it.
-  // On desktop it is part of what "rich" means: "minimal" is the bare
-  // launcher, and a dashboard under it made the two styles differ by little
-  // more than font size. The phone has none: its usage and activity are the
-  // glance modules on its home screen and in the Glance drawer (ADR-0225 §9),
-  // which the mobile shell renders through `welcomeExtras`.
-  const statsSlot =
-    emptyState || isMobileShell ? undefined : welcomeStyle === "rich" ? <WelcomeStats /> : undefined
+  // The desktop shell's summary and Glance overview (ADR-0270 amendment A3),
+  // only on the generic chat welcome and only in the rich style: "minimal" is
+  // the bare launcher. Surfaces that replace the welcome copy entirely (the
+  // workflow-editor chat tab passes `emptyState`) get their own framing and
+  // would read as off-topic with them.
+  const richWelcome = !emptyState && welcomeStyle === "rich"
+  const welcomeOverview = richWelcome ? welcomeExtras?.overview : undefined
+  const welcomeSummary = richWelcome ? welcomeExtras?.summary : undefined
 
   // Every surface this pane can show goes through one `ChatSurfaceTransition`
   // at the same tree position, so moving between them — home, notice,
@@ -1100,7 +1104,8 @@ function ChatPaneContent({
           quickActionsSlot={welcomeStyle === "rich" ? welcomeExtras?.quickActions : undefined}
           executionControlsSlot={newChatExecutionControls}
           startersNoticeSlot={heroComposer ? startersNotice : undefined}
-          statsSlot={statsSlot}
+          overviewSlot={welcomeOverview}
+          summary={welcomeSummary}
           hiddenSections={welcomeHidden}
           onDismissSection={handleDismissSection}
           // These three were declared on `EmptyChatState` and rendered a style
@@ -1476,7 +1481,8 @@ function ChatPaneContent({
                       aiSamples={aiStarters}
                       override={emptyState}
                       starters={welcomeStarters}
-                      statsSlot={statsSlot}
+                      overviewSlot={welcomeOverview}
+                      summary={welcomeSummary}
                       hiddenSections={welcomeHidden}
                       onDismissSection={handleDismissSection}
                       // Same density and name as the no-session welcome.

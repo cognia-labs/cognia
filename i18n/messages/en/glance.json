@@ -275,5 +275,26 @@
     "empty": "Nothing to show",
     "moreRows": "{count, plural, one {# more} other {# more}}",
     "desktopOnly": "Runs on your desktop"
+  },
+  "welcome": {
+    "title": "Glance",
+    "customize": "Customize",
+    "quiet": "Nothing to show right now. Modules appear here once they have something to say.",
+    "summary": {
+      "needs": "{count, plural, one {# thing needs you} other {# things need you}}",
+      "running": "{count, plural, one {# task running} other {# tasks running}}",
+      "show": "Show in Glance"
+    },
+    "editor": {
+      "title": "Customize Glance",
+      "description": "Choose which modules the rich welcome shows, in what order and size.",
+      "preset": "Preset",
+      "copyTray": "Use tray layout",
+      "copiedTray": "Copied the tray panel's layout.",
+      "copyPhone": "Use phone layout",
+      "copiedPhone": "Copied your phone's layout.",
+      "copyPhoneNone": "Save a layout on your phone to copy it here.",
+      "quietHint": "A module with nothing to say right now, such as Running when nothing runs, stays off the welcome until it does."
+    }
   }
 }

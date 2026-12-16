@@ -1,8 +1,8 @@
 "use client"
 
 /**
- * Render a glance layout: the visible entries, in order, one column,
- * hairline-separated (ADR-0225 §2, §3).
+ * Render a glance layout: the visible entries, in order (ADR-0225 §2, §3):
+ * one hairline-separated column, a column of cards, or a grid of cards.
  *
  * Every first-party module has a default renderer here except `quick`, whose
  * content is the host's own action list (the tray panel's actions on the
@@ -15,7 +15,7 @@
  * plugin comes back (ADR-0225 §6).
  */
 
-import type { ComponentType } from "react"
+import type { ComponentType, ReactElement } from "react"
 
 import { Surface } from "@/components/surface/surface"
 import { effectiveSize, effectiveSizeIn } from "@/lib/glance/registry"
@@ -58,9 +58,12 @@ export interface GlanceStackProps {
    * `"list"` (default): one column, hairline-separated — a list to scan (the
    * tray panel, the Glance drawer). `"cards"`: each module on a soft card of
    * its own with air between them — a home screen to land on, where four
-   * unrelated modules under one border read as one long form.
+   * unrelated modules under one border read as one long form. `"grid"`: the
+   * same cards in a grid that reflows with its own width (the desktop's rich
+   * welcome, ADR-0270 amendment A3): one column when narrow, two once there
+   * is room, an `expanded` module spanning both.
    */
-  variant?: "list" | "cards"
+  variant?: "list" | "cards" | "grid"
 }
 
 const CARD_CLASS =
@@ -70,33 +73,83 @@ export function GlanceStack({ entries, renderers, className, variant = "list" }:
   const { originOf, snapshot } = useGlance()
   const table = { ...DEFAULT_GLANCE_RENDERERS, ...renderers }
   const catalog = snapshot.plugins?.catalog ?? []
-  const cards = variant === "cards"
-  const renderEntry = (entry: GlanceLayoutEntry) => {
+  const cards = variant !== "list"
+  const grid = variant === "grid"
+  /** The module's node and the size it renders at, or null when it draws nothing. */
+  const renderEntry = (
+    entry: GlanceLayoutEntry
+  ): { node: ReactElement; size: GlanceModuleSize } | null => {
     const unavailable = originOf?.(entry.id)?.kind === "unavailable"
     if (isPluginEntryId(entry.id)) {
       const def = catalog.find((c) => c.id === entry.id)
       // A paired phone that never heard from its desktop knows the entry
       // but not the module yet: it says so rather than vanishing.
       if (unavailable) {
-        return <GlanceUnavailableModule key={entry.id} moduleId={entry.id} title={def?.title} />
+        return {
+          node: <GlanceUnavailableModule key={entry.id} moduleId={entry.id} title={def?.title} />,
+          size: entry.size,
+        }
       }
       if (!def) return null
-      return (
-        <GlancePluginModule
-          key={entry.id}
-          entryId={entry.id}
-          size={effectiveSizeIn(def.sizes, entry.size)}
-        />
-      )
+      const size = effectiveSizeIn(def.sizes, entry.size)
+      return {
+        node: <GlancePluginModule key={entry.id} entryId={entry.id} size={size} />,
+        size,
+      }
     }
     const Module = table[entry.id]
     if (!Module) return null
     // A paired phone whose desktop cannot supply this module says so in
     // place, rather than leaving the module "loading" forever.
     if (unavailable) {
-      return <GlanceUnavailableModule key={entry.id} moduleId={entry.id} />
+      return {
+        node: <GlanceUnavailableModule key={entry.id} moduleId={entry.id} />,
+        size: entry.size,
+      }
     }
-    return <Module key={entry.id} size={effectiveSize(entry.id, entry.size)} />
+    const size = effectiveSize(entry.id, entry.size)
+    return { node: <Module key={entry.id} size={size} />, size }
+  }
+
+  const items = entries
+    .filter((entry) => !entry.hidden)
+    .map((entry) => {
+      const rendered = renderEntry(entry)
+      if (!rendered || !cards) return rendered?.node ?? null
+      // `empty:hidden`: a module with nothing to say renders null, and its
+      // card must not stay behind as an empty ring (nor hold a grid cell).
+      // In the grid each card names its entry and takes focus when asked, so
+      // a surface can bring one into view (the welcome's summary does).
+      return (
+        <Surface
+          key={entry.id}
+          className={cn(
+            CARD_CLASS,
+            grid && "outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            grid && rendered.size === "expanded" && "@lg:col-span-2"
+          )}
+          data-slot="glance-card"
+          data-glance-entry={grid ? entry.id : undefined}
+          tabIndex={grid ? -1 : undefined}
+        >
+          {rendered.node}
+        </Surface>
+      )
+    })
+
+  if (grid) {
+    return (
+      <div
+        data-testid="glance-stack"
+        data-variant={variant}
+        className={cn("@container", className)}
+      >
+        {/* Dense flow: a two-column card after a lone one moves up beside
+            nothing rather than leaving a hole, and the next lone card fills
+            the gap. */}
+        <div className="grid grid-flow-row-dense grid-cols-1 gap-2.5 @lg:grid-cols-2">{items}</div>
+      </div>
+    )
   }
 
   return (
@@ -105,19 +158,7 @@ export function GlanceStack({ entries, renderers, className, variant = "list" }:
       data-variant={variant}
       className={cn("flex flex-col", cards ? "gap-2.5" : "divide-y divide-border", className)}
     >
-      {entries
-        .filter((entry) => !entry.hidden)
-        .map((entry) => {
-          const node = renderEntry(entry)
-          if (!node || !cards) return node
-          // `empty:hidden`: a module with nothing to say renders null, and its
-          // card must not stay behind as an empty ring.
-          return (
-            <Surface key={entry.id} className={CARD_CLASS} data-slot="glance-card">
-              {node}
-            </Surface>
-          )
-        })}
+      {items}
     </div>
   )
 }

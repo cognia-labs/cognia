@@ -1359,7 +1359,10 @@ describe("ChatPane", () => {
       expect(props.welcomeStyle).toBe("rich")
       expect(props.onToggleStyle).toEqual(expect.any(Function))
       expect(props.quickActionsSlot).toBe(glance)
-      expect(props.statsSlot).toBeUndefined()
+      // The phone's rich welcome is its Glance home; the overview band and the
+      // summary are the desktop shell's.
+      expect(props.overviewSlot).toBeUndefined()
+      expect(props.summary).toBeUndefined()
     } finally {
       isCompactLayout = false
       settingsState.settings = null
@@ -1767,9 +1770,9 @@ describe("ChatPane", () => {
         expect(props?.hideCreateAction).toBe(true)
         expect(props?.welcomeStyle).toBe("rich")
         expect(props?.userName).toBe("Max")
-        // The phone has no welcome dashboard: its usage and activity are the
+        // The phone has no overview band: its usage and activity are the
         // glance modules on the home screen and in the drawer (ADR-0225 §9).
-        expect(props?.statsSlot).toBeUndefined()
+        expect(props?.overviewSlot).toBeUndefined()
       } finally {
         isCompactLayout = false
         settingsState.settings = null
@@ -1848,60 +1851,115 @@ describe("ChatPane", () => {
       storeState.messages = saved
     })
 
-    it("leaves the usage overview out of the default (minimal) welcome", () => {
+    // The desktop shell's Glance overview and summary (ADR-0270 amendment A3).
+    const desktopExtras = () => ({
+      overview: ReactForMocks.createElement("div", { "data-testid": "welcome-glance" }),
+      summary: [{ id: "needs", label: "2 things need you" }],
+    })
+
+    it("leaves the overview and summary out of the default (minimal) welcome", () => {
       const saved = storeState.messages
       storeState.messages = []
       EmptyChatState.mockClear()
       EmptyChatState.mockReturnValue(null)
-      render(<ChatPane {...makeProps()} />)
-      expect(EmptyChatState.mock.calls.at(-1)?.[0]?.statsSlot).toBeUndefined()
+      render(<ChatPane {...makeProps()} welcomeExtras={desktopExtras()} />)
+      const props = EmptyChatState.mock.calls.at(-1)?.[0]
+      expect(props?.overviewSlot).toBeUndefined()
+      expect(props?.summary).toBeUndefined()
       storeState.messages = saved
     })
 
-    it("leaves the usage dashboard out of the desktop minimal welcome", () => {
+    it("leaves them out of the desktop minimal welcome", () => {
       const saved = storeState.messages
       storeState.messages = []
       EmptyChatState.mockClear()
       EmptyChatState.mockReturnValue(null)
       settingsState.settings = { welcomeStyle: "minimal" }
       try {
-        // "Minimal" is the bare launcher; the dashboard is part of "rich".
-        render(<ChatPane {...makeProps()} />)
+        // "Minimal" is the bare launcher; the overview is part of "rich".
+        render(<ChatPane {...makeProps()} welcomeExtras={desktopExtras()} />)
         const props = EmptyChatState.mock.calls.at(-1)?.[0]
         expect(props?.welcomeStyle).toBe("minimal")
-        expect(props?.statsSlot).toBeUndefined()
+        expect(props?.overviewSlot).toBeUndefined()
+        expect(props?.summary).toBeUndefined()
       } finally {
         settingsState.settings = null
         storeState.messages = saved
       }
     })
 
-    it("passes the dashboard to the desktop rich welcome", () => {
+    it("passes the shell's overview and summary to the rich welcome of an empty conversation", () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      EmptyChatState.mockClear()
+      EmptyChatState.mockReturnValue(null)
+      settingsState.settings = { welcomeStyle: "rich" }
+      const extras = desktopExtras()
+      try {
+        render(<ChatPane {...makeProps()} welcomeExtras={extras} />)
+        const props = EmptyChatState.mock.calls.at(-1)?.[0]
+        expect(props?.overviewSlot).toBe(extras.overview)
+        expect(props?.summary).toBe(extras.summary)
+      } finally {
+        settingsState.settings = null
+        storeState.messages = saved
+      }
+    })
+
+    it("passes them to the rich no-session home too", () => {
+      EmptyChatState.mockClear()
+      EmptyChatState.mockReturnValue(null)
+      settingsState.settings = { welcomeStyle: "rich" }
+      const extras = desktopExtras()
+      try {
+        render(<ChatPane {...makeProps()} activeSession={null} welcomeExtras={extras} />)
+        const props = EmptyChatState.mock.calls.at(-1)?.[0]
+        expect(props?.overviewSlot).toBe(extras.overview)
+        expect(props?.summary).toBe(extras.summary)
+      } finally {
+        settingsState.settings = null
+      }
+    })
+
+    it("draws no overview without a shell that supplies one", () => {
       const saved = storeState.messages
       storeState.messages = []
       EmptyChatState.mockClear()
       EmptyChatState.mockReturnValue(null)
       settingsState.settings = { welcomeStyle: "rich" }
       try {
+        // Embedded panes (the agent builder, a workbench chat) pass no extras.
         render(<ChatPane {...makeProps()} />)
-        const props = EmptyChatState.mock.calls.at(-1)?.[0]
-        expect(props?.statsSlot).toBeTruthy()
+        expect(EmptyChatState.mock.calls.at(-1)?.[0]?.overviewSlot).toBeUndefined()
       } finally {
         settingsState.settings = null
         storeState.messages = saved
       }
     })
 
-    it("omits the usage dashboard on surfaces that replace the welcome copy", () => {
+    it("omits the overview on surfaces that replace the welcome copy", () => {
       const saved = storeState.messages
       storeState.messages = []
       EmptyChatState.mockClear()
       EmptyChatState.mockReturnValue(null)
-      // The workflow-editor chat tab supplies its own copy; a generic usage
-      // dashboard underneath it would read as off-topic.
-      render(<ChatPane {...makeProps()} emptyState={{ title: "Build a workflow" }} />)
-      expect(EmptyChatState.mock.calls.at(-1)?.[0]?.statsSlot).toBeUndefined()
-      storeState.messages = saved
+      settingsState.settings = { welcomeStyle: "rich" }
+      try {
+        // The workflow-editor chat tab supplies its own copy; a generic
+        // overview underneath it would read as off-topic.
+        render(
+          <ChatPane
+            {...makeProps()}
+            emptyState={{ title: "Build a workflow" }}
+            welcomeExtras={desktopExtras()}
+          />
+        )
+        const props = EmptyChatState.mock.calls.at(-1)?.[0]
+        expect(props?.overviewSlot).toBeUndefined()
+        expect(props?.summary).toBeUndefined()
+      } finally {
+        settingsState.settings = null
+        storeState.messages = saved
+      }
     })
   })
 

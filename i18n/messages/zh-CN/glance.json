@@ -275,5 +275,26 @@
     "empty": "暂无内容",
     "moreRows": "还有 {count} 项",
     "desktopOnly": "在桌面上操作"
+  },
+  "welcome": {
+    "title": "速览",
+    "customize": "自定义",
+    "quiet": "现在没有要显示的内容。模块有新情况时会出现在这里。",
+    "summary": {
+      "needs": "{count} 件事等你",
+      "running": "{count} 个任务在跑",
+      "show": "在速览中查看"
+    },
+    "editor": {
+      "title": "自定义速览",
+      "description": "选择丰富欢迎页显示哪些模块，以及它们的顺序和尺寸。",
+      "preset": "预设",
+      "copyTray": "使用托盘布局",
+      "copiedTray": "已复制托盘面板的布局。",
+      "copyPhone": "使用手机布局",
+      "copiedPhone": "已复制手机的布局。",
+      "copyPhoneNone": "在手机上保存布局后，就能复制到这里。",
+      "quietHint": "暂时没有内容的模块不会出现在欢迎页上，比如没有任务运行时的「运行中」，有内容时再显示。"
+    }
   }
 }
