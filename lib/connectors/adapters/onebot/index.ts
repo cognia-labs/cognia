@@ -360,7 +360,7 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
     healthReason = undefined
 
     // The transport owns the socket lifecycle and the RPC response channel.
-    // A5 — kick a `get_version_info` probe on every open so reconnects update
+    // Kick a `get_version_info` probe on every open so reconnects update
     // implMetadata if the user upgraded their upstream (NapCat → Lagrange swap,
     // version bump, …).
     await transport.start({
@@ -850,7 +850,7 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
     fetchHistory,
     addReaction,
     removeReaction,
-    // The room roster (ADR-0177 batch 4): `get_group_member_list`.
+    // The room roster (ADR-0177): `get_group_member_list`.
     readRoomMembers: (target, options) =>
       readOneBotRoomMembers(
         {

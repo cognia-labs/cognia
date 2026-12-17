@@ -1,5 +1,5 @@
 /**
- * `im.dispatch_task` — lead-agent task dispatch (W4 任务派发).
+ * `im.dispatch_task` — lead-agent task dispatch.
  *
  * A lead agent decomposes work and farms a sub-task out to a dedicated
  * conversation: create a NEW group chat (or target an existing conversation),
@@ -128,7 +128,7 @@ interface ResolvedTarget {
  * Resolve where the task lands: an existing bound conversation
  * (`existingConversationKey`) or a freshly created + bootstrapped group chat.
  *
- * ADV08: On the create-new-chat path, when outbound policy will hold the brief
+ * On the create-new-chat path, when outbound policy will hold the brief
  * as a draft awaiting human approval, defer `createChat` and member invites
  * until approval (`pendingChat`) instead of creating a group prematurely.
  */
@@ -275,7 +275,7 @@ const skill: BuiltInSkill<typeof schema> = {
   mcpToolName: "im_dispatch_task",
   inputSchema: schema,
   execute: async (args, ctx) => {
-    // D12-03: Check the composed brief against the PII gate BEFORE creating any
+    // Check the composed brief against the PII gate BEFORE creating any
     // group chat or mutating conversation routing.
     const messageText = `【${args.title}】\n${args.brief}`
     const { hasNoLeakingPiiDeep } = await import("@cognia/redact")
@@ -314,7 +314,7 @@ const skill: BuiltInSkill<typeof schema> = {
       messageText
     )
 
-    // A05: Binding a responder clears competing higher-priority routes and
+    // Binding a responder clears competing higher-priority routes and
     // explicit disable sentinels so the requested responder actually takes effect.
     const overridePatch: ConnectorDraftPostApprovalAction["overridePatch"] = args.respondWithTeamId
       ? {
@@ -355,7 +355,7 @@ const skill: BuiltInSkill<typeof schema> = {
       status: "pending",
     }
 
-    // D12-03: Enqueue/plan the brief BEFORE mutating responder routing. If
+    // Enqueue/plan the brief BEFORE mutating responder routing. If
     // outbound policy holds the brief as a draft, defer both the responder
     // override and the team run until a human approves that draft.
     const { enqueueAuthorized } = await import("@/lib/connectors/delivery-gateway")
@@ -402,7 +402,7 @@ const skill: BuiltInSkill<typeof schema> = {
     let runId: string | undefined
     let blockers: import("@/lib/squads/squad-readiness").SquadReadinessBlocker[] | undefined
     if (existingApprovedDraft) {
-      // ADV08: Retrying a dispatch whose draft was already approved returns
+      // Retrying a dispatch whose draft was already approved returns
       // the materialized conversation & Squad state rather than stale pending info.
       const action = existingApprovedDraft.postApprovalAction
       if (action?.launchedRunId) runId = action.launchedRunId

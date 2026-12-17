@@ -615,7 +615,7 @@ export async function enrichInboundMedia(
         bytes = await readAttachment(adapterId, ref, maxBytes)
       }
       // The fetch stored nothing usable — record why instead of leaving a
-      // silent placeholder (A13).
+      // silent placeholder.
       if (!bytes) {
         if (isFileSegment && storedMeta) {
           await recordOriginalForFile(seg, index, ref, {
@@ -682,7 +682,7 @@ export async function enrichInboundMedia(
       if (extracted.text.trim()) seg.ocrText = extracted.text.trim()
     } catch (error) {
       // Per-segment best-effort: one unreadable attachment must not cost the
-      // others, and never the message, while recording the failure reason (A13).
+      // others, and never the message, while recording the failure reason.
       recordMediaFailure(seg, describeExtractionError(error))
     }
   }

@@ -209,7 +209,7 @@ function qqImageTextCard(payload: unknown): ImageTextCard["payload"] {
 
 /**
  * Passive-reply validity window per scene (docs updated 2026-11-17:
- * 群聊/单聊 60 分钟, 文字子频道/频道私信 5 分钟; event_id 仍为 5 分钟).
+ * group/C2C 60 min, text channel/DM 5 min; event_id remains 5 min).
  */
 export const QQ_PASSIVE_WINDOW_MS: Record<QQScene, number> = {
   group: 60 * 60_000,
@@ -1076,7 +1076,7 @@ export interface QQMutationCall {
 }
 
 /**
- * Recall (撤回) an already-sent message. Per-scene endpoints:
+ * Recall an already-sent message. Per-scene endpoints:
  *   - group   → DELETE /v2/groups/{group_openid}/messages/{message_id}
  *   - c2c     → DELETE /v2/users/{openid}/messages/{message_id}
  *   - channel → DELETE /channels/{channel_id}/messages/{message_id}?hidetip=false
@@ -1133,11 +1133,11 @@ export function serializeReaction(
   }
 }
 
-/** Seconds the "正在输入" bubble stays visible on the C2C client. */
+/** Seconds the "typing" indicator bubble stays visible on the C2C client. */
 export const QQ_TYPING_INPUT_SECONDS = 60
 
 /**
- * Typing indicator ("输入状态") — C2C ONLY. It is a passive reply of
+ * Typing indicator — C2C ONLY. It is a passive reply of
  * `msg_type: 6` (`input_notify`), so it needs a live inbound `msg_id` inside
  * the 60-minute C2C window and CONSUMES one of that msg_id's 5 passive-reply
  * slots. `msg_seq` is derived from a synthetic key so the indicator's pair

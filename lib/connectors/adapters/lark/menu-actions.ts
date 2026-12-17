@@ -1,4 +1,3 @@
-import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 /**
  * Terminal handling for bot-menu outcomes that must not reach the model
  * (plan 2026-07-24 P4.2): `unknown` event_keys get a fixed bilingual notice
@@ -11,6 +10,7 @@ import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
  * Replies are deduped per event_id so transport redeliveries never double-post.
  */
 
+import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import { isLarkFeatureEnabled, type LarkFlagAdapterSettings } from "@/lib/connectors/feature-flags"
 import { appendAudit } from "@/lib/connectors/audit"
 import {

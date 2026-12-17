@@ -1,5 +1,5 @@
 /**
- * A Discord channel's roster (ADR-0177 batch 4).
+ * A Discord channel's roster (ADR-0177).
  *
  * Listing a guild's members needs the privileged `GUILD_MEMBERS` intent, and
  * a guild's members are not a channel's anyway: who can read a channel is

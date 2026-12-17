@@ -1,5 +1,5 @@
 /**
- * WeCom (企业微信智能机器人) inbound message → InboundA2UIBlock projection.
+ * WeCom AI bot inbound message → InboundA2UIBlock projection.
  *
  * Surfaces the structured view of an `aibot_msg_callback` body: markdown text,
  * inline images, and voice/video/file attachments as link nodes (the flat

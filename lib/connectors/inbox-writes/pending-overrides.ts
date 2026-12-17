@@ -1,5 +1,5 @@
 /**
- * In-flight conversation-override mutation registry (ADR-0131, Slice 2.1).
+ * In-flight conversation-override mutation registry (ADR-0131).
  *
  * A thin client applies an override mutation OPTIMISTICALLY to its local
  * Dexie mirror and ships the authoritative write to the host through the

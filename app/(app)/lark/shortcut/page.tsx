@@ -81,8 +81,8 @@ function LarkShortcutInner() {
 
       // Message shortcuts need a valid SSO session BEFORE configuring JSSDK
       // (which calls `/integrations/lark/jssdk/config` with the Bearer token)
-      // and BEFORE invoking `tt.getBlockActionSourceDetail` (F03).
-      // `+`-menu launches only need chatId + SSO and skip JSSDK completely (F14).
+      // and BEFORE invoking `tt.getBlockActionSourceDetail`.
+      // `+`-menu launches only need chatId + SSO and skip JSSDK completely.
       if (launch.triggerId) {
         const auth = ensureLarkShortcutSession({ search, returnTo })
         if (auth.kind === "login") {

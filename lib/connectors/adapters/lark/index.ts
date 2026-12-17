@@ -1,3 +1,16 @@
+/**
+ * Lark adapter factory.
+ *
+ * Assembles parse + serialize + capability + transport into a PlatformAdapter.
+ * Supports two transports:
+ *   - long-connection (default): uses /im/v1/wsServer + WSS
+ *   - webhook: subscribes to Tauri event channel from Rust HTTP proxy
+ *
+ * Webhook `url_verification` challenge echo is answered by the Rust
+ * webhook receiver. Generated cards use Card 2.0; CardKit updates and
+ * recipient-only group cards retain their dedicated delivery lifecycles.
+ */
+
 import { rawRequest } from "./http"
 import {
   isLarkPermissionDenied,
@@ -13,19 +26,6 @@ import {
   type PersonalCredentialContext,
 } from "@/lib/execution/personal-credential"
 import type { AdapterSendOptions } from "@/types/connectors/adapter"
-/**
- * Lark adapter factory — Task 89.
- *
- * Assembles parse + serialize + capability + transport into a PlatformAdapter.
- * Supports two transports:
- *   - long-connection (default): uses /im/v1/wsServer + WSS
- *   - webhook: subscribes to Tauri event channel from Rust HTTP proxy
- *
- * Webhook `url_verification` challenge echo is answered by the Rust
- * webhook receiver. Generated cards use Card 2.0; CardKit updates and
- * recipient-only group cards retain their dedicated delivery lifecycles.
- */
-
 import type { TenantTokenPurposeV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type {
   PlatformAdapter,
@@ -128,11 +128,11 @@ export interface LarkAdapterOptions {
   /** Bot's own open_id; used to detect self-mentions. */
   selfBotOpenId: string
   /**
-   * Bot-menu (快捷指令) mappings: each trigger key → an action the assistant
-   * turn should run when the user clicks the corresponding Feishu bot menu.
-   * Legacy persisted rows (`eventKey` instead of `triggerKey`) are upgraded
-   * at the adapter-registry boundary via `normalizeQuickCommandList`; the
-   * factory itself re-normalises as defense-in-depth.
+   * Bot-menu quick command mappings: each trigger key -> an action the
+   * assistant turn should run when the user clicks the corresponding Feishu
+   * bot menu. Legacy persisted rows (`eventKey` instead of `triggerKey`) are
+   * upgraded at the adapter-registry boundary via `normalizeQuickCommandList`;
+   * the factory itself re-normalises as defense-in-depth.
    */
   quickCommands?: IMQuickCommand[]
   /**
@@ -227,7 +227,7 @@ function isUserAuthorizationFailure(err: unknown): boolean {
 /**
  * Partition an outbound segment list into one or more native Feishu deliveries
  * so uploaded media is never collapsed into literal `[image]` / `[file]` /
- * `[voice]` / `[video]` placeholders while reporting success (A17).
+ * `[voice]` / `[video]` placeholders while reporting success.
  *
  * - Combined interactive cards (`a2ui`, multi-segment `markdown`, or native
  *   Feishu `card`) keep uploaded `image` keys inline (`tag: "img"`) and split
@@ -415,7 +415,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
 
   /**
    * The connected account's authorization a reply goes out with, when it goes
-   * out as them: only on their own turns (ADR-0243 D12). Any other turn
+   * out as them: only on their own turns (ADR-0243). Any other turn
    * replies as the bot, the transport identity. On the owner's turn an
    * unusable authorization stops delivery; it never falls back to the bot.
    */
@@ -577,7 +577,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       transport: opts.transport,
     })
 
-    // Start-time chat-surface sweep (plan 2026-07-24 P4.1/P4.3): reconcile
+    // Start-time chat-surface sweep: reconcile
     // pending / backoff-elapsed / stale Cognia Chat Tabs + group menus.
     // Flag-gated inside the sweep; fire-and-forget so a platform outage
     // can never delay transport startup.
@@ -720,7 +720,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       })
     )
 
-    // Registry seeding (plan 2026-07-24 P1.1). Runs before the first inbound
+    // Registry seeding. Runs before the first inbound
     // event so an existing workspace never sees a "not linked yet" reply for
     // people it has already been talking to. Flag-gated and once-per-tenant
     // inside the bootstrap; fire-and-forget for the same reason as the sweep.
@@ -779,7 +779,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       const task = Promise.resolve()
         .then(() => getBus().dispatchConnectorCallback(callback, { onDecision: respond }))
         .then((outcome) => {
-          // A07: Convert retryable bus outcomes without a terminal toast into
+          // Convert retryable bus outcomes without a terminal toast into
           // the Rust retry sentinel so Feishu receives HTTP 503 / WS 500 instead
           // of an empty 200 acknowledgement.
           if (outcome === "retry" && !responded) {
@@ -982,7 +982,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
      * webhook paths. Interactive-card callbacks (G3.4) go through the
      * ConnectorBus callback channel (and bypass the serial queue via
      * `onCardCallback`, F07); everything else flows to `ctx.emit` with
-     * durable-ingest ACK (F01).
+     * durable-ingest ACK.
      */
     const MAX_IN_FLIGHT_DISPATCHES = 256
     const inFlightDispatches = new Set<Promise<void>>()
@@ -1017,7 +1017,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       inFlightDispatches.add(task)
       // Advance the transport loop as soon as durable acceptance fires (or the
       // envelope exits early) so slow attachment downloads / OCR on message N
-      // cannot starve message N+1's 2.5s Rust ACK budget (F01).
+      // cannot starve message N+1's 2.5s Rust ACK budget.
       await Promise.race([ackGate, task])
     }
 
@@ -1063,11 +1063,11 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           id: opts.id,
           eventType: envelope.header?.event_type,
         })
-        // Bot-menu (快捷指令) clicks — mapped keys run the same gate → bus →
-        // ai-run path as a regular message; link / unknown outcomes are
+        // Bot-menu quick command clicks — mapped keys run the same gate ->
+        // bus -> ai-run path as a regular message; link / unknown outcomes are
         // terminal at the adapter (URL reply / bilingual notice + audit) and
-        // never reach the model (plan 2026-07-24 P4.2). Static bot-menu
-        // built-ins (`cognia.*`) are decoupled from `larkNativeSlash` (F13).
+        // never reach the model. Static bot-menu built-ins (`cognia.*`) are
+        // decoupled from `larkNativeSlash`.
         if (envelope.header?.event_type === "application.bot.menu_v6") {
           const outcome = parseLarkBotMenuEvent(
             opts.id,
@@ -1140,7 +1140,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           return
         }
         const event = await resolveSystemEventConversation(parsedEvent)
-        // v45 (im-refactored-crayon) — gate inbound `create` messages on
+        // Gate inbound `create` messages on
         // the operator-configured at-strategy + chat allow/blocklist
         // before the bus is invoked. Helper audits `inbound.policy_blocked`
         // on deny and fails open on Dexie read errors.
@@ -1154,7 +1154,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         lastActivityAt = Date.now()
         loggers.network.info("[lark] inbound event passed gate → emit to bus", { id: opts.id })
         // Persist first, ACK immediately on durable commit, then download rich
-        // media so slow image/file fetches never breach Feishu's 3s ACK limit (F01).
+        // media so slow image/file fetches never breach Feishu's 3s ACK limit.
         let enrichedByBus = false
         let busAccepted = false
         registerInboundAcceptanceHook(event, {
@@ -1637,7 +1637,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     const appId = await opts.appId()
     // When `/im/v1/messages` omits `chat_type` (standard Feishu behaviour) and
     // the caller target does not already prove `private` scope, lazily query
-    // `GET /im/v1/chats/:id` once to learn whether an `oc_` chat is `p2p` (A14).
+    // `GET /im/v1/chats/:id` once to learn whether an `oc_` chat is `p2p`.
     let inferredChatType: "p2p" | "group" | undefined
     const resolveMissingChatType = async (): Promise<"p2p" | "group"> => {
       if (inferredChatType) return inferredChatType
@@ -1747,7 +1747,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     // fetchHistoryPage with the persisted target directly. Reuse any persisted
     // target first so private/thread scope is preserved when Lark omits
     // `chat_type` from `/im/v1/messages`; otherwise verify `chat_mode` for
-    // `oc_` chats so private chats are never misclassified as groups (A14).
+    // `oc_` chats so private chats are never misclassified as groups.
     const parsed = parseConversationKey(conversationKey)
     let target: ConversationDeliveryTarget | undefined
     try {
@@ -1829,7 +1829,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     // All token resolvers call fresh on each request; cache handles the rest.
   }
 
-  // Presence (系统状态 badge + pin). Status-id persistence rides the adapter
+  // Presence (system status badge + pin). Status-id persistence rides the adapter
   // row's `presenceState` JSON column via lazy imports so the Dexie graph
   // stays out of the adapter's eager bundle.
   const presence = createLarkPresence({
@@ -1997,8 +1997,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
 
   /**
    * Escalate an already-sent message to `userIds` (open_ids) via an urgent
-   * channel (加急). Requires the elevated `im:message.urgent*` scope — a bot
-   * without it throws a Lark scope error, which the caller surfaces.
+   * notification channel. Requires the elevated `im:message.urgent*` scope — a
+   * bot without it throws a Lark scope error, which the caller surfaces.
    */
   async function sendUrgent(
     messageId: string,
@@ -2266,7 +2266,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     return { readers, hasMore: hasMore && !!pageToken }
   }
 
-  // Chat management (W2 multi-bot): five optional PlatformAdapter methods,
+  // Multi-bot chat management: five optional PlatformAdapter methods,
   // paired with the `chat.create` / `chat.members` / `chat.update` /
   // `contact.resolve` flags declared in LARK_CAPS.
   const chatMgmt = createLarkChatManagement(opts.id, resolveCredentials)

@@ -96,7 +96,7 @@ export function resolveImEffectiveConfig(input: {
   /**
    * The conversation's scope, when the caller knows it (the inbound event's
    * channel, the bound session's). A group's character team outranks the
-   * Squad and the workflow only in a room (ADR-0177 batch 4); an unknown
+   * Squad and the workflow only in a room (ADR-0177); an unknown
    * scope keeps the target routing would otherwise pick, and still reports
    * the team.
    */

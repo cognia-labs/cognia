@@ -1,8 +1,8 @@
 /**
- * Personal WeChat — iLink (智联) bot HTTP protocol.
+ * Personal WeChat — iLink bot HTTP protocol.
  *
  * Tencent iLink gateway at `https://ilinkai.weixin.qq.com` (the
- * OpenClaw "微信 ClawBot" feature). HTTP/JSON, not WebSocket: the client
+ * OpenClaw "WeChat ClawBot" feature). HTTP/JSON, not WebSocket: the client
  * long-polls `getupdates` and replies via `sendmessage`. Every reply MUST echo
  * the inbound message's `context_token` — there is NO proactive-send path
  * (sending to a conversation the bot was never messaged in is impossible).

@@ -1,6 +1,6 @@
 /**
- * Client logic behind `/lark/shortcut` (plan 2026-07-24 P5) — the web page
- * Lark opens for a message shortcut (消息快捷操作) or `+`-menu entry.
+ * Client logic behind `/lark/shortcut` — the web page
+ * Lark opens for a message shortcut or `+`-menu entry.
  *
  * Lark hands the page a trigger code (`__trigger_id__` inside the
  * `bdp_launch_query` launch param); the page exchanges it for the selected
@@ -60,7 +60,7 @@ export function parseShortcutLaunch(search: string): ShortcutLaunch {
   }
   const blob = params.get("bdp_launch_query")
   // The `+` menu carries no trigger code — only chat context — so the blob is
-  // scanned for BOTH, and each field only when the direct param was absent (F14).
+  // scanned for BOTH, and each field only when the direct param was absent.
   if (blob && (!launch.triggerId || !launch.chatId)) {
     const readNested = (get: (key: string) => string | undefined): void => {
       launch.triggerId = launch.triggerId ?? nonEmpty(get("__trigger_id__"))
@@ -139,7 +139,7 @@ function readAdapterSession(adapterId: string): string | null {
   if (exact) return exact
   // Legacy / un-scoped test tokens without an `adapter_id` claim still work;
   // tokens explicitly belonging to another adapter are rejected so cross-app
-  // switches re-authenticate instead of hitting 403 (F12).
+  // switches re-authenticate instead of hitting 403.
   const fallback = getLarkWebSession()
   if (!fallback) return null
   const claim = decodeJwtPayload(fallback)?.adapter_id
@@ -152,7 +152,7 @@ function readAdapterSession(adapterId: string): string | null {
 
 /**
  * Ensure a valid Feishu SSO session exists for the shortcut/entry launch
- * BEFORE attempting JSSDK config or privileged WebView APIs (F03/F12).
+ * BEFORE attempting JSSDK config or privileged WebView APIs.
  */
 export function ensureLarkShortcutSession(options: {
   search: string
@@ -481,7 +481,7 @@ async function submitAndPoll(
 }
 
 /**
- * `+`-menu flow (plan 2026-07-24 P5.2): no trigger code and no message
+ * `+`-menu flow: no trigger code and no message
  * selection — just "start a task bound to this chat". The chat id is the only
  * thing the launch query has to carry, and it is a REQUEST: the brain
  * re-verifies flag, principal and membership before binding anything.
@@ -523,7 +523,7 @@ export async function runLarkEntryFlow(options: ShortcutFlowOptions): Promise<Sh
   return launch.triggerId ? runShortcutImportFlow(options) : runPlusCreateFlow(options)
 }
 
-/** Full message-shortcut flow: SSO session → launch query → JSSDK → submit → poll (F03). */
+/** Full message-shortcut flow: SSO session → launch query → JSSDK → submit → poll. */
 export async function runShortcutImportFlow(
   options: ShortcutFlowOptions
 ): Promise<ShortcutFlowOutcome> {

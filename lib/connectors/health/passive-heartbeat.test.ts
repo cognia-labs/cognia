@@ -6,7 +6,7 @@ import {
 } from "./passive-heartbeat"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { PlatformAdapter } from "@/types/connectors/adapter"
-import { connectorsHealth } from "@/lib/connectors/tauri/commands"
+import { connectorsOnebotProbe } from "@/lib/connectors/tauri/commands"
 import { startHeartbeatSweep } from "./heartbeat-sweep"
 
 // Heartbeats now write to the dedicated `connectorHeartbeats` table (v51);
@@ -44,6 +44,7 @@ jest.mock("@/lib/connectors/tauri/commands", () => ({
     boundAddr: "127.0.0.1:8080",
     registeredAdapterCount: 1,
   }),
+  connectorsOnebotProbe: jest.fn().mockResolvedValue([]),
   connectorsKeyringGet: jest.fn().mockResolvedValue("token"),
 }))
 
@@ -285,10 +286,8 @@ describe("OneBot transport-specific idle health", () => {
   })
   beforeEach(() => {
     mockGetRunningAdapter.mockReset()
-    jest.mocked(connectorsHealth).mockClear()
-    jest
-      .mocked(connectorsHealth)
-      .mockResolvedValue({ serverRunning: false, boundAddr: null, registeredAdapterCount: 0 })
+    jest.mocked(connectorsOnebotProbe).mockClear()
+    jest.mocked(connectorsOnebotProbe).mockResolvedValue([])
   })
 
   it("keeps a live forward socket healthy without an inbound axum server", async () => {
@@ -298,44 +297,38 @@ describe("OneBot transport-specific idle health", () => {
       reason: "idle",
       pingOk: true,
     })
-    expect(connectorsHealth).not.toHaveBeenCalled()
+    expect(connectorsOnebotProbe).not.toHaveBeenCalled()
   })
 
   it.each(["degraded", "down"])(
     "does not mask a %s forward transport with another server's health",
     async (state) => {
-      jest.mocked(connectorsHealth).mockResolvedValue({
-        serverRunning: true,
-        boundAddr: "127.0.0.1:8080",
-        registeredAdapterCount: 1,
-      })
+      jest
+        .mocked(connectorsOnebotProbe)
+        .mockResolvedValue([{ adapterId: forward.id, connectedAtMs: 999_000 }])
       mockGetRunningAdapter.mockReturnValue({ adapter: { health: () => ({ state }) } })
       expect(await deriveHeartbeat(forward, { now: 1_000_000 })).toMatchObject({
         state: "degraded",
         pingOk: false,
       })
-      expect(connectorsHealth).not.toHaveBeenCalled()
+      expect(connectorsOnebotProbe).not.toHaveBeenCalled()
     }
   )
 
   it("treats an absent forward runtime as unhealthy", async () => {
-    jest.mocked(connectorsHealth).mockResolvedValue({
-      serverRunning: true,
-      boundAddr: "127.0.0.1:8080",
-      registeredAdapterCount: 1,
-    })
+    jest
+      .mocked(connectorsOnebotProbe)
+      .mockResolvedValue([{ adapterId: forward.id, connectedAtMs: 999_000 }])
     expect(await deriveHeartbeat(forward, { now: 1_000_000 })).toMatchObject({
       state: "degraded",
       pingOk: false,
     })
   })
 
-  it("retains the native server probe for reverse and legacy default rows", async () => {
-    jest.mocked(connectorsHealth).mockResolvedValue({
-      serverRunning: true,
-      boundAddr: "127.0.0.1:8080",
-      registeredAdapterCount: 1,
-    })
+  it("uses the per-adapter live-client probe for reverse and legacy default rows", async () => {
+    jest
+      .mocked(connectorsOnebotProbe)
+      .mockResolvedValue([{ adapterId: forward.id, connectedAtMs: 999_000 }])
     for (const transportMode of ["reverse-ws", undefined] as const) {
       const legacyRow = { ...forward }
       if (transportMode === undefined) Reflect.deleteProperty(legacyRow, "transportMode")
@@ -345,7 +338,17 @@ describe("OneBot transport-specific idle health", () => {
         pingOk: true,
       })
     }
-    expect(connectorsHealth).toHaveBeenCalledTimes(2)
+    // Another adapter being connected must NOT mask a disconnected reverse-WS adapter.
+    jest
+      .mocked(connectorsOnebotProbe)
+      .mockResolvedValue([{ adapterId: "other-adapter", connectedAtMs: 999_000 }])
+    expect(
+      await deriveHeartbeat({ ...forward, transportMode: "reverse-ws" }, { now: 1_000_000 })
+    ).toMatchObject({
+      state: "degraded",
+      pingOk: false,
+    })
+    expect(connectorsOnebotProbe).toHaveBeenCalledTimes(3)
     expect(mockGetRunningAdapter).not.toHaveBeenCalled()
   })
 
@@ -390,7 +393,11 @@ it("labels the passive Lark heartbeat as adapter administration", async () => {
   const { getTenantToken } = await import("@/lib/auth-providers/feishu/auth")
   const { connectorsHttpRequest } = await import("@/lib/connectors/tauri/commands")
   jest.mocked(getTenantToken).mockClear()
-  jest.mocked(connectorsHttpRequest).mockResolvedValue({ status: 200, headers: {}, body: "{}" })
+  jest.mocked(connectorsHttpRequest).mockResolvedValue({
+    status: 200,
+    headers: {},
+    body: '{"code":0}',
+  })
   const heartbeat = await deriveHeartbeat(makeRow(), {
     now: 1_000_000,
     probeOverrides: { lastInboundAt: async () => null },

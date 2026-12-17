@@ -219,7 +219,7 @@ export function parseV11Event(
         // Custom OneBot v11 extension — emoji reaction on a message.
         return v11SystemEvent(adapterId, event, "reaction_added")
       case "poke":
-        // NapCat surfaces poke (戳一戳) directly under notice_type.
+        // NapCat surfaces poke events directly under notice_type.
         return v11SystemEvent(adapterId, event, "poke")
       case "notify":
         // go-cqhttp nests poke under notice_type:"notify" sub_type:"poke"

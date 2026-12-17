@@ -14,7 +14,7 @@
  */
 
 import { connectorListen } from "@/lib/connectors/events"
-import { reconnectBackoffMs } from "../_shared/reconnect-backoff"
+import { abortableDelay as delay, reconnectBackoffMs } from "../_shared/reconnect-backoff"
 import {
   connectorsWsOpen,
   connectorsWsSend,
@@ -124,20 +124,6 @@ export interface GatewayClient {
   updatePresence(state: string): Promise<boolean>
 }
 
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException("Aborted", "AbortError"))
-      return
-    }
-    const tid = setTimeout(resolve, ms)
-    signal.addEventListener("abort", () => {
-      clearTimeout(tid)
-      reject(new DOMException("Aborted", "AbortError"))
-    })
-  })
-}
-
 /**
  * Create a Discord Gateway client. Returns a GatewayClient with a
  * `dispatches` async generator that yields MESSAGE_CREATE / MESSAGE_UPDATE
@@ -217,6 +203,7 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
           } catch {
             // Fall through to queue parser for malformed payloads.
           }
+          if (queue.length >= 1024) queue.shift()
           queue.push(event.payload)
           wakeResolve?.()
           wakeResolve = null

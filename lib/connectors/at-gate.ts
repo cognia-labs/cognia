@@ -1,21 +1,15 @@
 /**
- * Cross-platform inbound-message guardrails, plus the pure admission predicate
- * the plugin API answers with.
- *
- * Originally shipped under `lib/connectors/adapters/lark/at-gate.ts` because
- * Lark was the first platform to wire it in. The body is platform-agnostic and
- * is now reused by Discord / Slack / OneBot / Telegram dispatchers via this
- * shared location.
+ * Platform-agnostic inbound-message guardrails shared across Lark, Discord,
+ * Slack, OneBot, and Telegram dispatchers, plus the pure admission predicate
+ * exposed to plugins via `ctx.connectors`.
  *
  * ## Two callers, two jobs
  *
  * `gateInboundEvent` is the TRANSPORT guardrail every adapter runs before it
- * emits. It enforces `chatBlocklist` / `chatAllowlist` and nothing else. The
- * mention branch used to live here too; it moved to the bus
- * (`admitConversationEvent`, step 3.1), which runs after the durable inbound
- * job exists and can therefore also resolve conversation overrides and topic
- * activation state. Enforcing it here as well would deny a message before it
- * was ever recorded.
+ * emits. It enforces `chatBlocklist` / `chatAllowlist` only; mention gating
+ * runs later in the bus (`admitConversationEvent`, step 3.1) after the
+ * durable inbound job exists so conversation overrides and topic activation
+ * state can be resolved without dropping unrecorded messages.
  *
  * `shouldRespondToMessage` is the PURE predictor `ctx.connectors` answers
  * with. It has no database and no activation state, so it predicts the
@@ -105,11 +99,10 @@ function pickChatId(event: NormalizedInboundEvent): string {
  * `ctx.connectors.previewAtGate` — a plugin asking "would this message be
  * answered?" without sending it.
  *
- * Because it is a PREDICTION, it resolves the admission policy the same way the
- * bus does (`resolveInboundActivationPolicy`, which maps the legacy
- * `atResponseStrategy` too). It used to read `atResponseStrategy` raw, so it
- * predicted from a field the current settings UI no longer writes and disagreed
- * with the host for every adapter configured since.
+ * Because it is a PREDICTION, it resolves the admission policy via
+ * `resolveInboundActivationPolicy` (matching the bus and mapping the legacy
+ * `atResponseStrategy` field) so predictions stay aligned with adapters
+ * configured through the current settings UI.
  *
  * Every other branch `admitConversationEvent` decides is reproduced here,
  * including the Lark `delivery_unverified` gate that `always` and
@@ -238,16 +231,10 @@ export async function gateInboundEvent(
   const row = await getAdapterInstance(adapterId).catch(() => undefined)
   if (!row) return true
 
-  // The sibling-bot guard used to live here, ahead of the chat allow/blocklist
-  // below. That was wrong twice over. It ran before the durable inbound job
-  // existed, so a suppressed sibling message left no history at all; and it
-  // spent a slot of the per-chat interplay budget before anything had decided
-  // the message would even be answered — a sibling posting into a BLOCKED chat
-  // still burned budget, and so did one whose trigger matched no rule.
-  //
-  // It now runs in the bus (`bus.ts` step 9.6), after the job is persisted and
-  // after the route is decided, so the budget is only ever spent on a response
-  // that is actually about to be enqueued. See `sibling-bots.ts`.
+  // Sibling-bot suppression intentionally runs in the bus (`bus.ts` step 9.6,
+  // see `sibling-bots.ts`) rather than here, after the durable inbound job is
+  // persisted and routed — keeping suppressed messages in history and ensuring
+  // the per-chat interplay budget is only spent on responses about to enqueue.
 
   // Chat allow/block lists are transport guardrails and remain ahead of the
   // conversation-aware policy. Do not run the legacy mention branch here:

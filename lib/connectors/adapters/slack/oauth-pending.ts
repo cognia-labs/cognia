@@ -9,7 +9,7 @@
  *
  * Both halves run **in the brain** (ADR-0059 host parity): on the desktop the
  * brain is the WebView, on a self-hosted install it is the `cognia-agent serve`
- * process. That is why this is not `sessionStorage` — the headless brain's Web
+ * process. That is why this is not `sessionStorage` — the headless Node backend's Web
  * Storage is an in-memory shim, and the browser that opened the settings dialog
  * is a different process entirely, so a state written there was never visible
  * to the process that had to spend it. The renderer's `sessionStorage` copy

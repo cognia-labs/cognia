@@ -142,9 +142,11 @@ describe("DingTalk acquisition cancellation", () => {
       entered = resolve
     })
     mockHttp.mockResolvedValue(registerOk())
+    let openedId = ""
     mockWsOpen.mockImplementationOnce(
-      () =>
+      (_url: string, _headers: unknown, id: string) =>
         new Promise<string>((resolve) => {
+          openedId = id
           release = resolve
           entered()
         })
@@ -158,10 +160,11 @@ describe("DingTalk acquisition cancellation", () => {
     const result = stream.next()
     await ready
     ctrl.abort()
-    release("late-handle")
+    release(openedId)
     expect((await result).done).toBe(true)
-    expect(mockWsClose).toHaveBeenCalledWith("late-handle")
-    expect(mockListen).not.toHaveBeenCalled()
+    expect(mockWsClose).toHaveBeenCalledWith(openedId)
+    // Listeners were subscribed BEFORE opening the socket (closing open→listen race).
+    expect(mockListen).toHaveBeenCalledTimes(2)
   })
 
   it.each([false, true])(
@@ -190,14 +193,14 @@ describe("DingTalk acquisition cancellation", () => {
       const result = stream.next()
       await ready
       if (abort) ctrl.abort()
-      const closedAtAbort = mockWsClose.mock.calls.length,
-        removedAtAbort = remove.mock.calls.length
+      const removedAtAbort = remove.mock.calls.length
       reject(new Error("listener registration failed"))
       await expect(result).rejects.toThrow("listener registration failed")
-      expect(mockWsClose).toHaveBeenCalledWith("dt-ws-1")
+      // Because listeners subscribe BEFORE open, a listener failure never opens or leaks a socket.
+      expect(mockWsOpen).not.toHaveBeenCalled()
+      expect(mockWsClose).not.toHaveBeenCalled()
       expect(remove).toHaveBeenCalledTimes(1)
       if (abort) {
-        expect(closedAtAbort).toBe(1)
         expect(removedAtAbort).toBe(1)
       }
       ctrl.abort()
@@ -233,7 +236,11 @@ describe("startDingTalkStream", () => {
     // ws opened with the ticket query
     session.push(null)
     session.push([])
-    expect(mockWsOpen).toHaveBeenCalledWith("wss://fake/connect?ticket=tkt-1")
+    expect(mockWsOpen).toHaveBeenCalledWith(
+      "wss://fake/connect?ticket=tkt-1",
+      undefined,
+      expect.any(String)
+    )
 
     // ping → expect echo ACK carrying the same opaque
     session.push({

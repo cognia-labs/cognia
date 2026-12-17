@@ -1,8 +1,3 @@
-import {
-  runPersonalEgressOperation,
-  PersonalEgressDeniedError,
-  type PersonalEgressContext,
-} from "@/lib/execution/personal-egress"
 /**
  * iLink media decryption — AES-128-ECB + PKCS7.
  *
@@ -17,6 +12,11 @@ import {
  * sends no CORS headers, so a webview fetch is blocked before it starts.
  */
 
+import {
+  runPersonalEgressOperation,
+  PersonalEgressDeniedError,
+  type PersonalEgressContext,
+} from "@/lib/execution/personal-egress"
 import { readBinaryFile, statFile } from "@/lib/file/file-operations"
 import { fileUriToPath } from "@/lib/files/path-uri"
 import { isTauri } from "@/lib/tauri"

@@ -1,4 +1,3 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 /**
  * Local (connector-host) inbox writes — ADR-0131 cross-shell inbox relay.
  *
@@ -6,7 +5,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * against THIS process's Dexie + delivery gateway. Shared verbatim by:
  *
  *  - the `"local"` route of `lib/connectors/inbox-writes/index.ts` (desktop
- *    / headless brain UI acting on its own connector runtime), and
+ *    / headless Node backend UI acting on its own connector runtime), and
  *  - the host-side RPC arms in `lib/companion/desktop-write-source.ts`
  *    (`connector_enqueue_outbound`, `connector_approve_draft`,
  *    `connector_reject_draft`) that a phone / browser / remote-driving
@@ -19,6 +18,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * existing `outboundQueue` row and returns it instead of sending twice.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import type { StoredMessage, MessageReplyTo } from "@cognia/agent-config-types"
@@ -729,7 +729,7 @@ async function persistDraftApprovalLocally(
     throw new DraftApprovalConflictError(draftId, draft.status)
   }
 
-  // ADV08: Materialize deferred group chat creation ONLY after the draft is
+  // Materialize deferred group chat creation ONLY after the draft is
   // verified pending & unexpired and a human explicitly clicked Approve.
   draft = await materializePendingDispatchChat(draft)
   const resolved = await resolveApprovalRequest(draft, options)
@@ -768,7 +768,7 @@ async function persistDraftApprovalLocally(
     }
   }
 
-  // F01: never transition a draft to `approved` without a resolvable delivery
+  // Never transition a draft to `approved` without a resolvable delivery
   // target; keep it `pending` so it stays visible and recoverable.
   if (!resolved) {
     throw new DraftDeliveryTargetMissingError(draftId)
@@ -857,7 +857,7 @@ async function persistDraftApprovalLocally(
  * Reject a pending draft. Idempotent for a draft that is already rejected.
  *
  * A draft an approval or its TTL settled first is NOT rejected, and saying so
- * would be false (F12): an approved draft's outbound job stays claimable, so
+ * would be false: an approved draft's outbound job stays claimable, so
  * the operator must learn the rejection lost. That surfaces as
  * {@link DraftApprovalConflictError} (`draft_not_pending`, carrying the job)
  * or {@link DraftExpiredError}, the same errors a losing approval throws.

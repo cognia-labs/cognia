@@ -1,16 +1,3 @@
-import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
-import { readForResolution } from "@/lib/db/conversation-overrides"
-import {
-  deliverWithReceipt,
-  ConnectorDeliveryNotStartedError,
-  type ConnectorDeliveryQuota,
-} from "@/lib/connectors/delivery-receipts"
-import { createQQManagement } from "./management"
-import {
-  collectConnectorAssetReferences,
-  verifyConnectorAssetReferences,
-  renewConnectorAssetReferences,
-} from "@/lib/connectors/assets"
 /**
  * QQ Official Bot adapter factory.
  *
@@ -27,6 +14,19 @@ import {
  * Outbound always uses QQ REST with captured message/event reply authority.
  */
 
+import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
+import { readForResolution } from "@/lib/db/conversation-overrides"
+import {
+  deliverWithReceipt,
+  ConnectorDeliveryNotStartedError,
+  type ConnectorDeliveryQuota,
+} from "@/lib/connectors/delivery-receipts"
+import { createQQManagement } from "./management"
+import {
+  collectConnectorAssetReferences,
+  verifyConnectorAssetReferences,
+  renewConnectorAssetReferences,
+} from "@/lib/connectors/assets"
 import { createQQStreamManager, QQStreamReconciliationError, type QQStreamResponse } from "./stream"
 import { QQKeyboardValidationError } from "./keyboard"
 import { getBus } from "@/lib/connectors/bus"
@@ -1744,7 +1744,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
   }
 
   /**
-   * Recall (撤回) a message this bot sent. `messageId` must be the composite
+   * Recall a message this bot sent. `messageId` must be the composite
    * `${scene}:${sceneId}:${id}` that `send()` returned — a bare id cannot be
    * routed to a scene endpoint and is rejected loudly rather than guessed.
    */
@@ -1973,7 +1973,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       }
     },
     management,
-    // The room roster (ADR-0177 batch 4), through `members.list`.
+    // The room roster (ADR-0177), through `members.list`.
     readRoomMembers: (target, options) =>
       readQQRoomMembers(management, target.address.containerId, options),
     streamReply: async (req) => {

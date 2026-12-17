@@ -1,6 +1,6 @@
 /**
  * OAuth handler registry — Task 42 + Task 80 + Task 93, extended at
- * ADR-0009 v41 / A4 (D2) to land Lark's code-exchange completion.
+ * ADR-0009 v41 / A4 to land Lark's code-exchange completion.
  *
  * Maps platform kind to the async function that completes the OAuth code
  * exchange and stores the resulting credentials in the keyring.
@@ -30,7 +30,7 @@ export type OAuthHandler = (code: string, state: string) => Promise<void>
 export const oauthRegistry = new Map<PlatformKind, OAuthHandler>()
 
 // ---------------------------------------------------------------------------
-// Slack — fully wired (ADR-0009 D1, completed in the IM connector uplift).
+// Slack — fully wired (ADR-0009, completed in the IM connector uplift).
 // Routes cognia://connector/oauth/slack?code=...&state=slack:<adapterId>:<nonce>
 // through `handleSlackOAuth`, which swaps the code for a bot token via
 // oauth.v2.access and persists it in the keyring under `botToken`.

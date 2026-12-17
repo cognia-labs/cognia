@@ -20,7 +20,7 @@
  */
 
 import { connectorListen } from "@/lib/connectors/events"
-import { reconnectBackoffMs } from "../_shared/reconnect-backoff"
+import { abortableDelay as delay, reconnectBackoffMs } from "../_shared/reconnect-backoff"
 import {
   connectorsHttpRequest,
   connectorsWsOpen,
@@ -71,20 +71,6 @@ export interface DingTalkStreamOptions {
 
 export interface DingTalkStreamClient {
   readonly frames: AsyncGenerator<DingTalkStreamFrame>
-}
-
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException("Aborted", "AbortError"))
-      return
-    }
-    const tid = setTimeout(resolve, ms)
-    signal.addEventListener("abort", () => {
-      clearTimeout(tid)
-      reject(new DOMException("Aborted", "AbortError"))
-    })
-  })
 }
 
 interface RegisterResult {
@@ -196,35 +182,20 @@ export function startDingTalkStream(opts: DingTalkStreamOptions): DingTalkStream
       }
 
       if (opts.signal.aborted) return
-      let handleId: string
-      try {
-        handleId = await connectorsWsOpen(url)
-      } catch {
-        if (opts.signal.aborted) return
-        opts.onTransportState?.({ kind: "failure", reason: "ws_open_failed" })
-        attempts += 1
-        try {
-          await delay(reconnectBackoffMs(backoffBaseMs, attempts), opts.signal)
-        } catch {
-          return
-        }
-        continue
-      }
+      const MAX_INBOUND_QUEUE = 1024
 
-      if (opts.signal.aborted) {
-        await connectorsWsClose(handleId).catch(() => {})
-        return
-      }
-      attempts = 0
-      opts.onTransportState?.({ kind: "connected" })
-
+      const handleId = crypto.randomUUID()
       const queue: string[] = []
       let wakeResolve: (() => void) | null = null
       let wsEnded = false
+      let connected = false
       let unlisten: (() => void) | undefined
       let unlistenClose: (() => void) | undefined
       let closePromise: Promise<void> | undefined
-      const closeSocket = () => (closePromise ??= connectorsWsClose(handleId).catch(() => {}))
+      const closeSocket = () =>
+        connected
+          ? (closePromise ??= connectorsWsClose(handleId).catch(() => {}))
+          : Promise.resolve()
       const disposeListeners = () => {
         unlisten?.()
         unlisten = undefined
@@ -262,8 +233,11 @@ export function startDingTalkStream(opts: DingTalkStreamOptions): DingTalkStream
           abortHandler()
           return
         }
+        // Subscribe BEFORE opening the native WS so initial frames or an
+        // immediate disconnect cannot be missed in the open→listen window.
         unlisten = await connectorListen<string>(`connectors://ws/${handleId}/message`, (event) => {
           armWatchdog()
+          if (queue.length >= MAX_INBOUND_QUEUE) queue.shift()
           queue.push(event.payload)
           wakeResolve?.()
           wakeResolve = null
@@ -275,6 +249,28 @@ export function startDingTalkStream(opts: DingTalkStreamOptions): DingTalkStream
           wakeResolve = null
         })
         if (opts.signal.aborted) return
+
+        try {
+          await connectorsWsOpen(url, undefined, handleId)
+          connected = true
+        } catch {
+          if (opts.signal.aborted) return
+          opts.onTransportState?.({ kind: "failure", reason: "ws_open_failed" })
+          attempts += 1
+          try {
+            await delay(reconnectBackoffMs(backoffBaseMs, attempts), opts.signal)
+          } catch {
+            return
+          }
+          continue
+        }
+
+        if (opts.signal.aborted) {
+          await closeSocket()
+          return
+        }
+        attempts = 0
+        opts.onTransportState?.({ kind: "connected" })
         armWatchdog()
         while (!wsEnded && !opts.signal.aborted) {
           if (queue.length === 0) {

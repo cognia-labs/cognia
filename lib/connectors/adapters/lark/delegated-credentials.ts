@@ -1,5 +1,5 @@
 /**
- * Lark's per-person authorizations (ADR-0243 phase 4, the delegated lane),
+ * Lark's per-person authorizations (ADR-0243, the delegated lane),
  * behind the vendor seam's `delegatedCredentials` hook (`./contribution.ts`).
  *
  * A person's authorization is the token pair the Host store keeps under their

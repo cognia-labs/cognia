@@ -1,5 +1,3 @@
-import { personalEgressOptionsSource } from "@/lib/execution/personal-egress"
-import type { AdapterSendOptions } from "@/types/connectors/adapter"
 /**
  * Personal WeChat (iLink) adapter factory.
  *
@@ -11,6 +9,8 @@ import type { AdapterSendOptions } from "@/types/connectors/adapter"
  * QR code from the settings form.
  */
 
+import { personalEgressOptionsSource } from "@/lib/execution/personal-egress"
+import type { AdapterSendOptions } from "@/types/connectors/adapter"
 import type {
   PlatformAdapter,
   AdapterContext,

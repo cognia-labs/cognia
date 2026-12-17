@@ -131,7 +131,7 @@ export interface SyncLarkSlashOptions {
   /**
    * Command names previously published by Cognia. Any name present here that
    * is no longer in `manifest` will be pruned via DELETE while leaving
-   * operator-defined custom commands untouched (F13).
+   * operator-defined custom commands untouched.
    */
   previouslyManaged?: readonly string[]
   /**

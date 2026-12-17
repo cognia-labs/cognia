@@ -1,5 +1,5 @@
 /**
- * Resume-reconnect watcher (G3).
+ * Resume-reconnect watcher.
  *
  * Long-lived connector transports (Discord / QQ / Slack / DingTalk gateways,
  * Lark long-conn) keep a WebSocket open for their entire life. When the OS

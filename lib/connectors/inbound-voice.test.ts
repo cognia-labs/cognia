@@ -10,6 +10,45 @@ import {
 describe("inbound voice fallback transcription (PG6)", () => {
   const sampleB64 = Buffer.from("fake-audio-bytes").toString("base64")
 
+  it("loads the local codec worker only for admitted SILK and reports a failed import", async () => {
+    const failure = new Error("codec unavailable")
+    const load = jest.fn(() => {
+      throw failure
+    })
+    jest.doMock("@/lib/audio/transcode", load)
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const voice = await import("./inbound-voice")
+        const segment: MessageSegment = {
+          type: "voice",
+          url: `data:audio/silk;base64,${sampleB64}`,
+        }
+        const deps = {
+          target: { providerId: "openai", modelId: "whisper-1", isLocal: false },
+          executor: { execute: jest.fn() },
+          onError: jest.fn(),
+        }
+        expect(voice.hasTranscribableInboundVoice([segment])).toBe(true)
+        await voice.maybeTranscribeInboundVoiceSegments([segment], {
+          ...deps,
+          mediaModelPolicy: "local_extract_only",
+        })
+        expect(load).not.toHaveBeenCalled()
+        await expect(
+          voice.maybeTranscribeInboundVoiceSegments([segment], {
+            ...deps,
+            mediaModelPolicy: "allow_cloud_binary",
+          })
+        ).resolves.toBe(false)
+        expect(load).toHaveBeenCalledTimes(1)
+        expect(deps.onError).toHaveBeenCalledWith({ error: failure })
+        expect(deps.executor.execute).not.toHaveBeenCalled()
+      })
+    } finally {
+      jest.dontMock("@/lib/audio/transcode")
+    }
+  })
+
   it("detects voice segments with inline base64 or data URLs lacking a transcript", () => {
     const withDataUrl: MessageSegment = {
       type: "voice",

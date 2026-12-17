@@ -1,5 +1,5 @@
 /**
- * WeCom 智能机器人 quick-command "menu card".
+ * WeCom AI bot quick-command "menu card".
  *
  * WeCom's bot protocol has no persistent menu surface (Feishu's
  * `application.bot.menu_v6` has no analogue). To approximate one we ride

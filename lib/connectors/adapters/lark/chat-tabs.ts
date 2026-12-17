@@ -138,7 +138,7 @@ export function isTerminalSurfaceRefusal(err: unknown, requiredScope: string): b
 /**
  * Identify whether a platform tab/menu URL was minted by THIS Cognia adapter
  * for this chat and surface type, so a missing `platformSurfaceId` never
- * adopts or overwrites a human-created item that happens to be named "Cognia" (F11).
+ * adopts or overwrites a human-created item that happens to be named "Cognia".
  */
 export function isCogniaOwnedSurfaceUrl(
   candidateUrl: string | undefined,

@@ -27,7 +27,7 @@ export const LARK_CAPS: readonly Capability[] = [
   "chat.create",
   "chat.members",
   // `readRoomMembers` over `GET /im/v1/chats/:id/members` (room roster,
-  // ADR-0177 batch 4).
+  // ADR-0177).
   "chat.members.read",
   "chat.update",
   "contact.resolve",
@@ -53,7 +53,7 @@ export const LARK_CAPS: readonly Capability[] = [
   "send.thread",
   "send.video",
   "send.voice",
-  // 加急 (urgent) via `PATCH /im/v1/messages/:id/urgent_{app,sms,phone}`
+  // Urgent notification via `PATCH /im/v1/messages/:id/urgent_{app,sms,phone}`
   // (lark/index.ts `sendUrgent`). Implemented but requires the elevated
   // `im:message.urgent*` scope; a bot without it surfaces a scope error.
   "urgent",

@@ -230,7 +230,7 @@ function conversationMatches(bindingKey: string, eventKey: string): boolean {
 }
 
 /**
- * Resolve the Host-owned `ExecutionRunBinding` backing a run-control card (A01).
+ * Resolve the Host-owned `ExecutionRunBinding` backing a run-control card.
  * Matches both the canonical `runId` and its display-hashed `safeStableActivityId`
  * form so long run IDs truncated by CardKit/A2UI still authenticate and map back
  * to their real canonical `runId`.
@@ -631,7 +631,7 @@ const RUN_CONTROL_REJECT_NOTICE: Record<string, string> = {
 
 /**
  * Notify the conversation when an asynchronously executed run-control callback
- * returns `{ accepted: false, reason }` so users never see a silent failure (F06).
+ * returns `{ accepted: false, reason }` so users never see a silent failure.
  */
 export async function notifyRunControlRejected(
   event: ConnectorCallbackEvent,

@@ -1,5 +1,5 @@
 /**
- * A Matrix room's roster (ADR-0177 batch 4).
+ * A Matrix room's roster (ADR-0177).
  *
  * `joined_members` answers every joined member with its display name in one
  * response, so the read is `full` unless the room is longer than the caller

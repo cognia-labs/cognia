@@ -1,16 +1,7 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
-import {
-  personalDisclosureContextForJob,
-  commitPersonalDisclosureHistory,
-} from "@/lib/execution/personal-disclosure"
-import { attachPersonalDisclosure, finishPersonalDisclosureDelivery } from "./personal-disclosure"
-import { validateOutboundFeatures } from "./outbound-features"
-import { resolveOutboundAssetSegments } from "./outbound-deliverables"
-
 /**
- * Outbound delivery runner — Tasks 38 & 39.
+ * Outbound delivery runner.
  *
- * Task 38 primitives:
+ * Core delivery primitives:
  *   - Per-adapter circuit breaker: trips when failure rate in a sliding window
  *     exceeds the threshold; re-opens after cooldown. While open, due jobs are
  *     DEFERRED (retry after the cooldown ends) — never dead-lettered for the
@@ -29,7 +20,7 @@ import { resolveOutboundAssetSegments } from "./outbound-deliverables"
  *     never settled) are flipped back to `failed` after a 5-minute grace,
  *     on startup and every five minutes thereafter.
  *
- * Task 39 addition:
+ * Ordering and concurrency:
  *   - Per-conversation FIFO: each bounded due batch resolves the true
  *     `orderSeq` head before entering a lane. A lane advances only after its
  *     current head becomes terminal, in bursts capped at the due-batch size;
@@ -43,6 +34,14 @@ import { resolveOutboundAssetSegments } from "./outbound-deliverables"
  *   controller.abort()
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
+import {
+  personalDisclosureContextForJob,
+  commitPersonalDisclosureHistory,
+} from "@/lib/execution/personal-disclosure"
+import { attachPersonalDisclosure, finishPersonalDisclosureDelivery } from "./personal-disclosure"
+import { validateOutboundFeatures } from "./outbound-features"
+import { resolveOutboundAssetSegments } from "./outbound-deliverables"
 import type { AdapterSendOptions } from "@/types/connectors/adapter"
 import type { PlatformAdapter } from "@/types/connectors"
 import { createMutex, computeBackoffDelay } from "@cognia/primitives"
@@ -238,7 +237,7 @@ class LruMap<K, V> {
   }
 }
 
-// ── Per-conversation FIFO lane (Task 39) ──────────────────────────────────────
+// ── Per-conversation FIFO lane ────────────────────────────────────────────────
 
 /**
  * Chains work items for a single conversation so they execute serially,
@@ -534,7 +533,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   // signal abort below.
   currentAdapterStateMap = adapterState
   const idempotencyCache = new LruMap<string, string | undefined>(IDEMPOTENCY_LRU_CAP)
-  // Task 39: per-conversation FIFO lanes
+  // Per-conversation FIFO lanes.
   const lanes = new Map<string, ConversationLane>()
   let activeSends = 0
   let lastDueBatchSize = 0
@@ -891,7 +890,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     }
 
     const settings = await (opts.settings ?? readAppSettings)()
-    // Match `planDelivery`'s risk-stratified enforcement boundary (F2): unset
+    // Match `planDelivery`'s risk-stratified enforcement boundary: unset
     // `outboundAuthorization` defaults to `enforce` for unattended / cross-chat
     // legacy jobs as well as non-reply delivery modes, while explicit `shadow`
     // and in-thread replies preserve their existing semantics.

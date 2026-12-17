@@ -71,7 +71,7 @@ export interface ResolvePrincipalInput {
 
 /**
  * Audit-safe stand-in for an open_id — sha256 hex, first 12 chars. Web Crypto
- * so it works in the browser, Tauri webview, and the Node headless brain
+ * so it works in the browser, Tauri webview, and the Node headless Node backend
  * (jsdom tests get `subtle` from jest.setup.ts).
  */
 export async function hashOpenId(openId: string): Promise<string> {

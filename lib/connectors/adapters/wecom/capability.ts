@@ -5,10 +5,10 @@ import {
 } from "@/types/connectors/capability"
 
 /**
- * Capability flags declared by the WeCom 智能机器人 (AI bot) long-connection
+ * Capability flags declared by the WeCom AI bot long-connection
  * adapter.
  *
- * The 智能机器人 channel (`wss://openws.work.weixin.qq.com`) supports:
+ * The WeCom AI bot channel (`wss://openws.work.weixin.qq.com`) supports:
  *   - send.text / send.markdown — `aibot_respond_msg` / `aibot_send_msg`
  *     `msgtype: "text" | "markdown" | "stream"`. Markdown caps at 20 480 bytes.
  *   - send.image / send.voice / send.video / send.file — via the 3-step

@@ -154,7 +154,7 @@ export function createHostAdapterInstanceWriter(
 
 /**
  * Read Lark Chat Tab / group-menu surface rows directly from the paired Host's
- * Dexie via `adapter_instance_mutate` (F09).
+ * Dexie via `adapter_instance_mutate`.
  */
 export async function listHostLarkChatSurfaces(
   adapterId: string,
@@ -175,7 +175,7 @@ export async function listHostLarkChatSurfaces(
 
 /**
  * Trigger a full Lark chat-surface resync on the paired Host so Host keyring,
- * internal `lark_entry_issue`, and Host HTTP execute in the right process (F09).
+ * internal `lark_entry_issue`, and Host HTTP execute in the right process.
  */
 export async function resyncHostLarkChatSurfaces(
   adapterId: string,

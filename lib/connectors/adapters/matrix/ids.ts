@@ -108,7 +108,7 @@ export function matrixRoomIdOf(ref: Record<string, unknown>): string {
 
 /**
  * The thread root a request targets: its `threadId`, else the address-only
- * reference's `threadTs` (F01).
+ * reference's `threadTs`.
  */
 export function matrixThreadIdOf(req: {
   threadId?: string

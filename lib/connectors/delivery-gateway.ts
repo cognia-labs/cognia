@@ -1,3 +1,9 @@
+/**
+ * Governed outbound delivery gateway for messaging connectors.
+ * Enforces outbound delivery policies, personal-visibility checks, fail-closed
+ * PII redaction, and audit logging before enqueuing jobs, holding drafts, or
+ * sending immediate forwards and urgent notifications.
+ */
 import { LOCAL_PERSON_RUN, type LocalPersonRun } from "@/lib/execution/acting-authority"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { appendAudit, type AuditEntryInput } from "./audit"
@@ -166,9 +172,9 @@ export interface ImmediateDeliveryInput {
 }
 
 /**
- * An urgent push (加急): the platform re-notifies `userIds` about a message
- * already sent. Planned as an immediate delivery to those people, every one
- * of whom must be authorized.
+ * An urgent push notification: the platform re-notifies `userIds` about a
+ * message already sent. Planned as an immediate delivery to those recipients,
+ * every one of whom must be authorized.
  */
 export interface GovernedUrgentInput {
   personalContext: PersonalSinkContext

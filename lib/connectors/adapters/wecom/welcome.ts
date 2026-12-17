@@ -1,7 +1,7 @@
 /**
  * WeCom `enter_chat` welcome resolution.
  *
- * The 智能机器人 fires an `enter_chat` event when a user opens the bot chat;
+ * The WeCom AI bot fires an `enter_chat` event when a user opens the bot chat;
  * the bot may reply with a welcome message via `aibot_respond_welcome_msg`
  * within 5 s. We do NOT hardcode a greeting (it would be un-i18n'd and
  * presumptuous) — the operator configures one on the adapter

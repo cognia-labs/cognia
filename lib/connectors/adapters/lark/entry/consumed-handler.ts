@@ -103,7 +103,7 @@ export interface LarkIntentDependencies {
   getAdapter: typeof getAdapterInstance
   /**
    * Resolve an existing group/thread session or idempotently create a bound
-   * session for an authorized Chat Tab / group-menu open (F05).
+   * session for an authorized Chat Tab / group-menu open.
    */
   ensureSurfaceSession?: (input: {
     adapterId: string
@@ -408,7 +408,7 @@ export async function handleLarkIntentFrame(
     try {
       const adapterRow = await deps.getAdapter(adapterId).catch(() => undefined)
       // Re-verify adapter & surface toggles on every open so stale links left
-      // behind by a failed platform DELETE cannot bypass a disabled surface (F10).
+      // behind by a failed platform DELETE cannot bypass a disabled surface.
       const adapterDisabled = Boolean(
         adapterRow &&
         (adapterRow.enabled === false || (adapterRow.type && adapterRow.type !== "lark"))

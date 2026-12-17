@@ -854,7 +854,7 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
     addReaction,
     removeReaction,
     fetchHistory,
-    // The room roster (ADR-0177 batch 4): the guild's owner and its size.
+    // The room roster (ADR-0177): the guild's owner and its size.
     readRoomMembers: (target, options) =>
       readDiscordRoomMembers(
         doRequest,

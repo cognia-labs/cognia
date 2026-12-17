@@ -2,7 +2,7 @@
 
 /**
  * The character team an IM room answers with, if its conversation names one
- * (ADR-0177 batch 4, `ConversationOverrideRow.characterTeamId`).
+ * (ADR-0177, `ConversationOverrideRow.characterTeamId`).
  *
  * The room settings use it to name the members a room can mute; a plain
  * group, a one-to-one chat and any room that is not an IM group get `null`.

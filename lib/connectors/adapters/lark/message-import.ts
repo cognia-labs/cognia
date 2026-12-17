@@ -1,7 +1,7 @@
 /**
- * Message-shortcut import (plan 2026-07-24 P5.1).
+ * Message-shortcut import.
  *
- * The browser (our web app opened by Lark's 消息快捷操作) supplies chat +
+ * The browser (our web app opened by Lark's message shortcut action) supplies chat +
  * message ids AS A REQUEST — nothing client-side is trusted. The brain:
  *
  *   1. gates on `larkMessageShortcut` + principal resolution (fail closed),

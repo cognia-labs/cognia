@@ -2,7 +2,7 @@
 
 /**
  * An IM room's reply mode, read from and written to the conversation's
- * activation policy (ADR-0177 batch 4, `lib/connectors/room-reply-mode.ts`).
+ * activation policy (ADR-0177, `lib/connectors/room-reply-mode.ts`).
  *
  * The room settings section shows one reply-mode control for every room
  * kind; for an IM room it is this hook, so the room and the Inbox's

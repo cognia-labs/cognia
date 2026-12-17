@@ -1,5 +1,5 @@
 /**
- * DingTalk (钉钉) adapter factory.
+ * DingTalk adapter factory.
  *
  * Assembles auth + parse + serialize + capability + the Stream-mode WebSocket
  * transport into a PlatformAdapter. Inbound flows over Stream mode (no public
@@ -478,7 +478,7 @@ export function createDingTalkAdapter(opts: DingTalkAdapterOptions): PlatformAda
   }
 
   /**
-   * Recall (撤回) a bot message. `messageId` must be the composite id
+   * Recall a bot message. `messageId` must be the composite id
    * `send()` returned (robot + scene + processQueryKey); a bare / foreign id
    * cannot be routed and is rejected loudly. Session-webhook sends never get
    * an id and are therefore not recallable. Auth failures retry once through

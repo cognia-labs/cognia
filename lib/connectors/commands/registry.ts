@@ -3,7 +3,7 @@
  *
  * `parse.ts` derives its KNOWN / READONLY sets from these specs (the grammar
  * and dispatch state machine are untouched), and the Lark integration
- * (plan 2026-07-24 P4.4) uses `nativeExposed` to decide which commands the
+ * uses `nativeExposed` to decide which commands the
  * ops runbook publishes to the platform. `nativeExposed` describes the
  * conservative SEND_MESSAGE bot-menu batch, not the native slash panel.
  * Feishu now also supports /application/v7/app_slash_commands (official
@@ -104,7 +104,7 @@ export function nativeExposedCommands(): readonly ControlCommandSpec[] {
 export interface LarkMenuManifestItem {
   /** Menu label shown in the Feishu client. */
   name: string
-  /** 发送文字消息 — the literal text the item posts into the chat. */
+  /** Send text message — the literal text the item posts into the chat. */
   actionType: "SEND_MESSAGE"
   text: string
 }

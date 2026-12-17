@@ -145,7 +145,7 @@ function fromV11Segment(seg: OneBotSegment): MessageSegment {
 
     case "at": {
       const qq = String(d.qq ?? "")
-      // `[CQ:at,qq=all]` is a mass ping (@全体成员), not a user mention. No
+      // `[CQ:at,qq=all]` is a mass ping (mention-all), not a user mention. No
       // repo-wide mention-all convention exists yet (at-gate / Lark / Telegram
       // have none), so we record it with the literal userId "all" plus a
       // displayName marker for renderers — and deliberately do NOT flip
@@ -182,7 +182,7 @@ function fromV11Segment(seg: OneBotSegment): MessageSegment {
       }
 
     case "mface": {
-      // NapCat market face (商城表情). Prefer the sticker image; fall back to
+      // NapCat market sticker face. Prefer the sticker image; fall back to
       // its text summary.
       const url = d.url ?? d.file
       if (typeof url === "string" && url) return { type: "image", url }

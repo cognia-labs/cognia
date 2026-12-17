@@ -170,7 +170,7 @@ export async function narrowPersonalDelivery(
     if (inConversation) return inConversation
   }
   // A direct message reaches the marked person of this adapter themself (their
-  // own data in their own turn, ADR-0243 phase 4) or the Host-verified owner.
+  // own data in their own turn, ADR-0243) or the Host-verified owner.
   if (
     reachable !== person &&
     !host.connectedOwners.some((owner) => samePersonForHost(owner, reachable, host))

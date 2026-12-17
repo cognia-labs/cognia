@@ -1,9 +1,3 @@
-import { preparePluginHistory } from "@/lib/execution/personal-visibility"
-import {
-  executeConnectorManagement,
-  listConnectorManagementOperations,
-  connectorManagementIsRead,
-} from "@/lib/connectors/management"
 /**
  * Plugin Connectors API (`ctx.connectors`) — the full plugin-facing surface
  * of the Platform Connectors / IM subsystem. Lets plugins enumerate the
@@ -42,6 +36,12 @@ import {
  * run before the authoritative routing/handler and cannot alter it.
  */
 
+import { preparePluginHistory } from "@/lib/execution/personal-visibility"
+import {
+  executeConnectorManagement,
+  listConnectorManagementOperations,
+  connectorManagementIsRead,
+} from "@/lib/connectors/management"
 import { getBus } from "@/lib/connectors/bus"
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import {

@@ -1,5 +1,5 @@
 /**
- * Inbound merged-forward (合并转发) enrichment for the OneBot adapter.
+ * Inbound merged-forward enrichment for the OneBot adapter.
  *
  * A QQ merged-forward arrives inline as a `forward` segment. NapCat often
  * ships only the forward `id` without the nested nodes, in which case the

@@ -8,7 +8,7 @@
  * `ConnectorBusProvider` registers every inbound-server adapter with the Rust
  * connectors server before starting its transport (see `bootAdapter`).
  *
- * Outbound: replies go through the 客服 message API (`custom/send`). WeChat's
+ * Outbound: replies go through the customer-service message API (`custom/send`). WeChat's
  * 48-hour customer-service window means sends outside it are rejected by the
  * platform (errcode 45015) — surfaced as a non-retryable error.
  */
@@ -41,7 +41,7 @@ import { startWechatOaWebhook } from "./transport-webhook"
 export interface WechatOaAdapterOptions {
   id: string
   displayName: string
-  /** Resolves a fresh access token for the 客服 message API. */
+  /** Resolves a fresh access token for the customer-service message API. */
   accessToken: () => Promise<string>
   apiBase?: string
 }
@@ -73,14 +73,14 @@ const AUTH_ERRCODES = new Set([40001, 40014, 42001])
  * Permanent send failures the outbound queue must never retry:
  * 45015 response out of the 48h customer-service window,
  * 45047 customer-service message count over limit for this user,
- * 48001 api unauthorized (unverified / subscription accounts lack 客服 permission),
+ * 48001 api unauthorized (unverified / subscription accounts lack customer-service permission),
  * 50002 user blacklisted / blocked by the user.
  */
 const NON_RETRYABLE_ERRCODES = new Set([40004, 40007, 45002, 45015, 45047, 48001, 50002])
 
 /**
  * Typing-indicator errcodes that are NOT failures worth surfacing: the
- * indicator is best-effort, and both mean "this user cannot receive 客服
+ * indicator is best-effort, and both mean "this user cannot receive customer-service
  * messages right now" — the actual reply will report the same condition
  * through `send()` with a proper error, so the indicator stays silent.
  *   45015 — outside the 48h customer-service window
@@ -88,7 +88,7 @@ const NON_RETRYABLE_ERRCODES = new Set([40004, 40007, 45002, 45015, 45047, 48001
  */
 const TYPING_SWALLOWED_ERRCODES = new Set([45015, 45047])
 
-/** Outcome of a single 客服 API call, before retry / health handling. */
+/** Outcome of a single customer-service API call, before retry / health handling. */
 type SendAttempt =
   | { kind: "ok" }
   | { kind: "auth"; errcode: number; errmsg?: string }
@@ -231,7 +231,7 @@ export function createWechatOaAdapter(opts: WechatOaAdapterOptions): PlatformAda
   }
 
   /**
-   * POST one 客服 API call (`/cgi-bin/message/custom/<path>`) and classify
+   * POST one customer-service API call (`/cgi-bin/message/custom/<path>`) and classify
    * the platform response. Shared by `send()` (`custom/send`) and
    * `setTyping()` (`custom/typing`); both carry the app access token as a
    * query parameter and answer `{ errcode, errmsg }`.
@@ -313,7 +313,7 @@ export function createWechatOaAdapter(opts: WechatOaAdapterOptions): PlatformAda
     }
   }
 
-  /** POST one 客服 message and classify the platform response. */
+  /** POST one customer-service message and classify the platform response. */
   const attemptSend = (msg: WechatCustomMessage): Promise<SendAttempt> =>
     postCustomApi("/cgi-bin/message/custom/send", msg as unknown as Record<string, unknown>)
 
@@ -386,14 +386,14 @@ export function createWechatOaAdapter(opts: WechatOaAdapterOptions): PlatformAda
   }
 
   /**
-   * Typing indicator ("对方正在输入"): `POST /cgi-bin/message/custom/typing`
+   * Typing indicator: `POST /cgi-bin/message/custom/typing`
    * `{ touser, command: "Typing" | "CancelTyping" }`. The openid is the
    * conversation key's remote chat id (`wechat-oa:<adapterId>:<openid>`).
    * Same auth retry-once as `send()`. Best-effort: 45015 / 45047 (user
-   * outside the 48h window / over the 客服 quota) are swallowed because the
+   * outside the 48h window / over the customer-service quota) are swallowed because the
    * real reply will surface the same condition with a proper error; every
    * other failure throws so the bus can audit it. UNVERIFIED: whether the
-   * typing call itself counts against the per-user 客服 message quota.
+   * typing call itself counts against the per-user customer-service message quota.
    */
   async function setTyping(conversationKey: string, on: boolean): Promise<void> {
     let openId: string

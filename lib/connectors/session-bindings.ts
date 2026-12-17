@@ -241,7 +241,7 @@ export async function resolveConversationLinkSession(
   const active = await findActiveSessionForConversation(conversationKey, override)
   if (active) return active
   // Group tabs and group menus open with the 3-part base chat key even when
-  // all conversations in the group live in threads (F05). Fall back to the
+  // all conversations in the group live in threads. Fall back to the
   // newest session for that chat rather than reporting "Conversation unavailable".
   try {
     const parsed = parseConversationKey(conversationKey)
@@ -377,7 +377,7 @@ export async function listCrossChannelContinuableSessions(
 
 /**
  * Rebind an existing Desktop or cross-channel ChatSession to the current
- * private IM conversation so subsequent turns continue that exact session (F8).
+ * private IM conversation so subsequent turns continue that exact session.
  * Throws {@link SshWorkspaceChannelRefusal} for a conversation in a
  * lightweight SSH workspace, and writes nothing.
  */

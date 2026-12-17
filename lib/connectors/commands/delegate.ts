@@ -94,7 +94,7 @@ export async function handleDelegateCommand(input: DelegateCommandInput): Promis
     return loaded
   }
 
-  // ADV04: Match quoted card `replyTo` against ALL bindings BEFORE deduplicating
+  // Match quoted card `replyTo` against ALL bindings BEFORE deduplicating
   // by `runId`, so a run with multiple bindings never loses an earlier card id.
   const allBoundEntries: Array<{ binding: DelegateBindingCandidate; run: ExecutionRun }> = []
   const seenRunIds = new Set<string>()
@@ -228,7 +228,7 @@ export async function handleDelegateCommand(input: DelegateCommandInput): Promis
     displayName: input.event.sender.displayName,
   }
 
-  // ADV09: When the promoted run already records an initiator, only that
+  // When the promoted run already records an initiator, only that
   // initiator or a configured operator may promote it — preventing another
   // chat member from taking ownership of someone else's live run.
   if (candidate.initiator) {

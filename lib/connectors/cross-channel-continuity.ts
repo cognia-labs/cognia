@@ -417,7 +417,7 @@ export async function migrateSessionContinuityToPrivateDm(
       })
       migratedApprovalCount += 1
     } catch {
-      // D12-06: Roll back newly written bindings so a retry `/resume` does not
+      // Roll back newly written bindings so a retry `/resume` does not
       // treat this failed re-emission as already present on the DM.
       failedApprovalCount += 1
       await db.connectorCallbackBindings.bulkDelete(writtenIds).catch(() => undefined)

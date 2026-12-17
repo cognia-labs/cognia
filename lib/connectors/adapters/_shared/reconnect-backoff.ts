@@ -31,3 +31,26 @@ export function reconnectBackoffMs(baseMs: number, attempts: number, rng?: () =>
     jitter: { kind: "ratio", ratio: RECONNECT_JITTER_RATIO, rng },
   })
 }
+
+/**
+ * Abortable sleep shared across connector transports. Always removes its
+ * `abort` listener when the timer settles so long-lived reconnect/heartbeat
+ * loops never accumulate leaked listeners on a shared `AbortSignal`.
+ */
+export function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(tid)
+      reject(new DOMException("Aborted", "AbortError"))
+    }
+    const tid = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+}

@@ -80,11 +80,6 @@ export interface StartTeamRunFromIMResult {
     | "not_ready"
     /** A run is already open. `runId` is that run. */
     | "already_running"
-    /**
-     * The conversation works in a lightweight SSH workspace (ADR-0082 D1.2),
-     * where a Squad cannot follow it (`startSquadRun`'s `remote_workspace`).
-     */
-    | "remote_workspace"
   blockers?: import("@/lib/squads/squad-readiness").SquadReadinessBlocker[]
 }
 
@@ -109,7 +104,7 @@ export async function startTeamRunFromIM(
   const teamId = input.teamId?.trim()
   if (!teamId) return { started: false, reason: "no_team_id" }
 
-  // D12-02: Recover the bound ChatSession from `sessionId` when the caller did
+  // Recover the bound ChatSession from `sessionId` when the caller did
   // not thread the full row, so IM progress cards, run bindings, and plan
   // approval delegates always have a delivery target and session context.
   let session = input.session
@@ -198,7 +193,6 @@ export async function startTeamRunFromIM(
       ...(result.runId ? { runId: result.runId } : {}),
     }
   }
-  if (result.reason === "remote_workspace") return { started: false, reason: "remote_workspace" }
   return {
     started: false,
     reason: result.reason === "squad_not_found" ? "team_not_found" : "dispatch_error",

@@ -138,7 +138,7 @@ export interface StatusView {
   approvalMode: string
   team: string
   /**
-   * The character team that answers a group as a room (ADR-0177 batch 4), or
+   * The character team that answers a group as a room (ADR-0177), or
    * why it does not here: none bound, or a one-to-one chat it never applies to.
    */
   characterTeam: string

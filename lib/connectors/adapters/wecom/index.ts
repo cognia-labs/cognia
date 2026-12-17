@@ -1,10 +1,5 @@
-import {
-  personalEgressOptionsSource,
-  runPersonalEgressOperation,
-} from "@/lib/execution/personal-egress"
-import type { AdapterSendOptions } from "@/types/connectors/adapter"
 /**
- * WeCom 智能机器人 (AI bot) adapter factory.
+ * WeCom AI bot adapter factory.
  *
  * Transport: the generic Rust WS bridge (`connectors_ws_*`) — the same
  * socket OneBot's forward-WS uses. WeCom frames are plain JSON text, so no
@@ -20,6 +15,11 @@ import type { AdapterSendOptions } from "@/types/connectors/adapter"
  * `streamReply()` drives the live preview by reusing the same stream id.
  */
 
+import {
+  personalEgressOptionsSource,
+  runPersonalEgressOperation,
+} from "@/lib/execution/personal-egress"
+import type { AdapterSendOptions } from "@/types/connectors/adapter"
 import { connectorListen } from "@/lib/connectors/events"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { reconnectBackoffMs } from "../_shared/reconnect-backoff"

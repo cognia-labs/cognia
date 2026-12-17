@@ -43,10 +43,13 @@ jest.mock("@/lib/execution/agent-state-bridge", () => ({
 }))
 
 // The conversation row `startSquadRun` reads for its workspace (ADR-0082 D1.2).
-const mockSessionRows = new Map<string, unknown>()
+let mockSessionReadFails = false
 jest.mock("@/lib/db/sessions", () => ({
   __esModule: true,
-  getSession: async (id: string) => mockSessionRows.get(id),
+  getSession: async () => {
+    if (mockSessionReadFails) throw new Error("database closed")
+    return undefined
+  },
 }))
 
 const getTeamMock = jest.fn((id: string) =>
@@ -337,17 +340,9 @@ describe("execution run binding", () => {
     expect(ensureConnectorRunBindingMock).not.toHaveBeenCalled()
   })
 
-  it("passes a conversation in an SSH workspace's refusal through, starting nothing", async () => {
-    mockSessionRows.set("s-remote", {
-      id: "s-remote",
-      executionContext: {
-        location: "local",
-        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
-        projectId: "",
-        projectRoot: "",
-        taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
-      },
-    })
+  it("reports a conversation whose row cannot be read as a dispatch error, starting nothing", async () => {
+    // Where the run would work is unknown: it might be a folder on an SSH host.
+    mockSessionReadFails = true
     runSquadLifecycleMock.mockClear()
     try {
       const result = await startTeamRunFromIM({
@@ -355,13 +350,13 @@ describe("execution run binding", () => {
         goal: "Ship the thing",
         adapterId: "a1",
         conversationKey: "telegram:a1:c1",
-        session: { id: "s-remote" } as never,
+        session: { id: "s-unread" } as never,
       })
-      expect(result).toEqual({ started: false, reason: "remote_workspace" })
+      expect(result).toEqual({ started: false, reason: "dispatch_error" })
       expect(createSquadRunRecordsMock).not.toHaveBeenCalled()
       expect(runSquadLifecycleMock).not.toHaveBeenCalled()
     } finally {
-      mockSessionRows.clear()
+      mockSessionReadFails = false
     }
   })
 

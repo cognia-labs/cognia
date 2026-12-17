@@ -1,4 +1,3 @@
-import { ConnectorDeliveryDeniedError } from "@/lib/connectors/delivery-gateway"
 /**
  * Bus-side dispatcher for `wf_fanout_approve` / `wf_fanout_cancel`
  * callback bindings.
@@ -12,6 +11,7 @@ import { ConnectorDeliveryDeniedError } from "@/lib/connectors/delivery-gateway"
  * Stored payloads cannot grant authority to subscribe another conversation.
  */
 
+import { ConnectorDeliveryDeniedError } from "@/lib/connectors/delivery-gateway"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
 import type { PlatformKind } from "@/types/connectors/platform-kind"
@@ -158,7 +158,7 @@ async function dispatchAcceptedFanout(
     throw new Error("Fan-out target does not match its bound conversation and click")
   }
 
-  // A08: Persist a durable `workflowDispatch` receipt before writing the
+  // Persist a durable `workflowDispatch` receipt before writing the
   // subscription so a Host exit mid-dispatch recovers cleanly on restart,
   // matching `workflow-approval-handler.ts`.
   let receipt: ConnectorCallbackBindingRow["workflowDispatch"]

@@ -29,7 +29,7 @@
  * ## The scope comes from the bound session
  *
  * A group's character team answers it directly, outranking a bound Squad or
- * workflow, while a one-to-one chat ignores it (ADR-0177 batch 4). The scope
+ * workflow, while a one-to-one chat ignores it (ADR-0177). The scope
  * the bus reads off each event is what the override's session last stamped,
  * so the hook reads it there and the chip agrees with the next turn.
  */

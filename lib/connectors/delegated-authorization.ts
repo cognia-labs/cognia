@@ -1,6 +1,6 @@
 /**
- * The delegated lane's authorization link (ADR-0243 phase 4, D7) and a
- * person's own revocation (D9), vendor-neutral over
+ * The delegated lane's authorization link (ADR-0243, D7) and a
+ * person's own revocation, vendor-neutral over
  * `ConnectorVendorContribution.delegatedCredentials`.
  *
  * A requester whose turn needs their own authorization, and who has none,

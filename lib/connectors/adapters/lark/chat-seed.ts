@@ -116,7 +116,7 @@ export async function seedLarkChatSurfaces(
   for (const chat of chats) {
     if (!chat.chat_id) continue
     // Feishu `menu_tree` only supports ordinary groups (`chat_mode === "group"`),
-    // never `p2p` or native `topic` groups (F11).
+    // never `p2p` or native `topic` groups.
     const isNormalGroup = chat.chat_mode === "group"
     const surfaces: Array<"chat_tab" | "group_menu"> = []
     if (tabsOn) surfaces.push("chat_tab")

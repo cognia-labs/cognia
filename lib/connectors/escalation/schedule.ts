@@ -5,7 +5,7 @@
  * noticed within a minute) and a 15 s boot delay so it never races the
  * connector runtime install. Installed / disposed by
  * `bootstrap/install-connector-runtime.ts` next to the Lark sweeps — the
- * runtime-owning host (desktop or headless brain) is the only place it runs.
+ * runtime-owning host (desktop or headless Node backend) is the only place it runs.
  */
 
 import { loggers } from "@cognia/logging"

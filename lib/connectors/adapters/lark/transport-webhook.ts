@@ -2,7 +2,7 @@
  * Lark webhook transport (TS subscriber) — Task 84.
  *
  * Subscribes to the Tauri event channel `connectors://webhook/<adapterId>`.
- * The Rust side handles AES-CBC decrypt + verification-token check (Task 87)
+ * The Rust side handles AES-CBC decrypt + verification-token check
  * and emits the already-verified + decrypted body on this event channel.
  *
  * GAP: the `url_verification` challenge echo (Lark's endpoint handshake)
@@ -27,11 +27,11 @@ export interface LarkWebhookOptions {
   adapterId: string
   signal: AbortSignal
   /**
-   * Fast-path handler for interactive card callbacks (F07) so card clicks
+   * Fast-path handler for interactive card callbacks so card clicks
    * never wait behind slow ordinary inbound messages.
    */
   onCardCallback?: (event: LarkTransportEvent) => void
-  /** Override the pending event queue cap in tests (A15). */
+  /** Override the pending event queue cap in tests. */
   _maxQueueDepth?: number
 }
 

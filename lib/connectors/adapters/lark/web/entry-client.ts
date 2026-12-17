@@ -121,7 +121,7 @@ export async function resolveLarkEntry(
   captureLarkSessionFromLocation()
   let session = getLarkWebSession(Date.now(), tokenAdapterId) ?? getLarkWebSession()
   if (session && !sessionMatchesTokenContext(session, tokenPayload)) {
-    // WebView switched Feishu apps/tenants within the same tab (F12): drop the
+    // WebView switched Feishu apps/tenants within the same tab: drop the
     // mismatched session and re-authenticate against the target app.
     clearLarkWebSession()
     session = null

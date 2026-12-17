@@ -1,11 +1,11 @@
 /**
- * `/auth` — a person's own delegated authorization (ADR-0243 phase 4, D9).
+ * `/auth` — a person's own delegated authorization (ADR-0243, D9).
  *
  * `/auth` sends the sender a link to authorize Cognia to use their own
  * account on this bot; `/auth revoke` forgets that authorization, so their
  * next request refuses. Both act on the sender alone, in a direct chat with
  * the bot, and only for a sender the principal registry resolved: with the
- * registry off nobody but the local person has personal access (D6).
+ * registry off nobody but the local person has personal access.
  *
  * Bilingual literals, like every other command reply (see `render.ts`).
  */

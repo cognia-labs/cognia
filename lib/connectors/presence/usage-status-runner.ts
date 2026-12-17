@@ -4,7 +4,7 @@
  *
  * Two tiers, per-adapter opt-in via `AdapterInstanceRow.presence`:
  *
- *   badge — `adapter.setPresenceStatus()` (Lark 系统状态 patch→close→open
+ *   badge — `adapter.setPresenceStatus()` (Lark system status patch→close→open
  *           cycle, Slack `users.profile.set`, Discord gateway Custom Status).
  *   card  — a markdown card kept fresh in ONE conversation via the durable
  *           outbound queue: first tick sends it (and best-effort pins it),

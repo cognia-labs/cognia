@@ -149,7 +149,7 @@ export async function handleHandoffCommand(input: HandoffCommandInput): Promise<
     return
   }
 
-  // D12-04: Bind the assignee to a verified platform user identity.
+  // Bind the assignee to a verified platform user identity.
   // Empty arg means self-handoff (sender is already verified on the event);
   // naming another person must resolve to an unambiguous verified identity
   // (from mentions, persisted platformIdentities, or adapter contact lookup)

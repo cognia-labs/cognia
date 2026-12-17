@@ -78,7 +78,7 @@ export interface DelegationReadinessReport {
 export interface EvaluateDelegationReadinessInput {
   adapterRow: AdapterInstanceRow | undefined
   adapterHealthState: HealthCellState
-  /** Timestamp (ms) of the newest health heartbeat/event backing `adapterHealthState` (F9). */
+  /** Timestamp (ms) of the newest health heartbeat/event backing `adapterHealthState`. */
   adapterHealthAt?: number
   /** Optional heartbeat staleness TTL (defaults to `DEFAULT_HEARTBEAT_STALE_MS`). */
   maxHeartbeatAgeMs?: number

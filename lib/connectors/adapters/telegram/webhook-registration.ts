@@ -16,7 +16,7 @@
  * {@link deleteTelegramWebhook} on `stop()`.
  *
  * Every function takes its I/O as an injected dependency: the adapter runs in
- * the desktop webview and in the headless brain, and the tests must not reach
+ * the desktop webview and in the headless Node backend, and the tests must not reach
  * the Tauri bridge at all.
  */
 
@@ -219,7 +219,7 @@ export interface TelegramWebhookEnvironment {
 
 /**
  * Production environment. Every lookup is a dynamic import so the adapter's
- * module graph — which is loaded on every host, including the headless brain
+ * module graph — which is loaded on every host, including the headless Node backend
  * and the mobile bundle — does not statically pull in the desktop-only tunnel
  * bridge.
  */

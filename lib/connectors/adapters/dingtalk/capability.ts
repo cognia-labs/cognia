@@ -5,7 +5,7 @@ import {
 } from "@/types/connectors/capability"
 
 /**
- * Capability flags declared by the DingTalk (钉钉) adapter.
+ * Capability flags declared by the DingTalk adapter.
  *
  * DingTalk's bot surface is **markdown-first**: outbound goes through the
  * OpenAPI proactive-send endpoints (`/v1.0/robot/oToMessages/batchSend` for

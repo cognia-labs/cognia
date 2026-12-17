@@ -1,5 +1,5 @@
 /**
- * A Slack channel's roster (ADR-0177 batch 4).
+ * A Slack channel's roster (ADR-0177).
  *
  * `conversations.members` pages every member's user id. It carries no names,
  * and a `users.info` call per member would spend a rate-limited call on each

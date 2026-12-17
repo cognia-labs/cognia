@@ -14,7 +14,7 @@
  */
 
 import { connectorListen } from "@/lib/connectors/events"
-import { reconnectBackoffMs } from "../_shared/reconnect-backoff"
+import { abortableDelay as delay, reconnectBackoffMs } from "../_shared/reconnect-backoff"
 import {
   connectorsWsOpen,
   connectorsWsSend,
@@ -96,20 +96,6 @@ type SocketModeFrame =
   | SocketModeInteractiveFrame
   | SocketModeSlashCommandsFrame
   | SocketModeDisconnectFrame
-
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException("Aborted", "AbortError"))
-      return
-    }
-    const tid = setTimeout(resolve, ms)
-    signal.addEventListener("abort", () => {
-      clearTimeout(tid)
-      reject(new DOMException("Aborted", "AbortError"))
-    })
-  })
-}
 
 async function openConnection(connectionsOpenUrl: string, appToken: string): Promise<string> {
   const resp = await connectorsHttpRequest({
@@ -200,6 +186,7 @@ export async function* startSocketMode(
         return
       }
       unlisten = await connectorListen<string>(`connectors://ws/${handleId}/message`, (event) => {
+        if (queue.length >= 1024) queue.shift()
         queue.push(event.payload)
         wakeResolve?.()
         wakeResolve = null

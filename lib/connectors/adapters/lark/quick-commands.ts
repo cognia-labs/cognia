@@ -1,5 +1,5 @@
 /**
- * Lark bot-menu (快捷指令) → internal action mapping.
+ * Lark bot-menu quick-command → internal action mapping.
  *
  * Feishu bot menus are configured in the developer console; clicking one fires
  * an `application.bot.menu_v6` event carrying the menu item's `event_key`.

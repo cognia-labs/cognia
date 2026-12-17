@@ -186,10 +186,10 @@ interface ActiveConnectorGoalDriver {
   pendingRestart?: { args: ConnectorGoalDriverArgs; deps: ConnectorGoalDriverDeps }
 }
 
-/** Goal ids with a live driver and their mutable delivery route — guards against double-driving and enables cross-channel `/resume` retargeting (F8). */
+/** Goal ids with a live driver and their mutable delivery route — guards against double-driving and enables cross-channel `/resume` retargeting. */
 const runningDrivers = new Map<string, ActiveConnectorGoalDriver>()
 
-/** Retarget an active IM goal driver to a new private DM after cross-channel `/resume` (F8). */
+/** Retarget an active IM goal driver to a new private DM after cross-channel `/resume`. */
 export function retargetConnectorGoalDriver(
   goalId: string,
   next: ConnectorGoalDriverRoute
@@ -200,7 +200,7 @@ export function retargetConnectorGoalDriver(
   return true
 }
 
-/** Retarget all active IM goal drivers belonging to `sessionId` (F8). */
+/** Retarget all active IM goal drivers belonging to `sessionId`. */
 export function retargetConnectorGoalDriversForSession(
   sessionId: string,
   next: ConnectorGoalDriverRoute

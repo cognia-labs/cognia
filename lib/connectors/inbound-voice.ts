@@ -29,11 +29,10 @@ import type { ProviderOperationExecutor } from "@/lib/ai/operations/executor"
 import {
   canTranscodeAudio,
   normalizeAudioMime,
-  transcodeAudio,
   type AudioSource,
   type AudioTarget,
   type TranscodedAudio,
-} from "@/lib/audio/transcode"
+} from "@/lib/audio/formats"
 import type { MediaModelPolicy } from "@/lib/db/connector-types"
 import { recordSurfaceUsage, swallowUsageWrite } from "@/lib/db/session-usage"
 import { decodeBase64 } from "@/lib/share/encoding"
@@ -201,7 +200,6 @@ export async function maybeTranscribeInboundVoiceSegments(
   if (!target) return false
   if (!target.isLocal && deps.mediaModelPolicy !== "allow_cloud_binary") return false
 
-  const transcode = deps.transcode ?? transcodeAudio
   const record = deps.recordUsage ?? recordSurfaceUsage
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TRANSCRIBE_TIMEOUT_MS
   let transcribedAny = false
@@ -218,6 +216,7 @@ export async function maybeTranscribeInboundVoiceSegments(
       // SILK (QQ/WeChat) is not accepted directly by Whisper/cloud ASR endpoints;
       // transcode locally to WAV via Cognia's disposable worker first.
       if (audioMime === "audio/silk" && canTranscodeAudio(audioMime, "audio/wav")) {
+        const transcode = deps.transcode ?? (await import("@/lib/audio/transcode")).transcodeAudio
         const converted = await transcode({
           bytes: audioBytes,
           source: { mimeType: audioMime },

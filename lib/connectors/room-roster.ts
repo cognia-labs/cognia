@@ -1,5 +1,5 @@
 /**
- * The member list of an IM room, read from its platform (ADR-0177 batch 4,
+ * The member list of an IM room, read from its platform (ADR-0177,
  * ADR-0252 §6).
  *
  * An inbound message in a group, channel or thread asks the host to refresh

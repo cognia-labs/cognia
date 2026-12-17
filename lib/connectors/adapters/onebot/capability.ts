@@ -26,7 +26,7 @@ import {
  * basic OneBot segments (text + image + at + reply) is always available.
  */
 export const ONEBOT_CAPS: readonly Capability[] = [
-  // `get_group_member_list` (room roster, ADR-0177 batch 4).
+  // `get_group_member_list` (room roster, ADR-0177).
   "chat.members.read",
   "delete",
   "forward",

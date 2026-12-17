@@ -2,7 +2,7 @@
  * Telegram webhook transport (TS subscriber).
  *
  * Subscribes to the Tauri event channel `connectors://webhook/<adapterId>`.
- * The Rust side verifies the X-Telegram-Bot-Api-Secret-Token header (Task 34)
+ * The Rust side verifies the X-Telegram-Bot-Api-Secret-Token header
  * and emits the already-verified body on this event channel.
  *
  * Yields each `TelegramUpdate` as it arrives; stops cleanly when `signal` fires.

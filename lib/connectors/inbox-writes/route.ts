@@ -1,5 +1,5 @@
 /**
- * Inbox write routing (ADR-0131 cross-shell inbox relay, Slice 2.1).
+ * Inbox write routing (ADR-0131 cross-shell inbox relay).
  *
  * Every Inbox reply / draft / override control calls the shell-agnostic
  * `lib/connectors/inbox-writes` facade; THIS module decides where the write
@@ -144,7 +144,7 @@ export function canEnqueueInboxWrite(availability: OperationAvailability): boole
 }
 
 /**
- * Feature gate (Slice 2.5): does the host this thin client talks to ship
+ * Feature gate: does the host this thin client talks to ship
  * the ADR-0131 relay at all? Desktop-driving-remote reads the active host's
  * manifest; companion targets read the negotiated runtime snapshot; a local
  * connector host is trivially `true`; standalone is `false`.

@@ -659,7 +659,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
 
     const handleUpdate = async (update: TelegramUpdate, ackId?: string) => {
       // Inline-keyboard / callback_query → route through the
-      // ConnectorBus callback channel (G4). The bus dedups via
+      // ConnectorBus callback channel. The bus dedups via
       // namespace="callback", recovers surfaceId/componentId via
       // `connectorCallbackBindings`, and forwards through the
       // a2ui-bridge MCP server to drive the next assistant turn.
@@ -1130,7 +1130,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
   }
 
   /**
-   * The room roster (ADR-0177 batch 4). Bots cannot list a group's members:
+   * The room roster (ADR-0177). Bots cannot list a group's members:
    * the Bot API gives the administrators and a count, so the read is always
    * `partial`.
    */

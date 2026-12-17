@@ -126,7 +126,7 @@ function buildSurfaceForRow(
     // section absent on every bot configured through the current forms — and
     // stale on a legacy row whose policy has since been changed. Same resolver
     // the bus admits on and the header chip reports, over the conversation's
-    // own policy too: an asleep IM room (`off`, ADR-0177 batch 4) must not
+    // own policy too: an asleep IM room (`off`, ADR-0177) must not
     // tell its members "@ me and I will reply".
     atStrategy: resolveInboundActivationPolicy(row, override),
     behaviour,

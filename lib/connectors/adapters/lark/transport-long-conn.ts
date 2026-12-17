@@ -17,7 +17,7 @@
  */
 
 import { connectorListen, type ConnectorUnlistenFn } from "@/lib/connectors/events"
-import { reconnectBackoffMs } from "../_shared/reconnect-backoff"
+import { abortableDelay as delay, reconnectBackoffMs } from "../_shared/reconnect-backoff"
 import {
   connectorsLarkCallbackRespond,
   connectorsLarkWsOpen,
@@ -31,7 +31,7 @@ import {
   type LarkTransportEvent,
 } from "./parse"
 
-/** Hard cap on unconsumed inbound transport events buffered in JS memory (A15). */
+/** Hard cap on unconsumed inbound transport events buffered in JS memory. */
 export const MAX_PENDING_TRANSPORT_EVENTS = 512
 
 export type LarkWsStatusEvent =
@@ -45,7 +45,7 @@ export interface LarkLongConnOptions {
   /** Backoff base ms for the outer re-open loop; default 1000. */
   _backoffBaseMs?: number
   /**
-   * Fast-path handler for interactive card callbacks (F07). Invoked directly
+   * Fast-path handler for interactive card callbacks. Invoked directly
    * on receipt without waiting behind slow ordinary messages in the serial
    * FIFO queue so Rust's 2.5s Feishu callback budget is never starved.
    */
@@ -58,7 +58,7 @@ export interface LarkLongConnOptions {
   onStatus?: (status: LarkWsStatusEvent) => void
   /** Override UUID generation in tests. */
   _generateHandleId?: () => string
-  /** Override the pending event queue cap in tests (A15). */
+  /** Override the pending event queue cap in tests. */
   _maxQueueDepth?: number
 }
 
@@ -85,20 +85,6 @@ function generateHandleUuid(): string {
   })
 }
 
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException("Aborted", "AbortError"))
-      return
-    }
-    const tid = setTimeout(resolve, ms)
-    signal.addEventListener("abort", () => {
-      clearTimeout(tid)
-      reject(new DOMException("Aborted", "AbortError"))
-    })
-  })
-}
-
 /**
  * Start a Lark long-connection generator that yields LarkEventEnvelopes.
  *
@@ -116,7 +102,7 @@ export async function* startLarkLongConn(
   while (!opts.signal.aborted) {
     // Pre-allocate the handle UUID and register listeners BEFORE dialing
     // Rust so initial frames or fast terminal closes can never race listener
-    // registration (F01).
+    // registration.
     const preallocatedHandleId = (opts._generateHandleId ?? generateHandleUuid)()
     let openedHandleId: string | null = null
 

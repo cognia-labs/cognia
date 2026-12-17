@@ -1,4 +1,6 @@
+import { getEventListeners } from "node:events"
 import {
+  abortableDelay,
   reconnectBackoffMs,
   RECONNECT_JITTER_RATIO,
   RECONNECT_MAX_MULTIPLIER,
@@ -29,5 +31,23 @@ describe("reconnectBackoffMs", () => {
     const v = reconnectBackoffMs(base, 2, () => 0.5)
     expect(v).toBeGreaterThanOrEqual(exp)
     expect(v).toBeLessThanOrEqual(exp + exp * RECONNECT_JITTER_RATIO)
+  })
+})
+
+describe("abortableDelay", () => {
+  it("removes its abort listener after normal completion (0 leaked listeners over 200 cycles)", async () => {
+    const ac = new AbortController()
+    for (let i = 0; i < 200; i++) {
+      await abortableDelay(0, ac.signal)
+    }
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0)
+  })
+
+  it("rejects immediately when aborted", async () => {
+    const ac = new AbortController()
+    const pending = abortableDelay(60_000, ac.signal)
+    ac.abort()
+    await expect(pending).rejects.toThrow("Aborted")
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0)
   })
 })

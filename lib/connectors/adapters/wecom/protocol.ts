@@ -1,5 +1,5 @@
 /**
- * WeCom 智能机器人 (AI bot) long-connection wire protocol.
+ * WeCom AI bot long-connection wire protocol.
  *
  * Endpoint: `wss://openws.work.weixin.qq.com` — plain JSON text frames (no
  * protobuf, no message-level encryption, no IP whitelist). Every frame is a

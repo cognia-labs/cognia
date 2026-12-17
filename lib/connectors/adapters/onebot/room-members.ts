@@ -1,5 +1,5 @@
 /**
- * A OneBot group's roster (ADR-0177 batch 4).
+ * A OneBot group's roster (ADR-0177).
  *
  * `get_group_member_list` is a standard action in both v11 and v12 and
  * answers the whole group in one response, so the read is `full` unless the

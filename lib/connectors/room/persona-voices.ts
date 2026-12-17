@@ -1,5 +1,5 @@
 /**
- * A room member's own bot (ADR-0177 batch 4, ADR-0252 P7).
+ * A room member's own bot (ADR-0177, ADR-0252).
  *
  * An IM group bound to a character team answers through its conversation's
  * bot, every member signing its reply with its name. A team that wants each

@@ -107,7 +107,7 @@ export async function sendManualReplyRemotely(
 }
 
 /**
- * Deterministic UUID wire key for a relayed draft approval (F08). Host RPC
+ * Deterministic UUID wire key for a relayed draft approval. Host RPC
  * admission requires UUID `Idempotency-Key` headers; deriving from the draft
  * identity (and edited segments when supplied) keeps retries and restarts
  * idempotent while avoiding request-hash collisions if an unsent approval is
@@ -124,7 +124,7 @@ export function draftApprovalRelayIdempotencyKey(
   return sha256Uuid(seed)
 }
 
-/** Deterministic UUID wire key for a relayed draft rejection (F08). */
+/** Deterministic UUID wire key for a relayed draft rejection. */
 export function draftRejectionRelayIdempotencyKey(draftId: string): Promise<string> {
   return sha256Uuid(`cognia:inbox-relay:cdr-reject:${draftId}`)
 }
@@ -132,7 +132,7 @@ export function draftRejectionRelayIdempotencyKey(draftId: string): Promise<stri
 /**
  * Relay a draft approval (with optional edited segments), then flip the
  * local mirror to `approved` with `relayDecision` tracking so a terminal
- * refusal or confirmed unsent withdrawal restores pending work (F04).
+ * refusal or confirmed unsent withdrawal restores pending work.
  */
 export async function approveDraftRemotely(
   draftId: string,
@@ -146,7 +146,7 @@ export async function approveDraftRemotely(
     db.mobileOutboundQueue,
     db.connectorDrafts,
     async (): Promise<{ expired: true } | { expired: false; queueRow: MobileOutboundJobRow }> => {
-      // The expiry decision reads the clock inside the transaction (F02).
+      // The expiry decision reads the clock inside the transaction.
       const now = Date.now()
       const draft = await db.connectorDrafts.get(draftId)
       if (
@@ -183,7 +183,7 @@ export async function approveDraftRemotely(
   return outcome.queueRow
 }
 
-/** Relay a draft rejection, then flip the local mirror to `rejected` (F04, F08). */
+/** Relay a draft rejection, then flip the local mirror to `rejected`. */
 export async function rejectDraftRemotely(
   draftId: string,
   options: RemoteWriteOptions = {}
@@ -236,7 +236,7 @@ export async function mutateOverrideRemotely(
       payload: { mutation: encodeOverrideMutationClears(mutation) },
     }
     if (hasOverridePrecondition(mutation)) {
-      // F10: a fenced write (Undo) checks the mirror, writes it and persists
+      // A fenced write (Undo) checks the mirror, writes it and persists
       // the relay row in ONE transaction. A stale Undo conflicts before
       // anything is queued, and a relay that cannot be queued (no active
       // runtime target) rolls the optimistic write back with it.

@@ -32,7 +32,7 @@ import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { AdapterHealthState } from "@/types/connectors/adapter"
 import { getDb } from "@/lib/db/schema"
 import { isInQuietRange } from "@/lib/notifications/policy/quiet-hours"
-import { connectorsHealth } from "@/lib/connectors/tauri/commands"
+import { connectorsOnebotProbe } from "@/lib/connectors/tauri/commands"
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
 import { getRunningAdapter } from "@/lib/connectors/lifecycle"
 
@@ -101,14 +101,12 @@ async function pingOneBot(row: AdapterInstanceRow): Promise<boolean> {
   // Forward sockets run without our inbound axum server. Its global health
   // cannot describe that connection and would force a healthy socket to redial.
   if (row.transportMode === "forward-ws") return pingGateway(row)
-  // In reverse-WS the QQ client connects to our axum server.
-  // Without a dedicated `connectors_onebot_probe` Tauri command (out of
-  // scope per the plan), we settle for the global server-health signal:
-  // the axum server must be running and at least one adapter registered.
-  // A more authoritative client-count probe is a follow-up.
+  // In reverse-WS the QQ client connects to our axum server. Query the
+  // per-adapter live-client probe so a disconnected client is never masked by
+  // another adapter sharing the same server.
   try {
-    const health = await connectorsHealth()
-    return health.serverRunning && health.registeredAdapterCount > 0
+    const clients = await connectorsOnebotProbe()
+    return clients.some((client) => client.adapterId === row.id)
   } catch {
     return false
   }

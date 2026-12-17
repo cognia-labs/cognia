@@ -12,7 +12,7 @@
  * Doc: https://developers.weixin.qq.com/doc/offiaccount/Basic_Information/getStableAccessToken.html
  *
  * Tokens are app-wide and short-lived (~2h). Cached per (appId, appSecret)
- * and refreshed a minute before expiry. Used to call the 客服 message API for
+ * and refreshed a minute before expiry. Used to call the customer-service message API for
  * outbound replies.
  */
 

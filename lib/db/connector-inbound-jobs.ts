@@ -1,3 +1,11 @@
+/**
+ * Dexie persistence for connector inbound jobs (`connectorInboundJobs`).
+ *
+ * Handles idempotent job enqueueing and deduplication, lease-fenced claiming
+ * and completion, edit/recall mutation tracking, execution-run binding, stale
+ * lease recovery, and terminal-event retention compaction.
+ */
+
 import { mergeTelegramAlbumEdit } from "@/lib/connectors/adapters/telegram/album"
 import type { ActiveRunDispatchMode } from "@/types/connectors/policy"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"

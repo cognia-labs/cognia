@@ -76,7 +76,7 @@ export function telegramChatIdOf(ref: Record<string, unknown>): string | number 
 
 /**
  * The forum topic a request targets: the request's `threadId`, else the
- * address-only reference's `threadTs` (F01).
+ * address-only reference's `threadTs`.
  */
 export function telegramThreadIdOf(req: OutboundRequest): string | undefined {
   if (req.threadId) return req.threadId

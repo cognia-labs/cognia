@@ -850,7 +850,7 @@ export async function maybeHandleControlCommand(
           return true
         }
         // Pin `#N` to the exact sessionId shown by `/sessions all` even if
-        // other sessions received activity and reordered the live list (F8).
+        // other sessions received activity and reordered the live list.
         const slot = snap.items[index]
         if (slot) {
           matchedEntry = entries.find((e) => e.session.id === slot.sessionId)
@@ -1144,7 +1144,7 @@ export async function maybeHandleControlCommand(
         await replyFixed(R.renderUsage("character"), "applied")
         return true
       }
-      // A05: Explicit `/character <name>` switch must take effect over any
+      // Explicit `/character <name>` switch must take effect over any
       // earlier Squad, Workflow, or CharacterTeam binding (or bot defaults).
       // Explicit routing edit also drops the assignment ↔ routing marker so
       // unassign no longer restores the pre-assignment routing (slice 1A).

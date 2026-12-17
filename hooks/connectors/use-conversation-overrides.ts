@@ -34,7 +34,7 @@ export function useConversationOverride(
 /**
  * The member list an IM room's platform last reported, ready to show: a
  * roster stored by an older, wrong read is shown the way its platform says
- * until the host reads it again (ADR-0177 batch 4).
+ * until the host reads it again (ADR-0177).
  */
 export function useConversationRoomRoster(
   conversationKey: string | null | undefined,

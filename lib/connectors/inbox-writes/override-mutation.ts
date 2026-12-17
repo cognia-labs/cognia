@@ -71,7 +71,7 @@ export type ConversationOverrideMutation =
       sessionId?: string
       snoozeUntil?: number
       expectedStatus?: ConversationStatus
-      /** The triage operation this write is; stored as `statusOperationId` (F10). */
+      /** The triage operation this write is; stored as `statusOperationId`. */
       operationId?: string
       /** Apply only while the row's latest status change is this operation (F10 Undo). */
       expectedOperationId?: string
@@ -259,7 +259,7 @@ export function isConversationOverrideMutation(
       )
     case "setAssignee": {
       const assignee = m.assignee
-      // F05: single-operator human takeover carries no person id (`{ kind: "human" }`),
+      // Single-operator human takeover carries no person id (`{ kind: "human" }`),
       // whereas character / team targets must name a non-empty target id.
       const validAssignee =
         assignee === null ||

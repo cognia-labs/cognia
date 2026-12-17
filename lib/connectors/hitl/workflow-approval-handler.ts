@@ -1,4 +1,3 @@
-import { ConnectorDeliveryDeniedError } from "@/lib/connectors/delivery-gateway"
 /**
  * Bus-side dispatcher for `wf_approve` / `wf_cancel` callback bindings.
  *
@@ -14,6 +13,7 @@ import { ConnectorDeliveryDeniedError } from "@/lib/connectors/delivery-gateway"
  * an already answered card.
  */
 
+import { ConnectorDeliveryDeniedError } from "@/lib/connectors/delivery-gateway"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
@@ -132,7 +132,7 @@ async function dispatchAcceptedApproval(
     // still need a durable receipt before executing their accepted decision.
     if (binding.consumedAt !== undefined) return undefined
     if (input.authorizationMode && input.authorizationMode !== "enforce") {
-      // A03: Even in audit/off mode, a single card surface may only ever
+      // Even in audit/off mode, a single card surface may only ever
       // produce one durable decision across its Approve and Cancel siblings.
       const id = binding.id
       const adapterId = binding.adapterId

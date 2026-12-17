@@ -1,5 +1,5 @@
 /**
- * OutboundRequest → WeChat 客服 (customer-service) message payload.
+ * OutboundRequest → WeChat customer-service message payload.
  *
  *   POST /cgi-bin/message/custom/send?access_token=<token>
  *     { touser, msgtype: "text", text: { content } }

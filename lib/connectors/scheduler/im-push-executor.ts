@@ -1,4 +1,3 @@
-import { sanitizeOutboundSegments } from "@cognia/a2ui-core/segment-sanitize"
 /**
  * `im-push` scheduled-task executor.
  *
@@ -29,9 +28,10 @@ import { sanitizeOutboundSegments } from "@cognia/a2ui-core/segment-sanitize"
  *
  * Every refusal is audited under the same `notify.im_*` kinds the center uses
  * so operators see one consistent trail. Host requirement:
- * `connector-runtime` (desktop / headless brain) — see `host-support.ts`.
+ * `connector-runtime` (desktop / headless Node backend) — see `host-support.ts`.
  */
 
+import { sanitizeOutboundSegments } from "@cognia/a2ui-core/segment-sanitize"
 import type {
   ImPushTaskPayload,
   ScheduledTask,

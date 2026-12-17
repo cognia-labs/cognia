@@ -417,7 +417,7 @@ export async function safeSendPrompt(
   // This call books the turn's usage itself, naming the provider, model and
   // workspace. The desktop chat runtime books every `result` it sees as a
   // `chat` row naming none of them, so the turn is claimed and counts once
-  // (F02). Only a call that will book claims (an unnamed adapter writes no
+  //. Only a call that will book claims (an unnamed adapter writes no
   // row), and only a turn whose id it chose can be claimed.
   if (books && turnOptions) claimTurnUsage(sessionId, turnOptions.turnId)
   const usageTracker = trackCaptureUsage()

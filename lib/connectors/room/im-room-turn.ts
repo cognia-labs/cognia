@@ -1,6 +1,6 @@
 /**
  * Who speaks, in order, when an IM group bound to a character team gets a
- * message (ADR-0177 batch 4, ADR-0252 §6).
+ * message (ADR-0177, ADR-0252 §6).
  *
  * # Why not the chat-plane `RoomRunner`
  *
@@ -70,7 +70,7 @@ export interface ImRoomStep {
   /**
    * Participants' text this step reads beyond the conversation: the dispatch
    * results a synthesis answers from. It rides the room record in the step's
-   * prompt, never the system prompt (F18).
+   * prompt, never the system prompt.
    */
   recordAppendix?: string
   /**

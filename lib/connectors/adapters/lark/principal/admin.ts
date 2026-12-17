@@ -1,6 +1,6 @@
 /**
- * Operator use-cases for the Feishu principal registry (plan 2026-07-24
- * Phase 1, §P1.1 "tenant/app/principal 创建、禁用、解绑和重绑定流程").
+ * Operator use-cases for the Feishu principal registry (tenant/app/principal
+ * creation, disable, unbind, and rebind flows).
  *
  * `lib/db/feishu-principals.ts` is the storage layer; this module is the only
  * place allowed to MUTATE it, so every admission, rejection, disable and

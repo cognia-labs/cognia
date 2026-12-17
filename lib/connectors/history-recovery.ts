@@ -42,12 +42,12 @@ function isEligibleForRecovery(
   activeBoundConversations: ReadonlySet<string>
 ): boolean {
   if (!state.deliveryTarget) return false
-  // A06: Private chats are always eligible.
+  // Private chats are always eligible.
   if (state.deliveryTarget.address?.scopeKind === "private") return true
   // Conversations carrying an active run binding stay eligible regardless of
   // topic expiry so offline stop/handoff commands always reach the live run.
   if (activeBoundConversations.has(state.conversationKey)) return true
-  // ADV10: Bound expired topics by `cutoff` so recently-expired topics still
+  // Bound expired topics by `cutoff` so recently-expired topics still
   // recover post-expiry safety commands while ancient expired topics do not
   // re-poll forever on every reconnect.
   if (state.activationStatus === "active") {
@@ -92,9 +92,9 @@ export async function recoverActiveConversationHistory(
   const recoverScope = async (state: ConnectorConversationStateRow) => {
     const adapter = adapters.get(state.adapterId)
     if (!adapter?.fetchHistoryPage) return
-    // A06: Prefer the independent `recoveryCursor` (never overwritten by live
+    // Prefer the independent `recoveryCursor` (never overwritten by live
     // messages) and fall back to legacy `historyCursor` when absent.
-    // ADV10: Never skip an eligible conversation solely because `expiresAt`
+    // Never skip an eligible conversation solely because `expiresAt`
     // has already been crossed by the cursor — human safety/stop commands
     // (`/goal stop`, `/mode silent`, `/handoff`, `stop`, ...) must still be
     // fetched and executed while ordinary post-expiry messages stay
@@ -180,7 +180,7 @@ export async function recoverActiveConversationHistory(
               failedForConversation++
               cursorFrozen = true
             } else if (!cursorFrozen) {
-              // A06: deduped/skipped records must NOT consume execution budget.
+              // Deduped/skipped records must NOT consume execution budget.
               safeAdvancedTimestamp = Math.max(safeAdvancedTimestamp, event.timestamp)
             }
           } else {

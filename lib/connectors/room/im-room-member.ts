@@ -1,6 +1,6 @@
 /**
  * What one member of an IM group's character team is given, and what its
- * reply leaves behind (ADR-0177 batch 4).
+ * reply leaves behind (ADR-0177).
  *
  * A member runs fresh each step, as `RoomRunner`'s members do: nothing of
  * the IM session's native conversation is resumed, because that conversation
@@ -67,7 +67,7 @@ export interface ImRoomMemberSection {
   section: string
   /**
    * The scratchpad, roster and conversation, opening the step's prompt
-   * (`withRoomRecord`): group members wrote it, so it is never system text (F18).
+   * (`withRoomRecord`): group members wrote it, so it is never system text.
    */
   record: string
 }

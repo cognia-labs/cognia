@@ -1140,7 +1140,7 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
       ),
     delete: deleteMessage,
     uploadFile,
-    // The room roster (ADR-0177 batch 4): member ids by `conversations.members`.
+    // The room roster (ADR-0177): member ids by `conversations.members`.
     readRoomMembers: (target, options) =>
       readSlackRoomMembers(doRequest, target.address.containerId, options),
     fetchHistory,

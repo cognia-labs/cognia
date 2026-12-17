@@ -267,7 +267,7 @@ export function __setDigestSendPromptForTesting(fn: DigestSendPromptFn | null): 
  * clicked in, unattended otherwise.
  *
  * - `parked`: a scheduled digest. A request waits for a person on the desktop
- *   or a paired phone (ADR-0224 A7); the wait stops the turn's and the
+ *   or a paired phone (ADR-0224); the wait stops the turn's and the
  *   execution's clocks, and the park bounds it.
  * - `conversation`: a turn a person started in the conversation by clicking a
  *   card. A request becomes an approval card there, like an IM reply's.
@@ -504,7 +504,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
 
   // Twin runtime injection (parity with runtime.ts ai-run + the in-app chat
   // path): ground a twin-bound character's digest reply in the twin's
-  // knowledge, through the shared vector leg when one is configured and by
+  // knowledge, through the shared vector search path when one is configured and by
   // keyword otherwise.
   const twinHandshake =
     character?.twinId && prompt.trim() ? await tryBuildRetrievalVectorDeps() : undefined

@@ -11,7 +11,7 @@
  *   - resolveContacts   → `contact:user.id:readonly` (email/phone batch);
  *                         name search additionally needs a CONNECTED USER
  *                         token (`search/v1/user` rejects bot identities).
- *   - readRoomMembers   → `im:chat.members:read` (ADR-0177 batch 4)
+ *   - readRoomMembers   → `im:chat.members:read` (ADR-0177)
  */
 
 import { observeTenantServiceData } from "@/lib/execution/acting-authority"

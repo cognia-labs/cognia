@@ -1,4 +1,3 @@
-import { normalizeInboundVoice } from "../_shared/voice"
 /**
  * QQ Official Bot gateway dispatch → NormalizedInboundEvent.
  *
@@ -16,6 +15,7 @@ import { normalizeInboundVoice } from "../_shared/voice"
  * lands in the (free) passive-reply window.
  */
 
+import { normalizeInboundVoice } from "../_shared/voice"
 import type { NormalizedInboundEvent, PlatformIdentity } from "@/types/connectors/event"
 import { buildConversationKey } from "@/types/connectors/event"
 import type { MessageSegment } from "@/types/connectors/segment"

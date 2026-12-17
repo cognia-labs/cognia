@@ -1,6 +1,6 @@
 /**
  * The lane that brings a Squad's result back into the IM group it was asked
- * from (ADR-0177 batch 5, ADR-0249 §6).
+ * from (ADR-0177, ADR-0249 §6).
  *
  * A member of an IM room bound to a character team handed work to a Squad;
  * when the run ends, the result is owed to that member. The delivery path

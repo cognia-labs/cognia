@@ -1,5 +1,5 @@
 /**
- * Lark presence — 系统状态 (system status) badge + message pin.
+ * Lark presence — system status badge + message pin.
  *
  * Feishu has no writable "personal signature" API; the only OpenAPI surface
  * that puts a live text badge next to a user's name is the System Status

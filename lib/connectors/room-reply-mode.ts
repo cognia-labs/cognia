@@ -1,6 +1,6 @@
 /**
  * An IM room's reply mode IS its conversation's activation policy (ADR-0177
- * batch 4, ADR-0252 P7).
+ * batch 4, ADR-0252).
  *
  * Batch 3 gave an IM room two knobs that could disagree: the session's
  * `roomSettings.replyMode` and the override row's `inboundActivationPolicy`.

@@ -330,9 +330,9 @@ export function formatRunStoppedNote(
 }
 
 export interface RunActivityFormatOptions {
-  /** Text follow-up verbs printed on fallback cards when native buttons are absent (A02). */
+  /** Text follow-up verbs printed on fallback cards when native buttons are absent. */
   controlHint?: string
-  /** Replacement run ID stamped after a successful Retry (A14). */
+  /** Replacement run ID stamped after a successful Retry. */
   retryRunId?: string
 }
 

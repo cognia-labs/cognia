@@ -1,8 +1,8 @@
 /**
- * Inbound dispatch rules — pure matcher + routing composition (W3 multi-bot).
+ * Inbound dispatch rules — pure matcher + routing composition.
  *
  * `matchDispatchRule` evaluates an adapter instance's declarative
- * `dispatchRules` (条件规则表 v1) against a normalized inbound event and
+ * `dispatchRules` (declarative rule table v1) against a normalized inbound event and
  * returns the FIRST enabled rule whose conditions all hold. Deterministic
  * condition table only — no AI triage in v1.
  *
@@ -123,7 +123,7 @@ export interface EffectiveRouting {
   respondViaAdapterId: string | undefined
   respondViaSource: "rule" | "none"
   /**
-   * The character team that answers this IM group (ADR-0177 batch 4). Only
+   * The character team that answers this IM group (ADR-0177). Only
    * the conversation override sets it; a rule or a bot default does not, so
    * a room's cast is always a choice made for that room.
    */
@@ -235,7 +235,7 @@ export function resolveEffectiveRouting(
     respondViaSource = "rule"
   }
 
-  // ── character team (override-only layer, ADR-0177 batch 4) ────────────────
+  // ── character team (override-only layer, ADR-0177) ────────────────
   const characterTeamId = override?.characterTeamId?.trim() || undefined
 
   return {

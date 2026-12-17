@@ -1,35 +1,26 @@
 "use client"
 
 /**
- * ConnectorBusProvider — Task 41 + im-refactored-crayon.
+ * React lifecycle host for the shared IM connector runtime bootstrap.
  *
- * Thin React host for the shared connector bootstrap. The whole boot
- * sequence (scheduler executors → WS reap → adapter boot loop → runtime
- * route handler behind the PII gate → outbound runner → sweeps) lives in
- * `lib/connectors/bootstrap/install-connector-runtime.ts` so the headless
- * brain can run the identical code (ADR-0059 T-A5); this component only
- * binds it to the React lifecycle.
+ * The full boot sequence (scheduler executors, WebSocket cleanup, adapter boot
+ * loop, PII-gated inbound route handler, outbound runner, and periodic sweeps)
+ * lives in `lib/connectors/bootstrap/install-connector-runtime.ts` so the
+ * headless Node backend runs the exact same bootstrap (ADR-0059); this component
+ * binds that installer to the React lifecycle.
  *
- * No-op in web mode (the installer's default host gate is `isTauri()`).
- *
- * Deferred while driving a REMOTE Cognia host: when `isRemoteHostActive()`
- * (ADR-0082) the paired host's brain owns the connector runtime, so booting a
- * second copy here would double-dial the same bots — duplicate inbound events
- * AND duplicate outbound replies on the same account. We tear the local
- * runtime down when a remote host is activated and reclaim it when routing
- * returns to local. (`installConnectorRuntime`'s own Web Locks guard only
- * coordinates this desktop's webviews; it cannot see the remote process.)
- *
- * Losing the runtime LEASE is a third case (ADR-0131 §2.7), distinct from both
- * of the above: another process — typically a headless brain starting up —
- * claimed the lease while this desktop was running, so the installer tore
- * itself down on its own. Nothing in the React lifecycle fires for that, and
- * the transport subscription does not either (routing is still local), so
- * before this the desktop simply sat there with no runtime until the user
- * restarted the app. Now it retries on a bounded backoff and takes the runtime
- * back as soon as the peer releases it; the reclaimed runtime's own
- * `resumeDurableInboundJobs({ reclaimRunning: true })` picks up whatever was
- * in flight.
+ * Runtime ownership rules:
+ * - No-op in web mode (the installer defaults to gating on `isTauri()`).
+ * - Deferred while connected to a remote Cognia host (`isRemoteHostActive()`,
+ *   ADR-0082): the remote host owns the connector runtime, so running a second
+ *   copy locally would cause duplicate inbound events and duplicate replies.
+ *   Local connectors shut down when remote routing activates and resume when
+ *   routing returns to local.
+ * - Lease loss recovery (ADR-0131): if another local process (such as a headless
+ *   backend) claims the runtime lease, the installer tears down automatically.
+ *   This provider retries on a bounded backoff (`RUNTIME_RECLAIM_BACKOFF_MS`) so
+ *   the desktop reclaims ownership once the peer releases the lease and resumes
+ *   in-flight durable inbound jobs.
  */
 
 import { useEffect } from "react"
@@ -37,19 +28,17 @@ import { installConnectorRuntime } from "@/lib/connectors/bootstrap/install-conn
 import { isRemoteHostActive, subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 
 /**
- * Backoff between re-acquisition attempts after a lost lease, in ms. Starts
- * fast enough to win back a lease the peer only borrowed for a moment, and
- * settles at five minutes so a genuinely brain-owned deployment is not
- * hammered — the retry is a race for a shared resource, and losing it
- * repeatedly is the expected steady state there.
+ * Backoff schedule (in ms) between lease reclaim attempts after losing runtime
+ * ownership. Starts fast for brief peer handoffs and caps at 5 minutes so a
+ * deployment intentionally owned by a headless backend is not hammered.
  */
 export const RUNTIME_RECLAIM_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000] as const
 
 export interface ConnectorBusProviderProps {
   children?: React.ReactNode
-  /** Test seam for the bootstrap (default: the real installer). */
+  /** Injectable runtime installer override for tests (defaults to `installConnectorRuntime`). */
   install?: typeof installConnectorRuntime
-  /** Test seam for the timer (default: `setTimeout`). */
+  /** Injectable retry timer override for tests (defaults to `setTimeout`). */
   scheduleRetry?: (run: () => void, delayMs: number) => () => void
 }
 

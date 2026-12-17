@@ -69,7 +69,7 @@ function withDefaults(overrides: Partial<SurfaceRemovalDependencies>): SurfaceRe
  * Distinguish permanent "already gone / unreachable chat" errors from
  * transient failures (5xx, 429, network timeout, credential hiccups) so
  * failed platform deletions stay retryable instead of silently retiring
- * as `removed` (F10).
+ * as `removed`.
  */
 function isTerminalDeleteError(err: unknown): boolean {
   const status =
@@ -263,7 +263,7 @@ export async function removeChatSurface(
       }
       if (!isTerminalDeleteError(err)) {
         // Transient platform/network failure: keep `platformSurfaceId` and park
-        // with exponential backoff so subsequent sweeps retry removal (F10).
+        // with exponential backoff so subsequent sweeps retry removal.
         const reason = err instanceof Error ? err.message : String(err)
         await deps.markError(ctx.adapterId, row.chatId, row.surfaceType, reason, deps.now())
         await deps

@@ -3,7 +3,7 @@
  * (docs/plans/2026-07-24-lark-im-dual-entry-completion.md §7.2).
  *
  * Resolution order (first defined wins):
- *   1. Environment — `COGNIA_LARK_*` (works in the Node headless brain, where
+ *   1. Environment — `COGNIA_LARK_*` (works in the Node headless Node backend, where
  *      per-tenant operators configure the process).
  *   2. Per-adapter override — boolean (or "audit") in the non-secret
  *      `AdapterInstanceRow.settings` JSON blob, keyed by the flag name.

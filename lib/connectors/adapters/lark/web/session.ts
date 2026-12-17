@@ -95,7 +95,7 @@ export function captureLarkSessionFromLocation(): string | null {
  * Stored session token, dropped when its `exp` claim has passed.
  * When `expectedAdapterId` is supplied, resolves the matching adapter's session
  * (from primary storage, per-adapter storage, or the restricted-WebView memory
- * fallback) and returns `null` if no matching session exists (F12).
+ * fallback) and returns `null` if no matching session exists.
  */
 export function getLarkWebSession(now = Date.now(), expectedAdapterId?: string): string | null {
   if (typeof window === "undefined") return null

@@ -1,5 +1,5 @@
 /**
- * A QQ group's roster (ADR-0177 batch 4), read through the members
+ * A QQ group's roster (ADR-0177), read through the members
  * management family the adapter already exposes (`members.list`).
  *
  * The management client spaces every group call 2.1 s apart, so the read is

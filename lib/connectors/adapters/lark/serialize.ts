@@ -69,10 +69,9 @@ function threadAnchorFromRef(req: OutboundRequest): string | undefined {
  *     wants to ping a colleague by mail address without having resolved
  *     them to an open_id first.
  *
- * Closes the v18 Phase 2 marker (ADR-0009 v41 / A4) by honouring an
- * explicit `receiveIdType` on the conversation ref when present, falling
- * back to the prefix-sniff for legacy bindings that only carry the chat
- * id.
+ * Honours an explicit `receiveIdType` on the conversation ref when present,
+ * falling back to prefix-sniffing for legacy bindings that only carry the chat
+ * id (ADR-0009).
  */
 function buildReceiveIdParams(
   chatId: string,
@@ -94,7 +93,7 @@ function buildReceiveIdParams(
 /**
  * Resolve the Lark `receive_id_type` + `receive_id` for an outbound request.
  *
- * A4 — honours an explicit `receiveIdType` + `receiveId` (or the convenience
+ * Honours an explicit `receiveIdType` + `receiveId` (or the convenience
  * `openId` / `userId` / `email`) carried on the conversation ref, falling back
  * to the prefix-sniff on the chat id for legacy bindings. Shared by BOTH the
  * sync `serializeSend` and the async `serializeOutboundAsync` (the one the
@@ -366,7 +365,7 @@ export function serializeMergeForward(
 }
 
 /**
- * Build a PATCH /im/v1/messages/<message_id>/urgent_<via> call (加急).
+ * Build a PATCH /im/v1/messages/<message_id>/urgent_<via> urgent-buzz call.
  * Requires the elevated `im:message.urgent*` scope; user ids are open_ids.
  */
 export function serializeUrgent(
@@ -400,7 +399,7 @@ export async function serializeOutboundAsync(
 ): Promise<SerializedLarkCall> {
   const chatId = chatIdFromRef(req)
   const threadId = threadIdFromRef(req)
-  // A4 — honour explicit open_id / user_id / email routing on the async path
+  // Honour explicit open_id / user_id / email routing on the async path
   // too (the production `send()` uses this serialiser). Previously this passed
   // only the chat id, so a reply targeted at a user by user_id / email was
   // silently delivered to a chat_id instead.

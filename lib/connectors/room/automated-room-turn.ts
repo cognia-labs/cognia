@@ -1,5 +1,5 @@
 /**
- * A turn this host starts in an IM room itself (ADR-0249, ADR-0177 batch 5).
+ * A turn this host starts in an IM room itself (ADR-0249, ADR-0177).
  *
  * When a Squad that a room member handed work to finishes, its result is owed
  * to that member, in the group the work came from. Nobody in the group typed

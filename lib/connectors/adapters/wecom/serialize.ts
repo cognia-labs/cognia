@@ -1,6 +1,6 @@
 /**
  * WeCom outbound projection — splits a cross-platform `MessageSegment[]` into
- * the pieces the WeCom 智能机器人 protocol can carry:
+ * the pieces the WeCom AI bot protocol can carry:
  *
  *   - a single markdown body (text / markdown / code / mention / mirror text),
  *   - the interactive A2UI surfaces to map onto a `template_card`,

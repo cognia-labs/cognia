@@ -46,7 +46,7 @@ const DEFAULT_BUCKET_MS = 30 * 60 * 1000
  * Maximum age of a `running` / `starting` heartbeat or activity signal before
  * it is treated as stale (`unknown`). Active heartbeats fire every 30s and
  * passive heartbeats every 60s, so 5 minutes tolerates brief stalls while
- * ensuring a 12-hour-old heartbeat never reads as healthy (F9).
+ * ensuring a 12-hour-old heartbeat never reads as healthy.
  */
 export const DEFAULT_HEARTBEAT_STALE_MS = 5 * 60 * 1000
 

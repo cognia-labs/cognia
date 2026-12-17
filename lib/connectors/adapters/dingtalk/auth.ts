@@ -1,5 +1,5 @@
 /**
- * DingTalk (钉钉) open-platform authentication.
+ * DingTalk open-platform authentication.
  *
  * Enterprise-internal apps mint a short-lived app access token from their
  * AppKey + AppSecret:

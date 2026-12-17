@@ -52,7 +52,7 @@ export async function buildLarkAdapter(row: AdapterInstanceRow): Promise<Platfor
   const appSecret = appSecretRaw ?? ""
 
   // Resolve the bot's own open_id to enable accurate self-mention detection.
-  // Only trust a cached open_id when it matches the current keyring appId (F08).
+  // Only trust a cached open_id when it matches the current keyring appId.
   const cachedOpenId = settings.selfBotOpenId ?? ""
   const cachedAppId = settings.selfBotOpenIdAppId ?? ""
   const whoamiAppId =

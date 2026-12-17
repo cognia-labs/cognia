@@ -1,9 +1,10 @@
 /**
- * Adapter factory registry — Task 41 + Task 68 + Task 80 + Task 93 + Task 107.
+ * Adapter factory registry.
  *
- * Switch on AdapterInstanceRow.type to instantiate the correct PlatformAdapter.
- * Phase 1 ships Telegram, Discord, Slack, Lark, and OneBot. A vendor with a
- * contribution (`adapters/_vendors.ts`, ADR-0250 §14) builds its own adapter.
+ * Switches on `AdapterInstanceRow.type` to instantiate the matching
+ * `PlatformAdapter`. Built-in adapters include Telegram, Discord, Slack, Lark,
+ * OneBot, and others; a vendor with a contribution (`adapters/_vendors.ts`,
+ * ADR-0250) builds its own adapter.
  *
  * NOTE: OneBot does NOT use OAuth. It uses a reverse-WebSocket transport — the
  * QQ client connects to cognia-next, not the other way around. No OAuth flow is
@@ -261,7 +262,7 @@ export async function buildOneBotAdapter(row: AdapterInstanceRow): Promise<Platf
 }
 
 /**
- * Instantiate a WeCom 智能机器人 PlatformAdapter from a persisted row.
+ * Instantiate a WeCom AI bot PlatformAdapter from a persisted row.
  *
  * Reads `botId` + `secret` from the keyring (the long-connection credentials)
  * and passes the non-secret settings (welcome message) through. No identity

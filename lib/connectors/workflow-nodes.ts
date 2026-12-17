@@ -25,7 +25,7 @@ type WorkflowDeliveryAddress = Pick<
 >
 
 /**
- * Where a workflow node delivers in `conversationKey` (F01).
+ * Where a workflow node delivers in `conversationKey`.
  *
  * The target the host stored for the conversation wins: the one its inbound
  * messages keep fresh, or the bound session's. It is the adapter's own
@@ -363,7 +363,7 @@ registerNodeExecutor({
     }
     const conversationKey = rawConversationKey
     // The delivery target is resolved from the conversation, independently of
-    // whether `sessionId` is an ordinary unbound workflow chat (F01). A session
+    // whether `sessionId` is an ordinary unbound workflow chat. A session
     // bound to ANOTHER conversation is a wiring mistake, refused outright.
     const { getDb } = await import("@/lib/db/schema")
     const supplied = await getDb().sessions.get(sessionId)
@@ -616,7 +616,7 @@ registerNodeExecutor({
       throw makeAbortError()
     }
     const { getBus } = await import("@/lib/connectors/bus")
-    // A03: Record when the wait started so historical backfills or stale
+    // Record when the wait started so historical backfills or stale
     // pre-wait redeliveries cannot advance a workflow waiting for a new reply.
     const waitStartedAt = Date.now()
 
@@ -649,7 +649,7 @@ registerNodeExecutor({
         // Fresh messages only — edits/deletes/system events don't count as
         // a reply. `kind` is undefined on plain creates.
         if (event.kind !== undefined && event.kind !== "create") return
-        // A03: Never resolve waitReply from history recovery backfills or
+        // Never resolve waitReply from history recovery backfills or
         // messages created before the wait started (allowing 1s clock skew).
         if (event.channelData?.backfilled === true) return
         if (typeof event.timestamp === "number" && event.timestamp < waitStartedAt - 1_000) return

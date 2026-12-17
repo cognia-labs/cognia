@@ -1,3 +1,8 @@
+/**
+ * Connector run-presentation runner that observes execution runs in Dexie,
+ * coalesces progress updates, and delivers native card projections or fallback
+ * text summaries across bound messaging adapters with PII redaction checks.
+ */
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
 import type { MessageSegment } from "@/types/connectors/segment"
 import { liveQuery, type Subscription } from "dexie"
@@ -647,7 +652,7 @@ async function deliverFallback(
   const followUpEligible =
     binding.deliveryTarget?.address.scopeKind === "private" && snapshot.allowedActions.length > 0
   const followUpItems = followUpEligible ? buildFollowUpItems(snapshot) : []
-  // A02: Print the accepted follow-up text verbs on generic fallback cards so
+  // Print the accepted follow-up text verbs on generic fallback cards so
   // users on non-native / degraded channels know how to stop or control the run.
   const controlHint = formatFollowUpControlHint(followUpItems, snapshot.locale)
   const formatOptions = {
@@ -728,7 +733,7 @@ async function deliverFallback(
         // Re-registered on every delivery so the 600s window tracks the message
         // the user is actually looking at, and so the verbs match the run's
         // CURRENT allowedActions rather than the ones it had when it started.
-        // A01: Always persist the canonical `binding.runId` (never the display-hashed
+        // Always persist the canonical `binding.runId` (never the display-hashed
         // `snapshot.runId`) so text follow-up control matches the real run row.
         ...(followUpItems.length > 0 && platformMessageId
           ? {

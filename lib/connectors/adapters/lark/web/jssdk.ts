@@ -9,6 +9,7 @@
  * config`) before privileged APIs like `getBlockActionSourceDetail`.
  */
 
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import { clearLarkWebSession, getLarkWebSession } from "./session"
 
 export const LARK_JSSDK_SCRIPT_URL =
@@ -155,11 +156,11 @@ export async function configureLarkJsSdk(options: ConfigureJsSdkOptions): Promis
       else resolve()
     }
     const timer = setTimeout(() => finish(new Error("h5sdk config timeout")), remainingMs)
-    sdk.error((err) => finish(new Error(`h5sdk error: ${JSON.stringify(err)}`)))
+    sdk.error((err) => finish(new Error(`h5sdk error: ${formatErrorValue(err)}`)))
     sdk.config({
       ...config,
       jsApiList: ["getBlockActionSourceDetail"],
-      onFail: (err) => finish(new Error(`h5sdk config failed: ${JSON.stringify(err)}`)),
+      onFail: (err) => finish(new Error(`h5sdk config failed: ${formatErrorValue(err)}`)),
     })
     sdk.ready(() => finish())
   })
@@ -190,7 +191,8 @@ export function getLarkTriggerDetail(
     api.getBlockActionSourceDetail({
       triggerCode,
       success: (detail) => finish(undefined, detail),
-      fail: (err) => finish(new Error(`getBlockActionSourceDetail failed: ${JSON.stringify(err)}`)),
+      fail: (err) =>
+        finish(new Error(`getBlockActionSourceDetail failed: ${formatErrorValue(err)}`)),
     })
   })
 }

@@ -51,7 +51,7 @@ function normalizeTargetUrl(url: string | undefined): string | undefined {
     const parsed = new URL(url)
     // Surface URLs carry a short-lived signed JWT (`?surface=...`) whose `iat`
     // ticks every second. Comparing origin + pathname prevents normal retries
-    // from falsely looking like a target change and resetting backoff (F10).
+    // from falsely looking like a target change and resetting backoff.
     if (parsed.searchParams.has("surface") && /\/lark\/entry\/?$/.test(parsed.pathname)) {
       return `${parsed.origin}${parsed.pathname.replace(/\/$/, "")}`
     }
@@ -84,7 +84,7 @@ export async function ensureChatSurface(
         appId: input.appId ?? existing.appId,
         // A changed layout version or URL re-arms the reconcile loop. When the
         // target is unchanged, preserve `synced`, `blocked`, AND `error` so
-        // periodic chat seeding never resets exponential backoff (F10).
+        // periodic chat seeding never resets exponential backoff.
         status: unchangedTarget(existing, input)
           ? existing.status === "synced" ||
             existing.status === "blocked" ||

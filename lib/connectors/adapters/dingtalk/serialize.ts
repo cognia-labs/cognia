@@ -34,7 +34,7 @@ function stringValue(v: unknown): string {
  * Project an A2UI surface into DingTalk markdown. Native components map to
  * markdown constructs; a link/href button becomes a clickable markdown link;
  * callback-only buttons and other interactive components are listed under an
- * "操作" heading so the user can type their choice back (the simulated channel).
+ * "Available actions" heading so the user can type their choice back (the simulated channel).
  */
 export function a2uiToDingTalkMarkdown(content: A2UISegmentContent): string {
   const lines: string[] = []
@@ -229,7 +229,7 @@ function deriveTitle(markdown: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Platform message ids + recall (撤回)
+// Platform message ids + recall
 // ---------------------------------------------------------------------------
 
 /**

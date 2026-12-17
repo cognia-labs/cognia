@@ -1,5 +1,5 @@
 /**
- * installConnectorRuntime — the shared connector bootstrap (ADR-0059 T-A5).
+ * installConnectorRuntime — the shared connector bootstrap (ADR-0059).
  *
  * This is the single implementation of the connector-subsystem boot
  * sequence, extracted verbatim from `ConnectorBusProvider`'s effect body so
@@ -8,9 +8,9 @@
  *   - Desktop: `components/connectors/connector-bus-provider.tsx` calls it
  *     from a `useEffect` with no options — behaviour is identical to the
  *     pre-extraction provider (including the `isTauri()` gate).
- *   - Headless brain: `lib/headless/runtimes/connector-runtime.ts` calls it
+ *   - Headless Node backend: `lib/headless/runtimes/connector-runtime.ts` calls it
  *     with `skipHostGate` and a serve-log `log`, after remapping the Tauri
- *     command/event seams onto the companion RPC arms and `/ws/events`.
+ *     command/event seams onto the companion RPC handlers and `/ws/events`.
  *
  * Boot sequence:
  *   0. Registers the two connector scheduler-task executors
@@ -138,7 +138,7 @@ export interface InstallConnectorRuntimeOptions {
   log?: (level: ConnectorRuntimeLogLevel, message: string) => void
   /**
    * Bypass the `isTauri()` host gate. The desktop provider keeps the gate
-   * (no-op in web mode); the headless brain has already swapped the Tauri
+   * (no-op in web mode); the headless Node backend has already swapped the Tauri
    * seams for companion-RPC ones and passes `true`.
    */
   skipHostGate?: boolean
@@ -169,8 +169,8 @@ export interface InstallConnectorRuntimeOptions {
   /**
    * Called after the runtime released ownership for a reason OTHER than this
    * caller tearing it down — today only `"lease-lost"`, i.e. another process
-   * (a headless brain taking over, ADR-0131 §2.7) claimed the runtime lease
-   * while this window was running. `components/connectors/connector-bus-provider.tsx`
+   * (a headless Node backend taking over) claimed the runtime lease
+   * while this window was running (ADR-0131). `components/connectors/connector-bus-provider.tsx`
    * uses it to re-arm a backoff that re-acquires the runtime once the peer
    * hands it back, so a desktop that lost a handoff race recovers without a
    * restart. Never fires for `"unmount"`.
@@ -190,7 +190,7 @@ export const CONNECTOR_RUNTIME_LOCK = "cognia-connector-runtime"
  * installs; decrementing keeps "does this context own the runtime" honest
  * across that window.
  *
- * Read through {@link isConnectorRuntimeOwnedHere} by the host RPC arms in
+ * Read through {@link isConnectorRuntimeOwnedHere} by the host RPC handlers in
  * `lib/companion/desktop-write-source.ts`: a relayed Inbox write must only be
  * executed by the process that actually runs the adapters. A non-owner throws
  * `connector_runtime_not_owner`, which `lib/queue/retry-policy.ts` classifies
@@ -202,7 +202,7 @@ let runtimeOwnerCount = 0
 /**
  * Does THIS JS context own the singleton connector runtime? `false` in a
  * second webview, in the browser, on a phone, and on a desktop whose runtime
- * was torn down because a remote brain took over.
+ * was torn down because a remote headless backend took over.
  */
 export function isConnectorRuntimeOwnedHere(): boolean {
   return runtimeOwnerCount > 0
@@ -217,12 +217,12 @@ export function __resetConnectorRuntimeOwnershipForTests(): void {
  * The desktop's default guard: the Web Lock first, then the Rust runtime
  * lease. Both are required, and they cover different collisions — the lock
  * sees this app's other webviews and nothing else; the lease sees every other
- * process bound to this app's `ConnectorsState`, which is how a brain running
- * against this desktop's companion gets arbitrated instead of quietly booting
- * a second copy of every bot.
+ * process bound to this app's `ConnectorsState`, which is how a headless Node
+ * backend running against this desktop's companion gets arbitrated instead of
+ * quietly booting a second copy of every bot.
  *
  * The lease FAILS OPEN here (`onUnavailable: "proceed"`). The desktop's
- * companion surface is optional and the lease arms are ordinary Tauri
+ * companion surface is optional and the lease endpoints are ordinary Tauri
  * commands, but an install where the call errors for any reason must keep
  * booting exactly as it did before this guard existed — the Web Lock still
  * holds, only cross-process arbitration is lost, and that is strictly no worse
@@ -363,7 +363,7 @@ export function installConnectorRuntime(
       }
     }
   }
-  // Services contributed vendors start with the runtime (ADR-0250 §14).
+  // Services contributed by connector vendors start with the runtime (ADR-0250).
   let vendorServices: ConnectorVendorService[] = []
   let slaEscalationSweep: DailyScheduleHandle | null = null
   let heartbeatSweep: HeartbeatSweepHandle | null = null
@@ -384,12 +384,11 @@ export function installConnectorRuntime(
    * production AdapterContext, call `adapter.start(ctx)`, register it
    * with the lifecycle registry, and fire one immediate heartbeat so the
    * Health Tab reflects this (re)boot without waiting up to one sweep
-   * interval. Continuous heartbeats are driven by the bus-scope sweep
-   * (v51); this immediate probe restores the pre-v51 "first heartbeat
-   * fires on every boot" behaviour, which the sweep alone can't give a
-   * `requeueAdapter` ("Reconnect now" / credential rotation) that lands
-   * mid-interval. Returns true on success. Failures are isolated — they
-   * audit `adapter.error` and swallow.
+   * interval. Continuous heartbeats are driven by the consolidated bus-scope
+   * sweep; this immediate probe ensures the first heartbeat fires on every
+   * boot, which the sweep alone can't give a `requeueAdapter` ("Reconnect now"
+   * / credential rotation) that lands mid-interval. Returns true on success.
+   * Failures are isolated — they audit `adapter.error` and swallow.
    */
   const runtimeRows = new Map<string, AdapterInstanceRow>()
   const runtimeFingerprints = new Map<string, string>()
@@ -554,7 +553,7 @@ export function installConnectorRuntime(
       ownsRuntime = false
       runtimeOwnerCount = Math.max(0, runtimeOwnerCount - 1)
       // Plugin adapters are contribution-owned, but must stop while a remote
-      // brain owns connector routing to avoid double-dial. Suspend them first
+      // backend owns connector routing to avoid double-dial. Suspend them first
       // so their restart closures survive the local runtime teardown.
       suspendRunningAdaptersByOwner("plugin")
       const removals = Array.from(managedAdapterIds, (adapterId) => {
@@ -572,8 +571,8 @@ export function installConnectorRuntime(
       await serverStarting
       serverAdapterIds.clear()
       await connectorsStopServer().catch(() => undefined)
-      // ADR-0131 §2.7 — the lease moved to another process while jobs were
-      // mid-run. Their leases would only expire on the sweep interval, so the
+      // The runtime lease moved to another process while jobs were
+      // mid-run (ADR-0131). Their leases would only expire on the sweep interval, so the
       // operator would stare at "running" rows nothing is running. Reclaim
       // them NOW: `inbound-recovery-panel.tsx` renders them as
       // `recovery_required` immediately, and the new owner's
@@ -708,8 +707,8 @@ export function installConnectorRuntime(
         })
         throw new PiiGateBlocked("prompt", event.adapterId, event.conversationKey)
       },
-      // A person's message into the run this conversation drives: the one
-      // steer entry, live (ADR-0252 §5). A delivery, or a Squad's durable
+      // A user's message into the run this conversation drives: the live
+      // steer entry point (ADR-0252). A delivery, or a Squad's durable
       // hold for its teammates' next dispatch (a replay would hand the Squad
       // the same message twice), is taken; anything else leaves the durable
       // job to replay at the FIFO boundary.
@@ -732,7 +731,7 @@ export function installConnectorRuntime(
     // `runAndCaptureAssistantReply` (subscribe → sendPrompt → accumulate →
     // resolve). This closes the asymmetry where the primary inbound auto-
     // reply bypassed the pre-model PII gate that the digest/callback path
-    // already used. `adapterId`/`conversationKey` ride in on `cap` from the
+    // already used. `adapterId`/`conversationKey` are passed on `cap` from the
     // runtime call site so the gate attributes blocks + usage correctly.
     installRuntime(bus, {
       runAndCapture: (sessionId, prompt, options, cap) =>
@@ -744,7 +743,7 @@ export function installConnectorRuntime(
       liveSteerCoordinator,
     })
     // A Squad's result for an IM room comes back into the group as the
-    // room's own turn (ADR-0177 batch 5), through this runtime's bus.
+    // room's own turn through this runtime's bus (ADR-0177).
     void import("../room/im-room-delivery-lane").then(({ installImRoomDelivery }) => {
       if (!cancelled) stopImRoomDelivery = installImRoomDelivery({ bus })
     })
@@ -840,8 +839,8 @@ export function installConnectorRuntime(
       // This runs only after every enabled adapter is registered so recovered
       // jobs resolve the same capabilities and delivery paths as live traffic.
       // Stale running leases are surfaced as recovery-required and are never
-      // replayed automatically by the bus. While boot replays are held
-      // (ADR-0260 §4) the jobs wait for the gate and this start goes on.
+      // replayed automatically by the bus. While boot replays are held,
+      // the jobs wait for the gate and startup continues (ADR-0260).
       await bus.resumeDurableInboundJobs({ reclaimRunning: true }).catch((error) => {
         log(
           "error",
@@ -879,7 +878,7 @@ export function installConnectorRuntime(
       }
     }
 
-    // Single consolidated heartbeat sweep (v51) — one timer services every
+    // Single consolidated heartbeat sweep — one timer services every
     // running adapter (active heartbeat each tick + passive probe every
     // 2nd tick for passive transports) instead of up to 2N per-adapter
     // timers. Reads `listRunningAdapters()` live, so it covers adapters
@@ -893,14 +892,14 @@ export function installConnectorRuntime(
     // and stop on its teardown.
     if (!cancelled) {
       vendorServices = connectorVendors().flatMap((vendor) => vendor.startRuntimeServices?.() ?? [])
-      // SLA escalation chain (slice 1B): the runtime-owning host is the only
-      // place overdue conversations are escalated (desktop + headless brain
+      // SLA escalation sweep: the runtime-owning host is the only
+      // place overdue conversations are escalated (desktop + headless Node backend
       // share this path); disposed with the runtime so a released lease can
       // never double-escalate from two hosts.
       slaEscalationSweep = startSlaEscalationSweep()
     }
 
-    // Resume-reconnect (G3): the single owner of the OS/browser wake signals.
+    // Resume-reconnect: the single owner of the OS/browser wake signals.
     // After sleep or a network drop the gateway sockets go half-open and
     // nothing else re-dials them (the gateway clients ignore heartbeat ACKs,
     // the sweep only records health). On a wake past the away threshold this
@@ -915,7 +914,7 @@ export function installConnectorRuntime(
       stopWorkflowExecutionBridge = startWorkflowExecutionBridge()
       // Background child runs (subagent / plugin-agent / team-delegation) need
       // no bridge: `launchChildRun` writes and settles their `kind: "job"` row
-      // itself (ADR-0252 §3).
+      // itself (ADR-0252).
       // A delegation's children report through the delegation, not beside it.
       // Installed here rather than lazily because the interesting case is the
       // one where the process that would have watched a child settle was not
@@ -958,16 +957,16 @@ export function installConnectorRuntime(
       // Refcounted: the renderer's ExecutionControlInitializer holds its own
       // reference, so losing this runtime's lease (or deferring to a remote
       // host) no longer takes the run-control dispatch table with it. The
-      // headless brain has no React tree and installs it through this path.
+      // headless Node backend has no React tree and installs it through this path.
       disposeExecutionRunControlHandlers = installExecutionControlPlane()
       // A run-control decision authorizes only the job restored by that run.
       stopResumeOnRunResumed = onAgentRunResumed((_runId, jobId) => bus.resumeInboundJob(jobId))
       void recoverPendingRunInterrupts().catch((error) => {
         console.error("[execution-run] pending interrupt recovery failed", error)
       })
-      // ADR-0090 Phase 8: stale-`running` agent runs lost their writer with
-      // the previous process — route them through the recovery planner
-      // (recovery_required or parked-paused; never an automatic replay).
+      // Stale `running` agent runs lost their writer with the previous process
+      // — route them through the recovery planner (`recovery_required` or
+      // parked-paused; never an automatic replay) (ADR-0090).
       void import("@/lib/ai/agent/recovery/reconcile-crashed-runs")
         .then(({ reconcileCrashedAgentRuns }) => reconcileCrashedAgentRuns())
         .catch((error) => {

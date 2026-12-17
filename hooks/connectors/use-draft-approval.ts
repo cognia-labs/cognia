@@ -101,7 +101,7 @@ export function useDraftApproval(
   const [segments, setSegments] = useState<MessageSegment[]>(draft.segments)
   const [busy, setBusy] = useState(false)
 
-  // F13: bind local edits strictly to `draft.id`. If an unkeyed parent swaps
+  // Bind local edits strictly to `draft.id`. If an unkeyed parent swaps
   // draft A for draft B, discard A's segments immediately during render so
   // `approve()` can never pair B's id with A's text. When the same draft row
   // updates upstream, adopt the new segments only while local edits are clean.
@@ -139,7 +139,7 @@ export function useDraftApproval(
     (outcome: DraftApprovalOutcome): DraftApprovalOutcome => {
       if (!notify) return outcome
       if (outcome.ok) {
-        // F11: derive copy from actual delivery state. Only an already-settled
+        // Derive copy from actual delivery state. Only an already-settled
         // platform receipt (`sent`) claims delivery; local approvals are queued
         // in `outboundQueue`, and remote approvals are queued for the host.
         const key =

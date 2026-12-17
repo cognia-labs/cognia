@@ -2,7 +2,7 @@
  * Slack OAuth handler — completes the Slack OAuth code exchange path.
  *
  * Reached on both hosts: the desktop deep-link router
- * (`cognia://connector/oauth/slack?code=…&state=…`) and the headless brain's
+ * (`cognia://connector/oauth/slack?code=…&state=…`) and the headless Node backend's
  * `connectors://connector-oauth/callback` subscription both land here. The
  * `state` was minted and persisted by `oauth-begin.ts` in THIS process, on
  * either host.
@@ -76,7 +76,7 @@ export async function handleSlackOAuth(
 
   // ── Authoritative CSRF check ───────────────────────────────────────────
   // The renderer's `sessionStorage` copy is a convenience pre-check that only
-  // exists on the desktop; a headless brain has no Web Storage and the browser
+  // exists on the desktop; a headless Node backend has no Web Storage and the browser
   // that started the flow is a different process. The durable pending record
   // is the check that holds on both hosts and across a restart.
   const pending = await getSlackOAuthPending(adapterId)

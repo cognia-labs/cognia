@@ -87,7 +87,7 @@ export interface ResolveMediaPolicyInput {
   adapterDefaultProvider?: string
   /**
    * Authoritative provider resolved by `buildSendOptions` right before the
-   * model call (A02). When supplied, overrides all earlier precedence inputs so
+   * model call. When supplied, overrides all earlier precedence inputs so
    * raw bytes can never go to a provider outside the conversation grant.
    */
   resolvedProvider?: string
@@ -130,7 +130,7 @@ export function resolveMediaModelPolicy(input: ResolveMediaPolicyInput): MediaMo
 
   // Match the exact runtime provider resolution order (resolvedProvider >
   // conversation override > session override > adapter default) so a grant is
-  // never checked against a shadowed provider (A02).
+  // never checked against a shadowed provider.
   const provider =
     input.resolvedProvider ??
     input.override?.providerOverride ??

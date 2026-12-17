@@ -1,5 +1,5 @@
 /**
- * Paging for `PlatformAdapter.readRoomMembers` (ADR-0177 batch 4).
+ * Paging for `PlatformAdapter.readRoomMembers` (ADR-0177).
  *
  * Each platform pages its member list its own way (a page token, a cursor,
  * one call for everything). The rules for turning those pages into one
