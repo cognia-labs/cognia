@@ -18,6 +18,8 @@ export async function loadBuiltInSkillBody(bundleId: string): Promise<string> {
       return (await import("./bodies/digital-twin-query.generated")).BUILT_IN_SKILL_BODY
     case "goal-loop-execution":
       return (await import("./bodies/goal-loop-execution.generated")).BUILT_IN_SKILL_BODY
+    case "hatch-pet":
+      return (await import("./bodies/hatch-pet.generated")).BUILT_IN_SKILL_BODY
     case "im-auto-reply":
       return (await import("./bodies/im-auto-reply.generated")).BUILT_IN_SKILL_BODY
     case "ocr-extraction":

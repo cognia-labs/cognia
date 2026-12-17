@@ -18,6 +18,8 @@ export async function loadBuiltInSkillResourcePayload(
       return (await import("./resources/digital-twin-query.generated")).BUILT_IN_SKILL_RESOURCES
     case "goal-loop-execution":
       return (await import("./resources/goal-loop-execution.generated")).BUILT_IN_SKILL_RESOURCES
+    case "hatch-pet":
+      return (await import("./resources/hatch-pet.generated")).BUILT_IN_SKILL_RESOURCES
     case "im-auto-reply":
       return (await import("./resources/im-auto-reply.generated")).BUILT_IN_SKILL_RESOURCES
     case "ocr-extraction":
