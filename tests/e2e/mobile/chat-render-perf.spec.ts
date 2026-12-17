@@ -97,6 +97,10 @@ function summarizeLongTasks(durations: number[] | null): LongTaskSummary {
 
 declare global {
   interface Window {
+    __chatPerfCommits?: {
+      read: (id: string) => { count: number; totalMs: number } | null
+      reset: () => void
+    }
     /** Long-task durations since the document loaded; `null` where unsupported. */
     __chatPerfLongTasks?: number[] | null
     /** Cumulative layout-shift score since the observer started; `null` where unsupported. */
@@ -139,45 +143,46 @@ async function observeLayoutShift(page: Page): Promise<void> {
   })
 }
 
-/** Commit count and time per `<PerfBoundary>` id since `performance.clearMeasures()`. */
+/** The User Timing history rotates. Count every commit, including queued records at a phase boundary. */
+async function observeReactCommits(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const prefix = "workflow-ai:react:"
+    const totals = new Map<string, { count: number; totalMs: number }>()
+    const ingest = (entries: PerformanceEntry[]) => {
+      for (const entry of entries) {
+        if (!entry.name.startsWith(prefix)) continue
+        const id = entry.name.slice(prefix.length)
+        const total = totals.get(id) ?? { count: 0, totalMs: 0 }
+        total.count++
+        total.totalMs += entry.duration
+        totals.set(id, total)
+      }
+    }
+    const observer = new PerformanceObserver((list) => ingest(list.getEntries()))
+    observer.observe({ entryTypes: ["measure"] })
+    window.__chatPerfCommits = {
+      read(id) {
+        ingest(observer.takeRecords())
+        const total = totals.get(id)
+        return total ? { count: total.count, totalMs: Math.round(total.totalMs) } : null
+      },
+      reset() {
+        observer.takeRecords()
+        totals.clear()
+      },
+    }
+  })
+}
+
 async function readBoundaryCommits(
   page: Page,
   ids: string[]
 ): Promise<Record<string, { count: number; totalMs: number } | null>> {
   return page.evaluate((boundaryIds) => {
     const out: Record<string, { count: number; totalMs: number } | null> = {}
-    for (const id of boundaryIds) {
-      const entries = performance
-        .getEntriesByType("measure")
-        .filter((e) => e.name === `workflow-ai:react:${id}`)
-      out[id] = entries.length
-        ? {
-            count: entries.length,
-            totalMs: Math.round(entries.reduce((sum, e) => sum + e.duration, 0)),
-          }
-        : null
-    }
+    for (const id of boundaryIds) out[id] = window.__chatPerfCommits!.read(id)
     return out
   }, ids)
-}
-
-/**
- * `<PerfBoundary id="chat:list">` writes one `workflow-ai:react:chat:list`
- * measure per commit. Returns null when none exist — a production build elides
- * the Profiler entirely, and a benchmark that failed for that reason would be
- * reporting the build mode, not the renderer.
- */
-async function readReactCommits(page: Page): Promise<{ count: number; totalMs: number } | null> {
-  return page.evaluate(() => {
-    const entries = performance
-      .getEntriesByType("measure")
-      .filter((e) => e.name === "workflow-ai:react:chat:list")
-    if (entries.length === 0) return null
-    return {
-      count: entries.length,
-      totalMs: Math.round(entries.reduce((sum, e) => sum + e.duration, 0)),
-    }
-  })
 }
 
 /** JS heap in bytes via CDP. Chromium-only; null elsewhere. */
@@ -370,6 +375,7 @@ test.describe("chat render performance", () => {
     test.setTimeout(600_000)
 
     await observeLongTasks(page)
+    await observeReactCommits(page)
     const { seeded, seedMs, openMs } = await openSeededConversation(page, TIER.config)
 
     // 40 screens: enough to traverse the perf tier end to end and to get well
@@ -387,7 +393,7 @@ test.describe("chat render performance", () => {
       seedMs,
       openMs,
       jsHeapUsedBytes: await readJsHeap(page),
-      reactCommits: await readReactCommits(page),
+      reactCommits: (await readBoundaryCommits(page, ["chat:list"]))["chat:list"],
       longTasks: summarizeLongTasks(await readLongTasks(page)),
       scroll,
     }
@@ -455,6 +461,7 @@ test.describe("chat render performance", () => {
     test.setTimeout(900_000)
 
     await observeLongTasks(page)
+    await observeReactCommits(page)
     await observeLayoutShift(page)
     const { seeded, openMs } = await openSeededConversation(page, TIER.config)
     // Provisioning and seeding already loaded the catalog. Keep the account
@@ -484,6 +491,7 @@ test.describe("chat render performance", () => {
     const boundaries = ["chat:list", "chat:message", "chat:composer"]
     const longTasksBefore = (await readLongTasks(page))?.length ?? 0
     await page.evaluate(() => {
+      window.__chatPerfCommits!.reset()
       performance.clearMeasures()
       if (window.__chatPerfLayoutShift !== null) window.__chatPerfLayoutShift = 0
     })

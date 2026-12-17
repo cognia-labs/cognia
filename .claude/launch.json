@@ -86,6 +86,12 @@
       "port": 3031
     },
     {
+      "name": "welcome-redesign",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "3032", "--directory", "tmp/welcome-redesign"],
+      "port": 3032
+    },
+    {
       "name": "identity-worker",
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["--dir", ".cache/cognia-services/services/identity-server", "dev"],

@@ -41,7 +41,7 @@
   "runtimes": [
     {
       "id": "claude-agent-acp",
-      "version": "0.114.0",
+      "version": "0.118.0",
       "libc": ["glibc", "musl"],
       "commands": [
         {
@@ -60,7 +60,7 @@
     },
     {
       "id": "codex-acp",
-      "version": "2.13.0",
+      "version": "2.16.0",
       "libc": ["glibc", "musl"],
       "commands": [
         {
@@ -73,7 +73,7 @@
     },
     {
       "id": "codex-app-server",
-      "version": "0.172.0",
+      "version": "0.178.0",
       "libc": ["glibc", "musl"],
       "commands": [
         {
@@ -86,7 +86,7 @@
     },
     {
       "id": "gemini-cli",
-      "version": "0.61.0",
+      "version": "0.74.0",
       "libc": ["glibc", "musl"],
       "commands": [
         {
@@ -109,11 +109,11 @@
           "smoke": "version"
         }
       ],
-      "$comment": "Compatibility hold: the musl ARM64 embedded Node launcher fails NAPI initialization through 1.0.88. 1.0.84 is the last stable package shipping the complete official JS distribution; musl ARM64 runs its index.js on our pinned Node. Keep all platforms on this truthful bundle version until upstream restores a usable launcher/distribution."
+      "$comment": "Compatibility hold (re-checked 2026-12-16 against 1.0.127): the musl ARM64 package remains a single embedded-Node binary without the standalone JS distribution, and ARM64 Alpine NAPI verification is pending. 1.0.84 is the last stable package shipping the complete official JS distribution; musl ARM64 runs its index.js on our pinned Node. Keep all platforms on this truthful bundle version until upstream restores a usable launcher/distribution or passes ARM64 Alpine smoke."
     },
     {
       "id": "qwen-code",
-      "version": "0.29.3",
+      "version": "0.30.3",
       "libc": ["glibc", "musl"],
       "commands": [
         {
@@ -142,7 +142,7 @@
     },
     {
       "id": "pi",
-      "version": "1.8.0",
+      "version": "1.10.0",
       "libc": ["glibc", "musl"],
       "commands": [
         {
@@ -181,7 +181,7 @@
     },
     {
       "id": "kiro-cli",
-      "version": "3.8.2",
+      "version": "3.11.0",
       "libc": ["glibc", "musl"],
       "archive": {
         "$comment": "Kiro's own installer falls back to the musl archive on glibc hosts, so the static musl build serves both trees and no glibc floor applies.",
@@ -189,27 +189,27 @@
         "smoke": "version",
         "assets": {
           "glibc-amd64": {
-            "url": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-x86_64-linux-musl.tar.gz",
-            "sha256": "cad044670aa08ff339d38462fa088c7a95407e782a12913cd5a654449c16bc92"
+            "url": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-x86_64-linux-musl.tar.gz",
+            "sha256": "cecad28d5e6233eee29fe7e5f3cf60e0fef78d6effbac3079d4dc8243e371e1c"
           },
           "glibc-arm64": {
-            "url": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-aarch64-linux-musl.tar.gz",
-            "sha256": "555c45e58de2eb2210719fc0f2138be5c755282f582690be5e5c596d01e9b1be"
+            "url": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-aarch64-linux-musl.tar.gz",
+            "sha256": "2f4e575d1087950be88b662281db2e311583e91e1062aa1013517872308f3a2f"
           },
           "musl-amd64": {
-            "url": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-x86_64-linux-musl.tar.gz",
-            "sha256": "cad044670aa08ff339d38462fa088c7a95407e782a12913cd5a654449c16bc92"
+            "url": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-x86_64-linux-musl.tar.gz",
+            "sha256": "cecad28d5e6233eee29fe7e5f3cf60e0fef78d6effbac3079d4dc8243e371e1c"
           },
           "musl-arm64": {
-            "url": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-aarch64-linux-musl.tar.gz",
-            "sha256": "555c45e58de2eb2210719fc0f2138be5c755282f582690be5e5c596d01e9b1be"
+            "url": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-aarch64-linux-musl.tar.gz",
+            "sha256": "2f4e575d1087950be88b662281db2e311583e91e1062aa1013517872308f3a2f"
           }
         }
       }
     },
     {
       "id": "droid",
-      "version": "1.28.0",
+      "version": "1.35.0",
       "libc": ["glibc"],
       "binary": {
         "$comment": "x64-baseline, not the AVX2 build: a sandbox node's CPU flags are not known when the bundle is built.",
@@ -217,12 +217,12 @@
         "smoke": "version",
         "assets": {
           "glibc-amd64": {
-            "url": "https://downloads.factory.ai/factory-cli/releases/1.28.0/linux/x64-baseline/droid",
-            "sha256": "186a78bc7a31ca229eb9c900f2adda3977dd94f3ee51ee4f3a9658fc81ce7ba8"
+            "url": "https://downloads.factory.ai/factory-cli/releases/1.35.0/linux/x64-baseline/droid",
+            "sha256": "ab1f40a18fb064b0c2bff9b8a381a4e1267e2aaf719a8ceaae78d00d79fe85de"
           },
           "glibc-arm64": {
-            "url": "https://downloads.factory.ai/factory-cli/releases/1.28.0/linux/arm64/droid",
-            "sha256": "3718910e0429a24577381cc76ed31207d60153d6c375b9758e580f04b7595d49"
+            "url": "https://downloads.factory.ai/factory-cli/releases/1.35.0/linux/arm64/droid",
+            "sha256": "417ae39e4735c40de3209e8dd73795826c930da7b267bf4b4839220896582767"
           }
         }
       }

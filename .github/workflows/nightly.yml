@@ -71,10 +71,10 @@ jobs:
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Build release native helpers
         shell: bash
-        run: |
-          cargo build --locked -p cognia-exec-sandbox --bin cognia-external-agent-launcher --release
-          cargo build --locked -p cognia-exec-sandbox --bin cognia-sandbox-exec --release
-          cargo build --locked -p cognia-task-workspace --bin cognia-task-workspace-worker --release
+        run: >-
+          cargo build --locked -p cognia-exec-sandbox -p cognia-task-workspace
+          --bin cognia-external-agent-launcher --bin cognia-sandbox-exec
+          --bin cognia-task-workspace-worker --release
 
   quality:
     name: Quality (full registry)

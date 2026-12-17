@@ -313,8 +313,13 @@ class Runtime:
         for listener in list(self._config_listeners):
             try:
                 listener(self._config)
-            except Exception:  # pragma: no cover - defensive, mirrors TS isolation
-                pass
+            except Exception as exc:  # pragma: no cover - defensive, mirrors TS isolation
+                try:
+                    sys.stderr.write(
+                        f"[cognia] on_config_changed listener raised {type(exc).__name__}: {exc}\n"
+                    )
+                except Exception:
+                    pass
 
     def get_config(self) -> Dict[str, Any]:
         return self._config
