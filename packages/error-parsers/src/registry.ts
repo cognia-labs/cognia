@@ -1,3 +1,8 @@
+/**
+ * Registry mapping tool types to error-parsing presets, with fallback to a default
+ * or plain-text identity preset.
+ */
+
 import type { ErrorPreset } from "./types"
 
 let defaultPreset: ErrorPreset | null = null

@@ -1,3 +1,8 @@
+/**
+ * Default error-parsing preset that runs all built-in parsers in specificity order.
+ * Transforms raw error text into structured nodes for UI rendering.
+ */
+
 import type { ErrorPreset, ParsedError, ParsedNode } from "./types"
 import { jsonParser } from "./parsers/json-parser"
 import { logParser } from "./parsers/log-parser"

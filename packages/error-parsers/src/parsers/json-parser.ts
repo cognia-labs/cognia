@@ -1,3 +1,8 @@
+/**
+ * Parser for standalone or embedded JSON objects and arrays in error output.
+ * Extracts the first valid balanced JSON block into a structured `json` node.
+ */
+
 import type { ParsedError, ParsedNode } from "../types"
 
 /**

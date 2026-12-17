@@ -1,3 +1,8 @@
+/**
+ * Core AST and plugin contracts (`ParsedNode`, `ParsedError`, `ErrorParser`, `ErrorPreset`)
+ * shared across all error parsers and presets.
+ */
+
 import type { StackFrame } from "./stack-trace"
 
 /** A run of text sharing one ANSI SGR style, produced by the ANSI parser. */

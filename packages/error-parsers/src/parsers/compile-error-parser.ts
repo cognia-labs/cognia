@@ -1,3 +1,8 @@
+/**
+ * Parser for TypeScript compiler (`tsc`) parenthesised diagnostic lines.
+ * Splits `file(line,col): error TSxxxx:` entries into clickable path and text nodes.
+ */
+
 import type { ParsedError, ParsedNode } from "../types"
 
 // `tsc` pretty output: `src/file.ts(10,5): error TS2345: message`. The

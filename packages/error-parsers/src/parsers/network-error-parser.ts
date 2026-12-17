@@ -1,3 +1,8 @@
+/**
+ * Parser for network and socket failure errors (errno codes, DNS, timeouts, fetch).
+ * Classifies matching output into a stable `category` node while preserving raw text.
+ */
+
 import type { ParsedError, ParsedNode } from "../types"
 
 /**

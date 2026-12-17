@@ -1,3 +1,8 @@
+/**
+ * Parser for structured Anthropic API JSON error envelopes.
+ * Maps Anthropic error types to HTTP status badges and actionable hints.
+ */
+
 import type { ParsedError, ParsedNode } from "../types"
 
 // Anthropic API error `type` → HTTP status code.

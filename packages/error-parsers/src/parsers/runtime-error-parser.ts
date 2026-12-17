@@ -1,3 +1,8 @@
+/**
+ * Parser for Cognia host runtime failures such as sidecar exits, session timeouts,
+ * missing plugin tools, and provider/model configuration errors.
+ */
+
 import type { ParsedError, ParsedNode } from "../types"
 
 /**

@@ -1,3 +1,8 @@
+/**
+ * Shell/Bash error-parsing preset that extracts exit codes and chains ANSI, JSON,
+ * Python/Rust runtime, log, and file-path parsers over the remaining output.
+ */
+
 import type { ErrorPreset, ParsedNode } from "../types"
 import { jsonParser } from "../parsers/json-parser"
 import { logParser } from "../parsers/log-parser"

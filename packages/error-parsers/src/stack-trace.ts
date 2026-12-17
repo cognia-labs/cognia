@@ -1,3 +1,8 @@
+/**
+ * JavaScript stack-trace line parser supporting V8/Chrome, anonymous, and Firefox formats.
+ * Produces structured file/line/column frames shared by error parsers and renderers.
+ */
+
 export interface StackFrame {
   fn: string | null
   file: string

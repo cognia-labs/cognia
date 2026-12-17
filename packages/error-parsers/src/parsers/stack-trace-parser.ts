@@ -1,3 +1,8 @@
+/**
+ * Parser for JavaScript and Node.js error stack traces.
+ * Separates the leading error message from structured clickable stack frames.
+ */
+
 import { parseStackTrace } from "../stack-trace"
 import type { ParsedError, ParsedNode } from "../types"
 

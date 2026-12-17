@@ -1,3 +1,8 @@
+/**
+ * Public entry point for `@cognia/error-parsers`.
+ * Re-exports parsers, presets, types, and registers the default, bash, and HTTP presets.
+ */
+
 export { parseStackTrace, type StackFrame } from "./stack-trace"
 export { matchFileLinks, type FileLinkMatch } from "./file-links"
 export * from "./types"

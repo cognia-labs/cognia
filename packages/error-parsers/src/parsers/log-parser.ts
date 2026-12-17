@@ -1,3 +1,8 @@
+/**
+ * Parser for level-prefixed log output (trace, debug, info, warn, error, fatal).
+ * Assigns extracted log levels to matching lines and indented continuation lines.
+ */
+
 import { ALL_LEVELS } from "@cognia/logging/level-theme"
 import type { ParsedError, ParsedNode } from "../types"
 

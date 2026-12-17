@@ -1,3 +1,8 @@
+/**
+ * HTTP tool error-parsing preset that extracts status codes, request URLs,
+ * and embedded JSON error payloads from HTTP failure output.
+ */
+
 import type { ErrorPreset, ParsedNode } from "../types"
 import { jsonParser } from "../parsers/json-parser"
 import { pathUrlParser } from "../parsers/path-url-parser"

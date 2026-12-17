@@ -1,3 +1,8 @@
+/**
+ * Parser for generic HTTP status codes and provider API error keywords.
+ * Emits `statusCode` or `category` nodes paired with the original message text.
+ */
+
 import type { ParsedError, ParsedNode } from "../types"
 
 // HTTP status → stable category id (drives the localized hint on the badge).

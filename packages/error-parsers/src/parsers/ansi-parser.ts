@@ -1,3 +1,8 @@
+/**
+ * Parser for ANSI escape-coded terminal output.
+ * Strips control sequences and maps standard foreground SGR styles to Tailwind classes.
+ */
+
 import type { AnsiSegment, ParsedError } from "../types"
 
 // ANSI SGR foreground colour code → Tailwind text colour. Backgrounds and

@@ -1,3 +1,8 @@
+/**
+ * Parser for CPython tracebacks (`Traceback (most recent call last):`).
+ * Extracts clickable stack frames and the trailing exception summary line.
+ */
+
 import type { ParsedError, ParsedNode } from "../types"
 import type { StackFrame } from "../stack-trace"
 

@@ -1,3 +1,8 @@
+/**
+ * Parser that extracts HTTP/HTTPS URLs and file path locations from plain text.
+ * Produces clickable `url` and `path` nodes alongside untouched text segments.
+ */
+
 import { matchFileLinks } from "../file-links"
 import type { ParsedError, ParsedNode } from "../types"
 

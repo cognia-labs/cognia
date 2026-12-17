@@ -1,3 +1,8 @@
+/**
+ * Parser for Rust panic output in both modern (`panicked at file:line:col:`) and
+ * legacy (`panicked at 'msg', file:line:col`) formats.
+ */
+
 import type { ParsedError, ParsedNode } from "../types"
 
 // Rust ≥ 1.65: `thread 'main' panicked at src/main.rs:10:5:` then the message
