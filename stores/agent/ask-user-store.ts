@@ -29,6 +29,14 @@ interface PendingAsk {
 interface AskUserState {
   active: PendingAsk | null
   queue: PendingAsk[]
+  /**
+   * Sessions whose mounted chat composer dock is currently rendering their
+   * `ask_user` prompts inline above the input. Ref-counted so split panes or
+   * React strict-mode double-effects never clobber an active claim; the
+   * fallback global `<AskUserDialog>` stays quiet for claimed sessions and
+   * automatically takes over if the user navigates away.
+   */
+  dockedSessions: Record<string, number>
   /** Enqueue a prompt; returns the promise the tool call awaits. */
   enqueue: (
     request: AskUserRequest,
@@ -45,11 +53,14 @@ interface AskUserState {
    * waiting for another session's to be answered first.
    */
   resolveRequest: (id: string, answer: AskUserAnswer) => void
+  /** Claim docked rendering of `ask_user` prompts for one session; returns release fn. */
+  claimDock: (sessionId: string) => () => void
 }
 
 export const useAskUserStore = create<AskUserState>((set, get) => ({
   active: null,
   queue: [],
+  dockedSessions: {},
   enqueue: (request, sessionId, signal, toolUseId) =>
     new Promise<AskUserAnswer>((resolve) => {
       const cancelled = { selected: [], text: "", cancelled: true }
@@ -97,6 +108,27 @@ export const useAskUserStore = create<AskUserState>((set, get) => ({
     if (!pending) return
     pending.resolve(answer)
     set({ queue: queue.filter((item) => item !== pending) })
+  },
+  claimDock: (sessionId) => {
+    set((state) => ({
+      dockedSessions: {
+        ...state.dockedSessions,
+        [sessionId]: (state.dockedSessions[sessionId] ?? 0) + 1,
+      },
+    }))
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      set((state) => {
+        const nextCount = (state.dockedSessions[sessionId] ?? 0) - 1
+        if (nextCount > 0) {
+          return { dockedSessions: { ...state.dockedSessions, [sessionId]: nextCount } }
+        }
+        const { [sessionId]: _removed, ...rest } = state.dockedSessions
+        return { dockedSessions: rest }
+      })
+    }
   },
 }))
 

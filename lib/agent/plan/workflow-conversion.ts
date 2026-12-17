@@ -7,7 +7,7 @@
  * user-facing direction:
  *
  *   • `planWorkflowDraft` — plan → a real, editable workflow that runs on its
- *     own (WF-24). Every step becomes the ordinary node that does the same
+ *     own. Every step becomes the ordinary node that does the same
  *     work, carrying the step's content: an agent turn its prompt, an approval
  *     its question, a tool call its tool and input, a sub-workflow its target.
  *     Nothing in the result names the plan, so editing or deleting the plan

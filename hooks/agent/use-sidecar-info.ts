@@ -4,7 +4,7 @@
  * via `useSyncExternalStore`, so component callers don't have to remember
  * to install the listener themselves.
  *
- * Stage 5 of the ClaudeCode 完整化 plan. Surfaces in `sidecar-tab.tsx`'s
+ * Surfaces in `sidecar-tab.tsx`'s
  * status card and the cross-section Related strip.
  */
 

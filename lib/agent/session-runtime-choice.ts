@@ -319,7 +319,7 @@ let signedIn = false
 
 /**
  * The standalone predicate `resolveSendOptions` uses: the CLI resolves to the
- * `web` platform but runs its turns in a sidecar, and the headless brain is a
+ * `web` platform but runs its turns in a sidecar, and the headless Node backend is a
  * host, so neither counts.
  */
 async function turnsRunInThisWebview(): Promise<boolean> {

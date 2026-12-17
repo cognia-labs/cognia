@@ -1,4 +1,12 @@
 "use client"
+
+/**
+ * Inspector and editor surface for host-managed external agent configurations.
+ *
+ * Displays lifecycle status, sibling config diffs, and drawer editors for
+ * connection, model roles, permissions, sandbox, network, and timeout settings.
+ */
+
 import {
   HOST_CONFIG_CAPABILITIES,
   hostConfigsAvailability,

@@ -437,7 +437,7 @@ class PlanRuntime {
   }
 
   /**
-   * Record that the plan was exported as a standalone workflow (WF-24). Only a
+   * Record that the plan was exported as a standalone workflow. Only a
    * link: the workflow never reads the plan back, so this is what lets the plan
    * surface say where its copy went. Metadata-only, any status, newest last,
    * one entry per workflow.
@@ -568,7 +568,7 @@ class PlanRuntime {
 
   /**
    * Approve a plan for execution (draft / awaiting_approval / approved →
-   * `approved`). The actual run is kicked off by `runPlan` (P2). No-op when the
+   * `approved`). The actual run is kicked off by `runPlan`. No-op when the
    * plan is already executing or terminal.
    */
   async approvePlan(planId: string): Promise<AgentPlan | null> {

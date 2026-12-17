@@ -22,7 +22,7 @@
  * agent already running somewhere other than where this run belongs is
  * restarted rather than reused. Without `environment` nothing here changes —
  * which is every caller that is not a project run, and every run on a
- * deployment that never enabled the pool (Q39).
+ * deployment that never enabled the pool.
  */
 
 import { describeExternalAgentFailure } from "@/lib/ai/agent/external/agent-failure"

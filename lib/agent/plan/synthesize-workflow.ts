@@ -2,7 +2,7 @@
  * Translate an `AgentPlan` + its steps into a runnable `VisualWorkflow` whose
  * nodes are `action.plan.step.dispatch` instances and whose edges encode the
  * `step.dependencies` DAG. The synthesized workflow is fed to `runWorkflow`.
- * (ADR-0045 P2)
+ * (ADR-0045)
  *
  * Mirrors `lib/squads/synthesize-workflow.ts`: the synthesizer is pure
  * (no Dexie / no executeAgent / no abort signal) — it only shapes types.

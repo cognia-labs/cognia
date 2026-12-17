@@ -25,14 +25,14 @@ import { useTranslations } from "next-intl"
 import { MessageCircleQuestion } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
 import {
   ElicitationForm,
   initialElicitationValues,
@@ -118,39 +118,39 @@ function ExternalAgentElicitationForm({
         if (!open) void respond("cancel")
       }}
     >
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <MessageCircleQuestion className="size-4 text-muted-foreground" aria-hidden />
-            {title}
-          </DialogTitle>
-          <DialogDescription>{request.message}</DialogDescription>
-        </DialogHeader>
+      <DialogContent className={DECISION_DIALOG_CONTENT_CLASS}>
+        <DecisionDialogHeader tone="info" icon={<MessageCircleQuestion />}>
+          <DialogTitle className="text-[15px] leading-snug font-semibold">{title}</DialogTitle>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
+            {request.message}
+          </DialogDescription>
+        </DecisionDialogHeader>
 
-        <fieldset disabled={submitting || hostAnswersUnsupported} className="min-w-0 border-0 p-0">
-          <ElicitationForm
-            request={request}
-            values={values}
-            onValuesChange={setValues}
+        <DecisionDialogBody>
+          <fieldset
             disabled={submitting || hostAnswersUnsupported}
-          />
-        </fieldset>
-        {hostAnswersUnsupported && (
-          <p
-            role="alert"
-            className="text-sm text-destructive"
-            data-testid="elicitation-host-unsupported"
+            className="min-w-0 border-0 p-0"
           >
-            {t("hostAnswersUnsupported")}
-          </p>
-        )}
-        {failed && (
-          <p role="alert" className="text-sm text-destructive">
-            {t("responseFailed")}
-          </p>
-        )}
+            <ElicitationForm
+              request={request}
+              values={values}
+              onValuesChange={setValues}
+              disabled={submitting || hostAnswersUnsupported}
+            />
+          </fieldset>
+          {hostAnswersUnsupported && (
+            <DecisionCallout tone="danger" role="alert" data-testid="elicitation-host-unsupported">
+              {t("hostAnswersUnsupported")}
+            </DecisionCallout>
+          )}
+          {failed && (
+            <DecisionCallout tone="danger" role="alert">
+              {t("responseFailed")}
+            </DecisionCallout>
+          )}
+        </DecisionDialogBody>
 
-        <DialogFooter className="gap-2 sm:gap-2">
+        <DecisionDialogFooter>
           <Button disabled={submitting} variant="ghost" onClick={() => void respond("decline")}>
             {t("decline")}
           </Button>
@@ -160,7 +160,7 @@ function ExternalAgentElicitationForm({
           >
             {t("submit")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

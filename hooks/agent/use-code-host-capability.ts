@@ -2,7 +2,7 @@
 
 /**
  * What the execution Host can do with `run_code`, for the mode pickers
- * (ADR-0117, Phase 4).
+ * (ADR-0117).
  *
  * Starts at `probing` — native only — and settles on the Host's own report
  * (`claude_sidecar_status`). The initial value matters: rendering `code` as

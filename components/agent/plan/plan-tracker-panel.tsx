@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Read-only plan tracker panel (ADR-0045 P5). Renders an executing /
+ * Read-only plan tracker panel (ADR-0045). Renders an executing /
  * terminal `AgentPlan`'s steps with live status + a progress summary. Pair
  * with `useSessionPlan` / `usePlanById` for a live view; mounted in the dock's
  * Tasks panel (`PlanRunSection`) and inside the unified runs detail pane.
@@ -68,7 +68,7 @@ export interface PlanTrackerPanelProps {
 export function PlanTrackerPanel({ plan, styleVariant }: PlanTrackerPanelProps) {
   const t = useTranslations("plan")
   // Shared in the current collaboration org, not in whichever org last wrote
-  // a row for this workspace id (F25).
+  // a row for this workspace id.
   const orgId = useCurrentCollabOrgId()
   const workspace = useClientLiveQuery(
     () =>

@@ -1093,17 +1093,27 @@ describe("dispatchPlanStepNode — a plan of a conversation in an SSH workspace"
     expect(calls[1]).toMatchObject({ status: "failed" })
   })
 
-  it("refuses a teammate dispatch, whose member would work locally", async () => {
+  it("dispatches a teammate in the remote folder, its context bound to it", async () => {
     jest.mocked(getSession).mockResolvedValue(remoteRow as never)
     storeStateMock = {
       teams: { team1: { id: "team1", name: "T", teammateIds: ["tm1"], config: {} } },
       teammates: { tm1: { id: "tm1", name: "Worker", role: "teammate", config: {} } },
     }
-    const { ctx, calls } = makeCtx(
+    createPlanTeammateRunContextMock.mockReturnValue({ runId: "r1", teamId: "team1" })
+    dispatchTeammateMock.mockResolvedValue({
+      text: "remote teammate",
+      teammateId: "tm1",
+      teammateName: "Worker",
+      channel: "sidecar",
+    })
+    const { ctx } = makeCtx(
       step({ kind: "teammate_dispatch", params: { kind: "teammate_dispatch", teamId: "team1" } })
     )
-    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toThrow(/planTeammateRefused/)
-    expect(dispatchTeammateMock).not.toHaveBeenCalled()
-    expect(calls[1]).toMatchObject({ status: "failed" })
+    await expect(dispatchPlanStepNode(ctx, "s1", signal)).resolves.toMatchObject({
+      output: { text: "remote teammate" },
+    })
+    expect(createPlanTeammateRunContextMock).toHaveBeenCalledWith(
+      expect.objectContaining({ remoteWorkspace: BINDING })
+    )
   })
 })

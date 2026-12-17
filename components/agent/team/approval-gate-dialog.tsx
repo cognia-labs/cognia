@@ -22,15 +22,15 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
+import { ShieldAlertIcon } from "lucide-react"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
-import { Badge } from "@/components/ui/badge"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionPill,
+} from "@/components/shared/decision-dialog-shell"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -113,95 +113,124 @@ export function ApprovalGateDialog(props: ApprovalGateDialogProps): React.ReactE
     }
   }
 
+  const tone = props.gateType === "deadlock" ? "danger" : "warning"
+
   return (
     <Dialog open={props.open} onOpenChange={(open) => !open && props.onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle data-testid="approval-gate-title">
+      <DialogContent className={DECISION_DIALOG_CONTENT_CLASS}>
+        <DecisionDialogHeader
+          tone={tone}
+          icon={<ShieldAlertIcon />}
+          badge={
+            props.title ? (
+              <DecisionPill tone={tone} data-testid="approval-gate-kind">
+                {t(`${i18nKey}.title`)}
+              </DecisionPill>
+            ) : null
+          }
+          meta={
+            <DecisionPill mono data-testid="approval-gate-scope">
+              {t("scopeLabel", { id: props.scopeId })}
+            </DecisionPill>
+          }
+        >
+          <DialogTitle
+            className="text-[15px] leading-snug font-semibold"
+            data-testid="approval-gate-title"
+          >
             {props.title || t(`${i18nKey}.title`)}
           </DialogTitle>
-          {/* Identity line. The scope id is the only thing distinguishing two
-              simultaneous gates of the same kind. The kind badge is added only
-              when a producer title has taken the heading — otherwise the
-              heading already IS the kind, and repeating it reads as two
-              different facts about the gate when it is one. */}
-          <DialogDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            {props.title ? (
-              <Badge variant="outline" className="text-[10px]" data-testid="approval-gate-kind">
-                {t(`${i18nKey}.title`)}
-              </Badge>
-            ) : null}
-            <span
-              className="min-w-0 break-all font-mono text-[11px]"
-              data-testid="approval-gate-scope"
-            >
-              {t("scopeLabel", { id: props.scopeId })}
-            </span>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
+            {props.body ?? t(`${i18nKey}.body`)}
           </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4 py-2">
-          <p className="text-sm text-muted-foreground">{props.body ?? t(`${i18nKey}.body`)}</p>
-          {props.gateType === "budget" && (
-            <div className="space-y-2">
-              <Label htmlFor="extra-tokens">{t("budget.extraTokensLabel")}</Label>
-              <Input
-                id="extra-tokens"
-                type="number"
-                min={0}
-                placeholder={t("budget.extraTokensPlaceholder")}
-                value={extraTokens}
-                onChange={(e) => setExtraTokens(e.target.value)}
-              />
-            </div>
-          )}
-          {props.gateType === "plan_step" && (
-            <div className="space-y-2">
-              <Label htmlFor="plan-step-feedback">{t("planStep.feedbackLabel")}</Label>
-              <Textarea
-                id="plan-step-feedback"
-                rows={2}
-                placeholder={t("planStep.feedbackPlaceholder")}
-                value={feedback}
-                onChange={(e) => setFeedback(e.target.value)}
-                data-testid="plan-step-gate-feedback"
-              />
-            </div>
-          )}
-          {props.gateType === "deadlock" && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="reset-all"
-                  checked={resetAll}
-                  onCheckedChange={(c) => setResetAll(c === true)}
+        </DecisionDialogHeader>
+
+        {(props.gateType === "budget" ||
+          props.gateType === "plan_step" ||
+          props.gateType === "deadlock") && (
+          <DecisionDialogBody>
+            {props.gateType === "budget" && (
+              <div className="space-y-2 rounded-lg bg-muted/70 p-3">
+                <Label htmlFor="extra-tokens" className="text-xs font-medium">
+                  {t("budget.extraTokensLabel")}
+                </Label>
+                <Input
+                  id="extra-tokens"
+                  type="number"
+                  min={0}
+                  placeholder={t("budget.extraTokensPlaceholder")}
+                  value={extraTokens}
+                  onChange={(e) => setExtraTokens(e.target.value)}
                 />
-                <Label htmlFor="reset-all">{t("deadlock.resetAll")}</Label>
               </div>
-              {!resetAll && props.quarantinedTeammates && props.quarantinedTeammates.length > 0 && (
-                <div className="space-y-1 pl-6">
-                  <span className="text-xs font-medium">{t("deadlock.resetSelected")}</span>
-                  {props.quarantinedTeammates.map((tm) => (
-                    <div key={tm.id} className="flex items-center gap-2">
-                      <Checkbox
-                        id={`tm-${tm.id}`}
-                        checked={selected.has(tm.id)}
-                        onCheckedChange={(c) => {
-                          const next = new Set(selected)
-                          if (c === true) next.add(tm.id)
-                          else next.delete(tm.id)
-                          setSelected(next)
-                        }}
-                      />
-                      <Label htmlFor={`tm-${tm.id}`}>{tm.name}</Label>
+            )}
+            {props.gateType === "plan_step" && (
+              <div className="space-y-2">
+                <Label htmlFor="plan-step-feedback" className="text-xs font-medium">
+                  {t("planStep.feedbackLabel")}
+                </Label>
+                <Textarea
+                  id="plan-step-feedback"
+                  rows={2}
+                  placeholder={t("planStep.feedbackPlaceholder")}
+                  value={feedback}
+                  onChange={(e) => setFeedback(e.target.value)}
+                  data-testid="plan-step-gate-feedback"
+                />
+              </div>
+            )}
+            {props.gateType === "deadlock" && (
+              <div className="space-y-2">
+                <label
+                  htmlFor="reset-all"
+                  className="flex cursor-pointer items-center gap-2 rounded-lg bg-muted/70 px-3 py-2 text-sm"
+                >
+                  <Checkbox
+                    id="reset-all"
+                    checked={resetAll}
+                    onCheckedChange={(c) => setResetAll(c === true)}
+                  />
+                  <span>{t("deadlock.resetAll")}</span>
+                </label>
+                {!resetAll &&
+                  props.quarantinedTeammates &&
+                  props.quarantinedTeammates.length > 0 && (
+                    <div className="space-y-1.5">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t("deadlock.resetSelected")}
+                      </span>
+                      {props.quarantinedTeammates.map((tm) => (
+                        <label
+                          key={tm.id}
+                          htmlFor={`tm-${tm.id}`}
+                          className="flex cursor-pointer items-center gap-2 rounded-lg bg-muted/70 px-3 py-2 text-sm"
+                        >
+                          <Checkbox
+                            id={`tm-${tm.id}`}
+                            checked={selected.has(tm.id)}
+                            onCheckedChange={(c) => {
+                              const next = new Set(selected)
+                              if (c === true) next.add(tm.id)
+                              else next.delete(tm.id)
+                              setSelected(next)
+                            }}
+                          />
+                          <span>{tm.name}</span>
+                        </label>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => props.onReject(feedback.trim() || undefined)}>
+                  )}
+              </div>
+            )}
+          </DecisionDialogBody>
+        )}
+
+        <DecisionDialogFooter>
+          <Button
+            variant="outline"
+            className="text-destructive hover:text-destructive"
+            onClick={() => props.onReject(feedback.trim() || undefined)}
+          >
             {props.gateType === "capability_audit" ? t("capabilityAudit.rejectLabel") : t("reject")}
           </Button>
           <Button onClick={handleApprove}>
@@ -209,7 +238,7 @@ export function ApprovalGateDialog(props: ApprovalGateDialogProps): React.ReactE
               ? t("capabilityAudit.approveLabel")
               : t("approve")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

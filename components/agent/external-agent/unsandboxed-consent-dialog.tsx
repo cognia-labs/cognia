@@ -29,16 +29,18 @@ import { ShieldAlert } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
-import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 
 /** Exactly what the user is being asked to approve. */
 export interface UnsandboxedLaunchSubject {
@@ -73,14 +75,18 @@ export function UnsandboxedConsentDialog({
   onConfirm,
 }: UnsandboxedConsentDialogProps) {
   const t = useTranslations("externalAgent.unsandboxed")
-  const [acknowledged, setAcknowledged] = useState(false)
+  // Keyed to the exact launch subject so swapping executables or closing the
+  // dialog programmatically can never leak a previous acknowledgement.
+  const subjectKey = `${subject.runtimeId}:${subject.executablePath}:${subject.commandLine}`
+  const [acknowledgedForKey, setAcknowledgedForKey] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const acknowledged = open && acknowledgedForKey === subjectKey
 
   const handleOpenChange = (next: boolean) => {
     // Reset on close so reopening never inherits a previous acknowledgement —
     // consent is per decision, not per session.
     if (!next) {
-      setAcknowledged(false)
+      setAcknowledgedForKey(null)
       setSubmitting(false)
     }
     onOpenChange(next)
@@ -103,62 +109,56 @@ export function UnsandboxedConsentDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ShieldAlert className="size-4 text-destructive" aria-hidden="true" />
-            {t("title")}
-          </DialogTitle>
-          <DialogDescription>{t("description", { agent: subject.agentName })}</DialogDescription>
-        </DialogHeader>
+      <DialogContent className={DECISION_DIALOG_CONTENT_CLASS}>
+        <DecisionDialogHeader tone="danger" icon={<ShieldAlert />}>
+          <DialogTitle className="text-[15px] leading-snug font-semibold">{t("title")}</DialogTitle>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
+            {t("description", { agent: subject.agentName })}
+          </DialogDescription>
+        </DecisionDialogHeader>
 
-        <ScrollArea className="max-h-56 rounded-md border p-3">
-          <div className="space-y-3 text-sm">
-            <p className="text-muted-foreground">{t("risk")}</p>
+        <DecisionDialogBody>
+          <DecisionCallout tone="danger">{t("risk")}</DecisionCallout>
 
-            <dl className="space-y-2">
-              <div>
-                <dt className="text-xs text-muted-foreground">{t("executableLabel")}</dt>
-                <dd
-                  className="break-all font-mono text-xs"
-                  data-testid="unsandboxed-executable-path"
-                >
-                  {subject.executablePath}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">{t("versionLabel")}</dt>
-                <dd className="font-mono text-xs" data-testid="unsandboxed-version">
-                  {subject.runtimeVersion ?? t("versionUnknown")}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">{t("commandLabel")}</dt>
-                <dd className="break-all font-mono text-xs" data-testid="unsandboxed-command">
-                  {subject.commandLine}
-                </dd>
-              </div>
-            </dl>
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              <DecisionKeyValueRow
+                label={t("executableLabel")}
+                value={subject.executablePath}
+                valueTestId="unsandboxed-executable-path"
+              />
+              <DecisionKeyValueRow
+                label={t("versionLabel")}
+                value={subject.runtimeVersion ?? t("versionUnknown")}
+                valueTestId="unsandboxed-version"
+              />
+              <DecisionKeyValueRow
+                label={t("commandLabel")}
+                value={subject.commandLine}
+                valueTestId="unsandboxed-command"
+              />
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
 
-            <p className="text-muted-foreground">{t("invalidation")}</p>
+          <p className="text-xs text-muted-foreground">{t("invalidation")}</p>
+
+          <div className="flex items-start gap-2.5 rounded-lg bg-muted/70 px-3 py-2.5">
+            <Checkbox
+              id="unsandboxed-acknowledge"
+              checked={acknowledged}
+              className="mt-0.5"
+              onCheckedChange={(value) => setAcknowledgedForKey(value === true ? subjectKey : null)}
+            />
+            <Label
+              htmlFor="unsandboxed-acknowledge"
+              className="cursor-pointer text-xs leading-snug font-normal text-foreground"
+            >
+              {t("acknowledge")}
+            </Label>
           </div>
-        </ScrollArea>
+        </DecisionDialogBody>
 
-        <div className="flex items-start gap-2">
-          <Checkbox
-            id="unsandboxed-acknowledge"
-            checked={acknowledged}
-            onCheckedChange={(value) => setAcknowledged(value === true)}
-          />
-          <Label
-            htmlFor="unsandboxed-acknowledge"
-            className="text-sm leading-snug font-normal text-muted-foreground"
-          >
-            {t("acknowledge")}
-          </Label>
-        </div>
-
-        <DialogFooter>
+        <DecisionDialogFooter>
           <Button variant="outline" onClick={() => handleOpenChange(false)}>
             {t("cancel")}
           </Button>
@@ -171,7 +171,7 @@ export function UnsandboxedConsentDialog({
           >
             {t("confirm")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

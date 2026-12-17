@@ -2,7 +2,7 @@
 
 /**
  * What an unattended run may do without a person, one row per permission
- * class (ADR-0224 A7).
+ * class (ADR-0224).
  *
  * Shared by the two places an unattended run is configured: a Bot
  * installation (`policyGrant.permissionProfile`) and a scheduled task's

@@ -1,9 +1,5 @@
 "use client"
 
-import { ExternalAgentAuthentication } from "./authentication"
-import { TerminalAgentPanel } from "./terminal-agent-panel"
-import { ExternalAgentSessionOperations } from "./session-operations"
-
 /**
  * External Agent Manager
  *
@@ -27,6 +23,9 @@ import { ExternalAgentSessionOperations } from "./session-operations"
  * the analytics hook + health badge are local stubs that no-op gracefully.
  */
 
+import { ExternalAgentAuthentication } from "./authentication"
+import { TerminalAgentPanel } from "./terminal-agent-panel"
+import { ExternalAgentSessionOperations } from "./session-operations"
 import { Spinner } from "@/components/ui/spinner"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"

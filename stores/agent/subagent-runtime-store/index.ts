@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * subagent-runtime-store — Phase 6 of the ClaudeCode 完整化 plan.
+ * subagent-runtime-store — runtime state and templates for sub-agents.
  *
  * Two slices in one Zustand store:
  *

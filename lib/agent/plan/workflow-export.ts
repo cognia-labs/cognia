@@ -1,5 +1,5 @@
 /**
- * `/plan to-workflow`, end to end (WF-24): resolve what the pure compiler
+ * `/plan to-workflow`, end to end: resolve what the pure compiler
  * cannot know, compile, persist, link.
  *
  * `planWorkflowDraft` turns each step into the ordinary node that does the same

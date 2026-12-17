@@ -1,19 +1,15 @@
 "use client"
 
 /**
- * Runtime chip, the one dropdown that answers "what will this turn run as":
- * Cognia's own runtime in the bundled sidecar, one of the configured External
- * Agents (Codex / Claude Code CLI / Gemini CLI / Cursor / any custom command),
- * or a configuration the paired host owns.
+ * Runtime chip — the single dropdown that answers "what will this turn run
+ * as": Cognia's own runtime in the bundled sidecar, one of the configured
+ * External Agents (Codex / Claude Code CLI / Gemini CLI / Cursor / any custom
+ * command), or a configuration owned by the paired host.
  *
- * It used to pick the runtime *kind* only, leaving the actual agent record to a
- * sibling selector parked in the composer's "..." overflow. Choosing "External
- * agent" therefore left the chip reading `External (none selected)`, a state
- * that cannot send a turn, and its only cure lived two clicks deep in a menu
- * nothing pointed at. Every runtime is now a row in one catalog
- * (`lib/ai/agent/runtime-catalog`), and the selection is one
- * `AgentRuntimeRef`, so one click picks the lane AND the target and the chip
- * can only ever name something able to run.
+ * Every runtime is a row in one catalog (`lib/ai/agent/runtime-catalog`) and
+ * the selection is a single `AgentRuntimeRef`, so one click picks both the
+ * lane and the concrete target and the chip always names a runnable runtime
+ * rather than an unresolved kind.
  *
  * Pairs with `<AgentModeSelector>` (Agent Modes, orthogonal to runtime).
  *
@@ -100,16 +96,11 @@ interface Props {
    */
   sessionId?: string
   /**
-   * The row this chip sits on has run out of width — go glyph-only on EVERY
-   * lane, not just the builtin one.
-   *
-   * The glyph-only form used to be decided by the runtime KIND: the builtin
-   * lane never spelled its name, on any screen, because the label had once
-   * cost a crowded status line the room it needed — while an external agent
-   * always kept its name, so a long one still painted over the status cluster
-   * on a narrow pane. Neither rule survives contact with the fold ladder: the
-   * tooltip and the aria-label carry the wording in both states, so a dense
-   * chip gives up the label and keeps the answer.
+   * Compact glyph-only mode for tight composer rows, applied uniformly across
+   * every runtime lane (both built-in and external) based on available width
+   * rather than runtime kind. The tooltip and `aria-label` carry the full
+   * runtime name in both states so long external-agent labels do not overflow
+   * narrow panes while spacious rows still spell out the built-in lane.
    */
   dense?: boolean
   /**
@@ -316,17 +307,14 @@ export function AgentRuntimeSelector({
     // ref write below is what actually switches lanes.
     if (row.ref.kind === "external") {
       selectExternalAgent(row.ref.agentId)
-      // Picking an agent says the next turn runs there, so it has to be able
-      // to. A configured agent that was never connected used to be selectable
-      // with nothing saying the lane could not dispatch, and the first send
-      // reached the manager's adapter map and came back `Agent not found`.
+      // Eagerly connect on selection so the chosen external agent is ready to
+      // dispatch before the next send (an unconnected agent would otherwise
+      // fail on send with `Agent not found`).
       //
-      // Not awaited, because the menu closes now. But the answer is not
-      // dropped either: the report is recorded against the agent, and the one
-      // place that draws those reports is the Manage Agents panel, which is
-      // not where this user is standing. A failure here has to say so here.
-      // `unknown-agent` is the exception, and only because the fallback effect
-      // above is already moving the lane back to the built-in runtime.
+      // Not awaited, because the menu closes immediately. Failures still
+      // surface in a toast here rather than only in the Manage Agents panel;
+      // `unknown-agent` is skipped because the fallback effect above already
+      // moves the lane back to the built-in runtime.
       void ensureExternalAgentReady(row.ref.agentId).then((readiness) => {
         if (readiness.ok || readiness.reason === "unknown-agent") return
         toast.error(tExternal("failure.connect"), { description: readiness.detail })

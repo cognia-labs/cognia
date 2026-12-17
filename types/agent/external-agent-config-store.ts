@@ -71,7 +71,7 @@ export interface ExternalAgentConfigRevisionRow {
 
 /**
  * Cleanup state of a tombstoned configuration's host-owned credentials and
- * private state root (A14, A40).
+ * private state root.
  *
  * - `"deferred"`: admitted runs still hold a lease on this configuration;
  *   credentials and private state stay intact until the last lease exits.

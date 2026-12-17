@@ -90,11 +90,11 @@ export type EditorState = {
   computerUseSettings?: Character["computerUseSettings"]
   /** ADR-0020 remote-target — `"local"` or a sandbox connection id. */
   computerUseTarget: "local" | string
-  /** ADR-0028 Phase 10 — per-character sandbox enablement override. */
+  /** ADR-0028 — per-character sandbox enablement override. */
   sandboxEnabled: boolean
-  /** ADR-0028 Phase 10 — `"inherit"` writes back as `undefined`. */
+  /** ADR-0028 — `"inherit"` writes back as `undefined`. */
   sandboxTier: SandboxShellTier | "inherit"
-  /** ADR-0028 Phase 10 — account UUID from `ProviderVault::accounts[]`. */
+  /** ADR-0028 — account UUID from `ProviderVault::accounts[]`. */
   accountIdOverride: string | "inherit"
   /** ADR-0220 — the default runtime; `undefined` follows the app default. */
   runtime: CharacterRuntimeBinding | undefined

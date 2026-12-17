@@ -21,18 +21,19 @@
  */
 
 import { useTranslations } from "next-intl"
+import { ShieldOffIcon } from "lucide-react"
 import { decidePendingGate } from "@/lib/squads/gates/decide-pending-gate"
 import { usePendingGatesStore, type PendingGate } from "@/stores/agent/pending-gates-store"
 import { ApprovalGateDialog } from "./approval-gate-dialog"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 
 export function GateModalsHost(): React.ReactElement | null {
   const gates = usePendingGatesStore((s) => s.gates)
@@ -74,13 +75,25 @@ function GateModalItem({ gate }: { gate: PendingGate }): React.ReactElement {
   if (gate.status === "interrupted") {
     return (
       <Dialog open>
-        <DialogContent showCloseButton={false} data-testid="stale-gate-card">
-          <DialogHeader>
-            <DialogTitle>{gate.title}</DialogTitle>
-            <DialogDescription>{t("interruptedNotice")}</DialogDescription>
-          </DialogHeader>
-          {gate.body && <p className="text-sm text-muted-foreground">{gate.body}</p>}
-          <DialogFooter>
+        <DialogContent
+          showCloseButton={false}
+          className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+          data-testid="stale-gate-card"
+        >
+          <DecisionDialogHeader tone="neutral" icon={<ShieldOffIcon />}>
+            <DialogTitle className="text-[15px] leading-snug font-semibold">
+              {gate.title}
+            </DialogTitle>
+            <DialogDescription className="text-[12.5px] leading-relaxed">
+              {t("interruptedNotice")}
+            </DialogDescription>
+          </DecisionDialogHeader>
+          {gate.body && (
+            <DecisionDialogBody>
+              <p className="text-sm text-muted-foreground">{gate.body}</p>
+            </DecisionDialogBody>
+          )}
+          <DecisionDialogFooter>
             <Button
               variant="secondary"
               onClick={() => {
@@ -92,7 +105,7 @@ function GateModalItem({ gate }: { gate: PendingGate }): React.ReactElement {
             >
               {t("dismissStale")}
             </Button>
-          </DialogFooter>
+          </DecisionDialogFooter>
         </DialogContent>
       </Dialog>
     )

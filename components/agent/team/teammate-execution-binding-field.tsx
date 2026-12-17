@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Teammate execution-binding field (ADR-0090 Phase 7).
+ * Teammate execution-binding field (ADR-0090).
  *
  * Edits `TeammateConfig.execution` — `inherit | pinned | pool` — with a live
  * delegation-mode preview: the candidate child spec implied by the current

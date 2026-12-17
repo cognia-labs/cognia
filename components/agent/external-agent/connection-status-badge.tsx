@@ -1,12 +1,10 @@
 "use client"
 
 /**
- * ConnectionStatusBadge — shared status pill for external (ACP) agents.
- *
- * Extracted from `selector.tsx` and `manager.tsx`, which each carried an
- * identical copy of the status→variant map. The manager layout renders a
- * leading icon (`withIcon`); the selector layout uses a smaller pill via
- * `className`.
+ * ConnectionStatusBadge — shared status pill for external (ACP) agents,
+ * centralizing the status→variant map for both `selector.tsx` and
+ * `manager.tsx`. The manager layout renders a leading icon (`withIcon`); the
+ * selector layout uses a smaller pill via `className`.
  */
 
 import { Spinner } from "@/components/ui/spinner"
@@ -20,12 +18,10 @@ import type { ExternalAgentConnectionStatus } from "@/types/agent/external-agent
 /**
  * One outlined pill per status, separated by tint rather than by weight.
  *
- * Connected and error used to be the only filled variants, which made a status
- * line carrying either of them the loudest thing on the row. An error pill
- * beside an agent name was reading as an alert about the panel rather than as
- * one field of that agent's state, and the icon it carried was the same size as
- * the agent's own controls. The tints are the ones already used for the same
- * two meanings elsewhere in settings.
+ * Keeping every status outlined prevents connected or error pills from
+ * dominating the row or reading like a panel-level alert instead of one
+ * field of an agent's state. The emerald and destructive tints match the
+ * conventions used for the same meanings elsewhere in settings.
  */
 const STATUS_CONFIG: Record<
   ExternalAgentConnectionStatus,

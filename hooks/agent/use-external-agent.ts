@@ -1,10 +1,5 @@
 "use client"
 
-import {
-  type PersonalEgressContext,
-  personalEgressOptionsSource,
-  bindPersonalEgressOptions,
-} from "@/lib/execution/personal-egress"
 /**
  * useExternalAgent Hook
  *
@@ -12,6 +7,11 @@ import {
  * Provides a simple interface for connecting to, managing, and executing on external agents.
  */
 
+import {
+  type PersonalEgressContext,
+  personalEgressOptionsSource,
+  bindPersonalEgressOptions,
+} from "@/lib/execution/personal-egress"
 import { useState, useCallback, useEffect, useRef } from "react"
 import { loggers } from "@cognia/logging"
 import type {

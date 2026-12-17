@@ -344,7 +344,7 @@ export function PlanComposerDialog({
     } catch (error) {
       // A plan that needs no approval is approved when created, so its
       // sub-workflow steps are pinned then; an unpublished one refuses it
-      // (WF-12). Edit mode only amends plans awaiting approval, which are
+      //. Edit mode only amends plans awaiting approval, which are
       // pinned when approved, so a save never meets this.
       if (error instanceof PlanApprovalBlockedError) {
         const { key, values } = planApprovalBlockedMessage(error)

@@ -14,7 +14,7 @@
  * was pushed there.
  *
  * Renders nothing for an agent that never asked for a runtime environment, so
- * a deployment with the pool off sees no trace of it (Q39) and call sites can
+ * a deployment with the pool off sees no trace of it and call sites can
  * mount it unconditionally.
  */
 

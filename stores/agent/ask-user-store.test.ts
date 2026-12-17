@@ -69,6 +69,17 @@ describe("useAskUserStore", () => {
     ).not.toThrow()
     expect(useAskUserStore.getState().active).toBeNull()
   })
+
+  it("ref-counts claimDock per session and cleans up on release", () => {
+    const releaseA = useAskUserStore.getState().claimDock("s1")
+    const releaseB = useAskUserStore.getState().claimDock("s1")
+    expect(useAskUserStore.getState().dockedSessions.s1).toBe(2)
+    releaseA()
+    releaseA() // idempotent
+    expect(useAskUserStore.getState().dockedSessions.s1).toBe(1)
+    releaseB()
+    expect(useAskUserStore.getState().dockedSessions.s1).toBeUndefined()
+  })
 })
 
 describe("runAskUser", () => {

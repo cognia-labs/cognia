@@ -14,32 +14,27 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import {
-  ShieldAlert,
-  ShieldCheck,
-  AlertTriangle,
-  CheckCircle,
-  MessageCircleQuestion,
-  Timer,
-  XCircle,
-} from "lucide-react"
+import { ShieldAlert, ShieldCheck, AlertTriangle, MessageCircleQuestion, Timer } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { CodeBlock } from "@/components/ai-elements/code-block"
 import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionPill,
+  DecisionSurfaceBox,
+  type DecisionTone,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import type { AcpPermissionOption } from "@/types/agent/external-agent"
 
 /** One interactive question shared by Codex and OpenCode agent requests. */
@@ -88,16 +83,14 @@ interface ToolApprovalDialogProps {
 /** RadioGroup sentinel for the free-form "other" choice. */
 const OTHER_SENTINEL = "__other__"
 
-const riskConfig = {
-  low: { icon: ShieldCheck, color: "text-green-600", bgColor: "bg-green-100", labelKey: "riskLow" },
-  medium: {
-    icon: AlertTriangle,
-    color: "text-yellow-600",
-    bgColor: "bg-yellow-100",
-    labelKey: "riskMedium",
-  },
-  high: { icon: ShieldAlert, color: "text-red-600", bgColor: "bg-red-100", labelKey: "riskHigh" },
-} as const
+const riskConfig: Record<
+  ToolApprovalRequest["riskLevel"],
+  { icon: typeof ShieldCheck; tone: DecisionTone; labelKey: "riskLow" | "riskMedium" | "riskHigh" }
+> = {
+  low: { icon: ShieldCheck, tone: "success", labelKey: "riskLow" },
+  medium: { icon: AlertTriangle, tone: "warning", labelKey: "riskMedium" },
+  high: { icon: ShieldAlert, tone: "danger", labelKey: "riskHigh" },
+}
 
 export function ToolApprovalDialog({
   request,
@@ -201,24 +194,33 @@ export function ToolApprovalDialog({
   if (isQuestionMode) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-[500px]" data-testid="user-input-dialog">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <MessageCircleQuestion className="h-5 w-5" />
+        <DialogContent
+          className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-lg")}
+          data-testid="user-input-dialog"
+        >
+          <DecisionDialogHeader
+            tone="info"
+            icon={<MessageCircleQuestion />}
+            badge={
+              typeof request.userInput?.autoResolutionMs === "number" ? (
+                <DecisionPill tone="warning" data-testid="user-input-auto-resolve">
+                  <Timer className="size-3" aria-hidden="true" />
+                  {tUserInput("autoResolveIn", {
+                    seconds: Math.ceil(request.userInput.autoResolutionMs / 1000),
+                  })}
+                </DecisionPill>
+              ) : null
+            }
+          >
+            <DialogTitle className="text-[15px] leading-snug font-semibold">
               {tUserInput("title")}
             </DialogTitle>
-            <DialogDescription>{tUserInput("description")}</DialogDescription>
-          </DialogHeader>
+            <DialogDescription className="text-[12.5px] leading-relaxed">
+              {tUserInput("description")}
+            </DialogDescription>
+          </DecisionDialogHeader>
 
-          <div className="space-y-5 py-2">
-            {typeof request.userInput?.autoResolutionMs === "number" && (
-              <Badge variant="secondary" className="gap-1" data-testid="user-input-auto-resolve">
-                <Timer className="h-3 w-3" />
-                {tUserInput("autoResolveIn", {
-                  seconds: Math.ceil(request.userInput.autoResolutionMs / 1000),
-                })}
-              </Badge>
-            )}
+          <DecisionDialogBody className="space-y-4">
             {questions.map((question) => {
               const key = answerKey(question.id)
               const hasOptions = !!question.options && question.options.length > 0
@@ -230,17 +232,23 @@ export function ToolApprovalDialog({
               return (
                 <div key={question.id} className="space-y-2" data-testid="user-input-question">
                   {question.header && (
-                    <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                       {question.header}
                     </p>
                   )}
                   <p className="text-sm font-medium">{question.question}</p>
                   {hasOptions && question.multiple && (
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       {question.options!.map((option) => {
                         const checked = selectedMultiple.includes(option.label)
                         return (
-                          <div key={option.label} className="flex items-start gap-2">
+                          <div
+                            key={option.label}
+                            className={cn(
+                              "flex items-start gap-2.5 rounded-lg bg-muted/70 px-3 py-2 transition-colors",
+                              checked && "bg-popover ring-1 ring-foreground/25"
+                            )}
+                          >
                             <Checkbox
                               checked={checked}
                               id={`${key}:${option.label}`}
@@ -256,8 +264,11 @@ export function ToolApprovalDialog({
                                 }))
                               }
                             />
-                            <Label htmlFor={`${key}:${option.label}`} className="font-normal">
-                              <span>{option.label}</span>
+                            <Label
+                              htmlFor={`${key}:${option.label}`}
+                              className="flex-1 cursor-pointer flex-col items-start gap-0.5 font-normal"
+                            >
+                              <span className="font-medium">{option.label}</span>
                               {option.description && (
                                 <span className="block text-xs text-muted-foreground">
                                   {option.description}
@@ -271,30 +282,48 @@ export function ToolApprovalDialog({
                   )}
                   {hasOptions && !question.multiple && (
                     <RadioGroup
+                      className="gap-1.5"
                       value={selected}
                       onValueChange={(value) =>
                         setSelectedAnswers((prev) => ({ ...prev, [key]: value }))
                       }
                     >
-                      {question.options!.map((option) => (
-                        <div key={option.label} className="flex items-start gap-2">
-                          <RadioGroupItem
-                            value={option.label}
-                            id={`${key}:${option.label}`}
-                            className="mt-0.5"
-                          />
-                          <Label htmlFor={`${key}:${option.label}`} className="font-normal">
-                            <span>{option.label}</span>
-                            {option.description && (
-                              <span className="block text-xs text-muted-foreground">
-                                {option.description}
-                              </span>
+                      {question.options!.map((option) => {
+                        const active = selected === option.label
+                        return (
+                          <div
+                            key={option.label}
+                            className={cn(
+                              "flex items-start gap-2.5 rounded-lg bg-muted/70 px-3 py-2 transition-colors",
+                              active && "bg-popover ring-1 ring-foreground/25"
                             )}
-                          </Label>
-                        </div>
-                      ))}
+                          >
+                            <RadioGroupItem
+                              value={option.label}
+                              id={`${key}:${option.label}`}
+                              className="mt-0.5"
+                            />
+                            <Label
+                              htmlFor={`${key}:${option.label}`}
+                              className="flex-1 cursor-pointer flex-col items-start gap-0.5 font-normal"
+                            >
+                              <span className="font-medium">{option.label}</span>
+                              {option.description && (
+                                <span className="block text-xs text-muted-foreground">
+                                  {option.description}
+                                </span>
+                              )}
+                            </Label>
+                          </div>
+                        )
+                      })}
                       {question.isOther && (
-                        <div className="flex items-start gap-2">
+                        <div
+                          className={cn(
+                            "flex items-start gap-2.5 rounded-lg bg-muted/70 px-3 py-2 transition-colors",
+                            selected === OTHER_SENTINEL && "bg-popover ring-1 ring-foreground/25"
+                          )}
+                        >
                           <RadioGroupItem
                             value={OTHER_SENTINEL}
                             id={`${key}:${OTHER_SENTINEL}`}
@@ -302,7 +331,7 @@ export function ToolApprovalDialog({
                           />
                           <Label
                             htmlFor={`${key}:${OTHER_SENTINEL}`}
-                            className="font-normal text-muted-foreground"
+                            className="flex-1 cursor-pointer font-normal text-muted-foreground"
                           >
                             {tUserInput("other")}
                           </Label>
@@ -324,11 +353,10 @@ export function ToolApprovalDialog({
                 </div>
               )
             })}
-          </div>
+          </DecisionDialogBody>
 
-          <DialogFooter>
-            <Button variant="outline" onClick={handleDeny} disabled={submitting}>
-              <XCircle className="h-4 w-4 mr-2" />
+          <DecisionDialogFooter>
+            <Button variant="ghost" onClick={handleDeny} disabled={submitting}>
               {tUserInput("skip")}
             </Button>
             <Button
@@ -336,10 +364,9 @@ export function ToolApprovalDialog({
               disabled={submitting || !answeredAll}
               data-testid="user-input-submit"
             >
-              <CheckCircle className="h-4 w-4 mr-2" />
               {tUserInput("submit")}
             </Button>
-          </DialogFooter>
+          </DecisionDialogFooter>
         </DialogContent>
       </Dialog>
     )
@@ -347,99 +374,92 @@ export function ToolApprovalDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[500px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ShieldAlert className="h-5 w-5" />
+      <DialogContent className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-lg")}>
+        <DecisionDialogHeader
+          tone={risk.tone}
+          icon={<RiskIcon />}
+          badge={
+            <DecisionPill tone={risk.tone}>
+              <RiskIcon className="size-3" aria-hidden="true" />
+              {t(risk.labelKey)}
+            </DecisionPill>
+          }
+          meta={<DecisionPill mono>{request.toolName}</DecisionPill>}
+        >
+          <DialogTitle className="text-[15px] leading-snug font-semibold">
             {t("approvalRequired")}
           </DialogTitle>
-          <DialogDescription>{t("approvalDescription")}</DialogDescription>
-        </DialogHeader>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
+            {request.toolDescription || t("approvalDescription")}
+          </DialogDescription>
+        </DecisionDialogHeader>
 
-        <div className="space-y-4 py-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">{request.toolName}</span>
-              <Badge variant="outline" className={`${risk.color} ${risk.bgColor} border-0`}>
-                <RiskIcon className="h-3 w-3 mr-1" />
-                {t(risk.labelKey)}
-              </Badge>
-            </div>
-            {request.toolDescription && (
-              <p className="text-sm text-muted-foreground">{request.toolDescription}</p>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <h4 className="text-sm font-medium">{t("parameters")}</h4>
-            <div className="rounded-md bg-muted/50">
+        <DecisionDialogBody>
+          <DecisionSurfaceBox label={t("parameters")}>
+            <div className="p-2">
               <CodeBlock
                 code={JSON.stringify(request.args, null, 2)}
                 language="json"
                 themes={CHAT_CODE_BLOCK_THEMES}
               />
             </div>
-          </div>
+          </DecisionSurfaceBox>
 
           {request.requiresHumanApproval && (
-            <p className="text-sm text-muted-foreground">{t("humanApprovalRequired")}</p>
+            <DecisionCallout tone="warning">{t("humanApprovalRequired")}</DecisionCallout>
           )}
           {request.riskLevel === "low" && !request.requiresHumanApproval && (
-            <div className="flex items-center space-x-2">
+            <label
+              htmlFor="always-allow"
+              className="flex cursor-pointer items-center gap-2 rounded-lg bg-muted/70 px-3 py-2 text-xs text-muted-foreground"
+            >
               <Checkbox
                 id="always-allow"
                 checked={alwaysAllow}
                 onCheckedChange={(checked) => setAlwaysAllow(checked === true)}
               />
-              <label
-                htmlFor="always-allow"
-                className="text-sm text-muted-foreground cursor-pointer"
-              >
-                {t("alwaysAllowTool")}
-              </label>
-            </div>
+              <span>{t("alwaysAllowTool")}</span>
+            </label>
           )}
-        </div>
+        </DecisionDialogBody>
 
-        <DialogFooter className="flex-col gap-2 sm:flex-row sm:gap-0">
-          {hasAcpOptions ? (
-            <>
-              <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-                {acpOptions!.map((option) => (
-                  <Button
-                    key={option.optionId}
-                    variant={option.isDefault ? "default" : "outline"}
-                    onClick={() => handleOptionSelect(option.optionId)}
-                    title={option.description}
-                    disabled={submitting}
-                  >
-                    {option.name}
-                  </Button>
-                ))}
-              </div>
-              <Button
-                variant="ghost"
-                onClick={handleDeny}
-                className="sm:ml-auto"
-                disabled={submitting}
-              >
-                <XCircle className="h-4 w-4 mr-2" />
+        <DecisionDialogFooter
+          leading={
+            hasAcpOptions ? (
+              <Button variant="ghost" size="sm" onClick={handleDeny} disabled={submitting}>
                 {t("cancel")}
               </Button>
-            </>
+            ) : undefined
+          }
+        >
+          {hasAcpOptions ? (
+            acpOptions!.map((option) => (
+              <Button
+                key={option.optionId}
+                variant={option.isDefault ? "default" : "outline"}
+                onClick={() => handleOptionSelect(option.optionId)}
+                title={option.description}
+                disabled={submitting}
+              >
+                {option.name}
+              </Button>
+            ))
           ) : (
             <>
-              <Button variant="outline" onClick={handleDeny} disabled={submitting}>
-                <XCircle className="h-4 w-4 mr-2" />
+              <Button
+                variant="outline"
+                className="text-destructive hover:text-destructive"
+                onClick={handleDeny}
+                disabled={submitting}
+              >
                 {t("deny")}
               </Button>
               <Button onClick={handleApprove} disabled={submitting}>
-                <CheckCircle className="h-4 w-4 mr-2" />
                 {t("approve")}
               </Button>
             </>
           )}
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

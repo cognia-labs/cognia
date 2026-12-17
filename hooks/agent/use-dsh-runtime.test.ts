@@ -335,7 +335,7 @@ describe("useDshRuntime", () => {
       live: {
         exists: true,
         channelId: "dsh-v2",
-        upstreamVersion: "0.2.1-rc.2",
+        upstreamVersion: "0.3.0-rc.2",
         manifestValid: true,
         dependenciesReady: true,
         hasDurableData: true,

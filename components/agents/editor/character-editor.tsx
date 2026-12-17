@@ -51,7 +51,7 @@ import {
   TTS_PROVIDERS,
   type SelectableTTSProvider,
 } from "@cognia/tts/types"
-// ADR-0020 W2 — Computer Use sub-settings UI reads the live native-tool
+// ADR-0020 — Computer Use sub-settings UI reads the live native-tool
 // registry so allowedToolIds is a real picker (one checkbox per
 // registered tool) instead of a free-form text field. `listEntries`
 // returns the same shape `applyComputerUseTools` filters against.
@@ -1284,7 +1284,7 @@ async function settleManagedCharacterTargets(
   return saved
 }
 
-// ADR-0020 W2 — per-character Computer Use sub-settings.
+// ADR-0020 — per-character Computer Use sub-settings.
 //
 // Only rendered when `enableComputerUse === true`. Surfaces three knobs
 // that were declared in v40 but had no UI consumer pre-W2:

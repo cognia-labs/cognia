@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Reactive read of the open `AgentPlan` for a chat session (ADR-0045 P5).
+ * Reactive read of the open `AgentPlan` for a chat session (ADR-0045).
  *
  * Backed by `dexie-react-hooks:useLiveQuery`, so the approval card / tracker
  * panel re-render automatically as the plan runtime mutates the row

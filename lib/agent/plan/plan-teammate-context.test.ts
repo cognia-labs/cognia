@@ -29,6 +29,28 @@ describe("createPlanTeammateRunContext", () => {
     })
     expect(ctx.personalExecutionRunId).toBe("execution:plan:p")
   })
+  it("binds a plan of an SSH workspace conversation to its folder, dropping local roots", () => {
+    const binding = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+    const ctx = createPlanTeammateRunContext({
+      runId: "r1",
+      team: team({
+        config: {
+          workingDir: "/local/repo",
+          repositories: [{ id: "primary", role: "primary", path: "/local/repo", writable: true }],
+        } as AgentTeam["config"],
+      }),
+      teammates: [teammate()],
+      remoteWorkspace: binding,
+    })
+    expect(ctx.remoteWorkspace).toEqual({ binding })
+    expect(ctx.team.config.workingDir).toBeUndefined()
+    expect(ctx.team.config.repositories).toBeUndefined()
+    // A local plan keeps its team as it is.
+    expect(
+      createPlanTeammateRunContext({ runId: "r1", team: team(), teammates: [teammate()] })
+        .remoteWorkspace
+    ).toBeUndefined()
+  })
   it("builds a TeamRunContext whose pool claims a seeded teammate", () => {
     const tm = teammate({ id: "tm1" })
     const ctx = createPlanTeammateRunContext({ runId: "r1", team: team(), teammates: [tm] })

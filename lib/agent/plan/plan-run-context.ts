@@ -1,6 +1,6 @@
 /**
  * Per-run shared state consulted by the `action.plan.step.dispatch` executor.
- * (ADR-0045 P2)
+ * (ADR-0045)
  *
  * Lifecycle mirrors `lib/squads/team-run-context.ts`: `runPlan`
  * `register`s before calling `runWorkflow` and `unregister`s in a `finally`.

@@ -187,7 +187,7 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
     await run(async () => {
       // Validate host prerequisites (Node major, platform, native toolchain)
       // BEFORE calling `dsh_runtime_install` so incompatible hosts fail fast
-      // without downloading node_modules or stranding a staging tree (A04).
+      // without downloading node_modules or stranding a staging tree.
       const preFacts = current?.facts ?? (await agentInvoke<DshHostFacts>("dsh_runtime_facts", {}))
       const baseline = buildDshChannelManifest({
         lockfileDigest: "0".repeat(64),

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Inline plan approval card (ADR-0045 P5). A controlled component: it renders
+ * Inline plan approval card (ADR-0045). A controlled component: it renders
  * an awaiting-approval `AgentPlan` and surfaces the Claude-Code-style approval
  * decisions as callbacks; the host wires them to the plan runtime (and, for
  * refine, an LlmClient). Mirrors the team `PlanApprovalPanel`.

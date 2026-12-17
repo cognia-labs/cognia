@@ -2,7 +2,7 @@
  * Adapt a plan run into the minimal `TeamRunContext` that `dispatchTeammate`
  * needs — without standing up the full team lifecycle (`runTeamLifecycle`).
  *
- * A plan `teammate_dispatch` step (ADR-0045 P3) reuses the team subsystem's
+ * A plan `teammate_dispatch` step (ADR-0045) reuses the team subsystem's
  * `dispatchTeammate` primitive (claim a teammate, run one turn, validate). But
  * a plan run carries only a lean `PlanRunContext` — it has no teammate pool /
  * budget / notifier. This factory builds a ONE-SHOT `TeamRunContext` from a
@@ -19,6 +19,7 @@
  */
 
 import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import { createConcurrencyController } from "@/lib/workflow/runtime/concurrency-controller"
 import { createModelPreferenceController } from "@/lib/workflow/runtime/model-preference-controller"
 import { cheapModelHintFromSettings } from "@/lib/ai/routing/cheap-model-hint"
@@ -41,6 +42,13 @@ export interface CreatePlanTeammateRunContextInput {
   team: AgentTeam
   /** Teammates eligible for this dispatch (the whole team or a single member). */
   teammates: AgentTeammate[]
+  /**
+   * The lightweight SSH workspace the plan's conversation works in (ADR-0082
+   * D1.2). The teammate's session is bound to that folder and has no local
+   * tools; the team's repositories and `workingDir`, which name folders on
+   * this desktop, are not used.
+   */
+  remoteWorkspace?: SessionSshWorkspaceBinding
 }
 
 /**
@@ -50,7 +58,17 @@ export interface CreatePlanTeammateRunContextInput {
 export function createPlanTeammateRunContext(
   input: CreatePlanTeammateRunContextInput
 ): TeamRunContext {
-  const { runId, team, teammates } = input
+  const { runId, teammates } = input
+  const team: AgentTeam = input.remoteWorkspace
+    ? (() => {
+        const {
+          repositories: _repositories,
+          workingDir: _workingDir,
+          ...config
+        } = input.team.config
+        return { ...input.team, config }
+      })()
+    : input.team
 
   const concurrency = createConcurrencyController(team.config?.maxConcurrentTeammates ?? 5)
   const modelPref = createModelPreferenceController({
@@ -84,5 +102,6 @@ export function createPlanTeammateRunContext(
     resolvedCapabilities: new Map(),
     // Lazily populated by resolveTeammateExternalAgent for external-backed teammates.
     externalAgentInstances: new Map(),
+    ...(input.remoteWorkspace ? { remoteWorkspace: { binding: input.remoteWorkspace } } : {}),
   }
 }

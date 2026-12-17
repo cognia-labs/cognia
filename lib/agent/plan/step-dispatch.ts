@@ -1,5 +1,5 @@
 /**
- * Per-kind execution for one `PlanStep` in the orchestrated path (ADR-0045 P2).
+ * Per-kind execution for one `PlanStep` in the orchestrated path (ADR-0045).
  *
  * `dispatchPlanStepNode` is the body of the `action.plan.step.dispatch` node
  * executor, isolated here so it's unit-testable without the workflow
@@ -516,14 +516,9 @@ async function runStepWork(
       if (teammates.length === 0) {
         throw nonRetryable(`teammate_dispatch: team '${teamId}' has no resolvable teammates`)
       }
-      // A Squad member works in a local worktree, never in a remote folder
-      // (`startSquadRun` refuses a Squad for such a conversation the same way):
-      // a plan of a conversation in one does not dispatch a teammate here.
-      if (await planRemoteWorkspace(runCtx)) {
-        const { getRuntimeTranslator } = await import("@/lib/i18n/runtime-translator")
-        const t = await getRuntimeTranslator("terminal.sshWorkspace.children")
-        throw nonRetryable(t("planTeammateRefused"))
-      }
+      // A plan of a conversation in a lightweight SSH workspace dispatches its
+      // teammate in that folder, as its other steps run there.
+      const remoteWorkspace = await planRemoteWorkspace(runCtx)
       const [{ createPlanTeammateRunContext }, { dispatchTeammate }] = await Promise.all([
         import("./plan-teammate-context"),
         import("@/lib/squads/teammate/dispatch-teammate"),
@@ -533,6 +528,7 @@ async function runStepWork(
         team,
         teammates,
         personalExecutionRunId: `execution:plan:${runCtx.plan.id}`,
+        ...(remoteWorkspace ? { remoteWorkspace } : {}),
       })
       const result = await dispatchTeammate(teamCtx, {
         taskId: step.id,

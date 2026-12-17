@@ -41,7 +41,7 @@ import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-st
 
 export interface HostExternalAgentConfigsState {
   configs: ExternalAgentConfigRecord[]
-  /** Tombstoned configurations waiting on draining runs or retryable cleanup (A14, A40). */
+  /** Tombstoned configurations waiting on draining runs or retryable cleanup. */
   pendingCleanups: ExternalAgentConfigRecord[]
   loading: boolean
   /** True after a successful list read for the current host. */
@@ -62,14 +62,14 @@ export interface HostExternalAgentConfigsState {
     patch: Partial<StoredExternalAgentConfig>
   ) => Promise<boolean>
   /**
-   * Delete a configuration compare-and-swapped on `record.revision` (A14, A40).
+   * Delete a configuration compare-and-swapped on `record.revision`.
    * Defaults to `activeRuns: "cancel"` so confirmation matches ending active sessions.
    */
   remove: (
     record: ExternalAgentConfigRecord,
     options?: Pick<RemoteHostConfigDeleteOptions, "activeRuns">
   ) => Promise<boolean>
-  /** Retry deferred/failed cleanup for a tombstoned configuration (A14). */
+  /** Retry deferred/failed cleanup for a tombstoned configuration. */
   retryCleanup: (
     record: ExternalAgentConfigRecord,
     options?: Pick<RemoteHostConfigDeleteOptions, "activeRuns">

@@ -133,7 +133,7 @@ function projectSubagentTemplate(tpl: SubAgentTemplate): {
   if (tpl.config.provider) def.provider = tpl.config.provider
   if (tpl.config.maxSteps !== undefined) def.maxTurns = tpl.config.maxSteps
   if (tpl.config.contextPolicy) def.contextPolicy = { ...tpl.config.contextPolicy }
-  // External-CLI backing (A2): route this subagent to an external agent when the
+  // External-CLI backing: route this subagent to an external agent when the
   // template names a preset, so the dispatching model runs it on Claude Code /
   // Codex / … instead of the built-in executor.
   if (tpl.config.externalPresetId) {
@@ -162,7 +162,7 @@ function projectSubagentTemplate(tpl: SubAgentTemplate): {
  *   into every direct-chat turn.
  */
 /**
- * ADR-0090 Phase 7 (delegation-mode): a NATIVE (SDK Task) subagent runs
+ * ADR-0090 (delegation-mode): a NATIVE (SDK Task) subagent runs
  * inside the parent's process and inherits its route/provider/credential —
  * only a frozen model role may differ. A def that pins a DIFFERENT provider
  * or an external backing therefore may NOT ride the native agents map: the
@@ -311,7 +311,7 @@ export function resolveDispatchableSubagents(): Array<{ id: string; def: PluginS
           : {}),
         ...(tpl.config.maxSteps !== undefined ? { maxTurns: tpl.config.maxSteps } : {}),
         ...(tpl.config.contextPolicy ? { contextPolicy: { ...tpl.config.contextPolicy } } : {}),
-        // External-CLI backing (A2): a template naming a preset dispatches to
+        // External-CLI backing: a template naming a preset dispatches to
         // that external agent, with its declared MCP servers forwarded into the
         // ACP session. Without these two, `dispatch_agent` would silently route
         // the template to the built-in executor instead.

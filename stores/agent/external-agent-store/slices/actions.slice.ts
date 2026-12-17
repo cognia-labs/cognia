@@ -1,3 +1,12 @@
+/**
+ * Zustand actions slice (`createExternalAgentActionsSlice`) for the external
+ * agent store.
+ *
+ * Covers external-agent configuration CRUD, connection status, delegation
+ * rules, bulk import/reset, and native spawned-agent and ACP terminal
+ * lifecycle operations.
+ */
+
 import {
   normalizeAgentModelRoleOverrides,
   validateExternalAgentSandboxPolicy,

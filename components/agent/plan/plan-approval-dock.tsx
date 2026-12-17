@@ -309,7 +309,7 @@ export function PlanApprovalDock({
     } catch (error) {
       if (error instanceof PlanApprovalBlockedError) {
         // Approval refused before anything changed: a sub-workflow step's
-        // workflow is not published (WF-12). The plan stays where it was and
+        // workflow is not published. The plan stays where it was and
         // the dock stays up; say which step and what to do.
         const { key, values } = planApprovalBlockedMessage(error)
         toast.error(t(`approvalBlocked.${key}`, values))
