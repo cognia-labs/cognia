@@ -681,3 +681,31 @@ it("A04: concurrent create clicks file exactly one issue and ignore the duplicat
   const kinds = [first.kind, second.kind].sort()
   expect(kinds).toEqual(["created", "ignored"])
 })
+
+it("passes editTargetMessageId on live issue: moves and cleans superseded bindings, without touching issue-run-choice:", async () => {
+  const project = await createIssueProject({ projectId: "w1", key: "INP", name: "InPlace" })
+  const issue = await createIssue({
+    projectId: "w1",
+    issueProjectId: project.id,
+    title: "Update in place",
+    createdBy: { kind: "human" },
+  })
+  const enqueued: Array<{ editTargetMessageId?: string }> = []
+  const { deps } = harness({
+    push: {
+      enqueue: async (req: { request: { editTargetMessageId?: string } }) => {
+        enqueued.push({ editTargetMessageId: req.request.editTargetMessageId })
+      },
+    },
+  })
+  const b = binding({ action: "move", issueId: issue.id, to: "done" })
+  b.surfaceId = `issue:${issue.id}:old1`
+  await getDb().connectorCallbackBindings.put(b)
+  const out = await handleIssueActionCallback(
+    { binding: b, adapterId: "lark-1", originatingMessageId: "om_live_issue_1" },
+    deps
+  )
+  expect(out.kind).toBe("moved")
+  expect(enqueued[0]?.editTargetMessageId).toBe("om_live_issue_1")
+  expect(await getDb().connectorCallbackBindings.get(b.id)).toBeUndefined()
+})

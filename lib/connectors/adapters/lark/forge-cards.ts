@@ -1000,6 +1000,8 @@ export async function renderStackDeliveryCard(
         },
       ],
     })
+  } else if (state === "revision_changed") {
+    elements.push(larkNote("请在桌面端交付中心核对最新提交 Diff 后重新批准合并。"))
   }
 
   if (workbenchHref) {

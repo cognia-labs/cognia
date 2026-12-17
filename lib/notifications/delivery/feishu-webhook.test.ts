@@ -190,6 +190,24 @@ describe("buildFeishuWebhookBody", () => {
     expect(JSON.stringify(tileRows)).toContain("504 Gateway Timeout")
   })
 
+  it("ignores whitespace-only fullwidth-colon lines and merges >8 fact overflow into clippedNote", () => {
+    const manyFacts: NotificationRenderedPayload = {
+      ...payload,
+      body: [
+        "状态：   ",
+        ...Array.from({ length: 10 }, (_, i) => `指标${i + 1}：val-${i + 1}`),
+      ].join("\n"),
+      clippedFactCount: 2,
+    }
+    const body = buildFeishuWebhookBody({ payload: manyFacts })
+    const card = body.card as { body: { elements: Array<Record<string, unknown>> } }
+    const serialized = JSON.stringify(card)
+    expect(serialized).not.toContain("**  **")
+    expect(serialized).not.toContain("****")
+    const footer = card.body.elements.at(-1) as { content?: string }
+    expect(footer.content).toContain("+4 more")
+  })
+
   it("stamps timestamp + sign when provided", () => {
     const body = buildFeishuWebhookBody({ payload, timestampSec: "100", sign: "SIG" })
     expect(body.timestamp).toBe("100")

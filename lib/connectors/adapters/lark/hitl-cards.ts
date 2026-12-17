@@ -376,7 +376,7 @@ export async function renderWorkflowApprovalCard(
   if (str(dm.workflowDescription).trim()) {
     descLines.push(str(dm.workflowDescription).trim())
   }
-  if (!dm.workflowDescription && !dm.requestText && rawSummary) {
+  if (!dm.workflowDescription && rawSummary) {
     for (const rawLine of rawSummary.split(/\r?\n/)) {
       const line = rawLine.trim()
       if (!line) continue
@@ -390,7 +390,7 @@ export async function renderWorkflowApprovalCard(
       }
       const reqMatch = /^触发消息(?:\s*\/\s*Request)?[:：]\s*(.+)$/i.exec(line)
       if (reqMatch?.[1]) {
-        requestText = reqMatch[1].trim()
+        if (!requestText) requestText = reqMatch[1].trim()
         continue
       }
       descLines.push(chineseHalf(line))

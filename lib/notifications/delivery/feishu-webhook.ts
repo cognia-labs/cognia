@@ -167,8 +167,9 @@ export function buildFeishuWebhookBody(input: {
   const factPairs: Array<{ label: string; value: string }> = []
   for (const line of bodyLines) {
     const m = FACT_LINE_RE.exec(line)
-    if (m && !/^https?$/i.test(m[1]!.trim()) && m[2]!.trim().length <= 120) {
-      factPairs.push({ label: m[1]!.trim(), value: m[2]!.trim() })
+    const val = m?.[2]?.trim() ?? ""
+    if (m && val.length > 0 && val.length <= 120 && !/^https?$/i.test(m[1]!.trim())) {
+      factPairs.push({ label: m[1]!.trim(), value: val })
     } else {
       proseLines.push(line)
     }

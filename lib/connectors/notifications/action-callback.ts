@@ -28,6 +28,8 @@ export interface NotificationActionCallbackInput {
   formPayload?: Record<string, unknown>
   /** Optional hook notified when a structured notification card settles cleanly. */
   onSettled?: (outcome: NotificationActionCallbackOutcome) => void | Promise<void>
+  /** Optional hook notified when a structured notification command fails terminally. */
+  onFailed?: (outcome: NotificationActionCallbackOutcome) => void | Promise<void>
 }
 
 export interface NotificationActionCallbackOutcome {
@@ -76,6 +78,8 @@ export async function handleNotificationActionCallback(
   const result = await applyNotificationActionCallback(input)
   if (result.applied && input.onSettled) {
     await input.onSettled(result)
+  } else if (!result.applied && result.cardKind && input.onFailed) {
+    await input.onFailed(result)
   }
   return result.applied
 }
@@ -124,7 +128,11 @@ export async function applyNotificationActionCallback(
         ...(outcome.error ? { error: outcome.error } : {}),
       },
     }).catch(() => undefined)
-    return { applied: false }
+    return {
+      applied: false,
+      ...(cardKind ? { cardKind } : {}),
+      actionId: payload.actionId,
+    }
   }
   return {
     applied: true,

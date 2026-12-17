@@ -5162,6 +5162,19 @@ export class ConnectorBus {
               }
             }
           },
+          onFailed: async (outcome) => {
+            if (outcome.cardKind === "stack_delivery_approval") {
+              await getDb()
+                .connectorCallbackBindings.where("adapterId")
+                .equals(event.adapterId)
+                .filter((row) => row.surfaceId === resolvedBinding.surfaceId)
+                .modify({ consumedAt: Date.now() })
+                .catch(() => undefined)
+              if (event.originatingMessageId) {
+                await settleCallbackCard("failed")
+              }
+            }
+          },
         })
       } catch (err) {
         decide({ status: "failed" })

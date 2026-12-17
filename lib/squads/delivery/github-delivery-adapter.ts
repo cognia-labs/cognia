@@ -34,6 +34,7 @@ interface PendingStackNotificationHold {
 }
 
 const pendingStackNotificationHolds = new Map<string, PendingStackNotificationHold>()
+const activeStackNotificationResponders = new Set<string>()
 let stackNotificationCommandInstalled = false
 
 function sanitizeStackError(raw: string | undefined): string | undefined {
@@ -66,6 +67,9 @@ export function installStackDeliveryNotificationActions(): () => void {
     ) {
       return false
     }
+    if (activeStackNotificationResponders.has(runId)) {
+      return { ok: false, reason: "already-handled" }
+    }
     const db = getDb()
     const run = await db.agentTeamRuns.get(runId).catch(() => undefined)
     if (
@@ -77,29 +81,62 @@ export function installStackDeliveryNotificationActions(): () => void {
       pendingStackNotificationHolds.delete(runId)
       return { ok: false, reason: "already-handled" }
     }
-    const held = pendingStackNotificationHolds.get(runId)
-    pendingStackNotificationHolds.delete(runId)
-    const team = held?.team
-      ? await currentTeam(held.team)
-      : ((await db.agentTeams.get(teamId).catch(() => undefined)) as AgentTeam | undefined)
-    if (!team) {
-      return { ok: false, reason: "gone" }
-    }
-    if (decision === "approve") {
-      await approveAndPublishGithubStack(team, runId)
+    activeStackNotificationResponders.add(runId)
+    try {
+      const held = pendingStackNotificationHolds.get(runId)
+      pendingStackNotificationHolds.delete(runId)
+      const team = held?.team
+        ? await currentTeam(held.team)
+        : ((await db.agentTeams.get(teamId).catch(() => undefined)) as AgentTeam | undefined)
+      if (!team) {
+        return { ok: false, reason: "gone" }
+      }
+      if (decision === "approve") {
+        await approveAndPublishGithubStack(team, runId)
+        return true
+      }
+      let targets = held?.targets
+      if (!targets) {
+        targets = await reconstructStackTargets(team)
+      }
+      await declineGithubStackPublish(team, runId, targets, {}, { skipNotification: true })
       return true
+    } finally {
+      activeStackNotificationResponders.delete(runId)
     }
-    let targets = held?.targets
-    if (!targets) {
-      const { unknownGithubTarget } = await import("@/lib/policy/action-review/outbound-targets")
-      targets = [unknownGithubTarget()]
-    }
-    await declineGithubStackPublish(team, runId, targets, {}, { skipNotification: true })
-    return true
   })
   return () => {
     stackNotificationCommandInstalled = false
     dispose()
+  }
+}
+
+async function reconstructStackTargets(team: AgentTeam): Promise<OutboundTarget[]> {
+  const { repositoryOnHost, unknownGithubTarget } =
+    await import("@/lib/policy/action-review/outbound-targets")
+  const bindings =
+    team.config.repositories && team.config.repositories.length > 0
+      ? team.config.repositories
+      : team.config.workingDir
+        ? [{ id: "primary", path: team.config.workingDir }]
+        : []
+  if (bindings.length === 0) return [unknownGithubTarget()]
+  try {
+    const { buildAgentTeamRuntimeDeps } = await import("../agent-team-runtime-deps")
+    const resolveTeamRepo = buildAgentTeamRuntimeDeps().resolveTeamRepo
+    if (!resolveTeamRepo) return [unknownGithubTarget()]
+    const out: OutboundTarget[] = []
+    for (const binding of bindings) {
+      const resolved = await resolveTeamRepo(binding.path).catch(() => null)
+      out.push(
+        resolved
+          ? (repositoryOnHost(resolved.fullName, resolved.host?.id) ?? unknownGithubTarget())
+          : unknownGithubTarget()
+      )
+    }
+    return out.length > 0 ? out : [unknownGithubTarget()]
+  } catch {
+    return [unknownGithubTarget()]
   }
 }
 
@@ -156,6 +193,7 @@ async function notifyStackDeliveryState(args: {
   failureDetail?: string
   approvedSha?: string
   currentSha?: string
+  compareUrl?: string
 }): Promise<void> {
   if (!getDb().isOpen()) return
   try {
@@ -175,6 +213,7 @@ async function notifyStackDeliveryState(args: {
       ...(safeFailure ? { failureDetail: safeFailure } : {}),
       ...(args.approvedSha ? { approvedSha: args.approvedSha } : {}),
       ...(args.currentSha ? { currentSha: args.currentSha } : {}),
+      ...(args.compareUrl ? { compareUrl: args.compareUrl } : {}),
       workbenchHref: href,
     })
     const titleByState: Record<StackDeliveryCardState, string> = {
@@ -515,6 +554,11 @@ export async function approveAndMergeGithubStack(
           Boolean(node.error)
       )
       const approvedSha = drifted ? approvedShaByNode.get(drifted.id) : undefined
+      const driftedRepo = drifted ? repositories[drifted.repositoryId] : undefined
+      const compareUrl =
+        driftedRepo && approvedSha && drifted?.headSha
+          ? `https://github.com/${driftedRepo}/compare/${approvedSha}...${drifted.headSha}`
+          : undefined
       void notifyStackDeliveryState({
         team,
         runId: graph?.runId ?? graphId.replace(/^delivery:/, ""),
@@ -523,6 +567,7 @@ export async function approveAndMergeGithubStack(
         failureDetail: message,
         ...(approvedSha ? { approvedSha } : {}),
         ...(drifted?.headSha ? { currentSha: drifted.headSha } : {}),
+        ...(compareUrl ? { compareUrl } : {}),
       })
     }
     throw error

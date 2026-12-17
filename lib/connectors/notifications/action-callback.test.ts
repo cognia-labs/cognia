@@ -147,3 +147,30 @@ it("ignores resumeMode on non-plan cards and never lets formPayload clobber trus
     args: { taskId: "tsk_trusted", feedback: "trusted" },
   })
 })
+
+it("invokes onFailed with cardKind when a structured notification command returns ok:false", async () => {
+  mockGetNotification.mockResolvedValueOnce({
+    id: "n3",
+    meta: { cardKind: "stack_delivery_approval" },
+    actions: [
+      { id: "approve", label: "Approve", command: "stack.delivery.respond", args: { runId: "r1" } },
+    ],
+  })
+  mockDispatch.mockResolvedValueOnce({ ok: false, error: "publish failed" })
+  const onFailed = jest.fn()
+  await expect(
+    handleNotificationActionCallback({
+      binding: { bindingPayload: { notificationId: "n3", actionId: "approve" } },
+      adapterId: "lark-1",
+      conversationKey: "lark:lark-1:oc_1",
+      onFailed,
+    })
+  ).resolves.toBe(false)
+  expect(onFailed).toHaveBeenCalledWith(
+    expect.objectContaining({
+      applied: false,
+      cardKind: "stack_delivery_approval",
+      actionId: "approve",
+    })
+  )
+})

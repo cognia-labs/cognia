@@ -261,18 +261,22 @@ export async function handleIssueActionCallback(
       }
       const issue = (await getIssue(payload.issueId))!
       await audit("issue.card_action", { issueId: issue.id, to: payload.to })
-      await pushIssueCard(
+      const inPlaceMove = Boolean(
+        input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
+      )
+      const movePush = await pushIssueCard(
         {
           personalContext: explicitHostPersonalSinkContext("background-service"),
           adapterId: input.adapterId,
           conversationKey,
           issue,
-          ...(input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
-            ? { editTargetMessageId: input.originatingMessageId }
-            : {}),
+          ...(inPlaceMove ? { editTargetMessageId: input.originatingMessageId } : {}),
         },
         deps.push
       )
+      if (inPlaceMove && movePush.status === "sent") {
+        await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
+      }
       return { kind: "moved", issue }
     }
     case "run": {
@@ -348,18 +352,22 @@ export async function handleIssueActionCallback(
         `▶ ${issue.identifier} dispatched to ${first.adapter.id}`,
         `issue-run-started:${issue.id}:${deps.now()}`
       )
-      await pushIssueCard(
+      const inPlaceRun = Boolean(
+        input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
+      )
+      const runPush = await pushIssueCard(
         {
           personalContext: explicitHostPersonalSinkContext("background-service"),
           adapterId: input.adapterId,
           conversationKey,
           issue,
-          ...(input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
-            ? { editTargetMessageId: input.originatingMessageId }
-            : {}),
+          ...(inPlaceRun ? { editTargetMessageId: input.originatingMessageId } : {}),
         },
         deps.push
       )
+      if (inPlaceRun && runPush.status === "sent") {
+        await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
+      }
       return { kind: "run_started", issue, adapterId: first.adapter.id }
     }
     case "create": {
