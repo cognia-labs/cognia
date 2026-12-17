@@ -7,7 +7,7 @@
  * Feishu accounts" — Platform Connectors owns binding + OAuth) and lets the
  * user choose which account's credentials fetch a doc. Metadata only: the
  * picker never reads the keyring. An account whose owner authorized it
- * (`settings.authorizedUsers` holds the signed-in user, ADR-0243 phase 4)
+ * (`settings.authorizedUsers` holds the signed-in user, ADR-0243)
  * shows the owner's name; any other, including a sign-in from before that
  * record existed, gets a hint that document ACLs will apply to the bot.
  */

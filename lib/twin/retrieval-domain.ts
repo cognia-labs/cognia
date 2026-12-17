@@ -6,7 +6,7 @@
  *   and one re-ingest job is queued for its sources, which the twin worker
  *   runs under the current settings — keyword rows always, vectors when an
  *   embedding is ready.
- * - **Search.** The twin's chunks, always as their redacted text (D20): the
+ * - **Search.** The twin's chunks, always as their redacted text: the
  *   keyword index, the prompt and every consumer see the scrubbed version,
  *   never the original. The twin is not injected by the retrieval module's
  *   turn search; its identity section searches it (`./runtime/apply-twin-context.ts`).

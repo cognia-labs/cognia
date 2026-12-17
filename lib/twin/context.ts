@@ -1,27 +1,27 @@
 /**
- * The twin module's context contribution (ADR-0250 §14 `context` amendment,
- * plan §17): `identity`, the section that makes a twin-bound agent speak as
- * the person it was distilled from.
+ * Digital Twin system-prompt context contribution (ADR-0250): replaces the
+ * base system prompt for twin-bound agents so the agent responds using the
+ * person's distilled knowledge, style, and playbooks.
  *
- * It sits in the `identity` slot, so it does not join the prompt but stands
- * in for the agent's base system prompt, and the persona section is left
- * out. Its retrieved chunks and style few-shot are the turn-varying part
- * (`cacheSplit.dynamic`), kept out of the cacheable prefix when cache
- * optimization is on. It runs before every other contribution and hands the
- * redacted text of its chunks over, which memory recall leaves out
- * (`ctx.kernelRetrieval.identityTexts`).
- *
- * It runs only for an agent bound to a twin with a non-blank query
- * (`hostDeps.twinQuery`, which the send resolver withholds when the run may
- * not read personal history). The twin's chunks are searched on the shared
- * retrieval kernel: through the caller's vector leg when it passed one
- * (`hostDeps.twin`), otherwise through the one the retrieval settings build
- * (keyword only without an embedding); the reranker passes the caller's
- * personal-visibility guard (`hostDeps.twinRerankerGuard`) either way. The
- * runtime never throws; a prompt that leaks PII is left out here (and the
- * kernel's gate checks again), and a retrieval that takes longer than the
- * deadline counts as a failure. Every run is recorded in the inject log the
- * Settings card reads.
+ * Execution behavior:
+ * - Placed in the `identity` slot so it replaces (rather than appends to) the
+ *   agent's default base system prompt and omits the standard persona section.
+ * - Retrieved chunks and style few-shot examples are returned under
+ *   `cacheSplit.dynamic` so prompt-cache optimization keeps the static prefix
+ *   cacheable across turns.
+ * - Runs before other context contributions and exposes its redacted chunk
+ *   texts via `ctx.kernelRetrieval.identityTexts` so memory recall skips
+ *   duplicate excerpts.
+ * - Active only when the agent has a `twinId` and a non-empty `hostDeps.twinQuery`
+ *   (withheld by the send resolver when personal history access is disallowed).
+ * - Searches twin chunks via the shared retrieval kernel using either the
+ *   caller-supplied vector search path (`hostDeps.twin`) or retrieval settings
+ *   (falling back to keyword-only when no embedding model is configured),
+ *   wrapping the reranker with `hostDeps.twinRerankerGuard` for personal
+ *   visibility filtering.
+ * - Never throws: PII-leaking output is dropped locally (and rechecked by the
+ *   kernel PII gate), timeouts count as failures, and every attempt is logged
+ *   to the twin injection log shown in Settings.
  */
 
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
@@ -32,24 +32,24 @@ import type { TwinIdentitySources } from "@/types/twin/context-sources"
 
 declare module "@/lib/modules/manifest-types" {
   interface ContextHostDepsMap {
-    /** The vector leg the caller resolved for twin retrieval, when it has one. */
+    /** Caller-resolved vector search dependencies for twin retrieval, when available. */
     twin: TwinRuntimeDepsForBuild
-    /** Wraps the reranker twin retrieval uses, so personal chunks are scored only when readable. */
+    /** Wraps the twin reranker so personal chunks are scored only when visibility allows. */
     twinRerankerGuard: (
       reranker: TwinRuntimeDepsForBuild["reranker"]
     ) => TwinRuntimeDepsForBuild["reranker"]
-    /** The turn's text for twin retrieval; the twin does not run without it. */
+    /** Turn query text used for twin retrieval; skipped when absent or blank. */
     twinQuery: string
-    /** Who asked, as the inject log names it (chat, team, workflow node, connector). */
+    /** Invocation source recorded in the twin injection log (chat, team, workflow, connector). */
     twinInjectSource: string
   }
 }
 
-/** How long the twin's retrieval may take; the kernel holds it to the same. */
+/** Maximum wall-clock duration allowed by the kernel for twin identity retrieval. */
 export const TWIN_IDENTITY_DEADLINE_MS = 15_000
 /**
- * The twin gives up a little earlier than the kernel, so the inject log
- * records the timeout rather than a late result the kernel already dropped.
+ * Internal timeout slightly shorter than `TWIN_IDENTITY_DEADLINE_MS` so the
+ * injection log records timeouts before the kernel discards the late result.
  */
 const TWIN_RETRIEVAL_BUDGET_MS = TWIN_IDENTITY_DEADLINE_MS - 1_000
 

@@ -15,7 +15,7 @@
  * its own configured client.
  */
 
-import { generateText, streamText, type LanguageModel } from "ai"
+import type { LanguageModel } from "ai"
 import type { ApiFlavor, ProviderName } from "@cognia/provider-types/provider"
 import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-in-provider-catalog"
 import {
@@ -283,7 +283,7 @@ export function createLlmClient(config: LlmConfig): LlmClient {
     model: config.model,
     reportsCallUsage: true,
     async complete(prompt, options) {
-      const model = await getModel()
+      const [model, { generateText }] = await Promise.all([getModel(), import("ai")])
       const result = await generateText({
         model,
         system: options?.system,
@@ -302,7 +302,7 @@ export function createLlmClient(config: LlmConfig): LlmClient {
       return result.text
     },
     async *stream(prompt, options) {
-      const model = await getModel()
+      const [model, { streamText }] = await Promise.all([getModel(), import("ai")])
       const terminal = createTextStreamTerminal()
       const result = streamText({
         onError: terminal.onError,

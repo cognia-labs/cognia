@@ -146,6 +146,19 @@ describe("createLlmClient", () => {
     apiKey: "test-key",
   })
 
+  it("shares one lazy provider model between concurrent completion and streaming", async () => {
+    const client = createLlmClient(baseConfig("openai"))
+    const stream = client.stream!("hello")
+    const consume = async () => {
+      for await (const _delta of stream) {
+        // Drain the stream to finalize usage.
+      }
+    }
+    await Promise.all([client.complete("hi"), consume()])
+    const streamed = (streamText as jest.Mock).mock.calls.at(-1)?.[0]
+    expect(streamed.model).toBe(lastGenerateTextCall()?.model)
+  })
+
   it("constructs an Anthropic client without throwing", () => {
     const client = createLlmClient(baseConfig("anthropic"))
     expect(typeof client.complete).toBe("function")

@@ -83,7 +83,7 @@ async function buildDistillLlm(settings: TwinRuntimeSettings) {
   })
   // Distillation is background generation, so Router + Fusion reserves and
   // settles every sub-agent call the worker makes when `utilityLedger` is on
-  // (ADR-0188 D27). Off — the default — `ledgerUtilityCalls` hands `llm` back
+  // (ADR-0188). Off — the default — `ledgerUtilityCalls` hands `llm` back
   // untouched and no Router + Fusion module is loaded.
   return ledgerUtilityCalls(llm, {
     binding: {

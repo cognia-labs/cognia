@@ -5,11 +5,11 @@
  * (`../context.ts`) calls it for every send; the CLI bridge, plugin context
  * providers, teammates and workflow nodes call it directly.
  *
- * Retrieval runs on the shared kernel (`@/lib/retrieval/search`, ADR-0115
- * §12) over the twin's `retrieval-domain` member: keyword always, vectors
- * when a vector leg is configured, the configured reranker, the twin's
- * query-expansion and corrective-grading opt-ins. Hits are the chunks'
- * redacted text only (D20). A twin whose index was built with another
+ * Retrieval runs on the shared kernel (`@/lib/retrieval/search`) over the
+ * twin's `retrieval-domain` member: keyword search always, vector search when
+ * a vector search path is configured, the configured reranker, and the twin's
+ * query-expansion and corrective-grading opt-ins (ADR-0115). Hits contain only
+ * the chunks' redacted text. A twin whose index was built with another
  * embedding model is searched by keyword until it is rebuilt.
  */
 
@@ -56,7 +56,7 @@ function embed(text: string, config: TwinRuntimeEmbeddingConfig, vectorBackend: 
 }
 
 /**
- * A vector leg the caller already resolved: the retrieval runtime's adapters,
+ * A vector search path the caller already resolved: the retrieval runtime's adapters,
  * its reranker possibly wrapped for personal visibility.
  */
 export type ApplyTwinContextDeps = RetrievalVectorDeps
@@ -84,7 +84,7 @@ export interface ApplyTwinContextInput {
    */
   sessionId?: string
   /**
-   * The caller's vector leg. Absent → the runtime the retrieval settings
+   * The caller's vector search path. Absent → the runtime the retrieval settings
    * build: keyword only without an embedding, vectors with one.
    */
   deps?: ApplyTwinContextDeps
@@ -273,8 +273,9 @@ export async function applyTwinContext(
     if (input.precomputedQueryEmbedding) queryEmbedding = input.precomputedQueryEmbedding
     else {
       try {
-        queryEmbedding = (await embed(userMessage, vector.embedding, vector.vectorBackend ?? "native"))
-          .embedding
+        queryEmbedding = (
+          await embed(userMessage, vector.embedding, vector.vectorBackend ?? "native")
+        ).embedding
       } catch (err) {
         degrade(err instanceof Error ? `embed-failed: ${err.message}` : "embed-failed: unknown")
       }
@@ -405,7 +406,7 @@ export async function applyTwinContext(
   }
 }
 
-/** The caller's vector leg over the settings' runtime, with the caller's reranker guard. */
+/** The caller's vector search path over the settings' runtime, with the caller's reranker guard. */
 async function resolveRuntime(input: ApplyTwinContextInput): Promise<RetrievalRuntime> {
   const base = input.runtime ?? (await buildRetrievalRuntime())
   const { deps } = input
@@ -421,7 +422,11 @@ async function resolveRuntime(input: ApplyTwinContextInput): Promise<RetrievalRu
     : base.vector
   return {
     settings: base.settings,
-    ...(vector ? { vector } : base.vectorUnavailable ? { vectorUnavailable: base.vectorUnavailable } : {}),
+    ...(vector
+      ? { vector }
+      : base.vectorUnavailable
+        ? { vectorUnavailable: base.vectorUnavailable }
+        : {}),
     ...(reranker ? { reranker } : {}),
   }
 }

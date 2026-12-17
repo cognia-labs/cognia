@@ -60,10 +60,39 @@ describe("fetchUrlAsRawSource", () => {
     expect(mock).not.toHaveBeenCalled()
   })
 
-  it("allows a private URL when allowPrivateHosts is set", async () => {
-    mockFetch("<html><title>Local</title></html>", { "content-type": "text/html" })
+  it("allows a private URL when allowPrivateHosts is set and decodes HTML entity titles", async () => {
+    mockFetch("<html><head><title>A &amp; B</title></head><body>hi</body></html>", {
+      "content-type": "text/html",
+    })
     const result = await fetchUrlAsRawSource("http://localhost:8080/", { allowPrivateHosts: true })
-    expect(result.title).toBe("Local")
+    expect(result.title).toBe("A & B")
+  })
+
+  it("does not send X/Twitter URLs to third-party FxTwitter without explicit third-party opt-in", async () => {
+    const fetchImpl = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>(
+      async () =>
+        new Response("<html><title>X</title></html>", {
+          headers: { "content-type": "text/html" },
+        })
+    )
+    await fetchUrlAsRawSource("https://x.com/jane/status/123", { fetchImpl })
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toBe("https://x.com/jane/status/123")
+  })
+
+  it("never forwards private/local HTML pages to Jina Reader even when both allowPrivateHosts and jinaFallback are true", async () => {
+    const fetchImpl = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>(
+      async () =>
+        new Response("<html><head><title>Intranet</title></head><body>Hi</body></html>", {
+          headers: { "content-type": "text/html" },
+        })
+    )
+    await fetchUrlAsRawSource("http://localhost:8080/admin", {
+      fetchImpl,
+      allowPrivateHosts: true,
+      jinaFallback: true,
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toBe("http://localhost:8080/admin")
   })
 })
 

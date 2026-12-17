@@ -7,7 +7,7 @@ import { buildRetrievalRuntime } from "@/lib/retrieval/runtime"
 import { vectorCollectionName } from "@/lib/twin/ingest/persist"
 import type { IVectorStore } from "@cognia/vector/store"
 import { loadPort } from "@/lib/modules/ports"
-import { enqueueIngestJob } from "@/lib/twin/ingest"
+import { enqueueIngestJob } from "@/lib/twin/ingest/enqueue"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 
 export type TwinLifecycleStage =

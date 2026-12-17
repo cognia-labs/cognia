@@ -1,5 +1,18 @@
 import { rebuildTwinIndex, removeTwin, removeTwinSource } from "./lifecycle"
 
+it("loads lifecycle operations without starting the ingest worker graph", () => {
+  const loadIngest = jest.fn(() => jest.requireActual("./ingest"))
+  jest.doMock("./ingest", loadIngest)
+  try {
+    jest.isolateModules(() => {
+      expect(jest.requireActual("./lifecycle").rebuildTwinIndex).toBeInstanceOf(Function)
+    })
+    expect(loadIngest).not.toHaveBeenCalled()
+  } finally {
+    jest.dontMock("./ingest")
+  }
+})
+
 function deps(overrides: Record<string, unknown> = {}) {
   const store = {
     deleteDocuments: jest.fn(async () => undefined),

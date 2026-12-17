@@ -16,8 +16,10 @@
  */
 
 import { parseHTML } from "@cognia/document/parsers/html-parser"
-import { scrapePlatform } from "@/lib/web/reader/dispatch"
-import { fetchViaJina } from "@/lib/web/reader/jina"
+import { isPrivateOrLocalHost } from "@cognia/network-guard"
+import { createOperationDeadline } from "@cognia/web-search/operation-policy"
+import { platformReaderFor, readPlatform } from "@/lib/web/reader/dispatch"
+import { readViaJina } from "@/lib/web/reader/jina"
 import { readBoundedPlatformText } from "@/lib/web/reader/types"
 import type { PlatformRequestInit } from "@/lib/network/platform-fetch"
 import { assertFetchTargetAllowed } from "@/lib/web/fetch-guard"
@@ -40,13 +42,12 @@ export interface FetchUrlOptions {
   signal?: AbortSignal
   /** Enable the Jina Reader fallback for thin HTML extraction. Default false. */
   jinaFallback?: boolean
+  /** Allow third-party reader APIs such as FxTwitter for X/Twitter URLs. Defaults to `jinaFallback`. */
+  allowThirdPartyReaders?: boolean
   /** Allow private/loopback/link-local targets (SSRF guard opt-out). Default false. */
   allowPrivateHosts?: boolean
-}
-
-function extractHtmlTitle(html: string): string | null {
-  const m = /<title[^>]*>([^<]+)<\/title>/i.exec(html)
-  return m?.[1]?.trim() || null
+  /** Whether the transport honors `redirect: "manual"`. Defaults to `false`. */
+  transportManualRedirects?: boolean
 }
 
 function deriveTitleFromUrl(url: string): string {
@@ -65,13 +66,28 @@ function deriveTitleFromUrl(url: string): string {
  * can surface a meaningful message — silent failures are a footgun in
  * batch import flows.
  */
+function isPrivateHostUrl(raw: string | undefined): boolean {
+  if (!raw) return false
+  try {
+    return isPrivateOrLocalHost(new URL(raw).hostname)
+  } catch {
+    return true
+  }
+}
+
 export async function fetchUrlAsRawSource(
   url: string,
   opts: FetchUrlOptions = {}
 ): Promise<FetchedUrl> {
   const transport = opts.fetchImpl ?? fetch
-  const fetchImpl: typeof fetch = (input, init) => {
+  const directFetchImpl: typeof fetch = (input, init) => {
     const options: PlatformRequestInit = { ...init, blockPrivateHosts: !opts.allowPrivateHosts }
+    return transport(input, options)
+  }
+  // External/platform readers (WeChat, YouTube, FxTwitter, Jina) ALWAYS enforce
+  // public-only egress regardless of `allowPrivateHosts`.
+  const publicOnlyFetchImpl: typeof fetch = (input, init) => {
+    const options: PlatformRequestInit = { ...init, blockPrivateHosts: true }
     return transport(input, options)
   }
 
@@ -79,81 +95,93 @@ export async function fetchUrlAsRawSource(
   //    before any network is touched (throws; caller surfaces the message).
   assertFetchTargetAllowed(url, { allowPrivateHosts: opts.allowPrivateHosts })
 
-  // 1. Platform scraper (WeChat / X / YouTube) → clean Markdown. Returns null
-  //    (no network) for every other host.
+  const deadline = createOperationDeadline(HTTP_TIMEOUT_MS, opts.signal)
+  const signal = deadline.signal
   try {
-    const scraped = await scrapePlatform(url, fetchImpl, opts.signal)
-    if (scraped && scraped.markdown.trim()) {
-      return {
-        url,
-        title: scraped.title || deriveTitleFromUrl(url),
-        contentType: "text/markdown",
-        text: scraped.markdown,
+    // 1. Platform scraper: origin-only scrapers (WeChat / YouTube) run directly;
+    //    third-party FxTwitter only runs when third-party readers are explicitly opted in.
+    const manualRedirects = opts.transportManualRedirects ?? false
+    const platformReader = platformReaderFor(url)
+    const allowThirdParty = opts.allowThirdPartyReaders ?? opts.jinaFallback === true
+    if (platformReader === "platform" || (platformReader === "fxtwitter" && allowThirdParty)) {
+      try {
+        const scraped = await readPlatform(url, publicOnlyFetchImpl, signal, undefined, {
+          transportManualRedirects: manualRedirects,
+        })
+        if (scraped.ok && scraped.result.markdown.trim()) {
+          return {
+            url,
+            title: scraped.result.title || deriveTitleFromUrl(url),
+            contentType: "text/markdown",
+            text: scraped.result.markdown,
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) throw error
+        // Fall through to the generic path.
       }
     }
-  } catch {
-    // Fall through to the generic path.
-  }
 
-  // 2. Generic fetch.
-  let contentType = ""
-  const controller = opts.signal ? undefined : new AbortController()
-  const timer = controller ? setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS) : undefined
-  let raw: string
-  try {
+    // 2. Generic fetch.
+    let contentType = ""
     const result = await readBoundedPlatformText(
       url,
       async (input, init) => {
-        const response = await fetchImpl(input, init)
+        const response = await directFetchImpl(input, init)
         contentType = response.headers.get("content-type") ?? ""
         return response
       },
       {
-        signal: opts.signal ?? controller?.signal,
+        signal,
         statusSource: "origin",
         label: "Twin import",
-        transportManualRedirects: false,
+        allowPrivateHosts: opts.allowPrivateHosts === true,
+        transportManualRedirects: manualRedirects,
       }
     )
     if (!result.ok) throw new Error(result.error)
-    raw = result.text
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
-  const isHtml = contentType.toLowerCase().includes("html")
+    const raw = result.text
+    const isHtml = contentType.toLowerCase().includes("html")
 
-  let text = raw
-  let title: string | null = null
-  if (isHtml) {
-    title = extractHtmlTitle(raw)
-    try {
-      const parsed = await parseHTML(raw, { includeLinks: false, includeImages: false })
-      const extracted = parsed.text?.trim()
-      if (extracted) text = extracted
-      if (!title && parsed.title) title = parsed.title
-    } catch {
-      // Keep the raw body.
-    }
-  }
-
-  // 3. Jina Reader fallback (opt-in) for JS-rendered pages cheerio can't read.
-  if (opts.jinaFallback && isHtml && text.trim().length < MIN_LOCAL_EXTRACT) {
-    try {
-      const jina = await fetchViaJina(url, fetchImpl, opts.signal)
-      if (jina && jina.markdown.trim().length > text.trim().length) {
-        text = jina.markdown
-        if (jina.title) title = jina.title
+    let text = raw
+    let title: string | null = null
+    if (isHtml) {
+      try {
+        const parsed = await parseHTML(raw, { includeLinks: false, includeImages: false })
+        const extracted = parsed.text?.trim()
+        if (extracted) text = extracted
+        if (parsed.title?.trim()) title = parsed.title.trim()
+      } catch {
+        // Keep the raw body.
       }
-    } catch {
-      // Keep local extraction.
     }
-  }
 
-  return {
-    url,
-    title: title || deriveTitleFromUrl(url),
-    contentType,
-    text,
+    // 3. Jina Reader fallback (opt-in) for JS-rendered PUBLIC pages cheerio can't read.
+    //    Private/local targets (initial OR post-redirect) are never forwarded to Jina.
+    const isPrivateTarget = isPrivateHostUrl(url) || isPrivateHostUrl(result.finalUrl)
+    if (!isPrivateTarget && opts.jinaFallback && isHtml && text.trim().length < MIN_LOCAL_EXTRACT) {
+      try {
+        const jina = await readViaJina(url, publicOnlyFetchImpl, signal, undefined, {
+          transportManualRedirects: manualRedirects,
+        })
+        if (jina.ok && jina.result.markdown.trim().length > text.trim().length) {
+          text = jina.result.markdown
+          if (jina.result.title) title = jina.result.title
+        }
+      } catch (error) {
+        if (signal.aborted) throw error
+        // Keep local extraction.
+      }
+    }
+
+    return {
+      url,
+      title: title || deriveTitleFromUrl(url),
+      contentType,
+      text,
+    }
+  } finally {
+    deadline.dispose()
   }
 }
 

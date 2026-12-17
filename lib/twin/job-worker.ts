@@ -62,7 +62,7 @@ export type SourceLoader = (source: TwinSource) => Promise<RawSource>
 
 export interface JobWorkerConfig {
   /**
-   * The retrieval vector leg: the embedding (provider config + API key) and
+   * The retrieval vector search path: the embedding (provider config + API key) and
    * the store its vectors go to. Absent when no embedding is configured:
    * ingest then indexes by keyword only (ADR-0115 §12.4).
    */

@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * Input panels for the add-source flow — one per source type.
  *
@@ -11,6 +9,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * `IngestError` so the flow renders one localized banner for every type.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { Loader2Icon } from "lucide-react"

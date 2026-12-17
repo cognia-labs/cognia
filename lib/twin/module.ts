@@ -12,7 +12,7 @@ export default defineHostModule({
   acceptance: { realSmoke: "pending" },
   dependsOn: ["modules", "plugin", "rag", "retrieval", "share"],
   // A deleted twin's memories are retired by the memory module and the
-  // persona tab's benchmark is built by the eval module. Each copes without a
+  // persona tab's benchmark is built by the eval module. Each works without a
   // provider. (Scanned sources fall back to OCR inside the retrieval ingest.)
   requires: ["memory-namespaces?", "eval-benchmarks?"],
   api: [

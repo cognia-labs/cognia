@@ -160,8 +160,9 @@ describe("runIngestJob — pageMap threading", () => {
       embedding: { provider: "cohere", model: "embed-english-v3.0", apiKey: "k" },
     })
 
+    // Cohere's document space includes the SHA-256 of [null,null,null,null,"search_document"].
     expect(mockPersist.mock.calls[0][0].profileFingerprint).toBe(
-      "native:cohere::embed-english-v3.0::2"
+      "native:cohere::embed-english-v3.0@d43b9a99fe5292980b85ba92225bc60ecf22b51d0204f98903675b1a742042cc::2"
     )
     expect(result.embeddingDimensions).toBe(2)
     expect(result.writtenSourceIds).toEqual(["src1"])
