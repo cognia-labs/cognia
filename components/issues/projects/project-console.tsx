@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * `/projects` — delivery containers.
  *
@@ -27,6 +25,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * truth and bypass `lib/workspace/trust-gate.ts`.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useMemo, useState, useSyncExternalStore } from "react"
 import {
   getIssueSyncProvidersRevision,

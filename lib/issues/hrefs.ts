@@ -42,7 +42,7 @@ export function issueHref(issueId: string, source: IssueSourceKind = "local"): s
 
 /**
  * Names a local issue by its printable identifier (`MERC-12`). Text that
- * mentions an identifier links here (D24); the page resolves it to the issue,
+ * mentions an identifier links here; the page resolves it to the issue,
  * so the link needs no lookup when it is drawn.
  */
 export const ISSUE_IDENTIFIER_PARAM = "identifier"

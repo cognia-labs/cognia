@@ -269,7 +269,7 @@ export function createGithubLoopRunAdapter(
           idempotencyKey: `issue-run:${context.runId}`,
         },
         // A person who picked this run in the Run dialog or on an IM card
-        // confirmed the write (ADR-0239 phase 2): its human receipt is the
+        // confirmed the write (ADR-0239): its human receipt is the
         // authority, and the pull request the job opens is covered by it. An
         // agent's `issue_run` call starts from the same origins but is nobody's
         // click, nor is a wakeup: those are planned as the plugin's own write.

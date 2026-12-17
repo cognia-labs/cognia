@@ -259,7 +259,7 @@ export function IssueDetailPanel({
   )
   const localWorkspaceId = projects.find((project) => project.id === item.issueProjectId)?.projectId
   // Shared in the current collaboration org; another org may hold the same
-  // workspace id (F25).
+  // workspace id.
   const collabOrgId = useCurrentCollabOrgId()
   const collabWorkspace = useClientLiveQuery(
     () =>

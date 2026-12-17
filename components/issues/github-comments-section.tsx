@@ -1,16 +1,14 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
- * The GitHub conversation of an issue, read on demand.
+ * On-demand GitHub comment thread for an issue.
  *
- * Collapsed until asked for: a read costs API quota and the panel opens for
- * every card a person clicks, so the comments load only when the person wants
- * them. Bodies render as plain text — they are third-party content — with
- * only issue identifiers linked, and only to in-app addresses (D25).
+ * Stays collapsed until expanded to conserve GitHub API quota when browsing
+ * issue cards. Third-party comment bodies render as plain text, with only
+ * issue identifiers auto-linked to internal in-app routes.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import Link from "next/link"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
@@ -83,7 +81,7 @@ export function GithubCommentsSection({
       ) : null}
 
       {state.status === "error" && state.noCredential ? (
-        // Nothing this view may use can read the repository (D22): say which,
+        // Nothing this view may use can read the repository: say which,
         // and lead to where a credential is connected. Refresh retries.
         <div
           role="alert"

@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * The `/issues` surface — the total board.
  *
@@ -28,6 +26,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * board every time.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import {
   useCallback,
   useEffect,
@@ -830,7 +829,7 @@ export function IssueConsole({
    * Round-tripping rather than patching the row locally is
    * deliberate: GitHub is the source of truth for these rows, and a local
    * optimistic edit would be a second one. Only the written repository is
-   * read, from its checkpoint (D20), not the whole workspace.
+   * read, from its checkpoint, not the whole workspace.
    */
   async function handleWritebackCompleted(repoFullName: string) {
     // The write itself already landed; a refresh that fails only leaves the

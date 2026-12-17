@@ -61,7 +61,7 @@ export function isSyncedResource(resource: IssueProjectResource): boolean {
   }
 }
 
-/** Whether a `github-repo` binding imports rows (D1) rather than mirroring them. */
+/** Whether a `github-repo` binding imports rows rather than mirroring them. */
 export function isGithubImportBinding(resource: IssueProjectResource): boolean {
   return resource.kind === "github-repo" && resource.sync?.mode === "import"
 }

@@ -1,5 +1,5 @@
 /**
- * Turn an issue into the files it is about (ADR-0088 Phase 3).
+ * Turn an issue into the files it is about (ADR-0088).
  *
  * Issues carry no first-class file references — the schema has a title, a
  * description, labels, and optionally a GitHub ref, but nothing that says

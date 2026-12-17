@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * Bind a resource to a delivery container.
  *
@@ -27,6 +25,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * account", not "sync broke".
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 

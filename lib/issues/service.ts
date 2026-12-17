@@ -14,7 +14,7 @@
  * the trail: creation and every action append `issueEvents`, which also
  * publishes on `lib/issues/event-bus.ts`.
  *
- * It is also the components' only door (plan 2026-11-05 §6): nothing under
+ * It is also the components' only door: nothing under
  * `components/`, `app/` or `hooks/` imports a write from `lib/db/issue*`
  * (`scripts/gates/check-issue-write-boundary.mjs`). Every write a surface
  * offers lives here, validates what it is handed, and does the follow-up the

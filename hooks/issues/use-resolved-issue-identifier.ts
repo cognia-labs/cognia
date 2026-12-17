@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Resolve `/issues?identifier=MERC-12` to the issue it names (D24).
+ * Resolve `/issues?identifier=MERC-12` to the issue it names.
  *
  * Links built from text carry the printable identifier, never a row id, so
  * they can be drawn without a lookup; the page does the lookup once, here.

@@ -1,5 +1,5 @@
 /**
- * The project keys that exist in one workspace, live (D24).
+ * The project keys that exist in one workspace, live.
  *
  * Text that mentions `MERC-12` is a link only while a project keyed `MERC`
  * exists in the workspace on screen, so every surface that linkifies text

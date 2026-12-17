@@ -1,5 +1,3 @@
-import { getDb } from "@/lib/db/schema"
-import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
 /**
  * "File this as an issue?" — the IM-side proposal (ADR-0132 slice ③).
  *
@@ -15,6 +13,8 @@ import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
  * (a card row cannot hold more, and five is already a scroll on a phone).
  */
 
+import { getDb } from "@/lib/db/schema"
+import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 import { parseConversationKey } from "@/types/connectors/event"
 import { newIdempotencyKey } from "@/types/connectors/outbound"

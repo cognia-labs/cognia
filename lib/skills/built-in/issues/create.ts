@@ -1,9 +1,7 @@
-import { personalSinkContextForRun } from "@/lib/execution/personal-sink"
-import { resolveBuiltInSkillRunScope } from "../context"
 /**
- * `issue.create` — file an issue from chat (ADR-0132 slice ③).
+ * `issue.create` — file an issue from chat (ADR-0132).
  *
- * Two shapes, one rule ("不点不落库" — nothing is saved until the user picks):
+ * Two shapes, one rule (nothing is saved until the user explicitly confirms):
  *
  *   - IM session, no explicit project → PROPOSE: push the confirmation card
  *     (`lib/issues/im/propose.ts`) with one button per candidate project and
@@ -17,6 +15,8 @@ import { resolveBuiltInSkillRunScope } from "../context"
  * only for the card; text-only channels still get the desktop-style path.
  */
 
+import { personalSinkContextForRun } from "@/lib/execution/personal-sink"
+import { resolveBuiltInSkillRunScope } from "../context"
 import { z } from "zod"
 
 import { registerBuiltInSkill } from "../registry"

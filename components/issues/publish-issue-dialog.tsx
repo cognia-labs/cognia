@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * Publish a local issue to a remote tracker.
  *
@@ -12,6 +10,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * the targets are the container's own bindings, never free text.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"

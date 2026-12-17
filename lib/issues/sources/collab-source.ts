@@ -110,7 +110,7 @@ async function listOrgMirrorIssues(
   // `workspaceId` — the same id space (ADR-0149 §1 kept `projectId` as the
   // workspace key rather than renaming it). The server keys a workspace by
   // `(org_id, id)`, so the board shows the current collaboration org's rows
-  // for it, never another org's workspace that happens to share the id (F25).
+  // for it, never another org's workspace that happens to share the id.
   // Without a collaboration org there is no shared row to show.
   if (!orgId) return []
   const rows = await listCollabIssues({

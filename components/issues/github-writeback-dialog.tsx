@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * Confirmation for an irreversible external write.
  *
@@ -15,6 +13,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * `approval: "user-confirmed"`, which nothing but this component does.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"

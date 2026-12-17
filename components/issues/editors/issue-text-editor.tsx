@@ -35,7 +35,7 @@ export interface IssueTextEditorProps {
   testId: string
   /** Blank is refused and reverts. Titles set this; descriptions do not. */
   required?: boolean
-  /** Link issue identifiers in the shown text (D23). Descriptions set this. */
+  /** Link issue identifiers in the shown text. Descriptions set this. */
   linkify?: boolean
 }
 

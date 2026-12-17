@@ -1,5 +1,3 @@
-import { assertPersonalSink, personalSinkContextForRun } from "@/lib/execution/personal-sink"
-import { resolveBuiltInSkillRunScope } from "../context"
 /**
  * `issue.comment`: append a comment to an issue's activity trail.
  *
@@ -9,6 +7,8 @@ import { resolveBuiltInSkillRunScope } from "../context"
  * example when reporting what a run found.
  */
 
+import { assertPersonalSink, personalSinkContextForRun } from "@/lib/execution/personal-sink"
+import { resolveBuiltInSkillRunScope } from "../context"
 import { z } from "zod"
 
 import { registerBuiltInSkill } from "../registry"

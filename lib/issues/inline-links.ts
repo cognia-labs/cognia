@@ -1,10 +1,10 @@
 /**
- * Issue identifiers in chat text (D16, D23–D25).
+ * Issue identifiers in chat text.
  *
  * Registers `MERC-12` with the chat's inline-link seam
  * (`lib/chat/inline-links.ts`), so both Markdown pipelines link it to
  * `/issues?identifier=MERC-12`. A candidate is a link only while its project
- * key exists in the workspace on screen (D24); this follows that workspace's
+ * key exists in the workspace on screen; this follows that workspace's
  * keys and tells the chat when they change, so drawn messages re-check
  * without being parsed again.
  *

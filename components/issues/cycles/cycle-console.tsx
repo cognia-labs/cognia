@@ -1,13 +1,12 @@
 "use client"
 
 /**
- * `/projects?tab=cycles`: the tracker's third destination.
+ * `/projects?tab=cycles`: dedicated issue-tracker route for managing sprint
+ * cycles and milestones.
  *
- * Cycles and milestones used to be reachable only through a dialog behind the
- * issue rail, which meant a planning surface with no URL, no place in the
- * tracker's navigation and nothing to land a deep link on. This page mounts
- * the same `CycleEditorList` the dialog does, under the same header chrome as
- * `/issues` and `/projects`, and links each cycle to the board filtered by it.
+ * Mounts `CycleEditorList` under the standard tracker header tabs (`/issues`,
+ * `/projects`) so cycles have a bookmarkable deep-linkable URL and link each
+ * cycle directly to the filtered issue board.
  */
 
 import { RotateCwIcon } from "lucide-react"

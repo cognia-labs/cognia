@@ -284,7 +284,7 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
   }, [props.open, needsProject])
 
   // Shared in the current collaboration org; another org may hold the same
-  // workspace id (F25).
+  // workspace id.
   const collabOrgId = useCurrentCollabOrgId()
   const sharedKey = collabOrgId ? `${collabOrgId}:${props.projectId}` : null
   const sharedOrgId = sharedKey && sharedLookup?.key === sharedKey ? sharedLookup.orgId : null

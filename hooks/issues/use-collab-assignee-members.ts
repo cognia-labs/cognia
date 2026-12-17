@@ -44,7 +44,7 @@ export function useCollabAssigneeMembers(
 ): CollabAssigneeMembers {
   const readWorkspace = deps.readWorkspace ?? getCollabWorkspace
   // Shared in the current collaboration org: another org may hold the same
-  // workspace id (F25). A local-only workspace has no row, so nothing is asked.
+  // workspace id. A local-only workspace has no row, so nothing is asked.
   const currentOrgId = useCurrentCollabOrgId(deps.readOrgId ? { read: deps.readOrgId } : {})
   const workspace = useClientLiveQuery(
     () =>

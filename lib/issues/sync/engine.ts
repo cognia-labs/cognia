@@ -6,7 +6,7 @@
  *   - a local issue carries it: compare field by field.
  *       remote changed since the ref's last sync  = remoteUpdatedAt > syncedAt
  *       local changed since then                  = last non-sync event on that field
- *       both                                      = conflict, newer side wins (D2),
+ *       both                                      = conflict, newer side wins,
  *                                                   the loser is recorded as an event
  *       only remote                               = apply remote
  *       only local                                = push (below)

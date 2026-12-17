@@ -129,7 +129,7 @@ export class GithubEventIssueRefresher {
   }
 
   /**
-   * Read back the person's own write to one repository (D20). It takes the
+   * Read back the person's own write to one repository. It takes the
    * webhook's targets, so each binding reads only what changed since its
    * checkpoint (the written issue, plus anything edited meanwhile) instead of
    * re-reading the workspace. Unlike `handle` it waits and rejects: the write
