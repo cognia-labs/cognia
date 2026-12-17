@@ -1,3 +1,11 @@
+/**
+ * Portable runtime capability contracts, validation helpers, and session
+ * operation method definitions shared across agent adapters.
+ *
+ * Covers tool permission rules, subagent/extension runtime feature requests,
+ * stable system-prompt hashing, runtime surface digests, and compaction/undo
+ * capability resolution.
+ */
 import type {
   AcpAvailableCommand,
   ExternalAgentMessage,

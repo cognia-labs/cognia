@@ -24,7 +24,7 @@ export type HookEffect = (typeof HOOK_EFFECTS)[number]
  *
  * - `every-call`: every call waits on the hook.
  * - `forceable`: the agent runs some calls without asking, and its adapter can
- *   be told to ask for them instead (D24); the host then answers those asks
+ *   be told to ask for them instead; the host then answers those asks
  *   itself once the hooks pass, so nobody is prompted for them.
  * - `approval-requests`: only the calls the agent itself asks about wait; the
  *   others run unseen until their results arrive.
@@ -87,7 +87,7 @@ export interface HookEffectsRefinement {
 /**
  * Events whose deny stops something from happening — a prompt reaching the
  * model, a tool call running. A managed hook at one of these must be able to
- * deny every call it may match, or the session does not start (D12, D24).
+ * deny every call it may match, or the session does not start.
  */
 export const HOOK_GUARD_EVENTS: readonly string[] = [
   "PreToolUse",
@@ -178,9 +178,9 @@ export interface ManagedHookGap {
 export type ManagedHookEnforcement =
   /** Every managed hook holds as configured. */
   | { action: "run" }
-  /** Hold only once the adapter asks for the calls it would run unasked (D24). */
+  /** Hold only once the adapter asks for the calls it would run unasked. */
   | { action: "force-approvals" }
-  /** Some managed hook cannot hold here: the session does not start (D12). */
+  /** Some managed hook cannot hold here: the session does not start. */
   | { action: "refuse"; gaps: readonly ManagedHookGap[] }
 
 /**

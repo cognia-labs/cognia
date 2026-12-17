@@ -11,5 +11,5 @@ export default defineConfig({
   clean: true,
   platform: "neutral",
   target: "es2022",
-  external: ["@agentclientprotocol/sdk"],
+  external: [/^@agentclientprotocol\/sdk(?:\/.*)?$/],
 })

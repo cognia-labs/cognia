@@ -1,6 +1,6 @@
 // Ref-safety guards shared by every cross-boundary contract in this package.
 //
-// Extracted from handoff-envelope.ts (ADR-0090 Phase 7), which established the
+// Extracted from handoff-envelope.ts (ADR-0090), which established the
 // rule these guards encode: anything that crosses a process or host boundary
 // carries ids, enums, and stable REFERENCES — never key material, never a
 // credential-bearing URL, never a host-local absolute path. Enforcing that

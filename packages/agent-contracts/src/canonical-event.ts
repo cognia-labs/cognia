@@ -637,7 +637,7 @@ export type CanonicalAgentEvent =
   | { kind: "diagnostic"; runtime: string; payload: unknown }
 
 /**
- * Envelope wrapped around every canonical event (plan §3.5). Delivery is
+ * Envelope wrapped around every canonical event. Delivery is
  * at-least-once; consumers dedupe on `eventId`. `sequence` is monotonic
  * within an attempt.
  */

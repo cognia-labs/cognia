@@ -26,43 +26,42 @@ import type {
   ExternalAgentCogniaModelBinding,
 } from "./model-binding"
 import type {
-  AgentCapabilities as SdkAcpAgentCapabilities,
   Annotations as SdkAcpAnnotations,
   AuthMethodAgent as SdkAcpAuthMethodAgent,
   AuthMethodTerminal as SdkAcpAuthMethodTerminal,
-  ClientCapabilities as SdkAcpClientCapabilities,
   CompactionStatus as SdkAcpCompactionStatus,
   CompactionSummaryChunk as SdkAcpCompactionSummaryChunk,
   CompactionUpdate as SdkAcpCompactionUpdate,
-  ConnectMcpRequest as SdkAcpConnectMcpRequest,
-  ConnectMcpResponse as SdkAcpConnectMcpResponse,
-  CloseNesRequest as SdkAcpCloseNesRequest,
-  CloseNesResponse as SdkAcpCloseNesResponse,
+  ContentBlock as SdkAcpContentBlock,
+  ToolKind as SdkAcpToolKind,
+} from "@agentclientprotocol/sdk"
+import type {
+  AgentCapabilities as SdkAcpAgentCapabilities,
+  ClientCapabilities as SdkAcpClientCapabilities,
   DisableProviderRequest as SdkAcpDisableProviderRequest,
   DisableProviderResponse as SdkAcpDisableProviderResponse,
-  ContentBlock as SdkAcpContentBlock,
+  ListProvidersResponse as SdkAcpListProvidersResponse,
+  McpServerAcp as SdkAcpMcpServerAcp,
+  ProviderInfo as SdkAcpProviderInfo,
+  SetProviderRequest as SdkAcpSetProviderRequest,
+  SetProviderResponse as SdkAcpSetProviderResponse,
+} from "@agentclientprotocol/sdk/unstable"
+import type {
+  CloseNesRequest as SdkAcpCloseNesRequest,
+  CloseNesResponse as SdkAcpCloseNesResponse,
   DidChangeDocumentNotification as SdkAcpDidChangeDocumentNotification,
   DidCloseDocumentNotification as SdkAcpDidCloseDocumentNotification,
   DidFocusDocumentNotification as SdkAcpDidFocusDocumentNotification,
   DidOpenDocumentNotification as SdkAcpDidOpenDocumentNotification,
   DidSaveDocumentNotification as SdkAcpDidSaveDocumentNotification,
-  DisconnectMcpRequest as SdkAcpDisconnectMcpRequest,
-  DisconnectMcpResponse as SdkAcpDisconnectMcpResponse,
-  ListProvidersResponse as SdkAcpListProvidersResponse,
-  MessageMcpNotification as SdkAcpMessageMcpNotification,
-  MessageMcpRequest as SdkAcpMessageMcpRequest,
-  MessageMcpResponse as SdkAcpMessageMcpResponse,
-  McpServerAcp as SdkAcpMcpServerAcp,
+  NesCapabilities as SdkAcpNesCapabilities,
   NesSuggestion as SdkAcpNesSuggestion,
-  ProviderInfo as SdkAcpProviderInfo,
-  SetProviderRequest as SdkAcpSetProviderRequest,
-  SetProviderResponse as SdkAcpSetProviderResponse,
+  PositionEncodingKind as SdkAcpPositionEncodingKind,
   StartNesRequest as SdkAcpStartNesRequest,
   StartNesResponse as SdkAcpStartNesResponse,
   SuggestNesRequest as SdkAcpSuggestNesRequest,
   SuggestNesResponse as SdkAcpSuggestNesResponse,
-  ToolKind as SdkAcpToolKind,
-} from "@agentclientprotocol/sdk"
+} from "@agentclientprotocol/sdk/experimental/nes"
 
 /**
  * Supported external agent protocols
@@ -645,13 +644,19 @@ export type AcpMcpServerConfig =
  * ACP Client capabilities for initialization
  * @see https://agentclientprotocol.com/protocol/initialization#client-capabilities
  */
-export type AcpClientCapabilities = SdkAcpClientCapabilities
+export type AcpClientCapabilities = SdkAcpClientCapabilities & {
+  nes?: Record<string, unknown> | null
+  positionEncodings?: SdkAcpPositionEncodingKind[] | null
+}
 
 /**
  * ACP Agent capabilities from initialization response
  * @see https://agentclientprotocol.com/protocol/initialization#agent-capabilities
  */
-export type AcpAgentCapabilities = SdkAcpAgentCapabilities
+export type AcpAgentCapabilities = SdkAcpAgentCapabilities & {
+  nes?: SdkAcpNesCapabilities | null
+  positionEncoding?: SdkAcpPositionEncodingKind | null
+}
 
 /**
  * ACP Client/Agent info for initialization
@@ -688,13 +693,37 @@ export type AcpSetProviderRequest = SdkAcpSetProviderRequest
 export type AcpSetProviderResponse = SdkAcpSetProviderResponse
 export type AcpDisableProviderRequest = SdkAcpDisableProviderRequest
 export type AcpDisableProviderResponse = SdkAcpDisableProviderResponse
-export type AcpConnectMcpRequest = SdkAcpConnectMcpRequest
-export type AcpConnectMcpResponse = SdkAcpConnectMcpResponse
-export type AcpDisconnectMcpRequest = SdkAcpDisconnectMcpRequest
-export type AcpDisconnectMcpResponse = SdkAcpDisconnectMcpResponse
-export type AcpMessageMcpRequest = SdkAcpMessageMcpRequest
-export type AcpMessageMcpResponse = SdkAcpMessageMcpResponse
-export type AcpMessageMcpNotification = SdkAcpMessageMcpNotification
+// Legacy ACP v1.21 preview MCP-over-ACP connection envelope (removed from SDK 2.x
+// unstable in favor of stateless serverId/requestId mcp/message; retained here so
+// Cognia's feature-gated dynamicMcp bridge keeps its wire v1 contract).
+export interface AcpConnectMcpRequest {
+  serverId: string
+  _meta?: Record<string, unknown> | null
+}
+export interface AcpConnectMcpResponse {
+  connectionId: string
+  _meta?: Record<string, unknown> | null
+}
+export interface AcpDisconnectMcpRequest {
+  connectionId: string
+  _meta?: Record<string, unknown> | null
+}
+export interface AcpDisconnectMcpResponse {
+  _meta?: Record<string, unknown> | null
+}
+export interface AcpMessageMcpRequest {
+  connectionId: string
+  method: string
+  params?: Record<string, unknown> | null
+  _meta?: Record<string, unknown> | null
+}
+export type AcpMessageMcpResponse = unknown
+export interface AcpMessageMcpNotification {
+  connectionId: string
+  method: string
+  params?: Record<string, unknown> | null
+  _meta?: Record<string, unknown> | null
+}
 export interface AcpDynamicMcpConnectionState {
   connectionId: string
   serverId: string

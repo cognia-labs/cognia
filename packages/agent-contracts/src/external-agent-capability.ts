@@ -15,7 +15,7 @@
 // vocabulary and nothing else.
 //
 // Zero runtime dependencies: this module is consumed by the renderer, the CLI,
-// the headless brain and the gate, and it must stay importable from all four.
+// the headless Node backend and the gate, and it must stay importable from all four.
 
 import type { AgentCapabilityId } from "./capability-ids"
 import { AGENT_CAPABILITY_IDS } from "./capability-ids"

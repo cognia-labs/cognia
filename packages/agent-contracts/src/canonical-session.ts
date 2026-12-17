@@ -1,12 +1,12 @@
-// Canonical session contract (ADR-0090 Phase 8).
-//
-// The runtime-neutral representation every session codec converts INTO
-// (import) and, where a public runtime path exists, OUT OF (materialize).
-// The canonical LOG is the AgentEventEnvelope stream on the durable workflow
-// event-log; this module defines the SESSION-level record (header + turns +
-// permissions + checkpoints), the five-level fidelity scale, and the honest
-// loss report every conversion must return. Zero dependencies; hand-written
-// guards like the rest of this package.
+/**
+ * Runtime-neutral canonical session contract (ADR-0090).
+ *
+ * Defines the shared session record (header, turns, permissions, checkpoints),
+ * the five-level conversion fidelity scale, and the loss report returned by
+ * every session codec when importing from or materializing to an external
+ * runtime. Zero runtime dependencies; uses hand-written type guards.
+ * (Event-level logs live separately in the `AgentEventEnvelope` stream.)
+ */
 
 import { isNonEmptyString } from "./ref-safety"
 import type { CanonicalAgentEvent, CanonicalContentPart } from "./canonical-event"

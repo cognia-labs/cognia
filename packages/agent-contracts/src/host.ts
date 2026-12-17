@@ -3,7 +3,7 @@
  *
  * Integration packages never import a host: the desktop app implements these
  * over its Tauri/companion transport, the CLI over its Node backend, the
- * headless brain over the companion process plane. The host — not the
+ * headless Node backend over the companion process plane. The host — not the
  * integration — applies the spawn allowlist, the sandbox, placement and audit,
  * so declaring a need here grants nothing.
  */
