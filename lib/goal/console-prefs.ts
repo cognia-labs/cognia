@@ -1,5 +1,5 @@
 /**
- * Preferences + tab model for the `/goals` console (ADR-0019 Phase 3).
+ * Preferences + tab model for the `/goals` console (ADR-0019).
  *
  * Two concerns live here so both stay pure + unit-tested without rendering:
  *

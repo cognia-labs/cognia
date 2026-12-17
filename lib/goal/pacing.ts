@@ -1,5 +1,5 @@
 /**
- * Continuation pacing gate for the `/goal` subsystem (ADR-0019 Phase 2).
+ * Continuation pacing gate for the `/goal` subsystem (ADR-0019).
  *
  * After the turn driver yields `{ kind: "continue" }`, the chat hook asks
  * this pure function whether — and when — to dispatch the next turn. Three

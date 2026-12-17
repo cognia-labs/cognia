@@ -1,5 +1,5 @@
 /**
- * Goal completion linkage (ADR-0019 Phase 2 — group 4).
+ * Goal completion linkage (ADR-0019 — group 4).
  *
  * Fired once from every terminal transition (judge_done / turn / budget /
  * timeout / user stop / preempt) so the side effects are consistent across
@@ -75,10 +75,39 @@ async function emitGoalCompletedSchedulerEvent(goal: Goal): Promise<void> {
   }
 }
 
+const ATTENTION_GOAL_STATUSES = new Set<Goal["status"]>([
+  "budget_limited",
+  "turn_limited",
+  "timed_out",
+])
+
 async function notifyGoalTerminal(goal: Goal): Promise<void> {
   try {
-    const { notify } = await import("@/lib/tauri/notification")
-    await notify({ title: `Cognia · goal ${goal.status}`, body: goal.safeObjective })
+    const [
+      { notify },
+      { getNotificationPreferences, getNotificationTimeZone },
+      { shouldPlayNotificationSound },
+      { isInQuietHours },
+    ] = await Promise.all([
+      import("@/lib/tauri/notification"),
+      import("@/lib/notifications/runtime"),
+      import("@/lib/notifications/sound"),
+      import("@/lib/notifications/policy/quiet-hours"),
+    ])
+    const prefs = getNotificationPreferences()
+    const needsAttention = ATTENTION_GOAL_STATUSES.has(goal.status)
+    const inQuietHours = isInQuietHours(Date.now(), prefs.quietHours, getNotificationTimeZone())
+    const silent =
+      inQuietHours ||
+      !shouldPlayNotificationSound(
+        { level: needsAttention ? "warning" : "success", directed: needsAttention },
+        prefs
+      ).play
+    await notify({
+      title: `Cognia · goal ${goal.status}`,
+      body: goal.safeObjective,
+      ...(silent ? { sound: "" } : {}),
+    })
   } catch {
     // Best-effort — notification permission / transport issues must not throw.
   }

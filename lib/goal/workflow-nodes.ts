@@ -81,7 +81,7 @@ registerNodeExecutor({
       startPaused: params.startPaused,
       config,
       appSettings: useSettingsStore.getState().settings,
-      // Headless: no operator to hold turns for (ADR-0070 Phase 2).
+      // Headless: no operator to hold turns for (ADR-0070).
       origin: "workflow",
     })
     return { output: { goalId: goal.id, goal: toWorkflowGoal(goal) } }
@@ -227,7 +227,7 @@ registerNodeExecutor({
       appSettings: useSettingsStore.getState().settings,
       featureId: "goal-subgoals",
       // A workflow step's call: agentsWorkflows, not the utility surface
-      // (ADR-0188 D27). The goal is its conversation's data, so that
+      // (ADR-0188). The goal is its conversation's data, so that
       // workspace's data-class rules apply; the workflow's own is the fallback.
       ledgerSurface: "agentsWorkflows",
       workspaceId: sessionWorkspaceId(session) ?? ctx.projectId ?? null,

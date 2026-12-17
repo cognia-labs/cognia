@@ -13,7 +13,7 @@
  * provider can't be resolved with a key in the renderer — the chat hook then
  * skips driving and surfaces a one-time notice rather than wedging the loop.
  *
- * `override` carries the per-goal judge model/provider that ADR-0019 Phase 2
+ * `override` carries the per-goal judge model/provider that ADR-0019
  * adds to `GoalConfig` (`judgeModel` / `judgeProvider`). Phase 1 callers pass
  * `undefined`; the factory degrades to the session/app-default provider.
  */
@@ -22,7 +22,7 @@ import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 
-/** Per-goal judge overrides (ADR-0019 Phase 2 `GoalConfig.judge*`). */
+/** Per-goal judge overrides (ADR-0019 `GoalConfig.judge*`). */
 export interface JudgeClientOverride {
   /** Explicit judge provider id. */
   provider?: string

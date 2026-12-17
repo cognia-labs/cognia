@@ -1,5 +1,5 @@
 /**
- * Create a goal from a template (ADR-0019 Phase 2). The single entry point
+ * Create a goal from a template (ADR-0019). The single entry point
  * shared by the `/goal` slash command and the goals console — both resolve a
  * template then delegate to `GoalRuntime.createGoal`, so PII redaction, the
  * IM guardrail (`GoalImBlocked`), and the session-uniqueness invariant all

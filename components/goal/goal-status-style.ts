@@ -1,5 +1,5 @@
 /**
- * Shared visual language for goal status (ADR-0019 Phase 3 polish). One
+ * Shared visual language for goal status (ADR-0019 polish). One
  * source of truth for the semantic tone + Tailwind classes so the console
  * card, the composer pill, and the overview tab all read identically.
  *

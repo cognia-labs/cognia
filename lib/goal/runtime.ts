@@ -219,7 +219,7 @@ class GoalRuntime {
   private aborters = new Map<string, AbortRegistration>()
 
   /**
-   * Per-goal "advance one turn" listeners (ADR-0019 Phase 2 manual-continue).
+   * Per-goal "advance one turn" listeners (ADR-0019 manual-continue).
    * The chat hook registers a listener while it HOLDs a continuation; the
    * status pill's "Continue" button calls `requestManualContinue` to fire it.
    * Ephemeral renderer state — never persisted (the held message lives in the
@@ -341,7 +341,7 @@ class GoalRuntime {
   }
 
   /**
-   * Subscribe to manual-continue requests for a goal (ADR-0019 Phase 2). The
+   * Subscribe to manual-continue requests for a goal (ADR-0019). The
    * chat hook calls this while holding a continuation; returns an unsubscribe
    * function. Multiple listeners are supported but the hook registers one at
    * a time and unsubscribes after firing.
@@ -444,7 +444,7 @@ class GoalRuntime {
     appSettings?: AppSettings | null
     startPaused?: boolean
     /**
-     * Where this goal is being created from (ADR-0070 Phase 2). Headless
+     * Where this goal is being created from (ADR-0070). Headless
      * origins never get a risk-raised `manualContinue` — nobody is there to
      * click Continue, so the goal would park forever. Defaults to interactive.
      */
@@ -529,7 +529,7 @@ class GoalRuntime {
       input.nameHints
     )
 
-    // ── Pre-start risk assessment (ADR-0070 Phase 2) ──────────────────────
+    // ── Pre-start risk assessment (ADR-0070) ──────────────────────
     // Classify the redacted objective + the session's configured posture and
     // raise the ceremony this goal owes. Raise-only: a flag the user set
     // explicitly is never cleared here.
@@ -672,7 +672,7 @@ class GoalRuntime {
     })
     const updated = (await getGoal(goalId)) ?? null
     void emitGoalStatus(updated)
-    // Completion linkage (ADR-0019 Phase 2) — notify + fire goal-completed
+    // Completion linkage (ADR-0019) — notify + fire goal-completed
     // workflows on the user-driven terminal transition.
     if (updated) void onGoalTerminal(updated)
     return updated

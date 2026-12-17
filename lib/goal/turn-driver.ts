@@ -267,7 +267,7 @@ async function driveTurnComplete(input: TurnCompleteInput): Promise<TurnComplete
     return { kind: "continue", userMessage: renderContinuationMessage(goal) }
   }
 
-  // Step 3 — judge LLM call. Per-goal judge customization (ADR-0019 Phase 2)
+  // Step 3 — judge LLM call. Per-goal judge customization (ADR-0019)
   // threads through here; absent fields fall back to the judge's built-ins.
   const judgement = await evaluateGoal({
     goal,
@@ -482,7 +482,7 @@ async function commitExit(
       reason: decision.reason,
     },
   })
-  // Completion linkage (ADR-0019 Phase 2): notify + fire goal-completed
+  // Completion linkage (ADR-0019): notify + fire goal-completed
   // workflows on a terminal exit. judge_failed_too_many lands as `paused`
   // (non-terminal) and is deliberately skipped. Best-effort, never throws.
   if (isTerminalGoalStatus(decision.resultingStatus)) {

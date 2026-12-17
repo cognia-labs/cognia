@@ -1,6 +1,6 @@
 /**
  * An active goal's share of every run in its session, as the goal module's
- * capability contribution (ADR-0198 amendment, ADR-0250 §14 M3).
+ * capability contribution (ADR-0198 amendment, ADR-0250).
  *
  * Two parts, folded with the run's other grants by `resolveSendOptions`:
  * - the goal's system section (Codex-style `<objective>` wrap and injection

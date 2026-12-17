@@ -1,5 +1,5 @@
 /**
- * Built-in goal templates (ADR-0019 Phase 2). Seeded on access so a fresh
+ * Built-in goal templates (ADR-0019). Seeded on access so a fresh
  * install has useful presets without the user authoring any. Idempotent: the
  * seed only inserts a built-in id that doesn't already exist, so user edits
  * to a cloned copy (a different id) are never clobbered, and re-running is a

@@ -90,4 +90,49 @@ describe("onGoalTerminal", () => {
     dispatchTriggerMock.mockRejectedValueOnce(new Error("workflow blew up"))
     await expect(onGoalTerminal(buildGoal())).resolves.toBeUndefined()
   })
+
+  it("respects notificationPreferences.soundMode and quiet hours for all terminal goal statuses", async () => {
+    const { useSettingsStore } = await import("@/stores/settings/settings-store")
+    const prev = useSettingsStore.getState().settings
+
+    try {
+      // Default directed mode: ambient statuses are silent; abnormal limits are audible
+      useSettingsStore.setState({ settings: undefined })
+      for (const status of ["completed", "stopped", "preempted"] as const) {
+        await onGoalTerminal(buildGoal({ status }))
+        expect(notifyMock).toHaveBeenLastCalledWith(expect.objectContaining({ sound: "" }))
+      }
+
+      for (const status of ["budget_limited", "turn_limited", "timed_out"] as const) {
+        await onGoalTerminal(buildGoal({ status }))
+        expect(notifyMock).toHaveBeenLastCalledWith(
+          expect.not.objectContaining({ sound: expect.anything() })
+        )
+      }
+
+      // soundMode "off": even abnormal limits are silent
+      useSettingsStore.setState({
+        settings: {
+          notificationPreferences: { sound: false, soundMode: "off" },
+        } as never,
+      })
+      await onGoalTerminal(buildGoal({ status: "budget_limited" }))
+      expect(notifyMock).toHaveBeenLastCalledWith(expect.objectContaining({ sound: "" }))
+
+      // Quiet hours active (00:00 → 23:59): silences audible statuses
+      useSettingsStore.setState({
+        settings: {
+          notificationPreferences: {
+            sound: true,
+            soundMode: "all",
+            quietHours: { enabled: true, start: "00:00", end: "23:59" },
+          },
+        } as never,
+      })
+      await onGoalTerminal(buildGoal({ status: "timed_out" }))
+      expect(notifyMock).toHaveBeenLastCalledWith(expect.objectContaining({ sound: "" }))
+    } finally {
+      useSettingsStore.setState({ settings: prev })
+    }
+  })
 })

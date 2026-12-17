@@ -3,7 +3,7 @@
  * session posture onto the transport-agnostic `RiskInput` that `lib/policy/risk`
  * consumes. The /goal counterpart of `lib/squads/risk-input.ts`.
  *
- * **Honest limitation (ADR-0070 Phase 2).** A goal has no roster. The only
+ * **Honest limitation (ADR-0070).** A goal has no roster. The only
  * signals available at creation time are the redacted objective text and the
  * session's *configured* posture — which is weaker than Agent Team's, where the
  * roster names its tools outright. The strongest signal (what the goal actually

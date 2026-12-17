@@ -384,7 +384,7 @@ ${JUDGE_JSON_DIRECTIVE}`,
 
 /**
  * Resolve the judge system prompt for a goal. The goal's own
- * `config.judgePromptOverride` (ADR-0019 Phase 2) is the most specific
+ * `config.judgePromptOverride` (ADR-0019) is the most specific
  * customization and wins; otherwise the Prompt Center slot resolves in the
  * goal's session, workspace and agent. A per-goal override that does not
  * already demand the single-line JSON shape (heuristic: no `"done"` token)
