@@ -49,8 +49,8 @@ export async function runGlanceStartStep(
 ): Promise<string | null> {
   switch (step) {
     case "folder":
-      // The compact shell mounts no dialog host; a request nobody hears is a
-      // dead click, so say so instead.
+      // Guard against shells or contexts without a mounted workspace dialog
+      // host; a request nobody hears would otherwise be a silent click.
       if (!hasWorkspaceDialogHost()) return "errors.commandUnavailable"
       requestWorkspaceDialog("openFolder")
       return null

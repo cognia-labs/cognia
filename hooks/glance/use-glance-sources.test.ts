@@ -70,7 +70,7 @@ import { listWorkspaceSessionIds, listWorkspaceSessions } from "@/lib/db/session
 import { buildPetSlice } from "@/lib/glance/build-pet"
 import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 import type { PetStatusTopic } from "@/types/pet/events"
-import { getIslandProjection } from "@/lib/island/projection-store"
+import { getIslandProjection, subscribeIslandProjection } from "@/lib/island/projection-store"
 import { useTrayStateSnapshot } from "@/lib/tray/state-snapshot"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -265,6 +265,18 @@ describe("useGlanceSources", () => {
         start: false,
       })
       expect(petSliceMock).not.toHaveBeenCalled()
+      expect(subscribeIslandProjection).not.toHaveBeenCalled()
+    })
+
+    it("keeps body referentially stable across inactive chat and pet topic updates", () => {
+      const { result, rerender } = render(false)
+      const firstBody = result.current.body
+      chatState.activeSessionId = "s-next"
+      act(() => {
+        publishTopic("pet.status", { enabled: true } as unknown as PetStatusTopic)
+      })
+      rerender({ on: false })
+      expect(result.current.body).toBe(firstBody)
     })
 
     it("still reads the layout, workspace and when state", () => {

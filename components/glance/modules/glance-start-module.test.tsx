@@ -170,10 +170,19 @@ describe("GlanceStartModule", () => {
       expect(screen.queryByRole("button", { name: "Hide Get started" })).not.toBeInTheDocument()
     })
 
-    it("is a plain all-set line once every step is done", () => {
-      setup(ALL_DONE, "compact")
-      expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    it("shows an all-set line with Hide once every step is done", async () => {
+      const { send, user } = setup(ALL_DONE, "compact")
       expect(screen.getByText("All set: every first step is done.")).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Hide Get started" }))
+      expect(send).toHaveBeenCalledWith({ kind: "hide-module", id: "start" })
+    })
+
+    it("reports hide failure inside the compact section when all steps are done", async () => {
+      const { user } = setup(ALL_DONE, "compact", { sendResult: "errors.requestFailed" })
+      await user.click(screen.getByRole("button", { name: "Hide Get started" }))
+      const alert = await screen.findByRole("alert")
+      expect(alert).toHaveTextContent("Cognia couldn't do that.")
+      expect(screen.getByRole("region", { name: "Get started" })).toContainElement(alert)
     })
   })
 

@@ -257,10 +257,28 @@ export function useMobileGlance({
   )
 
   const fromDesktop = paired && supported === true
+  // Serialize layout writes so overlapping async mutations each read the
+  // store only after the previous save has committed its updated settings.
+  const patchQueueRef = useRef<Promise<unknown>>(Promise.resolve())
   const send = useCallback(
     async (body: GlanceRequestBody): Promise<string | null> => {
-      const patch = (apply: (current: GlanceMobileSettings) => GlanceMobileSettings) =>
-        save(apply(settings))
+      const patch = (
+        apply: (current: GlanceMobileSettings) => GlanceMobileSettings
+      ): Promise<string | null> => {
+        const run = patchQueueRef.current
+          .catch(() => undefined)
+          .then(() =>
+            save(
+              apply(
+                normalizeGlanceMobileSettings(
+                  useSettingsStore.getState().settings?.mobileGlanceLayout
+                )
+              )
+            )
+          )
+        patchQueueRef.current = run
+        return run
+      }
       switch (body.kind) {
         case "open-fleet":
         case "open-owner":
@@ -296,19 +314,18 @@ export function useMobileGlance({
             ...c,
             options: { ...c.options, activity: { range: body.range } },
           }))
-        case "set-layout": {
+        case "set-layout":
           // A desktop-shaped edit: keep each module's home pin.
-          const pins = new Map(settings.entries.map((entry) => [entry.id, entry.home]))
-          return patch((c) =>
-            withEditedMobileEntries(
+          return patch((c) => {
+            const pins = new Map(c.entries.map((entry) => [entry.id, entry.home]))
+            return withEditedMobileEntries(
               c,
               body.entries.map((entry) => ({
                 ...entry,
                 home: !entry.hidden && pins.get(entry.id) === true,
               }))
             )
-          )
-        }
+          })
         case "apply-preset":
           return patch((c) => withMobilePreset(c, body.preset))
         case "hide-module":
@@ -349,7 +366,7 @@ export function useMobileGlance({
           return "errors.requestFailed"
       }
     },
-    [fromDesktop, local.quota, paired, petRemote, route, save, settings, takeStartStep]
+    [fromDesktop, local.quota, paired, petRemote, route, save, takeStartStep]
   )
 
   const glance = useMemo<GlanceContextValue>(

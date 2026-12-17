@@ -750,6 +750,39 @@ describe("useMobileGlance", () => {
         expect((await send({ kind: "set-scope", scope: "all" })).out).toBe("errors.requestFailed")
       })
 
+      it("serializes overlapping async layout mutations so neither overwrites the other", async () => {
+        let releaseFirst!: () => void
+        let call = 0
+        settingsState.save.mockImplementation(async (patch: Record<string, unknown>) => {
+          call += 1
+          if (call === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve
+            })
+          }
+          settingsState.settings = { ...settingsState.settings, ...patch }
+        })
+        const { result } = render()
+        let both!: Promise<[string | null, string | null]>
+        act(() => {
+          both = Promise.all([
+            result.current.glance.send({ kind: "set-scope", scope: "workspace" }),
+            result.current.glance.send({ kind: "hide-module", id: "start" }),
+          ])
+        })
+        await waitFor(() => expect(settingsState.save).toHaveBeenCalledTimes(1))
+        await act(async () => {
+          releaseFirst()
+          await both
+        })
+        expect(settingsState.save).toHaveBeenCalledTimes(2)
+        expect(saved().scope).toBe("workspace")
+        expect(saved().entries.find((entry) => entry.id === "start")).toMatchObject({
+          hidden: true,
+          home: false,
+        })
+      })
+
       it.each([
         { kind: "set-width", width: "wide" },
         { kind: "set-max-height", maxHeight: 400 },

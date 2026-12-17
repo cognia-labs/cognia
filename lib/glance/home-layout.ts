@@ -112,10 +112,9 @@ export function normalizeGlanceHomeSettings(raw: unknown): GlanceHomeSettings {
   return {
     version: 1,
     preset,
-    entries:
-      raw.entries === undefined
-        ? homeLayoutFromPreset("balanced")
-        : normalizeHomeEntries(raw.entries),
+    entries: Array.isArray(raw.entries)
+      ? normalizeHomeEntries(raw.entries)
+      : homeLayoutFromPreset(preset === "custom" ? "balanced" : preset),
     scope: raw.scope === "workspace" ? "workspace" : "all",
     options: normalizeGlanceModuleOptions(raw.options),
   }

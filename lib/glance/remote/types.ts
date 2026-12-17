@@ -76,7 +76,7 @@ export interface GlanceSubscribePayload {
 /**
  * Why the desktop refused a call:
  *
- * - `headless_host`: the call reached a headless brain, which builds no
+ * - `headless_host`: the call reached a headless Node backend, which builds no
  *   glance (it has no main window). The phone treats the host as not serving
  *   glance.
  * - `glance_unavailable`: the desktop's publisher is not running (no main

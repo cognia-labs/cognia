@@ -14,7 +14,7 @@
 // its next renewal.
 //
 // Two hosts install the desktop-write source, and the bridge prefers a
-// connected headless brain. The brain has no main window, so no publisher:
+// connected headless Node backend. The brain has no main window, so no publisher:
 // every arm answers `headless_host` there.
 
 import type { Platform } from "@/lib/platform/detect"

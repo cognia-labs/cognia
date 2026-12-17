@@ -70,6 +70,8 @@ const RECENTS_SCAN = 40
 
 /** A workspace with no sessions filters every row out; one stable empty set for it. */
 const NO_SESSIONS: ReadonlySet<string> = new Set<string>()
+const NOOP_SUBSCRIBE = () => () => {}
+const NO_ISLAND = () => null
 
 export type GlanceSnapshotBody = Omit<GlanceSnapshotV1, "version" | "epoch" | "revision">
 
@@ -153,11 +155,12 @@ export function useGlanceSources(
   const when = useMemo(() => ({ ...tray, usage: null }), [tray])
 
   // Fleet: the island's own projection (null where there is no island, as on
-  // a phone), plus the visual workflows running now.
+  // a phone), plus the visual workflows running now. Unsubscribe when the
+  // slice is off so streaming turns never invalidate an inactive welcome.
   const fleetOn = on("fleet")
   const island = useSyncExternalStore(
-    subscribeIslandProjection,
-    getIslandProjection,
+    fleetOn ? subscribeIslandProjection : NOOP_SUBSCRIBE,
+    fleetOn ? getIslandProjection : NO_ISLAND,
     getIslandProjectionServerSnapshot
   )
   const workflows = useLiveQuery<GlanceFleetWorkflows, GlanceFleetWorkflows>(
@@ -182,7 +185,7 @@ export function useGlanceSources(
     () => ({ period: "30d", scope: usageScope, metric: "tokens" }),
     [usageScope]
   )
-  const budgetStatus = useCostBudgetStatus()
+  const budgetStatus = useCostBudgetStatus({ enabled: usageOn })
   const budget = useMemo(() => usageGlanceBudget(budgetStatus.worst), [budgetStatus.worst])
   const { snapshot: usageGlance, refresh: refreshUsage } = useUsageGlance({
     query: usageQuery,
@@ -203,7 +206,7 @@ export function useGlanceSources(
 
   // Recents: a bounded newest-first read, exposed conversations only.
   const recentsOn = on("recents")
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
+  const activeSessionId = useChatStore((s) => (recentsOn ? s.activeSessionId : null))
   const recentRows = useLiveQuery<RecentSessionInput[], RecentSessionInput[]>(
     async () => {
       if (!recentsOn) return []
@@ -225,7 +228,7 @@ export function useGlanceSources(
   // Pet: read from its `pet.status` topic (ADR-0250 §14), which the pet's
   // publisher keeps current from the stored profile while it is switched on.
   const petOn = on("pet")
-  const petStatus = useTopic("pet.status")
+  const petStatus = useTopic("pet.status", petOn)
 
   // Get started: this device's first steps, never a paired desktop's.
   const start = useGlanceStart(on("start"), now)
@@ -272,15 +275,13 @@ export function useGlanceSources(
     [pluginVersion, active, visiblePlugins, platform, locale, now]
   )
 
-  const body = useMemo<GlanceSnapshotBody>(
-    () => ({
-      generatedAt: now,
-      config,
-      workspace,
-      when,
-      actions,
-      fleet: fleetOn ? buildFleetSlice(island, now, workflows) : null,
-      usage: usageOn
+  const fleetSlice = useMemo(
+    () => (fleetOn ? buildFleetSlice(island, now, workflows) : null),
+    [fleetOn, island, now, workflows]
+  )
+  const usageSlice = useMemo(
+    () =>
+      usageOn
         ? buildUsageSlice({
             glance: usageGlance,
             scope: usageScope,
@@ -289,11 +290,31 @@ export function useGlanceSources(
             now,
           })
         : null,
+    [usageOn, usageGlance, usageScope, config.options.usage.showSpend, scoped, now]
+  )
+  const recentsSlice = useMemo(
+    () => (recentsOn ? buildRecentsSlice(recentRows, activeSessionId, now) : null),
+    [recentsOn, recentRows, activeSessionId, now]
+  )
+  const petSlice = useMemo(
+    () => (petOn ? buildPetSlice(petStatus, now) : null),
+    [petOn, petStatus, now]
+  )
+
+  const body = useMemo<GlanceSnapshotBody>(
+    () => ({
+      generatedAt: now,
+      config,
+      workspace,
+      when,
+      actions,
+      fleet: fleetSlice,
+      usage: usageSlice,
       quota: quota.slice,
       agenda,
       activity,
-      recents: recentsOn ? buildRecentsSlice(recentRows, activeSessionId, now) : null,
-      pet: petOn ? buildPetSlice(petStatus, now) : null,
+      recents: recentsSlice,
+      pet: petSlice,
       start,
       plugins,
     }),
@@ -303,21 +324,13 @@ export function useGlanceSources(
       workspace,
       when,
       actions,
-      fleetOn,
-      island,
-      workflows,
-      usageOn,
-      usageGlance,
-      usageScope,
-      scoped,
+      fleetSlice,
+      usageSlice,
       quota.slice,
       agenda,
       activity,
-      recentsOn,
-      recentRows,
-      activeSessionId,
-      petOn,
-      petStatus,
+      recentsSlice,
+      petSlice,
       start,
       plugins,
     ]

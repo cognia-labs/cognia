@@ -267,8 +267,14 @@ describe("normalizeGlanceMobileSettings", () => {
     expect(normalizeGlanceMobileSettings({ preset }).preset).toBe("balanced")
   })
 
-  it("uses the balanced entries when none are stored, and repairs stored ones", () => {
+  it("uses the stored preset's entries when none are stored, and repairs stored ones", () => {
     expect(normalizeGlanceMobileSettings({}).entries).toEqual(mobileLayoutFromPreset("balanced"))
+    expect(normalizeGlanceMobileSettings({ preset: "minimal" }).entries).toEqual(
+      mobileLayoutFromPreset("minimal")
+    )
+    expect(normalizeGlanceMobileSettings({ preset: "custom" }).entries).toEqual(
+      mobileLayoutFromPreset("balanced")
+    )
     const out = normalizeGlanceMobileSettings({
       entries: [{ id: "pet", size: "standard", hidden: false, home: true }],
     })

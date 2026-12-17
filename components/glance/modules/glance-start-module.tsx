@@ -81,23 +81,6 @@ export function GlanceStartModule({ size }: { size: GlanceModuleSize }) {
   }
   const progress = t("progress", { done, total })
 
-  if (size === "compact") {
-    return (
-      <GlanceCompactSection
-        moduleId="start"
-        title={title}
-        onClick={next ? () => take(next) : undefined}
-        label={next ? stepAction(next) : undefined}
-      >
-        <span className="tabular-nums text-muted-foreground">{progress}</span>
-        <span aria-hidden className="text-muted-foreground/60">
-          ·
-        </span>
-        <span className="truncate">{next ? stepTitle(next) : t("allDone")}</span>
-      </GlanceCompactSection>
-    )
-  }
-
   const hideButton = (
     <GlanceLinkButton onClick={() => void hide()} label={t("hideLabel")}>
       {t("hide")}
@@ -108,6 +91,25 @@ export function GlanceStartModule({ size }: { size: GlanceModuleSize }) {
       {failure}
     </p>
   ) : null
+
+  if (size === "compact") {
+    return (
+      <GlanceCompactSection
+        moduleId="start"
+        title={title}
+        onClick={next ? () => take(next) : undefined}
+        label={next ? stepAction(next) : undefined}
+        trailing={next ? undefined : hideButton}
+        footer={failureLine}
+      >
+        <span className="tabular-nums text-muted-foreground">{progress}</span>
+        <span aria-hidden className="text-muted-foreground/60">
+          ·
+        </span>
+        <span className="truncate">{next ? stepTitle(next) : t("allDone")}</span>
+      </GlanceCompactSection>
+    )
+  }
 
   if (!next) {
     return (

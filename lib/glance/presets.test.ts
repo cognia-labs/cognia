@@ -205,8 +205,12 @@ describe("normalizeGlancePanelSettings", () => {
   })
 
   it("accepts every built-in preset and custom", () => {
-    for (const preset of [...GLANCE_PRESET_IDS, "custom"]) {
-      expect(normalizeGlancePanelSettings({ preset }).preset).toBe(preset)
+    for (const preset of [...GLANCE_PRESET_IDS, "custom"] as const) {
+      const normalized = normalizeGlancePanelSettings({ preset })
+      expect(normalized.preset).toBe(preset)
+      expect(normalized.entries).toEqual(
+        layoutFromPreset(preset === "custom" ? "balanced" : preset)
+      )
     }
   })
 

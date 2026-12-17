@@ -155,6 +155,7 @@ export function GlanceCompactSection({
   children,
   onClick,
   trailing,
+  footer,
   label,
 }: {
   moduleId: string
@@ -162,6 +163,7 @@ export function GlanceCompactSection({
   children: ReactNode
   onClick?: () => void
   trailing?: ReactNode
+  footer?: ReactNode
   /** Accessible name of the whole row, when it is a button. */
   label?: string
 }) {
@@ -205,6 +207,7 @@ export function GlanceCompactSection({
       ) : (
         <div className={cn(rowClass(platform), "hover:bg-transparent")}>{body}</div>
       )}
+      {footer}
     </section>
   )
 }

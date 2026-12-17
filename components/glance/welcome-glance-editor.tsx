@@ -7,7 +7,7 @@
  * is saved at once, as in the tray's settings.
  */
 
-import { useId } from "react"
+import { useId, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CopyIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -40,11 +40,28 @@ export function WelcomeGlanceEditor({ glance }: WelcomeGlanceEditorProps) {
   const tGlance = useTranslations("glance")
   const phoneHintId = useId()
   const { settings, save, pluginCatalog, trayEntries, phoneEntries } = glance
+  // Optimistic draft scoped to the current `settings` reference so consecutive
+  // edits before React commits the saved store row render and chain on the
+  // latest edited preset/entries rather than stale props.
+  const [draft, setDraft] = useState<{
+    base: GlanceHomeSettings
+    value: GlanceHomeSettings
+    seq: number
+  } | null>(null)
+  const commitSeqRef = useRef(0)
+  const current = draft && draft.base === settings ? draft.value : settings
 
-  const commit = (next: GlanceHomeSettings, done?: string) => {
+  const commit = (apply: (latest: GlanceHomeSettings) => GlanceHomeSettings, done?: string) => {
+    const next = apply(current)
+    const seq = ++commitSeqRef.current
+    setDraft({ base: settings, value: next, seq })
     void save(next).then((errorKey) => {
-      if (errorKey) toast.error(tGlance(errorKey))
-      else if (done) toast.success(done)
+      if (errorKey) {
+        setDraft((prev) => (prev?.seq === seq ? null : prev))
+        toast.error(tGlance(errorKey))
+      } else if (done) {
+        toast.success(done)
+      }
     })
   }
 
@@ -53,8 +70,8 @@ export function WelcomeGlanceEditor({ glance }: WelcomeGlanceEditorProps) {
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-muted-foreground">{t("preset")}</span>
         <GlancePresetMenu
-          preset={settings.preset}
-          onApply={(preset) => commit(withHomePreset(settings, preset))}
+          preset={current.preset}
+          onApply={(preset) => commit((latest) => withHomePreset(latest, preset))}
           className="h-8 border px-2.5 text-sm"
         />
         <div className="ms-auto flex flex-wrap items-center gap-2">
@@ -66,7 +83,7 @@ export function WelcomeGlanceEditor({ glance }: WelcomeGlanceEditorProps) {
               className="gap-1.5"
               onClick={() =>
                 commit(
-                  withEditedHomeEntries(settings, homeEntriesFrom(trayEntries)),
+                  (latest) => withEditedHomeEntries(latest, homeEntriesFrom(trayEntries)),
                   t("copiedTray")
                 )
               }
@@ -86,7 +103,7 @@ export function WelcomeGlanceEditor({ glance }: WelcomeGlanceEditorProps) {
             onClick={() => {
               if (!phoneEntries) return
               commit(
-                withEditedHomeEntries(settings, homeEntriesFrom(phoneEntries)),
+                (latest) => withEditedHomeEntries(latest, homeEntriesFrom(phoneEntries)),
                 t("copiedPhone")
               )
             }}
@@ -108,8 +125,8 @@ export function WelcomeGlanceEditor({ glance }: WelcomeGlanceEditorProps) {
       )}
 
       <GlanceLayoutEditor
-        entries={settings.entries}
-        onChange={(entries) => commit(withEditedHomeEntries(settings, entries))}
+        entries={current.entries}
+        onChange={(entries) => commit((latest) => withEditedHomeEntries(latest, entries))}
         available={GLANCE_HOME_MODULES}
         plugins={pluginCatalog}
       />

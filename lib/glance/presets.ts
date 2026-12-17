@@ -191,8 +191,9 @@ export function normalizeGlancePanelSettings(raw: unknown): GlancePanelSettings 
   return {
     version: 1,
     preset,
-    entries:
-      raw.entries === undefined ? layoutFromPreset("balanced") : normalizeEntries(raw.entries),
+    entries: Array.isArray(raw.entries)
+      ? normalizeEntries(raw.entries)
+      : layoutFromPreset(preset === "custom" ? "balanced" : preset),
     width:
       typeof raw.width === "string" && (GLANCE_WIDTH_STEPS as readonly string[]).includes(raw.width)
         ? (raw.width as GlanceWidthStep)

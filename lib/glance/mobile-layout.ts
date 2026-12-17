@@ -200,10 +200,9 @@ export function normalizeGlanceMobileSettings(raw: unknown): GlanceMobileSetting
   return {
     version: 1,
     preset,
-    entries:
-      raw.entries === undefined
-        ? mobileLayoutFromPreset("balanced")
-        : normalizeMobileEntries(raw.entries),
+    entries: Array.isArray(raw.entries)
+      ? normalizeMobileEntries(raw.entries)
+      : mobileLayoutFromPreset(preset === "custom" ? "balanced" : preset),
     scope: raw.scope === "workspace" ? "workspace" : "all",
     options: normalizeGlanceModuleOptions(raw.options),
     shortcuts: normalizeShortcuts(raw.shortcuts),

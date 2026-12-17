@@ -31,14 +31,18 @@ interface StartReads {
   hasScheduledTask: boolean
 }
 
+const NO_PROJECTS: readonly never[] = []
+
 export function useGlanceStart(enabled: boolean, now: number): GlanceStartSlice | null {
   const canOpenFolder = useCanOpenFolder()
   const { target } = useSchedulerHostTarget()
   const schedulerLocal = target === "local"
-  const projects = useProjectStore((s) => s.projects)
+  const projects = useProjectStore((s) => (enabled ? s.projects : NO_PROJECTS))
   const hasRootedWorkspace = useMemo(
-    () => projects.some((project) => !project.isArchived && primaryRootOf(project) !== undefined),
-    [projects]
+    () =>
+      enabled &&
+      projects.some((project) => !project.isArchived && primaryRootOf(project) !== undefined),
+    [enabled, projects]
   )
 
   const reads = useLiveQuery<StartReads | null, null>(

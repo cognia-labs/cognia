@@ -13,7 +13,7 @@
  * how old it is, instead of an empty module. It lives in memory only.
  *
  * Every refusal is a state the modules can say in place: `unsupported` (the
- * host is a headless brain, or too old to serve glance), `unavailable` (the
+ * host is a headless Node backend, or too old to serve glance), `unavailable` (the
  * desktop's main window is not up yet; retried on the next renewal), `offline`
  * (the call did not reach the host).
  */
@@ -41,7 +41,7 @@ export type GlancePhoneStatus =
   | "live"
   /** The desktop answered, but its publisher is not running yet. */
   | "unavailable"
-  /** The host does not serve glance (a headless brain, or an older desktop). */
+  /** The host does not serve glance (a headless Node backend, or an older desktop). */
   | "unsupported"
   /** The call did not reach the host. */
   | "offline"

@@ -28,10 +28,8 @@ export function speaksOnHome(
   origin: GlanceModuleOrigin | null
 ): boolean {
   if (entry.id === "fleet") {
-    const fleet = snapshot.fleet
-    if (!fleet || origin?.kind === "unavailable") return false
-    const { counts, workflows } = fleet
-    return counts.working + counts.awaiting + counts.failed + workflows.running > 0
+    if (origin?.kind === "unavailable") return false
+    return homeFleetSummary(snapshot.fleet) !== null
   }
   if (entry.id === "quick") return shortcuts.length > 0
   // A fresh device has no usage, activity or conversations yet. Three columns

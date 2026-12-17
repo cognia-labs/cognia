@@ -151,6 +151,15 @@ describe("normalizeGlanceHomeSettings", () => {
     expect(repaired.entries).toEqual(homeLayoutFromPreset("balanced"))
     expect(repaired.options).toEqual(DEFAULT_GLANCE_MODULE_OPTIONS)
   })
+
+  it("derives missing entries from the stored built-in preset", () => {
+    expect(normalizeGlanceHomeSettings({ preset: "minimal" }).entries).toEqual(
+      homeLayoutFromPreset("minimal")
+    )
+    expect(normalizeGlanceHomeSettings({ preset: "custom" }).entries).toEqual(
+      homeLayoutFromPreset("balanced")
+    )
+  })
 })
 
 describe("homeEntriesFrom", () => {

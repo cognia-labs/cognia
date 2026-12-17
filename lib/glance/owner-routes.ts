@@ -41,7 +41,7 @@ export function glanceOwnerHref(owner: GlanceOwnerSurface, itemId?: string): str
     case "conversations":
       return "/conversations"
     case "pet":
-      // Settings → Pet is the console (ADR-0058 D16).
+      // Settings → Pet is the console (ADR-0058).
       return petConsoleHref()
     case "tray-actions":
       return settingsHref("desktop")
@@ -81,7 +81,7 @@ export function glanceMobileOwnerHref(owner: GlanceOwnerSurface, itemId?: string
     case "conversations":
       return "/conversations"
     case "pet":
-      // The phone's home for Settings → Pet (ADR-0058 D16).
+      // The phone's home for Settings → Pet (ADR-0058).
       return petConsoleHref(undefined, { phone: true })
     case "tray-actions":
       return null

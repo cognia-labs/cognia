@@ -122,6 +122,44 @@ describe("WelcomeGlanceEditor", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Cognia couldn't do that."))
     expect(toast.success).not.toHaveBeenCalled()
   })
+
+  it("chains consecutive edits without dropping the first before a re-render", async () => {
+    const user = userEvent.setup()
+    const glance = makeGlance()
+    render(<WelcomeGlanceEditor glance={glance} />)
+    await user.click(screen.getByRole("button", { name: "Preset: Balanced" }))
+    await user.click(await screen.findByRole("menuitem", { name: "Agent ops" }))
+    const pet = screen.getByTestId("glance-editor-hidden-pet")
+    await user.click(within(pet).getByRole("button", { name: "Add Pet" }))
+    expect(glance.save).toHaveBeenCalledTimes(2)
+    expect(glance.save.mock.calls[0][0].preset).toBe("agent-ops")
+    const second: GlanceHomeSettings = glance.save.mock.calls[1][0]
+    expect(second.preset).toBe("custom")
+    // Preserves Agent ops' entries (fleet expanded, start hidden) alongside the newly added Pet.
+    expect(second.entries.find((e) => e.id === "fleet")).toMatchObject({
+      size: "expanded",
+      hidden: false,
+    })
+    expect(second.entries.find((e) => e.id === "start")?.hidden).toBe(true)
+    expect(second.entries.find((e) => e.id === "pet")?.hidden).toBe(false)
+  })
+
+  it("does not roll back a newer edit when an earlier save fails out of order", async () => {
+    const user = userEvent.setup()
+    let failFirst!: (errorKey: string | null) => void
+    const save = jest
+      .fn<Promise<string | null>, [GlanceHomeSettings]>()
+      .mockImplementationOnce(() => new Promise((resolve) => (failFirst = resolve)))
+      .mockResolvedValueOnce(null)
+    render(<WelcomeGlanceEditor glance={makeGlance({ save })} />)
+    await user.click(screen.getByRole("button", { name: "Preset: Balanced" }))
+    await user.click(await screen.findByRole("menuitem", { name: "Agent ops" }))
+    await user.click(screen.getByRole("button", { name: "Preset: Agent ops" }))
+    await user.click(await screen.findByRole("menuitem", { name: "Minimal" }))
+    failFirst("errors.requestFailed")
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Cognia couldn't do that."))
+    expect(screen.getByRole("button", { name: "Preset: Minimal" })).toBeInTheDocument()
+  })
 })
 
 describe("WelcomeGlanceEditorDialog", () => {
