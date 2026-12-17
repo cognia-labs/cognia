@@ -83,7 +83,7 @@ pub async fn a2a_rpc_handler(
 
     let result = match method.as_str() {
         "message/send" => handle_message_send(&state, &ctx, &id, &params).await,
-        "tasks/get" => handle_tasks_get(&params),
+        "tasks/get" => handle_tasks_get(&ctx, &params),
         "tasks/cancel" => handle_tasks_cancel(&state, &ctx, &id, &params).await,
         "message/stream" => Err((
             a2a_error_code::UNSUPPORTED_OPERATION,
@@ -170,7 +170,7 @@ async fn handle_message_send(
         idempotency_seed,
         "message-task",
     );
-    if let Some(existing) = store::lookup_task(&task_id) {
+    if let Some(existing) = store::lookup_task(&task_id, &ctx.tenant_id, &ctx.device_id) {
         return Ok(existing);
     }
 
@@ -201,6 +201,8 @@ async fn handle_message_send(
     });
     store::record_task(
         &task_id,
+        &ctx.tenant_id,
+        &ctx.device_id,
         wire::build_task(
             &task_id,
             &context_id,
@@ -221,6 +223,8 @@ async fn handle_message_send(
     {
         store::record_task(
             &task_id,
+            &ctx.tenant_id,
+            &ctx.device_id,
             wire::build_task(
                 &task_id,
                 &context_id,
@@ -233,8 +237,9 @@ async fn handle_message_send(
     }
 
     let task = drive_turn(state, Some(&host), ctx, receiver, &context_id, &task_id).await;
-    store::record_task(&task_id, task.clone());
-    Ok(task)
+    let winning =
+        store::record_task_if_not_canceled(&task_id, &ctx.tenant_id, &ctx.device_id, task);
+    Ok(winning)
 }
 
 fn a2a_request_seed<'a>(message: &'a Value, json_rpc_id: &'a Value) -> &'a Value {
@@ -334,12 +339,12 @@ async fn interrupt(
     }
 }
 
-fn handle_tasks_get(params: &Value) -> Result<Value, (i64, String)> {
+fn handle_tasks_get(ctx: &DeviceContext, params: &Value) -> Result<Value, (i64, String)> {
     let id = params.get("id").and_then(Value::as_str).ok_or((
         rpc_error_code::INVALID_PARAMS,
         "tasks/get requires `id`".to_string(),
     ))?;
-    store::lookup_task(id).ok_or((
+    store::lookup_task(id, &ctx.tenant_id, &ctx.device_id).ok_or((
         a2a_error_code::TASK_NOT_FOUND,
         format!("task \"{id}\" not found"),
     ))
@@ -355,7 +360,7 @@ async fn handle_tasks_cancel(
         rpc_error_code::INVALID_PARAMS,
         "tasks/cancel requires `id`".to_string(),
     ))?;
-    let Some(task) = store::lookup_task(id) else {
+    let Some(task) = store::lookup_task(id, &ctx.tenant_id, &ctx.device_id) else {
         return Err((
             a2a_error_code::TASK_NOT_FOUND,
             format!("task \"{id}\" not found"),
@@ -389,7 +394,7 @@ async fn handle_tasks_cancel(
         .await;
     }
     let canceled = wire::build_task(id, &context_id, TaskState::Canceled, Vec::new(), None);
-    store::record_task(id, canceled.clone());
+    store::record_task(id, &ctx.tenant_id, &ctx.device_id, canceled.clone());
     Ok(canceled)
 }
 
@@ -584,23 +589,47 @@ mod tests {
     }
 
     #[test]
-    fn tasks_get_missing_and_present() {
+    fn tasks_get_missing_present_and_rejects_foreign_tenant_or_device() {
         let _guard = store::test_store_guard();
         store::reset_task_store_for_tests();
-        let missing = handle_tasks_get(&json!({ "id": "unknown" }));
+        let owner = test_ctx();
+        let other_tenant = DeviceContext {
+            tenant_id: "acct-2".into(),
+            ..test_ctx()
+        };
+        let other_device = DeviceContext {
+            device_id: "dev-2".into(),
+            ..test_ctx()
+        };
+        let missing = handle_tasks_get(&owner, &json!({ "id": "unknown" }));
         assert_eq!(missing.unwrap_err().0, a2a_error_code::TASK_NOT_FOUND);
 
         assert_eq!(
-            handle_tasks_get(&json!({})).unwrap_err().0,
+            handle_tasks_get(&owner, &json!({})).unwrap_err().0,
             rpc_error_code::INVALID_PARAMS
         );
 
         store::record_task(
             "task-9",
+            &owner.tenant_id,
+            &owner.device_id,
             wire::build_task("task-9", "ctx-9", TaskState::Completed, Vec::new(), None),
         );
-        let found = handle_tasks_get(&json!({ "id": "task-9" })).unwrap();
+        let found = handle_tasks_get(&owner, &json!({ "id": "task-9" })).unwrap();
         assert_eq!(found["id"], "task-9");
+        // Foreign tenant or foreign device cannot read another caller's task.
+        assert_eq!(
+            handle_tasks_get(&other_tenant, &json!({ "id": "task-9" }))
+                .unwrap_err()
+                .0,
+            a2a_error_code::TASK_NOT_FOUND
+        );
+        assert_eq!(
+            handle_tasks_get(&other_device, &json!({ "id": "task-9" }))
+                .unwrap_err()
+                .0,
+            a2a_error_code::TASK_NOT_FOUND
+        );
         store::reset_task_store_for_tests();
     }
 
@@ -608,19 +637,24 @@ mod tests {
     // The guard intentionally serializes this process-global task-store test
     // across every awaited cancellation path.
     #[allow(clippy::await_holding_lock)]
-    async fn tasks_cancel_paths() {
+    async fn tasks_cancel_paths_and_cross_tenant_isolation() {
         let _guard = store::test_store_guard();
         store::reset_task_store_for_tests();
         let state = test_state();
+        let owner = test_ctx();
+        let foreign = DeviceContext {
+            tenant_id: "acct-other".into(),
+            ..test_ctx()
+        };
 
         // Unknown task.
         let unknown =
-            handle_tasks_cancel(&state, &test_ctx(), &json!(1), &json!({ "id": "x" })).await;
+            handle_tasks_cancel(&state, &owner, &json!(1), &json!({ "id": "x" })).await;
         assert_eq!(unknown.unwrap_err().0, a2a_error_code::TASK_NOT_FOUND);
 
         // Missing id.
         assert_eq!(
-            handle_tasks_cancel(&state, &test_ctx(), &json!(1), &json!({}))
+            handle_tasks_cancel(&state, &owner, &json!(1), &json!({}))
                 .await
                 .unwrap_err()
                 .0,
@@ -630,24 +664,38 @@ mod tests {
         // Terminal task cannot be canceled.
         store::record_task(
             "done",
+            &owner.tenant_id,
+            &owner.device_id,
             wire::build_task("done", "ctx", TaskState::Completed, Vec::new(), None),
         );
         let terminal =
-            handle_tasks_cancel(&state, &test_ctx(), &json!(1), &json!({ "id": "done" })).await;
+            handle_tasks_cancel(&state, &owner, &json!(1), &json!({ "id": "done" })).await;
         assert_eq!(terminal.unwrap_err().0, a2a_error_code::TASK_NOT_CANCELABLE);
 
-        // A working task is cancelable (no dispatch host → interrupt skipped).
+        // A working task is cancelable by its owner, NOT by a foreign tenant.
         store::record_task(
             "live",
+            &owner.tenant_id,
+            &owner.device_id,
             wire::build_task("live", "ctx-live", TaskState::Working, Vec::new(), None),
         );
+        let denied =
+            handle_tasks_cancel(&state, &foreign, &json!(1), &json!({ "id": "live" })).await;
+        assert_eq!(denied.unwrap_err().0, a2a_error_code::TASK_NOT_FOUND);
+        assert_eq!(
+            store::lookup_task("live", &owner.tenant_id, &owner.device_id).unwrap()["status"]
+                ["state"],
+            "working"
+        );
+
         let canceled =
-            handle_tasks_cancel(&state, &test_ctx(), &json!(1), &json!({ "id": "live" }))
+            handle_tasks_cancel(&state, &owner, &json!(1), &json!({ "id": "live" }))
                 .await
                 .unwrap();
         assert_eq!(canceled["status"]["state"], "canceled");
         assert_eq!(
-            store::lookup_task("live").unwrap()["status"]["state"],
+            store::lookup_task("live", &owner.tenant_id, &owner.device_id).unwrap()["status"]
+                ["state"],
             "canceled"
         );
         store::reset_task_store_for_tests();

@@ -84,7 +84,7 @@ pub const SLO_THRESHOLDS_SECONDS: [f64; 2] = [0.1, 0.5];
 pub const DISPATCH_SLO_THRESHOLD_MS: f64 = 500.0;
 /// Closed status set for `cognia_turn_dispatch_sli_total{rail,status}` so
 /// eligible turns, undispatched failures, cancellations and non-accepted turns
-/// reconcile with `cognia_turns_total` (F08).
+/// reconcile with `cognia_turns_total`.
 pub const DISPATCH_SLI_STATUSES: [&str; 6] = [
     "within_slo",
     "over_slo",
@@ -294,7 +294,7 @@ pub struct TurnReport {
     /// A UUID naming the durable change that ended the turn.
     pub report_id: String,
     /// Optional UUID of the early dispatch report already emitted when this turn
-    /// started, so `accepted_to_dispatched` is never double-counted at settle (F08).
+    /// started, so `accepted_to_dispatched` is never double-counted at settle.
     #[serde(default)]
     pub dispatch_report_id: Option<String>,
     pub rail: String,
@@ -309,7 +309,7 @@ pub struct TurnReport {
 }
 
 /// Early dispatch observation emitted immediately when a turn starts running,
-/// so the 500 ms dispatch SLI is never delayed by long-running turns (F08).
+/// so the 500 ms dispatch SLI is never delayed by long-running turns.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnDispatchReport {
@@ -569,9 +569,9 @@ impl SeenReports {
 struct TurnMetrics {
     /// `[rail][outcome][failure_class]`.
     turns: [[[u64; FAILURE_CLASSES.len()]; OUTCOMES.len()]; RAILS.len()],
-    /// `[rail][dispatch_sli_status]` (F08).
+    /// `[rail][dispatch_sli_status]`.
     dispatch_sli: [[u64; DISPATCH_SLI_STATUSES.len()]; RAILS.len()],
-    /// Rejected `host_turn_observe` payloads by kind (F07).
+    /// Rejected `host_turn_observe` payloads by kind.
     rejected: [u64; REJECTED_REPORT_KINDS.len()],
     phases: [PhaseHistogram; PHASES.len()],
     seen: SeenReports,
@@ -596,7 +596,7 @@ impl TurnMetrics {
         }
     }
 
-    /// Immediately settles dispatch-phase latency & SLI upon `turn.started` (F08).
+    /// Immediately settles dispatch-phase latency & SLI upon `turn.started`.
     fn record_dispatch(&mut self, report: CheckedDispatchReport) -> bool {
         if !self.seen_dispatches.insert(&report.id) {
             return false;
@@ -644,7 +644,7 @@ impl TurnMetrics {
                 None => {
                     // Distinguish accepted sends that failed/cancelled before dispatch
                     // from turns this brain never accepted, and never misclassify a
-                    // completed turn missing `accepted_to_dispatched` as a failure (F08).
+                    // completed turn missing `accepted_to_dispatched` as a failure.
                     let status_index = if report.phases[4].is_some() {
                         match OUTCOMES[report.outcome] {
                             "cancelled" => 3, // cancelled_before_dispatch
@@ -816,7 +816,7 @@ pub fn record_dispatch(report: &TurnDispatchReport) -> Result<(), String> {
 
 /// Record a `host_turn_observe` rejection that occurred before the RPC handler
 /// (e.g. HTTP JSON parse 400 or schema contract 422) so malformed telemetry never
-/// disappears silently (F07).
+/// disappears silently.
 pub fn record_rejected(kind: &str) {
     let index = match kind {
         "report" => 0,
@@ -929,7 +929,7 @@ pub fn rpc_turn_observe(args: &Value) -> Result<Value, String> {
 }
 
 /// `host_turn_observe` over desktop IPC: accepts raw JSON values so malformed
-/// desktop IPC payloads are also counted in `cognia_turn_reports_rejected_total` (F07).
+/// desktop IPC payloads are also counted in `cognia_turn_reports_rejected_total`.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn host_turn_observe(
     report: Option<Value>,
@@ -1258,7 +1258,7 @@ mod tests {
             None
         )
         .is_err());
-        // Malformed IPC payload missing required fields is also refused & counted (F07).
+        // Malformed IPC payload missing required fields is also refused & counted.
         assert!(host_turn_observe(Some(json!({ "rail": "builtin" })), None, None)
             .unwrap_err()
             .starts_with("turn_report_invalid"));

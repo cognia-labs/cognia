@@ -21,7 +21,7 @@ pub struct Person { pub org: String, pub user: String }
 
 impl Person {
     /// The person's partition on this Host: the one place a partition is
-    /// derived from a standing answer (ADR-0253 D02).
+    /// derived from a standing answer (ADR-0253).
     pub fn partition(&self) -> crate::person_partition::PersonPartition {
         crate::person_partition::PersonPartition::new(self.org.clone(), self.user.clone())
     }
@@ -452,7 +452,7 @@ async fn person_data_standing(provider: &dyn StandingProvider, principal: &Devic
 
 /// Whether `principal` acts inside a person partition on this Host: a tenant
 /// caller on a multi-tenant Host. The operator's service scope and every
-/// single-user Host act for the Host itself (ADR-0253 D03).
+/// single-user Host act for the Host itself (ADR-0253).
 fn partitioned_caller(principal: &DeviceContext) -> bool {
     deployment_mode() == DeploymentMode::MultiTenant && !crate::jwt::is_service_scope(Some(principal.scope.as_ref()))
 }

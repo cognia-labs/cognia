@@ -2052,10 +2052,10 @@ async fn handle_pairing_envelope(
                         id: rpc.id,
                         ok: false,
                         result: None,
-                        error: Some(ErrorBody {
-                            code: "pair_method_only".into(),
-                            message: "a pairing room only answers pair.http".into(),
-                        }),
+                        error: Some(ErrorBody::simple(
+                            "pair_method_only",
+                            "a pairing room only answers pair.http",
+                        )),
                     },
                     None,
                 )
@@ -2066,10 +2066,10 @@ async fn handle_pairing_envelope(
                             id: rpc.id,
                             ok: false,
                             result: None,
-                            error: Some(ErrorBody {
-                                code: "pair_invalid_request".into(),
-                                message: error.to_string(),
-                            }),
+                            error: Some(ErrorBody::simple(
+                                "pair_invalid_request",
+                                error.to_string(),
+                            )),
                         },
                         None::<(&'static str, bool)>,
                     ),
@@ -2081,10 +2081,10 @@ async fn handle_pairing_envelope(
                                     id: rpc.id,
                                     ok: false,
                                     result: None,
-                                    error: Some(ErrorBody {
-                                        code: "pair_room_closed".into(),
-                                        message: "pairing room already redeemed".into(),
-                                    }),
+                                    error: Some(ErrorBody::simple(
+                                        "pair_room_closed",
+                                        "pairing room already redeemed",
+                                    )),
                                 },
                                 None,
                             )
@@ -2095,10 +2095,10 @@ async fn handle_pairing_envelope(
                                         id: rpc.id,
                                         ok: false,
                                         result: None,
-                                        error: Some(ErrorBody {
-                                            code: refusal.code().into(),
-                                            message: "pairing request refused".into(),
-                                        }),
+                                        error: Some(ErrorBody::simple(
+                                            refusal.code(),
+                                            "pairing request refused",
+                                        )),
                                     },
                                     None,
                                 ),
@@ -2135,10 +2135,10 @@ async fn handle_pairing_envelope(
                                             id: rpc.id,
                                             ok: false,
                                             result: None,
-                                            error: Some(ErrorBody {
-                                                code: "pair_router_failed".into(),
-                                                message: error,
-                                            }),
+                                            error: Some(ErrorBody::simple(
+                                                "pair_router_failed",
+                                                error,
+                                            )),
                                         },
                                         None,
                                     ),

@@ -129,7 +129,7 @@ mod tests {
         ];
 
         // The writers span this crate and the desktop app that re-exports it
-        // (ADR-0196 P7), so scan both.
+        // (ADR-0196), so scan both.
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()

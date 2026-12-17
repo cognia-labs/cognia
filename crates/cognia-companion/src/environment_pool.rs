@@ -368,7 +368,7 @@ pub struct CatalogPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_page_token: Option<String>,
     pub rejected: Vec<CatalogRejection>,
-    /// The deployment switch (Q39). False: nothing is admitted and every
+    /// The deployment switch. False: nothing is admitted and every
     /// project takes the existing execution path.
     pub pool_enabled: bool,
     /// True on a Host several tenants' work shares, where an infrastructure

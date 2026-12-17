@@ -70,7 +70,7 @@ async fn limit_public_request_body(request: Request, next: Next) -> Response {
     use tower::{Layer as _, ServiceExt as _};
     // The bulk upload RPCs carry up to 64 KiB of raw bytes as base64
     // (~86 KiB JSON): a run's resource, and a working copy handed to an
-    // always-on host (ADR-0224 A11b). Keep other public requests at their
+    // always-on host (ADR-0224). Keep other public requests at their
     // existing 64 KiB cap; the transfer handler still validates the decoded
     // chunk size and hash.
     let limit = match (request.method() == Method::POST, request.uri().path()) {
@@ -108,10 +108,10 @@ async fn limit_public_request_body(request: Request, next: Next) -> Response {
     }
 }
 
-/// Outermost HTTP RPC ingress observer (F03): sits outside CORS, route boundary,
+/// Outermost HTTP RPC ingress observer: sits outside CORS, route boundary,
 /// drain rejection, body-limit, auth, and bare-error conversion so every HTTP RPC
 /// duration captures pre-handler admission and response construction. Skips CORS
-/// `OPTIONS` preflights and internal `host_turn_observe` self-reporting (F07).
+/// `OPTIONS` preflights and internal `host_turn_observe` self-reporting.
 async fn observe_http_rpc_ingress(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -160,7 +160,7 @@ async fn harden_internal_response(request: Request, next: Next) -> Response {
     response
 }
 
-// Defined with the other transport leaves (ADR-0196 P4); `server::DEFAULT_PORT`
+// Defined with the other transport leaves (ADR-0196); `server::DEFAULT_PORT`
 // is the path the app, `fleet` and the headless binary name it by.
 pub use cognia_companion_connectivity::DEFAULT_PORT;
 const MAX_DRAIN_DURATION: Duration = Duration::from_secs(300);
@@ -206,7 +206,7 @@ impl Drop for ActiveMutationGuard {
 ///
 /// Used by both the HTTP middleware and the transport-agnostic RPC entry point
 /// (`remote_execution`) so connected WebRTC/relay/A2A/ACP writes honor the
-/// exact same backup/upgrade quiesce fence as HTTP requests (F3).
+/// exact same backup/upgrade quiesce fence as HTTP requests.
 pub fn try_acquire_mutation_guard() -> Result<ActiveMutationGuard, cognia_problem::Problem> {
     if !is_accepting_writes() {
         return Err(draining_problem());
@@ -831,7 +831,7 @@ fn build_router_for_mode(
             "/api/environment/ports/{project}/{container}/{port}/{*tail}",
             any(super::environment_ports::handler),
         )
-        // ADR-0231 phase 2: preview grants shared with one paired device.
+        // ADR-0231: preview grants shared with one paired device.
         .route(
             "/api/sandbox/previews",
             get(super::sandbox_previews::device_list),
@@ -1002,7 +1002,7 @@ fn build_router_for_mode(
         // Terminal upgrades use the same single-use-ticket pattern as the
         // browser stream, so a bearer access token never enters the URL.
         .route("/ws/terminal", any(ws_terminal::ws_terminal_handler))
-        // Remote desktop viewers (ADR-0234 Phase 3): a ticket bound to one
+        // Remote desktop viewers (ADR-0234): a ticket bound to one
         // session's path, redeemed once, then the session's own owner check.
         .route(
             "/ws/remote-desktop/{session_id}",
@@ -1028,7 +1028,7 @@ fn build_router_for_mode(
         router = router.merge(cognia_fleet::routes::router());
     }
 
-    // Public connector webhook ingress (ADR-0059 F4 / R12) — headless only.
+    // Public connector webhook ingress (ADR-0059 / R12) — headless only.
     // Deliberately OUTSIDE the JWT middleware: webhook auth is the platform
     // HMAC/signature + replay guard inside `connectors::axum_app`. It still
     // sits inside the pre-auth per-source-IP rate limit and (below) the body
@@ -1222,13 +1222,13 @@ async fn reject_mutations_while_draining(request: Request, next: Next) -> Respon
     );
     let path = request.uri().path();
     let maintenance = path == "/operator/maintenance/backups";
-    // R-02: RPC endpoints use HTTP POST even for read-only commands. Consult
-    // the command manifest so read-only RPCs (especially Brain callbacks over
-    // `/internal/_rpc/{cmd}` during in-flight drain) are never blocked as
-    // mutations while `pause_writes()` is active.
+    // RPC endpoints use HTTP POST even for read-only commands. Consult
+    // the command manifest so read-only RPCs (both Brain callbacks over
+    // `/internal/_rpc/{cmd}` and paired device reads over `/api/_rpc/{cmd}`)
+    // are never blocked as mutations while `pause_writes()` is active.
     let rpc_read_only = path
         .strip_prefix("/internal/_rpc/")
-        .or_else(|| path.strip_prefix("/rpc/"))
+        .or_else(|| path.strip_prefix("/api/_rpc/"))
         .and_then(super::command_manifest::descriptor)
         .is_some_and(|d| d.operation == super::command_manifest::CommandOperation::Read);
     if !mutating || maintenance || rpc_read_only {
@@ -1278,6 +1278,53 @@ mod tests {
         fn drop(&mut self) {
             set_draining_for_test(false);
         }
+    }
+
+    #[tokio::test]
+    async fn drain_middleware_admits_read_only_api_rpc_and_rejects_write_api_rpc() {
+        use axum::routing::post;
+        use tower::ServiceExt as _;
+
+        let _lifecycle = SERVER_LIFECYCLE_TEST_LOCK.lock().await;
+        let _draining = DrainingReset;
+        set_draining_for_test(true);
+
+        let router = Router::new()
+            .route("/api/_rpc/{name}", post(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn(reject_mutations_while_draining));
+
+        let read_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/_rpc/sync_pull")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            read_resp.status(),
+            StatusCode::OK,
+            "read-only /api/_rpc/{{name}} must bypass write drain"
+        );
+
+        let write_resp = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/_rpc/agent_send")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            write_resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "mutating /api/_rpc/{{name}} must fail with 503 server_draining"
+        );
     }
 
     #[tokio::test]
@@ -2427,7 +2474,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_mutation_guard_blocks_and_drains_non_http_writes_during_pause() {
-        // F3: transport-agnostic RPCs (WebRTC/relay/A2A/ACP) acquire the same
+        // Transport-agnostic RPCs (WebRTC/relay/A2A/ACP) acquire the same
         // mutation guard as HTTP middleware so `pause_writes()` waits for them
         // to finish and refuses new mutations until the pause drops.
         let guard = try_acquire_mutation_guard().expect("accepts writes before pause");

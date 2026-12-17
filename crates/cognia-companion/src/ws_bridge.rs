@@ -1,4 +1,4 @@
-//! Bridge WebSocket — `GET /internal/bridge` (ADR-0059 W3, protocol v3).
+//! Bridge WebSocket — `GET /internal/bridge` (ADR-0059, protocol v3).
 //!
 //! The headless Node brain connects here and becomes the data plane: the
 //! companion bridges (`sync_bridge`, `desktop_messages_bridge`,
@@ -144,7 +144,7 @@ pub enum BridgeFrame {
     /// this brain: its bridge protocol or its Headless contract differs from
     /// the server's. The socket closes right after. A brain that reads it
     /// stops and reports the mismatch instead of reconnecting, because the
-    /// next attempt would be refused for the same reason (ADR-0224 A10).
+    /// next attempt would be refused for the same reason (ADR-0224).
     HelloRefused {
         v: u32,
         /// `protocol_mismatch` or `contract_mismatch`.
@@ -174,7 +174,7 @@ pub enum BridgeFrame {
     /// Keepalive (either direction).
     Ping { v: u32, ts: i64 },
     /// Keepalive reply; the brain's pongs carry its RSS gauge and how many
-    /// runs it is executing (ADR-0224 A10: a host updates only when idle).
+    /// runs it is executing (ADR-0224: a host updates only when idle).
     Pong {
         v: u32,
         ts: i64,
@@ -188,7 +188,7 @@ pub enum BridgeFrame {
             skip_serializing_if = "Option::is_none"
         )]
         active_runs: Option<u32>,
-        /// Headless runtimes that failed to start (ADR-0059 W2); absent when
+        /// Headless runtimes that failed to start (ADR-0059); absent when
         /// none did and from the server's own pongs.
         #[serde(
             rename = "failedRuntimes",
@@ -400,7 +400,7 @@ static READY: Lazy<(watch::Sender<bool>, watch::Receiver<bool>)> =
 
 /// Why the server last refused a brain, until a brain is accepted. The
 /// supervisor reads it to stop respawning a brain that cannot be accepted,
-/// and `/healthz` and `/readyz` report it (ADR-0224 A10).
+/// and `/healthz` and `/readyz` report it (ADR-0224).
 static BRAIN_REFUSAL: Lazy<RwLock<Option<BrainRefusal>>> = Lazy::new(|| RwLock::new(None));
 
 /// Bumped on every refusal, so the supervisor can wait for one.
@@ -493,7 +493,7 @@ static BRAIN_ACTIVE_RUNS: AtomicI64 = AtomicI64::new(-1);
 static BRAIN_ACTIVITY_AT: AtomicI64 = AtomicI64::new(0);
 /// Notified whenever any connected brain (operator or person) reports fresh
 /// `active_runs` in a pong, or disconnects, so pre-switch idle gates can await
-/// a live snapshot instead of trusting a stale cached zero (A4).
+/// a live snapshot instead of trusting a stale cached zero.
 static BRAIN_ACTIVITY_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
 /// What the operator brain's current start holds back, from its pongs
 /// (ADR-0260 §6). `None` until a brain started with a decision reports.
@@ -725,7 +725,7 @@ pub fn request_account_activity(account_id: &str) -> bool {
 
 /// Solicit a fresh activity pong from every connected brain (operator + person
 /// brains) and wait up to `timeout` for every still-connected slot to advance
-/// its monotonic `activity_seq` (A4).
+/// its monotonic `activity_seq`.
 ///
 /// Returns `true` when every connected brain reported freshly (or when no
 /// brain is connected), and `false` if any connected brain failed to answer
@@ -758,7 +758,7 @@ pub async fn refresh_brain_activities(timeout: Duration) -> bool {
 
     let deadline = Instant::now() + timeout;
     loop {
-        // R-01: register the Notify waiter BEFORE reading `SOCKET_BRIDGE` so a
+        // Register the Notify waiter BEFORE reading `SOCKET_BRIDGE` so a
         // fast Pong arriving between the check and `.await` cannot lose its
         // wakeup and stall writes for the full 3s timeout.
         let notified = BRAIN_ACTIVITY_NOTIFY.notified();
@@ -1009,7 +1009,7 @@ pub fn current_brain_account_id() -> Option<String> {
 /// Pick the bridge transport for a data-plane request: the connected brain
 /// wins, then the desktop WebView, else an error the caller maps to 503.
 ///
-/// ADR-0059 D3: the brain owns the data — the SQLite `AppStore` fallback is
+/// ADR-0059: the brain owns the data — the SQLite `AppStore` fallback is
 /// handled separately by `data_plane::pick` (R4), not here.
 pub fn resolve_bridge_transport(state: &SharedState) -> Result<Arc<dyn BridgeTransport>, String> {
     if let Some(socket) = socket_bridge_transport_for_state(state) {
@@ -1659,7 +1659,7 @@ fn route_respond(state: &SharedState, command: &str, payload: Value) {
                 Err(e) => log::warn!("companion-api ws-bridge: bad message respond payload: {e}"),
             }
         }
-        // ADR-0059 W2: the brain's answer to `host_runtime_list` /
+        // ADR-0059: the brain's answer to `host_runtime_list` /
         // `host_runtime_restart`, asked by `runtime_control::call_brain`.
         "companion_runtime_control_response" => super::runtime_control::resolve(payload),
         "companion_desktop_write_response" => {
@@ -1686,7 +1686,7 @@ fn route_respond(state: &SharedState, command: &str, payload: Value) {
                 log::warn!("companion-api ws-bridge: bad media respond payload: {error}")
             }
         },
-        // ADR-0188 D36: the headless brain publishes the account's two gateway
+        // ADR-0188: the headless Node backend publishes the account's two gateway
         // switches (`lib/headless/runtimes/router-fusion.ts`), because the
         // headless gateway's snapshot is projected from the profile store and
         // carries none. The payload is validated whole; a desktop has no sink,
@@ -1712,7 +1712,7 @@ fn route_respond(state: &SharedState, command: &str, payload: Value) {
                 _ => log::warn!("companion-api ws-bridge: bad HostState publish payload"),
             }
         }
-        // ADR-0131 cross-shell inbox relay — the headless brain has no Tauri
+        // ADR-0131 cross-shell inbox relay — the headless Node backend has no Tauri
         // runtime, so it cannot `emit` onto the event bus the way the desktop
         // webview does (`lib/companion/host-event-publisher.ts`). It pipes
         // host events through here instead.
@@ -1739,7 +1739,7 @@ fn route_respond(state: &SharedState, command: &str, payload: Value) {
                 "workflow://human-input-request",
                 "workflow://human-input-resolved",
                 "workflow://human-input-pending",
-                // ADR-0224 A7: an unattended run parked on a person, and its
+                // ADR-0224: an unattended run parked on a person, and its
                 // answer. Ids, kind, class and a deep link only.
                 "run://approval-pending",
                 "run://approval-resolved",
@@ -1881,7 +1881,7 @@ const TRANSCRIPT_LIVE_MAX_BYTES: usize = 200 * 1024;
 /// Ids in a live frame are session and message ids, never content.
 const TRANSCRIPT_LIVE_MAX_ID: usize = 256;
 
-/// The only shape a person brain's `transcript://live` frame may take (P6e).
+/// The only shape a person brain's `transcript://live` frame may take.
 ///
 /// A member's devices draw the in-flight reply of their agent turn from these
 /// frames: `parts` from index `base` replace the previous frame's tail, and a

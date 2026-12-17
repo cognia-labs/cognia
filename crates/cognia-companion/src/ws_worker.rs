@@ -689,7 +689,7 @@ pub fn fleet_hosts(tenant_id: &str) -> Vec<cognia_fleet::registry::FleetHost> {
                     .unwrap_or_default()
             };
             let workspace_binding_refs = manifest_strings("workspaceBindingRefs");
-            // Paired and browser clients of a headless brain have no Worker
+            // Paired and browser clients of a headless Node backend have no Worker
             // pool of their own; this is how they learn what a Worker proved.
             let worker_capabilities = manifest_strings("hardCapabilities");
             cognia_fleet::registry::FleetHost {

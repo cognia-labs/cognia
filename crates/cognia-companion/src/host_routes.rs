@@ -92,7 +92,7 @@ pub const HOST_ROUTES: &[HostRoute] = &[
     HostRoute { path: "/api/workflow-runs/{run_id}", class: GatedByDispatch, capability: Some("workflow.run"), execution: false },
     HostRoute { path: "/api/workflow-runs/{run_id}/events", class: GatedByDispatch, capability: Some("workflow.run"), execution: false },
     HostRoute { path: "/api/workflow-runs/{run_id}/cancel", class: GatedByDispatch, capability: Some("workflow.run"), execution: false },
-    HostRoute { path: "/a2a", class: GatedByDispatch, capability: None, execution: false },
+    HostRoute { path: "/a2a", class: GatedByDispatch, capability: None, execution: true },
     HostRoute { path: "/api/devices", class: GatedByDispatch, capability: Some("host.admin"), execution: false },
     HostRoute { path: "/api/devices/{device_id}", class: GatedByDispatch, capability: Some("host.admin"), execution: false },
     HostRoute { path: "/api/devices/{device_id}/suspend", class: GatedByDispatch, capability: Some("host.admin"), execution: false },
@@ -318,7 +318,7 @@ mod tests {
                 assert!(!execution_refused(route, mode, false, false), "{mode:?}/{path}");
             }
         }
-        for path in ["/ws/terminal", "/ws/acp", "/ws/browser/{session_id}", "/ws/worker", "/ws/remote-desktop/{session_id}",
+        for path in ["/a2a", "/ws/terminal", "/ws/acp", "/ws/browser/{session_id}", "/ws/worker", "/ws/remote-desktop/{session_id}",
             "/api/workflow-deployments/{deployment_id}/runs"] {
             assert!(execution_refused(lookup(path).unwrap(), DeploymentMode::SingleUser, false, false), "{path}");
         }

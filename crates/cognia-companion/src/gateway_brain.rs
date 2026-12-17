@@ -1,5 +1,5 @@
 //! The LLM gateway's link to the brain over the companion writes bridge
-//! (ADR-0188 D9/D36, B2; ADR-0059 W3).
+//! (ADR-0188; ADR-0059).
 //!
 //! `/v1/runs`, the `cognia/*` models and the passthrough ledger are served by
 //! `cognia-gateway`, but Dexie — the authority on runs, money and events —
@@ -11,7 +11,7 @@
 //!
 //! - [`WritesBrainBridge`] is the one [`BrainBridge`] implementation. The
 //!   desktop resolves its route through the app handle (the window, or a
-//!   connected headless brain); `cognia-server` resolves it from the companion
+//!   connected headless Node backend); `cognia-server` resolves it from the companion
 //!   state, where the only transport is the brain's `/internal/bridge` socket.
 //!   Either way the brain's answer is read by
 //!   [`interpret_envelope`](cognia_gateway::brain_bridge::interpret_envelope),
@@ -20,7 +20,7 @@
 //!   brain bridge, and the Router + Fusion switches. The desktop's window
 //!   pushes them inside the routing snapshot (`gateway_push_snapshot`), but a
 //!   headless gateway's snapshot is projected from the Provider Profile Store,
-//!   which knows nothing about Router + Fusion. The headless brain therefore
+//!   which knows nothing about Router + Fusion. The headless Node backend therefore
 //!   publishes the account's two gateway switches itself
 //!   (`lib/headless/runtimes/router-fusion.ts`) through a `respond` frame
 //!   ([`PUBLISH_SWITCHES_COMMAND`]), and every projected snapshot is stamped
@@ -56,7 +56,7 @@ pub const RUN_API_BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// path, so these internal commands need that budget on the real transport.
 pub const INFERENCE_BRIDGE_TIMEOUT: Duration = Duration::from_secs(130);
 
-/// The `respond` command the headless brain publishes the account's gateway
+/// The `respond` command the headless Node backend publishes the account's gateway
 /// switches with. Mirrored by `GATEWAY_SWITCHES_PUBLISH_COMMAND` in
 /// `lib/headless/runtimes/router-fusion.ts`.
 pub const PUBLISH_SWITCHES_COMMAND: &str = "gateway_router_fusion_switches_publish";
@@ -66,7 +66,7 @@ pub const PUBLISH_SWITCHES_COMMAND: &str = "gateway_router_fusion_switches_publi
 pub type WritesRoute = (Arc<DesktopWritesBridge>, Arc<dyn BridgeTransport>);
 
 /// Resolves the route per call. Both halves change while the process runs — a
-/// window opens and closes, a headless brain connects and reconnects — so
+/// window opens and closes, a headless Node backend connects and reconnects — so
 /// resolving them once would pin whichever state happened to exist then.
 pub type WritesRouteResolver = Arc<dyn Fn() -> Result<WritesRoute, String> + Send + Sync>;
 
@@ -664,7 +664,7 @@ mod tests {
         install_switches_sink(None);
     }
 
-    /// The name the headless brain publishes with is the name routed here.
+    /// The name the headless Node backend publishes with is the name routed here.
     #[test]
     fn the_publish_command_matches_the_brain_and_the_router() {
         let brain = include_str!("../../../lib/headless/runtimes/router-fusion.ts");

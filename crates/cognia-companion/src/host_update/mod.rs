@@ -1,4 +1,4 @@
-//! An always-on host updating itself (ADR-0224 A10).
+//! An always-on host updating itself (ADR-0224).
 //!
 //! The host follows its owner's release channel, checks the signed catalog,
 //! waits until nothing would be cut off, swaps its server and brain together,

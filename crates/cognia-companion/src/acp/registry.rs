@@ -234,6 +234,10 @@ fn from_store_row(
     }
 }
 
+/// Cap the in-memory ACP catalog cache so long-lived hosts don't accumulate
+/// multi-megabyte session histories unboundedly; durable storage lives in SQLite.
+const ACP_CATALOG_CAP: usize = 256;
+
 static ACP_CATALOG: once_cell::sync::Lazy<Mutex<Vec<AcpCatalogEntry>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(Vec::new()));
 
@@ -264,6 +268,9 @@ fn upsert_catalog_sync(entry: AcpCatalogEntry) -> Result<(), String> {
     {
         *existing = entry;
     } else {
+        if catalog.len() >= ACP_CATALOG_CAP {
+            catalog.remove(0);
+        }
         catalog.push(entry);
     }
     Ok(())

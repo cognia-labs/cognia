@@ -309,10 +309,24 @@ async fn proxy_terminal_socket(
     let (mut host_reader, mut host_writer) = tokio::io::split(host_stream);
     let mut authorization_check = tokio::time::interval(Duration::from_secs(1));
     authorization_check.tick().await;
+    let mut heartbeat = super::ws_common::WsHeartbeat::canonical();
     let mut closures_open = origin.is_some();
 
     loop {
         tokio::select! {
+            ping = heartbeat.next_tick() => {
+                match ping {
+                    Ok(frame) => {
+                        if socket.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(()) => {
+                        let _ = socket.send(super::ws_common::close_message(1001, "idle_timeout")).await;
+                        break;
+                    }
+                }
+            }
             closure = closures.recv(), if closures_open => {
                 if matches!(closure, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                     closures_open = false;
@@ -375,6 +389,7 @@ async fn proxy_terminal_socket(
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Binary(bytes))) => {
+                        heartbeat.note_activity();
                         let frame = match TerminalFrame::decode(&bytes) {
                             Ok(frame) => frame,
                             Err(error) => {
@@ -391,11 +406,14 @@ async fn proxy_terminal_socket(
                         }
                     }
                     Some(Ok(Message::Ping(bytes))) => {
+                        heartbeat.note_activity();
                         if socket.send(Message::Pong(bytes)).await.is_err() {
                             break;
                         }
                     }
-                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Pong(_))) => {
+                        heartbeat.note_activity();
+                    }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     Some(Ok(Message::Text(_))) => {
                         let _ = send_protocol_error(

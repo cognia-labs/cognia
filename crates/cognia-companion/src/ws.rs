@@ -3,7 +3,7 @@
 //! # Connection lifecycle
 //!
 //! 1. A device redeems a one-shot ticket at `wss://<host>/ws/events`, while
-//!    the loopback headless brain uses `/internal/events?token=<service-jwt>`.
+//!    the loopback headless Node backend uses `/internal/events?token=<service-jwt>`.
 //! 2. If `since` is too old, the server sends `{"type":"resync_required"}` and
 //!    closes the connection immediately.
 //! 3. Any buffered frames with `seq > since` are replayed in order (grouped
@@ -120,7 +120,7 @@ pub async fn ws_handler(
     )
 }
 
-/// Headless brain event stream. Authentication is supplied by the internal
+/// Headless Node backend event stream. Authentication is supplied by the internal
 /// route's JWT middleware; unlike the public device stream this socket uses a
 /// loopback-only service token because the Node brain has no device key/DPoP
 /// identity and cannot attach an Authorization header to a WHATWG WebSocket.
@@ -173,7 +173,7 @@ pub async fn internal_ws_handler(
         state,
         person_generation,
         params.channels,
-        // The headless brain's stream: a native client, no browser origin.
+        // The headless Node backend's stream: a native client, no browser origin.
         None,
     )
 }
@@ -332,7 +332,7 @@ async fn handle_socket(
     let person_live = || person_generation.as_ref().is_none_or(|(account, generation)|
         crate::person_partition::fleet().is_some_and(|fleet| fleet.accepts_bridge(account, generation)));
     if !person_live() { return; }
-    // P6e: what this device may hear. An org member holding only standing in
+    // What this device may hear. An org member holding only standing in
     // their own partition hears only that partition's frames. Decided as the
     // ticket was, and again on every heartbeat (`events_audience`). A person
     // brain's own stream (`person_generation`) is not a device: its frames are

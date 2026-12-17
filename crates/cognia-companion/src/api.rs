@@ -1338,7 +1338,7 @@ pub async fn internal_rpc_handler(
     State(state): State<SharedState>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    // Exclude Host turn metric self-reporting from internal business RPC distributions (F07).
+    // Exclude Host turn metric self-reporting from internal business RPC distributions.
     let observation = (name != "host_turn_observe")
         .then(|| super::metrics::RpcObservation::start(super::metrics::RpcPlane::Internal));
     let Json(args) = match body {
@@ -1930,9 +1930,9 @@ async fn register_handler(
         )
     } else {
         // A multi-tenant Host serves every member's client data plane from
-        // that member's own partition (plan §9a), so the member can write
-        // it. A single-user Host has one data plane, the owner's, and keeps
-        // member writes an explicit elevation.
+        // that member's own isolated partition, so the member can write to it
+        // directly. A single-user Host has one data plane (the owner's) and
+        // requires explicit elevation for member writes.
         let register = if deployment_mode() == DeploymentMode::MultiTenant {
             SecurityStore::register_oidc_partition_device
         } else {
@@ -2271,7 +2271,7 @@ struct TokenResponse {
     catalog_hash: &'static str,
     /// Present while this host's server refuses its own brain: the two come
     /// from different builds, so commands the brain answers cannot run and the
-    /// host needs updating (ADR-0224 A10). A device shows that instead of a
+    /// host needs updating (ADR-0224). A device shows that instead of a
     /// stream of failed calls.
     #[serde(skip_serializing_if = "Option::is_none")]
     brain_refusal: Option<super::ws_bridge::BrainRefusal>,
@@ -2420,7 +2420,7 @@ enum SocketChannel {
     /// The Browser Companion's device socket (ADR-0228 §5).
     #[serde(rename = "browser-companion")]
     BrowserCompanion,
-    /// One remote desktop viewer stream (ADR-0234 Phase 3).
+    /// One remote desktop viewer stream (ADR-0234).
     #[serde(rename = "remote-desktop")]
     RemoteDesktop,
 }
@@ -3924,7 +3924,7 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
         ).await;
         assert_eq!(found.status(), StatusCode::OK);
         let found_body = response_json(found).await;
-        // The answer is the one Operation document (ADR-0175 B3): the
+        // The answer is the one Operation document (ADR-0175): the
         // receipt's refusal is surfaced as the same problem document a
         // synchronous refusal would have been, keyed by `done` and `error`.
         assert_eq!(found_body["id"], operation_id);
@@ -4418,7 +4418,7 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
     }
 
     /// While this host refuses its own brain, every token says so, so a device
-    /// can tell the user to update the host (ADR-0224 A10).
+    /// can tell the user to update the host (ADR-0224).
     #[tokio::test]
     async fn token_response_reports_a_refused_brain() {
         let _guard = super::super::ws_bridge::test_support::lock_slot().await;

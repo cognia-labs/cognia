@@ -1,4 +1,4 @@
-//! Prometheus text exposition for the companion front door (ADR-0059 D9).
+//! Prometheus text exposition for the companion front door (ADR-0059).
 //!
 //! Same hand-rolled pattern as `services/{signaling,share}-server/src/
 //! metrics.rs` — no client-library dependency, atomics + a render function.
@@ -32,7 +32,7 @@ static WORKFLOW_APP_SSE_ACTIVE: AtomicI64 = AtomicI64::new(0);
 static WORKFLOW_APP_CHALLENGES_ISSUED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static WORKFLOW_APP_CHALLENGES_SOLVED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
-/// Extended finite buckets up to 120s so slow RPC tails are not truncated at 10s (F16).
+/// Extended finite buckets up to 120s so slow RPC tails are not truncated at 10s.
 pub const RPC_DURATION_BUCKETS_SECONDS: [f64; 12] = [
     0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0,
 ];
@@ -96,7 +96,7 @@ impl LatencyHistogramSnapshot {
 }
 
 /// One latency distribution protected by a single lock so concurrent scrapes
-/// always observe monotonic cumulative buckets and `+Inf == _count` (F16).
+/// always observe monotonic cumulative buckets and `+Inf == _count`.
 #[derive(Default)]
 struct LatencyHistogram {
     inner: Mutex<LatencyHistogramSnapshot>,
@@ -171,7 +171,7 @@ const RPC_REJECTION_LABELS: [&str; 4] = [
 ];
 
 /// Closed allowlist of critical Host RPC methods tracked individually; every
-/// other method folds into `_OTHER` so series cardinality remains strictly bounded (F03).
+/// other method folds into `_OTHER` so series cardinality remains strictly bounded.
 const TRACKED_RPC_METHODS: [&str; 17] = [
     "host_state_submit",
     "host_state_snapshot",
@@ -200,7 +200,7 @@ pub fn normalize_rpc_method(name: &str) -> &'static str {
         .unwrap_or("_OTHER")
 }
 
-/// Cross-carrier execution metrics keyed by `(rpc_method, transport, outcome)` (F03).
+/// Cross-carrier execution metrics keyed by `(rpc_method, transport, outcome)`.
 #[derive(Default)]
 struct RpcMethodMetrics {
     series: Mutex<BTreeMap<(&'static str, &'static str, &'static str), LatencyHistogramSnapshot>>,
@@ -214,7 +214,7 @@ pub fn record_rpc_method_execution(
     outcome: &'static str,
     elapsed: Duration,
 ) {
-    // Exclude Host turn metric self-reporting from business RPC distributions (F07).
+    // Exclude Host turn metric self-reporting from business RPC distributions.
     if method_name == "host_turn_observe" {
         return;
     }
@@ -229,7 +229,7 @@ pub fn record_rpc_method_execution(
 }
 
 /// Outer HTTP RPC ingress metrics covering pre-handler admission, auth, body
-/// parsing and response construction (F03).
+/// parsing and response construction.
 #[derive(Default)]
 struct HttpIngressMetrics {
     series: Mutex<BTreeMap<(&'static str, &'static str), LatencyHistogramSnapshot>>,
@@ -273,7 +273,7 @@ pub enum RpcOutcome {
     Completed,
     Accepted,
     Error { rejection: Option<RpcRejection> },
-    /// Replayed persisted failure receipt (F19): distinct from a fresh error
+    /// Replayed persisted failure receipt: distinct from a fresh error
     /// and never counted as a new rejection.
     ReplayedError,
 }
@@ -315,7 +315,7 @@ impl RpcRejection {
         }
     }
 
-    /// Classify a rejection using both HTTP status and stable Problem code (F20).
+    /// Classify a rejection using both HTTP status and stable Problem code.
     pub fn classify_problem(
         status: axum::http::StatusCode,
         code: Option<&str>,
@@ -549,7 +549,7 @@ pub fn record_lark_counter(name: &str) -> bool {
     true
 }
 
-// ── Sandbox previews and snapshots (ADR-0231 phase 2) ───────────────────────
+// ── Sandbox previews and snapshots (ADR-0231) ───────────────────────
 // Closed label sets: callers pass a fixed event name, unknown names are
 // dropped rather than minting a new series.
 const PREVIEW_EVENTS: [&str; 7] = [
@@ -794,7 +794,7 @@ pub fn render_prometheus() -> String {
         RpcPlane::WebRtc.metrics().snapshot(RpcPlane::WebRtc.label()),
     ];
     render_rpc_plane_snapshots(&plane_snapshots, &mut out);
-    // Cross-carrier allowlisted per-method execution metrics (F03).
+    // Cross-carrier allowlisted per-method execution metrics.
     {
         let methods = RPC_METHOD_METRICS
             .series
@@ -822,7 +822,7 @@ pub fn render_prometheus() -> String {
             ));
         }
     }
-    // Outer HTTP RPC ingress metrics covering pre-handler admission, auth, and response construction (F03).
+    // Outer HTTP RPC ingress metrics covering pre-handler admission, auth, and response construction.
     {
         let ingress = HTTP_RPC_INGRESS_METRICS
             .series

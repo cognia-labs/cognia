@@ -1,4 +1,4 @@
-//! Companion transports for remote desktop viewers (ADR-0234 Phase 3).
+//! Companion transports for remote desktop viewers (ADR-0234).
 //!
 //! A paired device opens a session with `remote_desktop_session_open`; the
 //! Host's bridge then waits for that device's viewer stream. This module
@@ -240,9 +240,13 @@ async fn pump_socket(
         return;
     }
     let (mut reader, mut writer) = tokio::io::split(io);
+    let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(8);
+    let last_inbound = std::sync::Arc::new(parking_lot::Mutex::new(tokio::time::Instant::now()));
+    let last_inbound_out = std::sync::Arc::clone(&last_inbound);
     let close_reason: Option<&'static str> = {
         let inbound = async {
             while let Some(Ok(message)) = stream.next().await {
+                *last_inbound.lock() = tokio::time::Instant::now();
                 match message {
                     Message::Binary(bytes) => {
                         if writer.write_all(&bytes).await.is_err() {
@@ -250,40 +254,86 @@ async fn pump_socket(
                         }
                     }
                     Message::Close(_) | Message::Text(_) => break,
-                    Message::Ping(_) | Message::Pong(_) => {}
+                    Message::Ping(payload) => {
+                        let _ = pong_tx.try_send(payload);
+                    }
+                    Message::Pong(_) => {}
                 }
             }
         };
         let sink_ref = &mut sink;
         let outbound = async {
             let mut buffer = vec![0; PIPE_BYTES];
+            let mut ping_interval = tokio::time::interval_at(
+                tokio::time::Instant::now() + super::ws_common::WS_PING_INTERVAL,
+                super::ws_common::WS_PING_INTERVAL,
+            );
+            ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 if native_frames {
-                    match cognia_remote_desktop::frames::read_frame(&mut reader).await {
-                        Ok(frame) => {
-                            if sink_ref.send(Message::Binary(frame.into())).await.is_err() {
+                    tokio::select! {
+                        biased;
+                        Some(payload) = pong_rx.recv() => {
+                            if sink_ref.send(Message::Pong(payload)).await.is_err() {
                                 break;
                             }
                         }
-                        Err(_) => {
-                            let _ = sink_ref.send(Message::Close(None)).await;
-                            break;
+                        _ = ping_interval.tick() => {
+                            if last_inbound_out.lock().elapsed() >= super::ws_common::WS_IDLE_TIMEOUT {
+                                let _ = sink_ref.send(super::ws_common::close_message(1001, "idle_timeout")).await;
+                                break;
+                            }
+                            if sink_ref.send(Message::Ping(Vec::new().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        frame_res = cognia_remote_desktop::frames::read_frame(&mut reader) => {
+                            match frame_res {
+                                Ok(frame) => {
+                                    if sink_ref.send(Message::Binary(frame.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(_) => {
+                                    let _ = sink_ref.send(Message::Close(None)).await;
+                                    break;
+                                }
+                            }
                         }
                     }
                     continue;
                 }
-                match reader.read(&mut buffer).await {
-                    Ok(0) | Err(_) => {
-                        let _ = sink_ref.send(Message::Close(None)).await;
-                        break;
-                    }
-                    Ok(read) => {
-                        if sink_ref
-                            .send(Message::Binary(buffer[..read].to_vec().into()))
-                            .await
-                            .is_err()
-                        {
+                tokio::select! {
+                    biased;
+                    Some(payload) = pong_rx.recv() => {
+                        if sink_ref.send(Message::Pong(payload)).await.is_err() {
                             break;
+                        }
+                    }
+                    _ = ping_interval.tick() => {
+                        if last_inbound_out.lock().elapsed() >= super::ws_common::WS_IDLE_TIMEOUT {
+                            let _ = sink_ref.send(super::ws_common::close_message(1001, "idle_timeout")).await;
+                            break;
+                        }
+                        if sink_ref.send(Message::Ping(Vec::new().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    read_res = reader.read(&mut buffer) => {
+                        match read_res {
+                            Ok(0) | Err(_) => {
+                                let _ = sink_ref.send(Message::Close(None)).await;
+                                break;
+                            }
+                            Ok(read) => {
+                                if sink_ref
+                                    .send(Message::Binary(buffer[..read].to_vec().into()))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }

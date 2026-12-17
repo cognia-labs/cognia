@@ -24,7 +24,7 @@ impl PersonPartition {
         let account_id = format!("pb_{}", &hex::encode(hash.finalize())[..24]);
         Self { org_id, user_id, account_id }
     }
-    /// The partition a verified device binding belongs to (ADR-0253 D02).
+    /// The partition a verified device binding belongs to (ADR-0253).
     pub fn of(person: &crate::security_store::VerifiedDevicePerson) -> Self {
         Self::new(person.org_id.to_string(), person.user_id.to_string())
     }

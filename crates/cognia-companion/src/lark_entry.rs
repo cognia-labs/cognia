@@ -22,7 +22,7 @@
 //!   the Lark app secret never leaves this process.
 //!
 //! The intent bridge (`PENDING_INTENTS`) is the async request/result seam to
-//! the headless brain: handlers publish `connectors://lark-intent` events on
+//! the headless Node backend: handlers publish `connectors://lark-intent` events on
 //! the bus, the brain answers via the `lark_result_complete` RPC arm, and the
 //! browser polls `GET /integrations/lark/intent/{id}`.
 
@@ -64,8 +64,8 @@ const LARK_AUTHORIZE_URL: &str = "https://accounts.feishu.cn/open-apis/authen/v1
 const LARK_TOKEN_URL: &str = "https://accounts.feishu.cn/oauth/v3/token";
 const LARK_USER_INFO_URL: &str = "https://open.feishu.cn/open-apis/authen/v1/user_info";
 
-/// Event-bus topic the headless brain subscribes to for surface resolves and
-/// (Phase 5) shortcut/plus intents. Payload carries `kind` + `requestId`.
+/// Event-bus topic the headless Node backend subscribes to for surface resolves and
+/// shortcut/plus intents. Payload carries `kind` + `requestId`.
 pub const LARK_INTENT_TOPIC: &str = "connectors://lark-intent";
 
 // ---------------------------------------------------------------------------
@@ -1081,8 +1081,8 @@ fn require_web_session(
     Ok(session)
 }
 
-/// Max messages one shortcut import may carry — Lark's own message-shortcut
-/// cap (消息条数不能超过20条), enforced again brain-side.
+/// Max messages one shortcut import may carry — Lark's own 20-message shortcut
+/// limit, enforced again on the backend.
 const SHORTCUT_IMPORT_MAX_MESSAGES: usize = 20;
 
 /// Resolve the configured workbench entry for the authenticated Feishu person.
@@ -1428,7 +1428,7 @@ pub async fn jssdk_config_handler(
 ///
 /// Mounted in `server.rs` under the device-JWT middleware — NOT in the public
 /// `/integrations/lark` nest — so it inherits the existing auth tier, which
-/// accepts the headless brain's loopback-only service token. The desktop app
+/// accepts the headless Node backend's loopback-only service token. The desktop app
 /// has no need for it (the settings card mutates Dexie in-process), and this
 /// endpoint answers `admin_unavailable` there rather than pretending.
 ///
@@ -1548,7 +1548,7 @@ pub fn router(state: SharedState) -> Router {
 }
 
 // ---------------------------------------------------------------------------
-// RPC arms (service scope — called by the headless brain)
+// RPC arms (service scope — called by the headless Node backend)
 // ---------------------------------------------------------------------------
 
 /// `lark_entry_issue` — mint an entry or surface token for the brain.

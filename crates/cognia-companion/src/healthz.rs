@@ -122,7 +122,7 @@ pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMa
         "checks": checks,
     });
     // A refused brain is not "still starting": the server and brain come from
-    // different builds and will not converge by waiting (ADR-0224 A10).
+    // different builds and will not converge by waiting (ADR-0224).
     if let Some(refusal) = super::ws_bridge::brain_refusal() {
         body["brainRefusal"] = serde_json::to_value(refusal).unwrap_or_default();
     }
@@ -233,9 +233,9 @@ pub async fn healthz_handler(State(state): State<SharedState>) -> Response {
                 "restart_count": services.sidecar_restart_count(),
             }),
         );
-        // ADR-0090 Phase 2 — headless LLM Gateway health.
+        // ADR-0090 — headless LLM Gateway health.
         obj.insert("gateway".to_string(), services.gateway_health());
-        // ADR-0059 W2 — the brain's headless runtimes that failed to start.
+        // ADR-0059 — the brain's headless runtimes that failed to start.
         let runtime_health = super::ws_bridge::brain_runtime_health();
         let warnings: Vec<&str> = runtime_health
             .failed
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(ready_body["status"], "ready");
         assert_eq!(ready_body["checks"]["draining"], false);
         assert_eq!(ready_body["checks"]["acceptingWrites"], true);
-        // F24: the answer names this process, the same id every time.
+        // The answer names this process, the same id every time.
         assert_eq!(ready_body["bootId"], boot_id());
         assert_eq!(boot_id().len(), 32);
 

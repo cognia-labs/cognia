@@ -137,7 +137,7 @@ pub trait HeadlessRuntime: Send + Sync + 'static {
     fn gateway_enabled(&self) -> bool;
     /// The LLM gateway's listener is up.
     fn gateway_running(&self) -> bool;
-    /// The `gateway` block `/healthz` reports (ADR-0090 Phase 2).
+    /// The `gateway` block `/healthz` reports (ADR-0090).
     fn gateway_health(&self) -> Value;
     /// Hand a brain's orchestration reply to the embedded MCP server.
     fn resolve_orchestration_reply(
@@ -183,7 +183,7 @@ pub struct BrainStatus {
     /// Why the server last refused the brain, until one is accepted.
     pub refusal: Option<super::ws_bridge::BrainRefusal>,
     /// The supervisor stopped respawning: the brain was refused (the
-    /// installed brain and server come from different builds, ADR-0224 A10),
+    /// installed brain and server come from different builds, ADR-0224),
     /// or it was unhealthy in safe boot too (ADR-0260 §5). It resumes when the
     /// brain entry changes or an admin restarts it.
     pub parked: bool,

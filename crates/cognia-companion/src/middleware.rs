@@ -1370,7 +1370,7 @@ mod tests {
         assert!(saw_429, "non-loopback brute force must trip the limiter");
     }
 
-    // ── Service-scope token (ADR-0059 W4) ────────────────────────────────────
+    // ── Service-scope token (ADR-0059) ────────────────────────────────────
 
     fn service_request_from(ip: Option<&str>) -> Request<Body> {
         let jwt = issue_service_jwt(SECRET, ACCOUNT_ID)

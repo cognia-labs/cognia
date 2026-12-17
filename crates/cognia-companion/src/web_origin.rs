@@ -691,7 +691,7 @@ mod tests {
             HeaderValue::from_static("content-type, dpop, authorization"),
         );
         assert!(preflight_is_valid(&valid));
-        // The trace context a browser client sends with an RPC (F06).
+        // The trace context a browser client sends with an RPC.
         valid.insert(
             "access-control-request-headers",
             HeaderValue::from_static("content-type, idempotency-key, traceparent"),

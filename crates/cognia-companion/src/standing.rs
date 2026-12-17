@@ -47,7 +47,7 @@ pub enum Freshness {
 }
 
 /// The run-end reason a member sees for work the Host stopped because their
-/// standing ended mid-run (plan §7.5).
+/// standing ended mid-run.
 pub const REVOKED_DURING_RUN: &str = "revoked_during_run";
 
 /// How often everyone this Host acts for is re-checked.

@@ -40,7 +40,7 @@ pub fn person_forget_usage(org: &str, user: &str) -> Result<(), String> {
     }
 }
 
-/// One member's own spend and cap for the current month (P6g), for that
+/// One member's own spend and cap for the current month, for that
 /// member's person brain only. `None` when no usage ledger is installed or it
 /// cannot be read; never another person's row.
 pub fn person_own_usage(org: &str, user: &str) -> Option<Value> {
@@ -65,7 +65,7 @@ pub fn is_write(command: &str) -> bool {
 }
 
 /// The one refusal for organization administration on a Host with no
-/// organization scope (ADR-0253 D03): a configuration boundary, not a
+/// organization scope (ADR-0253): a configuration boundary, not a
 /// transient outage, so retry cannot help.
 pub const ORG_SCOPE_UNAVAILABLE: &str = "org_scope_unavailable";
 pub fn org_scope_unavailable() -> Problem {

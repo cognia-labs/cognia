@@ -1866,7 +1866,7 @@ fn browser_operation(
         "browser_storage_get" => Ok(("browser.storage.get", false)),
         "browser_storage_set" => Ok(("browser.storage.set", true)),
         "browser_storage_clear" => Ok(("browser.storage.clear", true)),
-        // The submission guard (ADR-0239 phase 2b) takes no agent lease: the
+        // The submission guard (ADR-0239) takes no agent lease: the
         // host answers held submissions even while a person holds the page,
         // and a lease would make a takeover strand them until they time out.
         "browser_submission_configure" => Ok(("browser.submission.configure", false)),
@@ -2172,6 +2172,8 @@ pub async fn browser_ws_handler(
     // over human control; cross-account requests still fail with forbidden.
     match gateway().session_for_account(&identity.tenant_id, &session_id) {
         Ok(_) => ws
+            .max_frame_size(MAX_BROWSER_WS_FRAME_BYTES)
+            .max_message_size(MAX_BROWSER_WS_FRAME_BYTES)
             .on_upgrade(move |socket| {
                 handle_browser_socket(
                     socket,
@@ -2191,6 +2193,8 @@ pub async fn browser_ws_handler(
         ),
     }
 }
+
+const MAX_BROWSER_WS_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 fn unix_time_secs() -> i64 {
     std::time::SystemTime::now()
@@ -2272,17 +2276,28 @@ async fn handle_browser_socket(
     let mut authorization = tokio::time::interval(std::time::Duration::from_secs(1));
     authorization.tick().await;
     let mut closures_open = origin.is_some();
+    let mut heartbeat = super::ws_common::WsHeartbeat::canonical();
     loop {
         tokio::select! {
+            ping = heartbeat.next_tick() => {
+                match ping {
+                    Ok(frame) => {
+                        if socket.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(()) => {
+                        let _ = socket.send(super::ws_common::close_message(1001, "idle_timeout")).await;
+                        break;
+                    }
+                }
+            }
             closure = closures.recv(), if closures_open => {
                 if matches!(closure, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                     closures_open = false;
                 } else if super::web_origin::origin_closure_triggered(closure, origin.as_deref()) {
                     let _ = socket
-                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                            code: 1008,
-                            reason: "browser_origin_removed".into(),
-                        })))
+                        .send(super::ws_common::close_policy("browser_origin_removed"))
                         .await;
                     break;
                 }
@@ -2292,20 +2307,14 @@ async fn handle_browser_socket(
                 gateway().current_lease(&session_id);
                 if !super::web_origin::allows_live_origin(origin.as_deref()) {
                     let _ = socket
-                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                            code: 1008,
-                            reason: "browser_origin_removed".into(),
-                        })))
+                        .send(super::ws_common::close_policy("browser_origin_removed"))
                         .await;
                     break;
                 }
                 if !super::device_lifecycle::still_authorized(&tenant_id, &device_id) {
                     let reason = super::device_lifecycle::close_reason(&tenant_id, &device_id);
                     let _ = socket
-                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                            code: 1008,
-                            reason: reason.into(),
-                        })))
+                        .send(super::ws_common::close_policy(reason))
                         .await;
                     break;
                 }
@@ -2336,6 +2345,7 @@ async fn handle_browser_socket(
             }
             message = socket.recv() => {
                 let Some(Ok(message)) = message else { break; };
+                heartbeat.note_activity();
                 match message {
                     Message::Text(text) => {
                         let Ok(envelope) = serde_json::from_str::<Value>(&text) else { continue; };
@@ -2391,7 +2401,7 @@ mod tests {
 
     #[test]
     fn submission_guard_commands_take_no_agent_lease() {
-        // ADR-0239 phase 2b: the host must answer a held submission even while
+        // ADR-0239: the host must answer a held submission even while
         // a person holds the page, so none of these may wait for the lease.
         for (command, operation) in [
             (

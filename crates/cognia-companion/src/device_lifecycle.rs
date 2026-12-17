@@ -39,7 +39,7 @@
 //!      into Dexie. Rust is the authority and the renderer follows.
 //! 3. Convergent cleanup, on **every** call, derived from the state the store
 //!    holds now: for a revoked device the signaling registration and its key,
-//!    the device's host secrets (ADR-0224 A6) and its push tokens; for every
+//!    the device's host secrets (ADR-0224) and its push tokens; for every
 //!    state a rebuild of the signaling hub from the registrations filtered to
 //!    active devices (`sync_devices` cancels whatever disappeared, so suspend
 //!    cancels the WebRTC client and resume re-creates it). A suspended device
@@ -589,14 +589,14 @@ pub const LIFECYCLE_EVENT: &str = "security://device-lifecycle";
 /// Renderer-facing mirror of the same transition.
 pub const RENDERER_LIFECYCLE_EVENT: &str = "companion://device-lifecycle";
 
-/// Host secret invalidation event emitted when revocation removes host secrets (F29).
+/// Host secret invalidation event emitted when revocation removes host secrets.
 pub const SECRETS_CHANGED_EVENT: &str = "host://secrets-changed";
 
 /// Drop the device's signaling registration and its Host-side signing key.
 ///
 /// Lifted out of `api.rs` so both callers get it; the HTTP handler now goes
 /// through here too.
-/// Delete the secrets a revoked device sealed on this host (ADR-0224 A6).
+/// Delete the secrets a revoked device sealed on this host (ADR-0224).
 ///
 /// Provider keys, git tokens and connector credentials a device sent are
 /// indexed by writer in `host_secrets`; a revoked device must not leave keys
@@ -666,11 +666,11 @@ pub fn forget_device_secrets(device_id: &str) {
 
 /// Remove a revoked/forgotten device's host and project secrets and notify
 /// listeners on `host://secrets-changed` so in-memory provider key overlays
-/// invalidate immediately (F4/F29). Payload carries only metadata (kind/name),
+/// invalidate immediately. Payload carries only metadata (kind/name),
 /// never values.
 fn forget_device_secrets_and_notify(context: &LifecycleContext, device_id: &str) {
     let outcome = forget_device_all_secrets(device_id);
-    // F29: even if forget_device failed, still publish the revocation event so
+    // Even if forget_device failed, still publish the revocation event so
     // in-memory overlays reload or fail closed instead of retaining stale keys.
     if outcome.host.is_empty()
         && outcome.project.is_empty()
@@ -1048,7 +1048,7 @@ mod tests {
         // `audit_records_suspend_and_resume_with_the_actor`.
     }
 
-    /// ADR-0224 A6: a revoked device leaves no secrets behind on the host.
+    /// ADR-0224: a revoked device leaves no secrets behind on the host.
     /// A suspended one keeps them, because resume brings the same device back.
     #[test]
     fn revoking_a_device_deletes_the_host_secrets_it_wrote() {

@@ -23,7 +23,7 @@
 pub mod client;
 pub mod dispatch;
 pub mod pairing;
-// The WebRTC leaves live in `cognia-companion-connectivity` (ADR-0196 P4);
+// The WebRTC leaves live in `cognia-companion-connectivity` (ADR-0196);
 // they are re-exported so `super::peer` and friends still resolve here.
 pub use cognia_companion_connectivity::signaling::{
     carrier, datachannel_framing, envelope, peer, registration_store,
@@ -153,7 +153,7 @@ pub const DEFAULT_SIGNALING_URL: &str = match option_env!("NEXT_PUBLIC_SIGNALING
 const PAIRING_ROOM_POLL: Duration = Duration::from_millis(100);
 
 /// Why this Host could not hand out a relay pairing room (ADR-0170,
-/// ADR-0224 A2). Shown to the operator, so each reason says what to do.
+/// ADR-0224). Shown to the operator, so each reason says what to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairingRoomUnavailable {
     /// No signaling hub runs in this process.

@@ -15,7 +15,7 @@
 //! The transport leaves (`tls`, `mdns`, `mesh`, `tunnel`, `tunnel_config`,
 //! `reachability_config`, `signaling_config` and the WebRTC half of
 //! `signaling`) live in `cognia-companion-connectivity` and are re-exported
-//! here at their old paths (ADR-0196 P4). The event bus, push delivery, store
+//! here at their old paths (ADR-0196). The event bus, push delivery, store
 //! bridges and remote execution contexts live in `cognia-companion-bus`, likewise
 //! re-exported.
 //! The wire contract (`command_manifest` with its generated table,
@@ -23,7 +23,7 @@
 //!
 //! # What stays in the app
 //!
-//! This crate is the companion core (ADR-0196 P7): state, the listener and its
+//! This crate is the companion core (ADR-0196): state, the listener and its
 //! routes, authentication, canonical remote execution, the WebSocket planes,
 //! signaling, A2A and ACP. What it needs from the binary it runs in arrives
 //! through [`runtime::CompanionRuntime`] (a field of [`CompanionState`]) and
@@ -79,7 +79,7 @@ pub mod external_bridge;
 /// and mount tables over the bridge (ADR-0222).
 pub mod filespace_bridge;
 /// The LLM gateway's brain bridge over the companion writes bridge, and the
-/// headless server's Router + Fusion switches (ADR-0188 D9/D36).
+/// headless server's Router + Fusion switches (ADR-0188).
 pub mod gateway_brain;
 pub mod healthz;
 pub mod host;
@@ -98,10 +98,10 @@ pub use cognia_companion_connectivity::mesh;
 pub mod metrics;
 pub mod middleware;
 pub mod payload_capability;
-/// Page tokens and the page envelope (ADR-0175 B3).
+/// Page tokens and the page envelope (ADR-0175).
 pub use cognia_companion_contract::paging;
 pub use cognia_companion_security::oidc;
-/// The one long-running operation document (ADR-0175 B3).
+/// The one long-running operation document (ADR-0175).
 pub use cognia_companion_security::operations;
 pub mod paired_turn;
 pub mod person_partition;
@@ -150,6 +150,7 @@ pub mod standing_stream;
 pub mod host_routes;
 pub mod ws;
 pub mod ws_bridge;
+pub mod ws_common;
 /// The Browser Companion's device socket: status hints and, for a browser
 /// allowed `browser.drive`, agent operations (ADR-0228 §5).
 pub mod ws_browser_companion;
@@ -223,25 +224,25 @@ pub struct CompanionState {
     /// Sync-pull bridge between the Rust handler and the desktop WebView's
     /// Dexie store (M4.7).  See [`sync_bridge`] for the wire protocol.
     pub sync_bridge: Arc<sync_bridge::SyncBridge>,
-    /// Desktop-message-mutation bridge (mobile completeness, Phase 2).
+    /// Desktop-message-mutation bridge (mobile completeness).
     /// Carries `message_update` / `message_delete` / `session_list` round-
     /// trips between the Rust HTTP handler and the WebView's Dexie store.
     /// See [`desktop_messages_bridge`] for the wire protocol.
     pub desktop_messages_bridge: Arc<desktop_messages_bridge::DesktopMessagesBridge>,
-    /// Generic desktop-write bridge (Wave 2). Carries the 7 mutating Wave 2
+    /// Generic desktop-write bridge. Carries the 7 mutating Wave 2
     /// RPCs (character_*, skill_set_enabled, plugin_set_enabled,
     /// adapter_update_policy, app_settings_update) plus the read-only
     /// `twin_profile_get` projection through one event channel.
     pub desktop_writes_bridge: Arc<desktop_writes_bridge::DesktopWritesBridge>,
-    /// Declarative sync-table allowlist (Wave 3.5). Replaces the
+    /// Declarative sync-table allowlist. Replaces the
     /// hardcoded `const ALLOWED` array in `rpc.rs`'s `sync_pull` arm so
     /// plugins can register their own Dexie tables for mobile mirror.
     pub sync_registry: Arc<sync_registry::SyncTableRegistry>,
-    /// Per-device rate limiter (Wave 3.3). Token bucket: 60 rpm, 10
+    /// Per-device rate limiter. Token bucket: 60 rpm, 10
     /// burst, evaluated *after* the JWT verifier middleware so each
     /// paired phone gets its own quota.
     pub rate_limiter: Arc<rate_limit::RateLimiter>,
-    /// Push notification token registry (Wave 3.4). Per-device APNs /
+    /// Push notification token registry. Per-device APNs /
     /// FCM tokens registered via `register_push_token`; consumed by the
     /// dispatcher when the desktop emits an event for a phone that has
     /// no live WebSocket subscription.
@@ -439,7 +440,7 @@ pub struct CompanionServerState {
     /// oneshots even when the HTTP handler that issued the request has
     /// already returned.
     pub desktop_messages_bridge: Arc<desktop_messages_bridge::DesktopMessagesBridge>,
-    /// Desktop-write bridge (Wave 2). Same Arc-cloning trick as
+    /// Desktop-write bridge. Same Arc-cloning trick as
     /// `desktop_messages_bridge`; the `companion_desktop_write_response`
     /// Tauri command resolves the pending oneshots regardless of whether
     /// the HTTP handler that issued the request still has its task alive.
@@ -452,7 +453,7 @@ pub struct CompanionServerState {
     /// Opaque identity derived from the active Companion signing secret.
     /// Co-located bridges use it so local TUI and paired clients share fencing.
     pub host_id: RwLock<Option<String>>,
-    /// Declarative sync-table registry (Wave 3.5). Shared with the axum
+    /// Declarative sync-table registry. Shared with the axum
     /// `SharedState` so plugin registration done at boot — before the
     /// server starts — propagates to the running HTTP handler.
     pub sync_registry: Arc<sync_registry::SyncTableRegistry>,
@@ -464,11 +465,11 @@ pub struct CompanionServerState {
     /// re-paired phone keeps its existing FCM/APNs token until the
     /// phone itself re-registers.
     pub push_tokens: Arc<push::PushTokenRegistry>,
-    /// mDNS broadcaster (Wave 1.5) — exposes the running server on the LAN
+    /// mDNS broadcaster — exposes the running server on the LAN
     /// so paired phones can discover the desktop without manual baseUrl
     /// entry. Optional — broadcast must be opted into via Settings.
     pub mdns: mdns::BroadcasterState,
-    /// Cloudflared tunnel (Wave 1.6) — when active, the QR pair payload
+    /// Cloudflared tunnel — when active, the QR pair payload
     /// encodes the public trycloudflare URL instead of the LAN IP. Default
     /// off — opt-in via Settings.
     pub tunnel: tunnel::TunnelState,

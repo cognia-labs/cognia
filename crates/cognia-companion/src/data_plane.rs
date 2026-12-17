@@ -20,11 +20,11 @@
 //!
 //! # Selection
 //!
-//! [`DataPlane::pick`] resolves in this order (ADR-0059 D3 — the brain owns
+//! [`DataPlane::pick`] resolves in this order (ADR-0059 — the brain owns
 //! the data; the SQLite `AppStore` is a degraded fallback, not a
 //! destination):
 //!
-//! 1. A **connected headless brain** (`ws_bridge` socket transport) — its
+//! 1. A **connected headless Node backend** (`ws_bridge` socket transport) — its
 //!    Dexie is the canonical store.
 //! 2. The **desktop WebView** (`AppHandle` present) — today's flow.
 //! 3. The **headless `AppStore`** installed via [`install_headless_store`]
@@ -191,7 +191,7 @@ impl BridgeTransport for PairedReaderTransport {
 pub enum DataPlane {
     /// Round-trip through a bridge to whichever process hosts the brain. On
     /// desktop the transport is a [`WebViewBridgeTransport`] (today's flow); a
-    /// later slice swaps in a socket transport for the headless brain.
+    /// later slice swaps in a socket transport for the headless Node backend.
     Bridge {
         bridge: Arc<DesktopMessagesBridge>,
         transport: Arc<dyn BridgeTransport>,
@@ -1137,7 +1137,7 @@ mod tests {
         assert!(headless_store().is_none());
     }
 
-    // ── pick ordering (ADR-0059 D3 / R4) ─────────────────────────────────────
+    // ── pick ordering (ADR-0059 / R4) ─────────────────────────────────────
 
     #[tokio::test]
     async fn pick_prefers_the_connected_brain_over_the_degraded_store() {

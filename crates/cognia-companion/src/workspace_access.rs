@@ -280,7 +280,7 @@ pub async fn workspace_access_with(
 /// for the same two memberships `access` was resolved from, so a Host decision
 /// that names an action answers from the rule the plane's own routes, its
 /// capability list and its invitation issuer use — including the guest
-/// exclusions a bare capability comparison cannot see (F23).
+/// exclusions a bare capability comparison cannot see.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceStanding {
@@ -536,7 +536,7 @@ fn parse_standing_actions(body: &[u8]) -> Result<Vec<String>, WorkspaceAccessErr
 /// it published for this person in this workspace rather than re-derived from
 /// the capability: `environment.manage` is Manage **and not a guest**, so a
 /// person who holds a Maintainer seat without Org membership may not approve,
-/// exactly as the plane's own governance refuses them (F23). Re-deriving it
+/// exactly as the plane's own governance refuses them. Re-deriving it
 /// here from `access.capability` was the second rule that let them through.
 ///
 /// `host_owner` is the case the collaboration plane cannot see: on a
@@ -1109,7 +1109,7 @@ mod tests {
     /// The deny path is the point of this module: everyone below Maintainer
     /// is refused, including an ordinary Org member who happens to be in the
     /// workspace — and a guest holding a Maintainer seat, whom the plane's
-    /// `environment.manage` excludes (F23).
+    /// `environment.manage` excludes.
     #[test]
     fn only_workspace_management_or_the_host_owner_may_approve() {
         for (org, workspace) in [

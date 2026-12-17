@@ -1,4 +1,4 @@
-//! Per-runtime restart on an always-on host (ADR-0059 W2): the server's half.
+//! Per-runtime restart on an always-on host (ADR-0059): the server's half.
 //!
 //! A headless runtime that failed to start leaves the brain serving everything
 //! else, and the brain's pongs name it (`ws_bridge::brain_failed_runtimes`).

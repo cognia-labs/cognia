@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Dedicated backup mutual-exclusion flag so releasing `WritePauseGuard` early
-/// after staging still serializes concurrent `/maintenance/backup` calls (P06).
+/// after staging still serializes concurrent `/maintenance/backup` calls.
 static BACKUP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 struct BackupFlightGuard;
@@ -54,7 +54,7 @@ async fn coordinated_backup(request: BackupRequest) -> Result<serde_json::Value,
     let write_pause = Arc::new(parking_lot::Mutex::new(Some(
         super::server::pause_writes().await?,
     )));
-    // R-04 (F3): after RPC writes drain, confirm no long-running Brain turns or
+    // After RPC writes drain, confirm no long-running Brain turns or
     // worker slots are actively mutating SQLite stores under `data_dir`.
     if !super::ws_bridge::refresh_brain_activities(std::time::Duration::from_secs(3)).await {
         return Err("backup deferred: connected brain did not report idle state in time".into());
@@ -78,7 +78,7 @@ async fn coordinated_backup(request: BackupRequest) -> Result<serde_json::Value,
         ));
     }
     // Release the write-pause barrier as soon as consistent staging finishes so
-    // verification, archive compression, encryption, and S3 upload do not block writes (P06).
+    // verification, archive compression, encryption, and S3 upload do not block writes.
     let release_pause = Arc::clone(&write_pause);
     let result = super::backup::create_backup_with_snapshot_hook(
         &data_dir,

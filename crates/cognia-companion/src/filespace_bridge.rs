@@ -33,7 +33,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 enum Source {
     /// The desktop WebView.
     Fixed(Arc<dyn BridgeTransport>),
-    /// Whichever headless brain is connected when the read arrives.
+    /// Whichever headless Node backend is connected when the read arrives.
     Brain,
 }
 

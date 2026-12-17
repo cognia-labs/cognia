@@ -1006,7 +1006,7 @@ impl HostUpdater {
                 return Err(error);
             }
         };
-        // A4 + A12: solicit a fresh brain activity report after writes are
+        // Solicit a fresh brain activity report after writes are
         // paused, and re-enforce the automatic-update `brain_unavailable`
         // refusal before activating so a brain that disconnected or started a
         // run during image pull cannot be cut off or bypassed.
@@ -2427,7 +2427,7 @@ mod tests {
                 attempt_id: "a1".into()
             })]
         );
-        // F07: the image is pulled while writes flow; only the switch holds
+        // The image is pulled while writes flow; only the switch holds
         // them (asked: prepare with 0 held, activate with 1).
         let asked: Vec<(bool, usize)> = h
             .agent
@@ -2859,7 +2859,7 @@ mod tests {
 
     #[tokio::test]
     async fn compose_auto_update_aborts_activation_if_brain_disconnects_during_prepare() {
-        // A12: early idle check sees connected & idle brain, then brain drops
+        // Early idle check sees connected & idle brain, then brain drops
         // while the deploy agent pulls the image (`Prepare`). Final gate must
         // refuse automatic activation, cancel the prepared attempt, release
         // writes, and park in `WaitingForIdle`.
@@ -2894,7 +2894,7 @@ mod tests {
 
     #[tokio::test]
     async fn compose_update_refuses_activation_when_fresh_brain_refresh_times_out() {
-        // A4: if the pre-switch fresh activity ping fails to elicit a fresh
+        // If the pre-switch fresh activity ping fails to elicit a fresh
         // pong from a connected brain, the updater must not trust a cached zero.
         struct StaleRefreshIdle;
         impl IdleProbe for StaleRefreshIdle {

@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer};
 #[serde(rename_all = "kebab-case")]
 pub enum SurfaceClass {
     Client,
-    /// Host-side per-user stores require a server-installed person fleet (P5).
+    /// Host-side per-user stores require a server-installed person fleet.
     /// Bound multi-tenant people route only to their own partition; without
     /// a fleet they are refused. The operator service retains existing access
     /// after command override resolution.
@@ -286,7 +286,7 @@ mod tests {
     fn host_data_policy_pins_dormant_capabilities_and_loads_the_new_class() {
         let policy: HostSurfacePolicy = serde_json::from_str(POLICY_JSON).unwrap();
         assert_eq!(policy.classes.len(), 6);
-        // P5: served from the caller's own partition; without a fleet (desktop,
+        // Served from the caller's own partition; without a fleet (desktop,
         // or a server that failed to install one) the class stays inert.
         let description = &policy.classes[&SurfaceClass::HostData];
         assert!(description.contains("Person-partitioned"));

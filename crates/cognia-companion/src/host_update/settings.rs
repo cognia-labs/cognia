@@ -1,7 +1,7 @@
 //! A host's own update settings and catalog trust, in its data dir.
 //!
 //! The channel is the owner's: their device pushes the channel its Update
-//! Center follows when it pairs and whenever it changes (ADR-0224 A10), and
+//! Center follows when it pairs and whenever it changes (ADR-0224), and
 //! the host panel can change it. Auto-update is on unless someone turned it
 //! off. The rollout bucket is drawn once from local randomness and never
 //! derived from an account or device id, like the app's

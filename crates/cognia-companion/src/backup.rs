@@ -333,7 +333,7 @@ pub async fn create_backup(data_dir: &Path, backup_id: &str) -> Result<BackupRes
     create_backup_with_snapshot_hook(data_dir, backup_id, || {}).await
 }
 
-/// Fail-fast validation before pausing live Host writes on `/maintenance/backup` (P06).
+/// Fail-fast validation before pausing live Host writes on `/maintenance/backup`.
 pub fn preflight_online_backup(backup_id: &str) -> Result<(), String> {
     validate_identifier(backup_id)?;
     let key_version = required_env("COGNIA_BACKUP_KEY_VERSION")?;
@@ -344,7 +344,7 @@ pub fn preflight_online_backup(backup_id: &str) -> Result<(), String> {
 /// Create a verified backup, invoking `on_snapshot_complete` immediately after
 /// the consistent point-in-time staging snapshot finishes (before archive
 /// verification, compression, encryption, local readback, and S3 upload) so
-/// online backups can release the write-pause barrier early (P06).
+/// online backups can release the write-pause barrier early.
 pub async fn create_backup_with_snapshot_hook<H>(
     data_dir: &Path,
     backup_id: &str,
@@ -981,7 +981,7 @@ fn build_archive_with_roots_and_hook<H: FnOnce()>(
     brain_fences.verify_accounts(data_dir)?;
     drop(brain_fences);
     // The staged copy is now self-contained and consistent; release online
-    // write-pause barriers before verification, compression, encryption, and S3 I/O (P06).
+    // write-pause barriers before verification, compression, encryption, and S3 I/O.
     on_snapshot_complete();
     let verification = verify_data_directory_with_verifier(&staged_data, mode, verifier)?;
     let database_count = verification
@@ -1882,7 +1882,7 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 /// Verify the primary desktop data root plus every extra shared root without
-/// silently dropping verification failures from extra roots (F27).
+/// silently dropping verification failures from extra roots.
 pub async fn verify_desktop_roots(
     primary: &Path,
     extra: &[(&str, PathBuf)],

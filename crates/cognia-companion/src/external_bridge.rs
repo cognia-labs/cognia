@@ -30,7 +30,7 @@ const VALID_SCOPES: &[&str] = &[
     "inbound:write",
     "memory:read",
     "memory:write",
-    // ADR-0115 §12 (D13) — the retrieval_* tools, one scope per domain.
+    // ADR-0115 §12 — the retrieval_* tools, one scope per domain.
     "retrieval:code",
     "retrieval:project",
     "retrieval:kb",

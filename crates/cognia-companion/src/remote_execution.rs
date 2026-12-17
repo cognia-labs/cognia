@@ -1,3 +1,10 @@
+//! Remote command execution pipeline for the companion server.
+//!
+//! Enforces command manifest validation, transport and listener-plane checks,
+//! device authorization, idempotency deduplication, approval gating, and
+//! receipt/audit recording across HTTP, WebSocket, WebRTC, and internal
+//! callers.
+
 use axum::http::StatusCode;
 use cognia_problem::Problem;
 use serde_json::{json, Value};
@@ -19,6 +26,7 @@ use super::{
 // pending requests without depending on this pipeline.
 pub use super::remote_context::{global, RemoteExecutionContext, RemoteExecutionRegistry};
 
+/// Protocol transport over which a remote execution request arrived.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionTransport {
     Http,
@@ -72,6 +80,7 @@ pub enum ExecutionPlane {
     LoopbackPlaintext,
 }
 
+/// Authenticated command invocation entering the remote execution pipeline.
 #[derive(Clone, Debug)]
 pub struct ExecutionRequest {
     pub command: String,
@@ -207,7 +216,7 @@ fn problem(
 }
 
 /// Execution failure enriched with whether it was served by replaying a
-/// persisted failed idempotency receipt rather than a fresh failure (F19).
+/// persisted failed idempotency receipt rather than a fresh failure.
 #[derive(Debug, Clone)]
 pub struct ExecutionProblem {
     pub problem: Problem,
@@ -244,7 +253,7 @@ impl std::ops::Deref for ExecutionProblem {
     }
 }
 
-/// The single remote command authority with explicit replay metadata on errors (F19).
+/// The single remote command authority with explicit replay metadata on errors.
 pub async fn execute_observed(
     state: &SharedState,
     request: ExecutionRequest,
@@ -565,7 +574,7 @@ async fn execute_admitted(
         }
     }
 
-    // F3 + R-02: Enforce the shared write-pause/drain barrier at the single
+    // Enforce the shared write-pause/drain barrier at the single
     // transport-agnostic RPC chokepoint so connected WebRTC/relay/A2A/ACP
     // mutating RPCs cannot bypass `pause_writes()` during backup or upgrade.
     // Both `Http` and `Internal` (loopback HTTP) already pass through
@@ -1964,7 +1973,7 @@ mod tests {
             "a completed failure replays as the same refusal with replayed=true: {replayed:?}"
         );
 
-        // F07: host_turn_observe receipts must never bump durable cognia_rpc_operations_total.
+        // Host_turn_observe receipts must never bump durable cognia_rpc_operations_total.
         let op_count = |outcome: &str| -> u64 {
             crate::operations::operation_counts()
                 .into_iter()
@@ -3723,7 +3732,7 @@ mod tests {
             ),
             ("terminal_complete_paths", json!([{ "name": "src" }])),
             // Executable names come back inside a page envelope. The bare
-            // array this command answered before ADR-0175 B3, a wrapper under
+            // array this command answered before ADR-0175, a wrapper under
             // the wrong key, and a non-string element are the three ways an
             // arm gets this wrong, and none of them fails locally, only here.
             ("terminal_list_path_executables", json!(["git"])),

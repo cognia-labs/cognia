@@ -154,9 +154,57 @@ pub struct ResponseFrame {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ErrorBody {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+}
+
+impl ErrorBody {
+    pub(crate) fn simple(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retryable: None,
+            retry_after_ms: None,
+            request_id: None,
+            details: None,
+            operation_id: None,
+        }
+    }
+
+    fn from_problem(problem: cognia_problem::Problem) -> Self {
+        let retry_after_ms = problem
+            .details
+            .get("retryAfterSeconds")
+            .and_then(Value::as_u64)
+            .map(|secs| secs.saturating_mul(1_000));
+        let details = match problem.details {
+            Value::Object(ref map) if map.is_empty() => None,
+            Value::Null => None,
+            other => Some(other),
+        };
+        let request_id = (!problem.request_id.is_empty()).then_some(problem.request_id);
+        Self {
+            code: problem.code,
+            message: problem.detail,
+            retryable: Some(problem.retryable),
+            retry_after_ms,
+            request_id,
+            details,
+            operation_id: problem.operation_id,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -393,7 +441,7 @@ async fn run(
     // ADR-0127 §2: per-subscriber batching lives here, in the send loop.
     let mut batcher = EventBatcher::new();
     let mut rpc_work = RpcWorkQueue::default();
-    // P6e: what this device may hear, as `/ws/events` decides it. `None`
+    // What this device may hear, as `/ws/events` decides it. `None`
     // forwards no event frames; inbound RPCs are still answered.
     // Subscribed before standing is first decided, so a revocation during
     // that lookup still reaches this channel.
@@ -617,6 +665,11 @@ async fn run(
                                         error: Some(ErrorBody {
                                             code: "rate_limited".into(),
                                             message: "peer execution queue full; retry_after_seconds=1".into(),
+                                            retryable: Some(true),
+                                            retry_after_ms: Some(1_000),
+                                            request_id: None,
+                                            details: Some(json!({ "retryAfterSeconds": 1 })),
+                                            operation_id: None,
                                         }),
                                     });
                                     let _ = send_outbound(&peer, &response).await;
@@ -643,7 +696,9 @@ async fn run(
                             ).await;
                         }
                     }
-                    ReassemblyResult::Ack | ReassemblyResult::Partial => {}
+                    ReassemblyResult::Ack { .. }
+                    | ReassemblyResult::PeerCancel { .. }
+                    | ReassemblyResult::Partial => {}
                 }
             }
 
@@ -719,10 +774,10 @@ fn protocol_version_reject(version: u8, request_id: &str) -> Option<OutboundFram
         id: request_id.to_string(),
         ok: false,
         result: None,
-        error: Some(ErrorBody {
-            code: "unsupported_protocol".into(),
-            message: format!("only RTC protocolVersion {PROTOCOL_VERSION} is supported"),
-        }),
+        error: Some(ErrorBody::simple(
+            "unsupported_protocol",
+            format!("only RTC protocolVersion {PROTOCOL_VERSION} is supported"),
+        )),
     }))
 }
 
@@ -762,7 +817,7 @@ async fn handle_inbound(
         serde_json::from_value(envelope).map_err(|e| format!("malformed inbound rpc: {e}"))?;
     log::debug!("signaling::dispatch: inbound rpc method={}", rpc.method);
     // Start WebRTC plane observation right after envelope parse so version/revocation
-    // rejects, security-store unavailability, operation-get, and catalog-get are all observed (F03).
+    // rejects, security-store unavailability, operation-get, and catalog-get are all observed.
     let observation = crate::metrics::RpcObservation::start(crate::metrics::RpcPlane::WebRtc);
 
     let request_id = rpc.id.clone();
@@ -823,7 +878,7 @@ async fn handle_inbound(
                 );
                 (
                     crate::metrics::RpcOutcome::Error { rejection },
-                    ResponseFrame { id: request_id, ok: false, result: None, error: Some(ErrorBody { code: error.code, message: error.detail }) },
+                    ResponseFrame { id: request_id, ok: false, result: None, error: Some(ErrorBody::from_problem(error)) },
                 )
             }
         };
@@ -849,7 +904,7 @@ async fn handle_inbound(
                 );
                 (
                     crate::metrics::RpcOutcome::Error { rejection },
-                    ResponseFrame { id: request_id, ok: false, result: None, error: Some(ErrorBody { code: error.code, message: error.detail }) },
+                    ResponseFrame { id: request_id, ok: false, result: None, error: Some(ErrorBody::from_problem(error)) },
                 )
             }
         };
@@ -888,10 +943,7 @@ async fn handle_inbound(
                 id: request_id,
                 ok: false,
                 result: None,
-                error: Some(ErrorBody {
-                    code: error.problem.code,
-                    message: error.problem.detail,
-                }),
+                error: Some(ErrorBody::from_problem(error.problem)),
             }),
         ),
         Err(error) => {
@@ -906,10 +958,7 @@ async fn handle_inbound(
                     id: request_id,
                     ok: false,
                     result: None,
-                    error: Some(ErrorBody {
-                        code: error.problem.code,
-                        message: error.problem.detail,
-                    }),
+                    error: Some(ErrorBody::from_problem(error.problem)),
                 }),
             )
         }
@@ -953,10 +1002,7 @@ async fn send_binary_resource_error(
         id: request_id,
         ok: false,
         result: None,
-        error: Some(ErrorBody {
-            code: code.to_string(),
-            message: "binary resource request failed".to_string(),
-        }),
+        error: Some(ErrorBody::simple(code, "binary resource request failed")),
     });
     send_outbound(peer, &frame)
         .await
@@ -1088,10 +1134,10 @@ fn revocation_reject(
             id: request_id.to_string(),
             ok: false,
             result: None,
-            error: Some(ErrorBody {
-                code: "device_revoked".into(),
-                message: "this device has been revoked".into(),
-            }),
+            error: Some(ErrorBody::simple(
+                "device_revoked",
+                "this device has been revoked",
+            )),
         }))
     } else {
         None
@@ -1175,7 +1221,7 @@ fn device_standing_revoked(state: &SharedState, device_id: &str) -> bool {
     matches!(active, Ok(None))
 }
 
-/// The event audience of a paired device on a data channel (P6e): the same
+/// The event audience of a paired device on a data channel: the same
 /// decision `/ws/events` makes (`host_surface_gate::events_audience`), with the
 /// device's tenant resolved the way inbound RPCs resolve it. `Err` carries the
 /// refusal's HTTP status.
@@ -1642,16 +1688,28 @@ mod tests {
             id: "rpc-2".into(),
             ok: false,
             result: None,
-            error: Some(ErrorBody {
-                code: "unknown_command".into(),
-                message: "not exposed".into(),
-            }),
+            error: Some(ErrorBody::simple("unknown_command", "not exposed")),
         });
         let text = serde_json::to_string(&frame).unwrap();
         assert!(text.contains(r#""ok":false"#));
         assert!(text.contains(r#""code":"unknown_command""#));
         assert!(text.contains(r#""message":"not exposed""#));
         assert!(!text.contains(r#""result""#));
+    }
+
+    #[test]
+    fn error_body_from_problem_preserves_adr_0175_retry_and_backoff_fields() {
+        let problem = cognia_problem::Problem::new(503, "server_draining", "server is draining")
+            .retryable(true)
+            .with_detail_field("retryAfterSeconds", 15);
+        let body = ErrorBody::from_problem(problem);
+        let serialized = serde_json::to_value(&body).unwrap();
+        assert_eq!(serialized["code"], "server_draining");
+        assert_eq!(serialized["message"], "server is draining");
+        assert_eq!(serialized["retryable"], true);
+        assert_eq!(serialized["retryAfterMs"], 15_000);
+        assert!(serialized["requestId"].as_str().is_some());
+        assert_eq!(serialized["details"]["retryAfterSeconds"], 15);
     }
 
     #[test]

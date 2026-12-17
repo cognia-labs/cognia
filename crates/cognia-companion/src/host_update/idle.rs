@@ -46,7 +46,7 @@ pub trait IdleProbe: Send + Sync {
     fn runtime_baseline(&self) -> Result<Vec<String>, String>;
     /// Solicit a fresh brain activity report after writes are paused and before
     /// the final switch/activate gate, so the updater never trusts a cached
-    /// zero from an earlier heartbeat (A4). Returns `false` if a connected
+    /// zero from an earlier heartbeat. Returns `false` if a connected
     /// brain did not answer freshly in time.
     fn refresh_before_switch(
         &self,

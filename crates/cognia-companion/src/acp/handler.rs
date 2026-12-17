@@ -413,7 +413,7 @@ impl AcpConnection {
             | "session/set_mode"
             | "session/set_config_option"
             | "session/set_model" => {
-                // R-03 (F3): ACP WebSocket upgrades via HTTP GET and writes
+                // ACP WebSocket upgrades via HTTP GET and writes
                 // directly to the SQLite session catalog, so enforce the shared
                 // backup/upgrade write-pause guard here.
                 let _write_guard = match crate::server::try_acquire_mutation_guard() {
