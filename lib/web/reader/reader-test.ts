@@ -9,7 +9,7 @@
  * save or migration; the settings UI calls this only on an explicit click.
  */
 
-import type { CredentialedWebReaderId, WebReaderId } from "@cognia/agent-config-types"
+import type { WebReaderId } from "@cognia/agent-config-types"
 import { MAX_OPERATION_ATTEMPTS, READ_ATTEMPT_BUDGET_MS } from "@cognia/web-search/operation-policy"
 import { readWithPolicy, type ReaderHostDeps } from "./configured-reader"
 import type { ReaderPolicy } from "./reader-settings"
@@ -44,9 +44,13 @@ export interface ReaderTestResult {
 
 export interface ReaderTestDeps extends Pick<
   ReaderHostDeps,
-  "fetchImpl" | "hostReachable" | "allowPrivateHosts" | "admission"
+  | "fetchImpl"
+  | "hostReachable"
+  | "allowPrivateHosts"
+  | "admission"
+  | "transportManualRedirects"
+  | "credentialFor"
 > {
-  credentialFor?: (reader: CredentialedWebReaderId) => string | undefined
   signal?: AbortSignal
   now?: () => number
   url?: string
@@ -75,6 +79,7 @@ export async function testReaderConnection(
       credentialFor: deps.credentialFor,
       hostReachable: deps.hostReachable,
       allowPrivateHosts: deps.allowPrivateHosts,
+      transportManualRedirects: deps.transportManualRedirects,
       admission: deps.admission,
       signal: deps.signal,
       scope: "reader-test",

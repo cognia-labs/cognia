@@ -2,6 +2,7 @@ import {
   freshInstallWebReader,
   normalizeWebReaderSettings,
   readerPolicyFromSettings,
+  resolveVendorReaderCredential,
   toReaderPolicy,
   WEB_READER_MIN_TIMEOUT_MS,
 } from "./reader-settings"
@@ -92,5 +93,43 @@ describe("toReaderPolicy", () => {
     const policy = readerPolicyFromSettings({ webTools: { enabled: true } } as AppSettings)
     expect(policy).toEqual(toReaderPolicy(freshInstallWebReader()))
     expect(policy.enabled.has("jina")).toBe(false)
+  })
+
+  it("resolveVendorReaderCredential rotates round-robin only on advance:true and skips quarantined keys", async () => {
+    const { recordKeyFailure, resetRotationState } = await import("@cognia/web-search/key-rotation")
+    resetRotationState()
+    const settings = {
+      searchProviders: {
+        tavily: {
+          providerId: "tavily",
+          apiKey: "",
+          apiKeys: ["tvly-backup"],
+          enabled: true,
+          priority: 1,
+        },
+        exa: {
+          providerId: "exa",
+          apiKey: "exa-primary",
+          apiKeys: ["exa-backup"],
+          apiKeyRotationEnabled: true,
+          apiKeyRotationStrategy: "round-robin",
+          enabled: true,
+          priority: 2,
+        },
+      },
+    } as unknown as AppSettings
+    expect(resolveVendorReaderCredential(settings, "tavily")).toBe("tvly-backup")
+    // Pure availability probes do NOT advance round-robin cursor.
+    expect(resolveVendorReaderCredential(settings, "exa")).toBe("exa-primary")
+    expect(resolveVendorReaderCredential(settings, "exa")).toBe("exa-primary")
+    // Actual reads pass `{ advance: true }` and cycle across the pool.
+    expect(resolveVendorReaderCredential(settings, "exa", { advance: true })).toBe("exa-primary")
+    expect(resolveVendorReaderCredential(settings, "exa", { advance: true })).toBe("exa-backup")
+    expect(resolveVendorReaderCredential(settings, "exa", { advance: true })).toBe("exa-primary")
+    // Quarantining primary immediately skips to backup.
+    recordKeyFailure("exa", "exa-primary", "rate-limit", { cooldownMs: 60_000 })
+    expect(resolveVendorReaderCredential(settings, "exa")).toBe("exa-backup")
+    expect(resolveVendorReaderCredential(settings, "deepseek")).toBeUndefined()
+    resetRotationState()
   })
 })

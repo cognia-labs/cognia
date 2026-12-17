@@ -878,4 +878,56 @@ describe("webSearch", () => {
     const out = (await webSearch({ query: "hi" }, { searchExecutor })) as Record<string, unknown>
     expect(out).toEqual({ ok: false, code: "execution-failed", error: "provider 500" })
   })
+
+  it("forwards recency, domain filters, country, language, searchDepth and enforces admission", async () => {
+    const searchExecutor = executor({
+      provider: "tavily",
+      query: "rust",
+      results: [{ title: "R", url: "http://custom.test/a", content: "ok", score: 1 }],
+      responseTime: 1,
+    })
+    const out = (await webSearch(
+      {
+        query: "rust",
+        recency: "week",
+        searchDepth: "advanced",
+        includeDomains: ["custom.test"],
+        excludeDomains: ["spam.test"],
+        country: "US",
+        language: "en",
+      },
+      {
+        searchExecutor,
+        sourceVerification: {
+          enabled: true,
+          minimumCredibilityScore: 0.3,
+          autoFilterLowCredibility: false,
+          showVerificationBadges: true,
+          trustedDomains: ["custom.test"],
+          blockedDomains: [],
+        },
+      }
+    )) as { ok: boolean; results: Array<{ credibility?: string }> }
+    expect(out.ok).toBe(true)
+    expect(out.results[0].credibility).toBe("high")
+    expect(searchExecutor).toHaveBeenCalledWith(
+      "rust",
+      expect.objectContaining({
+        recency: "week",
+        searchDepth: "advanced",
+        includeDomains: ["custom.test"],
+        excludeDomains: ["spam.test"],
+        country: "US",
+        language: "en",
+      })
+    )
+
+    const { OperationAdmission } = await import("@cognia/web-search/operation-policy")
+    const fullAdmission = new OperationAdmission({ search: 0, read: 0 }, 0)
+    const limited = (await webSearch(
+      { query: "rust" },
+      { searchExecutor, admission: fullAdmission, scope: "test-scope" }
+    )) as Record<string, unknown>
+    expect(limited).toMatchObject({ ok: false, code: "rate-limited" })
+  })
 })

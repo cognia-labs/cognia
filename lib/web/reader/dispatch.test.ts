@@ -85,12 +85,14 @@ describe("readPlatform", () => {
 })
 
 describe("platformReaderFor", () => {
-  it("separates origin scrapers from the third-party FxTwitter reader", () => {
+  it("separates origin scrapers from the third-party FxTwitter reader and skips non-item profile/channel URLs", () => {
     expect(platformReaderFor("https://mp.weixin.qq.com/s/abc")).toBe("platform")
     expect(platformReaderFor("https://www.youtube.com/watch?v=1")).toBe("platform")
     expect(platformReaderFor("https://youtu.be/1")).toBe("platform")
+    expect(platformReaderFor("https://www.youtube.com/@channel")).toBeNull()
     expect(platformReaderFor("https://x.com/a/status/1")).toBe("fxtwitter")
     expect(platformReaderFor("https://twitter.com/a/status/1")).toBe("fxtwitter")
+    expect(platformReaderFor("https://x.com/username")).toBeNull()
     expect(platformReaderFor("https://example.com")).toBeNull()
     expect(platformReaderFor("nope")).toBeNull()
   })

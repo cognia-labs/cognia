@@ -16,6 +16,7 @@ jest.mock("@cognia/web-search/providers/tinyfish", () => ({
   fetchWithTinyFish: (...a: unknown[]) => fetchWithTinyFish(...a),
 }))
 
+import { ResponseTooLargeError } from "@cognia/web-search/bounded-response"
 import { ProviderHttpError } from "@cognia/web-search/proxy-search-fetch"
 import { classifyVendorStatus, classifyVendorUrlError, readWithVendor } from "./vendor-readers"
 
@@ -111,5 +112,43 @@ describe("readWithVendor", () => {
     await expect(
       readWithVendor("deepseek", "u", "k", { signal: c.signal, attemptBudgetMs: 1 })
     ).rejects.toThrow(/Abort/)
+  })
+
+  it("classifies ResponseTooLargeError as too-large and does not treat HTTP errors mentioning cancelled as abort", async () => {
+    fetchWithDeepSeek.mockRejectedValueOnce(new ResponseTooLargeError(8 * 1024 * 1024))
+    expect(await readWithVendor("deepseek", "https://a.example", "k", opts())).toMatchObject({
+      kind: "failure",
+      failure: "too-large",
+    })
+
+    fetchWithDeepSeek.mockRejectedValueOnce(
+      new ProviderHttpError("DeepSeek", 503, "Upstream request cancelled by backend")
+    )
+    expect(await readWithVendor("deepseek", "https://a.example", "k", opts())).toMatchObject({
+      kind: "failure",
+      failure: "vendor-error",
+      status: 503,
+    })
+
+    fetchWithDeepSeek.mockRejectedValueOnce(new Error("ECONNRESET"))
+    expect(await readWithVendor("deepseek", "https://a.example", "k", opts())).toMatchObject({
+      kind: "failure",
+      failure: "vendor-error",
+    })
+
+    expect(classifyVendorUrlError("paywall_detected")).toBe("auth-required")
+    expect(classifyVendorUrlError("subscription_required")).toBe("auth-required")
+  })
+
+  it("strips unsafe or private TinyFish finalUrl values", async () => {
+    fetchWithTinyFish.mockResolvedValueOnce({
+      ok: true,
+      title: "Bad",
+      markdown: "# content",
+      finalUrl: "javascript:alert(1)",
+    })
+    const out = await readWithVendor("tinyfish", "https://a.example/old", "k", opts())
+    expect(out).toMatchObject({ kind: "content", reader: "tinyfish" })
+    expect((out as { finalUrl?: string }).finalUrl).toBeUndefined()
   })
 })

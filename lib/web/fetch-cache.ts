@@ -48,12 +48,23 @@ export interface FetchCacheKeyInput {
   distillation?: string
 }
 
+function normalizeCacheUrl(raw: string): string {
+  const trimmed = raw.trim()
+  try {
+    const parsed = new URL(trimmed)
+    parsed.hash = ""
+    return parsed.href
+  } catch {
+    return trimmed
+  }
+}
+
 /** Stable cache key for a read request. */
 export function fetchCacheKey(input: FetchCacheKeyInput): string {
   return [
     `v${READER_CACHE_CONTRACT_VERSION}`,
     input.scope ?? "",
-    input.url.trim(),
+    normalizeCacheUrl(input.url),
     input.readerRevision ?? "",
     input.format ?? "auto",
     input.prompt?.trim() ?? "",

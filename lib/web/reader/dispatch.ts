@@ -9,8 +9,8 @@
 
 import { RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
 import { readWeChat } from "./platform-scrapers/wechat"
-import { readX } from "./platform-scrapers/x-twitter"
-import { readYouTube } from "./platform-scrapers/youtube"
+import { extractTweetId, readX } from "./platform-scrapers/x-twitter"
+import { extractVideoId, readYouTube } from "./platform-scrapers/youtube"
 import {
   safeHostname,
   type PlatformReadOutcome,
@@ -31,8 +31,12 @@ export function platformReaderFor(url: string): "platform" | "fxtwitter" | null 
   const host = safeHostname(url)
   if (!host) return null
   if (isHost(host, "mp.weixin.qq.com")) return "platform"
-  if (isHost(host, "youtube.com") || isHost(host, "youtu.be")) return "platform"
-  if (isHost(host, "x.com") || isHost(host, "twitter.com")) return "fxtwitter"
+  if (isHost(host, "youtube.com") || isHost(host, "youtu.be")) {
+    return extractVideoId(url) ? "platform" : null
+  }
+  if (isHost(host, "x.com") || isHost(host, "twitter.com")) {
+    return extractTweetId(url) ? "fxtwitter" : null
+  }
   return null
 }
 

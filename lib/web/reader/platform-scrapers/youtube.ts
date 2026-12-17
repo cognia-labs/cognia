@@ -10,6 +10,7 @@
 
 import { RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
 import { evaluateFetchTarget } from "@/lib/web/fetch-guard"
+import { isCredentialedUrl } from "../guarded-http"
 import {
   readBoundedPlatformText,
   sameNormalizedUrl,
@@ -18,14 +19,47 @@ import {
   type ReaderResult,
 } from "../types"
 
+const VIDEO_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+function isValidVideoId(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  return VIDEO_ID_RE.test(raw) ? raw : null
+}
+
+function isAllowedCaptionTrackUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== "https:") return false
+    if (isCredentialedUrl(parsed)) return false
+    const host = parsed.hostname.toLowerCase()
+    const isYoutubeOwned =
+      host === "youtube.com" ||
+      host.endsWith(".youtube.com") ||
+      host === "googlevideo.com" ||
+      host.endsWith(".googlevideo.com")
+    if (!isYoutubeOwned) return false
+    return evaluateFetchTarget(parsed.toString(), { allowPrivateHosts: false }).allowed
+  } catch {
+    return false
+  }
+}
+
 export function extractVideoId(url: string): string | null {
   try {
     const u = new URL(url)
     const host = u.hostname.toLowerCase()
-    if (host.endsWith("youtu.be")) return u.pathname.slice(1).split("/")[0] || null
-    if (u.pathname.startsWith("/shorts/")) return u.pathname.split("/")[2] || null
-    if (u.pathname.startsWith("/embed/")) return u.pathname.split("/")[2] || null
-    return u.searchParams.get("v")
+    if (host === "youtu.be" || host.endsWith(".youtu.be")) {
+      return isValidVideoId(u.pathname.slice(1).split("/")[0])
+    }
+    if (host !== "youtube.com" && !host.endsWith(".youtube.com")) return null
+    if (
+      u.pathname.startsWith("/shorts/") ||
+      u.pathname.startsWith("/embed/") ||
+      u.pathname.startsWith("/live/")
+    ) {
+      return isValidVideoId(u.pathname.split("/")[2])
+    }
+    return isValidVideoId(u.searchParams.get("v"))
   } catch {
     return null
   }
@@ -72,11 +106,15 @@ const ENTITIES: Record<string, string> = {
   "&apos;": "'",
 }
 
+function safeFromCodePoint(cp: number, fallback: string): string {
+  return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : fallback
+}
+
 export function decodeEntities(input: string): string {
   return input
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&[a-z]+;/gi, (m) => ENTITIES[m] ?? m)
+    .replace(/&#(\d+);/g, (m, code: string) => safeFromCodePoint(Number(code), m))
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, hex: string) => safeFromCodePoint(parseInt(hex, 16), m))
+    .replace(/&[a-z]+;/gi, (m) => ENTITIES[m.toLowerCase()] ?? m)
 }
 
 /** Parse YouTube timed-text XML (`<text …>line</text>`) into a transcript. */
@@ -135,7 +173,7 @@ export async function readYouTube(
   }
 
   const watch = await readBoundedPlatformText(
-    `https://www.youtube.com/watch?v=${id}&hl=en`,
+    `https://www.youtube.com/watch?v=${encodeURIComponent(id)}&hl=en`,
     fetchImpl,
     {
       headers: { "Accept-Language": "en-US,en;q=0.9" },
@@ -178,29 +216,22 @@ export async function readYouTube(
   let transcript = ""
   const tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? []
   const track = pickTrack(tracks)
-  if (track?.baseUrl && evaluateFetchTarget(track.baseUrl, { allowPrivateHosts: false }).allowed) {
+  if (track?.baseUrl && isAllowedCaptionTrackUrl(track.baseUrl)) {
     const remainingBudget = byteCeiling - watch.bytesUsed
-    if (remainingBudget <= 0) {
-      return {
-        ok: false,
-        reason: "too-large",
-        status: watch.status,
+    if (remainingBudget > 0) {
+      const cap = await readBoundedPlatformText(track.baseUrl, fetchImpl, {
+        signal,
+        byteCeiling: remainingBudget,
+        transportManualRedirects: options.transportManualRedirects,
         statusSource: "origin",
-        error: `Response body exceeds the ${byteCeiling}-byte transport ceiling`,
+        label: "YouTube captions",
+      })
+      if (!cap.ok) {
+        if (cap.reason === "blocked") return cap
+        // Missing, unavailable, or oversized captions degrade cleanly to title + description.
+      } else {
+        transcript = parseTimedText(cap.text)
       }
-    }
-    const cap = await readBoundedPlatformText(track.baseUrl, fetchImpl, {
-      signal,
-      byteCeiling: remainingBudget,
-      transportManualRedirects: options.transportManualRedirects,
-      statusSource: "origin",
-      label: "YouTube captions",
-    })
-    if (!cap.ok) {
-      if (cap.reason === "too-large" || cap.reason === "blocked") return cap
-      // Missing/unavailable captions degrade to title + description.
-    } else {
-      transcript = parseTimedText(cap.text)
     }
   }
 
@@ -225,7 +256,7 @@ export async function readYouTube(
 
   // Only report `finalUrl` when YouTube actually redirected (or when the caller
   // passed a short/embed/shorts URL), without leaking our synthetic `&hl=en`.
-  const canonicalWatchUrl = `https://www.youtube.com/watch?v=${id}`
+  const canonicalWatchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`
   const reportedFinalUrl = watch.finalUrl
     ? watch.finalUrl
     : !sameNormalizedUrl(canonicalWatchUrl, url)

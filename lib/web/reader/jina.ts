@@ -14,13 +14,13 @@ import {
   isUnsupportedCharset,
   readBodyBounded,
 } from "@cognia/web-search/bounded-response"
+import { isTimeoutLike, RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
 import {
-  isAbortLike,
-  isTimeoutLike,
-  RESPONSE_BYTE_CEILING,
-} from "@cognia/web-search/operation-policy"
-import { evaluateFetchTarget } from "@/lib/web/fetch-guard"
-import { isCredentialedUrl, sameNormalizedUrl, type ReaderFetch, type ReaderResult } from "./types"
+  fetchGuardedRedirects,
+  isBlockedTargetError,
+  sanitizeReportedFinalUrl,
+} from "./guarded-http"
+import type { ReaderFetch, ReaderResult } from "./types"
 
 const JINA_ENDPOINT = "https://r.jina.ai/"
 const MAX_JINA_REDIRECTS = 5
@@ -59,66 +59,30 @@ export async function readViaJina(
   byteCeiling: number = RESPONSE_BYTE_CEILING,
   options: { transportManualRedirects?: boolean } = {}
 ): Promise<JinaReadOutcome> {
-  let currentUrl = `${JINA_ENDPOINT}${url}`
-  let res!: Response
-  for (let hop = 0; ; hop++) {
-    try {
-      res = await fetchImpl(currentUrl, {
-        method: "GET",
-        headers: { "X-Return-Format": "markdown", Accept: "text/plain" },
-        ...(signal ? { signal } : {}),
-        redirect: "manual",
-      })
-    } catch (error) {
-      if (signal?.aborted) throw error
-      if (isResponseTooLarge(error)) return { ok: false, error: "too_large" }
-      if (isTimeoutLike(error)) return { ok: false, error: "timeout" }
-      if (isAbortLike(error)) throw error
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  const fetched = await fetchGuardedRedirects(
+    {
+      url: `${JINA_ENDPOINT}${url.trim()}`,
+      method: "GET",
+      headers: { "X-Return-Format": "markdown", Accept: "text/plain" },
+      signal,
+    },
+    fetchImpl,
+    {
+      allowPrivateHosts: false,
+      maxRedirects: MAX_JINA_REDIRECTS,
+      transportManualRedirects: options.transportManualRedirects,
+      label: "Jina Reader",
     }
-    if (signal?.aborted) {
-      await res.body?.cancel?.().catch(() => {})
-      throw signal.reason ?? new DOMException("Aborted", "AbortError")
+  )
+  if (!fetched.ok) {
+    if (fetched.reason === "too-large") return { ok: false, error: "too_large" }
+    if (fetched.reason === "timeout") return { ok: false, error: "timeout" }
+    if (fetched.reason === "blocked") {
+      return { ok: false, error: `blocked_redirect: ${fetched.error}` }
     }
-    if (res.type === "opaqueredirect") {
-      await res.body?.cancel?.().catch(() => {})
-      return { ok: false, error: "blocked_redirect: opaque redirect from Jina Reader" }
-    }
-    const location = res.status >= 300 && res.status < 400 ? res.headers?.get?.("location") : null
-    if (!location) {
-      if (res.url && !sameNormalizedUrl(res.url, currentUrl)) {
-        if (options.transportManualRedirects === false) {
-          await res.body?.cancel?.().catch(() => {})
-          return {
-            ok: false,
-            error: `blocked_redirect: transport followed redirect to ${res.url} without hop verification`,
-          }
-        }
-        if (!evaluateFetchTarget(res.url, { allowPrivateHosts: false }).allowed) {
-          await res.body?.cancel?.().catch(() => {})
-          return { ok: false, error: `blocked_redirect: ${res.url}` }
-        }
-      }
-      break
-    }
-    await res.body?.cancel?.().catch(() => {})
-    if (hop >= MAX_JINA_REDIRECTS) {
-      return { ok: false, error: "blocked_redirect: too many redirects" }
-    }
-    let next: URL
-    try {
-      next = new URL(location, currentUrl)
-    } catch {
-      return { ok: false, error: "blocked_redirect: invalid redirect URL" }
-    }
-    if (isCredentialedUrl(next)) {
-      return { ok: false, error: "blocked_redirect: credentialed URL" }
-    }
-    if (!evaluateFetchTarget(next.toString(), { allowPrivateHosts: false }).allowed) {
-      return { ok: false, error: `blocked_redirect: ${next.toString()}` }
-    }
-    currentUrl = next.toString()
+    return { ok: false, error: fetched.error }
   }
+  const res = fetched.response
   if (!res.ok) {
     await res.body?.cancel?.().catch(() => {})
     return { ok: false, status: res.status, error: `Jina Reader returned ${res.status}` }
@@ -131,8 +95,22 @@ export async function readViaJina(
   } catch (error) {
     if (signal?.aborted) throw error
     if (isResponseTooLarge(error)) return { ok: false, status: res.status, error: "too_large" }
+    if (isBlockedTargetError(error)) {
+      return {
+        ok: false,
+        status: res.status,
+        error: `blocked_redirect: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
     if (isTimeoutLike(error)) return { ok: false, status: res.status, error: "timeout" }
-    if (isAbortLike(error)) throw error
+    if (
+      error !== null &&
+      typeof error === "object" &&
+      "name" in error &&
+      (error as { name?: unknown }).name === "AbortError"
+    ) {
+      throw error
+    }
     if (isUnsupportedCharset(error)) {
       return { ok: false, status: res.status, error: "unsupported_content" }
     }
@@ -225,22 +203,7 @@ export function parseJinaBody(body: string, url: string): ReaderResult {
       if (m?.[1]?.trim()) rawSourceUrl = m[1].trim()
     }
   }
-  let finalUrl: string | undefined
-  if (rawSourceUrl) {
-    try {
-      const parsedSource = new URL(rawSourceUrl)
-      if (
-        (parsedSource.protocol === "http:" || parsedSource.protocol === "https:") &&
-        !isCredentialedUrl(parsedSource) &&
-        evaluateFetchTarget(parsedSource.toString(), { allowPrivateHosts: false }).allowed &&
-        !sameNormalizedUrl(parsedSource.toString(), url)
-      ) {
-        finalUrl = parsedSource.toString()
-      }
-    } catch {
-      // Ignore malformed URL Source lines.
-    }
-  }
+  const finalUrl = sanitizeReportedFinalUrl(rawSourceUrl, url)
   return {
     markdown,
     ...(title ? { title } : {}),

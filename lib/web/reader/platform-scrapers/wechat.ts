@@ -17,6 +17,9 @@ import {
   type ReaderResult,
 } from "../types"
 
+const WECHAT_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
 export async function readWeChat(
   url: string,
   fetchImpl: ReaderFetch,
@@ -25,6 +28,7 @@ export async function readWeChat(
   options: { transportManualRedirects?: boolean } = {}
 ): Promise<PlatformReadOutcome> {
   const page = await readBoundedPlatformText(url, fetchImpl, {
+    headers: { "User-Agent": WECHAT_USER_AGENT },
     signal,
     byteCeiling,
     transportManualRedirects: options.transportManualRedirects,

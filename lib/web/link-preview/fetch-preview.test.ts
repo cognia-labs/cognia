@@ -107,8 +107,27 @@ describe("fetchLinkPreview", () => {
       faviconUrl: "https://www.github.com/favicon.ico",
     })
     const [, init] = fetchImpl.mock.calls[0] as unknown as [string, Record<string, unknown>]
-    expect(init).toMatchObject({ method: "GET", blockPrivateHosts: true, redirect: "follow" })
+    expect(init).toMatchObject({
+      method: "GET",
+      blockPrivateHosts: true,
+      redirect: "manual",
+      maxResponseBytes: LINK_PREVIEW_MAX_IMAGE_BYTES,
+    })
     expect(init.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it("refuses 302 redirects to private/metadata hosts", async () => {
+    const fetchImpl = jest.fn(
+      async () =>
+        new Response("", {
+          status: 302,
+          headers: { location: "http://169.254.169.254/latest/meta-data" },
+        })
+    )
+    await expect(
+      fetchLinkPreview("https://example.com/redir", {}, { kind: "capacitor", fetchImpl })
+    ).rejects.toMatchObject({ reason: "blocked-host" })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
   it("resolves relative metadata against the post-redirect URL when the transport reports it", async () => {
@@ -262,6 +281,35 @@ describe("fetchPreviewImageAsDataUrl", () => {
     await expect(
       fetchPreviewImageAsDataUrl("https://example.com/a.png", {}, { kind: "browser" })
     ).rejects.toMatchObject({ reason: "unsupported-shell" })
+  })
+
+  it("uses guarded manual redirects without downloadPolicy on Capacitor and desktop HTTP images", async () => {
+    const capFetch = jest.fn(async () =>
+      bytesResponse(new Uint8Array([137, 80, 78, 71]), "image/png")
+    )
+    await fetchPreviewImageAsDataUrl(
+      "https://cdn.example.com/card.png",
+      {},
+      { kind: "capacitor", fetchImpl: capFetch }
+    )
+    const [, capInit] = capFetch.mock.calls[0] as unknown as [string, Record<string, unknown>]
+    expect(capInit).toMatchObject({ redirect: "manual", blockPrivateHosts: true })
+    expect(capInit.downloadPolicy).toBeUndefined()
+
+    const blockedCap = jest.fn(
+      async () =>
+        new Response("", {
+          status: 302,
+          headers: { location: "http://127.0.0.1/secret.png" },
+        })
+    )
+    await expect(
+      fetchPreviewImageAsDataUrl(
+        "http://cdn.example.com/card.png",
+        {},
+        { kind: "tauri", fetchImpl: blockedCap }
+      )
+    ).rejects.toMatchObject({ reason: "blocked-host" })
   })
 })
 

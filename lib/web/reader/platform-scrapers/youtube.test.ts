@@ -17,11 +17,14 @@ function res(body: string, opts: { ok?: boolean; status?: number } = {}): Respon
 }
 
 describe("extractVideoId", () => {
-  it("handles watch, youtu.be, shorts and embed URLs", () => {
+  it("handles watch, youtu.be, shorts, embed and live URLs and rejects spoofed hosts or injected ids", () => {
     expect(extractVideoId("https://www.youtube.com/watch?v=abc123")).toBe("abc123")
     expect(extractVideoId("https://youtu.be/abc123")).toBe("abc123")
     expect(extractVideoId("https://www.youtube.com/shorts/abc123")).toBe("abc123")
     expect(extractVideoId("https://www.youtube.com/embed/abc123")).toBe("abc123")
+    expect(extractVideoId("https://www.youtube.com/live/abc123")).toBe("abc123")
+    expect(extractVideoId("https://evilyoutu.be/abc123")).toBeNull()
+    expect(extractVideoId("https://www.youtube.com/watch?v=abc%26evil=1")).toBeNull()
   })
 
   it("returns null for a non-video URL", () => {
@@ -46,8 +49,11 @@ describe("extractJsonAfter", () => {
 })
 
 describe("decodeEntities", () => {
-  it("decodes named, decimal and hex entities", () => {
-    expect(decodeEntities("a &amp; b &lt; c &#39;d&#39; &#x41;")).toBe("a & b < c 'd' A")
+  it("decodes named, decimal and hex entities safely including case-insensitive & out-of-range code points", () => {
+    expect(decodeEntities("a &AMP; b &lt; c &#39;d&#39; &#x41;")).toBe("a & b < c 'd' A")
+    expect(decodeEntities("safe &#99999999; &#x110000; text")).toBe(
+      "safe &#99999999; &#x110000; text"
+    )
   })
 })
 
@@ -63,7 +69,9 @@ describe("scrapeYouTube", () => {
     videoDetails: { title: "Vid", shortDescription: "the description", author: "Chan" },
     captions: {
       playerCaptionsTracklistRenderer: {
-        captionTracks: [{ baseUrl: "https://caption/track", languageCode: "en" }],
+        captionTracks: [
+          { baseUrl: "https://www.youtube.com/api/timedtext?v=abc", languageCode: "en" },
+        ],
       },
     },
   }
@@ -136,25 +144,30 @@ describe("scrapeYouTube", () => {
     })
   })
 
-  it("refuses to fetch caption tracks pointing to private or metadata addresses", async () => {
-    const evilPlayer = {
-      videoDetails: { title: "Safe Title", shortDescription: "desc" },
-      captions: {
-        playerCaptionsTracklistRenderer: {
-          captionTracks: [
-            { baseUrl: "http://169.254.169.254/latest/meta-data/", languageCode: "en" },
-          ],
+  it("refuses to fetch caption tracks pointing to non-YouTube, credentialed, or private addresses", async () => {
+    const evilUrls = [
+      "http://169.254.169.254/latest/meta-data/",
+      "https://attacker.example/steal",
+      "https://user:pass@www.youtube.com/api/timedtext?v=abc",
+    ]
+    for (const baseUrl of evilUrls) {
+      const evilPlayer = {
+        videoDetails: { title: "Safe Title", shortDescription: "desc" },
+        captions: {
+          playerCaptionsTracklistRenderer: {
+            captionTracks: [{ baseUrl, languageCode: "en" }],
+          },
         },
-      },
+      }
+      const html = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(evilPlayer)};</script></html>`
+      const fetchImpl = jest.fn(async () => res(html))
+      const out = await readYouTube(
+        "https://www.youtube.com/watch?v=abc",
+        fetchImpl as unknown as typeof fetch
+      )
+      expect(out.ok).toBe(true)
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
     }
-    const html = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(evilPlayer)};</script></html>`
-    const fetchImpl = jest.fn(async () => res(html))
-    const out = await readYouTube(
-      "https://www.youtube.com/watch?v=abc",
-      fetchImpl as unknown as typeof fetch
-    )
-    expect(out.ok).toBe(true)
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
   it("does not report synthetic &hl=en as a redirect on normal watch URLs, while canonicalizing youtu.be", async () => {

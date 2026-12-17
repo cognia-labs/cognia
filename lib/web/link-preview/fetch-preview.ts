@@ -17,6 +17,12 @@
  * `canFetchLinkPreviews` is the gate the UI checks first.
  */
 
+import {
+  readBodyPrefixBounded,
+  readBytesBounded,
+  isResponseTooLarge,
+} from "@cognia/web-search/bounded-response"
+import { createOperationDeadline } from "@cognia/web-search/operation-policy"
 import { isUrlSafeToDereference, normalizeHttpUrl } from "@/lib/chat/link-context"
 import {
   createPlatformFetch,
@@ -25,6 +31,7 @@ import {
   type PlatformFetchKind,
 } from "@/lib/network/platform-fetch"
 import { assertFetchTargetAllowed } from "@/lib/web/fetch-guard"
+import { fetchGuardedRedirects } from "@/lib/web/reader/guarded-http"
 import { parseLinkMetadata, type ParsedLinkMetadata } from "./parse-metadata"
 
 /** What a preview describes: an HTML page, an image URL, or any other file. */
@@ -114,21 +121,8 @@ export function deadlineSignal(
   parent: AbortSignal | undefined,
   ms: number
 ): { signal: AbortSignal; dispose: () => void } {
-  const controller = new AbortController()
-  const abort = () => controller.abort(parent?.reason)
-  const timer = setTimeout(
-    () => controller.abort(new DOMException("Timed out", "TimeoutError")),
-    ms
-  )
-  if (parent?.aborted) abort()
-  else parent?.addEventListener("abort", abort, { once: true })
-  return {
-    signal: controller.signal,
-    dispose: () => {
-      clearTimeout(timer)
-      parent?.removeEventListener("abort", abort)
-    },
-  }
+  const { signal, dispose } = createOperationDeadline(ms, parent)
+  return { signal, dispose }
 }
 
 export async function fetchLinkPreview(
@@ -154,26 +148,45 @@ async function readLinkPreview(
   fetchImpl: PlatformFetch,
   signal: AbortSignal
 ): Promise<LinkPreview> {
-  const response = await fetchImpl(target, {
-    method: "GET",
-    headers: { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5" },
-    redirect: "follow",
-    signal,
-    timeout: LINK_PREVIEW_TIMEOUT_MS,
-    blockPrivateHosts: true,
-  })
-  if (!response.ok) throw new LinkPreviewHttpError(response.status)
+  const fetched = await fetchGuardedRedirects(
+    {
+      url: target,
+      method: "GET",
+      headers: { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5" },
+      signal,
+    },
+    fetchImpl as unknown as typeof fetch,
+    {
+      allowPrivateHosts: false,
+      label: "Link preview",
+      extraInit: {
+        timeout: LINK_PREVIEW_TIMEOUT_MS,
+        blockPrivateHosts: true,
+        maxResponseBytes: LINK_PREVIEW_MAX_IMAGE_BYTES,
+      },
+    }
+  )
+  if (!fetched.ok) {
+    if (fetched.reason === "blocked") throw new LinkPreviewRefusedError("blocked-host")
+    if (fetched.reason === "too-large") throw new LinkPreviewHttpError(413)
+    throw new Error(fetched.error)
+  }
+  const { response, finalUrl: resolvedUrl } = fetched
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new LinkPreviewHttpError(response.status)
+  }
 
-  // The native bridges build a fresh `Response`, whose `url` is empty; only the
-  // browser transport reports the post-redirect address.
-  const finalUrl = response.url || target
+  const finalUrl = resolvedUrl || response.url || target
   const host = stripWww(new URL(finalUrl).hostname)
   const contentType = mimeType(response)
 
   if (contentType?.startsWith("image/")) {
+    await response.body?.cancel?.().catch(() => {})
     return { url: target, finalUrl, host, kind: "image", contentType, imageUrl: finalUrl }
   }
   if (!isHtml(contentType)) {
+    await response.body?.cancel?.().catch(() => {})
     return {
       url: target,
       finalUrl,
@@ -184,7 +197,10 @@ async function readLinkPreview(
     }
   }
 
-  const html = (await response.text()).slice(0, LINK_PREVIEW_MAX_HTML_BYTES)
+  const html = await readBodyPrefixBounded(response, LINK_PREVIEW_MAX_HTML_BYTES, {
+    method: "GET",
+    ceiling: LINK_PREVIEW_MAX_IMAGE_BYTES,
+  })
   return {
     url: target,
     finalUrl,
@@ -226,37 +242,75 @@ async function readPreviewImage(
   signal: AbortSignal,
   desktop = false
 ): Promise<string> {
-  const response = await fetchImpl(target, {
-    method: "GET",
-    headers: { Accept: "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8" },
-    redirect: "follow",
-    signal,
-    timeout: LINK_PREVIEW_TIMEOUT_MS,
-    binaryResponse: true,
-    blockPrivateHosts: true,
-    ...(desktop && new URL(target).protocol === "https:"
-      ? {
-          downloadPolicy: {
-            allowedOrigins: [new URL(target).origin],
-            maxBytes: LINK_PREVIEW_MAX_IMAGE_BYTES,
-          },
-        }
-      : {}),
-  })
-  if (!response.ok) throw new LinkPreviewHttpError(response.status)
+  let response: Response
+  if (desktop && new URL(target).protocol === "https:") {
+    // Rust `proxy_http_request` requires `redirect: "follow"` when
+    // `downloadPolicy` is set and enforces hop-by-hop DNS pinning, private-host
+    // blocking, origin policy, and byte limits natively in `guarded_http.rs`.
+    response = await fetchImpl(target, {
+      method: "GET",
+      headers: { Accept: "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8" },
+      redirect: "follow",
+      signal,
+      timeout: LINK_PREVIEW_TIMEOUT_MS,
+      binaryResponse: true,
+      blockPrivateHosts: true,
+      downloadPolicy: {
+        allowedOrigins: [new URL(target).origin],
+        maxBytes: LINK_PREVIEW_MAX_IMAGE_BYTES,
+      },
+    })
+  } else {
+    const fetched = await fetchGuardedRedirects(
+      {
+        url: target,
+        method: "GET",
+        headers: { Accept: "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8" },
+        signal,
+      },
+      fetchImpl as unknown as typeof fetch,
+      {
+        allowPrivateHosts: false,
+        label: "Link preview image",
+        extraInit: {
+          timeout: LINK_PREVIEW_TIMEOUT_MS,
+          binaryResponse: true,
+          blockPrivateHosts: true,
+          maxResponseBytes: LINK_PREVIEW_MAX_IMAGE_BYTES,
+        },
+      }
+    )
+    if (!fetched.ok) {
+      if (fetched.reason === "blocked") throw new LinkPreviewRefusedError("blocked-host")
+      if (fetched.reason === "too-large") throw new LinkPreviewHttpError(413)
+      throw new Error(fetched.error)
+    }
+    response = fetched.response
+  }
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new LinkPreviewHttpError(response.status)
+  }
   const type = mimeType(response)
   // `/favicon.ico` is often served as `application/octet-stream`; accept that
   // one shape for `.ico` paths and nothing else that is not an image.
   const isIco = /\.ico(?:[?#]|$)/i.test(target)
   if (!type?.startsWith("image/") && !(isIco && type === "application/octet-stream")) {
+    await response.body?.cancel?.().catch(() => {})
     throw new LinkPreviewHttpError(415)
   }
-  const bytes = await response.arrayBuffer()
+  let bytes: Uint8Array
+  try {
+    bytes = await readBytesBounded(response, LINK_PREVIEW_MAX_IMAGE_BYTES, { method: "GET" })
+  } catch (error) {
+    if (isResponseTooLarge(error)) throw new LinkPreviewHttpError(413)
+    throw error
+  }
   if (bytes.byteLength === 0 || bytes.byteLength > LINK_PREVIEW_MAX_IMAGE_BYTES) {
     throw new LinkPreviewHttpError(413)
   }
   const imageType = type?.startsWith("image/") ? type : "image/x-icon"
-  return blobToDataUrl(new Blob([bytes], { type: imageType }))
+  return blobToDataUrl(new Blob([new Uint8Array(bytes)], { type: imageType }))
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {

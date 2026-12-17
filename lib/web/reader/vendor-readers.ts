@@ -19,7 +19,10 @@ import { readWithExa } from "@cognia/web-search/providers/exa"
 import { fetchWithDeepSeek } from "@cognia/web-search/providers/deepseek"
 import { fetchWithTinyFish } from "@cognia/web-search/providers/tinyfish"
 import { extractHttpStatus } from "@cognia/web-search/retry"
+import { isResponseTooLarge } from "@cognia/web-search/bounded-response"
 import { isAbortLike, isTimeoutLike } from "@cognia/web-search/operation-policy"
+import { ProviderHttpError } from "@cognia/web-search/proxy-search-fetch"
+import { isBlockedTargetError, sanitizeReportedFinalUrl } from "./guarded-http"
 import {
   boundedDetail,
   type ReadFailure,
@@ -52,9 +55,25 @@ export function classifyVendorUrlError(tag: string, targetStatus?: number): Read
   ) {
     return "not-found"
   }
-  if (t.includes("login") || targetStatus === 401) return "auth-required"
+  if (
+    t.includes("login") ||
+    t.includes("paywall") ||
+    t.includes("unauthorized") ||
+    t.includes("subscription") ||
+    targetStatus === 401
+  ) {
+    return "auth-required"
+  }
   if (t.includes("too_large")) return "too-large"
-  if (t.includes("bot") || targetStatus === 403 || targetStatus === 429) return "anti-bot"
+  if (
+    t.includes("bot") ||
+    t.includes("captcha") ||
+    t.includes("cloudflare") ||
+    targetStatus === 403 ||
+    targetStatus === 429
+  ) {
+    return "anti-bot"
+  }
   if (t.includes("timeout")) return "attempt-timeout"
   if (t.includes("invalid_url") || t.includes("unsupported_url")) return "invalid"
   if (t.includes("empty")) return "thin"
@@ -128,14 +147,19 @@ export async function readWithVendor(
             outcome.error.error
           )
         }
-        return content(reader, outcome.markdown, outcome.title, outcome.finalUrl)
+        const safeFinalUrl = sanitizeReportedFinalUrl(outcome.finalUrl, url)
+        return content(reader, outcome.markdown, outcome.title, safeFinalUrl)
       }
     }
   } catch (error) {
     if (options.signal.aborted) throw error
+    if (isResponseTooLarge(error)) return failure(reader, "too-large", error.message)
+    if (isBlockedTargetError(error)) return failure(reader, "blocked", boundedDetail(error))
     if (isTimeoutLike(error)) return failure(reader, "attempt-timeout", boundedDetail(error))
-    if (isAbortLike(error)) throw error
     const status = extractHttpStatus(error)
+    if (status === undefined && !(error instanceof ProviderHttpError) && isAbortLike(error)) {
+      throw error
+    }
     return failure(reader, classifyVendorStatus(status), boundedDetail(error), status)
   }
 }

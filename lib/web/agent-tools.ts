@@ -47,6 +47,35 @@ const WEB_SEARCH_SCHEMA = {
       type: "string",
       description: "Provider-scoped SERP engine, e.g. bing or baidu on SearchAPI (optional).",
     },
+    recency: {
+      type: "string",
+      enum: ["day", "week", "month", "year", "any"],
+      description: "Time range filter for results (optional).",
+    },
+    searchDepth: {
+      type: "string",
+      enum: ["basic", "advanced", "deep"],
+      description: "Search thoroughness/depth for providers that support it (optional).",
+    },
+    includeDomains: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Restrict results to these domains (narrowed within host domain policy if one is configured).",
+    },
+    excludeDomains: {
+      type: "array",
+      items: { type: "string" },
+      description: "Exclude results from these domains (unioned with host excluded domains).",
+    },
+    country: {
+      type: "string",
+      description: "ISO country code for localized results, e.g. US or GB (optional).",
+    },
+    language: {
+      type: "string",
+      description: "BCP 47 language tag for results, e.g. en or zh-CN (optional).",
+    },
     allowFallback: {
       type: "boolean",
       description: "false = the named provider must serve the request or the call fails.",
@@ -240,6 +269,8 @@ export async function runWebBuiltinTool(
       searchExecutor: deps.searchExecutor,
       sourceVerification: deps.sourceVerification,
       signal: deps.signal,
+      scope: deps.scope,
+      admission: deps.admission,
     })
   }
   return {

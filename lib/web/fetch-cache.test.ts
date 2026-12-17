@@ -25,9 +25,12 @@ describe("fetchCacheKey", () => {
     expect(fetchCacheKey({ url: "u" }).startsWith(`v${READER_CACHE_CONTRACT_VERSION}`)).toBe(true)
   })
 
-  it("trims the URL and prompt", () => {
+  it("trims the URL and prompt and normalizes host case and #fragment", () => {
     expect(fetchCacheKey({ url: " u ", prompt: " p " })).toBe(
       fetchCacheKey({ url: "u", prompt: "p" })
+    )
+    expect(fetchCacheKey({ url: "https://Example.COM/page#section" })).toBe(
+      fetchCacheKey({ url: "https://example.com/page" })
     )
   })
 })

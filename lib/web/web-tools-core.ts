@@ -11,8 +11,10 @@
  */
 
 import type {
+  SearchDepth,
   SearchProviderType,
   SearchOptions,
+  SearchRecency,
   SearchResponse,
   SearchType,
   SourceVerificationSettings,
@@ -22,7 +24,9 @@ import { applySourceVerificationPolicy, verifySource } from "@cognia/web-search/
 import {
   EXTRACTOR_INPUT_MAX_CHARS,
   EXTRACTOR_OUTPUT_MAX_TOKENS,
+  getOperationAdmission,
   MAX_OPERATION_ATTEMPTS,
+  OperationAdmissionError,
   READ_TOTAL_BUDGET_MS,
   SEARCH_EXCERPT_MAX_CHARS,
   SEARCH_IMAGES_MAX,
@@ -99,6 +103,18 @@ export interface WebSearchArgs {
   searchType?: SearchType
   /** Provider-scoped SERP engine (e.g. `bing` on SearchAPI). */
   engine?: string
+  /** Time range filter for results. */
+  recency?: SearchRecency
+  /** Search thoroughness/depth. */
+  searchDepth?: SearchDepth
+  /** Restrict results to these domains (clamped within host policy). */
+  includeDomains?: string[]
+  /** Exclude results from these domains (unioned with host policy). */
+  excludeDomains?: string[]
+  /** ISO country code for localized results. */
+  country?: string
+  /** BCP 47 language tag for results. */
+  language?: string
   /** `false` = strict pin: the named provider serves or the call fails. */
   allowFallback?: boolean
   /**
@@ -133,7 +149,10 @@ export interface WebFetchDeps {
   /** Current scope at completion; a mismatch discards the read. */
   activeScope?: () => string | undefined
   /** The stored vendor credential for a vendor reader. */
-  credentialFor?: (reader: CredentialedWebReaderId) => string | undefined
+  credentialFor?: (
+    reader: CredentialedWebReaderId,
+    options?: { advance?: boolean }
+  ) => string | undefined
   /** Readers this host can physically reach (Jina needs a CORS-free transport). */
   hostReachable?: Partial<Record<WebReaderId, boolean>>
   /** False when the host transport cannot recall an in-flight request. */
@@ -551,7 +570,10 @@ export function selectRelevantPageContent(
   }
 
   let content = parts.join("")
-  if (content.length > maxChars) content = content.slice(0, maxChars)
+  if (content.length > maxChars) {
+    content = content.slice(0, maxChars)
+    inspectedChars = Math.min(inspectedChars, content.length)
+  }
   return {
     content,
     coverage: {
@@ -640,6 +662,10 @@ export interface WebSearchDeps {
   sourceVerification?: SourceVerificationSettings
   /** Cancels the search's adapter requests, retries and fallback. */
   signal?: AbortSignal
+  /** Runtime/account scope for concurrency admission. */
+  scope?: string
+  /** Injectable concurrency admission gate; defaults to `getOperationAdmission()`. */
+  admission?: OperationAdmission
 }
 
 /**
@@ -775,7 +801,12 @@ function shapeSearchResponse(
           : {}),
         score: r.score,
         ...(r.publishedDate ? { publishedDate: r.publishedDate } : {}),
-        ...(withBadges ? { credibility: verifySource(r.url).credibilityLevel } : {}),
+        ...(withBadges
+          ? {
+              credibility: verifySource(r.url, { trustedDomains: sv?.trustedDomains })
+                .credibilityLevel,
+            }
+          : {}),
       }
     }),
     ...(images.length > 0 ? { images } : {}),
@@ -793,11 +824,36 @@ function shapeSearchResponse(
   }
 }
 
+const VALID_SEARCH_TYPES = new Set<SearchType>(["general", "news", "academic", "images", "videos"])
+const VALID_SEARCH_RECENCIES = new Set<SearchRecency>(["day", "week", "month", "year", "any"])
+const VALID_SEARCH_DEPTHS = new Set<SearchDepth>(["basic", "advanced", "deep"])
+
 /** Multi-provider web search over the user's configured providers. */
 export async function webSearch(args: WebSearchArgs, deps: WebSearchDeps = {}): Promise<unknown> {
   const rawQuery = typeof args.query === "string" ? args.query.trim() : ""
   if (!rawQuery) {
     return { ok: false as const, code: "invalid-arguments" as const, error: "query is required" }
+  }
+  if (args.searchType !== undefined && !VALID_SEARCH_TYPES.has(args.searchType)) {
+    return {
+      ok: false as const,
+      code: "invalid-arguments" as const,
+      error: `Invalid searchType "${String(args.searchType)}"`,
+    }
+  }
+  if (args.recency !== undefined && !VALID_SEARCH_RECENCIES.has(args.recency)) {
+    return {
+      ok: false as const,
+      code: "invalid-arguments" as const,
+      error: `Invalid recency "${String(args.recency)}"`,
+    }
+  }
+  if (args.searchDepth !== undefined && !VALID_SEARCH_DEPTHS.has(args.searchDepth)) {
+    return {
+      ok: false as const,
+      code: "invalid-arguments" as const,
+      error: `Invalid searchDepth "${String(args.searchDepth)}"`,
+    }
   }
   if (!deps.searchExecutor) {
     return {
@@ -811,7 +867,16 @@ export async function webSearch(args: WebSearchArgs, deps: WebSearchDeps = {}): 
     typeof args.excerptChars === "number" && args.excerptChars > 0
       ? Math.min(Math.floor(args.excerptChars), SEARCH_EXCERPT_MAX_CHARS)
       : undefined
+  const stringList = (value: unknown): string[] | undefined =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : undefined
+  const includeDomains = stringList(args.includeDomains)
+  const excludeDomains = stringList(args.excludeDomains)
+  const admission = deps.admission ?? getOperationAdmission()
+  let release: (() => void) | undefined
   try {
+    release = await admission.acquire(deps.scope ?? "default", "search", deps.signal)
     // Only the caller's EXPLICIT fields travel as overrides. Host defaults
     // (max results, type, depth, …) are folded in by the executor at the
     // lowest rung, beneath each provider's own defaults.
@@ -820,6 +885,16 @@ export async function webSearch(args: WebSearchArgs, deps: WebSearchDeps = {}): 
       ...(typeof args.maxResults === "number" ? { maxResults: args.maxResults } : {}),
       ...(args.searchType ? { searchType: args.searchType } : {}),
       ...(args.engine ? { engine: args.engine } : {}),
+      ...(args.recency ? { recency: args.recency } : {}),
+      ...(args.searchDepth ? { searchDepth: args.searchDepth } : {}),
+      ...(includeDomains?.length ? { includeDomains } : {}),
+      ...(excludeDomains?.length ? { excludeDomains } : {}),
+      ...(typeof args.country === "string" && args.country.trim()
+        ? { country: args.country.trim() }
+        : {}),
+      ...(typeof args.language === "string" && args.language.trim()
+        ? { language: args.language.trim() }
+        : {}),
       ...(args.allowFallback === false ? { allowFallback: false } : {}),
       // Snippet-only results never request paid full-content extraction.
       includeRawContent: excerptChars ? "text" : false,
@@ -832,6 +907,13 @@ export async function webSearch(args: WebSearchArgs, deps: WebSearchDeps = {}): 
       excerptChars
     )
   } catch (err) {
+    if (err instanceof OperationAdmissionError) {
+      return {
+        ok: false as const,
+        code: "rate-limited" as const,
+        error: err.message,
+      }
+    }
     return {
       ok: false as const,
       code: executionFailureCode(err),
@@ -839,5 +921,7 @@ export async function webSearch(args: WebSearchArgs, deps: WebSearchDeps = {}): 
       ...(isSearchCapabilityError(err) ? { reason: err.reason } : {}),
       ...(err instanceof SearchDomainPolicyError ? { reason: "domain-policy-conflict" } : {}),
     }
+  } finally {
+    release?.()
   }
 }

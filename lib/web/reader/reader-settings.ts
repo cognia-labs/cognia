@@ -15,6 +15,7 @@
 
 import type {
   AppSettings,
+  CredentialedWebReaderId,
   StoredWebReaderSettings,
   WebReaderDistillation,
   WebReaderEntry,
@@ -22,6 +23,7 @@ import type {
   WebReaderSettingsV1,
 } from "@cognia/agent-config-types"
 import { REMOTE_WEB_READER_IDS, WEB_READER_IDS } from "@cognia/agent-config-types"
+import { buildKeyPool, pickStartIndex, recordKeyAttempt } from "@cognia/web-search/key-rotation"
 import { MAX_OPERATION_ATTEMPTS, READ_TOTAL_BUDGET_MS } from "@cognia/web-search/operation-policy"
 
 export const WEB_READER_MIN_TIMEOUT_MS = 5_000
@@ -182,4 +184,26 @@ export function toReaderPolicy(settings: WebReaderSettingsV1): ReaderPolicy {
  */
 export function readerPolicyFromSettings(settings: AppSettings | undefined | null): ReaderPolicy {
   return toReaderPolicy(normalizeWebReaderSettings(settings?.webReader).effective)
+}
+
+/**
+ * Resolve one usable credential for a vendor reader from the vendor's search
+ * provider row, honoring backup `apiKeys[]`, rotation strategy, and temporary
+ * failure quarantine. Pass `{ advance: true }` ONLY on actual read execution
+ * (not during pure availability probes) to advance round-robin / least-used state.
+ */
+export function resolveVendorReaderCredential(
+  settings: Pick<AppSettings, "searchProviders"> | undefined | null,
+  readerId: CredentialedWebReaderId,
+  options: { advance?: boolean } = {}
+): string | undefined {
+  const row = settings?.searchProviders?.[readerId]
+  if (!row) return undefined
+  const pool = buildKeyPool(row)
+  if (pool.length === 0) return undefined
+  const index = pickStartIndex(readerId, pool, row)
+  const key = pool[index] || pool[0]
+  if (!key) return undefined
+  if (options.advance) recordKeyAttempt(readerId, key, index)
+  return key
 }

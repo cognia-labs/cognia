@@ -1171,13 +1171,15 @@ describe("2026-11-30 adversarial audit fixes", () => {
       videoDetails: { title: "Long Talk", shortDescription: "desc" },
       captions: {
         playerCaptionsTracklistRenderer: {
-          captionTracks: [{ baseUrl: "https://captions.example/track", languageCode: "en" }],
+          captionTracks: [
+            { baseUrl: "https://www.youtube.com/api/timedtext?v=long123", languageCode: "en" },
+          ],
         },
       },
     }
     const watchHtml = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(player)};</script></html>`
     const { deps } = host((url) =>
-      url.includes("captions.example") ? res(`<text>${longTranscript}</text>`) : res(watchHtml)
+      url.includes("/api/timedtext") ? res(`<text>${longTranscript}</text>`) : res(watchHtml)
     )
     const out = (await readWithPolicy(
       { url: "https://www.youtube.com/watch?v=long123" },
@@ -1311,13 +1313,15 @@ describe("2026-11-30 adversarial audit fixes", () => {
       videoDetails: { title: "Talk", shortDescription: "desc" },
       captions: {
         playerCaptionsTracklistRenderer: {
-          captionTracks: [{ baseUrl: "https://captions.example/hop", languageCode: "en" }],
+          captionTracks: [
+            { baseUrl: "https://www.youtube.com/api/timedtext?v=hop123", languageCode: "en" },
+          ],
         },
       },
     }
     const watchHtml = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(player)};</script></html>`
     const { deps, fetchImpl } = host((url) =>
-      url.includes("captions.example")
+      url.includes("/api/timedtext")
         ? redirectTo("http://169.254.169.254/latest/meta-data/", 302)
         : res(watchHtml)
     )
@@ -1488,5 +1492,184 @@ describe("2026-11-30 adversarial audit fixes", () => {
     const pending = readWithPolicy({ url: "https://site.example/a", prompt: "facts" }, deps)
     setTimeout(() => controller.abort(), 15)
     expect(await pending).toMatchObject({ ok: false, reason: "cancelled" })
+  })
+
+  it("treats socket/DNS private-IP rejections as terminal blocked without external fallback", async () => {
+    const fetchImpl = jest.fn(async () => {
+      const cause = Object.assign(
+        new Error("refusing to connect: rebind.test resolves to a non-public address (127.0.0.1)"),
+        { code: "EPRIVATEADDRESS", name: "PrivateAddressError" }
+      )
+      throw new TypeError("fetch failed", { cause })
+    })
+    const { deps } = host(fetchImpl, {
+      policy: policy({
+        enabled: new Set(["direct", "jina", "tavily"]),
+        externalFallback: true,
+        externalOrder: ["jina", "tavily"],
+      }),
+      credentialFor: () => "tvly-key",
+    })
+    const out = await readWithPolicy({ url: "https://rebind.test/secret" }, deps)
+    expect(out).toMatchObject({ ok: false, code: "blocked", reason: "blocked-target" })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(readWithVendorMock).not.toHaveBeenCalled()
+  })
+
+  it("never triggers thin-content external fallback for short non-HTML format:'text' responses", async () => {
+    const fetchImpl = jest.fn(async () =>
+      res('{"status":"ok"}', { contentType: "application/json" })
+    )
+    const { deps } = host(fetchImpl, {
+      policy: policy({
+        enabled: new Set(["direct", "jina"]),
+        externalFallback: true,
+        externalOrder: ["jina"],
+      }),
+    })
+    const out = await readWithPolicy({ url: "https://api.example/health", format: "text" }, deps)
+    expect(out).toMatchObject({ ok: true, reader: "direct", text: '{"status":"ok"}' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it("continues to Fallback #2 when Fallback #1 returns shorter text than direct thin HTML", async () => {
+    const thinHtml = "<html><body><p>Loading app shell...</p></body></html>"
+    const fetchImpl = jest.fn(async (url: string) => {
+      if (url.startsWith("https://r.jina.ai/")) {
+        return res("Title: T\nMarkdown Content:\nHi")
+      }
+      return res(thinHtml)
+    })
+    readWithVendorMock.mockResolvedValueOnce({
+      kind: "content",
+      reader: "tavily",
+      source: "tavily",
+      text: "Full rendered article body from Tavily extractor with plenty of content.".repeat(6),
+      contentType: "text/markdown",
+      status: 200,
+      statusSource: "reader-service",
+      extraction: "markdown",
+    })
+    const { deps } = host(fetchImpl, {
+      policy: policy({
+        enabled: new Set(["direct", "jina", "tavily"]),
+        externalFallback: true,
+        externalOrder: ["jina", "tavily"],
+        maxAttempts: 3,
+      }),
+      credentialFor: () => "tvly-key",
+    })
+    const out = await readWithPolicy({ url: "https://spa.example/post" }, deps)
+    expect(out).toMatchObject({ ok: true, reader: "tavily" })
+    expect(readWithVendorMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("classifies malformed URLs as invalid-arguments/invalid-url and rejects malformed LLM args", async () => {
+    const { deps } = host(() => res(ARTICLE))
+    expect(await readWithPolicy({ url: "not a url" }, deps)).toMatchObject({
+      ok: false,
+      code: "invalid-arguments",
+      reason: "invalid-url",
+    })
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/a", method: 123 as unknown as string },
+        deps
+      )
+    ).toMatchObject({ ok: false, code: "invalid-arguments", reason: "invalid-url" })
+    expect(
+      await readWithPolicy(
+        {
+          url: "https://site.example/a",
+          headers: ["bad"] as unknown as Record<string, string>,
+        },
+        deps
+      )
+    ).toMatchObject({ ok: false, code: "invalid-arguments", reason: "invalid-url" })
+    expect(
+      await readWithPolicy(
+        {
+          url: "https://site.example/a",
+          headers: { "X-Test": "ok\r\nInjected: 1" },
+        },
+        deps
+      )
+    ).toMatchObject({ ok: false, code: "invalid-arguments", reason: "invalid-url" })
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/a", format: "markdown" as unknown as "auto" },
+        deps
+      )
+    ).toMatchObject({ ok: false, code: "invalid-arguments", reason: "invalid-url" })
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/a", prompt: ["bad"] as unknown as string },
+        deps
+      )
+    ).toMatchObject({ ok: false, code: "invalid-arguments", reason: "invalid-url" })
+  })
+
+  it("serves in-memory cache hits even when concurrency admission slots are full", async () => {
+    const cache = new FetchCache()
+    const admission = new OperationAdmission({ search: 1, read: 1 }, 0)
+    const { deps } = host(() => res(ARTICLE), { cache, admission })
+    const first = await readWithPolicy({ url: "https://site.example/cached" }, deps)
+    expect(first).toMatchObject({ ok: true })
+    const hold = await admission.acquire("default", "read")
+    try {
+      const second = await readWithPolicy({ url: "https://site.example/cached", offset: 10 }, deps)
+      expect(second).toMatchObject({ ok: true, cacheHit: true })
+    } finally {
+      hold()
+    }
+  })
+
+  it("treats Office OpenXML archives (.docx) as binary rather than text", async () => {
+    const { deps } = host(() =>
+      res("PK\x03\x04binary", {
+        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      })
+    )
+    const out = await readWithPolicy({ url: "https://site.example/report.docx" }, deps)
+    expect(out).toMatchObject({ ok: true, binary: true })
+  })
+
+  it("retries backup vendor API keys within a read on vendor-auth / vendor-rate-limit", async () => {
+    const keys = ["key-bad", "key-good"]
+    let idx = 0
+    readWithVendorMock
+      .mockResolvedValueOnce({
+        kind: "failure",
+        reader: "tavily",
+        failure: "vendor-auth",
+        detail: "401",
+        status: 401,
+        statusSource: "reader-service",
+      })
+      .mockResolvedValueOnce({
+        kind: "content",
+        reader: "tavily",
+        source: "tavily",
+        text: "Recovered with backup key",
+        contentType: "text/markdown",
+        status: 200,
+        statusSource: "reader-service",
+        extraction: "markdown",
+      })
+    const { deps } = host(() => res(ARTICLE), {
+      policy: policy({
+        enabled: new Set(["tavily"]),
+        defaultReader: "tavily",
+      }),
+      credentialFor: (_id, options) => {
+        if (!options?.advance) return keys[0]
+        return keys[Math.min(idx++, keys.length - 1)]
+      },
+    })
+    const out = await readWithPolicy({ url: "https://site.example/a", reader: "tavily" }, deps)
+    expect(out).toMatchObject({ ok: true, reader: "tavily", text: "Recovered with backup key" })
+    expect(readWithVendorMock).toHaveBeenCalledTimes(2)
+    expect(readWithVendorMock.mock.calls[0][2]).toBe("key-bad")
+    expect(readWithVendorMock.mock.calls[1][2]).toBe("key-good")
   })
 })

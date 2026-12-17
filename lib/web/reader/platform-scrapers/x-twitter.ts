@@ -15,10 +15,33 @@ import {
   type ReaderResult,
 } from "../types"
 
-/** Pull the numeric status id from an x.com / twitter.com status URL. */
+/** Pull the numeric status id from an x.com / twitter.com status URL pathname. */
 export function extractTweetId(url: string): string | null {
-  const m = /\/status(?:es)?\/(\d+)/.exec(url)
-  return m?.[1] ?? null
+  try {
+    const parsed = new URL(url)
+    const host = parsed.hostname.toLowerCase()
+    const isXHost =
+      host === "x.com" ||
+      host.endsWith(".x.com") ||
+      host === "twitter.com" ||
+      host.endsWith(".twitter.com")
+    if (!isXHost) return null
+    const m = /^\/(?:[^/]+\/)?status(?:es)?\/(\d+)(?:\/|$)/.exec(parsed.pathname)
+    return m?.[1] ?? null
+  } catch {
+    return null
+  }
+}
+
+function safeMediaUrl(raw: string | undefined): string | null {
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw.trim())
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
+    return parsed.href.replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"))
+  } catch {
+    return null
+  }
 }
 
 interface FxTweetAuthor {
@@ -53,8 +76,12 @@ function renderTweet(tweet: FxTweet, depth = 0): string {
     lines.push(`**${author.name ?? author.screen_name}${handle}**`)
   }
   if (tweet.text) lines.push(tweet.text)
-  const photos = tweet.media?.photos?.map((p) => p.url).filter(Boolean) ?? []
-  const videos = tweet.media?.videos?.map((v) => v.url).filter(Boolean) ?? []
+  const photos =
+    tweet.media?.photos?.map((p) => safeMediaUrl(p.url)).filter((u): u is string => Boolean(u)) ??
+    []
+  const videos =
+    tweet.media?.videos?.map((v) => safeMediaUrl(v.url)).filter((u): u is string => Boolean(u)) ??
+    []
   for (const p of photos) lines.push(`![image](${p})`)
   for (const v of videos) lines.push(`[video](${v})`)
   // Quoted tweet — one level deep is enough; guard against pathological chains.
@@ -105,13 +132,20 @@ export async function readX(
   }
 
   const tweet = data?.tweet
-  if (!tweet?.text) {
+  const hasBody = Boolean(
+    tweet &&
+    (tweet.text?.trim() ||
+      tweet.media?.photos?.some((p) => Boolean(safeMediaUrl(p.url))) ||
+      tweet.media?.videos?.some((v) => Boolean(safeMediaUrl(v.url))) ||
+      tweet.quote)
+  )
+  if (!tweet || !hasBody) {
     return {
       ok: false,
       reason: "empty-content",
       status: page.status,
       statusSource: "reader-service",
-      error: "FxTwitter response contained no tweet text",
+      error: "FxTwitter response contained no tweet content",
     }
   }
 

@@ -27,6 +27,12 @@ describe("scrapeWeChat", () => {
     expect(r?.markdown).toContain("Hello")
     expect(r?.markdown).toContain("[link](https://e.com)")
     expect(r?.markdown).toContain("Second")
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://mp.weixin.qq.com/s/abc",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "User-Agent": expect.stringContaining("Mozilla") }),
+      })
+    )
   })
 
   it("falls back to og:title when #activity-name is absent", async () => {

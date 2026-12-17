@@ -1,5 +1,6 @@
 import type { AppSettings } from "@cognia/agent-config-types"
-import { getSearchCache, opaqueDigest } from "@cognia/web-search/search-cache"
+import { getSearchCache } from "@cognia/web-search/search-cache"
+import { searchProvidersAuthorityDigest } from "@/lib/search/configured-search-core"
 import { readerPolicyFromSettings } from "@/lib/web/reader/reader-settings"
 import {
   getRuntimeTargetScopeKey,
@@ -28,26 +29,11 @@ export function currentWebScope(): string {
  * recipients with the same keys.
  */
 export function webAuthorityRevision(settings: AppSettings | null | undefined): string {
-  const providers = Object.values(settings?.searchProviders ?? {})
-    .filter((p): p is NonNullable<typeof p> => Boolean(p))
-    .map((p) =>
-      [
-        p.providerId,
-        p.enabled ? 1 : 0,
-        p.baseUrl ?? "",
-        p.allowPrivateEndpoint ? 1 : 0,
-        p.engine ?? "",
-        p.model ?? "",
-        opaqueDigest([p.apiKey ?? "", ...(p.apiKeys ?? []), p.cx ?? ""].join("\u0000")),
-      ].join(":")
-    )
-    .sort()
-    .join(";")
   return [
     settings?.webTools?.enabled === false ? "off" : "on",
     settings?.webTools?.allowPrivateHosts === true ? "private" : "public",
     readerPolicyFromSettings(settings ?? undefined).revision,
-    providers,
+    searchProvidersAuthorityDigest(settings?.searchProviders),
   ].join("|")
 }
 

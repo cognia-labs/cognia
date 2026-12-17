@@ -16,8 +16,10 @@ describe("extractTweetId", () => {
     expect(extractTweetId("https://twitter.com/jane/statuses/456")).toBe("456")
   })
 
-  it("returns null when there is no status id", () => {
+  it("returns null when there is no status id in the pathname (ignores query/hash)", () => {
     expect(extractTweetId("https://x.com/home")).toBeNull()
+    expect(extractTweetId("https://x.com/search?q=/status/123")).toBeNull()
+    expect(extractTweetId("https://x.com/user#/status/123")).toBeNull()
   })
 })
 
@@ -79,6 +81,25 @@ describe("scrapeX", () => {
       status: 429,
       statusSource: "reader-service",
     })
+  })
+
+  it("renders media-only and quote-only tweets and strips non-http(s) media URLs", async () => {
+    const mediaOnly = {
+      tweet: {
+        text: "",
+        author: { name: "Jane", screen_name: "jane" },
+        media: {
+          photos: [{ url: "https://pbs.twimg.com/media/1.jpg" }, { url: "javascript:alert(1)" }],
+        },
+      },
+    }
+    const fetchImpl = jest.fn(async () => jsonRes(mediaOnly))
+    const out = await readX("https://x.com/jane/status/99", fetchImpl as unknown as typeof fetch)
+    expect(out.ok).toBe(true)
+    if (out.ok) {
+      expect(out.result.markdown).toContain("![image](https://pbs.twimg.com/media/1.jpg)")
+      expect(out.result.markdown).not.toContain("javascript:")
+    }
   })
 
   it("returns null on a non-ok response", async () => {
