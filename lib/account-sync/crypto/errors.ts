@@ -1,4 +1,4 @@
-/** Why a key operation of Account Sync (ADR-0215 phase 2) was refused. */
+/** Why a key operation of Account Sync (ADR-0215) was refused. */
 export type AccountSyncCryptoErrorCode =
   /** Stored key material is not in the shape this client wrote. */
   | "bad_key_material"

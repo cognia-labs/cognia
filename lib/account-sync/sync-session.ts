@@ -1,6 +1,6 @@
 /**
  * Who account sync acts for on this profile: the official account's person,
- * their space and the sync Worker to talk to (ADR-0215 phase 2).
+ * their space and the sync Worker to talk to (ADR-0215).
  *
  * Only a session of the official issuer counts. A self-hosted deployment's
  * session has no official sync space, and `spaceId` is bound to the issuer

@@ -1,5 +1,5 @@
 /**
- * Account sync on a headless host's brain (ADR-0215 phase 3a).
+ * Account sync on a headless host's brain (ADR-0215).
  *
  * A headless host is enrolled from its own terminal (`cognia-agent
  * account-sync …`), signed in with its own `cognia-agent logto login`, and its

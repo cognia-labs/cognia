@@ -1,5 +1,5 @@
 /**
- * Whether this build shows account sync (ADR-0215 phase 2): device keys, the
+ * Whether this build shows account sync (ADR-0215): device keys, the
  * sync recovery key and approving new devices.
  *
  * DORMANT BY DEFAULT. Phase 2 enrolls devices but syncs no data, so the

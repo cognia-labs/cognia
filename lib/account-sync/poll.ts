@@ -1,6 +1,6 @@
 /**
  * One look at the space, as the foreground poller takes it every 20 s
- * (ADR-0215 phase 2: polling now, a socket in phase 3): where this device
+ * (ADR-0215: polling now, a socket in phase 3): where this device
  * stands, and which new devices wait for an approval. A `403 device_revoked`
  * is acted on only through the verified list (`handleRevokedAnswer`).
  */

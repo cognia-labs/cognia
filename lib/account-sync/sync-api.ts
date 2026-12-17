@@ -1,7 +1,7 @@
 /**
- * The sync Worker's API (protocol §5.6), for one person's space.
+ * HTTP and WebSocket client for the sync Worker API, scoped to one user's sync space.
  *
- * - Every call carries the person's access token.
+ * - Every call carries the user's access token.
  * - Calls that act as a device also carry `Cognia-Device-Proof`, signed by the
  *   device key over the exact method, path, body and a time corrected by the
  *   server's clock: every answer's `Cognia-Server-Time` updates the offset,
@@ -46,7 +46,7 @@ export class SyncApiError extends Error {
   }
 }
 
-/** One stored push, as a pull returns it (protocol §7.5). */
+/** One stored push batch returned by a pull request. */
 export interface OpBatchView {
   firstSeq: number
   lastSeq: number
@@ -68,7 +68,7 @@ export interface PushView {
   lastSeq: number | null
 }
 
-/** Phase 3b snapshot chunk metadata inside a signed snapshot manifest. */
+/** Snapshot chunk metadata inside a signed snapshot manifest. */
 export interface SnapshotChunkDescriptor {
   index: number
   key?: string
@@ -76,7 +76,7 @@ export interface SnapshotChunkDescriptor {
   sha256: string
 }
 
-/** Signed Phase 3b snapshot manifest committed to the sync service. */
+/** Signed snapshot manifest committed to the sync service. */
 export interface SnapshotManifestView {
   snapshotId: string
   spaceId: string
@@ -90,7 +90,7 @@ export interface SnapshotManifestView {
   sig: string
 }
 
-/** Phase 4 execution lease acquire / renew request & response payloads. */
+/** Multi-host execution lease acquire, renew, and release request/response payloads. */
 export interface LeaseAcquireBody {
   resourceHash: string
   holderDeviceId: string
@@ -374,7 +374,7 @@ export class SyncApi {
     return view
   }
 
-  /** Phase 3b: fetch the latest committed snapshot manifest, or null if none exists / unsupported. */
+  /** Fetch the latest committed snapshot manifest, or null if none exists or snapshots are unsupported. */
   async latestSnapshot(device: Signer): Promise<SnapshotManifestView | null> {
     try {
       const view = await this.send<{ snapshot: SnapshotManifestView | null }>(
@@ -391,7 +391,7 @@ export class SyncApi {
     }
   }
 
-  /** Phase 3b: download one encrypted snapshot chunk as raw bytes. */
+  /** Download one encrypted snapshot chunk as raw bytes. */
   async fetchSnapshotChunk(device: Signer, snapshotId: string, index: number): Promise<Uint8Array> {
     const token = await this.options.accessToken()
     if (!token) throw new SyncApiError("signed_out", 401, "the official account is not signed in")
@@ -429,7 +429,7 @@ export class SyncApi {
     return new Uint8Array(await response.arrayBuffer())
   }
 
-  /** Phase 3b: upload one encrypted snapshot chunk while holding the compaction lease. */
+  /** Upload one encrypted snapshot chunk while holding the compaction lease. */
   async uploadSnapshotChunk(
     device: Signer,
     snapshotId: string,
@@ -477,7 +477,7 @@ export class SyncApi {
     }
   }
 
-  /** Phase 3b: atomically commit a signed snapshot manifest after all chunks are uploaded. */
+  /** Atomically commit a signed snapshot manifest after all chunks are uploaded. */
   commitSnapshot(
     device: Signer,
     snapshotId: string,
@@ -490,17 +490,17 @@ export class SyncApi {
     })
   }
 
-  /** Phase 4: acquire a multi-host execution lease. */
+  /** Acquire a multi-host execution lease. */
   acquireLease(device: Signer, body: LeaseAcquireBody): Promise<LeaseAcquireView> {
     return this.send("POST", "/leases/acquire", { body, device })
   }
 
-  /** Phase 4: renew an active execution lease for its current generation. */
+  /** Renew an active execution lease for its current generation. */
   renewLease(device: Signer, body: LeaseRenewBody): Promise<LeaseAcquireView> {
     return this.send("POST", "/leases/renew", { body, device })
   }
 
-  /** Phase 4: release a held execution lease. */
+  /** Release a held execution lease. */
   releaseLease(device: Signer, body: LeaseReleaseBody): Promise<{ ok: true }> {
     return this.send("POST", "/leases/release", { body, device })
   }
@@ -509,7 +509,7 @@ export class SyncApi {
     return this.send("POST", "/v1/socket/ticket", { device })
   }
 
-  /** The live socket's address for a ticket (protocol §6). */
+  /** WebSocket URL for the live sync stream using an issued ticket. */
   socketUrl(ticket: string): string {
     const url = new URL("/v1/socket", this.options.baseUrl)
     url.protocol = url.protocol === "http:" ? "ws:" : "wss:"

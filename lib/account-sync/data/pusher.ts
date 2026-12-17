@@ -1,5 +1,3 @@
-import { personalMessageForCopy } from "@/lib/execution/personal-marks"
-import type { StoredMessage } from "@cognia/agent-config-types"
 /**
  * Pushing this device's changes (protocol §7.3).
  *
@@ -20,6 +18,8 @@ import type { StoredMessage } from "@cognia/agent-config-types"
  * class is on again, never before.
  */
 
+import { personalMessageForCopy } from "@/lib/execution/personal-marks"
+import type { StoredMessage } from "@cognia/agent-config-types"
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import {
   MAX_OPS_PER_PUSH,
@@ -470,7 +470,12 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
     const answer = await deps.push(ops)
     // The server stores the tail of the batch past its last sequence number.
     const stored =
-      answer.firstSeq === null || answer.lastSeq === null ? 0 : answer.lastSeq - answer.firstSeq + 1
+      answer.firstSeq === null || answer.lastSeq === null
+        ? 0
+        : Math.min(sent.length, Math.max(0, answer.lastSeq - answer.firstSeq + 1))
+    // A stalled acknowledgement leaves the remaining edits for the next round.
+    // An advanced deviceSeq, even with no stored ops, lets us re-seal and retry.
+    if (stored === 0 && answer.deviceSeq <= cursor.deviceSeq) return result
     await storeDeviceSeq(deps.db, deps.spaceId, answer.deviceSeq)
     await settle(
       deps.db,

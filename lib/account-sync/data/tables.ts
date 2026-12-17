@@ -403,7 +403,7 @@ const PROJECT_FIELDS = {
   capabilityOverlay: "sync",
   repository: "sync",
   coordinator: "sync",
-  // Machine-bound filesystem mounts, local environments, counters, and consent (Q5).
+  // Machine-bound filesystem mounts, local environments, counters, and consent.
   roots: "local",
   rootDir: "local",
   additionalDirs: "local",

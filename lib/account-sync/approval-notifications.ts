@@ -1,5 +1,5 @@
 /**
- * Telling the person a new device is waiting (ADR-0215 phase 2): a center
+ * Telling the person a new device is waiting (ADR-0215): a center
  * row with a toast and an OS notification, valid until the request expires,
  * whose action opens the approval dialog. It goes through `notify()` with
  * explicit local channels and never through `emitNotification`, so no

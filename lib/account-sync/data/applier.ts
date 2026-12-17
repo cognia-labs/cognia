@@ -1,8 +1,3 @@
-import {
-  mergePersonalMarks,
-  preservePersonalMarkMetadata,
-  type PersonalMarkV1,
-} from "@cognia/plugin-contract/types/execution/acting-identity"
 /**
  * Applying pulled ops (protocol §9).
  *
@@ -19,6 +14,11 @@ import {
  * - Ops of a class this device switched off are passed over.
  */
 
+import {
+  mergePersonalMarks,
+  preservePersonalMarkMetadata,
+  type PersonalMarkV1,
+} from "@cognia/plugin-contract/types/execution/acting-identity"
 import {
   OpError,
   buffer,

@@ -128,6 +128,27 @@ describe("pushOutbox", () => {
     closeAll(devices)
   })
 
+  it("returns progress and keeps the unsent edit when a push stalls", async () => {
+    const { a, devices, deps, stored } = await setup()
+    try {
+      await a.db.sessions.put(session("s1"))
+      const push = jest.fn(async (ops: Op[]) => {
+        if (ops[0]!.deviceSeq === 1) {
+          await a.db.sessions.update("s1", { title: "Newer" })
+          return stored(ops)
+        }
+        return { deviceSeq: 1, firstSeq: null, lastSeq: null }
+      })
+      expect(await pushOutbox(deps({ push }))).toEqual({ pushed: 1, dropped: 0, tooLarge: [] })
+      expect(push).toHaveBeenCalledTimes(2)
+      expect(await a.db.accountSyncOutbox.count()).toBe(1)
+      expect(await a.db.accountSyncState.get("cursor")).toMatchObject({ deviceSeq: 1 })
+      expect((await pushOutbox(deps())).pushed).toBe(1)
+    } finally {
+      closeAll(devices)
+    }
+  })
+
   it("drops entries with nothing left to send without pushing", async () => {
     const { a, devices, deps, pushed } = await setup()
     await a.db.accountSyncOutbox.put({

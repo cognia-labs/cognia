@@ -1,6 +1,6 @@
 /**
  * Where this device stands in its person's space, as one value the UI
- * switches on (ADR-0215 phase 2).
+ * switches on (ADR-0215).
  *
  * - `locked`: the profile's secret store is locked; nothing can be read.
  * - `not-enrolled`: this device holds no keys. `space` says whether the

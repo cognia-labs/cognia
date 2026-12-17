@@ -1,14 +1,14 @@
 /**
- * Account Sync Phase 4 — Multi-Host Execution Leases (Q7 tiered Fail-Closed).
+ * Multi-host execution leases for Account Sync (tiered fail-closed policy).
  *
- * Ensures shared external-side-effect resources (IM Connectors, Bots, OAuth
- * refreshes, compaction, unpinned shared schedules) execute on at most one
- * active host at a time, while allowing local-pinned or single-host tasks to
- * stay resilient during transient network blips.
+ * Ensures shared resources with external side effects (IM connectors, bots,
+ * OAuth token refreshes, compaction, unpinned shared schedules) run on at most
+ * one active host at a time, while allowing device-pinned or single-host tasks
+ * to remain available during transient network outages.
  *
  * Resource identifiers are HMAC-hashed with a space-scoped subkey derived from
- * the current epoch key before crossing the wire so the sync service never
- * learns concrete bot, connector, or task names.
+ * the current key-rotation epoch before crossing the wire so the sync service
+ * never sees concrete bot, connector, or task names.
  */
 
 import { hkdf, hmacSha256, toBase64Url, utf8, type FoldedRegistry } from "@cognia/sync-protocol"

@@ -1,5 +1,5 @@
 /**
- * "Another device changed these tables here" (ADR-0215 phase 3a).
+ * "Another device changed these tables here" (ADR-0215).
  *
  * The applier writes pulled ops straight into Dexie. Views that read through
  * `liveQuery` (the session list, characters, skills, memories) follow on their

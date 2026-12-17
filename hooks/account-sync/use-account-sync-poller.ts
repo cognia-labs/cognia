@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The foreground poller of account sync (ADR-0215 phase 2): every 20 s while
+ * The foreground poller of account sync (ADR-0215): every 20 s while
  * the flag is on, the page is visible and the profile is signed in to the
  * official account, look at the space and announce devices waiting for an
  * approval. A hidden page stops polling; becoming visible looks at once.

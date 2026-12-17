@@ -1,6 +1,6 @@
 /**
  * Account Sync Phase 3b — Encrypted Snapshots, Op-Log Compaction, `410`
- * Recovery, and Tombstone GC (Q6).
+ * Recovery, and Tombstone GC.
  *
  * Snapshot payloads are chunked into bounded slices (`SNAPSHOT_CHUNK_TARGET_BYTES`),
  * encrypted with AES-256-GCM under the epoch's `op` subkey with per-chunk AAD,
@@ -621,7 +621,7 @@ async function dropRowsDeletedBeforeSnapshot(
 
 /**
  * Local `syncFieldClocks` tombstone GC once every active device in the space
- * has acknowledged past `minAckedHlc` (Phase 3b).
+ * has acknowledged past `minAckedHlc`.
  */
 export async function pruneClockTombstonesUpTo(db: CogniaDB, minAckedHlc: string): Promise<number> {
   const rows = await db.syncFieldClocks.toArray()

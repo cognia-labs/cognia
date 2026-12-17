@@ -1,10 +1,10 @@
 /**
- * The account sync engine for one database (ADR-0215 phase 3a).
+ * The account sync engine for one database (ADR-0215).
  *
  * One window per database syncs: the engine takes a Web Lock named after the
  * database and works only while it holds it; the others wait as followers
  * (their writes are still captured into the shared outbox, which the leader
- * pushes). Without Web Locks (the headless brain, one process) it leads.
+ * pushes). Without Web Locks (the headless Node backend, one process) it leads.
  *
  * As leader it first joins the database to the account (`join.ts`): seeds on
  * its own, or waits for the person's merge-or-replace choice. Then two lanes:
@@ -21,7 +21,7 @@
  *
  * Runs only against the profile's own database, never a companion mirror of
  * another host (the caller resolves that); framework-free, so the app and the
- * headless brain share it.
+ * headless Node backend share it.
  */
 
 import { liveQuery, type Subscription } from "dexie"

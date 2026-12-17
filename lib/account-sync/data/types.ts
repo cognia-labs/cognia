@@ -1,6 +1,6 @@
 /**
  * Rows of the four local tables account sync keeps beside the synced data
- * (ADR-0215 phase 3, protocol §7–9). All are device-local: they describe
+ * (ADR-0215, protocol §7–9). All are device-local: they describe
  * this device's view of the op log and are never backed up or synced.
  */
 

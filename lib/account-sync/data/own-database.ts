@@ -3,7 +3,7 @@
  * phase 3a, exclusive ownership of the synced tables).
  *
  * Where a profile keeps its own data depends on the shell. A native host
- * (desktop, the headless brain) has no client runtime target and uses
+ * (desktop, the headless Node backend) has no client runtime target and uses
  * `cognia-account-<id>-encrypted-v1`. A browser or a phone running on its own
  * is a **standalone** target (`web-standalone`, `mobile-standalone`) with a
  * database of that target, `cognia-account-<id>-target-<target>-encrypted-v1`.

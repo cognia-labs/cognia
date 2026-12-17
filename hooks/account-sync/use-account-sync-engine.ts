@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Runs account sync's data engine in this window (ADR-0215 phase 3a) while
+ * Runs account sync's data engine in this window (ADR-0215) while
  * the build flag is on, the poller sees this device enrolled, and the active
  * database is the profile's own (never a companion mirror of another host).
  * The engine itself elects one window per database to do the work.
