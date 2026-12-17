@@ -1,6 +1,6 @@
 /**
  * What long-term memory adds to a run, as the memory module's context
- * contributions (ADR-0250 §14 `context` amendment, plan §12).
+ * contributions (ADR-0250 §14 `context` amendment).
  *
  * - `recall` is the personal memories relevant to the turn plus the learned
  *   procedural block, a turn section in the `memory` slot. It leaves out

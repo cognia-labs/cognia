@@ -2,12 +2,11 @@
 
 /**
  * Cross-session, cross-plugin view of the trigger audit ring. Plugin authors
- * use it to confirm their `emitTriggerEvent` actually reaches the orchestrator
- * and to spot rejected or errored dispatches.
+ * use it to confirm their `emitTriggerEvent` reaches the orchestrator and to
+ * spot rejected or errored dispatches.
  *
- * Extracted from the retired 9-tab `plugin-devtools-panel.tsx`, which had no
- * production mount. Its i18n stays under `plugins.triggers.*`, owned by the
- * trigger subsystem rather than by the panel it used to live in.
+ * i18n keys live under `plugins.triggers.*` so copy is owned by the trigger
+ * subsystem rather than any host panel.
  *
  * The ring is module state, so the pane subscribes through
  * `useSyncExternalStore` against a revision counter rather than copying

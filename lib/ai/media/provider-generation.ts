@@ -8,142 +8,42 @@ import { createByteDance } from "@ai-sdk/bytedance"
 import { createOpenAI } from "@ai-sdk/openai"
 import { createAlibaba } from "@ai-sdk/alibaba"
 import type { Experimental_VideoModelV4, ImageModelV4, LanguageModelV4 } from "@ai-sdk/provider"
-import { generateImage, type GenerateVideoPrompt } from "ai"
+import { generateImage } from "ai"
 import { z } from "zod"
-import { hasNoLeakingPii, hasNoLeakingPiiDeep } from "@cognia/redact"
 import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-in-provider-catalog"
 import { resolveModelLifecycle } from "@cognia/provider-types/model-catalog"
 import { getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { withProviderTimeouts } from "@/lib/runtime/provider-timeout-fetch"
 import { instrumentHttpFetch, unwrapInstrumentedFetch } from "@/lib/network/platform-fetch"
 
-import {
-  createFeatureProviderClient,
-  resolveFeatureProvider,
-  type ProviderSettingsSnapshot,
-  type ResolvedProvider,
-} from "@/lib/ai/provider-consumption"
+import { createFeatureProviderClient, type ResolvedProvider } from "@/lib/ai/provider-consumption"
 import { resolveImageModel } from "./image-generation-sdk"
-import {
-  VIDEO_GENERATION_PROVIDER_IDS,
-  isSupportedVideoProvider,
-  resolveVideoModel,
-  type VideoProviderId,
-} from "./video-generation-sdk"
+import { resolveVideoModel, type VideoProviderId } from "./video-generation-sdk"
 import { checkVideoJobParams } from "./video-jobs/params"
 import type {
   ImageGenerationProviderId,
   ProviderImageGenerationRequest,
-  ProviderImagePrompt,
 } from "@cognia/plugin-contract/lib/ai/media/provider-generation"
-import { IMAGE_GENERATION_PROVIDER_IDS } from "@cognia/plugin-contract/lib/ai/media/provider-generation"
+import {
+  MediaGenerationError,
+  assertSafeMediaPrompt,
+  hasSafeMediaProviderOptions,
+  resolveMediaProvider,
+} from "./provider-resolution"
+export {
+  MediaGenerationError,
+  assertSafeMediaPrompt,
+  hasSafeMediaProviderOptions,
+  resolveVideoProvider,
+  type MediaGenerationErrorCode,
+  type ProviderVideoPrompt,
+} from "./provider-resolution"
 export { IMAGE_GENERATION_PROVIDER_IDS } from "@cognia/plugin-contract/lib/ai/media/provider-generation"
 export type {
   ImageGenerationProviderId,
   ProviderImageGenerationRequest,
   ProviderImagePrompt,
 } from "@cognia/plugin-contract/lib/ai/media/provider-generation"
-
-export type ProviderVideoPrompt = GenerateVideoPrompt
-
-export type MediaGenerationErrorCode =
-  "UNSUPPORTED_PROVIDER" | "NO_PROVIDER" | "PROVIDER_CONFIGURATION" | "PII_BLOCKED"
-
-export class MediaGenerationError extends Error {
-  constructor(
-    public readonly code: MediaGenerationErrorCode,
-    message: string,
-    public readonly providerId?: string,
-    public readonly details?: unknown
-  ) {
-    super(message)
-    this.name = "MediaGenerationError"
-  }
-}
-
-function promptText(prompt: ProviderImagePrompt | ProviderVideoPrompt): string | undefined {
-  return typeof prompt === "string" ? prompt : prompt.text
-}
-
-/** Outbound PII gate for a media prompt; throws `PII_BLOCKED`. */
-export function assertSafeMediaPrompt(prompt: ProviderImagePrompt | ProviderVideoPrompt): void {
-  const text = promptText(prompt)
-  if (text && !hasNoLeakingPii(text)) {
-    throw new MediaGenerationError(
-      "PII_BLOCKED",
-      "Media generation prompt failed the outbound PII gate."
-    )
-  }
-}
-
-/** Provider options include instructions, schema descriptions and verbatim keys. */
-export function hasSafeMediaProviderOptions(value: unknown): boolean {
-  return hasNoLeakingPiiDeep(value) && keysAreClean(value)
-}
-
-function keysAreClean(value: unknown, seen: WeakSet<object> = new WeakSet()): boolean {
-  if (!value || typeof value !== "object") return true
-  if (seen.has(value)) return true
-  seen.add(value)
-  if (Array.isArray(value)) return value.every((item) => keysAreClean(item, seen))
-  return Object.entries(value).every(
-    ([key, child]) => hasNoLeakingPii(key) && keysAreClean(child, seen)
-  )
-}
-
-function resolveMediaProvider(
-  snapshot: ProviderSettingsSnapshot,
-  modality: "image" | "video",
-  preferredProviderId?: string
-): ResolvedProvider {
-  const supportedProviderIds =
-    modality === "image" ? [...IMAGE_GENERATION_PROVIDER_IDS] : [...VIDEO_GENERATION_PROVIDER_IDS]
-
-  if (
-    preferredProviderId &&
-    !(modality === "image"
-      ? (IMAGE_GENERATION_PROVIDER_IDS as readonly string[]).includes(preferredProviderId)
-      : isSupportedVideoProvider(preferredProviderId))
-  ) {
-    throw new MediaGenerationError(
-      "UNSUPPORTED_PROVIDER",
-      `Provider "${preferredProviderId}" does not support ${modality} generation.`,
-      preferredProviderId
-    )
-  }
-
-  const defaultProvider =
-    snapshot.defaultProvider &&
-    supportedProviderIds.some((providerId) => providerId === snapshot.defaultProvider)
-      ? snapshot.defaultProvider
-      : undefined
-  const candidates = preferredProviderId
-    ? [preferredProviderId]
-    : (Array.from(new Set([defaultProvider, ...supportedProviderIds].filter(Boolean))) as string[])
-
-  const resolution = resolveFeatureProvider(
-    {
-      featureId: `${modality}-generation`,
-      routeProfile: "capability-bound",
-      selectionMode: "supported-providers",
-      supportedProviders: candidates,
-      fallbackMode: "none",
-      executionMode: "client",
-      proxyMode: "preferred",
-    },
-    snapshot
-  )
-
-  if (resolution.kind !== "resolved") {
-    throw new MediaGenerationError(
-      "NO_PROVIDER",
-      resolution.reason,
-      preferredProviderId,
-      resolution
-    )
-  }
-  return resolution
-}
 
 function clientSettings(resolved: ResolvedProvider) {
   return {
@@ -243,19 +143,6 @@ function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: s
       return client.image(modelId)
     }
   }
-}
-
-/**
- * Resolve the provider a video job runs on: `preferredProviderId` when given
- * (it must be a video provider), else the default provider when it is one,
- * else the first configured video provider. Throws `UNSUPPORTED_PROVIDER` /
- * `NO_PROVIDER`.
- */
-export function resolveVideoProvider(
-  snapshot: ProviderSettingsSnapshot,
-  preferredProviderId?: string
-): ResolvedProvider {
-  return resolveMediaProvider(snapshot, "video", preferredProviderId)
 }
 
 interface ProviderVideoModelOptions {

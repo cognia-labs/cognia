@@ -2,7 +2,7 @@
  * What the memory module contributes to the prompt catalog (ADR-0250 §14
  * prompt contributions): episodic distillation, fact extraction and
  * consolidation and project mining. Recall reranks with the retrieval
- * module's shared rerank prompt (D34). Each definition stays beside the code
+ * module's shared rerank prompt. Each definition stays beside the code
  * that resolves it.
  */
 

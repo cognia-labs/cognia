@@ -12,7 +12,7 @@ import {
 } from "@/lib/chat/attachments/prepare"
 import { FILES_REMOTE_COMMAND_NAMES } from "@/lib/files-library/remote/commands"
 import { GLANCE_REMOTE_COMMAND_NAMES } from "@/lib/glance/remote/commands"
-import { getCommandManifest } from "@/lib/tauri/command-descriptors"
+import { getExecutionCommandNames } from "@/lib/tauri/command-descriptors"
 import type { Platform } from "./detect"
 
 /** One allowed agent as a member sees it (P6g). */
@@ -563,11 +563,7 @@ export const GLANCE_REMOTE_HOST_OPERATIONS = Object.freeze([
 ] as const)
 
 /** Git operations implemented by the remote execution host (native watchers remain client-local). */
-export const SOURCE_CONTROL_HOST_OPERATIONS = Object.freeze(
-  getCommandManifest()
-    .commands.filter((command) => command.name.startsWith("git_") && command.target === "execution")
-    .map((command) => command.name)
-)
+export const SOURCE_CONTROL_HOST_OPERATIONS = Object.freeze(getExecutionCommandNames("git_"))
 
 /**
  * Managed working copies, implemented by the remote execution host.
@@ -585,11 +581,7 @@ export const SOURCE_CONTROL_HOST_OPERATIONS = Object.freeze(
  * of them the whole time.
  */
 export const TASK_WORKSPACE_HOST_OPERATIONS = Object.freeze(
-  getCommandManifest()
-    .commands.filter(
-      (command) => command.name.startsWith("task_workspace_") && command.target === "execution"
-    )
-    .map((command) => command.name)
+  getExecutionCommandNames("task_workspace_")
 )
 
 /**

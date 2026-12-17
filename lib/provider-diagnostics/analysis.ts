@@ -27,6 +27,7 @@ export interface ProviderDiagnosticFilters {
   range: ProviderDiagnosticRange
 }
 
+/** Aggregated diagnostic row for a single target in the comparison matrix. */
 export interface ProviderDiagnosticMatrixRow {
   targetId: string
   /** Newest sample for the target — supplies the labels (model, endpoint, error). */
@@ -107,6 +108,7 @@ export function buildDiagnosticMatrix(
   return rows
 }
 
+/** Chronological subset of timed samples and their shared Y-axis scale for trend charts. */
 export interface ProviderDiagnosticTrend {
   /** Oldest-to-newest, so the bars read left to right like a timeline. */
   samples: ProviderDiagnosticSample[]

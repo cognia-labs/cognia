@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Settings → Organization people (F04, ADR-0149 §4).
+ * Settings → Organization people (ADR-0149 §4).
  *
  * # Why a page of its own
  *
@@ -101,6 +101,7 @@ import { isWorkspaceSeatActive, type OrgRole } from "@/types/identity"
 /** Org role first, guests last, then by name: the order an admin scans in. */
 const STANDING_ORDER: Record<string, number> = { owner: 0, admin: 1, member: 2, guest: 3 }
 
+/** Return the organization standing (`orgRole` or `"guest"`) used for roster sorting and permission checks. */
 export function standingOf(person: CollabOrgRosterPerson): OrgRole | "guest" {
   return person.orgRole ?? "guest"
 }
@@ -135,11 +136,13 @@ type RosterView =
   | { status: "ready"; roster: CollabOrgRoster; more?: boolean }
   | { status: "error"; failure: MembershipAdminFailure }
 
+/** Props for {@link OrganizationPeopleSection}. */
 export interface OrganizationPeopleSectionProps {
   /** Test seam for the admin hook. Production passes nothing. */
   adminDeps?: UseMembershipAdminDeps
 }
 
+/** Settings section for viewing the organization roster, managing org roles, pausing or offboarding members, and reconciling directory state. */
 export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSectionProps = {}) {
   const t = useTranslations("organization.people")
   const tSection = useTranslations("organization.settingsSection.people")
@@ -178,7 +181,7 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
 
   const allowed = admin.status === "ready" && admin.canManageOrg && admin.context !== null
   // Bind roster data and destructive dialogs to (baseUrl, orgId, userId) so switching
-  // orgs, users or servers immediately hides stale rows and closes stale confirms (F17).
+  // orgs, users or servers immediately hides stale rows and closes stale confirms.
   const scopeKey =
     allowed && admin.context
       ? [admin.context.client.baseUrl, admin.context.orgId, admin.context.userId].join("\u0000")

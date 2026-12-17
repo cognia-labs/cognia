@@ -11,6 +11,8 @@ import { toReportableRoute } from "@/lib/telemetry/reportable-route"
 export const APP_TIMING_MEASURES = {
   /** Wall-clock time a boot milestone's loader was on screen. */
   bootMilestone: (milestone: string) => `boot:${milestone}`,
+  /** Time waiting on the full locale catalog after account and settings are ready. */
+  catalogWait: "boot:catalog-wait",
   /** Wall-clock time a mobile-specific boot stage ran (audit UI09). */
   mobileBootStage: (stage: string) => `boot:mobile:${stage}`,
   /** One read-only recovery probe (ADR-0260), run before the app mounts. */
@@ -24,12 +26,7 @@ export const APP_TIMING_MEASURES = {
 } as const
 
 /** Routes where the chat composer is part of the initial landing screen (audit N3). */
-const CHAT_LANDING_ROUTES: ReadonlySet<string> = new Set([
-  "/",
-  "/conversations",
-  "/me/conversation",
-  "/chat-copilot",
-])
+const CHAT_LANDING_ROUTE = "/"
 
 /** The full timeline name of a measure written here. */
 export function appTimingEntryName(measure: string): string {
@@ -102,6 +99,7 @@ export function timeDispatchSegment<T>(segment: string, step: () => Promise<T>):
 
 let composerReadyMarked = false
 let bootMeasuredEmitted = false
+let mobileShellSettledMs: number | undefined
 let initialLandingRoute: string | null =
   typeof window !== "undefined" && typeof window.location?.pathname === "string"
     ? toReportableRoute(window.location.pathname)
@@ -112,6 +110,9 @@ if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (!composerReadyMarked && document.visibilityState === "hidden") {
       hiddenDuringBoot = true
+      if (mobileShellSettledMs !== undefined) {
+        reportCrossShellBootMeasured({ durationMs: mobileShellSettledMs })
+      }
     }
   })
 }
@@ -144,27 +145,43 @@ export function reportCrossShellBootMeasured(
   } = {}
 ): void {
   if (bootMeasuredEmitted) return
-  bootMeasuredEmitted = true
-  const now = perfNow()
-  const durationMs = Math.max(0, Math.round(options.durationMs ?? now))
-  const firstInteractiveMs =
-    options.firstInteractiveMs !== undefined
-      ? Math.max(0, Math.round(options.firstInteractiveMs))
-      : undefined
-  const initialRoute = initialLandingRoute ?? "/"
-  void import("@/lib/telemetry/events/track-event")
-    .then(({ trackEvent }) =>
-      trackEvent("app.boot.measured", {
-        shell: bootShell(),
-        launchKind: bootLaunchKind(),
-        clockSource: "js-time-origin",
-        durationMs,
-        ...(firstInteractiveMs !== undefined ? { firstInteractiveMs } : {}),
-        hiddenDuringBoot,
-        initialRoute,
-      })
-    )
-    .catch(() => undefined)
+  if (typeof window !== "undefined" || process.env.NODE_ENV !== "development") {
+    bootMeasuredEmitted = true
+    const now = perfNow()
+    const durationMs = Math.max(0, Math.round(options.durationMs ?? now))
+    const firstInteractiveMs =
+      options.firstInteractiveMs !== undefined
+        ? Math.max(0, Math.round(options.firstInteractiveMs))
+        : undefined
+    const initialRoute = initialLandingRoute ?? "/"
+    void import("@/lib/telemetry/events/track-event")
+      .then(({ trackEvent }) =>
+        trackEvent("app.boot.measured", {
+          shell: bootShell(),
+          launchKind: bootLaunchKind(),
+          clockSource: "js-time-origin",
+          durationMs,
+          ...(firstInteractiveMs !== undefined ? { firstInteractiveMs } : {}),
+          hiddenDuringBoot,
+          initialRoute,
+        })
+      )
+      .catch(() => undefined)
+  }
+}
+
+function expectsComposer() {
+  return (
+    !hiddenDuringBoot &&
+    (initialLandingRoute === null || initialLandingRoute === CHAT_LANDING_ROUTE)
+  )
+}
+
+/** Pairing can settle before the editor mounts. Keep the one summary for
+ * interactive readiness until a hidden document can no longer qualify. */
+export function markMobileShellSettled(): void {
+  mobileShellSettledMs ??= perfNow()
+  if (!expectsComposer()) reportCrossShellBootMeasured({ durationMs: mobileShellSettledMs })
 }
 
 /**
@@ -176,8 +193,7 @@ export function reportCrossShellBootMeasured(
 export function markComposerReady(): void {
   if (composerReadyMarked) return
   composerReadyMarked = true
-  const landedOnChat = initialLandingRoute === null || CHAT_LANDING_ROUTES.has(initialLandingRoute)
-  if (!landedOnChat || hiddenDuringBoot) return
+  if (!expectsComposer()) return
   const readyAt = perfNow()
   measureSpan(APP_TIMING_MEASURES.composerReady, 0, readyAt)
   reportCrossShellBootMeasured({ durationMs: readyAt, firstInteractiveMs: readyAt })
@@ -189,6 +205,7 @@ export function __resetAppTimingForTesting(options?: {
 }): void {
   composerReadyMarked = false
   bootMeasuredEmitted = false
+  mobileShellSettledMs = undefined
   initialLandingRoute =
     options && "initialRoute" in options
       ? (options.initialRoute ?? null)

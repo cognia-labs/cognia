@@ -79,6 +79,11 @@ export interface PlatformRequestInit extends RequestInit {
   blockPrivateHosts?: boolean
   /** Only a capability-checked desktop host can enforce this policy. */
   downloadPolicy?: BinaryDownloadPolicy
+  /**
+   * Maximum response body byte budget enforced natively by transports that
+   * support it (e.g. Tauri `proxy_http_request`).
+   */
+  maxResponseBytes?: number
 }
 
 /** A `fetch`-compatible function. Narrower than `typeof fetch` on purpose. */
@@ -139,6 +144,8 @@ async function capacitorFetch(
     signal: request.signal,
     timeoutMs: init?.timeout ?? DEFAULT_TIMEOUT_MS,
   })
+  const redirectMode = init?.redirect ?? request.redirect
+  const disableRedirects = redirectMode === "manual" || redirectMode === "error"
   const response = await requestCapacitorHttp(
     plugin,
     {
@@ -150,11 +157,15 @@ async function capacitorFetch(
       // cannot take, and every caller parses either way. `blob` makes both
       // native stacks answer with base64.
       responseType: init?.binaryResponse ? "blob" : "text",
+      ...(disableRedirects ? { disableRedirects: true } : {}),
       connectTimeout: init?.timeout ?? DEFAULT_TIMEOUT_MS,
       readTimeout: init?.timeout ?? DEFAULT_TIMEOUT_MS,
     },
     { signal: request.signal, timeoutMs: init?.timeout ?? DEFAULT_TIMEOUT_MS }
   )
+  if (redirectMode === "error" && response.status >= 300 && response.status < 400) {
+    throw new TypeError(`Failed to fetch: redirect mode is error (HTTP ${response.status})`)
+  }
   const built = new Response(
     decodeCapacitorResponseBody(response, init?.binaryResponse, request.method),
     {
@@ -162,6 +173,9 @@ async function capacitorFetch(
       headers: response.headers,
     }
   )
+  if (typeof response.url === "string" && response.url) {
+    Object.defineProperty(built, "url", { value: response.url })
+  }
   const nativeHeadersMs = (response as { headersMs?: unknown }).headersMs
   if (typeof nativeHeadersMs === "number") {
     setResponseTimingMeta(built, { headersMs: nativeHeadersMs })
@@ -182,7 +196,7 @@ type CapacitorMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "O
 const NULL_BODY_HTTP_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304])
 
 /**
- * Classify HTTP response status for transport timing (F01):
+ * Classify HTTP response status for transport timing:
  * 2xx and 3xx (including 304 Not Modified and manual redirects) are not HTTP errors;
  * status < 200 or >= 400 are errors.
  */
@@ -316,7 +330,7 @@ function wrapStreamingResponseBody(
 }
 
 /**
- * Measure an HTTP fetch with separated response-headers and body-complete boundaries (F01).
+ * Measure an HTTP fetch with separated response-headers and body-complete boundaries.
  *
  * - Streaming paths (`buffered: false`, e.g. browser fetch, streaming fetch, provider fetch):
  *   records `headersOp` when headers arrive and `bodyOp` when the response body finishes reading,
@@ -340,7 +354,7 @@ const instrumentedFetchMeta = new WeakMap<Function, InstrumentedFetchMeta>()
  * Unwrap an `instrumentHttpFetch`-wrapped function back to its underlying raw
  * transport while preserving `buffered` and `reportsHeadersTiming` metadata so
  * higher-level wrappers (e.g. `network.provider.*`) never double-count
- * `network.stream.*` or `network.{browser,tauri,capacitor}.*` (F04).
+ * `network.stream.*` or `network.{browser,tauri,capacitor}.*`.
  */
 export function unwrapInstrumentedFetch<
   TInit extends RequestInit = RequestInit,
@@ -458,7 +472,7 @@ export function createPlatformFetch(
 ): PlatformFetch {
   const kind = deps.kind ?? platformFetchKind()
   const implementation = selectPlatformFetch(kind, deps)
-  // Align cross-shell timing boundaries (F01):
+  // Align cross-shell timing boundaries:
   // - `network.<kind>.headers`: headers arrival (Browser direct; Tauri native proxy reports `headersMs`;
   //   CapacitorHttp currently buffers without reporting headers timing, so avoid error-only skew).
   // - `network.<kind>.fetch`: response body read complete across all three shells
@@ -501,6 +515,7 @@ function selectPlatformFetch(
             binaryResponse: _binary,
             blockPrivateHosts: _blockPrivate,
             downloadPolicy: _downloadPolicy,
+            maxResponseBytes: _maxResponseBytes,
             ...rest
           } = init
           return fetch(input, rest)

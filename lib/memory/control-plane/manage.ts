@@ -1,3 +1,10 @@
+/**
+ * Control-plane command handler for mutating and governing stored memories.
+ *
+ * Processes create, update, pin, review, feedback, revision-restore, namespace
+ * move, and delete commands with PII checks, audit logging, and vector sync.
+ */
+
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
@@ -83,7 +90,7 @@ export type ManageMemoryCommand =
    */
   | { kind: "restore-revision"; id: string; revisionId: string }
   /**
-   * Soft-delete (chat-chip 撤销 and conflict resolution): status →
+   * Soft-delete (chat-chip undo and conflict resolution): status →
    * `invalidated`, history preserved; mirrors `forgetExternalMemory`.
    */
   | { kind: "invalidate"; id: string; supersededById?: string }

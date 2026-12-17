@@ -6,7 +6,7 @@
  * lives in exactly one place.
  *
  * The shape is defined in full up front — including the fields only /goal
- * (Phase 2) reads — so wiring a second surface adds no field and forces no
+ * reads — so wiring a second surface adds no field and forces no
  * re-test of this map. Consumers read only the fields they use; Phase 1
  * (Agent Team) reads `requirePlanApproval`. Per ADR-0070.
  */

@@ -1,6 +1,6 @@
 /**
  * Host identity, reactive Host-switch subscription, and pinned execution route
- * for project environment setup and runtime management (F7, F9).
+ * for project environment setup and runtime management.
  *
  * Why a dedicated helper beside `lib/ai/agent/execution/execution-route.ts`:
  * - Setup reuse history is persisted in Dexie and needs a **stable** Host key

@@ -12,6 +12,8 @@ import {
   INBOX_RELAY_HOST_OPERATIONS,
   PET_REMOTE_CARE_HOST_OPERATIONS,
   ROUTER_FUSION_COMPANION_HOST_OPERATIONS,
+  SOURCE_CONTROL_HOST_OPERATIONS,
+  TASK_WORKSPACE_HOST_OPERATIONS,
   buildLocalHostFeatureManifest,
   isPersonAgentsManifest,
   parseHostFeatureManifest,
@@ -26,6 +28,20 @@ import {
 } from "@/lib/chat/attachments/prepare"
 
 describe("host feature manifest", () => {
+  it("keeps execution operations in protocol order without advertising client-local watchers", () => {
+    for (const [prefix, operations] of [
+      ["git_", SOURCE_CONTROL_HOST_OPERATIONS],
+      ["task_workspace_", TASK_WORKSPACE_HOST_OPERATIONS],
+    ] as const) {
+      const expected = getCommandManifest()
+        .commands.filter(({ name, target }) => name.startsWith(prefix) && target === "execution")
+        .map(({ name }) => name)
+      expect(expected.length).toBeGreaterThan(0)
+      expect(operations).toEqual(expected)
+      expect(Object.isFrozen(operations)).toBe(true)
+    }
+  })
+
   it("advertises remote pet care on the desktop only (ADR-0219)", () => {
     const desktop = buildLocalHostFeatureManifest({ platform: "tauri" })
     expect(desktop.features["pet.remote-care"]).toEqual({

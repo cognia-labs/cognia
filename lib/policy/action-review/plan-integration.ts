@@ -1,6 +1,5 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 /**
- * The integration chokepoint of the outbound policy (ADR-0239 phase 2).
+ * The integration chokepoint of the outbound policy (ADR-0239).
  *
  * Every raw non-read request and GitHub write through the integration broker
  * is planned here before it happens: an action job (`executeIntegrationAction`) before it
@@ -56,6 +55,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * sanitized origin and path, without query values, URL credentials, fragment or body.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {
   type ActionReviewActorKind,
   type ActionReviewAuthority,
@@ -123,7 +123,7 @@ export interface IntegrationBotEvent {
   payload?: unknown
 }
 
-/** Who asks for one integration write (ADR-0239 phase 2). */
+/** Who asks for one integration write (ADR-0239). */
 export type IntegrationAuthorization =
   /**
    * A chat tool of the plugin (`integration__<plugin>__…`), running in
@@ -159,7 +159,7 @@ export type IntegrationAuthorization =
     }
   /**
    * A person confirmed this exact write by hand: a dialog that showed the
-   * payload, or a button whose label says what it writes (ADR-0239 phase 2).
+   * payload, or a button whose label says what it writes (ADR-0239).
    * Host-only, like every other claim here: a plugin cannot make it. `surface`
    * names where they clicked (`issue-writeback`, `stack-panel`); it is the
    * receipt's sender. Proceeds, with a human receipt.

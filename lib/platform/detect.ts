@@ -38,7 +38,7 @@ export function isCapacitor(): boolean {
 }
 
 /**
- * True inside the headless brain process (`cognia-agent serve`, ADR-0059
+ * True inside the headless Node backend process (`cognia-agent serve`, ADR-0059
  * T-A10). The serve boot sets the `__COGNIA_HEADLESS__` marker before any
  * lib module runs; browsers/WebViews never have it. Distinct from
  * {@link detectPlatform} — headless is a HOST property, not a webview kind

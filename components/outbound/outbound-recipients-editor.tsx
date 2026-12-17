@@ -8,7 +8,7 @@
  * engine's normalized form (`conversationTarget` / `personTarget` /
  * `mailTarget` / `repositoryTarget` / `siteTarget`) and nothing a model said.
  * Conversations are offered from the chats this device knows, by name, and
- * repositories from the ones it works with (ADR-0239 phase 2); a key or an
+ * repositories from the ones it works with (ADR-0239); a key or an
  * `owner/repo` can still be typed for one that never reached this device. A
  * typed site is listed as its origin, which the form shows before adding, so
  * a pasted page URL visibly becomes the whole site. Every add and remove saves

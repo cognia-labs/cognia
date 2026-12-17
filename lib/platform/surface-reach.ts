@@ -16,7 +16,7 @@ import type { CapabilityId, HostProfile } from "./capabilities"
  *  - It is **too narrow**. A phone or browser paired to a host reaches plenty
  *    of host-owned capabilities over the companion RPC. Telling that user to
  *    "open the desktop app" is false, and it hides a control that works.
- *  - It is **too broad**. Under Node, jsdom, or the headless brain there is no
+ *  - It is **too broad**. Under Node, jsdom, or the headless Node backend there is no
  *    `window.__TAURI_INTERNALS__` either, so `!isTauri()` reads "I am a browser
  *    companion" in a process that is not a browser at all.
  *

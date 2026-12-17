@@ -1,30 +1,21 @@
 "use client"
 
 /**
- * The trace waterfall: one row per span — an indented label, a proportional
- * timing bar positioned by the span's offset/width within the trace, and an
- * expandable list of the span's mid-span events.
+ * Trace waterfall row: an indented span label, a proportional timing bar
+ * positioned by offset and duration within the trace, and an expandable list
+ * of mid-span events. `WaterfallList` owns the keyboard model; `WaterfallRow`
+ * renders a single selectable row.
  *
- * `WaterfallList` owns the keyboard model; `WaterfallRow` is one row of it.
+ * **Roving tab stop.** Only one row's select button is in the tab order (the
+ * selected span, else the last arrowed row, else the first), with
+ * ↑/↓/Home/End moving between rows so large traces do not flood Tab
+ * navigation between the timeline and the detail pane. → / ← expand and
+ * collapse a row's events while its disclosure button stays out of tab order.
  *
- * **One tab stop, not one per span.** The list is a roving-tabindex composite:
- * only one row's select button is tab-reachable (the selected span, else the
- * row last arrowed to, else the first), and ↑/↓/Home/End move between rows.
- * A 400-span trace used to put 400 stops between the timeline and the detail
- * pane. → / ← expand and collapse a row's events, so the disclosure stays
- * keyboard-operable even though its own button is out of the tab order.
- *
- * **No nested interactive elements.** The row used to be a `role="button"`
- * div with the events toggle button INSIDE it — a control inside a control,
- * which assistive tech flattens unpredictably (and which needed a
- * `stopPropagation` to keep the toggle from also selecting the span). The two
- * are siblings now: the disclosure button sits in the indent, the select
- * button spans the label, bar and duration.
- *
- * Every row is selectable. There used to be a read-only mode for the
- * `/observability` drill-down drawer; that drawer folded into the `/logs`
- * Traces channel and nothing renders an inert waterfall any more, so the
- * branch (and the `onSelect`-optional prop it hung off) is gone.
+ * **Sibling interactive elements.** The events disclosure button sits in the
+ * indent as a sibling of the row's select button (which spans the label, bar,
+ * and duration) rather than nested inside it, avoiding nested controls that
+ * confuse assistive tech and require `stopPropagation`.
  */
 
 import { useCallback, useState, type KeyboardEvent } from "react"

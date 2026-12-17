@@ -20,6 +20,7 @@
  */
 
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
+import { withDbReadRetry } from "@/lib/db/schema"
 
 import { create } from "zustand"
 import { nanoid } from "nanoid"
@@ -101,6 +102,8 @@ interface ProjectState {
   activeProjectId: string | null
   /** True once `load()` has hydrated from Dexie (or determined none is available). */
   loaded: boolean
+  /** The in-memory fallback is usable, but persisted workspaces still need a retry. */
+  loadFailed: boolean
 
   /** Hydrate the project list + active pointer from Dexie. Idempotent. */
   load: () => Promise<void>
@@ -550,23 +553,30 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     projects: [],
     activeProjectId: null,
     loaded: false,
+    loadFailed: false,
 
     load: async () => {
       const scope = getRuntimeTargetScopeKey()
-      if (get().loaded && (loadedScope === undefined || loadedScope === scope)) {
+      if (
+        get().loaded &&
+        !get().loadFailed &&
+        (loadedScope === undefined || loadedScope === scope)
+      ) {
         loadedScope = scope
         return
       }
       const changedScope = loadedScope !== undefined && loadedScope !== scope
       const previousActiveId = get().activeProjectId
       loadedScope = scope
-      if (changedScope) set({ projects: [], loaded: false })
+      if (changedScope) {
+        // Only restore the prior selection after this Host confirms membership.
+        set({ projects: [], activeProjectId: null, loaded: false, loadFailed: false })
+      } else if (get().loadFailed) set({ loaded: false, loadFailed: false })
       const isCurrent = () => loadedScope === scope && getRuntimeTargetScopeKey() === scope
       try {
-        const [persisted, persistedActiveId] = await Promise.all([
-          getAllProjects(),
-          loadActiveProjectId(),
-        ])
+        const [persisted, persistedActiveId] = await withDbReadRetry(() =>
+          Promise.all([getAllProjects(), loadActiveProjectId()])
+        )
         // Merge rather than overwrite: a project created or activated before
         // this async hydration resolved lives only in memory (persist() was
         // gated on `loaded`). In-memory rows win on id conflicts, and any row
@@ -592,7 +602,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         const pending = inMemory.filter((p) => !persistedWithFallback.some((q) => q.id === p.id))
         const byId = new Map(persistedWithFallback.map((p) => [p.id, p]))
         for (const p of inMemory) byId.set(p.id, p)
-        set({ projects: [...byId.values()], activeProjectId, loaded: true })
+        set({ projects: [...byId.values()], activeProjectId, loaded: true, loadFailed: false })
 
         // Flush mutations made while the gate was closed. The pre-load marks
         // are replaced by the writes' own.
@@ -607,7 +617,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       } catch {
         // No persistence available (web/test without indexedDB) — still mark
         // loaded so the store works in-memory.
-        if (isCurrent()) set({ loaded: true })
+        if (isCurrent()) set({ loaded: true, loadFailed: true })
       }
     },
 

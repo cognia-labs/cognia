@@ -37,7 +37,7 @@ export function isSettledVideoJob(row: Pick<MediaGenerationJobRow, "status">): b
   return SETTLED_VIDEO_JOB_STATUSES.has(row.status)
 }
 
-/** A settled job the user can ask to check again (G9). */
+/** A settled job the user can ask to check again. */
 export function canRecheckVideoJob(row: Pick<MediaGenerationJobRow, "status" | "error">): boolean {
   if (row.status === "timed_out") return true
   return row.status === "failed" && row.error?.recheckable === true

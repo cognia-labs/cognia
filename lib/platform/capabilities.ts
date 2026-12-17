@@ -159,7 +159,7 @@ export function detectHostProfile(): HostProfile {
  * `lib/git/commands.ts`, `lib/subscription/core/migration.ts`,
  * `lib/logging/bootstrap.ts` (three of them) and
  * `components/devices/device-console.tsx`. All six shared one bug: the
- * headless brain has no `window.__TAURI_INTERNALS__`, no Capacitor and no
+ * headless Node backend has no `window.__TAURI_INTERNALS__`, no Capacitor and no
  * pairing of its own, so every copy classified the process that IS the
  * execution plane as a standalone browser.
  *

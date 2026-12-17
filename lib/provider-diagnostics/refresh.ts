@@ -1,3 +1,10 @@
+/**
+ * Periodic background refresh scheduler for free provider probes and balance checks.
+ *
+ * Tracks per-source schedules, exponential failure backoff, authentication pauses,
+ * and low-balance notification cooldowns in Dexie.
+ */
+
 import { ensureMaintenanceSchedule } from "@/lib/scheduler/managed-tasks"
 import type {
   ProviderDiagnosticFailureCode,
@@ -17,6 +24,7 @@ import { resolveSandboxBalanceSource } from "./balance"
 import { runProviderProbe } from "./probe"
 import { resolveProviderDiagnosticTargets } from "./targets"
 
+/** Scheduled task type identifier for the periodic provider diagnostics refresh clock. */
 export const PROVIDER_DIAGNOSTICS_REFRESH_TASK_TYPE =
   "provider-diagnostics-refresh" satisfies ScheduledTaskType
 
@@ -39,6 +47,7 @@ type ProviderDiagnosticsNotificationReason = NonNullable<
 
 const NOTIFICATION_COOLDOWN_MS = 6 * 60 * 60_000
 
+/** Determine whether a refresh outcome triggers an auth, repeated-failure, zero-balance, or low-balance transition. */
 export function providerDiagnosticsNotificationTransition(input: {
   state: ProviderDiagnosticsRefreshState
   now: number
@@ -75,6 +84,7 @@ export function providerDiagnosticsNotificationTransition(input: {
   return undefined
 }
 
+/** Compute the next persisted refresh state, applying backoff or auth pause based on the attempt outcome. */
 export function nextProviderDiagnosticsRefreshState(
   state: ProviderDiagnosticsRefreshState,
   outcome: {
@@ -243,6 +253,7 @@ const DEFAULT_CLOCK_DEPENDENCIES: RefreshClockDependencies = {
   },
 }
 
+/** Execute one tick of the diagnostics refresh clock across all due reachability and balance sources. */
 export async function runProviderDiagnosticsRefreshClock(
   dependencies: Partial<RefreshClockDependencies> = {}
 ): Promise<{
@@ -348,6 +359,7 @@ export async function runProviderDiagnosticsRefreshClock(
   }
 }
 
+/** Seed missing refresh state rows in Dexie for all enabled providers and balance scripts without resetting existing backoff. */
 export async function ensureProviderDiagnosticsRefreshStates(): Promise<void> {
   const settings = await getSettings()
   const now = Date.now()
@@ -460,6 +472,7 @@ export function registerProviderDiagnosticsRefreshExecutor(): void {
   }))
 }
 
+/** Register the refresh executor, ensure the interval maintenance task exists, and seed missing source states. */
 export async function installProviderDiagnosticsRefreshSchedule(): Promise<void> {
   registerProviderDiagnosticsRefreshExecutor()
   const scheduler = getTaskScheduler()

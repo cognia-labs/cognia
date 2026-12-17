@@ -8,6 +8,7 @@
  * can be exercised against a real timing implementation.
  */
 
+import { PerformanceObserver } from "node:perf_hooks"
 import {
   PERF_NAMESPACE,
   mark,
@@ -69,15 +70,36 @@ describe("perf-marker", () => {
     expect(e.duration).toBeCloseTo(16.5, 1)
   })
 
-  it.each(["view:search:query", "chat:dispatch:history-read"])(
-    "bounds %s for late readers even without an active collector",
-    (name) => {
-      for (let i = 0; i < 1000; i++) measureRange(name, i, i + 1)
-      const entries = performance.getEntriesByName(PERF_NAMESPACE + name)
-      expect(entries.length).toBeLessThanOrEqual(60)
-      expect(entries.at(-1)?.startTime).toBe(999)
+  it.each([
+    "boot:workspace",
+    "view:search:query",
+    "chat:dispatch:history-read",
+    "react:plugins:library",
+    "react:sidebar:channel-list",
+  ])("bounds %s for late readers even without an active collector", (name) => {
+    for (let i = 0; i < 1000; i++) measureRange(name, i, i + 1)
+    const entries = performance.getEntriesByName(PERF_NAMESPACE + name)
+    expect(entries.length).toBeLessThanOrEqual(60)
+    expect(entries.at(-1)?.startTime).toBe(999)
+  })
+
+  it("keeps every live React sample through rotations and leaves other boundaries alone", () => {
+    const observer = new PerformanceObserver(() => {})
+    observer.observe({ entryTypes: ["measure"] })
+    try {
+      const name = "react:chat:message"
+      measureRange("react:chat:list", 0, 4)
+      for (let i = 0; i < 181; i++) measureRange(name, i, i + 1)
+      const delivered = observer
+        .takeRecords()
+        .filter((entry) => entry.name === PERF_NAMESPACE + name)
+      expect(delivered).toHaveLength(181)
+      expect(performance.getEntriesByName(PERF_NAMESPACE + name)).toHaveLength(1)
+      expect(performance.getEntriesByName(PERF_NAMESPACE + "react:chat:list")).toHaveLength(1)
+    } finally {
+      observer.disconnect()
     }
-  )
+  })
 
   it("clearPerfEntries() drops only namespaced entries", () => {
     performance.mark("unrelated-mark")

@@ -8,7 +8,7 @@ import {
 } from "@/lib/capacitor/deeplink"
 
 /**
- * Mobile-side OAuth flow orchestrator (Wave 1.8).
+ * Mobile-side OAuth flow orchestrator.
  *
  * Two modes baked into one entry point:
  *

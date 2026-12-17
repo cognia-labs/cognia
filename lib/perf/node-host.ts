@@ -133,7 +133,7 @@ export class NodePerformanceHost implements PerformanceHostAdapter {
     if (input.requestedCadenceMs > MAX_CADENCE_MS) {
       return this.reject("unsupported", "requested cadence exceeds 10000 ms")
     }
-    // Same rule as the Rust sampler (`src-tauri/src/perf/sampler.rs`): a client
+    // Same rule as the Rust sampler (`crates/cognia-observability/src/perf/sampler.rs`): a client
     // re-opening a purpose it already holds has lost track of that lease, and it
     // is reclaimed in place rather than refused. Device AND client must match,
     // so only the caller's own lease can ever be displaced; the device id of a

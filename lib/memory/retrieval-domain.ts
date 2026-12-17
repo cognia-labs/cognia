@@ -1,13 +1,13 @@
 /**
  * Long-term memory as a `retrieval-domain` member (ADR-0115 §12, P6).
  *
- * Memory keeps its own ranking (D33): the eligibility and stable-key rules,
+ * Memory keeps its own ranking: the eligibility and stable-key rules,
  * as-of history, per-type recency, source trust and belief weighting of
  * `retrieveMemoriesWithOutcome`. It hands the kernel its hits already ranked,
  * and the kernel keeps that order (fused with the other domains' ranking when
- * a step searches several). Reranking follows the retrieval settings (D34).
+ * a step searches several). Reranking follows the retrieval settings.
  *
- * Only a workflow `retrieval.search` step reads memory here (D35): the scope
+ * Only a workflow `retrieval.search` step reads memory here: the scope
  * names the run, whose trigger binding governs the read exactly as every other
  * memory reader's does; the run's workspace adds its workspace memories and
  * project records. A conversation's `retrieval_*` tools and the External Bridge

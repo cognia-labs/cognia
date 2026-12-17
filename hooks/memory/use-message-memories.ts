@@ -5,7 +5,7 @@
  *
  * - `useLearnedMemories` — what did this assistant reply teach the long-term
  *   store? Reactive over the v122 `sourceMessageId` index, so rows appear when
- *   the async post-turn extraction job lands and update live after 撤销/edit.
+ *   the async post-turn extraction job lands and update live after undo/edit.
  * - `useRecalledMemories` — resolve the memory ids persisted on the message's
  *   SourcesPart (`origin: "memory"`) back to live rows. A row may have been
  *   deleted since the turn ran; callers fall back to the persisted snippet.
@@ -18,7 +18,7 @@ import type { Memory } from "@/types/memory/memory"
 
 /**
  * Memories learned from the given assistant message, newest first. Includes
- * invalidated rows so the chip can render an "undone" state after 撤销.
+ * invalidated rows so the chip can render an "undone" state after undo.
  * Returns `[]` while loading or when `messageId` is absent.
  */
 export function useLearnedMemories(messageId: string | undefined): Memory[] {

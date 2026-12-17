@@ -23,7 +23,7 @@ import {
   resolveFeatureProvider,
   type ProviderSettingsEntry,
   type RichCustomProviderEntry,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import type { CredentialsResolver } from "./index"
 
 /** Keyring namespace for OCR cloud-provider secrets. */

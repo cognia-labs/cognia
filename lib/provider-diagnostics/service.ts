@@ -1,3 +1,10 @@
+/**
+ * Provider diagnostic job runner with concurrency, timeout, and cost-cap enforcement.
+ *
+ * Executes probe, text-generation, and embedding samples across resolved targets,
+ * persists incremental job and sample progress, and supports job/target cancellation.
+ */
+
 import type { LanguageModel, EmbeddingModel } from "ai"
 import type { FeatureCallCredentials, FeatureCallRequest } from "@cognia/agent-config-types"
 import {
@@ -27,6 +34,7 @@ import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 import { runProviderProbe } from "./probe"
 import { recordProviderDiagnosticJob, recordProviderDiagnosticSample } from "./store"
 
+/** Diagnostic target enriched with ephemeral runtime credentials, pricing, and billable flag. */
 export interface ResolvedProviderDiagnosticTarget extends ProviderDiagnosticTarget {
   /** Ephemeral execution material. Never pass this object to persistence or companion sync. */
   credentials: FeatureCallCredentials
@@ -36,6 +44,7 @@ export interface ResolvedProviderDiagnosticTarget extends ProviderDiagnosticTarg
   billable: boolean
 }
 
+/** Input configuration for launching a local or remotely audited provider diagnostic job. */
 export interface StartProviderDiagnosticJobInput {
   jobId?: string
   providerId: string
@@ -176,6 +185,7 @@ async function defaultExecuteSample(
   })
 }
 
+/** Abort an in-flight diagnostic job and all of its active target workers. */
 export function cancelProviderDiagnosticJob(jobId: string): boolean {
   const runtime = activeJobs.get(jobId)
   if (!runtime) return false
@@ -183,6 +193,7 @@ export function cancelProviderDiagnosticJob(jobId: string): boolean {
   return true
 }
 
+/** Abort a single target within an in-flight diagnostic job without cancelling sibling targets. */
 export function cancelProviderDiagnosticTarget(jobId: string, targetId: string): boolean {
   const runtime = activeJobs.get(jobId)
   if (!runtime) return false
@@ -222,6 +233,7 @@ function boundedSampleSignal(
   }
 }
 
+/** Enforce request/cost budgets, execute diagnostic samples across targets, and persist job results. */
 export async function startProviderDiagnosticJob(
   input: StartProviderDiagnosticJobInput,
   dependencies: ProviderDiagnosticServiceDependencies = {}

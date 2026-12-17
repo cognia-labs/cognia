@@ -50,7 +50,7 @@ export async function writeCachedResult(input: CacheWriteInput): Promise<void> {
   await putOcrCacheRow(row)
 }
 
-// ─── Per-page cache (ADR-0024 Phase 2 / 2e — streaming large PDFs) ───────────
+// ─── Per-page cache (ADR-0024 / 2e — streaming large PDFs) ───────────
 // Reuses the same `ocrResults` table (no schema bump) with a page-suffixed id,
 // so a large-PDF run resumes from whatever pages already landed.
 

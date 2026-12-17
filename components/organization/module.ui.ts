@@ -1,3 +1,7 @@
+/**
+ * UI module manifest registering the Organization People and Shared Workspaces settings sections.
+ */
+
 import { defineUiModule } from "@/lib/modules/define"
 
 // The organization module's UI layer (ADR-0250 §14). Its host layer is

@@ -154,6 +154,17 @@ describe("controller.reconcile", () => {
     expect(ingestMock).not.toHaveBeenCalled()
   })
 
+  it("keeps a failed file out of the snapshot so the next reconcile retries it", async () => {
+    ingestMock.mockRejectedValueOnce(new Error("transient io failure"))
+    const controller = createProjectKnowledgeIngestController()
+    const projects = [project("p", [{ id: "f1", content: "hello" }])]
+    await controller.reconcile(projects)
+    expect(ingestMock).toHaveBeenCalledTimes(1)
+
+    await controller.reconcile(projects)
+    expect(ingestMock).toHaveBeenCalledTimes(2)
+  })
+
   it("removes chunks (local + remote) for a deleted file", async () => {
     listByFileMock.mockResolvedValue([{ vectorDocId: "p__f1__0" }])
     const controller = createProjectKnowledgeIngestController()

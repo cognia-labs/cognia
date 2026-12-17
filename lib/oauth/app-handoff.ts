@@ -18,7 +18,7 @@
 
 /**
  * An app the native plugin may hand a link to: Feishu for a sign-in, or
- * RustDesk for a remote desktop (ADR-0234 Phase 5). The plugin fixes each
+ * RustDesk for a remote desktop (ADR-0234). The plugin fixes each
  * target's package and accepted link shape natively.
  */
 export type AppHandoffTarget = "feishu" | "rustdesk"

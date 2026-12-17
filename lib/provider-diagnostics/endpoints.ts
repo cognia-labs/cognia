@@ -1,3 +1,10 @@
+/**
+ * Provider endpoint candidate collection, free probe comparison, and compare-and-swap updates.
+ *
+ * Normalizes allowlisted endpoints from settings, catalogs, and CCSwitch, ranks
+ * reachability via free probes, and records reversible endpoint changes in Dexie.
+ */
+
 import type {
   ProviderEndpointCandidate,
   ProviderEndpointCandidateSource,
@@ -12,6 +19,7 @@ import type { ProviderProbeResult } from "@cognia/provider-types"
 
 import { runProviderProbe } from "./probe"
 
+/** Thrown when a provider's active endpoint changed before an apply or rollback swap completed. */
 export class ProviderEndpointConflictError extends Error {
   constructor(message = "The provider endpoint changed after this diagnostic action.") {
     super(message)
@@ -79,6 +87,7 @@ export function collectProviderEndpointCandidates(
   return candidates
 }
 
+/** Extract sanitized HTTP(S) base URLs from CCSwitch provider entries matching `providerId`. */
 export function extractCcswitchProviderEndpoints(
   providerId: string,
   providers: CcswitchProvider[]
@@ -119,6 +128,7 @@ const DEFAULT_DEPENDENCIES: EndpointDependencies = {
   randomUUID: () => crypto.randomUUID(),
 }
 
+/** Atomically swap a provider's endpoint if it matches `expectedCurrentEndpoint` and log the change. */
 export async function applyProviderEndpoint(
   input: {
     providerId: string
@@ -144,6 +154,7 @@ export async function applyProviderEndpoint(
   return change
 }
 
+/** Revert a previously recorded endpoint change if the provider still points at the applied URL. */
 export async function rollbackProviderEndpoint(
   changeId: string,
   dependencies: Partial<EndpointDependencies> = {}
@@ -173,6 +184,7 @@ interface FreeEndpointTarget {
   credentials: FeatureCallCredentials
 }
 
+/** Probe result and recommendation flag for one candidate endpoint in a free comparison. */
 export interface ProviderEndpointProbeComparison {
   targetId: string
   endpoint: string

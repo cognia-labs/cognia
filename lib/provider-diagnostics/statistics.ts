@@ -1,5 +1,13 @@
+/**
+ * Summary statistics aggregation for comparable provider diagnostic samples.
+ *
+ * Computes median, min, max, and p95 (when N >= 20) over measured samples for
+ * latency, throughput, and estimated cost metrics.
+ */
+
 import type { ProviderBenchmarkMetrics, ProviderDiagnosticSample } from "@cognia/provider-types"
 
+/** Distribution summary (median, bounds, and optional p95) for a single numeric metric. */
 export interface ProviderMetricSummary {
   median: number
   min: number
@@ -7,6 +15,7 @@ export interface ProviderMetricSummary {
   p95?: number
 }
 
+/** Aggregated counts and metric distributions for a comparable set of measured samples. */
 export interface ProviderDiagnosticSummary {
   measuredSamples: number
   successfulSamples: number
@@ -58,6 +67,7 @@ function metricValues(
   })
 }
 
+/** Compute summary statistics over measured samples from a single comparable target. */
 export function summarizeProviderDiagnosticSamples(
   samples: ProviderDiagnosticSample[]
 ): ProviderDiagnosticSummary {

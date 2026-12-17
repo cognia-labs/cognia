@@ -24,7 +24,7 @@ export const MAX_SETUP_REUSE_PATHS = 32
 /**
  * Normalize an execution root string for in-process locking and history
  * comparison so path aliases like `/repo` and `/repo/` or `C:\repo\` share the
- * same directory identity (F3).
+ * same directory identity.
  */
 export function normalizeExecutionRoot(raw: string): string {
   const trimmed = raw.trim().replace(/\\/g, "/")
@@ -52,7 +52,7 @@ export interface SetupReuseIo {
   ) => Promise<{ exists: boolean; size?: number; mtimeMs?: number }>
   sha256Hex: (value: string) => Promise<string>
   /**
-   * Value-free Host preflight check for referenced project secrets (F21).
+   * Value-free Host preflight check for referenced project secrets.
    * Required whenever the environment declares `keyringReferences`: missing,
    * unauthorized, locked, or rotated secrets must invalidate setup reuse.
    */
@@ -212,7 +212,7 @@ export async function computeSetupFingerprint(
   if (uniqueRefs.length === 0) {
     return io.sha256Hex(canonicalJson({ signature, inputs }))
   }
-  // F21: fail closed when secret revisions cannot be verified or any secret is
+  // Fail closed when secret revisions cannot be verified or any secret is
   // missing/unauthorized/locked so setup never short-circuits on a rotated or
   // invalidated credential.
   if (!io.preflightSecrets) {
@@ -242,7 +242,7 @@ export async function setupOutputsPresent(
 
 /**
  * The record a reuse decision rests on: the most recent setup attempt for this
- * root, scope and execution Host (F2, F7).
+ * root, scope and execution Host.
  *
  * Unfinished `running` attempts are NOT skipped: if a setup began after an
  * earlier success and never settled (crash / reload / abrupt termination), it

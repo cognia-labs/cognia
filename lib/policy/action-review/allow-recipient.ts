@@ -7,7 +7,7 @@
  * recipient already on the list is not added twice.
  *
  * A repository goes on a Bot's list (for the Bot's own writes) or on a GitHub
- * integration account's list (ADR-0239 phase 2), the one the hub edits. A
+ * integration account's list (ADR-0239), the one the hub edits. A
  * site goes on a Bot's list or the global site list (phase 2b), the one the
  * Security card edits.
  */

@@ -39,7 +39,7 @@ import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/e
  * - `repository`: a GitHub repository (phase 2). The PR or issue a write goes
  *   to is its `thread`, which only matches the origin thread.
  * - `site`: the origin a browser submission sends its request to (phase 2).
- * - `workspace`: a collaboration workspace's team files (ADR-0262 S6), by the
+ * - `workspace`: a collaboration workspace's team files (ADR-0262), by the
  *   workspace id: whoever is a member of it sees what an agent writes there.
  * - `public`: anyone who gets the link (a published Site, a public share).
  *   There is no recipient to authorize, so it is granted per call.
@@ -361,7 +361,7 @@ export function siteTarget(url: string): OutboundTarget | undefined {
 
 /**
  * The team files of one workspace, from a `team:<workspace id>/<path>`
- * location (ADR-0262 S6). The id is taken as given, never a name: the write
+ * location (ADR-0262). The id is taken as given, never a name: the write
  * tools refuse a workspace named any other way, so one workspace always has
  * one fingerprint and a fence on it cannot be stepped around by renaming.
  */

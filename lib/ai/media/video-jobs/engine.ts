@@ -8,11 +8,11 @@
  * job that fails later settles with a coded `error` on its row.
  */
 
-import {
+import type {
   experimental_getVideoStatus,
   experimental_startVideo,
-  type GenerateVideoPrompt,
-  type JSONValue,
+  GenerateVideoPrompt,
+  JSONValue,
 } from "ai"
 import { computeBackoffDelay } from "@cognia/primitives"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
@@ -24,9 +24,9 @@ import {
   MediaGenerationError,
   assertSafeMediaPrompt,
   hasSafeMediaProviderOptions,
-  createProviderVideoModel,
   resolveVideoProvider,
-} from "../provider-generation"
+} from "../provider-resolution"
+import type { createProviderVideoModel } from "../provider-generation"
 import {
   VIDEO_GENERATION_PROVIDER_IDS,
   isVideoProviderReachable,
@@ -182,9 +182,9 @@ function warningText(warnings: ReadonlyArray<unknown>): string[] {
 }
 
 export function createVideoJobEngine(deps: VideoJobEngineDeps) {
-  const startVideo = deps.startVideo ?? experimental_startVideo
-  const getVideoStatus = deps.getVideoStatus ?? experimental_getVideoStatus
-  const createModel = deps.createModel ?? createProviderVideoModel
+  // Persist the factory across polls. Each poll resolves current credentials
+  // separately and builds a fresh handle, including after process restart.
+  let createModel = deps.createModel
   const newId = deps.newId ?? newVideoJobId
   const modelFetch = deps.fetch as unknown as typeof globalThis.fetch
 
@@ -231,7 +231,17 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
     } catch (error) {
       return { ok: false, error: fromMediaError(error) }
     }
-    const optionsCheck = checkProviderOptions(input.providerOptions)
+    // Keep validation and dispatch on the same data across frame and SDK loads.
+    let providerOptions: StartVideoJobInput["providerOptions"]
+    try {
+      providerOptions = input.providerOptions && structuredClone(input.providerOptions)
+    } catch {
+      return {
+        ok: false,
+        error: failure("unsupported_input", "Video provider options must be serializable."),
+      }
+    }
+    const optionsCheck = checkProviderOptions(providerOptions)
     if (optionsCheck) return { ok: false, error: optionsCheck }
 
     let resolved: ResolvedProvider
@@ -267,7 +277,7 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
         error: failure("pii_blocked", "The model id failed the outbound PII gate."),
       }
     }
-    const params = input.params ?? {}
+    const params = { ...input.params }
     const check = checkVideoJobParams(providerId, modelId, params, input.startFrame !== undefined)
     if (!check.ok) return { ok: false, error: failure("unsupported_input", check.message) }
 
@@ -289,6 +299,8 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
     const sdkPrompt: GenerateVideoPrompt = frame ? { image: frame.data, text: prompt } : prompt
     let started: Awaited<ReturnType<typeof experimental_startVideo>>
     try {
+      const startVideo = deps.startVideo ?? (await import("ai")).experimental_startVideo
+      createModel ??= (await import("../provider-generation")).createProviderVideoModel
       started = await startVideo({
         model: createModel(resolved, modelId, { fetch: modelFetch }),
         prompt: sdkPrompt,
@@ -297,7 +309,7 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
         ...(params.durationSec !== undefined ? { duration: params.durationSec } : {}),
         ...(params.seed !== undefined ? { seed: params.seed } : {}),
         ...(params.fps !== undefined ? { fps: params.fps } : {}),
-        ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+        ...(providerOptions ? { providerOptions } : {}),
         ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
       })
     } catch (error) {
@@ -547,6 +559,8 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
 
     let status: Awaited<ReturnType<typeof experimental_getVideoStatus>>
     try {
+      const getVideoStatus = deps.getVideoStatus ?? (await import("ai")).experimental_getVideoStatus
+      createModel ??= (await import("../provider-generation")).createProviderVideoModel
       status = await getVideoStatus(
         createModel(connection.resolved, row.provider.modelId, { fetch: modelFetch }),
         { operation: row.operation, maxRetries: 1 }

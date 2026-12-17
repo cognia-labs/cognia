@@ -38,7 +38,7 @@ interface ProxiedRequestOutput {
   url?: string
   bodyBase64: string
   headers: Record<string, string>
-  /** Native elapsed ms until HTTP response headers arrived (F01). */
+  /** Native elapsed ms until HTTP response headers arrived. */
   headersMs?: number
 }
 
@@ -288,19 +288,47 @@ async function browserFetch(
   const method = requestInit.method ?? request?.method
   const signal = requestInit.signal === undefined ? request?.signal : requestInit.signal
   if (signal?.aborted) throw signal.reason ?? abortError()
-  const controller = timeout ? new AbortController() : undefined
-  const propagateAbort = () => controller?.abort(signal?.reason ?? abortError())
-  if (controller) signal?.addEventListener("abort", propagateAbort, { once: true })
-  const timer = controller ? setTimeout(() => controller.abort(timeoutError()), timeout) : undefined
+  const timeoutController = timeout ? new AbortController() : undefined
+  const timer = timeoutController
+    ? setTimeout(() => timeoutController.abort(timeoutError()), timeout)
+    : undefined
+  let fetchSignal: AbortSignal | undefined = signal ?? undefined
+  let detachFallback: (() => void) | undefined
+  if (timeoutController) {
+    if (signal) {
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+        // Keep caller `signal` live even when returning a streaming Response
+        // after headers resolve and `timer` is cleared.
+        fetchSignal = AbortSignal.any([signal, timeoutController.signal])
+      } else {
+        const combined = new AbortController()
+        const onCallerAbort = () => combined.abort(signal.reason ?? abortError())
+        const onTimeoutAbort = () =>
+          combined.abort(timeoutController.signal.reason ?? timeoutError())
+        signal.addEventListener("abort", onCallerAbort, { once: true })
+        timeoutController.signal.addEventListener("abort", onTimeoutAbort, { once: true })
+        detachFallback = () => {
+          signal.removeEventListener("abort", onCallerAbort)
+          timeoutController.signal.removeEventListener("abort", onTimeoutAbort)
+        }
+        fetchSignal = combined.signal
+      }
+    } else {
+      fetchSignal = timeoutController.signal
+    }
+  }
+  let returnedStreaming = false
   try {
     const response = await fetch(
       input,
-      controller ? { ...requestInit, signal: controller.signal } : requestInit
+      fetchSignal ? { ...requestInit, signal: fetchSignal } : requestInit
     )
-    if (maxResponseBytes === undefined || response.body === null) return response
+    if (maxResponseBytes === undefined || response.body === null) {
+      returnedStreaming = true
+      return response
+    }
     const bytes = await readBrowserResponseBytes(response, maxResponseBytes, method)
-    const active = controller?.signal ?? signal
-    if (active?.aborted) throw active.reason ?? abortError()
+    if (fetchSignal?.aborted) throw fetchSignal.reason ?? abortError()
     const body = isBodylessResponse(response, method) ? null : (bytes as Uint8Array<ArrayBuffer>)
     const bounded = new Response(body, response)
     return Object.defineProperties(bounded, {
@@ -309,11 +337,11 @@ async function browserFetch(
       type: { value: response.type },
     })
   } catch (error) {
-    controller?.abort()
+    timeoutController?.abort()
     throw error
   } finally {
     clearTimeout(timer)
-    signal?.removeEventListener("abort", propagateAbort)
+    if (!returnedStreaming) detachFallback?.()
   }
 }
 

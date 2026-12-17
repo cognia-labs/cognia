@@ -1,3 +1,10 @@
+/**
+ * Dexie persistence, indexed queries, pruning, and redacted export for provider diagnostics.
+ *
+ * Stores diagnostic jobs, benchmark samples, and balance snapshots while ensuring
+ * exported JSON/CSV strips credentials and technical failure details.
+ */
+
 import type {
   ProviderBalanceSnapshot,
   ProviderDiagnosticJob,
@@ -9,6 +16,7 @@ import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 
+/** Filter and limit options for querying stored provider diagnostic samples. */
 export interface ProviderDiagnosticHistoryQuery {
   providerId?: string
   modelId?: string
@@ -18,12 +26,14 @@ export interface ProviderDiagnosticHistoryQuery {
   limit?: number
 }
 
+/** Filter and limit options for querying stored provider balance snapshots. */
 export interface ProviderBalanceHistoryQuery {
   providerId?: string
   sourceId?: string
   limit?: number
 }
 
+/** Insert or update a provider diagnostic job record in Dexie. */
 export async function recordProviderDiagnosticJob(
   job: ProviderDiagnosticJob
 ): Promise<ProviderDiagnosticJob> {
@@ -31,6 +41,7 @@ export async function recordProviderDiagnosticJob(
   return job
 }
 
+/** Insert or update a provider diagnostic sample record in Dexie. */
 export async function recordProviderDiagnosticSample(
   sample: ProviderDiagnosticSample
 ): Promise<ProviderDiagnosticSample> {
@@ -38,6 +49,7 @@ export async function recordProviderDiagnosticSample(
   return sample
 }
 
+/** Insert or update a provider balance snapshot record in Dexie. */
 export async function recordProviderBalanceSnapshot(
   snapshot: ProviderBalanceSnapshot
 ): Promise<ProviderBalanceSnapshot> {
@@ -45,6 +57,7 @@ export async function recordProviderBalanceSnapshot(
   return snapshot
 }
 
+/** Query stored diagnostic samples matching optional provider, model, status, and time bounds, newest first. */
 export async function queryProviderDiagnosticHistory(
   query: ProviderDiagnosticHistoryQuery
 ): Promise<ProviderDiagnosticSample[]> {
@@ -108,6 +121,7 @@ export async function queryLatestProviderModelDiagnosticSamples(
   return latest
 }
 
+/** List stored balance snapshots matching optional provider and source filters, newest first. */
 export async function listProviderBalanceSnapshots(
   query: ProviderBalanceHistoryQuery
 ): Promise<ProviderBalanceSnapshot[]> {
@@ -119,6 +133,7 @@ export async function listProviderBalanceSnapshots(
   return rows.slice(0, query.limit ?? rows.length)
 }
 
+/** Delete stored diagnostic jobs, samples, and balance snapshots globally or for a single provider. */
 export async function clearProviderDiagnosticHistory(query: {
   providerId?: string
 }): Promise<void> {
@@ -146,6 +161,7 @@ export async function clearProviderDiagnosticHistory(query: {
   )
 }
 
+/** Delete diagnostic records older than `retentionMs` and trim oldest rows above `rowLimit`. */
 export async function pruneProviderDiagnosticHistory({
   now = Date.now(),
   retentionMs = 90 * 24 * 60 * 60 * 1_000,
@@ -218,6 +234,7 @@ function sanitizedSample(sample: ProviderDiagnosticSample): ProviderDiagnosticSa
   }
 }
 
+/** Export queried diagnostic samples as sanitized JSON or CSV with credentials and error details redacted. */
 export async function exportProviderDiagnosticHistory({
   format,
   ...query

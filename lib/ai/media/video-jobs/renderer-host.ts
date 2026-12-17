@@ -22,7 +22,7 @@ import type { VideoGenerationSettings } from "@cognia/agent-config-types"
 import {
   createProviderSettingsSnapshot,
   type ProviderSettingsSnapshot,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import { openBrowserVideoSource } from "@/lib/chat/attachments/video/browser-source"
 import { getMessageMedia, parseMediaRef } from "@/lib/db/message-media"
 import { isMessageMediaReferencedBySession } from "@/lib/db/message-media-refs"

@@ -1,26 +1,22 @@
 "use client"
 
 /**
- * The aggregate (Grafana-style) view of the agent-trace spans — the panel grid
- * that used to be the whole `/observability` route.
+ * Aggregate (Grafana-style) dashboard pane for agent-trace spans.
  *
- * It is a *controlled pane* now, not a page. `/logs` → Traces owns the time
- * range, the variable filters, the refresh tick and the single Dexie window
- * read; this component receives the derived series and renders the grid. That
- * is what makes the channel's two sub-views agree by construction: the
- * Dashboard's KPI numbers and the Explore list are folds of the same array,
- * over the same window, under the same filters.
+ * This component is a controlled pane inside `/logs` → Traces, which owns the
+ * time range, variable filters, refresh tick, toolbar, URL sync, hotkeys,
+ * settings sheet, and the single Dexie window read. Receiving the derived
+ * series keeps the Dashboard KPIs and the Explore trace list consistent by
+ * construction: both fold the same array over the same window and filters.
  *
- * What stayed here: the KPI strip and the chart grid under it, debounced layout persistence (a drag must
- * not write on every frame), and the whole-window states — first-read
- * skeletons, a failed read with Retry, and the empty window. What moved out:
- * the toolbar, the URL sync, the hotkeys, the settings sheet and the trace
- * list — all of them are channel-level concerns shared with Explore. The way
- * BACK to the list is `onDrill`, which every drillable panel calls.
+ * Responsibilities owned here: the KPI strip and chart grid, debounced layout
+ * persistence (so dragging never writes on every frame), `onDrill` callbacks
+ * back to the Explore list, and whole-window states (initial skeleton, error
+ * with Retry, and empty window).
  *
- * The skeleton only covers the FIRST read (`loading` is true until the live
- * query has answered once). An auto-refresh re-read keeps the previous answer
- * on screen, so a 5s cadence never flashes the grid to grey.
+ * The skeleton covers only the initial read (`loading` stays true until the
+ * live query resolves once); periodic auto-refreshes retain the previous
+ * snapshot on screen so a 5s cadence never flashes grey.
  */
 
 import { useCallback, useRef } from "react"
@@ -70,12 +66,10 @@ export interface ObservabilityDashboardProps {
 }
 
 /**
- * Skeleton shaped like the live first screen at any width: the KPI strip's
- * cells (2 / 4 / 8 per row by the same container queries the strip uses), then
- * chart tiles that pair up only when the pane is wide enough for the grid's
- * two-column `lg` layout. It used to be a fixed 12-column desktop grid, so a
- * phone saw four squeezed tiles per row and then the strip-and-full-width
- * charts it actually loads into.
+ * Responsive skeleton matching the live layout at every width: KPI cells use
+ * the same container-query column counts (2 / 4 / 8 per row) as the strip,
+ * followed by chart tiles that pair into two columns only when the pane is
+ * wide enough for the `lg` layout, avoiding layout shift on narrow viewports.
  */
 const SKELETON_KPI_CELLS = 8
 const SKELETON_CHARTS = ["@3xl/obs:col-span-1", "@3xl/obs:col-span-1", "@3xl/obs:col-span-2"]

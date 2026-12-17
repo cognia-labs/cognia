@@ -1,3 +1,11 @@
+/**
+ * Frontend orchestrator for running project environment setup, action, and
+ * bootstrap scripts on the active desktop or remote execution host.
+ *
+ * Handles secret preflight, setup fingerprint reuse and coalescing, mise tool
+ * planning, port lease acquisition, and cancellation across host routes.
+ */
+
 import {
   runPersonalEgressOperation,
   PersonalEgressDeniedError,
@@ -263,11 +271,11 @@ interface SetupFlight {
 
 /**
  * Setups in flight, keyed by execution Host and normalized directory root
- * (F3, F7). Two setups in the same directory on the same Host — even from
+ *. Two setups in the same directory on the same Host — even from
  * different environment profiles, scopes, or path aliases — serialize rather
  * than racing installers in the same directory. The second request joins only
  * after re-verifying the current mise plan, setup-reuse fingerprint and
- * outputs (F1).
+ * outputs.
  */
 const setupFlights = new Map<string, SetupFlight>()
 
@@ -331,7 +339,7 @@ async function runSetupCoalesced(
       return cancelledResult(false)
     }
     route.assertCurrent()
-    // Re-read mise plan and reuse inputs after waiting (F1): a lockfile or
+    // Re-read mise plan and reuse inputs after waiting: a lockfile or
     // mise edit while the prior flight ran invalidates joining.
     currentMise = await planMiseForRoute(input, route)
     signature = setupSignatureWithMise(input.environment, route.hostKey, currentMise)
@@ -850,7 +858,7 @@ async function finishNativeResult(
     options.reuse &&
     options.signature
   ) {
-    // Re-hash declared inputs after the script finishes (F1): if a lockfile or
+    // Re-hash declared inputs after the script finishes: if a lockfile or
     // manifest changed mid-run, do not stamp a reuse fingerprint for the stale
     // pre-run snapshot.
     const postFingerprint = await computeSetupFingerprint(

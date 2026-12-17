@@ -1,3 +1,10 @@
+/**
+ * Provider balance source resolution, refresh execution, and legacy projection helpers.
+ *
+ * Resolves official, plugin, and sandbox-script balance sources, refreshes them
+ * without persisting ephemeral tokens, and detects low-balance threshold crossings.
+ */
+
 import type {
   ProviderBalanceSnapshot,
   ProviderBalanceSource,
@@ -13,6 +20,7 @@ import type { ProviderLimitsRow, SubscriptionBalanceRow } from "@/types/subscrip
 import { listProviderBalanceSnapshots, recordProviderBalanceSnapshot } from "./store"
 import { runProviderBalanceScript as defaultRunProviderBalanceScript } from "./sandbox"
 
+/** Balance source enriched with ephemeral query or sandbox-script execution details. */
 export interface ResolvedProviderBalanceSource extends ProviderBalanceSource {
   credentialFingerprint: string
   /** Ephemeral query material. It is never written to Dexie or companion projections. */
@@ -32,6 +40,7 @@ interface ResolveBalanceSourceInput {
   enabled?: boolean
 }
 
+/** Resolve a provider credential and endpoint into a balance source matched against registered adapters. */
 export function resolveProviderBalanceSource(
   input: ResolveBalanceSourceInput
 ): ResolvedProviderBalanceSource {
@@ -154,6 +163,7 @@ interface RefreshBalanceDependencies {
   runBalanceScript: typeof defaultRunProviderBalanceScript
 }
 
+/** Refresh enabled balance sources via adapters or sandbox scripts and persist snapshots. */
 export async function refreshProviderBalanceSources(
   sources: ResolvedProviderBalanceSource[],
   dependencies: Partial<RefreshBalanceDependencies> = {}
@@ -270,6 +280,7 @@ export async function refreshProviderBalanceSources(
   )
 }
 
+/** Wrap a user-configured sandbox balance script into a resolved balance source. */
 export function resolveSandboxBalanceSource(
   config: ProviderBalanceScriptSourceConfig
 ): ResolvedProviderBalanceSource {
@@ -285,6 +296,7 @@ export function resolveSandboxBalanceSource(
   }
 }
 
+/** Convert legacy subscription balance and limit rows into normalized balance sources and snapshots. */
 export function projectLegacyProviderBalanceRows(input: {
   providerId: string
   balances: SubscriptionBalanceRow[]
@@ -373,6 +385,7 @@ export function projectLegacyProviderBalanceRows(input: {
   return { sources: [...sources.values()], snapshots }
 }
 
+/** Return true when `current` drops to or below `threshold` from a previously higher or unknown value. */
 export function crossedLowBalanceThreshold(input: {
   previous?: number
   current?: number

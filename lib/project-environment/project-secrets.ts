@@ -1,6 +1,6 @@
 /**
  * Target-Host project secret management, preflight status, and `.env` import
- * helpers (F3, F4, F21).
+ * helpers.
  *
  * Secret values are write-only from this device to the execution Host
  * (`project_environment_secret_set`); list and preflight return metadata and
@@ -30,7 +30,7 @@ export interface ProjectSecretEntry {
   authorizedWorkspaces: string[]
 }
 
-/** Interactive write commands requiring a Host admin lease on remote device planes (F3, F4). */
+/** Interactive write commands requiring a Host admin lease on remote device planes. */
 export const PROJECT_SECRET_LEASE_OPERATIONS = [
   "project_environment_secret_set",
   "project_environment_secret_grant",
@@ -60,7 +60,7 @@ async function callSecretCommand<T>(
 
 /**
  * Request an admin lease covering project-secret writes on a remote Host
- * (F3, F4). Reuses the shared `issueHostAdminLease` flow; local Tauri commands
+ *. Reuses the shared `issueHostAdminLease` flow; local Tauri commands
  * do not need a lease.
  */
 export async function requestProjectSecretsLease(
@@ -73,12 +73,12 @@ export async function requestProjectSecretsLease(
   )
 }
 
-/** Value-free listing of project secrets stored on the target Host (F3). */
+/** Value-free listing of project secrets stored on the target Host. */
 export function listProjectSecrets(route?: EnvironmentHostRoute): Promise<ProjectSecretEntry[]> {
   return callSecretCommand<ProjectSecretEntry[]>("project_environment_secret_list", {}, route)
 }
 
-/** Value-free preflight status and revision check for a workspace (F3, F21). */
+/** Value-free preflight status and revision check for a workspace. */
 export async function preflightProjectSecrets(
   cwd: string,
   refs: readonly string[],
@@ -93,7 +93,7 @@ export async function preflightProjectSecrets(
   return Array.isArray(items) ? items : []
 }
 
-/** Create or rotate a project secret on the target Host and grant `cwd` (F3, F4). */
+/** Create or rotate a project secret on the target Host and grant `cwd`. */
 export function setProjectSecret(
   input: { name: string; value: string; cwd?: string; adminLease?: string },
   route?: EnvironmentHostRoute
@@ -110,7 +110,7 @@ export function setProjectSecret(
   )
 }
 
-/** Authorize `cwd` to use an existing project secret on the target Host (F3, F4). */
+/** Authorize `cwd` to use an existing project secret on the target Host. */
 export function grantProjectSecret(
   input: { name: string; cwd: string; adminLease?: string },
   route?: EnvironmentHostRoute
@@ -126,7 +126,7 @@ export function grantProjectSecret(
   )
 }
 
-/** Delete a project secret from the target Host (F3). */
+/** Delete a project secret from the target Host. */
 export function deleteProjectSecret(
   name: string,
   route?: EnvironmentHostRoute,
@@ -143,7 +143,7 @@ const VALID_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
 const SECRET_NAME_HINT =
   /(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_?KEY|CREDENTIAL|AUTH|DSN|ACCESS_KEY|CLIENT_SECRET)(?:$|_)|(?:DATABASE|REDIS|MONGO|POSTGRES)_URL$/i
 
-/** Heuristic to warn when a plain variable name likely holds a credential (F3). */
+/** Heuristic to warn when a plain variable name likely holds a credential. */
 export function looksLikeSecretVariableName(name: string): boolean {
   const trimmed = name.trim()
   if (!trimmed) return false
@@ -194,7 +194,7 @@ function unquoteDotEnvValue(raw: string): string {
 }
 
 /**
- * Parse a `.env` text snippet for preview-before-import (F3). Classifies each
+ * Parse a `.env` text snippet for preview-before-import. Classifies each
  * entry as secret-like vs plain and reports malformed lines without throwing.
  */
 export function parseDotEnv(text: string): ParsedDotEnv {

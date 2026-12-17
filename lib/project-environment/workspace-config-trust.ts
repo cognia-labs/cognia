@@ -278,7 +278,7 @@ async function fileExists(deps: EvaluateWorkspaceConfigDeps, root: string): Prom
   }
 }
 
-// ── Acceptance profiles (ADR-0188 D15) ─────────────────────────────────────
+// ── Acceptance profiles (ADR-0188) ─────────────────────────────────────
 //
 // The third thing a repository file can ask to run, after its configuration
 // (ADR-0147) and its runtime environment (ADR-0182): the command that proves

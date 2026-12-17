@@ -1,3 +1,10 @@
+/**
+ * Diagnostic target expansion across credentials, endpoints, and models.
+ *
+ * Resolves runtime credentials, catalog pricing, and worst-case cost estimates
+ * for each `(credential, endpoint, model)` combination before a job starts.
+ */
+
 import type { AppSettings } from "@cognia/agent-config-types"
 import { getProviderConfig } from "@cognia/provider-types/provider"
 import type { ProviderDiagnosticCapability } from "@cognia/provider-types"
@@ -10,6 +17,7 @@ import {
 import { PROVIDER_DIAGNOSTIC_EMBEDDING_VALUES, PROVIDER_DIAGNOSTIC_TEXT_PROMPT } from "./benchmark"
 import type { ResolvedProviderDiagnosticTarget } from "./service"
 
+/** Selection axes and settings used to expand a provider into runnable diagnostic targets. */
 export interface ResolveProviderDiagnosticTargetsInput {
   providerId: string
   modelIds: string[]
@@ -55,6 +63,7 @@ function estimatedInputTokens(capability: ProviderDiagnosticCapability): number 
   return Math.ceil(PROVIDER_DIAGNOSTIC_TEXT_PROMPT.length / 4)
 }
 
+/** Expand a provider selection into runnable diagnostic targets with resolved credentials and cost bounds. */
 export async function resolveProviderDiagnosticTargets(
   input: ResolveProviderDiagnosticTargetsInput,
   dependencies: TargetDependencies = {}

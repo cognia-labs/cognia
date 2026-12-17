@@ -13,8 +13,9 @@
 
 export const PERF_NAMESPACE = "workflow-ai:"
 
-// These finite view and dispatch names also have late readers (DevTools,
-// benchmarks). Rotate each timeline in batches even when the HUD is closed.
+// Views, dispatch phases, boot milestones and React boundaries use finite names.
+// The workspace loader can mount on every navigation, even after startup.
+// Rotate their timelines in batches even when the HUD is closed.
 // Live PerformanceObservers keep their own delivery queues.
 const timelineCounts = new Map<string, number>()
 const TIMELINE_BATCH_SIZE = 60
@@ -66,7 +67,12 @@ export function measureRange(name: string, startTime: number, endTime: number): 
   if (!hasPerfApi()) return
   try {
     const fullName = `${PERF_NAMESPACE}${name}`
-    if (name.startsWith("view:") || name.startsWith("chat:dispatch:")) {
+    if (
+      name.startsWith("view:") ||
+      name.startsWith("chat:dispatch:") ||
+      name.startsWith("react:") ||
+      name.startsWith("boot:")
+    ) {
       const count = timelineCounts.get(fullName) ?? 0
       if (count === TIMELINE_BATCH_SIZE) clearMeasuresByName(fullName)
       timelineCounts.set(fullName, count === TIMELINE_BATCH_SIZE ? 1 : count + 1)
@@ -99,13 +105,9 @@ export function clearPerfEntries(): void {
 /**
  * Clear every measure entry sharing `name` off the global User Timing buffer.
  *
- * `<PerfBoundary>` writes one `performance.measure` per React commit, and a
- * `PerformanceObserver` does NOT remove the entries it delivers. Left alone,
- * `performance.getEntriesByType("measure")` therefore grows without bound over
- * a long session (steady heap growth → worsening GC pauses). The renderer
- * collector calls this for the `chat:` measures it owns, right after copying
- * them into its own bounded history, so the timeline stays drained. No-op when
- * the perf API is missing.
+ * A PerformanceObserver does not remove entries on delivery. The renderer
+ * collector drains the chat measures it owns after copying them, while
+ * measureRange rotates names with late readers independently of the collector.
  */
 export function clearMeasuresByName(name: string): void {
   if (!hasPerfApi()) return

@@ -181,6 +181,9 @@ function routeLog(event: TauriLogEvent): void {
   const logLevel = mapLogLevel(event.level)
   const moduleName = parseTarget(event.target)
   const logData: Record<string, unknown> = createLogRuntimeContext({
+    ...(event.data || {}),
+    // Keep native bridge attribution authoritative so a custom `log://log`
+    // payload cannot spoof `origin` and defeat `NativeTransport`'s echo guard.
     runtime: "tauri",
     origin: "tauri",
     source: "tauri",
@@ -188,7 +191,6 @@ function routeLog(event: TauriLogEvent): void {
     tauriTimestamp: event.timestamp,
     tags: ["native", "tauri"],
     ...(event.traceId ? { traceId: event.traceId } : {}),
-    ...(event.data || {}),
   })
 
   // Pass `traceId` via structured `logData` (promoted by CoreLogger) instead of
@@ -219,6 +221,8 @@ function routeLog(event: TauriLogEvent): void {
 
 let isInitialized = false
 let unlistenFn: (() => void | Promise<void>) | null = null
+let initPromise: Promise<void> | null = null
+let initGeneration = 0
 let bridgeStatus: TauriLogBridgeStatus = {
   state: "inactive",
   updatedAt: new Date().toISOString(),
@@ -242,58 +246,78 @@ export async function initTauriLogBridge(): Promise<void> {
     return
   }
   if (isInitialized) return
+  if (initPromise) return initPromise
 
-  try {
-    const { listen } = await import("@tauri-apps/api/event")
+  const generation = ++initGeneration
+  const run = (async () => {
+    try {
+      const { listen } = await import("@tauri-apps/api/event")
+      if (generation !== initGeneration) return
 
-    unlistenFn = await listen<unknown>("log://log", (event) => {
-      const parsed = normalizeEvent(event.payload)
-      if (!parsed) {
+      const handle = await listen<unknown>("log://log", (event) => {
+        if (generation !== initGeneration) return
+        const parsed = normalizeEvent(event.payload)
+        if (!parsed) {
+          return
+        }
+        routeLog(parsed)
+      })
+
+      if (generation !== initGeneration) {
+        safeUnlisten(handle)
         return
       }
-      routeLog(parsed)
-    })
 
-    isInitialized = true
-    setBridgeStatus({
-      state: "active",
-      initializedAt: new Date().toISOString(),
-      lastError: undefined,
-    })
-    updateNativeLoggingReadiness({
-      runtime: "tauri",
-      bridgeState: "active",
-      bridgeLastError: null,
-    })
-    loggers.native.info(
-      "Tauri log bridge initialized",
-      createLogRuntimeContext({
-        runtime: "tauri",
-        origin: "frontend",
-        tags: ["native", "tauri"],
+      unlistenFn = handle
+      isInitialized = true
+      setBridgeStatus({
+        state: "active",
+        initializedAt: new Date().toISOString(),
+        lastError: undefined,
       })
-    )
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    setBridgeStatus({
-      state: "degraded",
-      lastError: message,
-    })
-    updateNativeLoggingReadiness({
-      runtime: "tauri",
-      bridgeState: "degraded",
-      bridgeLastError: message,
-    })
-    loggers.native.error(
-      "Failed to initialize Tauri log bridge",
-      error as Error,
-      createLogRuntimeContext({
+      updateNativeLoggingReadiness({
         runtime: "tauri",
-        origin: "frontend",
-        tags: ["native", "tauri"],
+        bridgeState: "active",
+        bridgeLastError: null,
       })
-    )
-  }
+      loggers.native.info(
+        "Tauri log bridge initialized",
+        createLogRuntimeContext({
+          runtime: "tauri",
+          origin: "frontend",
+          tags: ["native", "tauri"],
+        })
+      )
+    } catch (error) {
+      if (generation !== initGeneration) return
+      const message = error instanceof Error ? error.message : String(error)
+      setBridgeStatus({
+        state: "degraded",
+        lastError: message,
+      })
+      updateNativeLoggingReadiness({
+        runtime: "tauri",
+        bridgeState: "degraded",
+        bridgeLastError: message,
+      })
+      loggers.native.error(
+        "Failed to initialize Tauri log bridge",
+        error as Error,
+        createLogRuntimeContext({
+          runtime: "tauri",
+          origin: "frontend",
+          tags: ["native", "tauri"],
+        })
+      )
+    }
+  })().finally(() => {
+    if (initPromise === run) {
+      initPromise = null
+    }
+  })
+
+  initPromise = run
+  return run
 }
 
 export interface TauriLogBridgeStatus {
@@ -304,6 +328,8 @@ export interface TauriLogBridgeStatus {
 }
 
 export async function cleanupTauriLogBridge(): Promise<void> {
+  initGeneration += 1
+  initPromise = null
   if (unlistenFn) {
     safeUnlisten(unlistenFn)
     unlistenFn = null

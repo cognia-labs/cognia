@@ -1,5 +1,4 @@
 "use client"
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 
 /**
  * Make a terminally failed Host→target dispatch visible.
@@ -22,6 +21,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * would turn a visible failure into a silent one.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { AppendEventInput } from "@/lib/workflow/runtime/event-log"
 import type { NotificationInput } from "@/types/notifications"
 import type { HostDispatchDomain, HostDispatchJobRow } from "@/types/placement/host-dispatch"

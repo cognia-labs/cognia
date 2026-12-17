@@ -267,6 +267,26 @@ describe("createPlatformFetch", () => {
     expect(createProxyFetch).toHaveBeenCalledTimes(1)
     expect(proxied).toHaveBeenCalledTimes(2)
   })
+
+  it("forwards disableRedirects on manual/error redirects, attaches response.url, and rejects 3xx on redirect:'error' on Capacitor", async () => {
+    const request = jest.fn().mockResolvedValue({
+      status: 302,
+      headers: { location: "https://cdn.test/next" },
+      data: "",
+      url: "https://diag.test/start",
+    })
+    getCapacitorHttp.mockReturnValue({ request })
+    const platformFetch = createPlatformFetch({ kind: "capacitor" })
+
+    const manualRes = await platformFetch("https://diag.test/start", { redirect: "manual" })
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ disableRedirects: true }))
+    expect(manualRes.status).toBe(302)
+    expect(manualRes.url).toBe("https://diag.test/start")
+
+    await expect(
+      platformFetch("https://diag.test/start", { redirect: "error" })
+    ).rejects.toBeInstanceOf(TypeError)
+  })
 })
 
 describe("platform fetch operation measurements (F01)", () => {

@@ -20,7 +20,7 @@
  *
  * # Why every call can refuse
  *
- * The whole plane is behind the deployment switch (Q39). With the pool off,
+ * The whole plane is behind the deployment switch. With the pool off,
  * every command answers `sandbox_pool_disabled`, which is not an error to
  * report but the ordinary state of a deployment that never opted in —
  * `isPoolDisabled` exists so callers can take the off path instead of
@@ -340,7 +340,7 @@ export const POOL_DISABLED_CODE = "sandbox_pool_disabled"
  * Whether a rejection is "this deployment has no pool" rather than a failure.
  *
  * Callers on the run path branch on this to take the existing execution path
- * unchanged (Q39) instead of reporting an error a person cannot act on.
+ * unchanged instead of reporting an error a person cannot act on.
  */
 export function isPoolDisabled(error: unknown): boolean {
   return parseInvokeError(error).code === POOL_DISABLED_CODE

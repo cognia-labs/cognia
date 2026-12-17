@@ -1,6 +1,5 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 /**
- * The browser chokepoint of the outbound policy (ADR-0239 phase 2b).
+ * The browser chokepoint of the outbound policy (ADR-0239).
  *
  * What an agent's browser action sends to a site is planned here, in the
  * browser category's mode (`agentPermissions.outboundAuthorizationByCategory.browser`):
@@ -45,6 +44,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * the title names the operation (`POST`, `WS`, `click`), never the URL.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {
   type ActionReviewActorKind,
   type ActionReviewAuthority,

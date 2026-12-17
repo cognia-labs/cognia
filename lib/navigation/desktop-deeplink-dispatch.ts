@@ -154,14 +154,14 @@ export async function dispatchDesktopDeeplink(
       // Unified flow: create/activate a real workspace Project for the
       // deep-linked path (consistent with the File menu / switcher). A link
       // that launched the app arrives before the workspace list hydrated, so
-      // the dedupe waits for it (F42).
+      // the dedupe waits for it.
       if (route.workspacePath) await openPathAsWorkspaceWhenLoaded(route.workspacePath)
       return
     }
     case "open_invite": {
       // The web page's "Open in the app" button reaches the desktop app too.
       // `/invite` keeps a well-formed token for the sign-in gate and refuses
-      // the rest in words (F41).
+      // the rest in words.
       deps.navigate(inviteHref(route.token))
       return
     }

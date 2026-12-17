@@ -1,3 +1,10 @@
+/**
+ * Desktop RPC handlers for remote companion provider diagnostics.
+ *
+ * Authorizes paired devices, enforces desktop budget and model allowlists,
+ * strips raw endpoint URLs from returned samples, and manages remote job lifecycle.
+ */
+
 import type {
   ProviderBalanceSnapshot,
   ProviderBalanceSource,
@@ -157,6 +164,7 @@ function balanceSourceProjection(
   }
 }
 
+/** Return sanitized latest diagnostic jobs, balance snapshots, and balance sources for a paired device. */
 export async function getRemoteProviderDiagnosticsStatus(
   payload: Record<string, unknown>
 ): Promise<unknown> {
@@ -200,6 +208,7 @@ export async function getRemoteProviderDiagnosticsStatus(
   }
 }
 
+/** Return sanitized recent diagnostic samples (without raw endpoint URLs) for a paired device. */
 export async function getRemoteProviderDiagnosticsHistory(
   payload: Record<string, unknown>
 ): Promise<unknown> {
@@ -220,6 +229,7 @@ export async function getRemoteProviderDiagnosticsHistory(
   }
 }
 
+/** Validate policy and cost limits from a paired device and launch a desktop diagnostic job. */
 export async function startRemoteProviderDiagnostics(
   leased: Record<string, unknown>
 ): Promise<{ accepted: true; jobId: string }> {
@@ -357,6 +367,7 @@ export async function startRemoteProviderDiagnostics(
   return { accepted: true, jobId }
 }
 
+/** Cancel a running remote diagnostic job if it was initiated by the requesting paired device. */
 export async function cancelRemoteProviderDiagnostics(
   leased: Record<string, unknown>
 ): Promise<{ cancelled: boolean }> {

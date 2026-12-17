@@ -195,6 +195,24 @@ describe("startVideoJob", () => {
     expect(t.startVideo).not.toHaveBeenCalled()
   })
 
+  it("sends only the checked options when the caller edits them during an async load", async () => {
+    const t = setup()
+    const providerOptions = { replicate: { negative_prompt: "noise" } }
+    const pending = t.engine.start({
+      prompt: "Animate this",
+      origin,
+      providerOptions,
+      startFrame: { kind: "media", ref: "cognia-media:abc" },
+    })
+    providerOptions.replicate.negative_prompt = "alice@example.com"
+    await expect(pending).resolves.toMatchObject({ ok: true })
+    expect(t.startVideo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerOptions: { replicate: { negative_prompt: "noise" } },
+      })
+    )
+  })
+
   it("screens vendor options and refuses ones that would replace the prompt", async () => {
     const t = setup()
     await expect(

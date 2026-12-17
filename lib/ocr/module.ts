@@ -2,7 +2,7 @@ import { defineHostModule } from "@/lib/modules/define"
 
 // OCR (ADR-0024): reading text out of images and PDFs with built-in, native
 // and plugin-contributed providers. It provides the `ocr` port
-// (`types/modules/ports/ocr.ts`, ADR-0250 §14 M3, after `speech`): the
+// (`types/modules/ports/ocr.ts`, ADR-0250, after `speech`): the
 // agent's screen tools, connectors, captures, twin ingest, attachments,
 // workflows, Discover and the plugin API ask for the port instead of
 // importing `lib/ocr/`; the composer uses the module's `useOcr` hook. The

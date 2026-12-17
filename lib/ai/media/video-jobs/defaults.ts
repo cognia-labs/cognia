@@ -11,7 +11,7 @@
 import type { VideoGenerationSettings } from "@cognia/agent-config-types"
 
 import type { ProviderSettingsSnapshot } from "@/lib/ai/provider-consumption"
-import { resolveVideoProvider } from "../provider-generation"
+import { resolveVideoProvider } from "../provider-resolution"
 import {
   VIDEO_GENERATION_PROVIDER_IDS,
   getVideoModelOptionSupport,

@@ -97,14 +97,14 @@ export function hasWebCompanionTarget(): boolean {
  * Single source of truth for whether this surface runs a Host outbound queue
  * consumer (`CompanionOutboundRunnerProvider`). Shared with `/share-target` so
  * standalone Android and standalone installed PWAs persist shared text locally
- * instead of enqueuing into a Host queue with no consumer (P01).
+ * instead of enqueuing into a Host queue with no consumer.
  */
 export function isHostOutboundQueueEnabled(input: {
   platform: string
   mobileRuntimeMode?: "paired" | "standalone"
   runtimeTargetKind?: string | null
   hasWebTarget: boolean
-  /** On Web, true only when a concrete non-placeholder Host target is active (P01). */
+  /** On Web, true only when a concrete non-placeholder Host target is active. */
   hasActiveHostTarget?: boolean
 }): boolean {
   const mobilePaired =

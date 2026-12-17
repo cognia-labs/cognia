@@ -1,8 +1,8 @@
-import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 /**
  * Plugin Store - Zustand store for managing plugin state
  */
 
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistCoalescedLocalStorage } from "@/stores/persist-storage"

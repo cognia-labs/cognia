@@ -1,4 +1,3 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 /**
  * The tool-call chokepoint of the outbound policy (ADR-0239).
  *
@@ -38,6 +37,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * asking again.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { ExplicitToolAllowedEvent, PendingOutboundReview } from "@cognia/agent-config-types"
 import {
   ACTION_REVIEW_CONTRACT_VERSION,
@@ -154,7 +154,7 @@ export interface OutboundToolPlannerOptions {
   github?: GithubCallContext
 }
 
-/** What a GitHub write's targets depend on outside the call (ADR-0239 phase 2). */
+/** What a GitHub write's targets depend on outside the call (ADR-0239). */
 export interface GithubCallContext {
   /** The web host of an integration account (`githubWebHost`), or undefined. */
   accountHost?: (pluginId: string, accountId: string) => Promise<string | undefined>

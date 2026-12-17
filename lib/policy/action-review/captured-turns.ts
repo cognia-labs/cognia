@@ -1,5 +1,5 @@
 /**
- * The turns a runner drives right now, per chat session (ADR-0239 phase 2b).
+ * The turns a runner drives right now, per chat session (ADR-0239).
  *
  * A turn `run-and-capture` drives (a scheduled task, a Bot, an IM reply, a
  * plugin's agent turn) plans its outbound calls with its own options

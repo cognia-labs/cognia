@@ -1,3 +1,10 @@
+/**
+ * Paid text-generation and embedding diagnostic benchmarks.
+ *
+ * Runs standardized, PII-gated prompts against resolved models to measure TTFT,
+ * throughput, token usage, and estimated cost.
+ */
+
 import type { EmbeddingModel, LanguageModel } from "ai"
 import { embedMany, streamText } from "ai"
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -8,10 +15,14 @@ import { createTextStreamTerminal, TextStreamFinishError } from "@/lib/ai/text-s
 import { failureForStatus } from "./probe"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 
+/** Version identifier for the standardized text diagnostic prompt. */
 export const PROVIDER_DIAGNOSTIC_TEXT_PROMPT_VERSION = "provider-diagnostics-text-v1"
+/** Minimal deterministic prompt sent during text-generation latency and throughput benchmarks. */
 export const PROVIDER_DIAGNOSTIC_TEXT_PROMPT =
   "Reply with exactly the single uppercase word PONG and no other text."
+/** Version identifier for the standardized embedding diagnostic batch. */
 export const PROVIDER_DIAGNOSTIC_EMBEDDING_PROMPT_VERSION = "provider-diagnostics-embedding-v1"
+/** Fixed eight-item input batch sent during embedding throughput benchmarks. */
 export const PROVIDER_DIAGNOSTIC_EMBEDDING_VALUES = [
   "provider diagnostic alpha",
   "provider diagnostic bravo",
@@ -23,12 +34,14 @@ export const PROVIDER_DIAGNOSTIC_EMBEDDING_VALUES = [
   "provider diagnostic hotel",
 ] as const
 
+/** Unit pricing rates used to estimate benchmark cost in USD. */
 export interface ProviderDiagnosticPrice {
   inputPerMillionUsd: number
   outputPerMillionUsd: number
   version: string
 }
 
+/** Input options for executing a single text-generation diagnostic benchmark. */
 export interface ProviderTextBenchmarkInput {
   deployment: { providerId: string; modelId: string }
   model?: LanguageModel
@@ -75,12 +88,14 @@ interface EmbeddingBenchmarkDependencies {
   piiGate?: (text: string) => boolean
 }
 
+/** Input options for executing a single embedding batch diagnostic benchmark. */
 export interface ProviderEmbeddingBenchmarkInput {
   model?: EmbeddingModel
   signal?: AbortSignal
   price?: Pick<ProviderDiagnosticPrice, "inputPerMillionUsd" | "version">
 }
 
+/** Measured metrics and optional failure returned by an embedding diagnostic benchmark. */
 export interface ProviderEmbeddingBenchmarkResult {
   promptVersion: typeof PROVIDER_DIAGNOSTIC_EMBEDDING_PROMPT_VERSION
   pricingVersion?: string
@@ -88,6 +103,7 @@ export interface ProviderEmbeddingBenchmarkResult {
   failure?: ProviderDiagnosticFailure
 }
 
+/** Measured metrics and optional failure returned by a text-generation diagnostic benchmark. */
 export interface ProviderTextBenchmarkResult {
   promptVersion: typeof PROVIDER_DIAGNOSTIC_TEXT_PROMPT_VERSION
   pricingVersion?: string
@@ -103,6 +119,7 @@ function estimateTokens(text: string): number {
   return text.length === 0 ? 0 : Math.max(1, Math.ceil(text.length / 4))
 }
 
+/** Execute a ledgered streaming text benchmark and compute latency, throughput, and cost metrics. */
 export async function runProviderTextBenchmark(
   input: ProviderTextBenchmarkInput,
   dependencies: BenchmarkDependencies = {}
@@ -251,6 +268,7 @@ export async function runProviderTextBenchmark(
   }
 }
 
+/** Execute an embedding batch benchmark, validate returned vectors, and compute throughput and cost metrics. */
 export async function runProviderEmbeddingBenchmark(
   input: ProviderEmbeddingBenchmarkInput,
   dependencies: EmbeddingBenchmarkDependencies = {}

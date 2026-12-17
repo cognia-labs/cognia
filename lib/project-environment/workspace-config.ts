@@ -1,3 +1,10 @@
+/**
+ * Parser, validator, and resolver for `.cognia/workspace.json` repository configs.
+ *
+ * Loads JSONC workspace manifests, merges repository declarations with device-local
+ * project environment overrides, and resolves capabilities, roots, and acceptance profiles.
+ */
+
 import {
   getNodeValue,
   parseTree,
@@ -362,10 +369,10 @@ export async function readWorkspaceConfig(
   }
 }
 
-// ── Acceptance profiles (ADR-0188 D15) ─────────────────────────────────────
+// ── Acceptance profiles (ADR-0188) ─────────────────────────────────────
 //
 // Router + Fusion's delegate mode accepts a worker's patch only on a tool
-// report, never on the worker's claim (DEL-01). The command that produces the
+// report, never on the worker's claim. The command that produces the
 // report is declared by the repository, in this same file:
 //
 //   "acceptanceProfiles": {

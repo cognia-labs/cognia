@@ -1,9 +1,9 @@
 /**
  * Best-effort builders for the memory runtime's vector/embedding dependencies.
  *
- * Reuse: the embedding + vector-store backend is the retrieval settings' one
- * (`tryBuildRetrievalVectorDeps`, ADR-0115 §12.2): one embedding model and one
- * vector backend for every retrieval domain, memory included. The Dexie
+ * Reuse: the embedding + vector-store backend comes from the shared retrieval
+ * settings (`tryBuildRetrievalVectorDeps`), giving every retrieval domain—memory
+ * included—one embedding model and one vector backend (ADR-0115). The Dexie
  * candidate/procedural/touch functions come from `lib/db/memories`.
  *
  * Privacy gate (applied once in `resolveMemoryBackend`): embeddings are only
@@ -58,7 +58,7 @@ export async function filterPersonalMemories(
 }
 
 /**
- * Filter memories for a Host-stamped paired audience (`ADR-0243` phase 2B-2).
+ * Filter memories for a Host-stamped paired audience (ADR-0243).
  *
  * `"owner"` keeps owner-attributed rows while withholding foreign-person marks;
  * `"member"` (and any unknown role) has no personal reader, so personal-marked
@@ -159,7 +159,7 @@ export interface PersonalMemoryContextDeps extends ApplyMemoryContextDeps {
   markInjectedMemories?: (ids: readonly string[]) => Promise<void>
 }
 
-/** Carry the consuming Host identity through each candidate leg, ahead of model reranking. */
+/** Carry the consuming Host identity through each candidate source ahead of model reranking. */
 export function withPersonalMemoryVisibility(
   deps: ApplyMemoryContextDeps,
   sessionId?: string,
@@ -220,7 +220,7 @@ export function withPersonalMemoryVisibility(
   }
 }
 
-/** The vector leg a turn already built (`tryBuildRetrievalVectorDeps`). */
+/** The vector search path a turn already built (`tryBuildRetrievalVectorDeps`). */
 type PrebuiltVectorDeps = RetrievalVectorDeps
 
 interface MemoryBackend {
@@ -257,7 +257,7 @@ export type MemoryRetrievalMode =
  * settings probe can never disagree about why recall degraded.
  *
  * `prebuiltVectorDeps`: when the caller already built the retrieval vector
- * leg this turn, pass it to skip a second build (a Dexie read + vector-client
+ * search path this turn, pass it to skip a second build (a Dexie read + vector-client
  * construction). Falls back to building it when omitted.
  */
 async function resolveMemoryBackendOutcome(
@@ -297,7 +297,7 @@ async function resolveMemoryBackend(
  *
  * Does no network I/O — `tryBuildRetrievalVectorDeps` reads settings and
  * constructs a client object, and the capability check is a `typeof` test.
- * Never throws; a failure to even build the vector leg reads as `no_backend`.
+ * Never throws; a failure to build the vector search path reads as `no_backend`.
  */
 export async function describeMemoryRetrievalMode(
   config: MemoryConfig
@@ -312,7 +312,7 @@ export async function describeMemoryRetrievalMode(
 }
 
 /**
- * Memory recall's reranker: the retrieval settings' shared rerank pass (D34),
+ * Memory recall's reranker: the retrieval settings' shared rerank pass,
  * the same model and prompt every retrieval domain uses, over the top of
  * memory's own ranking. `undefined` while reranking is off. The pass never
  * throws: a model failure, a timeout or a query or memory the PII gate
@@ -341,7 +341,7 @@ export async function tryBuildMemoryDeps(
   // local dependency layer must not make a chat-level opt-in impossible.
   if (!config.enabled || config.temporary) return undefined
 
-  // Recall reranks only when the retrieval settings turn reranking on (D34).
+  // Recall reranks only when the retrieval settings enable reranking.
   const reranker = await buildMemoryReranker()
   const deps: ApplyMemoryContextDeps = {
     loadCandidates: (reader) => listActiveForReader(reader),

@@ -17,16 +17,23 @@
 
 import { useEffect } from "react"
 import { useFormatter, useTranslations } from "next-intl"
+import { SendIcon } from "lucide-react"
 
 import {
   AlertDialog,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionPill,
+} from "@/components/shared/decision-dialog-shell"
 import { useOutboundAskStore, type OutboundAskEntry } from "@/stores/outbound/outbound-ask-store"
 
 const POSSIBLE_ACTIONS = ["click", "double_click", "drag", "select"] as const
@@ -56,21 +63,46 @@ function Question({ entry, waiting }: { entry: OutboundAskEntry; waiting: number
   const answer = useOutboundAskStore((s) => s.answer)
   const text = useQuestionText(entry)
   return (
-    <AlertDialogContent data-testid="outbound-ask-dialog">
-      <AlertDialogHeader>
-        <AlertDialogTitle>{t("title")}</AlertDialogTitle>
-        <AlertDialogDescription>{text}</AlertDialogDescription>
-      </AlertDialogHeader>
-      <div className="space-y-1 text-xs text-muted-foreground">
-        <p>{entry.asker === "external-bridge" ? t("askerBridge") : t("askerChat")}</p>
-        <p>{entry.forRequestOffered ? t("fenceNote") : t("fenceNoteOnce")}</p>
-        <p>{t("expires", { time: format.dateTime(entry.expiresAt, { timeStyle: "short" }) })}</p>
-        {waiting > 0 ? (
-          <p data-testid="outbound-ask-waiting">{t("pending", { count: waiting })}</p>
-        ) : null}
-      </div>
-      <AlertDialogFooter>
-        <Button variant="outline" onClick={() => answer(entry.id, "refuse")}>
+    <AlertDialogContent className={DECISION_DIALOG_CONTENT_CLASS} data-testid="outbound-ask-dialog">
+      <DecisionDialogHeader
+        tone="warning"
+        icon={<SendIcon />}
+        badge={
+          <DecisionPill>
+            {t("expires", { time: format.dateTime(entry.expiresAt, { timeStyle: "short" }) })}
+          </DecisionPill>
+        }
+        meta={
+          <>
+            <DecisionPill>
+              {entry.asker === "external-bridge" ? t("askerBridge") : t("askerChat")}
+            </DecisionPill>
+            {waiting > 0 ? (
+              <DecisionPill tone="warning" data-testid="outbound-ask-waiting">
+                {t("pending", { count: waiting })}
+              </DecisionPill>
+            ) : null}
+          </>
+        }
+      >
+        <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+          {t("title")}
+        </AlertDialogTitle>
+        <AlertDialogDescription className="text-[12.5px] leading-relaxed">
+          {text}
+        </AlertDialogDescription>
+      </DecisionDialogHeader>
+      <DecisionDialogBody>
+        <DecisionCallout tone="warning">
+          {entry.forRequestOffered ? t("fenceNote") : t("fenceNoteOnce")}
+        </DecisionCallout>
+      </DecisionDialogBody>
+      <DecisionDialogFooter>
+        <Button
+          variant="outline"
+          className="text-destructive hover:text-destructive"
+          onClick={() => answer(entry.id, "refuse")}
+        >
           {t("refuse")}
         </Button>
         {entry.forRequestOffered ? (
@@ -79,7 +111,7 @@ function Question({ entry, waiting }: { entry: OutboundAskEntry; waiting: number
           </Button>
         ) : null}
         <Button onClick={() => answer(entry.id, "once")}>{t("allowOnce")}</Button>
-      </AlertDialogFooter>
+      </DecisionDialogFooter>
     </AlertDialogContent>
   )
 }

@@ -94,7 +94,7 @@ export function readOutboundAuthorizationMode(
 }
 
 /**
- * Risk-stratified messaging authorization mode (F2):
+ * Risk-stratified messaging authorization mode:
  * - Explicit `outboundAuthorization: "enforce"` enforces all messaging checks.
  * - Explicit non-enforce values (e.g. `"shadow"`, `"on"`, `"off"`) preserve
  *   observe-only behavior for accounts that explicitly chose it.

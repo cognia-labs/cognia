@@ -87,7 +87,7 @@ export async function spawnExternalAgent(config: ExternalAgentSpawnConfig): Prom
   // The run's runtime-environment placement, if one was resolved for this
   // agent id. `withSpawnPlacement` returns the same arguments object when
   // there is none, so a deployment without runtime environments sends exactly
-  // the payload it always did (ADR-0182 Q39). An installed host owns placement
+  // the payload it always did (ADR-0182). An installed host owns placement
   // for the processes it starts.
   const installed = getInstalledExternalAgentHost()
   if (installed) return installed.process.invoke<string>("spawn_external_agent", { config })

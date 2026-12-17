@@ -1,3 +1,10 @@
+/**
+ * Bidirectional converter between Cognia plugin bundles and external agent
+ * plugin ecosystems.
+ *
+ * Detects source bundle formats, translates agents, skills, hooks, and MCP
+ * presets, and reports conversion fidelity and compatibility issues.
+ */
 import { parseMarkdownAgent, serializeMarkdownAgent } from "@/lib/agents/markdown-agents"
 import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
 import { serializeSkill } from "@/lib/skills/markdown-io"

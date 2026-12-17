@@ -1,5 +1,5 @@
 /**
- * The record of a GitHub write a person made by hand (ADR-0239 phase 2).
+ * The record of a GitHub write a person made by hand (ADR-0239).
  *
  * A button whose label says what it writes (publish this stack, merge these
  * pull requests, open the pull request) is the person's own authorization, so

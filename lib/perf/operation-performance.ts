@@ -454,7 +454,7 @@ export class OperationPerformanceRecorder {
     if (this.active.size >= MAX_ACTIVE_OPERATIONS) {
       // Detailed latency tracking is full; record the drop reason and still
       // return a lightweight counter-only finish hook so errors/completions
-      // under congestion are never silently erased (F09).
+      // under congestion are never silently erased.
       const groupIndex = OPERATION_GROUPS.indexOf(group)
       this.interval[groupIndex].droppedActiveCap += 1
       this.groupDroppedActiveCap[group] += 1

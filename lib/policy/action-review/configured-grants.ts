@@ -13,7 +13,7 @@
  *   a handler Bot's own plugin code is covered while its run is live
  *   ({@link beginBotOutboundRun}). It may hold repositories.
  *
- * GitHub writes (ADR-0239 phase 2) have four more, each a repository grant a
+ * GitHub writes (ADR-0239) have four more, each a repository grant a
  * person already wrote somewhere else, or wrote for this:
  *
  * - An integration account's `outboundRecipients` (`integration-account:<id>`):
@@ -26,7 +26,7 @@
  *   turning stacked delivery on (`team-delivery:<teamId>`,
  *   {@link teamDeliveryGrants}).
  *
- * Browser submissions (ADR-0239 phase 2b) have one more, besides a Bot
+ * Browser submissions (ADR-0239) have one more, besides a Bot
  * installation's list, which may hold sites: the global site list in Settings
  * → Security (`agentPermissions.outboundSites`, `browser-sites`,
  * {@link configuredSiteGrants}), which covers every submission to a listed
@@ -173,7 +173,7 @@ export async function configuredPolicyGrants(
   return lists
 }
 
-// ── GitHub repositories (ADR-0239 phase 2) ─────────────────────────────────
+// ── GitHub repositories (ADR-0239) ─────────────────────────────────
 
 /** What a GitHub write goes through, for the lists that could grant it. */
 export interface GithubGrantContext {
@@ -390,7 +390,7 @@ export function teamDeliveryGrants(
   return fingerprints.length > 0 ? [{ policyRef: `team-delivery:${team.id}`, fingerprints }] : []
 }
 
-// ── Browser sites (ADR-0239 phase 2b) ──────────────────────────────────────
+// ── Browser sites (ADR-0239) ──────────────────────────────────────
 
 /** The ref the global site list grants under. */
 export const BROWSER_SITES_POLICY_REF = "browser-sites"

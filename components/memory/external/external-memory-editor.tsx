@@ -39,7 +39,7 @@ export interface ExternalMemoryEditorProps {
 
 /**
  * View / guarded-edit dialog for one external agent-memory file. Read-only by
- * default; "编辑" unlocks editing only for editable files, and saving requires an
+ * default; "Edit" unlocks editing only for editable files, and saving requires an
  * explicit confirmation that warns a `.bak` backup is written before overwrite.
  */
 export function ExternalMemoryEditor({

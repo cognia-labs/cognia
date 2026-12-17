@@ -1,3 +1,11 @@
+/**
+ * Background worker (`drainMemoryJobs`) that claims and executes queued memory
+ * extraction, consolidation, and claim-recheck jobs.
+ *
+ * Maintains lease heartbeats with fencing epochs, enforces PII redaction and
+ * untrusted-context contamination policies, and records audit events and job
+ * outcomes.
+ */
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { getSettings } from "@/lib/db/settings"
 import { getSession } from "@/lib/db/sessions"
@@ -48,16 +56,20 @@ import { hasNoLeakingPii } from "@cognia/redact"
 import { MemoryExtractionError } from "@cognia/memory/extract/extractor"
 
 export interface MemoryJobWorkerDeps {
+  /** Atomically claims the next runnable memory job for `workerId`, or returns `undefined` if the queue is empty. */
   claimNext: (workerId: string) => Promise<MemoryJob | undefined>
+  /** Marks a claimed job completed with its final outcome, guarded by `workerId` and `fencingEpoch`. */
   finish: (
     id: string,
     outcome: MemoryJobProcessOutcome,
     workerId: string,
     fencingEpoch?: number
   ) => Promise<unknown>
+  /** Records a retryable or terminal failure code for a claimed job, guarded by `workerId` and `fencingEpoch`. */
   fail: (id: string, code: string, workerId: string, fencingEpoch?: number) => Promise<unknown>
   /** Restore a running job to `queued` without consuming an attempt (e.g. paused backfill). */
   requeue?: (id: string, workerId: string, fencingEpoch?: number) => Promise<unknown>
+  /** Executes the claimed job's extraction, consolidation, or recheck work and returns its outcome. */
   process: (job: MemoryJob) => Promise<MemoryJobProcessOutcome>
   /** Keeps the lease alive while `process` runs. Returns its own stopper. */
   heartbeat?: (

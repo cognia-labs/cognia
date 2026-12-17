@@ -162,6 +162,28 @@ describe("load", () => {
     expect(useProjectStore.getState().projects).toEqual([fallback])
   })
 
+  it("recovers the saved workspace when a database reopen interrupts startup", async () => {
+    const project = projectFixture({ id: "saved" })
+    getAllProjects
+      .mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "DatabaseClosedError" }))
+      .mockResolvedValueOnce([project])
+    loadActiveProjectId.mockResolvedValue(project.id)
+    await useProjectStore.getState().load()
+    expect(useProjectStore.getState().activeProjectId).toBe(project.id)
+    expect(ensureDefaultProject).not.toHaveBeenCalled()
+  })
+
+  it("can retry a failed workspace hydration without resetting the account", async () => {
+    const project = projectFixture({ id: "saved" })
+    getAllProjects.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce([project])
+    loadActiveProjectId.mockResolvedValue(project.id)
+    await useProjectStore.getState().load()
+    expect(useProjectStore.getState().loadFailed).toBe(true)
+    await useProjectStore.getState().load()
+    expect(useProjectStore.getState().activeProjectId).toBe(project.id)
+    expect(useProjectStore.getState().loadFailed).toBe(false)
+  })
+
   it("falls back to an in-memory loaded store when persistence is unavailable", async () => {
     getAllProjects.mockRejectedValueOnce(new Error("indexeddb unavailable"))
 
@@ -1100,6 +1122,27 @@ it("preserves valid derived metadata when a knowledge edit leaves source text un
 })
 
 describe("Host scoped project hydration", () => {
+  it("drops the previous Host selection while the new Host waits for a retry", async () => {
+    setActiveRuntimeTargetContext("acct_local", "host-a")
+    getAllProjects.mockResolvedValue([projectFixture({ id: "only-a" })])
+    loadActiveProjectId.mockResolvedValue("only-a")
+    await useProjectStore.getState().load()
+    setActiveRuntimeTargetContext("acct_local", "host-b")
+    getAllProjects
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce([projectFixture({ id: "only-b" })])
+    loadActiveProjectId.mockResolvedValue("only-b")
+    await useProjectStore.getState().load()
+    expect(useProjectStore.getState()).toMatchObject({
+      projects: [],
+      activeProjectId: null,
+      loadFailed: true,
+    })
+    await useProjectStore.getState().load()
+    expect(useProjectStore.getState().activeProjectId).toBe("only-b")
+    expect(persistActiveProjectId).not.toHaveBeenCalled()
+  })
+
   it("replaces old Host projects while preserving a selection present on the new Host", async () => {
     setActiveRuntimeTargetContext("acct_local", "host-a")
     getAllProjects.mockResolvedValue([

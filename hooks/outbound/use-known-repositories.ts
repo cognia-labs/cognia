@@ -2,7 +2,7 @@
 
 /**
  * The GitHub repositories this device knows, for picking recipients
- * (ADR-0239 phase 2).
+ * (ADR-0239).
  *
  * A repository list is typed as `owner/repo`, which is easy to get wrong, so
  * the picker offers the repositories this device already works with: the

@@ -16,6 +16,8 @@
  */
 
 import type { Project } from "@/types"
+import { loggers } from "@cognia/logging"
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import { hashKnowledgeFile, ingestKnowledgeFile } from "./ingest/ingest-file"
 import { buildRetrievalIngestDeps, ingestStoreOf } from "@/lib/retrieval/ingest/deps"
 import { deleteProjectChunksByFile, listProjectChunksByFile } from "@/lib/db/project-chunks"
@@ -128,27 +130,69 @@ export function createProjectKnowledgeIngestController(): ProjectKnowledgeIngest
       snapshot = diff.next
       for (const { projectId, fileId } of diff.toIngest) {
         const file = fileById(projects, projectId, fileId)
-        if (file) await enqueue(() => ingest(projectId, file, true).catch(() => undefined))
+        if (file) {
+          await enqueue(async () => {
+            try {
+              await ingest(projectId, file, true)
+            } catch (err) {
+              // Keep failed files out of the snapshot so the next reconcile retries them.
+              snapshot.get(projectId)?.delete(fileId)
+              loggers.store.warn("project-knowledge: reconcile ingest failed", {
+                projectId,
+                fileId,
+                error: formatErrorValue(err),
+              })
+            }
+          })
+        }
       }
       for (const { projectId, fileId } of diff.toRemove) {
-        await enqueue(() => removeFile(projectId, fileId).catch(() => undefined))
+        await enqueue(async () => {
+          try {
+            await removeFile(projectId, fileId)
+          } catch (err) {
+            loggers.store.warn("project-knowledge: reconcile remove failed", {
+              projectId,
+              fileId,
+              error: formatErrorValue(err),
+            })
+          }
+        })
       }
     },
     reindexProject: async (project) => {
+      const nextHashes = new Map<string, string>()
       for (const file of project.knowledgeBase ?? []) {
-        await enqueue(() => ingest(project.id, file, false).catch(() => undefined))
+        await enqueue(async () => {
+          try {
+            await ingest(project.id, file, false)
+            nextHashes.set(file.id, hashKnowledgeFile(file))
+          } catch (err) {
+            loggers.store.warn("project-knowledge: project reindex failed", {
+              projectId: project.id,
+              fileId: file.id,
+              error: formatErrorValue(err),
+            })
+          }
+        })
       }
-      // Refresh the snapshot so the next reconcile doesn't re-ingest.
-      snapshot.set(
-        project.id,
-        new Map((project.knowledgeBase ?? []).map((f) => [f.id, hashKnowledgeFile(f)]))
-      )
+      snapshot.set(project.id, nextHashes)
     },
     reindexFile: async (projectId, file) => {
-      await enqueue(() => ingest(projectId, file, false).catch(() => undefined))
-      const files = snapshot.get(projectId) ?? new Map<string, string>()
-      files.set(file.id, hashKnowledgeFile(file))
-      snapshot.set(projectId, files)
+      await enqueue(async () => {
+        try {
+          await ingest(projectId, file, false)
+          const files = snapshot.get(projectId) ?? new Map<string, string>()
+          files.set(file.id, hashKnowledgeFile(file))
+          snapshot.set(projectId, files)
+        } catch (err) {
+          loggers.store.warn("project-knowledge: file reindex failed", {
+            projectId,
+            fileId: file.id,
+            error: formatErrorValue(err),
+          })
+        }
+      })
     },
   }
 }

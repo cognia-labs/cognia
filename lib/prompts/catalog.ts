@@ -12,7 +12,7 @@
  * enabled plugins register (`plugin-prompts.ts`) are merged into the lookups.
  *
  * A feature module's prompts are not imported here: its manifest contributes
- * them (`prompts`, ADR-0250 §14 M3) and they arrive through the generated
+ * them (`prompts`, ADR-0250) and they arrive through the generated
  * registry `lib/modules/generated/prompts.ts`, lazily. `loadPromptCatalog()`
  * loads them; the lookups list them once it has resolved, so every entry
  * point that reads the catalog awaits it first.

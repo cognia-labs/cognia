@@ -94,7 +94,7 @@ export const RISK_EXTERNAL_SEND_TOOL_IDS: ReadonlySet<string> = new Set([
   "graph_batch",
   "share_drive_item",
   "create_drive_item_share_link",
-  // Built-in Lark Calendar & Task outbound/delegation writes (F24).
+  // Built-in Lark Calendar & Task outbound/delegation writes.
   "lark_calendar_create_event",
   "lark_calendar_update_event",
   "lark_calendar_rsvp",
@@ -194,7 +194,7 @@ export function isOutboundToolId(id: string): boolean {
 
 /**
  * Shell tools by registered name: a call runs a command line, which may hold
- * a `gh` write (ADR-0239 phase 2, `lib/policy/action-review/gh-targets.ts`).
+ * a `gh` write (ADR-0239, `lib/policy/action-review/gh-targets.ts`).
  */
 export const SHELL_TOOL_IDS: ReadonlySet<string> = new Set([
   "bash",
@@ -204,7 +204,7 @@ export const SHELL_TOOL_IDS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * True when a call might write to GitHub (ADR-0239 phase 2): an integration
+ * True when a call might write to GitHub (ADR-0239): an integration
  * action (`integration__<plugin>__<integration>__<action>`), or a shell tool
  * whose arguments mention `gh` (without `input`, any shell tool). Cheap, for
  * hot paths deciding whether to load the outbound planner at all; the planner

@@ -22,7 +22,7 @@ jest.mock("@/lib/db/settings", () => ({
 }))
 
 const resolveFeatureProvider = jest.fn()
-jest.mock("@/lib/ai/provider-consumption", () => ({
+jest.mock("@/lib/ai/provider-resolution", () => ({
   createProviderSettingsSnapshot: (x: unknown) => x,
   resolveFeatureProvider: (...args: unknown[]) => resolveFeatureProvider(...args),
 }))

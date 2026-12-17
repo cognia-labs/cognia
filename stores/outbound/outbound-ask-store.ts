@@ -1,5 +1,5 @@
 /**
- * The host's outbound ask dialog queue (ADR-0239 phase 2b).
+ * The host's outbound ask dialog queue (ADR-0239).
  *
  * Something an agent is about to send that a person at this computer must
  * decide (a browser submission to a site nothing authorized) waits here

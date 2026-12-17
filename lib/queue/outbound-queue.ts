@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile outbound queue runner (Wave 2.1).
+ * Mobile outbound queue runner.
  *
  * Drains the `mobileOutboundQueue` Dexie table by:
  *   1. Pulling the next ready row (`claimNext`) and flipping it to "sending".
@@ -602,7 +602,7 @@ async function resyncHostState(): Promise<void> {
 }
 
 /**
- * Unwrap a long-running operation document (ADR-0175 B3) a HostState submit
+ * Unwrap a long-running operation document (ADR-0175) a HostState submit
  * can be answered with: the Host replies 202 with the operation when the same
  * idempotency key is already executing. A finished operation carries the
  * submit response or the Host's problem; an unfinished one carries neither.

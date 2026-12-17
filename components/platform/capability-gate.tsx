@@ -40,7 +40,7 @@ export interface CapabilityGateProps {
 }
 
 /**
- * Declarative capability degradation for UI surfaces (ADR-0059 F5).
+ * Declarative capability degradation for UI surfaces (ADR-0059).
  *
  * Replaces ad-hoc `isTauri() && ...` branches with the capability vocabulary,
  * so a cloud companion (browser paired to a headless cognia-server) degrades

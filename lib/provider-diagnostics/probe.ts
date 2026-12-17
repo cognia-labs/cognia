@@ -1,7 +1,15 @@
+/**
+ * Free HTTP and Bedrock reachability probes for provider endpoints.
+ *
+ * Maps protocol-specific discovery endpoints, retries transient failures with
+ * exponential backoff, and normalizes HTTP and transport errors into diagnostic failures.
+ */
+
 import type { ProviderDiagnosticFailure, ProviderProbeResult } from "@cognia/provider-types"
 
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 
+/** Connection, protocol, and credential inputs for running a free provider probe. */
 export interface ProviderProbeInput {
   providerId: string
   protocol: string
@@ -133,6 +141,7 @@ export function failureForStatus(status: number): ProviderDiagnosticFailure {
   }
 }
 
+/** Classify a thrown fetch or abort error into a retryable timeout or network diagnostic failure. */
 export function transportFailure(error: unknown): ProviderDiagnosticFailure {
   const message = error instanceof Error ? error.message : String(error)
   return {
@@ -175,6 +184,7 @@ async function defaultDiscoverBedrock(
   )
 }
 
+/** Probe a provider endpoint up to three times to verify reachability, authentication, and model listing. */
 export async function runProviderProbe(
   input: ProviderProbeInput,
   dependencies: ProbeDependencies = {}

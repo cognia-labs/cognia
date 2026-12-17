@@ -434,6 +434,7 @@ export class WebVitalsStore {
   private pausedRanges: Array<{ start: number; end: number }> = []
   private hasBeenEnabledBefore = false
   private preEnableSoftNavIds = new Set<string>()
+  private requireSoftNavigationTime = false
   private lastObservedCls = new Map<string, number>()
   private clsBaseline = new Map<string, number>()
 
@@ -451,8 +452,9 @@ export class WebVitalsStore {
   connect = (): (() => void) => {
     this.connections++
     if (this.connections === 1) {
+      const firstConnect = this.context === null
       this.context ??= (this.dependencies.context ?? documentContext)()
-      this.loadSettings()
+      this.loadSettings(firstConnect)
       const types =
         this.dependencies.supportedEntryTypes?.() ??
         (typeof PerformanceObserver === "undefined"
@@ -470,7 +472,7 @@ export class WebVitalsStore {
           this.dependencies.supportsSoftNavigations ?? browserSupportsSoftNavigations
         )(types),
       })
-      this.unsubscribeConsent = subscribeBehaviorTelemetrySettings(() => this.cancelReports())
+      this.unsubscribeConsent = subscribeBehaviorTelemetrySettings(this.onConsentChange)
       if (typeof window !== "undefined") {
         window.addEventListener("storage", this.onStorage)
         // The bundled library also uses capture and emits restored TTFB
@@ -501,9 +503,15 @@ export class WebVitalsStore {
   }
 
   private storage(): Pick<Storage, "getItem" | "setItem"> | undefined {
-    return (
-      this.dependencies.storage ?? (typeof window !== "undefined" ? window.localStorage : undefined)
-    )
+    try {
+      return (
+        this.dependencies.storage ??
+        (typeof window !== "undefined" ? window.localStorage : undefined)
+      )
+    } catch {
+      // Accessing the property itself can throw in a restricted browsing context.
+      return undefined
+    }
   }
 
   private perfNow(): number {
@@ -523,12 +531,22 @@ export class WebVitalsStore {
     }
   }
 
-  private loadSettings(): void {
-    this.applySettings(this.readSettingsFromStorage() ?? settingsFrom(null))
+  private loadSettings(firstConnect = false): void {
+    this.applySettings(this.readSettingsFromStorage() ?? settingsFrom(null), firstConnect)
+  }
+
+  private onConsentChange = (): void => {
+    this.cancelReports()
+    const forget = (visit: VisitState) => {
+      visit.reportedMetrics = {}
+      visit.lastReportedRevision = 0
+    }
+    if (this.hardVisit) forget(this.hardVisit)
+    this.softVisits.forEach(forget)
   }
 
   private onStorage = (event: StorageEvent): void => {
-    if (event.key === BEHAVIOR_TELEMETRY_STORAGE_KEY || event.key === null) this.cancelReports()
+    if (event.key === BEHAVIOR_TELEMETRY_STORAGE_KEY || event.key === null) this.onConsentChange()
     if (event.key === WEB_VITALS_STORAGE_KEY || event.key === null) this.loadSettings()
   }
 
@@ -551,6 +569,7 @@ export class WebVitalsStore {
     this.hardVisit = null
     this.softVisits.clear()
     this.preEnableSoftNavIds.clear()
+    this.requireSoftNavigationTime = false
     this.lastObservedCls.clear()
     this.clsBaseline.clear()
     this.pausedRanges = []
@@ -575,7 +594,7 @@ export class WebVitalsStore {
     this.applySettings(settings)
   }
 
-  private applySettings(settings: WebVitalsSettings): void {
+  private applySettings(settings: WebVitalsSettings, firstConnect = false): void {
     const previous = this.snapshot.settings
     const nowPerf = this.perfNow()
     if (!previous.enabled && settings.enabled) {
@@ -584,7 +603,8 @@ export class WebVitalsStore {
         if (this.pausedRanges.length > 64) this.pausedRanges.shift()
       }
       this.pausedAtPerfMs = null
-      this.enabledSincePerfMs = nowPerf
+      // Persisted opt-in covers buffered initial observations before hydration.
+      this.enabledSincePerfMs = firstConnect ? 0 : nowPerf
       if (this.hasBeenEnabledBefore) {
         this.clsBaseline = new Map(this.lastObservedCls)
         this.hardVisit = null
@@ -596,18 +616,10 @@ export class WebVitalsStore {
       }
       this.hasBeenEnabledBefore = true
     } else if (previous.enabled && !settings.enabled) {
+      for (const key of this.softVisits.keys()) this.excludeSoftNavigation(key)
       this.pausedAtPerfMs = nowPerf
       this.enabledSincePerfMs = null
       this.clsBaseline = new Map(this.lastObservedCls)
-    }
-
-    // Turning reporting ON must never retroactively replay visits that were
-    // collected while reporting was OFF (audit UI07/UI15).
-    if (!previous.reporting && settings.reporting) {
-      if (this.hardVisit) this.hardVisit.lastReportedRevision = this.hardVisit.revision
-      for (const visit of this.softVisits.values()) {
-        visit.lastReportedRevision = visit.revision
-      }
     }
 
     const kept = (metrics: Partial<Record<WebVitalName, WebVitalRecord>>) =>
@@ -625,16 +637,20 @@ export class WebVitalsStore {
         delete nextDelivery[name]
       }
     }
-    if (!settings.enabled || !settings.reporting) {
+    const disabledMetric = WEB_VITAL_NAMES.some(
+      (name) => previous.metrics[name] && !settings.metrics[name]
+    )
+    if (!settings.enabled || !settings.reporting || disabledMetric) {
       this.visitSendController?.abort()
       this.visitSendController = null
     }
-    for (const visit of this.softVisits.values()) {
+    const filterVisit = (visit: VisitState) => {
       visit.metrics = kept(visit.metrics)
+      visit.reportedMetrics = settings.reporting ? kept(visit.reportedMetrics) : {}
+      if (!settings.enabled || !settings.reporting) visit.lastReportedRevision = 0
     }
-    if (this.hardVisit) {
-      this.hardVisit.metrics = kept(this.hardVisit.metrics)
-    }
+    this.softVisits.forEach(filterVisit)
+    if (this.hardVisit) filterVisit(this.hardVisit)
 
     this.publish({
       settings,
@@ -652,13 +668,35 @@ export class WebVitalsStore {
     this.publish({ error: true })
   }
 
+  private excludeSoftNavigation(key: string): void {
+    this.preEnableSoftNavIds.add(key)
+    if (this.preEnableSoftNavIds.size > SOFT_VISIT_IDENTITY_LIMIT) {
+      this.preEnableSoftNavIds.delete(this.preEnableSoftNavIds.keys().next().value!)
+      // After eviction an untimed callback may belong to an excluded visit.
+      this.requireSoftNavigationTime = true
+    }
+  }
+
+  private observeCls(key: string, value: number): void {
+    this.lastObservedCls.set(key, Math.max(this.lastObservedCls.get(key) ?? 0, value))
+    if (this.lastObservedCls.size > SOFT_VISIT_IDENTITY_LIMIT) {
+      // Keep document baselines and discard the oldest in-app navigation.
+      for (const oldest of this.lastObservedCls.keys()) {
+        if (!oldest.startsWith("soft:")) continue
+        this.lastObservedCls.delete(oldest)
+        this.clsBaseline.delete(oldest)
+        break
+      }
+    }
+  }
+
   ingest = (input: unknown): void => {
     if (!this.connections || this.snapshot.error || !input || typeof input !== "object") return
     const raw = input as Record<string, unknown>
 
     // On BFCache restore, sync full WebVitals settings from storage even if
     // web-vitals' capture-phase pageshow listener ran ahead of ours (audit UI13).
-    if (raw.navigationType === BFCACHE_NAVIGATION_TYPE && this.storage()) {
+    if (raw.navigationType === BFCACHE_NAVIGATION_TYPE) {
       const latest = this.readSettingsFromStorage()
       if (latest && !settingsEqual(latest, this.snapshot.settings)) {
         this.applySettings(latest)
@@ -696,29 +734,17 @@ export class WebVitalsStore {
     const clsScopeKey = navigationKind === "soft" ? `soft:${softKey}` : navigationKind
 
     const { settings } = this.snapshot
-    if (!settings.enabled) {
-      // Record baselines while globally disabled so paused shifts or pre-enable
-      // soft navigations never bleed into the next active window (audit UI13).
-      if (name === "CLS") {
-        this.lastObservedCls.set(
-          clsScopeKey,
-          Math.max(this.lastObservedCls.get(clsScopeKey) ?? 0, raw.value)
-        )
-        this.clsBaseline.set(clsScopeKey, this.lastObservedCls.get(clsScopeKey)!)
+    if (navigationKind === "soft") {
+      if (!SOFT_NAVIGATION_VITALS.includes(name) || !BROWSER_NAVIGATION_ID.test(softKey)) return
+      if (!settings.enabled) {
+        // Excluded visits never need per-metric baselines.
+        this.excludeSoftNavigation(softKey)
+        return
       }
-      if (navigationKind === "soft" && BROWSER_NAVIGATION_ID.test(softKey)) {
-        this.preEnableSoftNavIds.add(softKey)
-      }
-      return
     }
-    // Single-metric disable must NOT poison `preEnableSoftNavIds` for other
-    // enabled metrics on the same soft navigation (audit UI13).
-    if (!settings.metrics[name]) {
+    if (!settings.enabled || !settings.metrics[name]) {
       if (name === "CLS") {
-        this.lastObservedCls.set(
-          clsScopeKey,
-          Math.max(this.lastObservedCls.get(clsScopeKey) ?? 0, raw.value)
-        )
+        this.observeCls(clsScopeKey, raw.value)
         this.clsBaseline.set(clsScopeKey, this.lastObservedCls.get(clsScopeKey)!)
       }
       return
@@ -726,11 +752,10 @@ export class WebVitalsStore {
 
     // Reject soft navigations that occurred before collection was enabled (audit UI13).
     if (navigationKind === "soft") {
-      if (!SOFT_NAVIGATION_VITALS.includes(name) || !BROWSER_NAVIGATION_ID.test(softKey)) return
       if (this.preEnableSoftNavIds.has(softKey)) return
       if (
         this.enabledSincePerfMs !== null &&
-        this.enabledSincePerfMs > 0 &&
+        (this.enabledSincePerfMs > 0 || this.requireSoftNavigationTime) &&
         !this.softVisits.has(softKey)
       ) {
         // Real Next/web-vitals soft FCP carries `entries: []` and puts the
@@ -738,10 +763,11 @@ export class WebVitalsStore {
         const navStart = raw.navigationStartTime
         if (typeof navStart === "number" && Number.isFinite(navStart) && navStart > 0) {
           if (navStart < this.enabledSincePerfMs) {
-            this.preEnableSoftNavIds.add(softKey)
+            this.excludeSoftNavigation(softKey)
             return
           }
         } else {
+          if (this.requireSoftNavigationTime) return
           const entries = extractEntries(raw)
           const timed = entries.filter(
             (entry) => typeof entry.startTime === "number" && Number.isFinite(entry.startTime)
@@ -750,7 +776,7 @@ export class WebVitalsStore {
             timed.length > 0 &&
             timed.every((entry) => (entry.startTime as number) < this.enabledSincePerfMs!)
           ) {
-            this.preEnableSoftNavIds.add(softKey)
+            this.excludeSoftNavigation(softKey)
             return
           }
         }
@@ -762,10 +788,7 @@ export class WebVitalsStore {
     let effectiveDelta = raw.delta
     let effectiveRating = raw.rating as WebVitalRecord["rating"]
     if (name === "CLS") {
-      this.lastObservedCls.set(
-        clsScopeKey,
-        Math.max(this.lastObservedCls.get(clsScopeKey) ?? 0, raw.value)
-      )
+      this.observeCls(clsScopeKey, raw.value)
       const entries = extractEntries(raw)
       const activeFromEntries =
         this.enabledSincePerfMs !== null && this.enabledSincePerfMs > 0
@@ -829,12 +852,10 @@ export class WebVitalsStore {
       ...(interactionPhase ? { interactionPhase } : {}),
     }
     visit.metrics[name] = metric
-    visit.reportedMetrics[name] = metric
+    // Local readings stay visible but can never enter a reportable revision.
     if (settings.reporting) {
+      visit.reportedMetrics[name] = metric
       visit.revision += 1
-    } else {
-      visit.revision += 1
-      visit.lastReportedRevision = visit.revision
     }
 
     // Receipt proves support even if an engine omits a supportedEntryTypes entry.
@@ -980,7 +1001,10 @@ export class WebVitalsStore {
     }
     this.softVisits.set(key, visit)
     if (this.softVisits.size > SOFT_VISIT_IDENTITY_LIMIT) {
-      this.softVisits.delete(this.softVisits.keys().next().value as string)
+      const oldest = this.softVisits.keys().next().value!
+      this.softVisits.delete(oldest)
+      this.lastObservedCls.delete(`soft:${oldest}`)
+      this.clsBaseline.delete(`soft:${oldest}`)
     }
     return visit
   }
@@ -1076,24 +1100,30 @@ async function reportMetric(
   metric: WebVitalRecord,
   options: { signal: AbortSignal }
 ): Promise<WebVitalReportResult> {
-  const mod = await import("@/lib/telemetry/web-vitals")
-  if (options.signal.aborted) return { delivered: [], failed: [], skippedReason: "aborted" }
-  return typeof mod.reportWebVitalDelivery === "function"
-    ? mod.reportWebVitalDelivery(metric, options)
-    : mod.reportWebVital(metric, options)
+  if (typeof window !== "undefined" && !options.signal.aborted) {
+    const mod = await import("@/lib/telemetry/web-vitals")
+    if (options.signal.aborted) return { delivered: [], failed: [], skippedReason: "aborted" }
+    return typeof mod.reportWebVitalDelivery === "function"
+      ? mod.reportWebVitalDelivery(metric, options)
+      : mod.reportWebVital(metric, options)
+  }
+  return { delivered: [], failed: [], skippedReason: "aborted" }
 }
 
 async function reportVisitSummary(
   summary: WebVitalVisitSummary,
   options: { signal: AbortSignal }
 ): Promise<BehaviorEventDeliveryResult> {
-  const { trackEventDelivery } = await import("@/lib/telemetry/events/track-event")
-  if (options.signal.aborted) return { delivered: [], failed: [], skippedReason: "aborted" }
-  return trackEventDelivery("app.web_vital_visit", summary, {
-    signal: options.signal,
-    flushImmediately: true,
-    samplingKey: summary.visitId,
-  })
+  if (typeof window !== "undefined" && !options.signal.aborted) {
+    const { trackEventDelivery } = await import("@/lib/telemetry/events/track-event")
+    if (options.signal.aborted) return { delivered: [], failed: [], skippedReason: "aborted" }
+    return trackEventDelivery("app.web_vital_visit", summary, {
+      signal: options.signal,
+      flushImmediately: true,
+      samplingKey: summary.visitId,
+    })
+  }
+  return { delivered: [], failed: [], skippedReason: "aborted" }
 }
 
 export function createWebVitalsStore(dependencies: Dependencies = {}): WebVitalsStore {

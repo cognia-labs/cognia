@@ -5,7 +5,7 @@
  * # Why this exists
  *
  * The host admits ONE live lease per device (`device-purpose-limit` in
- * `src-tauri/src/perf/sampler.rs` and `lib/perf/node-host.ts`), and a renderer
+ * `crates/cognia-observability/src/perf/sampler.rs` and `lib/perf/node-host.ts`), and a renderer
  * identifies itself with a single device id — its document id. Every
  * `usePerfStream()` used to open its own lease, so the moment the status-bar
  * perf segment and the `/performance` dashboard were mounted together the

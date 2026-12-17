@@ -2,20 +2,16 @@
 
 // Full marketplace surface.
 //
-// Browsing is two axes, not one. `discoverOrigin` picks which registry or
-// catalog answers, `discoverCuration` filters that answer by a ranking the
-// cognia registry publishes, and the two compose as AND. Both live in the
-// plugins store because the controls that drive them render in the page
-// header (`PluginDiscoverHeader`), not in this pane. This file used to draw
-// its own Card toolbar here with a single eight-item switch that mixed the two
-// questions, which is why "featured extensions on Open VSX" could not be asked
-// and why picking a registry silently threw away the chosen ranking.
+// Browsing separates two orthogonal axes that compose as AND: `discoverOrigin`
+// picks which registry or catalog answers, and `discoverCuration` filters by
+// ranking (so e.g. featured extensions on Open VSX can be combined without
+// discarding the ranking when switching registries). Both live in the plugins
+// store because their controls render in `PluginDiscoverHeader`.
 //
-// Install path goes through the unified hook so both the storefront card and
-// the detail CTA share state. Uninstall goes through the SAME confirmed path
-// as the Library (`setDeleteTarget` → `PluginDeleteDialogHost` →
-// `uninstallPluginForHost`): it used to call a registry method that never
-// existed, so every marketplace Uninstall click threw.
+// Install goes through the unified hook so storefront cards and the detail
+// CTA share state. Uninstall routes through the same confirmed host path as
+// the Library (`setDeleteTarget` → `PluginDeleteDialogHost` →
+// `uninstallPluginForHost`).
 
 import { createCogsetFromPlugins } from "@/lib/plugin/cogset/actions"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
@@ -232,9 +228,8 @@ export function PluginMarketplace() {
   const [installingEntryId, setInstallingEntryId] = useState<string | null>(null)
 
   const runInstall = (entry: PluginMarketplaceEntry, version?: string) => {
-    // The client is a lazy import; a click that lands before it resolves
-    // used to do nothing at all. Say so, so the user knows to try again
-    // rather than wondering whether the click registered.
+    // The client loads lazily; if the user clicks before it resolves, show a
+    // toast so they know the click registered and can retry once ready.
     if (!client) {
       toast.message(t("installerLoading"))
       return
@@ -382,14 +377,9 @@ export function PluginMarketplace() {
   const canLoadMore = isVscodeSection ? openVsx.hasMore : visibleCount < sectionEntries.length
 
   /**
-   * Which registry's loading / error state governs the content region.
-   *
-   * This used to be an early `return` above the toolbar, which had the effect
-   * of replacing the entire page — including the origin picker — with the
-   * cognia registry's error card. That made Open VSX *unreachable* whenever
-   * cognia's registry was unhappy, even though it needs nothing from it. The
-   * picker now lives in the page header, and scoping the status to the content
-   * region is what lets the user switch away from a failing registry.
+   * Loading/error state for the active registry, scoped strictly to the
+   * content region so the header origin picker stays interactive and users
+   * can switch away from a failing registry (e.g. to Open VSX).
    */
   const status:
     | { kind: "loading" }

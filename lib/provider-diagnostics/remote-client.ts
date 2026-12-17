@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Companion client for querying and controlling desktop provider diagnostics remotely.
+ *
+ * Caches status and history snapshots in localStorage for offline fallback and
+ * wraps start/cancel mutations with interactive approval leases.
+ */
+
 import type {
   ProviderBalanceSnapshot,
   ProviderBalanceSource,
@@ -16,6 +23,7 @@ import type { Transport } from "@/lib/tauri/transport-types"
 
 const CACHE_PREFIX = "cognia:provider-diagnostics:v1"
 
+/** Cached or live snapshot of desktop diagnostic jobs and balance sources returned to a paired device. */
 export interface RemoteProviderDiagnosticsStatus {
   capturedAt: number
   desktopRevision: number
@@ -25,6 +33,7 @@ export interface RemoteProviderDiagnosticsStatus {
   balanceSources: ProviderBalanceSource[]
 }
 
+/** Cached or live snapshot of sanitized diagnostic samples returned to a paired device. */
 export interface RemoteProviderDiagnosticsHistory {
   capturedAt: number
   desktopRevision: number
@@ -43,6 +52,7 @@ interface RemoteClientDependencies {
   cacheScope?: string
 }
 
+/** Target selection sent by a paired device when starting a remote diagnostic job. */
 export interface RemoteProviderDiagnosticSelection {
   providerId: string
   modelId?: string
@@ -91,6 +101,7 @@ function writeCache<T>(storage: CacheStorage | null, key: string, value: T): voi
   }
 }
 
+/** Read the last cached remote diagnostics status for `providerId`, marked as stale. */
 export function getCachedRemoteProviderDiagnosticsStatus(
   providerId?: string,
   dependencies: RemoteClientDependencies = {}
@@ -101,6 +112,7 @@ export function getCachedRemoteProviderDiagnosticsStatus(
   )
 }
 
+/** Read the last cached remote diagnostics sample history for `providerId`, marked as stale. */
 export function getCachedRemoteProviderDiagnosticsHistory(
   providerId?: string,
   dependencies: RemoteClientDependencies = {}
@@ -111,6 +123,7 @@ export function getCachedRemoteProviderDiagnosticsHistory(
   )
 }
 
+/** Fetch live provider diagnostics status from the paired desktop host, falling back to cache on error. */
 export async function fetchRemoteProviderDiagnosticsStatus(
   providerId?: string,
   dependencies: RemoteClientDependencies = {}
@@ -134,6 +147,7 @@ export async function fetchRemoteProviderDiagnosticsStatus(
   }
 }
 
+/** Fetch live provider diagnostics sample history from the paired desktop host, falling back to cache on error. */
 export async function fetchRemoteProviderDiagnosticsHistory(
   input: { providerId?: string; limit?: number } = {},
   dependencies: RemoteClientDependencies = {}
@@ -167,6 +181,7 @@ interface ApprovalDependencies {
   approve?: (command: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
 }
 
+/** Request interactive approval and start a diagnostic job on the paired desktop host. */
 export async function startRemoteProviderDiagnosticJob(
   input: {
     targets: RemoteProviderDiagnosticSelection[]
@@ -184,6 +199,7 @@ export async function startRemoteProviderDiagnosticJob(
   return (dependencies.transport ?? transport).call("provider_diagnostics_start", args)
 }
 
+/** Request interactive approval and cancel a remote diagnostic job on the paired desktop host. */
 export async function cancelRemoteProviderDiagnosticJob(
   jobId: string,
   dependencies: ApprovalDependencies = {}

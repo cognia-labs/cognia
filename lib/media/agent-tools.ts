@@ -6,7 +6,7 @@
  * before that. The job keeps going in the background (the reconciler checks
  * it, reloads included) and its card in the tool result shows progress and,
  * when it lands, the video. `video_status` reads a job back for the agent.
- * Nothing starts an agent turn when a job finishes (G4).
+ * Nothing starts an agent turn when a job finishes.
  *
  * Both names were declared in `BuiltInToolName` long before they existed; the
  * `DECLARED_MEDIA_TOOLS` pin in `types/agent/tool.test.ts` keeps the union and

@@ -11,10 +11,10 @@
  * # Outcomes
  *
  * - `off` — the project never selected a runtime environment. The run takes
- *   the existing path exactly as before (Q39).
+ *   the existing path exactly as before.
  * - `fallback` — the project opted in, but the deployment cannot sandbox right
  *   now and nothing makes isolation mandatory, so the run takes the existing
- *   path with a visible `sandbox_fallback_*` reason (Q40).
+ *   path with a visible `sandbox_fallback_*` reason.
  * - `refused` — running would silently do less than was asked: an explicit
  *   choice that is unavailable, mandatory isolation that cannot be met, or an
  *   unattended run whose repository declaration nobody approved.
@@ -96,7 +96,7 @@ export type SandboxFallbackCode =
   /**
    * The catalog could not be read at all — the Host is unreachable, or its
    * environment store answered an error. An infrastructure fault, so it falls
-   * back (Q40) unless isolation is mandatory. Decided by
+   * back unless isolation is mandatory. Decided by
    * `lib/sandbox/run-environment.ts`, which is what holds the Host call; the
    * code lives here so there is one fallback table to localize.
    */
@@ -104,7 +104,7 @@ export type SandboxFallbackCode =
   /**
    * Nothing on the Host's provider set can run this spec right now — the
    * local driver does not attest its tier and the default remote provider is
-   * unreachable or does not either (ADR-0221 D9). Decided by
+   * unreachable or does not either (ADR-0221). Decided by
    * `lib/sandbox/run-environment.ts`; an infrastructure answer, so it falls
    * back unless isolation is mandatory.
    */
@@ -145,18 +145,18 @@ export type EnvironmentRefusalCode =
   /**
    * The project names a sandbox provider this Host does not have (or `local`
    * on a Host with no local driver). A configuration answer, so it refuses
-   * rather than run somewhere the project did not name (ADR-0221 D9).
+   * rather than run somewhere the project did not name (ADR-0221).
    */
   | "sandbox_provider_unknown"
   /** The fault-rule refusal of `sandbox_fallback_provider_unavailable`. */
   | "sandbox_provider_unavailable"
   /**
    * A remote provider was chosen and this checkout has no remote a Host can
-   * clone over https (ADR-0221 D6), so there is nothing to run remotely.
+   * clone over https (ADR-0221), so there is nothing to run remotely.
    */
   | "sandbox_workspace_remote_required"
   /**
-   * The container shell tier (a built-in agent's tool commands, ADR-0224 A8)
+   * The container shell tier (a built-in agent's tool commands, ADR-0224)
    * runs only on the Host's local sandbox driver, and this project's target
    * names a remote provider, or no local driver attests its tier. Decided by
    * `lib/sandbox/sandbox-target.ts` before anything is prepared, instead of

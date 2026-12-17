@@ -51,7 +51,7 @@ export interface CodeExecutionRequest {
   /** Cognia compatibility: stdin payload for stdin-driven sandboxes. */
   stdin?: string
   /**
-   * ADR-0028 Phase 3 — when true, Python runs through the OS sandbox
+   * ADR-0028 — when true, Python runs through the OS sandbox
    * backend (`bwrap` / `sandbox-exec`) instead of a bare interpreter.
    * Driven by the renderer's global sandbox toggle
    * (`AppSettings.canvasCodeSandboxEnabled`). Ignored by the iframe path

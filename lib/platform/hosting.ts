@@ -1,6 +1,6 @@
 /**
  * Is this machine actually hosting the account's always-on work right now?
- * (ADR-0224 A3)
+ * (ADR-0224)
  *
  * Beside the static `always-on` capability on purpose, because that answer is
  * not this one. `always-on` says the shell CAN keep long-lived runners (every

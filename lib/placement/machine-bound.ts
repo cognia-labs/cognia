@@ -233,7 +233,7 @@ export interface MachineBoundContext {
   mcpServer?: (id: string) => { name: string; transport: string } | undefined
   /**
    * Absolute root directories of one of this machine's workspaces. A
-   * workspace that travels with its repository (ADR-0224 A11) answers none:
+   * workspace that travels with its repository (ADR-0224) answers none:
    * the host clones it rather than needing these folders.
    */
   projectRoots?: (projectId: string) => readonly string[]

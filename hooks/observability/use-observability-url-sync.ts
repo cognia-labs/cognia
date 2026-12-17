@@ -5,19 +5,15 @@
  * variable filters) and the page URL, so a link is shareable and reproduces
  * what the sender saw.
  *
- * - **URL → store.** A link's controls (`?trange=…&tf=…`, or the pre-rename
- *   `range` / `from` / `to` / `f` on a `channel=traces` link) take priority over
- *   persisted state: you followed a link, you want the link's view. This runs
- *   on mount AND whenever the owned params change underneath the channel — an
- *   in-app navigation (a notification's deep link, `router.push`, back/forward)
- *   that lands on `/logs` while Traces is already on screen used to be ignored,
- *   because the hydrate was a one-shot behind a ref.
- * - **store → URL.** Every control change is mirrored back via
- *   `history.replaceState` (no navigation, no history spam), INCLUDING the
- *   first: opening the channel with a persisted range now writes it, so the
- *   address bar always describes the window on screen and a copied link
- *   reproduces it. (The first write used to be skipped to keep a bare `/logs`
- *   clean — which made every "copy link" from a restored view a lie.)
+ * - **URL → store.** Query params (`?trange=…&tf=…`, plus legacy `range` /
+ *   `from` / `to` / `f` on a `channel=traces` link) take priority over
+ *   persisted state. Runs on mount and whenever owned params change underneath
+ *   the active channel so in-app deep links (`router.push`, notifications,
+ *   back/forward) always hydrate even while Traces is already mounted.
+ * - **store → URL.** Every control change — including the initial persisted
+ *   view on open — is mirrored via `history.replaceState` (no navigation, no
+ *   history spam) so the address bar always matches the window on screen and
+ *   copying the URL reproduces it accurately.
  *
  * Loop-safety: both directions compare a fingerprint of ONLY the owned params
  * (`ownedParamsSignature`) against the one this hook last wrote or applied. Our

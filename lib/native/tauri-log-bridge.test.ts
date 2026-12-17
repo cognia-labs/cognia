@@ -153,12 +153,79 @@ describe("initTauriLogBridge", () => {
     )
   })
 
-  it("is idempotent — does not re-register on repeat calls", async () => {
+  it("is idempotent — does not re-register on repeat or concurrent calls", async () => {
     isTauriValue = true
-    listenMock.mockImplementation(async () => () => undefined)
-    await initTauriLogBridge()
+    let resolveListen!: (unlisten: () => void) => void
+    let markListenStarted!: () => void
+    const listenStarted = new Promise<void>((resolve) => {
+      markListenStarted = resolve
+    })
+    listenMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveListen = resolve
+          markListenStarted()
+        })
+    )
+    const p1 = initTauriLogBridge()
+    const p2 = initTauriLogBridge()
+    await listenStarted
+    resolveListen(() => undefined)
+    await Promise.all([p1, p2])
     await initTauriLogBridge()
     expect(listenMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("unlistens a pending mount if cleanup runs while listen() is in flight (React StrictMode)", async () => {
+    isTauriValue = true
+    let resolveFirst!: (unlisten: () => void) => void
+    let markFirstStarted!: () => void
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve
+    })
+    const unlistenFirst = jest.fn()
+    const unlistenSecond = jest.fn()
+    let secondCb: ((event: { payload: unknown }) => void) | null = null
+    listenMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+            markFirstStarted()
+          })
+      )
+      .mockImplementationOnce(async (_evt, cb) => {
+        secondCb = cb as (event: { payload: unknown }) => void
+        return unlistenSecond
+      })
+
+    const mount1 = initTauriLogBridge()
+    await firstStarted
+    await cleanupTauriLogBridge()
+    const mount2 = initTauriLogBridge()
+
+    resolveFirst(unlistenFirst)
+    await Promise.all([mount1, mount2])
+
+    expect(unlistenFirst).toHaveBeenCalledTimes(1)
+    expect(unlistenSecond).not.toHaveBeenCalled()
+    expect(isTauriLogBridgeActive()).toBe(true)
+
+    secondCb!({ payload: { level: "WARN", target: "boot", message: "once" } })
+    expect(nativeChildLoggerStub.warn).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps origin='tauri' authoritative even when event.data carries an origin field", () => {
+    forwardTauriLog({
+      level: "WARN",
+      target: "boot",
+      message: "spoofed",
+      data: { origin: "frontend", extra: 1 },
+    })
+    expect(nativeChildLoggerStub.warn).toHaveBeenCalledWith(
+      "spoofed",
+      expect.objectContaining({ origin: "tauri", runtime: "tauri", source: "tauri", extra: 1 })
+    )
   })
 
   it("captures degraded status when listen() throws", async () => {

@@ -314,15 +314,33 @@ async function browserStreamingFetch(
 
   const request = new Request(input, requestInit)
   if (request.signal.aborted) throw abortError()
-  const controller = new AbortController()
-  const propagate = () => controller.abort()
-  request.signal.addEventListener("abort", propagate, { once: true })
-  const timer = setTimeout(() => controller.abort(), connectTimeout)
+  const timeoutController = new AbortController()
+  const timer = setTimeout(() => timeoutController.abort(abortError()), connectTimeout)
+  let signal: AbortSignal
+  let detachOnError: (() => void) | undefined
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+    // Clearing `timer` once headers resolve leaves `request.signal` wired for
+    // the entire body stream so mid-stream aborts cancel the underlying fetch.
+    signal = AbortSignal.any([request.signal, timeoutController.signal])
+  } else {
+    const combined = new AbortController()
+    const onRequestAbort = () => combined.abort(request.signal.reason ?? abortError())
+    const onTimeoutAbort = () => combined.abort(timeoutController.signal.reason ?? abortError())
+    request.signal.addEventListener("abort", onRequestAbort, { once: true })
+    timeoutController.signal.addEventListener("abort", onTimeoutAbort, { once: true })
+    detachOnError = () => {
+      request.signal.removeEventListener("abort", onRequestAbort)
+      timeoutController.signal.removeEventListener("abort", onTimeoutAbort)
+    }
+    signal = combined.signal
+  }
   try {
-    return await fetch(request, { signal: controller.signal })
+    return await fetch(request, { signal })
+  } catch (error) {
+    detachOnError?.()
+    throw error
   } finally {
     clearTimeout(timer)
-    request.signal.removeEventListener("abort", propagate)
   }
 }
 

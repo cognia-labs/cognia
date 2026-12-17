@@ -44,7 +44,7 @@ export function formatRate(value: number, suffix = ""): string {
   return `${value.toFixed(2)}${suffix}`
 }
 
-/** The one token formatter (ADR-0253 D07), here beside the other compact formatters. */
+/** The one token formatter (ADR-0253), here beside the other compact formatters. */
 export { formatTokens } from "@/types/system/usage"
 
 /** USD with adaptive precision: sub-cent amounts keep 4 dp, the rest 2 dp. */

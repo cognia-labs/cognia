@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Settings → Shared workspaces (F01, ADR-0149 §4).
+ * Settings → Shared workspaces (ADR-0149 §4).
  *
  * The org's owners and admins create a shared workspace, rename it, archive
  * it (it stays readable; every write is refused), restore it, and retire it
@@ -71,6 +71,7 @@ import { sharedWorkspaceStateOf, SHARED_WORKSPACE_STATES } from "@/lib/collab/sh
 /** The server's limit on a workspace name, in characters. */
 export const MAX_SHARED_WORKSPACE_NAME = 120
 
+/** Lifecycle management action available on an organization shared workspace. */
 export type SharedWorkspaceAction = "rename" | "archive" | "retire" | "restore"
 
 /**
@@ -130,11 +131,13 @@ const STATE_FOR: Record<Exclude<SharedWorkspaceAction, "rename">, CollabWorkspac
   restore: "active",
 }
 
+/** Props for {@link OrganizationWorkspacesSection}. */
 export interface OrganizationWorkspacesSectionProps {
   /** Test seam for the admin hook. Production passes nothing. */
   adminDeps?: UseMembershipAdminDeps
 }
 
+/** Settings section for creating, filtering, renaming, archiving, restoring, and retiring organization shared workspaces. */
 export function OrganizationWorkspacesSection({
   adminDeps,
 }: OrganizationWorkspacesSectionProps = {}) {
@@ -172,7 +175,7 @@ export function OrganizationWorkspacesSection({
 
   const allowed = admin.status === "ready" && admin.canManageOrg && admin.context !== null
   // Bind workspace data and destructive dialogs to (baseUrl, orgId, userId) so switching
-  // orgs, users or servers immediately hides stale rows and closes stale confirms (F17).
+  // orgs, users or servers immediately hides stale rows and closes stale confirms.
   const scopeKey =
     allowed && admin.context
       ? [admin.context.client.baseUrl, admin.context.orgId, admin.context.userId].join("\u0000")

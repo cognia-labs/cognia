@@ -1,3 +1,11 @@
+/**
+ * Renderer-side performance telemetry collector for browser and WebView shells.
+ *
+ * Samples User Timing measures, long tasks, heap readings, and operation
+ * latency histograms on demand, publishing normalized `PerfFrame` snapshots
+ * to subscribed diagnostics sinks.
+ */
+
 import { APP_VERSION } from "@/lib/app-version"
 import {
   PERF_WIRE_VERSION,
@@ -22,7 +30,7 @@ import {
   getOperationPerformanceRecorder,
   type OperationPerformanceRecorder,
 } from "./operation-performance"
-/** Snapshot of failed/dropped `host_turn_observe` deliveries since boot (F07). */
+/** Snapshot of failed/dropped `host_turn_observe` deliveries since boot. */
 export interface HostTurnReportDropCounts {
   report: number
   inFlight: number
@@ -171,7 +179,7 @@ interface RendererCollectorDependencies {
   operations?: Pick<OperationPerformanceRecorder, "collectInterval" | "resetInterval">
   /** The shell this document runs in; defaults to `detectPlatform()`. */
   platform?: () => Platform
-  /** Seam for Host turn telemetry drop counters (F07); defaults to `hostTurnReportDropCounts`. */
+  /** Seam for Host turn telemetry drop counters; defaults to `hostTurnReportDropCounts`. */
   readHostTurnDrops?: () => HostTurnReportDropCounts
 }
 
@@ -220,6 +228,7 @@ function defaultDocumentId(): string {
   return slot.__COGNIA_PERF_DOCUMENT_ID__
 }
 
+/** Collects renderer timing, heap, and long-task metrics and emits periodic `PerfFrame` snapshots. */
 export class RendererPerformanceCollector {
   readonly source: PerfSourceDescriptor
   private readonly measurements = new Map<string, RendererMeasurementEntry[]>()
@@ -809,6 +818,7 @@ export class RendererPerformanceCollector {
   }
 }
 
+/** Create an isolated {@link RendererPerformanceCollector} with optional test dependencies. */
 export function createRendererCollector(
   dependencies: RendererCollectorDependencies = {}
 ): RendererPerformanceCollector {
@@ -817,6 +827,7 @@ export function createRendererCollector(
 
 let sharedCollector: RendererPerformanceCollector | null = null
 
+/** Return the singleton renderer performance collector for the current window. */
 export function getRendererPerformanceCollector(): RendererPerformanceCollector {
   sharedCollector ??= createRendererCollector({
     diagnostics: getRendererDiagnostics(),
