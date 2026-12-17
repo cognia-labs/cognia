@@ -802,7 +802,7 @@ pub(super) async fn handle(
     for round in 0..=SEARCH_ROUNDS {
         let mut round_ctx = ctx.clone();
         round_ctx.responses_continuation = None;
-        // Outer search bridge owns the single logical request log across rounds (F11).
+        // Outer search bridge owns the single logical request log across rounds.
         round_ctx.suppress_request_log = true;
         // Keep `round_ctx.request_id == ctx.request_id` for F14 attempt correlation while
         // giving round 2+ ticket continuations a separate reservation key.

@@ -126,7 +126,7 @@ pub struct ChatIR {
     pub stop: Vec<String>,
     pub stream: bool,
     /// Structured record of every field the translation dropped, merged, or
-    /// approximated (ADR-0090 Phase 2). Attached to the request log — never
+    /// approximated (ADR-0090). Attached to the request log — never
     /// injected into response bodies. Silent drops are forbidden: a
     /// translator that cannot represent a field MUST push a loss.
     pub losses: Vec<TranslationLoss>,

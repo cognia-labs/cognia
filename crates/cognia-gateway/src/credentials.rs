@@ -1,4 +1,4 @@
-//! Execution-time credential resolution (ADR-0090 Phase 2).
+//! Execution-time credential resolution (ADR-0090).
 //!
 //! Snapshots stop being the only credential source: a provider entry may
 //! carry inline keys (desktop renderer path, unchanged) OR a reference that

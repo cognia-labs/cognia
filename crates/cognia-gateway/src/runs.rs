@@ -1,4 +1,4 @@
-//! `/v1/runs` — the Router + Fusion Run API (ADR-0188 D8/D9/D13/D24, B2–B3).
+//! `/v1/runs` — the Router + Fusion Run API (ADR-0188).
 //!
 //! Every endpoint is thin. The gateway authenticates the caller, checks the
 //! surface is switched on, and hands the request to the brain, which owns every
@@ -11,7 +11,7 @@
 //! - **Off is a refusal, not a pretence.** With the `gatewayRuns` switch off —
 //!   the default — every route answers `403 ROUTER_FUSION_DISABLED`. A caller
 //!   that asked for a run must never be quietly answered by something else
-//!   (D38); that guarantee is why the chat endpoints can stay untouched.
+//!  ; that guarantee is why the chat endpoints can stay untouched.
 //! - **No brain, no answer.** Dexie lives in the brain, so a closed window is
 //!   `503 BRAIN_UNAVAILABLE`, never a stale read.
 //! - **The stream replays by seq.** Each SSE event is the contract's
@@ -26,7 +26,7 @@
 //!   for the gateway's own refusals on these paths too — a missing or invalid
 //!   key, an exhausted quota, a rate limit, a body over the size limit, an
 //!   unknown sub-path or a wrong method — and only on these paths: every other
-//!   endpoint keeps the shape its clients already parse (ADR-0188 D37).
+//!   endpoint keeps the shape its clients already parse (ADR-0188).
 //! - **A read link names this gateway, not whatever the caller typed.** The
 //!   artifact `read_url` origin comes from the Host header only when that header
 //!   is a loopback name or the very address the connection arrived on; a LAN
@@ -76,7 +76,7 @@ pub const CONTENT_SHA256_HEADER: &str = "x-cognia-content-sha256";
 /// run exists, rather than creating work nobody can wait for.
 pub const MAX_COMPAT_WAITERS: usize = 64;
 /// The path prefixes the Run API owns. Only requests under these get the
-/// contract's error shape from the gateway's own layers (ADR-0188 D37).
+/// contract's error shape from the gateway's own layers (ADR-0188).
 pub const RUN_SURFACE_PREFIXES: [&str; 3] = ["/v1/runs", "/v1/sessions", "/v1/artifacts"];
 /// How much of a failure body the envelope reads to recover its message.
 const FOREIGN_ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -202,7 +202,7 @@ tokio::task_local! {
     static REQUEST_TRACE_ID: String;
 }
 
-/// The trace id a Run API request's errors name (F06). A fresh UUID per error
+/// The trace id a Run API request's errors name. A fresh UUID per error
 /// named nothing any record holds, so the id a caller got back could not find
 /// anything. In order:
 ///
@@ -392,11 +392,11 @@ pub fn account_context_changed() -> Response {
     )
 }
 
-/// The last word on a Run API failure's shape (ADR-0188 B3 hardening).
+/// The last word on a Run API failure's shape (ADR-0188 hardening).
 ///
 /// Mounted outermost on the authenticated router. For any path outside the
 /// Run API it is a pass-through: the response is returned untouched, so every
-/// legacy endpoint keeps its bytes (D37). On a Run API path, a failure whose
+/// legacy endpoint keeps its bytes. On a Run API path, a failure whose
 /// body was not built by [`error_response`] — the body-size limit's plain-text
 /// 413, a default 404 no route claimed — is rebuilt as the contract's
 /// `ErrorResponse`, keeping its status, its message and its `Allow` or
@@ -1144,7 +1144,7 @@ async fn method_not_allowed(method: Method, OriginalUri(uri): OriginalUri) -> Re
 
 /// The contract's 404 and 405 for one Run API prefix. Set per nested prefix,
 /// never on the merged router: a fallback there would become the fallback of
-/// every gateway path, and legacy paths keep axum's own 404 (D37).
+/// every gateway path, and legacy paths keep axum's own 404.
 fn contract_fallbacks(router: Router<RunsState>) -> Router<RunsState> {
     router
         .fallback(route_not_found)
@@ -1862,7 +1862,7 @@ mod tests {
             .unwrap();
         assert_eq!(body_json(fine).await, json!({ "ok": true }));
 
-        // D37: a legacy path keeps its bytes exactly.
+        // A legacy path keeps its bytes exactly.
         let legacy_big = router
             .clone()
             .oneshot(post_json("/v1/models/big", "{}"))

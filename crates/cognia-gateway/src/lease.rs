@@ -1,4 +1,4 @@
-//! Session-scoped credential leases (ADR-0090 Phase 2, R4).
+//! Session-scoped credential leases (ADR-0090, R4).
 //!
 //! Agent sessions default to sticky credentials: once a deployment+credential
 //! served a session successfully, later requests keep using it (prompt-cache

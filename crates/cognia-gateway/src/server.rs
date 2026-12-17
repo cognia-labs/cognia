@@ -224,7 +224,7 @@ pub trait RequestObserver: Send + Sync + 'static {
 /// they can enforce the matched key's model allowlist and stamp the durable
 /// request log.
 /// Independent business terminal status for streaming responses so mid-stream
-/// errors and client disconnects are never misclassified as HTTP 200 successes (F02, F10).
+/// errors and client disconnects are never misclassified as HTTP 200 successes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum StreamTerminalOutcome {
     Complete,
@@ -243,7 +243,7 @@ impl StreamTerminalOutcome {
 }
 
 /// Parked non-streaming request log held until outer response-extension
-/// middleware validates the body (F11).
+/// middleware validates the body.
 #[derive(Clone, Debug)]
 pub(super) struct SelectedCandidateMeta {
     pub(super) provider_id: String,
@@ -296,10 +296,10 @@ pub(super) struct DeferredLogSlot {
 #[derive(Clone)]
 struct ReqCtx {
     account_generation: u64,
-    /// Per-request id; correlated across request logs and upstream attempts (F14).
+    /// Per-request id; correlated across request logs and upstream attempts.
     request_id: String,
     /// Optional separate reservation key (e.g. hosted-search round 2+) so
-    /// ticket reservations stay distinct while `request_id` stays correlated (F14).
+    /// ticket reservations stay distinct while `request_id` stays correlated.
     ticket_reservation_key: Option<String>,
     route: String,
     remote_ip: String,
@@ -314,20 +314,20 @@ struct ReqCtx {
     responses_continuation: Option<ResponsesContinuation>,
     gateway_slot: Option<Arc<Slot>>,
     /// Present when the request authenticated with a route-ticket secret
-    /// (ADR-0090 Phase 2). Frozen candidates/bindings; never the secret.
+    /// (ADR-0090). Frozen candidates/bindings; never the secret.
     ticket: Option<RouteTicket>,
     /// Inbound headers whose NAMES pass the shared header policy (auth,
     /// hop-by-hop, Host, browser and internal headers already stripped).
     /// Same-protocol sends forward the semantic subset of these (R2).
     inbound_headers: Vec<(String, String)>,
     /// Ingress timestamp captured in middleware so every error and fallback
-    /// logs true end-to-end logical latency instead of `0 ms` or final-attempt only (F02).
+    /// logs true end-to-end logical latency instead of `0 ms` or final-attempt only.
     started_at: Instant,
     /// True on inner calls invoked by outer wrappers (`/v1/responses`, hosted
-    /// search rounds, Ollama) that own the single logical request log (F11).
+    /// search rounds, Ollama) that own the single logical request log.
     suppress_request_log: bool,
     /// Present when outer response-extension / privacy middleware may reject or
-    /// fail a response after inner execution completes (F11).
+    /// fail a response after inner execution completes.
     deferred_log: Option<Arc<parking_lot::Mutex<DeferredLogSlot>>>,
     /// Last selected upstream candidate captured across suppressed inner calls so
     /// outer wrappers preserve `providerId`, `selectedDeployment`, and `keyFingerprint`.
@@ -371,7 +371,7 @@ struct AppState {
     /// Serialized into each decide request so the renderer's `least-busy`
     /// strategy can see the load the gateway itself is generating.
     in_flight: Arc<InFlightTracker>,
-    /// Route-ticket registry (ADR-0090 Phase 2) — session-scoped frozen routes.
+    /// Route-ticket registry (ADR-0090) — session-scoped frozen routes.
     tickets: Arc<RouteTicketRegistry>,
     /// Session → credential leases backing ticket affinity (R4).
     leases: Arc<CredentialLeaseMap>,
@@ -380,7 +380,7 @@ struct AppState {
     response_history: Arc<parking_lot::Mutex<ResponseHistory>>,
     media: Arc<media::MediaState>,
     /// The Run API's brain link, surface switches and compat-waiter cap
-    /// (ADR-0188 B2–B3). With the surface off — the default — `/v1/runs` and
+    /// (ADR-0188). With the surface off — the default — `/v1/runs` and
     /// the `cognia/*` models refuse without ever touching the brain.
     runs: crate::runs::RunsState,
 }
@@ -867,7 +867,7 @@ fn app_router(state: AppState) -> Router {
         .route("/v1/models", get(list_models))
         .route("/v1/models/{model}", get(get_model))
         // A virtual model's name holds a slash, which `{model}` never matches
-        // (ADR-0188 D13).
+        // (ADR-0188).
         .route("/v1/models/cognia/{mode}", get(get_virtual_model))
         .route("/v1/chat/completions", post(openai_chat))
         .route("/v1/messages", post(anthropic_messages))
@@ -885,14 +885,14 @@ fn app_router(state: AppState) -> Router {
         .layer(RequestBodyLimitLayer::new(BODY_LIMIT_BYTES))
         // Outermost, so a Run API failure answered by any layer above — the
         // body limit included — leaves in the contract's shape. A pass-through
-        // for every other path (ADR-0188 D37).
+        // for every other path (ADR-0188).
         .layer(axum::middleware::from_fn(
             crate::runs::contract_error_envelope,
         ))
         .layer(axum::middleware::from_fn(ollama::error_envelope))
         .layer(axum::middleware::from_fn(gemini::error_envelope))
         // Outside every layer that can refuse a Run API request, so all of
-        // their contract errors name the request's one trace id (F06).
+        // their contract errors name the request's one trace id.
         .layer(axum::middleware::from_fn(crate::runs::request_trace_scope));
 
     Router::new()
@@ -923,7 +923,7 @@ struct ListenerOriginState {
 /// One accepted connection as the listener saw it: the peer, and the local
 /// address it arrived on. The local address is the one origin a request cannot
 /// forge, so the Run API builds read links from it whenever the Host header is
-/// not one it can vouch for (ADR-0188 B3 hardening).
+/// not one it can vouch for (ADR-0188 hardening).
 #[derive(Clone, Copy, Debug)]
 struct GatewayConnection {
     remote: SocketAddr,
@@ -1300,7 +1300,7 @@ async fn middleware(
         account: state.account.clone(),
         generation: account.generation,
     };
-    // ADR-0188 D37: a Run API path gets these refusals in its contract's
+    // ADR-0188: a Run API path gets these refusals in its contract's
     // `ErrorResponse`; every other path keeps the body its clients parse.
     let run_surface = crate::runs::is_run_surface_path(&route);
 
@@ -1381,7 +1381,7 @@ async fn middleware(
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    // 2a. Route-ticket auth (ADR-0090 Phase 2). Ticket secrets have their own
+    // 2a. Route-ticket auth (ADR-0090). Ticket secrets have their own
     // prefix and NEVER fall through into the ordinary key path — an expired,
     // revoked, or unknown ticket is a hard 401 (fail closed).
     if supplied.starts_with(TICKET_SECRET_PREFIX) {
@@ -1524,7 +1524,7 @@ async fn middleware(
                     k.model_allowlist.clone(),
                     k.rate_limit_per_min,
                     k.is_over_quota(),
-                    // The Run API's identity for this key (ADR-0188 D8). A key
+                    // The Run API's identity for this key (ADR-0188). A key
                     // written before scopes existed carries none, so it reaches
                     // the chat endpoints exactly as before and no run verb.
                     crate::runs::RunActor {
@@ -1647,7 +1647,7 @@ async fn run_with_account_boundary(
     request: axum::http::Request<Body>,
     mut changes: tokio::sync::watch::Receiver<u64>,
 ) -> Response {
-    // ADR-0188 D37: only a Run API path trades the bare string for the
+    // ADR-0188: only a Run API path trades the bare string for the
     // contract's `ErrorResponse`.
     let run_surface = crate::runs::is_run_surface_path(request.uri().path());
     let response = tokio::select! {
@@ -1698,7 +1698,7 @@ async fn list_models(
         ticket_model_documents(&snapshot, ticket)
     } else {
         let mut data = listable_models(&snapshot, cfg.hide_raw_provider_models, &visible);
-        // The `cognia/*` virtual models, for a key that may run them (ADR-0188 D13).
+        // The `cognia/*` virtual models, for a key that may run them (ADR-0188).
         let actor = actor.map(|Extension(actor)| actor).unwrap_or_default();
         data.extend(
             crate::virtual_models::model_documents(state.runs.runs_enabled(), &actor)
@@ -1760,9 +1760,9 @@ async fn get_model(
 /// `GET /v1/models/cognia/{mode}`: one Router + Fusion virtual model, under
 /// the rule `/v1/models` lists it by — the `gatewayRuns` switch is on, the key
 /// may create and read runs, and its model allowlist admits the name
-/// (ADR-0188 D13). Any name this key would not see listed is the same bare
+/// (ADR-0188). Any name this key would not see listed is the same bare
 /// 404 the path answered before the route existed, so a switched-off gateway
-/// is unchanged (D37).
+/// is unchanged.
 async fn get_virtual_model(
     State(state): State<AppState>,
     Extension(ctx): Extension<ReqCtx>,
@@ -2157,7 +2157,7 @@ async fn openai_chat(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    // ADR-0188 D13: a `cognia/*` model on this endpoint is a run, served through
+    // ADR-0188: a `cognia/*` model on this endpoint is a run, served through
     // the strict compat subset. Every other endpoint refuses one (`handle_chat`).
     if let Some(model) = body["model"].as_str().map(str::to_string) {
         if let crate::virtual_models::VirtualModelVerdict::Serve { .. } =
@@ -2356,7 +2356,7 @@ async fn anthropic_count_tokens_inner(
     body: Value,
 ) -> Response {
     let state = state.for_request(&ctx);
-    // ADR-0188 D13: `cognia/*` has no tokenizer to count against.
+    // ADR-0188: `cognia/*` has no tokenizer to count against.
     if let Some(refusal) = virtual_model_refusal(&state, &ctx, &body) {
         return refusal;
     }
@@ -2606,7 +2606,7 @@ async fn openai_embeddings_inner(
     body: Value,
 ) -> Response {
     let state = state.for_request(&ctx);
-    // ADR-0188 D13: `cognia/*` is a routing mode, never an embeddings model.
+    // ADR-0188: `cognia/*` is a routing mode, never an embeddings model.
     if let Some(refusal) = virtual_model_refusal(&state, &ctx, &body) {
         return refusal;
     }
@@ -2790,11 +2790,11 @@ async fn openai_embeddings_inner(
     let mut failures: Vec<String> = Vec::new();
     let attempt_limit = route_attempt_limit(&cfg, &snapshot, candidates.len());
     let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
-    // ADR-0188 D13: embeddings are proxied model calls like any other, so with
+    // ADR-0188: embeddings are proxied model calls like any other, so with
     // `gatewayPassthroughLedger` on each upstream attempt is reserved before it
     // is sent and settled from the usage the answer reports — the same lane,
     // failure classes, 402 refusal and 2 s bypass as the chat endpoints. With
-    // the switch off nothing below asks the brain anything (D37).
+    // the switch off nothing below asks the brain anything.
     let ledger_enabled =
         state.runs.passthrough_ledger_enabled() && !privacy::is_internal(&state, &ctx);
     let ledger_bridge = state.runs.bridge();
@@ -3239,7 +3239,7 @@ fn ledger_key_name_of(state: &AppState, ctx: &ReqCtx) -> String {
 }
 
 /// A budget or policy refusal from the passthrough ledger: a real answer, not
-/// a fault. Sending anyway would spend money the user said no to (D38), so the
+/// a fault. Sending anyway would spend money the user said no to, so the
 /// request is answered `402` with the brain's code and nothing is sent.
 #[allow(clippy::too_many_arguments)]
 fn ledger_refusal(
@@ -3439,7 +3439,7 @@ async fn openai_responses(
     Json(mut body): Json<Value>,
 ) -> Response {
     let state = state.for_request(&ctx);
-    // ADR-0188 D13: refused before the Responses checks read the body.
+    // ADR-0188: refused before the Responses checks read the body.
     if let Some(refusal) = virtual_model_refusal(&state, &ctx, &body) {
         return refusal;
     }
@@ -4385,7 +4385,7 @@ async fn live_decision(
     }
 }
 
-/// ADR-0188 D13/D37: a request naming a `cognia/*` model — or `router/*` while
+/// ADR-0188: a request naming a `cognia/*` model — or `router/*` while
 /// runs are on — on an endpoint that does not serve it is refused here, first,
 /// in the Run API contract's `ErrorResponse` (the code in `code`, never in the
 /// legacy `type`), and logged like any other terminal error. Falling through
@@ -4636,7 +4636,7 @@ async fn handle_chat_once_inner(
 ) -> Response {
     let mut ctx = ctx;
     let state = state.for_request(&ctx);
-    // `cognia/*` names a routing MODE, not a model (ADR-0188 D13), and is
+    // `cognia/*` names a routing MODE, not a model (ADR-0188), and is
     // answered before anything else reads the request. `/v1/chat/completions`
     // serves the four modes before it gets here, so what reaches this point is
     // refused: switched off, `delegate`, an unknown mode, or another endpoint.
@@ -4692,7 +4692,7 @@ async fn handle_chat_once_inner(
     let stream = body["stream"].as_bool().unwrap_or(false);
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    // Frozen selector mapping (ADR-0090 Phase 2): a ticket request whose model
+    // Frozen selector mapping (ADR-0090): a ticket request whose model
     // selector is not bound fails closed BEFORE any upstream work — never a
     // live-alias substitution.
     let mut resolved: Option<String> = None;
@@ -4874,10 +4874,10 @@ async fn handle_chat_once_inner(
 
     let attempt_limit = route_attempt_limit(&cfg, &snapshot, candidates.len());
     let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
-    // ADR-0188 D13: with `gatewayPassthroughLedger` on, every upstream attempt is
+    // ADR-0188: with `gatewayPassthroughLedger` on, every upstream attempt is
     // reserved before it is sent and settled from the usage this handler already
     // reads. With it off nothing below asks the brain anything, so the proxy path
-    // is byte-for-byte what it was (D37).
+    // is byte-for-byte what it was.
     let ledger_enabled =
         state.runs.passthrough_ledger_enabled() && !privacy::is_internal(&state, &ctx);
     let ledger_bridge = state.runs.bridge();
@@ -5160,7 +5160,7 @@ async fn handle_chat_once_inner(
             }
             crate::passthrough_ledger::ReserveVerdict::Bypassed { reason } => {
                 // Ordinary traffic is never stopped by a ledger that cannot
-                // answer; the header says the bill was not recorded (D38).
+                // answer; the header says the bill was not recorded.
                 ledger_header = crate::passthrough_ledger::LedgerHeader::Bypassed(reason);
                 None
             }
@@ -5302,7 +5302,7 @@ async fn handle_chat_once_inner(
                     Some(attempt_index),
                     false,
                 );
-                // Release upstream concurrency slot and in-flight count before sleeping (F18).
+                // Release upstream concurrency slot and in-flight count before sleeping.
                 drop(up_slot);
                 drop(in_flight);
                 wait_before_retry(
@@ -5586,7 +5586,7 @@ fn settle_attempt(
 }
 
 /// Say on the wire whether this request drew on the budget, how many upstream
-/// attempts it took, and which run holds its bill (ADR-0188 D13).
+/// attempts it took, and which run holds its bill (ADR-0188).
 ///
 /// The headers are added to the response the caller already gets rather than
 /// changing it: a passthrough error body still reaches the client verbatim.
@@ -5638,7 +5638,7 @@ async fn buffered_response(
     ledgered: Option<crate::passthrough_ledger::LedgeredAttempt>,
 ) -> Response {
     // Whether the Passthrough Ledger books this request: then it, not the
-    // outcome's listener, writes the usage row (F20).
+    // outcome's listener, writes the usage row.
     let ledgered_booked = ledgered.is_some();
     let upstream_headers_snapshot = resp.headers().clone();
     let upstream: Value = match resp.json().await {
@@ -5881,7 +5881,7 @@ async fn stream_response(
     ledgered: Option<crate::passthrough_ledger::LedgeredAttempt>,
 ) -> Response {
     // Whether the Passthrough Ledger books this request: then it, not the
-    // outcome's listener, writes the usage row (F20).
+    // outcome's listener, writes the usage row.
     let ledgered_booked = ledgered.is_some();
     // Resolved here, not inside the pump tasks: the guard is a parking_lot read
     // lock and must never be held across an `.await`.
@@ -8097,7 +8097,7 @@ mod tests {
 /// and every `cognia/*` behaviour, driven through [`app_router`] — the router
 /// the listener mounts — with the middleware, the body limit, the contract
 /// envelope and the connection split in place. The legacy answers beside them
-/// are pinned byte for byte (D37).
+/// are pinned byte for byte.
 #[cfg(test)]
 mod router_fusion_server_tests {
     use super::*;
@@ -8410,7 +8410,7 @@ mod router_fusion_server_tests {
         }
         assert!(bridge.calls().is_empty());
 
-        // D37: every other path answers with exactly the bytes it always did.
+        // Every other path answers with exactly the bytes it always did.
         let legacy_missing = send(&gw.app, request("GET", "/v1/models", None, None)).await;
         assert_eq!(legacy_missing.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
@@ -8482,7 +8482,7 @@ mod router_fusion_server_tests {
         assert_contract(&json_of(anonymous).await, "AUTH_REQUIRED");
         assert!(bridge.calls().is_empty());
 
-        // D37: a path no route claims, and a wrong method on a legacy route,
+        // A path no route claims, and a wrong method on a legacy route,
         // are axum's own bare answers, as before.
         for (method, uri, status) in [
             ("GET", "/v1/nope", StatusCode::NOT_FOUND),
@@ -9010,7 +9010,7 @@ mod router_fusion_server_tests {
         serde_json::from_value(value).unwrap()
     }
 
-    // ---- the passthrough ledger on /v1/embeddings (ADR-0188 D13) -----------
+    // ---- the passthrough ledger on /v1/embeddings (ADR-0188) -----------
 
     /// A one-route OpenAI-compatible embeddings upstream answering `status`,
     /// recording every body it gets.
@@ -9854,7 +9854,7 @@ mod router_fusion_server_tests {
         };
         let bridge = RecordingBrainBridge::new();
 
-        // D37: with runs off, an upstream alias named `router/…` resolves and
+        // With runs off, an upstream alias named `router/…` resolves and
         // is served exactly as it was before Router + Fusion existed.
         let off = gateway_with(Arc::new(bridge.clone()), false, false, snapshot());
         let response = send(
@@ -11075,7 +11075,7 @@ mod router_fusion_server_tests {
         assert_eq!(logs.len(), 1, "must not emit premature inner 200 log before outer 502: {logs:?}");
         assert_eq!(logs[0]["status"], 502);
 
-        // F13: count_tokens returning 400 must increment gateway.count_tokens error_count.
+        // Count_tokens returning 400 must increment gateway.count_tokens error_count.
         let before_err = cognia_instrument::registry::REGISTRY
             .snapshot()
             .into_iter()

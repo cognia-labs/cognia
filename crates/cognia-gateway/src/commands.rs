@@ -141,7 +141,7 @@ pub struct PushSnapshotResult {
 
 /// Push the renderer's latest routing+credential snapshot into the live
 /// server. The snapshot carries API keys — they stay in Rust memory only.
-/// Ingest is authority-checked (ADR-0090 Phase 2): stale or conflicting
+/// Ingest is authority-checked (ADR-0090): stale or conflicting
 /// versions are refused and the previous snapshot keeps serving.
 #[tauri::command]
 pub async fn gateway_push_snapshot(
@@ -176,7 +176,7 @@ pub async fn gateway_decision_response(
     Ok(())
 }
 
-// ---- Route tickets (ADR-0090 Phase 2) ---------------------------------------
+// ---- Route tickets (ADR-0090) ---------------------------------------
 
 /// Mint a session-scoped route ticket. The response carries the secret ONCE;
 /// callers stamp it into the subprocess env (`ANTHROPIC_API_KEY`) and it is

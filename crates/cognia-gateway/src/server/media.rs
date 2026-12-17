@@ -1459,7 +1459,7 @@ fn video_followup_terminal_with_outcome(
     stream: bool,
 ) {
     let cancelled = outcome == StreamTerminalOutcome::Cancelled;
-    // Client-initiated abort during download is not an upstream provider fault (F12).
+    // Client-initiated abort during download is not an upstream provider fault.
     let upstream_ok = outcome != StreamTerminalOutcome::Error;
     emit_outcome_with_meta(
         state.host.as_ref(),
@@ -1528,7 +1528,7 @@ impl VideoDownloadLog {
 impl Drop for VideoDownloadLog {
     fn drop(&mut self) {
         // Dropping the download body before EOF reflects client cancellation,
-        // never an upstream provider error (F12).
+        // never an upstream provider error.
         self.finish(
             StreamTerminalOutcome::Cancelled,
             Some("video download cancelled by client"),

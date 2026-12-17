@@ -220,7 +220,7 @@ async fn inference(
     let stream = converted["stream"] == true;
     let model = converted["model"].as_str().unwrap_or_default().to_string();
     let started = Instant::now();
-    // Outer Ollama wrapper owns the single logical request log after conversion (F11).
+    // Outer Ollama wrapper owns the single logical request log after conversion.
     let mut inner_ctx = ctx.clone();
     inner_ctx.suppress_request_log = true;
     let response = openai_chat(

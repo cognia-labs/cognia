@@ -261,7 +261,7 @@ impl GatewayState {
         inner.status.running = port != 0;
         inner.status.bound_port = (port != 0).then_some(port);
     }
-    /// P6d: a partition-owned task uses the same frozen brokered task shape,
+    /// A partition-owned task uses the same frozen brokered task shape,
     /// with member billing. The Host supplies the org override under its
     /// credential fence. Keep the provider id so credential rotation can
     /// revoke this lease through the P6c registry path.

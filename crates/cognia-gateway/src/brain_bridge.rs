@@ -1,4 +1,4 @@
-//! The gateway's link to the brain (ADR-0188 D9, B2).
+//! The gateway's link to the brain (ADR-0188).
 //!
 //! `/v1/runs` is served here, but the gateway owns none of the state a run
 //! needs: Dexie is authoritative and lives in the brain — the desktop renderer
@@ -103,7 +103,7 @@ pub type BrainFuture = Pin<Box<dyn Future<Output = Result<Value, BrainBridgeErro
 /// `lib/router-fusion/gate/run-api-bridge.ts` answers the Run API in it, and
 /// `lib/companion/desktop-write-source.ts` wraps every passthrough outcome in
 /// it too, so one reader serves every transport that carries these commands —
-/// the desktop's WebView and the headless brain's `/internal/bridge` socket.
+/// the desktop's WebView and the headless Node backend's `/internal/bridge` socket.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum BridgeOutcome {

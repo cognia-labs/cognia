@@ -1,4 +1,4 @@
-//! Gateway route tickets (ADR-0090 Phase 2, plan §3.4).
+//! Gateway route tickets (ADR-0090).
 //!
 //! A route ticket is a session-scoped bearer the local Claude Code / Agent
 //! SDK subprocess presents as its `ANTHROPIC_API_KEY`. It is NOT an ordinary

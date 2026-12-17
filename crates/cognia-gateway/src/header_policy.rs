@@ -1,4 +1,4 @@
-//! Shared transport header policy (ADR-0090 Phase 1).
+//! Shared transport header policy (ADR-0090).
 //!
 //! Rust mirror of `packages/provider-types/src/transport-header-policy.ts`.
 //! Both implementations iterate the SAME fixture
@@ -78,7 +78,7 @@ const BROWSER_FORWARDING_PREFIXES: [&str; 2] = ["x-forwarded-", "sec-"];
 
 const INTERNAL_PREFIXES: [&str; 1] = ["x-cognia-"];
 
-/// Semantic headers forwarded by default on same-protocol routes (Phase 2).
+/// Semantic headers forwarded by default on same-protocol routes.
 pub const SEMANTIC_FORWARD_PREFIXES: [&str; 3] = ["anthropic-", "x-claude-code-", "x-stainless-"];
 pub const SEMANTIC_FORWARD_HEADERS: [&str; 1] = ["x-app"];
 

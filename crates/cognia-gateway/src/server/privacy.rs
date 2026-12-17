@@ -1396,7 +1396,7 @@ pub(super) async fn request_boundary(
         }
     };
     let shared_restorer = Arc::new(parking_lot::Mutex::new(restorer));
-    // Defer inner request log whenever privacy mask OR response middleware is active (F11).
+    // Defer inner request log whenever privacy mask OR response middleware is active.
     let deferred_slot = Arc::new(parking_lot::Mutex::new(DeferredLogSlot::default()));
     ctx.body_prepared = true;
     ctx.privacy_restorer = shared_restorer.clone();

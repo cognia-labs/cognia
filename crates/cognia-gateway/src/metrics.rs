@@ -1,4 +1,4 @@
-//! Bounded per-route production latency histograms for the AI Gateway (F05).
+//! Bounded per-route production latency histograms for the AI Gateway.
 //!
 //! Uses single-lock snapshots (matching `cognia-companion`'s Prometheus pattern)
 //! so concurrent scrapes always observe monotonic cumulative buckets and
@@ -59,7 +59,7 @@ impl GatewayHistogramSnapshot {
     }
 }
 
-/// Map an inbound path to a strictly bounded route template label (F05).
+/// Map an inbound path to a strictly bounded route template label.
 pub fn normalize_route(path: &str) -> &'static str {
     let path = path.split('?').next().unwrap_or(path);
     match path {

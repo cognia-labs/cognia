@@ -1,4 +1,4 @@
-//! Reserving and settling the gateway's passthrough lane (ADR-0188 D13/D27, B2).
+//! Reserving and settling the gateway's passthrough lane (ADR-0188).
 //!
 //! A passthrough request is the gateway doing what it has always done: the
 //! caller named a concrete model or one of the user's aliases, and the bytes
@@ -8,7 +8,7 @@
 //! sent and settled from the usage the gateway already reads out of the answer,
 //! so proxied traffic stops being the one lane that spends invisibly.
 //!
-//! Three rules this module exists to keep (D38):
+//! Three rules this module exists to keep:
 //!
 //! - **A ledger fault never costs the caller their answer.** Passthrough is
 //!   ordinary traffic. If the brain does not answer within

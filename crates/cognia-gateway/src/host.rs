@@ -1,4 +1,4 @@
-//! Host seam (ADR-0090 Phase 2).
+//! Host seam (ADR-0090).
 //!
 //! The gateway's ONLY host coupling is event emission (`gateway://request-log`,
 //! `gateway://request-outcome`, the `gateway://decide` round-trip). This trait

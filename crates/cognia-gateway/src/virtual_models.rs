@@ -1,4 +1,4 @@
-//! The `cognia/*` virtual models (ADR-0188 D13, B3).
+//! The `cognia/*` virtual models (ADR-0188).
 //!
 //! A caller can ask `/v1/chat/completions` for a routing MODE rather than a
 //! model: `cognia/auto`, `cognia/direct`, `cognia/cascade`, `cognia/panel`.
@@ -10,11 +10,11 @@
 //!
 //! - the switch is off (the default) → `403 ROUTER_FUSION_DISABLED`, because a
 //!   caller that explicitly asked for Router + Fusion is never quietly served by
-//!   the ordinary router instead (D38);
+//!   the ordinary router instead;
 //! - `cognia/delegate` → `422`: delegate has an approval step and a workspace,
 //!   which a chat completion cannot express. It exists only on `/v1/runs`;
 //! - any other endpoint (`/v1/messages`, `/v1/responses`) → `422`: the compat
-//!   subset is chat completions only (DESIGN §15);
+//!   subset is chat completions only;
 //! - otherwise the request becomes a run. The brain validates it against the
 //!   strict compat subset (unknown parameters, tools and `n > 1` are refused
 //!   with 422, never ignored), creates the run, and the gateway waits for it.
@@ -70,7 +70,7 @@ const OWN_PREFIX: &str = "cognia/";
 /// The spec's own spelling, accepted as an alias so a client written against
 /// the contract works unchanged. Only while runs are on: an upstream model may
 /// carry this prefix, and with the switch off it resolves as it always did
-/// (ADR-0188 D37).
+/// (ADR-0188).
 const ALIAS_PREFIX: &str = "router/";
 
 /// The virtual models a caller can list and ask for.
@@ -460,7 +460,7 @@ pub async fn serve_chat_with_terminal(
     };
 
     // From here every error is about this run: it names the run as its
-    // `trace_id`, as the brain's own snapshot of the run does (F06).
+    // `trace_id`, as the brain's own snapshot of the run does.
     if !stream {
         // Held until the answer (or the refusal) is built, then released.
         let _waiter = waiter;
@@ -529,7 +529,7 @@ pub async fn serve_chat_with_terminal(
             }
         });
         // Defer `terminal_guard.finish(...)` until every frame including `[DONE]`
-        // has been yielded to the downstream HTTP body (F11); early client drop
+        // has been yielded to the downstream HTTP body; early client drop
         // settles as `"cancelled"` via `Drop`.
         futures_util::stream::unfold(
             (
@@ -675,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_switched_off_host_leaves_the_spec_alias_to_ordinary_resolution() {
-        // D37: an upstream model named `router/...` resolved before this
+        // An upstream model named `router/...` resolved before this
         // feature existed, and still does while runs are off.
         for model in ["router/auto", "Router/panel", "router/some-upstream-model"] {
             assert_eq!(
@@ -760,7 +760,7 @@ mod tests {
                 other => panic!("unexpected for {model}: {other:?}"),
             }
         }
-        // D37: ordinary names, and `router/*` while runs are off, carry on.
+        // Ordinary names, and `router/*` while runs are off, carry on.
         assert_eq!(
             verdict_off_compat("gpt-5-mini", true),
             VirtualModelVerdict::NotVirtual

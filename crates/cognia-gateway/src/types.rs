@@ -241,7 +241,7 @@ pub struct GatewayConfig {
     #[serde(default = "default_stream_idle_timeout_secs")]
     pub stream_idle_timeout_secs: u32,
     /// Optional explicit upstream response-header timeout (seconds) for streaming
-    /// requests; `None` inherits `stream_idle_timeout_secs`, `Some(0)` disables it (F18).
+    /// requests; `None` inherits `stream_idle_timeout_secs`, `Some(0)` disables it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_header_timeout_secs: Option<u32>,
 
@@ -417,7 +417,7 @@ impl GatewayConfig {
     }
 
     /// Maximum wait for upstream HTTP response headers on a streaming request
-    /// before aborting the attempt and failing over (F18). Inherits
+    /// before aborting the attempt and failing over. Inherits
     /// `stream_idle_timeout()` when not explicitly overridden (`0` = opt out).
     pub fn stream_header_timeout(&self) -> Option<Duration> {
         match self.stream_header_timeout_secs {

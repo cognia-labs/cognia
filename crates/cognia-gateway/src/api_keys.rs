@@ -41,7 +41,7 @@ pub struct GatewayApiKey {
     /// Model/alias ids this key may call. Empty = every exposed model.
     #[serde(default)]
     pub model_allowlist: Vec<String>,
-    /// Run API scopes this key carries (ADR-0188 D8): `runs:create`,
+    /// Run API scopes this key carries (ADR-0188): `runs:create`,
     /// `runs:read`, `runs:cancel`, `runs:approve`, `artifacts:read`,
     /// `feedback:write`. Empty means passthrough only: the chat endpoints
     /// work, and `/v1/runs` refuses the key.

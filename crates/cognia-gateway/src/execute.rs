@@ -611,7 +611,7 @@ pub fn upstream_headers(protocol: &str, api_key: Option<&str>) -> Vec<(&'static 
     headers
 }
 
-/// Transport-profile-driven upstream headers (ADR-0090 Phase 2). Supersedes
+/// Transport-profile-driven upstream headers (ADR-0090). Supersedes
 /// [`upstream_headers`] for providers that carry a `TransportSnapshot`:
 /// - auth scheme comes from the transport (x-api-key / bearer / custom name,
 ///   the custom name defense-in-depth re-checked against the header policy);
@@ -700,7 +700,7 @@ pub fn ticket_lease_scope(
 }
 
 
-/// Ticket-scoped candidate expansion (ADR-0090 Phase 2, R4). The base
+/// Ticket-scoped candidate expansion (ADR-0090, R4). The base
 /// candidates are the ticket's FROZEN, ordered walk; affinity narrows or
 /// reorders it:
 /// - `per-request`: today's rotation across the whole walk;

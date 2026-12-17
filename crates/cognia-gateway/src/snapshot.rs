@@ -65,7 +65,7 @@ fn default_distribution() -> String {
     "priority".to_string()
 }
 
-/// Wire/auth behavior for a provider entry (ADR-0090 Phase 2). Projected from
+/// Wire/auth behavior for a provider entry (ADR-0090). Projected from
 /// the Provider Profile Store's TransportProfile; validated at snapshot ingest
 /// by the shared header policy. Absent ⇒ the legacy protocol defaults
 /// (anthropic → x-api-key + pinned version header, else Bearer).
@@ -276,7 +276,7 @@ pub struct ProviderSnapshot {
     pub enabled: bool,
     #[serde(default)]
     pub models: Vec<String>,
-    /// The Provider Profile Store deployment this entry projects (Phase 2).
+    /// The Provider Profile Store deployment this entry projects.
     #[serde(default)]
     pub deployment_id: Option<String>,
     /// Transport behavior override; absent ⇒ legacy protocol defaults.
@@ -307,7 +307,7 @@ pub struct RoutingSnapshot {
     /// Which publisher produced it. Required alongside `profile_version`.
     #[serde(default)]
     pub authority: Option<SnapshotAuthority>,
-    /// The Router + Fusion surfaces this host has switched on (ADR-0188 D36).
+    /// The Router + Fusion surfaces this host has switched on (ADR-0188).
     /// Absent — every snapshot written before B2 — means both off, which is the
     /// default and leaves every endpoint exactly as it was.
     #[serde(default)]

@@ -1,4 +1,4 @@
-//! Inbound LLM Gateway subsystem (ADR-0043 M3).
+//! Inbound LLM Gateway subsystem (ADR-0043).
 //!
 //! A local axum HTTP server that exposes OpenAI- and Anthropic-compatible
 //! chat endpoints backed by the user's configured providers + the renderer's
@@ -16,7 +16,7 @@
 //! - `snapshot` — the routing + credential snapshot pushed by the renderer.
 //! - `api_keys` — keyring-backed scoped API keys.
 //! - `brain_bridge` — the Run API's link to the brain, where Dexie is
-//!   authoritative (ADR-0188 D9).
+//!   authoritative (ADR-0188).
 //! - `runs` — `/v1/runs`: create, read, cancel, resume, feedback and the SSE
 //!   event stream, all served over the brain bridge.
 //! - `keyed_rate_limit` — per-key request budget.
@@ -146,12 +146,12 @@ pub struct GatewayState {
     key_cooldown: Arc<KeyCooldownMap>,
     /// In-flight concurrency caps per gateway key / upstream key (W1.2).
     concurrency: Arc<ConcurrencyLimiter>,
-    /// Route-ticket registry (ADR-0090 Phase 2). Secrets in memory only;
+    /// Route-ticket registry (ADR-0090). Secrets in memory only;
     /// metadata persisted via the store configured in `hydrate_from_disk`.
     pub tickets: Arc<route_ticket::RouteTicketRegistry>,
     /// Session → credential leases backing ticket affinity (R4).
     pub leases: Arc<lease::CredentialLeaseMap>,
-    /// The Run API's link to the brain and its surface switches (ADR-0188 B2).
+    /// The Run API's link to the brain and its surface switches (ADR-0188).
     /// Detached and switched off until a host installs a bridge and the
     /// renderer pushes its settings, which is what an untouched install runs
     /// with: `/v1/runs` refuses, every other endpoint is unchanged.
@@ -646,7 +646,7 @@ impl GatewayState {
             .as_ref()
             .and_then(|policy| policy.auto.strategy_unavailable.clone());
         // The Router + Fusion switches ride the snapshot the renderer already
-        // pushes, so there is no second channel to keep in step (ADR-0188 D36).
+        // pushes, so there is no second channel to keep in step (ADR-0188).
         // A snapshot that names none leaves both surfaces off.
         self.runs
             .set_switches(snapshot.router_fusion.unwrap_or_default());
@@ -662,7 +662,7 @@ impl GatewayState {
         inner.status.routing_strategy_unavailable = routing_strategy_unavailable;
     }
 
-    /// Authority-checked snapshot ingest (ADR-0090 Phase 2, R3).
+    /// Authority-checked snapshot ingest (ADR-0090, R3).
     ///
     /// CAS semantics over `(profile_version, authority)`:
     /// - an invalid snapshot (header policy / missing authority) is rejected
@@ -835,7 +835,7 @@ impl GatewayState {
         Ok(route_planner::candidates_for_model(snapshot, model))
     }
 
-    /// Mint a route ticket against the CURRENT snapshot (ADR-0090 Phase 2).
+    /// Mint a route ticket against the CURRENT snapshot (ADR-0090).
     pub fn mint_route_ticket(
         &self,
         request: route_ticket::MintRequest,
