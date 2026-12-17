@@ -100,7 +100,7 @@ fn paired_startup_status(
 }
 
 /// A telemetry settings change reaches the RUNNING sidecar as its
-/// process-level `telemetry` message (F12): `telemetry_configure_sidecar`
+/// process-level `telemetry` message: `telemetry_configure_sidecar`
 /// calls this listener whenever the stored config changed.
 pub(crate) fn sidecar_telemetry_push(app: &App) {
     let handle = app.handle().clone();

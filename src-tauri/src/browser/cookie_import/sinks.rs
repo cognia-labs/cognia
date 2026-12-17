@@ -149,7 +149,7 @@ pub(super) fn runtime_injected_count(response: &serde_json::Value, sent: usize) 
 
 /// Select the exact cookies accepted by the local runtime using its
 /// `acceptedIndexes` list (never assuming a prefix of `cookies` succeeded),
-/// plus the reported `skipped` count (F17). Falls back to count only for older
+/// plus the reported `skipped` count. Falls back to count only for older
 /// runtimes that omit `acceptedIndexes`.
 pub(super) fn runtime_accepted_cookies(
     response: &serde_json::Value,

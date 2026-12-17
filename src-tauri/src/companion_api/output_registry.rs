@@ -3,7 +3,7 @@
 //! `protocol/companion-response-schemas.json` is the published output contract
 //! and, on the headless and mobile planes, an enforced one: a response that
 //! does not match its schema is refused with `contract_output_violation`
-//! instead of delivered. Every one of its 674 entries was typed by hand, and
+//! instead of delivered. Its original entries were typed by hand, and
 //! nothing held one against the Rust arm that fills it. That is how
 //! `integration_ingress_poll` shipped a schema saying "object" for an arm
 //! answering a list, which turned every `cognia-agent serve` boot into a 500
@@ -12,15 +12,15 @@
 //! This is the registry ADR-0175 asks for: one row per dispatchable arm,
 //! naming where its output schema comes from.
 //!
-//! | Shape | Means | Count |
-//! | --- | --- | --- |
-//! | [`OutputShape::Derived`] | The schema comes from the Rust type through `schemars`. The arm cannot disagree with it. | 5 |
-//! | [`OutputShape::Scalar`] | The whole answer is a JSON scalar. The root type is the entire contract. | 213 |
-//! | [`OutputShape::Declared`] | Still typed by hand. The row declares the root type, which is checked against the published file. | 253 |
-//! | [`OutputShape::Opaque`] | Deliberately shapeless, with the reason and the owning domain carried by the shared `$def`. | 203 |
+//! | Shape | Means |
+//! | --- | --- |
+//! | [`OutputShape::Derived`] | The schema comes from the Rust type through `schemars`. The arm cannot disagree with it. |
+//! | [`OutputShape::Scalar`] | The whole answer is a JSON scalar. The root type is the entire contract. |
+//! | [`OutputShape::Declared`] | Still typed by hand. The row declares the root type, which is checked against the published file. |
+//! | [`OutputShape::Opaque`] | Deliberately shapeless, with the reason and the owning domain carried by the shared `$def`. |
 //!
 //! `Derived` is the goal state and the other three are the ledger of what is
-//! left. `Declared` and `Opaque` may only fall.
+//! left. The opaque ceiling and derived floor are enforced below.
 //!
 //! ## Why the root type is repeated here
 //!
@@ -127,6 +127,39 @@ mod tests {
         schemars::schema_for!(T)
     }
 
+    // Some responses always write even defaulted fields. Derive the output,
+    // since a deserializer can legitimately accept a missing port or disk cap.
+    fn serialized_schema_of<T: schemars::JsonSchema>() -> schemars::Schema {
+        schemars::generate::SchemaSettings::default()
+            .for_serialize()
+            .into_generator()
+            .into_root_schema_for::<T>()
+    }
+
+    // The two sandbox pages promise an omitted token at end of stream.
+    // Page<T>::next_page_token uses skip_serializing_if = "Option::is_none".
+    fn sandbox_page<T: schemars::JsonSchema>() -> schemars::Schema {
+        let mut schema = schema_of::<cognia_problem::paging::Page<T>>();
+        let token = &mut schema.as_object_mut().unwrap()["properties"]["nextPageToken"]["type"];
+        assert_eq!(*token, serde_json::json!(["string", "null"]));
+        *token = Value::from("string");
+        schema
+    }
+
+    #[test]
+    fn sandbox_pages_never_serialize_a_null_token() {
+        let mut page = cognia_problem::paging::Page::<u8> {
+            items: vec![],
+            next_page_token: None,
+        };
+        assert!(serde_json::to_value(&page)
+            .unwrap()
+            .get("nextPageToken")
+            .is_none());
+        page.next_page_token = Some("more".into());
+        assert_eq!(serde_json::to_value(page).unwrap()["nextPageToken"], "more");
+    }
+
     /// One row per dispatchable arm, grouped by the sub-dispatcher that serves
     /// it and in that dispatcher's own order.
     #[rustfmt::skip]
@@ -140,6 +173,11 @@ mod tests {
         ("claude_restore", OutputShape::Scalar(ScalarShape::Null)),
         ("claude_set_mode", OutputShape::Scalar(ScalarShape::Null)),
         ("claude_session_control", OutputShape::Scalar(ScalarShape::Null)),
+        ("agent_tool_host_control", OutputShape::Scalar(ScalarShape::Null)),
+        ("person_agent_lease_prepare", OutputShape::Declared(RootType::Object)),
+        ("person_agent_policy_get", OutputShape::Declared(RootType::Object)),
+        ("person_agent_usage_get", OutputShape::Declared(RootType::Object)),
+        ("person_model_ticket_mint", OutputShape::Declared(RootType::Object)),
         ("agent_session_api", OutputShape::Scalar(ScalarShape::Null)),
         ("claude_plugin_tool_response", OutputShape::Scalar(ScalarShape::Null)),
         ("claude_tool_result_decision", OutputShape::Scalar(ScalarShape::Null)),
@@ -180,7 +218,7 @@ mod tests {
         ("video_analyze", OutputShape::Declared(RootType::Object)),
         ("video_trim", OutputShape::Declared(RootType::Object)),
         ("video_cleanup_analysis", OutputShape::Declared(RootType::Null)),
-        ("plugin_media_read_chunk", OutputShape::Declared(RootType::Array)),
+        ("plugin_media_read_chunk", OutputShape::Declared(RootType::Union)),
         ("plugin_media_close_transfer", OutputShape::Declared(RootType::Null)),
 
         // ── native_tools (rpc/native_tools.rs) ───────────────────────────────
@@ -284,6 +322,16 @@ mod tests {
         ("provider_diagnostics_cancel", OutputShape::Opaque(RootType::Any)),
         ("provider_local_engine_read", OutputShape::Declared(RootType::Object)),
         ("provider_local_engine_mutate", OutputShape::Declared(RootType::Object)),
+        ("remote_notification_list", OutputShape::Declared(RootType::Object)),
+        ("room_send", OutputShape::Declared(RootType::Object)),
+        ("room_squad_handoff_decide", OutputShape::Declared(RootType::Object)),
+        ("room_stop", OutputShape::Scalar(ScalarShape::Null)),
+        ("session_history_search", OutputShape::Declared(RootType::Object)),
+        ("session_mark_read", OutputShape::Scalar(ScalarShape::Null)),
+        ("session_mark_unread", OutputShape::Scalar(ScalarShape::Null)),
+        ("session_message_find", OutputShape::Declared(RootType::Object)),
+        ("session_set_attention", OutputShape::Scalar(ScalarShape::Null)),
+        ("team_run_start", OutputShape::Declared(RootType::Object)),
         ("session_reference_search", OutputShape::Declared(RootType::Object)),
         ("session_reference_snapshot", OutputShape::Declared(RootType::Object)),
         ("connector_send", OutputShape::Opaque(RootType::Object)),
@@ -574,6 +622,17 @@ mod tests {
         ("connectors_attachment_evict_adapter", OutputShape::Declared(RootType::Object)),
         ("connectors_attachment_enforce_budget", OutputShape::Declared(RootType::Object)),
         ("connectors_media_upload", OutputShape::Scalar(ScalarShape::Text)),
+        ("connectors_matrix_crypto_backup", OutputShape::Declared(RootType::Object)),
+        ("connectors_matrix_crypto_cross_signing", OutputShape::Declared(RootType::Object)),
+        ("connectors_matrix_crypto_verification", OutputShape::Declared(RootType::Object)),
+        ("org_agent_policy_get", OutputShape::Declared(RootType::Object)),
+        ("org_agent_policy_set", OutputShape::Declared(RootType::Object)),
+        ("org_member_usage_cap_set", OutputShape::Scalar(ScalarShape::Null)),
+        ("org_member_usage_get", OutputShape::Declared(RootType::Object)),
+        ("org_model_credential_delete", OutputShape::Scalar(ScalarShape::Null)),
+        ("org_model_credential_list", OutputShape::Declared(RootType::Array)),
+        ("org_model_credential_set", OutputShape::Declared(RootType::Object)),
+        ("org_usage_cap_set", OutputShape::Scalar(ScalarShape::Null)),
         ("connectors_matrix_crypto_init", OutputShape::Scalar(ScalarShape::Null)),
         ("connectors_matrix_crypto_close", OutputShape::Scalar(ScalarShape::Null)),
         ("connectors_matrix_crypto_outgoing_requests", OutputShape::Declared(RootType::Array)),
@@ -588,6 +647,72 @@ mod tests {
         ("connectors_matrix_encrypted_media_fetch", OutputShape::Declared(RootType::Object)),
         ("connectors_lark_upload_file", OutputShape::Scalar(ScalarShape::Text)),
         ("connectors_lark_upload_image", OutputShape::Scalar(ScalarShape::Text)),
+        // Desktop adapters (managed_desktops.rs and remote_desktops.rs).
+        ("managed_desktop_acceptance_attach", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_acceptance_cancel", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_acceptance_checkpoint", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_acceptance_complete", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_acceptance_list", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_acceptance_start", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_acceptance_status", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_authorize", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_clipboard_get", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_clipboard_set", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_config_delete", OutputShape::Scalar(ScalarShape::Null)),
+        ("managed_desktop_config_rotate_credential", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_config_save", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_config_set_credential", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_connect", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_control_acquire", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_control_frame", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_control_input", OutputShape::Scalar(ScalarShape::Null)),
+        ("managed_desktop_control_release", OutputShape::Scalar(ScalarShape::Null)),
+        ("managed_desktop_control_renew", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_control_status", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_create", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_delegate", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_delegation_list", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_delegation_revoke", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_delete", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_files_read", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_files_write", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_handoff_deliveries", OutputShape::Declared(RootType::Array)),
+        ("managed_desktop_handoff_prepare", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_handoff_revoke_source", OutputShape::Scalar(ScalarShape::Null)),
+        ("managed_desktop_handoff_source_host", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_health", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_list", OutputShape::Declared(RootType::Array)),
+        ("managed_desktop_list_configs", OutputShape::Declared(RootType::Array)),
+        ("managed_desktop_monitor", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_prepare_template", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_qualify_approve", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_qualify_cancel", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_qualify_list", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_qualify_start", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_qualify_status", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_quote", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_release_status", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_results_abort_delete", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_results_approve", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_results_capture", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_results_commit_delete", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_results_complete", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_results_get_result", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_results_get_results", OutputShape::Declared(RootType::Array)),
+        ("managed_desktop_results_prepare_delete", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_results_read_evidence", OutputShape::Declared(RootType::Object)),
+        ("managed_desktop_template_delete", OutputShape::Declared(RootType::NullableObject)),
+        ("managed_desktop_template_list", OutputShape::Declared(RootType::Array)),
+        ("remote_desktop_binding_launch", OutputShape::Declared(RootType::Object)),
+        ("remote_desktop_credential_set", OutputShape::Declared(RootType::Object)),
+        ("remote_desktop_session_close", OutputShape::Scalar(ScalarShape::Null)),
+        ("remote_desktop_session_open", OutputShape::Declared(RootType::Object)),
+        ("remote_desktop_session_renew", OutputShape::Declared(RootType::Object)),
+        ("remote_desktop_target_delete", OutputShape::Scalar(ScalarShape::Null)),
+        ("remote_desktop_target_list", OutputShape::Declared(RootType::Object)),
+        ("remote_desktop_target_probe", OutputShape::Declared(RootType::Object)),
+        ("remote_desktop_target_save", OutputShape::Declared(RootType::Object)),
+
         ("automation_consent_respond", OutputShape::Scalar(ScalarShape::Null)),
         ("automation_consent_pending", OutputShape::Opaque(RootType::Any)),
         ("automation_kill_switch_engaged", OutputShape::Scalar(ScalarShape::Bool)),
@@ -611,6 +736,9 @@ mod tests {
         ("gateway_list_route_tickets", OutputShape::Declared(RootType::Object)),
         ("gateway_revoke_route_ticket", OutputShape::Declared(RootType::Object)),
         ("gateway_probe_upstream", OutputShape::Declared(RootType::Array)),
+        ("agent_gateway_lease_prepare", OutputShape::Declared(RootType::Object)),
+        ("agent_gateway_lease_renew", OutputShape::Scalar(ScalarShape::Bool)),
+        ("agent_gateway_lease_revoke", OutputShape::Scalar(ScalarShape::Bool)),
         ("agent_gateway_host_task_prepare", OutputShape::Declared(RootType::Object)),
         ("agent_gateway_host_task_renew", OutputShape::Scalar(ScalarShape::Bool)),
         ("agent_gateway_host_task_revoke", OutputShape::Scalar(ScalarShape::Bool)),
@@ -648,9 +776,9 @@ mod tests {
         ("ssh_host_profiles_list", OutputShape::Derived(DerivedOutput { rust_type: "Vec<cognia_terminal::host_ssh_profiles::HostSshProfileRecord>", schema: schema_of::<Vec<cognia_terminal::host_ssh_profiles::HostSshProfileRecord>> })),
         ("ssh_host_profiles_upsert", OutputShape::Derived(DerivedOutput { rust_type: "cognia_terminal::host_ssh_profiles::HostSshProfileRecord", schema: schema_of::<cognia_terminal::host_ssh_profiles::HostSshProfileRecord> })),
         ("ssh_host_profiles_delete", OutputShape::Declared(RootType::Object)),
-        ("companion_tunnel_route_get", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
-        ("companion_tunnel_route_set", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
-        ("companion_tunnel_route_clear", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
+        ("companion_tunnel_route_get", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: serialized_schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
+        ("companion_tunnel_route_set", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: serialized_schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
+        ("companion_tunnel_route_clear", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: serialized_schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
         ("companion_create_restricted_invitation", OutputShape::Declared(RootType::Object)),
         ("companion_workspace_grants_list", OutputShape::Declared(RootType::Array)),
         ("companion_workspace_grant_set", OutputShape::Declared(RootType::Object)),
@@ -1065,13 +1193,17 @@ mod tests {
         ("browser_submission_drain", OutputShape::Declared(RootType::Object)),
         ("browser_submission_resolve", OutputShape::Declared(RootType::Object)),
         // ── runtime environments (rpc/environment.rs) ───────────────────────
+        ("environment_build_cancel", OutputShape::Declared(RootType::Object)),
+        ("environment_build_get", OutputShape::Declared(RootType::Object)),
+        ("environment_build_start", OutputShape::Declared(RootType::Object)),
+        ("environment_ports_list", OutputShape::Declared(RootType::Object)),
         ("sandbox_preview_context", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::sandbox_previews::SandboxPreviewContext", schema: schema_of::<cognia_companion::sandbox_previews::SandboxPreviewContext> })),
         ("sandbox_preview_create", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::sandbox_previews::CreatedSandboxPreview", schema: schema_of::<cognia_companion::sandbox_previews::CreatedSandboxPreview> })),
         ("sandbox_preview_open", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::sandbox_previews::CreatedSandboxPreview", schema: schema_of::<cognia_companion::sandbox_previews::CreatedSandboxPreview> })),
-        ("sandbox_preview_list", OutputShape::Derived(DerivedOutput { rust_type: "cognia_problem::paging::Page<cognia_task_workspace::PreviewGrantV1>", schema: schema_of::<cognia_problem::paging::Page<cognia_task_workspace::PreviewGrantV1>> })),
+        ("sandbox_preview_list", OutputShape::Derived(DerivedOutput { rust_type: "cognia_problem::paging::Page<cognia_task_workspace::PreviewGrantV1>", schema: sandbox_page::<cognia_task_workspace::PreviewGrantV1> })),
         ("sandbox_preview_revoke", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::PreviewGrantV1", schema: schema_of::<cognia_task_workspace::PreviewGrantV1> })),
         ("sandbox_snapshot_create", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::SandboxSnapshotRecord", schema: schema_of::<cognia_task_workspace::SandboxSnapshotRecord> })),
-        ("sandbox_snapshot_list", OutputShape::Derived(DerivedOutput { rust_type: "cognia_problem::paging::Page<cognia_task_workspace::SandboxSnapshotRecord>", schema: schema_of::<cognia_problem::paging::Page<cognia_task_workspace::SandboxSnapshotRecord>> })),
+        ("sandbox_snapshot_list", OutputShape::Derived(DerivedOutput { rust_type: "cognia_problem::paging::Page<cognia_task_workspace::SandboxSnapshotRecord>", schema: sandbox_page::<cognia_task_workspace::SandboxSnapshotRecord> })),
         ("sandbox_snapshot_get", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::SandboxSnapshotRecord", schema: schema_of::<cognia_task_workspace::SandboxSnapshotRecord> })),
         ("sandbox_snapshot_delete", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::SandboxSnapshotRecord", schema: schema_of::<cognia_task_workspace::SandboxSnapshotRecord> })),
         ("sandbox_snapshot_pin", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::SandboxSnapshotRecord", schema: schema_of::<cognia_task_workspace::SandboxSnapshotRecord> })),
@@ -1097,8 +1229,8 @@ mod tests {
         ("environment_egress_grant_create", OutputShape::Derived(DerivedOutput { rust_type: "cognia_environment::approval::EgressGrant", schema: schema_of::<cognia_environment::approval::EgressGrant> })),
         ("environment_egress_grant_delete", OutputShape::Derived(DerivedOutput { rust_type: "cognia_environment::approval::EgressGrant", schema: schema_of::<cognia_environment::approval::EgressGrant> })),
         ("environment_probe_get", OutputShape::Derived(DerivedOutput { rust_type: "crate::companion_api::environment_pool::ProbeCacheResult", schema: schema_of::<crate::companion_api::environment_pool::ProbeCacheResult> })),
-        ("environment_driver_status", OutputShape::Derived(DerivedOutput { rust_type: "crate::companion_api::environment_pool::DriverStatus", schema: schema_of::<crate::companion_api::environment_pool::DriverStatus> })),
-        ("environment_task_shell_exec", OutputShape::Derived(DerivedOutput { rust_type: "cognia_sandbox_pool::runtime::TaskShellResult", schema: schema_of::<cognia_sandbox_pool::runtime::TaskShellResult> })),
+        ("environment_driver_status", OutputShape::Derived(DerivedOutput { rust_type: "crate::companion_api::environment_pool::DriverStatus", schema: serialized_schema_of::<crate::companion_api::environment_pool::DriverStatus> })),
+        ("environment_task_shell_exec", OutputShape::Derived(DerivedOutput { rust_type: "cognia_sandbox_pool::runtime::TaskShellResult", schema: serialized_schema_of::<cognia_sandbox_pool::runtime::TaskShellResult> })),
         ("environment_task_shell_release", OutputShape::Derived(DerivedOutput { rust_type: "cognia_sandbox_pool::runtime::TaskShellRelease", schema: schema_of::<cognia_sandbox_pool::runtime::TaskShellRelease> })),
         ("environment_task_shell_cancel", OutputShape::Derived(DerivedOutput { rust_type: "cognia_sandbox_pool::runtime::TaskShellCancel", schema: schema_of::<cognia_sandbox_pool::runtime::TaskShellCancel> })),
         ("environment_image_inspect", OutputShape::Derived(DerivedOutput { rust_type: "cognia_environment::registry::ImageMetadata", schema: schema_of::<cognia_environment::registry::ImageMetadata> })),
@@ -1222,20 +1354,40 @@ mod tests {
         closed: bool,
     }
 
+    // Option<Enum> can be spelled either as enum values plus null or as an
+    // anyOf with a reference and a null branch. Never drop a variant or
+    // interpret a union with an unrestricted branch as a finite enum.
+    fn choices(schema: &Value, defs: &Value) -> Option<BTreeSet<String>> {
+        let s = resolve(schema, defs);
+        if let Some(values) = s["enum"].as_array() {
+            return Some(values.iter().map(Value::to_string).collect());
+        }
+        if let Some(value) = s.get("const") {
+            return Some(BTreeSet::from([value.to_string()]));
+        }
+        let mut values = BTreeSet::new();
+        for branch in s.get("anyOf").or_else(|| s.get("oneOf"))?.as_array()? {
+            let branch_values = if resolve(branch, defs)["type"] == "null" {
+                BTreeSet::from(["null".to_string()])
+            } else {
+                choices(branch, defs)?
+            };
+            if s.get("oneOf").is_some() {
+                assert!(
+                    values.is_disjoint(&branch_values),
+                    "overlapping enum variants"
+                );
+            }
+            values.extend(branch_values);
+        }
+        Some(values)
+    }
+
     fn shape(schema: &Value, defs: &Value) -> Shape {
         let resolved = resolve(schema, defs);
-        let choices = resolved
-            .get("enum")
-            .and_then(Value::as_array)
-            .map(|values| values.iter().map(Value::to_string).collect())
-            .or_else(|| {
-                resolved
-                    .get("const")
-                    .map(|value| BTreeSet::from([value.to_string()]))
-            });
         Shape {
             types: root_types(schema, defs),
-            choices,
+            choices: choices(resolved, defs),
             required: resolved
                 .get("required")
                 .and_then(Value::as_array)
@@ -1405,7 +1557,26 @@ mod tests {
 
     #[test]
     fn derived_schemas_match_the_published_contract() {
-        let published = published();
+        let mut published = published();
+        // ADR-0175 allows older hosts in the same contract version. Pin the
+        // exact difference between the compatible reader and current writer:
+        // old answers can omit these keys, current serde always emits them.
+        // Compare all types, choices, other fields and required sets exactly.
+        for (section, name, key) in [
+            ("$defs", "TaskRun", "executorStopUnconfirmed"),
+            ("$defs", "TaskRun", "overlapped"),
+            ("commands", "environment_task_shell_exec", "exitCode"),
+            ("commands", "environment_driver_status", "unreachableReason"),
+        ] {
+            let response = &mut published[section][name];
+            assert!(response["properties"].get(key).is_some());
+            let required = response["required"].as_array_mut().unwrap();
+            assert!(
+                !required.iter().any(|entry| entry == key),
+                "{name}.{key} must remain optional for older hosts"
+            );
+            required.push(Value::from(key));
+        }
         let published_defs = &published["$defs"];
         let commands = &published["commands"];
         let mut wrong = Vec::new();
@@ -1626,6 +1797,25 @@ mod tests {
             slice["commands"].as_object().unwrap().len(),
             path.display()
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "overlapping enum variants")]
+    fn one_of_rejects_duplicate_null_choices() {
+        let schema = serde_json::json!({"oneOf": [{"enum": ["a", null]}, {"type": "null"}]});
+        choices(&schema, &Value::Null);
+    }
+
+    #[test]
+    fn nullable_enum_preserves_every_choice_through_references() {
+        let defs = serde_json::json!({"Layout": {"oneOf": [
+            {"type": "string", "const": "a"}, {"type": "string", "const": "b"}
+        ]}});
+        let union = serde_json::json!({"anyOf": [{"$ref": "#/$defs/Layout"}, {"type": "null"}]});
+        let inline = serde_json::json!({"type": ["string", "null"], "enum": ["a", "b", null]});
+        assert_eq!(shape(&union, &defs), shape(&inline, &defs));
+        let lost = serde_json::json!({"Layout": {"type": "string", "enum": ["a"]}});
+        assert_ne!(shape(&union, &lost), shape(&inline, &defs));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Embedded child-webview preview (P1).
+//! Embedded child-webview preview.
 //!
 //! Renders the dev server *inside* the main window as a side pane that tracks a
 //! reserved DOM rect, using Tauri's built-in multi-webview API

@@ -339,10 +339,45 @@ pub(crate) fn current_panel_generation(role: PetPanelRole) -> u64 {
     panel_generation(role).load(Ordering::SeqCst)
 }
 
+/// A request arriving during teardown must wait for label removal. It can
+/// still be queued, but must never reveal the retiring native window.
+pub(crate) fn panel_open_requested(role: PetPanelRole, expected: u64) -> bool {
+    panel_open_intent_is_set(role) && current_panel_generation(role) == expected
+}
+
 pub(crate) fn panel_generation_is_current(role: PetPanelRole, expected: u64) -> bool {
-    !panel_is_destroying(role)
-        && panel_open_intent(role).load(Ordering::SeqCst)
-        && current_panel_generation(role) == expected
+    !panel_is_destroying(role) && panel_open_requested(role, expected)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReclaimClaim {
+    Superseded,
+    Busy,
+    Claimed,
+}
+
+/// Check the hide ticket and reserve the label in the same critical section
+/// as a new open/build. A stale timer must never cancel a newer reveal.
+pub(super) fn claim_panel_reclaim(role: PetPanelRole, hidden: Option<u64>) -> ReclaimClaim {
+    let mut lifecycle = panel_lifecycle(role)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if hidden.is_some_and(|ticket| {
+        current_panel_generation(role) != ticket || panel_open_intent_is_set(role)
+    }) {
+        return ReclaimClaim::Superseded;
+    }
+    if lifecycle.destroying || lifecycle.in_flight_builds != 0 {
+        return ReclaimClaim::Busy;
+    }
+    // With no ticket the parent is being disabled. A builder may have
+    // changed the generation while winding down. Claim its label anyway.
+    if hidden.is_none() {
+        panel_open_intent(role).store(false, Ordering::SeqCst);
+        panel_generation(role).fetch_add(1, Ordering::SeqCst);
+    }
+    lifecycle.destroying = true;
+    ReclaimClaim::Claimed
 }
 
 impl PetPanelRole {
@@ -1058,6 +1093,65 @@ mod tests {
         begin_panel_destroy(PetPanelRole::Sprite);
         assert!(!panel_open_intent_is_set(PetPanelRole::Sprite));
         assert!(finish_panel_destroy(PetPanelRole::Sprite));
+    }
+
+    #[test]
+    fn idle_reclaim_is_exclusive_and_never_discards_a_queued_reopen() {
+        let _serial = lock_panel_state_for_test();
+        for role in [
+            PetPanelRole::Popup,
+            PetPanelRole::TrayPanel,
+            PetPanelRole::Island,
+            PetPanelRole::ChatCopilot,
+            PetPanelRole::UsageDock,
+            PetPanelRole::SelectionToolbar,
+            PetPanelRole::RegionPicker,
+        ] {
+            let build = try_begin_panel_build(role).unwrap();
+            let old = cancel_panel_reveal(role);
+            assert_eq!(claim_panel_reclaim(role, Some(old)), ReclaimClaim::Busy);
+            drop(build);
+            let open = begin_panel_open(role);
+            assert_eq!(
+                claim_panel_reclaim(role, Some(old)),
+                ReclaimClaim::Superseded
+            );
+            assert_eq!(
+                claim_panel_reclaim(role, Some(open)),
+                ReclaimClaim::Superseded
+            );
+            let hidden = cancel_panel_reveal(role);
+            assert_eq!(
+                claim_panel_reclaim(role, Some(old)),
+                ReclaimClaim::Superseded
+            );
+            assert_eq!(
+                claim_panel_reclaim(role, Some(hidden)),
+                ReclaimClaim::Claimed
+            );
+            assert_eq!(claim_panel_reclaim(role, Some(hidden)), ReclaimClaim::Busy);
+            let next = begin_panel_open(role);
+            assert!(panel_open_requested(role, next));
+            assert!(!panel_generation_is_current(role, next));
+            assert!(try_begin_panel_build(role).is_none());
+            assert!(finish_panel_destroy(role));
+            assert!(panel_generation_is_current(role, next));
+            cancel_panel_reveal(role);
+            assert!(!panel_open_requested(role, next));
+        }
+    }
+
+    #[test]
+    fn explicit_teardown_waits_for_builders_even_if_they_recancel() {
+        let _serial = lock_panel_state_for_test();
+        let role = PetPanelRole::Popup;
+        let build = try_begin_panel_build(role).unwrap();
+        cancel_panel_reveal(role);
+        assert_eq!(claim_panel_reclaim(role, None), ReclaimClaim::Busy);
+        cancel_panel_reveal(role);
+        drop(build);
+        assert_eq!(claim_panel_reclaim(role, None), ReclaimClaim::Claimed);
+        assert!(finish_panel_destroy(role));
     }
 
     #[test]

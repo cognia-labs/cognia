@@ -37,7 +37,8 @@
 //! unlike a hidden window's throttled heartbeat.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long the renderer may go silent before we treat the page as dead. Set
@@ -294,11 +295,12 @@ impl WebviewWatchdog {
         }
     }
 
+
     /// Arm the one-shot boot reveal grace period after the initial document
     /// finishes loading. Returns `true` only for the first finished load so
     /// later navigations cannot surface a window the user hid to the tray.
     pub fn record_initial_load_finished(&self, now: Instant) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         if inner.initial_load_finished_at.is_some() {
             return false;
         }
@@ -309,16 +311,16 @@ impl WebviewWatchdog {
     /// Permanently disarm the boot force-show fallback after the renderer has
     /// successfully revealed the main window.
     pub fn acknowledge_boot_reveal(&self) {
-        self.inner.lock().unwrap().renderer_revealed = true;
+        self.inner.lock().renderer_revealed = true;
     }
 
     pub fn renderer_revealed(&self) -> bool {
-        self.inner.lock().unwrap().renderer_revealed
+        self.inner.lock().renderer_revealed
     }
 
     /// Decide whether the one-shot boot safety net should reveal the window.
     pub fn poll_boot_reveal(&self, now: Instant, visible: bool) -> BootRevealAction {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock();
         let elapsed = inner
             .initial_load_finished_at
             .and_then(|finished| now.checked_duration_since(finished));
@@ -329,7 +331,7 @@ impl WebviewWatchdog {
     /// reload budget once the page has been alive for [`RECOVERY_COUNTER_RESET`]
     /// past the last recovery.
     pub fn record_heartbeat(&self, url: Option<String>, now: Instant) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         inner.last_beat = Some(now);
         inner.probe_sent_at = None;
         if let Some(url) = url {
@@ -359,7 +361,7 @@ impl WebviewWatchdog {
         visible: bool,
         host_mode: bool,
     ) -> WatchdogAction {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock();
         let elapsed = inner
             .last_beat
             .map(|beat| now.saturating_duration_since(beat));
@@ -382,12 +384,12 @@ impl WebviewWatchdog {
     /// Record that a native JS liveness probe was sent to a silent hidden Host
     /// webview (#8).
     pub fn note_probe_sent(&self, now: Instant) {
-        self.inner.lock().unwrap().probe_sent_at = Some(now);
+        self.inner.lock().probe_sent_at = Some(now);
     }
 
     /// The URL to reload to on recovery (last-known-good route).
     pub fn last_url(&self) -> Option<String> {
-        self.inner.lock().unwrap().last_url.clone()
+        self.inner.lock().last_url.clone()
     }
 
     /// Mark that a recovery just happened: spend a reload from the budget, arm
@@ -396,7 +398,7 @@ impl WebviewWatchdog {
     /// again (otherwise the next poll, finding no fresh beat yet, would spend the
     /// whole budget in seconds).
     pub fn note_recovery(&self, now: Instant) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         inner.recoveries += 1;
         inner.last_recovery = Some(now);
         inner.last_beat = Some(now);
@@ -407,14 +409,14 @@ impl WebviewWatchdog {
     /// Consume the one-shot "we just recovered you" flag. The freshly-loaded
     /// renderer calls this on boot to decide whether to toast.
     pub fn take_recovery_notice(&self) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         std::mem::take(&mut inner.pending_notice)
     }
 
     /// Latch the give-up log. Returns `true` only the first time, so the polling
     /// loop warns once instead of every [`POLL_INTERVAL`].
     pub fn mark_gave_up_logged(&self) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         if inner.gave_up_logged {
             false
         } else {
@@ -566,13 +568,11 @@ impl RendererLifecycle {
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
+
     /// Page-load metadata is safe even before WKWebView has a native URL.
     #[cfg(any(test, all(feature = "agent-debug", desktop)))]
     pub fn record_page_url(&self, label: &str, url: &str) {
-        self.inner
-            .records
-            .lock()
-            .unwrap()
+        self.inner.records.lock()
             .entry(label.to_string())
             .or_default()
             .last_url = Some(url.to_string());
@@ -580,10 +580,7 @@ impl RendererLifecycle {
 
     #[cfg(any(test, all(feature = "agent-debug", desktop)))]
     pub fn last_url(&self, label: &str) -> Option<String> {
-        self.inner
-            .records
-            .lock()
-            .unwrap()
+        self.inner.records.lock()
             .get(label)
             .and_then(|record| record.last_url.clone())
     }
@@ -591,10 +588,7 @@ impl RendererLifecycle {
     /// Current state for `label` (default for a webview never seen).
     #[cfg(any(test, all(feature = "agent-debug", desktop)))]
     pub fn state(&self, label: &str) -> RendererState {
-        self.inner
-            .records
-            .lock()
-            .unwrap()
+        self.inner.records.lock()
             .get(label)
             .map(|record| record.state)
             .unwrap_or_default()
@@ -603,10 +597,7 @@ impl RendererLifecycle {
     /// Every webview that has a lifecycle record, ordered by label.
     #[cfg(any(test, all(feature = "agent-debug", desktop)))]
     pub fn snapshot(&self) -> std::collections::BTreeMap<String, RendererState> {
-        self.inner
-            .records
-            .lock()
-            .unwrap()
+        self.inner.records.lock()
             .iter()
             .map(|(label, record)| (label.clone(), record.state))
             .collect()
@@ -620,7 +611,7 @@ impl RendererLifecycle {
         now: Instant,
     ) -> (RendererState, TerminationRecovery) {
         let result = {
-            let mut records = self.inner.records.lock().unwrap();
+            let mut records = self.inner.records.lock();
             let record = records.entry(label.to_string()).or_default();
             record.state.generation += 1;
             record.state.awaiting_load = true;
@@ -641,7 +632,7 @@ impl RendererLifecycle {
     /// even when the web content process itself stayed alive.
     pub fn record_page_load(&self, label: &str) {
         {
-            let mut records = self.inner.records.lock().unwrap();
+            let mut records = self.inner.records.lock();
             #[cfg(any(test, all(feature = "agent-debug", desktop)))]
             let record = records.entry(label.to_string()).or_default();
             // Normal builds retain the original watchdog's tracked windows;
@@ -659,7 +650,7 @@ impl RendererLifecycle {
 
     pub fn record_page_load_finished(&self, label: &str) {
         {
-            let mut records = self.inner.records.lock().unwrap();
+            let mut records = self.inner.records.lock();
             let Some(record) = records.get_mut(label) else {
                 return;
             };
@@ -1330,5 +1321,28 @@ mod tests {
         wd.record_heartbeat(Some("tauri://localhost/".into()), healthy);
         // After the budget resets we may warn again on a future give-up.
         assert!(wd.mark_gave_up_logged());
+    }
+
+    #[test]
+    fn watchdog_and_lifecycle_remain_usable_after_holder_panic() {
+        let wd = std::sync::Arc::new(WebviewWatchdog::new());
+        let wd_clone = wd.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = wd_clone.inner.lock();
+            panic!("simulated holder panic");
+        })
+        .join();
+        wd.acknowledge_boot_reveal();
+        assert!(wd.renderer_revealed());
+
+        let lifecycle = RendererLifecycle::new();
+        let lc_clone = lifecycle.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = lc_clone.inner.records.lock();
+            panic!("simulated lifecycle holder panic");
+        })
+        .join();
+        let (state, _) = lifecycle.record_termination("main", Instant::now());
+        assert_eq!(state.generation, 1);
     }
 }

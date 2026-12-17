@@ -98,7 +98,7 @@ where
         .ok_or_else(|| "turn provisioning failed: missing-secret".to_string())?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|_| "turn provisioning failed: missing-secret".to_string())?;
-    // F25: require the stored credential field to match the active provider kind
+    // Require the stored credential field to match the active provider kind
     // so a Cloudflare apiToken can never be submitted to Twilio (or vice versa).
     let expected_field = match input.kind.as_str() {
         "cloudflare-calls" => "apiToken",

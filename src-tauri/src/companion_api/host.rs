@@ -1,4 +1,4 @@
-//! The desktop's renderer adapter for the companion (ADR-0196 P7).
+//! The desktop's renderer adapter for the companion (ADR-0196).
 //!
 //! The renderer port lives in `cognia_companion::host` and is glob-re-exported
 //! here, so `companion_api::host::…` paths are unchanged. The WebView adapter

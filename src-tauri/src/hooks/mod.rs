@@ -1,4 +1,4 @@
-//! The settings-hook runtime lives in `cognia-hooks` (ADR-0196 P6c). This
+//! The settings-hook runtime lives in `cognia-hooks` (ADR-0196). This
 //! module re-exports it at its old path, so `generate_handler!`'s
 //! `hooks::commands::…` and every `crate::hooks::…` call resolve unchanged.
 //! What stays is the desktop's [`HooksHost`]: the app resource dir and the

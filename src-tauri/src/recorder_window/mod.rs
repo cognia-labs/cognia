@@ -15,7 +15,7 @@
 //!   `core:window:allow-close` and no `allow-hide`, so even a bug in the webview
 //!   cannot leave a recording running with no way to stop it.
 //!
-//! Its own module rather than a second role inside `selection_toolbar.rs`: the
+//! This window has its own module alongside `selection_toolbar/`. The
 //! panel generation / open-intent / lifecycle statics are keyed by role, so
 //! sharing one would let a toolbar dismissal cancel an in-flight controller
 //! reveal.

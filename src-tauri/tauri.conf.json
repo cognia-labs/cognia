@@ -6,8 +6,8 @@
   "build": {
     "frontendDist": "resources/frontend-dist",
     "devUrl": "http://localhost:3000",
-    "beforeDevCommand": "pnpm agent-desktop:prepare && pnpm terminal-host:prepare:dev && pnpm external-agent-launcher:prepare:dev && pnpm bootstrap-agent:prepare:dev && pnpm entry-launcher:prepare:dev && pnpm plugin-node:prepare && pnpm sidecar:codeserver-agent:build && node scripts/dev/free-port.mjs 3000 && pnpm dev",
-    "beforeBuildCommand": "pnpm agent-desktop:prepare && pnpm terminal-host:prepare && pnpm external-agent-launcher:prepare && pnpm bootstrap-agent:prepare && pnpm entry-launcher:prepare && pnpm plugin-node:prepare && pnpm sidecar:codeserver-agent:build && pnpm build && pnpm sidecar:tauri:stage && pnpm tauri:frontend:check && pnpm tauri:frontend:stage"
+    "beforeDevCommand": "pnpm agent-desktop:prepare && pnpm desktop:prepare:dev && pnpm desktop:helpers:dev && pnpm entry-launcher:prepare:dev && pnpm plugin-node:prepare && pnpm sidecar:codeserver-agent:build && node scripts/dev/free-port.mjs 3000 && pnpm dev",
+    "beforeBuildCommand": "pnpm agent-desktop:prepare && pnpm desktop:prepare:build && pnpm terminal-host:prepare && pnpm external-agent-launcher:prepare && pnpm bootstrap-agent:prepare && pnpm entry-launcher:prepare && pnpm plugin-node:prepare && pnpm sidecar:codeserver-agent:build && pnpm build && pnpm sidecar:tauri:stage && pnpm tauri:frontend:check && pnpm tauri:frontend:stage"
   },
   "app": {
     "macOSPrivateApi": true,
@@ -60,7 +60,6 @@
       "resources/agent-desktop/**/*",
       "resources/managed-desktop/*",
       "../hooks/builtin/*.mjs",
-      "../packages/agent-dsh/runtime/*",
       "../lib/ai/code-mode/limits.json",
       "../lib/ai/providers/models-dev-capabilities.json",
       "../lib/settings/builtin-tools-data.json"

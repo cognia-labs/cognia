@@ -178,7 +178,7 @@ pub async fn session_import_fs(
 }
 
 /// Narrow directory-existence probe for native session resume working
-/// directories (A07). Deliberately local main UI only and metadata-only: never
+/// directories. Deliberately local main UI only and metadata-only: never
 /// grants file reads or directory listing, while allowing normal project repos
 /// outside agent history roots to pass the pre-handshake `cwd` check.
 #[tauri::command]
@@ -213,7 +213,7 @@ pub async fn opencode_sessions_read(home: String) -> Result<Vec<Value>, String> 
     .map_err(|error| format!("opencode session reader task failed: {error}"))?
 }
 
-/// Lightweight OpenCode session summary scan skipping the `part` table (A23).
+/// Lightweight OpenCode session summary scan skipping the `part` table.
 #[tauri::command]
 pub async fn opencode_sessions_list(home: String) -> Result<Vec<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -223,7 +223,7 @@ pub async fn opencode_sessions_list(home: String) -> Result<Vec<Value>, String> 
     .map_err(|error| format!("opencode session summary task failed: {error}"))?
 }
 
-/// Targeted OpenCode session read for selected session IDs and their descendants (A23).
+/// Targeted OpenCode session read for selected session IDs and their descendants.
 #[tauri::command]
 pub async fn opencode_sessions_read_by_ids(
     home: String,

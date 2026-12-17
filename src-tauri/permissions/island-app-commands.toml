@@ -6,10 +6,11 @@ Window-shape commands for the task control island overlay.
 Deliberately does NOT include any fleet_* business command. The island holds no
 business permissions: it emits typed intents over island://action-intent and the
 main window re-validates and executes them. Everything left here only resizes,
-tucks or reveals the island's own window.
+tucks, reveals or protects unsent input in the island window.
 """
 commands.allow = [
   "island_resize",
+  "island_set_reply_pending",
   "island_set_tucked",
   "reveal_island_window",
 ]

@@ -176,12 +176,23 @@ fn place_popup<R: Runtime>(
 /// than destroy. Generic so `mod.rs` (also generic over runtime) can reuse it
 /// when the sprite window is hidden or destroyed.
 pub(crate) fn close_pet_popup_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    super::macos_panel::cancel_panel_reveal(super::macos_panel::PetPanelRole::Popup);
+    let role = super::OverlayPanelRole::Popup;
+    if super::overlay_panel_is_destroying(role) {
+        return Ok(());
+    }
+    let hidden = super::cancel_overlay_panel_reveal(role);
     if let Some(window) = app.get_webview_window(PET_POPUP_LABEL) {
         window.hide().map_err(|e| e.to_string())?;
         // Tell the renderer the popup is gone so its open/expanded state can't
         // desync from a native hide it didn't initiate.
         let _ = app.emit("pet-popup://hidden", serde_json::Value::Null);
+        super::schedule_panel_reclaim(
+            app,
+            PET_POPUP_LABEL,
+            role,
+            hidden,
+            std::time::Duration::from_secs(15),
+        );
     }
     Ok(())
 }

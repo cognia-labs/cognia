@@ -1,4 +1,4 @@
-//! Agent Fleet lives in `cognia-fleet` (ADR-0196 P6d); this module re-exports
+//! Agent Fleet lives in `cognia-fleet` (ADR-0196); this module re-exports
 //! it, so `generate_handler!`'s `fleet::…` paths and every `crate::fleet::…`
 //! call resolve unchanged. What stays is desktop-bound: the island overlay
 //! windows, the monitor commands that start the companion listener, the

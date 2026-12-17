@@ -1,5 +1,5 @@
 //! Remote desktop web consoles and external apps on the desktop
-//! (ADR-0234 Phase 5).
+//! (ADR-0234).
 //!
 //! A web console (the user's own Guacamole or MeshCentral page) runs in one
 //! native child webview, `remote-console`, pinned over the viewer page's

@@ -24,17 +24,16 @@
 //! Errors are strings that lead with their code (`crx_invalid: …`).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
 
 use cognia_local_browser::extensions::{
-    download_webstore_crx, extract_zip, parse_crx3, parse_manifest, parse_webstore_id,
+    download_webstore_crx, parse_webstore_id,
+    pending::{self, take_pending, PendingExtensionInstall, UpdateOutcome},
     BrowserExtension, ExtensionError, ExtensionErrorCode, ExtensionSource, ExtensionStore,
-    ExtensionUpdate, ParsedManifest,
+    ExtensionUpdate,
 };
 use cognia_local_browser::installer;
-use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Webview};
 
@@ -121,199 +120,6 @@ pub async fn browser_extensions_list(app: AppHandle) -> Result<Vec<BrowserExtens
     blocking(move || store.list()).await
 }
 
-/// How long a previewed install waits for the user's confirmation.
-const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
-/// Largest `.crx` file read for a preview (the store's own package limit).
-const MAX_CRX_FILE_BYTES: u64 = 256 * 1024 * 1024;
-/// At most this many previews are kept (oldest dropped first).
-const PENDING_LIMIT: usize = 8;
-
-/// What the user is asked to confirm before an install.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingExtensionInstall {
-    pub pending_id: String,
-    /// The extension id when the package fixes it (CRX / Web Store).
-    pub id: Option<String>,
-    pub name: String,
-    pub version: String,
-    pub description: Option<String>,
-    pub permissions: Vec<String>,
-    pub host_permissions: Vec<String>,
-    pub source: ExtensionSource,
-}
-
-/// The verified package a preview holds until it is confirmed.
-enum PendingPackage {
-    /// CRX staged on disk rather than pinned in heap RAM (prevents up to
-    /// `PENDING_LIMIT × 256 MiB` heap retention while waiting for confirmation).
-    Crx {
-        staged_path: PathBuf,
-        expected_id: Option<String>,
-    },
-    /// An unpacked directory, copied at confirm time.
-    Unpacked { dir: PathBuf },
-}
-
-impl Drop for PendingPackage {
-    fn drop(&mut self) {
-        if let PendingPackage::Crx { staged_path, .. } = self {
-            let _ = std::fs::remove_file(staged_path);
-        }
-    }
-}
-
-fn stage_crx_to_temp(bytes: &[u8]) -> Result<PathBuf, ExtensionError> {
-    let path = std::env::temp_dir().join(format!("cognia-ext-pending-{}.crx", new_pending_id()));
-    std::fs::write(&path, bytes).map_err(|error| {
-        ExtensionError::new(
-            ExtensionErrorCode::Io,
-            format!("{}: {error}", path.display()),
-        )
-    })?;
-    Ok(path)
-}
-
-/// Whether `updated` requests any permission or host permission not already
-/// granted to `current`.
-pub(crate) fn permissions_expanded(current: &BrowserExtension, updated: &ParsedManifest) -> bool {
-    let has_new = |next: &[String], prev: &[String]| {
-        let prev_set: std::collections::HashSet<&str> = prev.iter().map(String::as_str).collect();
-        next.iter().any(|perm| !prev_set.contains(perm.as_str()))
-    };
-    has_new(&updated.permissions, &current.permissions)
-        || has_new(&updated.host_permissions, &current.host_permissions)
-}
-
-struct PendingInstall {
-    preview: PendingExtensionInstall,
-    package: PendingPackage,
-    created: Instant,
-}
-
-static PENDING: LazyLock<Mutex<HashMap<String, PendingInstall>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn pending_map() -> std::sync::MutexGuard<'static, HashMap<String, PendingInstall>> {
-    PENDING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn prune_pending(pending: &mut HashMap<String, PendingInstall>, now: Instant) {
-    pending.retain(|_, entry| now.duration_since(entry.created) < PENDING_TTL);
-    while pending.len() >= PENDING_LIMIT {
-        let Some(oldest) = pending
-            .iter()
-            .min_by_key(|(_, entry)| entry.created)
-            .map(|(id, _)| id.clone())
-        else {
-            break;
-        };
-        pending.remove(&oldest);
-    }
-}
-
-fn new_pending_id() -> String {
-    uuid::Uuid::new_v4().simple().to_string()
-}
-
-/// Keep a verified package until the user confirms it; returns its preview.
-fn stash_pending(
-    manifest: ParsedManifest,
-    id: Option<String>,
-    source: ExtensionSource,
-    package: PendingPackage,
-) -> PendingExtensionInstall {
-    let preview = PendingExtensionInstall {
-        pending_id: new_pending_id(),
-        id,
-        name: manifest.name,
-        version: manifest.version,
-        description: manifest.description,
-        permissions: manifest.permissions,
-        host_permissions: manifest.host_permissions,
-        source,
-    };
-    let mut pending = pending_map();
-    prune_pending(&mut pending, Instant::now());
-    pending.insert(
-        preview.pending_id.clone(),
-        PendingInstall {
-            preview: preview.clone(),
-            package,
-            created: Instant::now(),
-        },
-    );
-    preview
-}
-
-fn take_pending(pending_id: &str) -> Option<PendingInstall> {
-    let mut pending = pending_map();
-    prune_pending(&mut pending, Instant::now());
-    pending.remove(pending_id)
-}
-
-fn pending_expired() -> String {
-    "extension_install_expired: the install was not confirmed in time; start it again".into()
-}
-
-/// Verify a CRX (and its pinned id) and read its manifest without installing
-/// it: the archive is extracted to a scratch directory that is removed again.
-pub(crate) fn preview_crx(
-    bytes: &[u8],
-    expected_id: Option<&str>,
-    scratch_root: &Path,
-) -> Result<(String, ParsedManifest), ExtensionError> {
-    let crx = parse_crx3(bytes)?;
-    if let Some(expected) = expected_id {
-        if expected != crx.id {
-            return Err(ExtensionError::new(
-                ExtensionErrorCode::CrxIdMismatch,
-                format!("expected {expected}, the package is {}", crx.id),
-            ));
-        }
-    }
-    let scratch = scratch_root.join(format!("cognia-extension-preview-{}", new_pending_id()));
-    let result = (|| {
-        std::fs::create_dir_all(&scratch).map_err(|error| {
-            ExtensionError::new(
-                ExtensionErrorCode::Io,
-                format!("{}: {error}", scratch.display()),
-            )
-        })?;
-        extract_zip(crx.archive, &scratch)?;
-        parse_manifest(&scratch)
-    })();
-    let _ = std::fs::remove_dir_all(&scratch);
-    Ok((crx.id.clone(), result?))
-}
-
-/// Read an unpacked directory's manifest without copying it.
-pub(crate) fn preview_unpacked(dir: &Path) -> Result<ParsedManifest, ExtensionError> {
-    if !dir.join("manifest.json").is_file() {
-        return Err(ExtensionError::new(
-            ExtensionErrorCode::ManifestInvalid,
-            format!("{} has no manifest.json", dir.display()),
-        ));
-    }
-    parse_manifest(dir)
-}
-
-/// Whether what was installed asks for exactly what the user confirmed.
-pub(crate) fn same_permissions(
-    installed: &BrowserExtension,
-    preview: &PendingExtensionInstall,
-) -> bool {
-    let sorted = |values: &[String]| {
-        let mut values = values.to_vec();
-        values.sort();
-        values
-    };
-    sorted(&installed.permissions) == sorted(&preview.permissions)
-        && sorted(&installed.host_permissions) == sorted(&preview.host_permissions)
-}
-
 /// Download and verify a Web Store extension, then return what it asks for.
 /// Installs nothing: confirm with `browser_extension_install_confirm`.
 #[tauri::command]
@@ -334,20 +140,7 @@ pub async fn browser_extension_install_webstore(
     let bytes = download_webstore_crx(&id, &prodversion)
         .await
         .map_err(to_string)?;
-    blocking(move || {
-        let (crx_id, manifest) = preview_crx(&bytes, Some(&id), &std::env::temp_dir())?;
-        let staged_path = stage_crx_to_temp(&bytes)?;
-        Ok(stash_pending(
-            manifest,
-            Some(crx_id),
-            ExtensionSource::Webstore,
-            PendingPackage::Crx {
-                staged_path,
-                expected_id: Some(id),
-            },
-        ))
-    })
-    .await
+    blocking(move || pending::prepare_webstore(&bytes, id)).await
 }
 
 /// Let the user pick a `.crx` file in a native dialog, verify it and return
@@ -366,38 +159,9 @@ pub async fn browser_extension_install_crx(
     let Some(path) = crate::browser::downloads::native_dialog::pick_file(builder).await else {
         return Ok(None);
     };
-    blocking(move || {
-        let metadata = std::fs::metadata(&path).map_err(|error| {
-            ExtensionError::new(
-                ExtensionErrorCode::Io,
-                format!("{}: {error}", path.display()),
-            )
-        })?;
-        if !metadata.is_file() || metadata.len() > MAX_CRX_FILE_BYTES {
-            return Err(ExtensionError::new(
-                ExtensionErrorCode::CrxInvalid,
-                "the package is not a file or exceeds the size limit",
-            ));
-        }
-        let bytes = std::fs::read(&path).map_err(|error| {
-            ExtensionError::new(
-                ExtensionErrorCode::Io,
-                format!("{}: {error}", path.display()),
-            )
-        })?;
-        let (crx_id, manifest) = preview_crx(&bytes, None, &std::env::temp_dir())?;
-        let staged_path = stage_crx_to_temp(&bytes)?;
-        Ok(Some(stash_pending(
-            manifest,
-            Some(crx_id),
-            ExtensionSource::Crx,
-            PendingPackage::Crx {
-                staged_path,
-                expected_id: None,
-            },
-        )))
-    })
-    .await
+    blocking(move || pending::prepare_crx(&path))
+        .await
+        .map(Some)
 }
 
 /// Let the user pick an unpacked extension directory in a native dialog and
@@ -416,16 +180,13 @@ pub async fn browser_extension_install_unpacked(
     let Some(dir) = crate::browser::downloads::native_dialog::pick_folder(builder).await else {
         return Ok(None);
     };
-    blocking(move || {
-        let manifest = preview_unpacked(&dir)?;
-        Ok(Some(stash_pending(
-            manifest,
-            None,
-            ExtensionSource::Unpacked,
-            PendingPackage::Unpacked { dir },
-        )))
-    })
-    .await
+    blocking(move || pending::prepare_unpacked(dir))
+        .await
+        .map(Some)
+}
+
+fn pending_expired() -> String {
+    "extension_install_expired: the install was not confirmed in time; start it again".into()
 }
 
 /// Install a previewed extension after the user confirmed its permissions.
@@ -440,42 +201,7 @@ pub async fn browser_extension_install_confirm(
     let pending = take_pending(&pending_id).ok_or_else(pending_expired)?;
     let store = extension_store(&app)?;
     let worker = store.clone();
-    let installed = tauri::async_runtime::spawn_blocking(move || -> Result<BrowserExtension, String> {
-        let PendingInstall {
-            preview, package, ..
-        } = pending;
-        match package {
-            PendingPackage::Crx {
-                ref staged_path,
-                ref expected_id,
-            } => {
-                let bytes = std::fs::read(staged_path).map_err(|error| {
-                    ExtensionError::new(
-                        ExtensionErrorCode::Io,
-                        format!("{}: {error}", staged_path.display()),
-                    )
-                    .to_string()
-                })?;
-                worker
-                    .install_crx_bytes(&bytes, preview.source, expected_id.as_deref())
-                    .map_err(to_string)
-            }
-            PendingPackage::Unpacked { ref dir } => {
-                let installed = worker.install_unpacked(dir).map_err(to_string)?;
-                if !same_permissions(&installed, &preview) {
-                    let _ = worker.remove(&installed.id);
-                    return Err(ExtensionError::new(
-                        ExtensionErrorCode::ManifestInvalid,
-                        "the extension's permissions changed after they were confirmed; install it again",
-                    )
-                    .to_string());
-                }
-                Ok(installed)
-            }
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    let installed = blocking(move || pending.confirm(&worker)).await?;
     after_mutation(&app, &store).await;
     Ok(installed)
 }
@@ -533,19 +259,7 @@ pub async fn browser_extension_update(
     let store = extension_store(&app)?;
     let lookup_store = store.clone();
     let lookup_id = id.clone();
-    let current = blocking(move || {
-        lookup_store
-            .list()?
-            .into_iter()
-            .find(|ext| ext.id == lookup_id)
-            .ok_or_else(|| {
-                ExtensionError::new(
-                    ExtensionErrorCode::ExtensionNotFound,
-                    format!("extension {lookup_id} is not installed"),
-                )
-            })
-    })
-    .await?;
+    let current = blocking(move || lookup_store.get(&lookup_id)).await?;
     if current.source != ExtensionSource::Webstore {
         return Err(ExtensionError::new(
             ExtensionErrorCode::WebstoreUnavailable,
@@ -557,29 +271,8 @@ pub async fn browser_extension_update(
         .await
         .map_err(to_string)?;
     let worker = store.clone();
-    enum UpdateOutcome {
-        Installed(BrowserExtension),
-        NeedsConfirmation(PendingExtensionInstall),
-    }
-    let outcome = blocking(move || {
-        let (crx_id, manifest) = preview_crx(&bytes, Some(&id), &std::env::temp_dir())?;
-        if permissions_expanded(&current, &manifest) {
-            let staged_path = stage_crx_to_temp(&bytes)?;
-            let preview = stash_pending(
-                manifest,
-                Some(crx_id),
-                ExtensionSource::Webstore,
-                PendingPackage::Crx {
-                    staged_path,
-                    expected_id: Some(id),
-                },
-            );
-            return Ok(UpdateOutcome::NeedsConfirmation(preview));
-        }
-        let installed = worker.install_crx_bytes(&bytes, ExtensionSource::Webstore, Some(&id))?;
-        Ok(UpdateOutcome::Installed(installed))
-    })
-    .await?;
+    let outcome =
+        blocking(move || pending::apply_webstore_update(&worker, &current, &bytes)).await?;
     match outcome {
         UpdateOutcome::Installed(updated) => {
             after_mutation(&app, &store).await;
@@ -596,155 +289,9 @@ pub async fn browser_extension_update(
 mod tests {
     use super::*;
 
-    fn manifest(name: &str, permissions: &[&str], hosts: &[&str]) -> ParsedManifest {
-        ParsedManifest {
-            manifest_version: 3,
-            name: name.into(),
-            version: "1.0".into(),
-            permissions: permissions.iter().map(|p| p.to_string()).collect(),
-            host_permissions: hosts.iter().map(|p| p.to_string()).collect(),
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn pending_installs_are_taken_once_and_expire() {
-        let preview = stash_pending(
-            manifest("Pending test", &["storage"], &["https://*.example.com/*"]),
-            None,
-            ExtensionSource::Unpacked,
-            PendingPackage::Unpacked {
-                dir: PathBuf::from("/nowhere"),
-            },
-        );
-        assert_eq!(preview.permissions, vec!["storage"]);
-        assert_eq!(preview.host_permissions, vec!["https://*.example.com/*"]);
-        let taken = take_pending(&preview.pending_id).expect("pending");
-        assert_eq!(taken.preview, preview);
-        assert!(take_pending(&preview.pending_id).is_none(), "taken once");
+    fn expired_pending_error_leads_with_its_code() {
         assert!(pending_expired().starts_with("extension_install_expired"));
-
-        let mut map = HashMap::new();
-        let old = Instant::now()
-            .checked_sub(PENDING_TTL + Duration::from_secs(1))
-            .unwrap_or_else(Instant::now);
-        map.insert(
-            "old".to_string(),
-            PendingInstall {
-                preview: preview.clone(),
-                package: PendingPackage::Unpacked {
-                    dir: PathBuf::from("/x"),
-                },
-                created: old,
-            },
-        );
-        prune_pending(&mut map, Instant::now());
-        if Instant::now()
-            .checked_sub(PENDING_TTL)
-            .is_some_and(|limit| old < limit)
-        {
-            assert!(map.is_empty());
-        }
-        for index in 0..(PENDING_LIMIT + 3) {
-            map.insert(
-                format!("p{index}"),
-                PendingInstall {
-                    preview: preview.clone(),
-                    package: PendingPackage::Unpacked {
-                        dir: PathBuf::from("/x"),
-                    },
-                    created: Instant::now(),
-                },
-            );
-            prune_pending(&mut map, Instant::now());
-        }
-        assert!(map.len() <= PENDING_LIMIT);
-    }
-
-    #[test]
-    fn previews_serialize_the_ipc_shape() {
-        let preview = PendingExtensionInstall {
-            pending_id: "p".into(),
-            id: Some("a".repeat(32)),
-            name: "N".into(),
-            version: "1".into(),
-            description: None,
-            permissions: vec!["tabs".into()],
-            host_permissions: vec!["<all_urls>".into()],
-            source: ExtensionSource::Webstore,
-        };
-        assert_eq!(
-            serde_json::to_value(&preview).unwrap(),
-            json!({
-                "pendingId": "p",
-                "id": "a".repeat(32),
-                "name": "N",
-                "version": "1",
-                "description": null,
-                "permissions": ["tabs"],
-                "hostPermissions": ["<all_urls>"],
-                "source": "webstore",
-            })
-        );
-    }
-
-    #[test]
-    fn unpacked_previews_read_the_manifest_in_place() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("manifest.json"),
-            r#"{"manifest_version":3,"name":"Demo","version":"1.2","permissions":["storage","tabs"],"host_permissions":["https://example.com/*"]}"#,
-        )
-        .unwrap();
-        let parsed = preview_unpacked(dir.path()).unwrap();
-        assert_eq!(parsed.name, "Demo");
-        assert_eq!(parsed.permissions, vec!["storage", "tabs"]);
-        assert_eq!(parsed.host_permissions, vec!["https://example.com/*"]);
-        let empty = tempfile::tempdir().unwrap();
-        assert!(preview_unpacked(empty.path())
-            .unwrap_err()
-            .to_string()
-            .starts_with("manifest_invalid"));
-    }
-
-    #[test]
-    fn crx_previews_refuse_garbage_and_leave_no_scratch() {
-        let scratch = tempfile::tempdir().unwrap();
-        let error = preview_crx(b"not a crx", None, scratch.path()).unwrap_err();
-        assert_eq!(error.code, ExtensionErrorCode::CrxInvalid);
-        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_permission_change_is_detected() {
-        let preview = PendingExtensionInstall {
-            pending_id: "p".into(),
-            id: None,
-            name: "N".into(),
-            version: "1".into(),
-            description: None,
-            permissions: vec!["tabs".into(), "storage".into()],
-            host_permissions: vec![],
-            source: ExtensionSource::Unpacked,
-        };
-        let mut installed = BrowserExtension {
-            id: "x".into(),
-            name: "N".into(),
-            version: "1".into(),
-            enabled: true,
-            source: ExtensionSource::Unpacked,
-            installed_at: 0,
-            permissions: vec!["storage".into(), "tabs".into()],
-            host_permissions: vec![],
-            icon_path: None,
-            popup_path: None,
-            options_path: None,
-            description: None,
-            update_available: None,
-        };
-        assert!(same_permissions(&installed, &preview));
-        installed.host_permissions.push("<all_urls>".into());
-        assert!(!same_permissions(&installed, &preview));
     }
 
     #[test]
@@ -769,50 +316,5 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, "crx_invalid: bad");
         assert_eq!(blocking(|| Ok(7)).await.unwrap(), 7);
-    }
-
-    #[test]
-    fn permissions_expanded_detects_new_permissions_and_hosts() {
-        let installed = BrowserExtension {
-            id: "x".into(),
-            name: "N".into(),
-            version: "1.0".into(),
-            enabled: true,
-            source: ExtensionSource::Webstore,
-            installed_at: 0,
-            permissions: vec!["storage".into()],
-            host_permissions: vec!["https://example.com/*".into()],
-            icon_path: None,
-            popup_path: None,
-            options_path: None,
-            description: None,
-            update_available: None,
-        };
-        assert!(!permissions_expanded(
-            &installed,
-            &manifest("N", &["storage"], &["https://example.com/*"])
-        ));
-        assert!(!permissions_expanded(&installed, &manifest("N", &[], &[])));
-        assert!(permissions_expanded(
-            &installed,
-            &manifest("N", &["storage", "tabs"], &["https://example.com/*"])
-        ));
-        assert!(permissions_expanded(
-            &installed,
-            &manifest("N", &["storage"], &["<all_urls>"])
-        ));
-    }
-
-    #[test]
-    fn staged_crx_temp_file_is_removed_when_pending_package_drops() {
-        let staged = stage_crx_to_temp(b"dummy-crx").unwrap();
-        assert!(staged.exists());
-        {
-            let _pkg = PendingPackage::Crx {
-                staged_path: staged.clone(),
-                expected_id: None,
-            };
-        }
-        assert!(!staged.exists());
     }
 }

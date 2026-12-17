@@ -276,7 +276,7 @@ pub fn companion_media_response(
 }
 
 // ---------------------------------------------------------------------------
-// Desktop-write bridge response command (Wave 2)
+// Desktop-write bridge response command
 // ---------------------------------------------------------------------------
 
 /// Resolve a pending `companion://desktop-write-request` event with the
@@ -1482,7 +1482,7 @@ pub async fn companion_tunnel_start(
         .filter(|s| !s.is_empty())
         .unwrap_or(tunnel::COMPANION_TUNNEL_SLOT);
     // Connectors webhook ingress always runs a quick tunnel in its own slot
-    // so it never collides with or uses the Companion named tunnel config (G11).
+    // so it never collides with or uses the Companion named tunnel config.
     if slot_name == tunnel::CONNECTORS_TUNNEL_SLOT {
         return state
             .tunnel

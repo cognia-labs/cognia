@@ -467,19 +467,25 @@ mod tests {
         .await
         .expect("send must spawn + write");
 
-        // The echo script reflects the send command back; the reader emits it
-        // as a host event on the sidecar channel.
-        let mut echoed = None;
+        // The supervisor writes telemetry before the first command. Check both
+        // frames in order so a missing or reordered send cannot pass.
+        let mut echoes = Vec::new();
         for _ in 0..100 {
-            if let Some((_, payload)) = host.events().into_iter().find(|(channel, payload)| {
-                channel == super::super::sidecar::SIDECAR_EVENT && payload["type"] == "echo"
-            }) {
-                echoed = Some(payload);
+            echoes = host
+                .events()
+                .into_iter()
+                .filter(|(channel, payload)| {
+                    channel == super::super::sidecar::SIDECAR_EVENT && payload["type"] == "echo"
+                })
+                .collect();
+            if echoes.len() >= 2 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        let echoed = echoed.expect("echo event must arrive via the host");
+        assert!(echoes.len() >= 2, "telemetry and send must both be echoed");
+        assert_eq!(echoes[0].1["payload"]["type"], "telemetry");
+        let echoed = &echoes[1].1;
         assert_eq!(echoed["payload"]["type"], "send");
         assert_eq!(echoed["payload"]["sessionId"], "sess-echo");
         assert_eq!(echoed["payload"]["prompt"], "hello from headless");
@@ -503,6 +509,48 @@ mod tests {
         );
     }
 
+    // The real pump emits session_ended before it has proof that background
+    // work finished. Hold back that proof until Rust has checked the wake hold.
+    const TURN_FIXTURE: &str = r#"
+        import { createInterface } from 'node:readline'
+        const emit = event => console.log(JSON.stringify(event))
+        const executorId = 'test-executor'
+        const seen = new Set()
+        createInterface({ input: process.stdin }).on('line', line => {
+          const { type, sessionId, commandId } = JSON.parse(line)
+          if (type === 'send') {
+            if (seen.has(commandId)) {
+              emit({type:'command_ack', sessionId, commandId, duplicate:true})
+              return
+            }
+            seen.add(commandId)
+            emit({type:'executor_started', sessionId, executorId})
+            emit({type:'session_ended', sessionId})
+          } else if (type === 'settle_test_turn') {
+            emit({type:'turn_settled', sessionId, executorId, backgroundProcessesRunning:false})
+          }
+        })
+        emit({type:'ready'})
+    "#;
+
+    async fn wait_for_turn_event(
+        host: &crate::claude::host::test_support::RecordingSidecarHost,
+        session: &str,
+        kind: &str,
+    ) -> Value {
+        for _ in 0..50 {
+            if let Some((_, value)) = host.events().into_iter().find(|(channel, value)| {
+                channel == super::super::sidecar::SIDECAR_EVENT
+                    && value["type"] == kind
+                    && value["sessionId"] == session
+            }) {
+                return value;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("missing sidecar event {kind} for {session}");
+    }
+
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn claude_send_holds_the_host_awake_until_the_turn_ends() {
@@ -517,25 +565,7 @@ mod tests {
         let _assertion_guard = ASSERTION_TEST_LOCK.lock();
         let tmp = tempfile::tempdir().expect("tempdir");
         let script = tmp.path().join("terminal-event-host.mjs");
-        std::fs::write(
-            &script,
-            concat!(
-                "process.stdout.write(JSON.stringify({type:'ready'})+'\\n');\n",
-                "process.stdin.setEncoding('utf8');\n",
-                "let buf='';\n",
-                "process.stdin.on('data',(d)=>{buf+=d;let i;\n",
-                "  while((i=buf.indexOf('\\n'))>=0){\n",
-                "    const line=buf.slice(0,i);buf=buf.slice(i+1);\n",
-                "    if(!line.trim())continue;\n",
-                "    const command=JSON.parse(line);\n",
-                "    if(command.type==='send'){\n",
-                "      setTimeout(()=>process.stdout.write(JSON.stringify({type:'session_ended',sessionId:command.sessionId})+'\\n'),250);\n",
-                "    }\n",
-                "  }});\n",
-                "process.stdin.on('end',()=>process.exit(0));\n",
-            ),
-        )
-        .expect("write terminal-event script");
+        std::fs::write(&script, TURN_FIXTURE).expect("write turn fixture");
 
         let node = crate::external_agent::command_resolver::resolve_command_path("node")
             .expect("node path after availability probe");
@@ -546,7 +576,7 @@ mod tests {
         let reason = WakeReason::ActiveRun("sess-awake".into());
 
         claude_send_with_host(
-            host,
+            host.clone(),
             state.clone(),
             "sess-awake".into(),
             json!("keep working"),
@@ -561,17 +591,21 @@ mod tests {
             panic!("an accepted agent turn must keep the host awake");
         }
 
-        for _ in 0..50 {
-            if !active_reasons().contains(&reason) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+        wait_for_turn_event(&host, "sess-awake", "session_ended").await;
+        assert!(
+            active_reasons().contains(&reason),
+            "background status is still unknown"
+        );
+        state
+            .write_command(&json!({"type": "settle_test_turn", "sessionId": "sess-awake"}))
+            .await
+            .expect("request process snapshot");
+        wait_for_turn_event(&host, "sess-awake", "turn_settled").await;
         let released_after_turn = !active_reasons().contains(&reason);
         super::super::sidecar::kill_sidecar(state).await;
         assert!(
             released_after_turn,
-            "session_ended must release the agent turn's wake assertion"
+            "settling without background work must release the agent turn's wake assertion"
         );
     }
 
@@ -589,27 +623,7 @@ mod tests {
         let _assertion_guard = ASSERTION_TEST_LOCK.lock();
         let tmp = tempfile::tempdir().expect("tempdir");
         let script = tmp.path().join("duplicate-send-host.mjs");
-        std::fs::write(
-            &script,
-            concat!(
-                "process.stdout.write(JSON.stringify({type:'ready'})+'\\n');\n",
-                "process.stdin.setEncoding('utf8');\n",
-                "const seen=new Set();let buf='';\n",
-                "process.stdin.on('data',(d)=>{buf+=d;let i;\n",
-                "  while((i=buf.indexOf('\\n'))>=0){\n",
-                "    const line=buf.slice(0,i);buf=buf.slice(i+1);\n",
-                "    if(!line.trim())continue;const command=JSON.parse(line);\n",
-                "    if(command.type!=='send')continue;\n",
-                "    if(seen.has(command.commandId)){\n",
-                "      process.stdout.write(JSON.stringify({type:'command_ack',sessionId:command.sessionId,commandId:command.commandId,duplicate:true})+'\\n');\n",
-                "    }else{seen.add(command.commandId);\n",
-                "      setTimeout(()=>process.stdout.write(JSON.stringify({type:'session_ended',sessionId:command.sessionId})+'\\n'),250);\n",
-                "    }\n",
-                "  }});\n",
-                "process.stdin.on('end',()=>process.exit(0));\n",
-            ),
-        )
-        .expect("write duplicate-send script");
+        std::fs::write(&script, TURN_FIXTURE).expect("write turn fixture");
 
         let node = crate::external_agent::command_resolver::resolve_command_path("node")
             .expect("node path after availability probe");
@@ -632,20 +646,24 @@ mod tests {
             .expect("both writes reach the sidecar");
         }
 
-        for _ in 0..50 {
-            if !active_reasons().contains(&reason) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        let duplicate_ack_seen = host
-            .events()
-            .into_iter()
-            .any(|(_, payload)| payload["type"] == "command_ack" && payload["duplicate"] == true);
+        let ack = wait_for_turn_event(&host, "sess-retry", "command_ack").await;
+        assert_eq!(ack["commandId"], "cmd-retry");
+        assert_eq!(
+            ack["duplicate"], true,
+            "the retry must exercise duplicate ack"
+        );
+        assert!(
+            active_reasons().contains(&reason),
+            "duplicate ack must preserve the original hold"
+        );
+        state
+            .write_command(&json!({"type": "settle_test_turn", "sessionId": "sess-retry"}))
+            .await
+            .expect("request process snapshot");
+        wait_for_turn_event(&host, "sess-retry", "turn_settled").await;
         let released_after_original_turn = !active_reasons().contains(&reason);
         super::super::sidecar::kill_sidecar(state).await;
 
-        assert!(duplicate_ack_seen, "the retry must exercise duplicate ack");
         assert!(
             released_after_original_turn,
             "one terminal event plus one duplicate ack must balance both holds"

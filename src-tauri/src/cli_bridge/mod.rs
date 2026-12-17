@@ -543,34 +543,11 @@ pub struct PluginInstallReceipt {
 /// and by the offline manifest validator panel.
 #[tauri::command]
 pub async fn preview_local_manifest(source_dir: String) -> Result<serde_json::Value, String> {
-    use std::path::PathBuf;
-    let source = PathBuf::from(&source_dir);
-    if !source.is_absolute() {
-        return Err("source_dir must be absolute".to_string());
-    }
-    if !source.exists() {
-        return Err(format!(
-            "source directory not found at {}",
-            source.display()
-        ));
-    }
-    let manifest_path = if source.is_dir() {
-        source.join("plugin.json")
-    } else {
-        // Allow passing the plugin.json directly (the validator panel
-        // surface lets the user drop a single file in).
-        source.clone()
-    };
-    if !manifest_path.exists() {
-        return Err(format!(
-            "plugin.json not found at {}",
-            manifest_path.display()
-        ));
-    }
-    let bytes = std::fs::read(&manifest_path).map_err(|e| e.to_string())?;
-    let parsed: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("invalid plugin.json: {e}"))?;
-    Ok(parsed)
+    tokio::task::spawn_blocking(move || {
+        cognia_plugin_runtime::local_package::preview_manifest(&source_dir)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// IPC surface — install a plugin from an on-disk directory containing
@@ -594,29 +571,17 @@ pub async fn plugin_install_from_directory(
     expected_manifest: Option<serde_json::Value>,
     expected_files: Option<Vec<cognia_plugin_runtime::plugin_tree::ExpectedPluginFile>>,
 ) -> Result<PluginInstallReceipt, String> {
-    use tauri::Emitter;
-    let overlay = generated_files.unwrap_or_default();
-    let expected = handlers::DirectoryExpectation {
-        plugin_id: expected_plugin_id.as_deref(),
-        manifest: expected_manifest.as_ref(),
-        files: expected_files.as_deref(),
+    let review = handlers::DirectoryReview {
+        plugin_id: expected_plugin_id,
+        manifest: expected_manifest,
+        files: expected_files,
+        generated_files: generated_files.unwrap_or_default(),
     };
-    match handlers::install_converted_from_directory_inner(&app, &source_dir, expected, &overlay)
-        .await
-    {
-        Ok((plugin_id, warnings)) => {
-            // `source` tells the renderer which driver did this. Without it
-            // the DevTools hot-reload panel labels a drag-and-drop install as
-            // a CLI one, because both arrive on the same event.
-            let _ = app.emit(
-                "cli-bridge:plugin-installed",
-                serde_json::json!({ "plugin_id": plugin_id, "source": "load-unpacked" }),
-            );
-            Ok(PluginInstallReceipt {
-                plugin_id,
-                warnings,
-            })
-        }
+    match handlers::install_from_directory_inner(&app, source_dir, review, "load-unpacked").await {
+        Ok((plugin_id, warnings)) => Ok(PluginInstallReceipt {
+            plugin_id,
+            warnings,
+        }),
         Err(err) => {
             log::warn!("plugin_install_from_directory failed: {err:#}");
             Err(err.to_string())
@@ -638,23 +603,21 @@ pub async fn plugin_install_from_files(
     files: Vec<cognia_plugin_runtime::plugin_tree::EmbeddedPluginFile>,
 ) -> Result<PluginInstallReceipt, String> {
     use tauri::Emitter;
-    let installer = app.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        handlers::install_embedded_files_blocking(&installer, &files, &plugin_id)
+        let receipt = handlers::install_embedded_files_blocking(&app, &files, &plugin_id)?;
+        let _ = app.emit(
+            "cli-bridge:plugin-installed",
+            serde_json::json!({ "plugin_id": receipt.0, "source": "cogpack" }),
+        );
+        Ok::<_, anyhow::Error>(receipt)
     })
     .await
     .map_err(|e| format!("install embedded plugin: {e}"))?;
     match outcome {
-        Ok((plugin_id, warnings)) => {
-            let _ = app.emit(
-                "cli-bridge:plugin-installed",
-                serde_json::json!({ "plugin_id": plugin_id, "source": "cogpack" }),
-            );
-            Ok(PluginInstallReceipt {
-                plugin_id,
-                warnings,
-            })
-        }
+        Ok((plugin_id, warnings)) => Ok(PluginInstallReceipt {
+            plugin_id,
+            warnings,
+        }),
         Err(err) => {
             log::warn!("plugin_install_from_files failed: {err:#}");
             Err(err.to_string())
@@ -672,6 +635,31 @@ pub fn shutdown(state: &CliBridgeServerState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn preview_accepts_a_directory_or_file_and_preserves_validation_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().to_string_lossy().into_owned();
+        let file = root.path().join("plugin.json");
+        let preview = |path: &str| preview_local_manifest(path.to_owned());
+        assert_eq!(
+            preview("relative").await.unwrap_err(),
+            "source_dir must be absolute"
+        );
+        assert_eq!(
+            preview(&directory).await.unwrap_err(),
+            format!("plugin.json not found at {}", file.display())
+        );
+        std::fs::write(&file, b"{").unwrap();
+        assert!(preview(&directory)
+            .await
+            .unwrap_err()
+            .starts_with("invalid plugin.json: "));
+        let manifest = serde_json::json!({"id":"preview", "name":"Demo"});
+        std::fs::write(&file, manifest.to_string()).unwrap();
+        assert_eq!(preview(&directory).await.unwrap(), manifest);
+        assert_eq!(preview(&file.to_string_lossy()).await.unwrap(), manifest);
+    }
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     #[test]

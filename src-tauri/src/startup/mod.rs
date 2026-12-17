@@ -262,6 +262,7 @@ mod tests {
                 "workflow",
                 "scheduler_alarm",
                 "shortcuts",
+                "region_picker",
                 "deep_links",
                 "cli_matches",
                 "menu_and_tray",

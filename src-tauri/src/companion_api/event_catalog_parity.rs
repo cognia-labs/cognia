@@ -4,7 +4,7 @@
 //! in one place, and several of those names also have a canonical constant
 //! where they are emitted. The constants live in app modules (task
 //! workspaces, fleet, perf, codeserver, the sidecar supervisor), so the check
-//! lives on the app side of the companion (ADR-0196 P4).
+//! lives on the app side of the companion (ADR-0196).
 
 #[cfg(test)]
 mod tests {

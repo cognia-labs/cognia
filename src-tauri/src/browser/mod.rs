@@ -16,7 +16,7 @@
 //! files and dev-server discovery.
 //!
 //! `remote_console.rs` is the remote desktop web console webview and the
-//! RustDesk launcher (ADR-0234 Phase 5).
+//! RustDesk launcher (ADR-0234).
 
 pub mod cdp;
 pub mod commands;

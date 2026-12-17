@@ -3,11 +3,11 @@
 //! Three layers, surfaced together by the Task-Manager-style `/performance`
 //! panel in the renderer:
 //!
-//! 1. **Process tree** ([`process`]) — per-process CPU / memory / disk for the
+//! 1. **Process tree** ([`cognia_observability::perf::process`]) — per-process CPU / memory / disk for the
 //!    main app, the Node sidecar, and any spawned children, via `sysinfo`.
-//! 2. **Async runtime** ([`runtime`]) — Tokio `RuntimeMetrics` (worker busy %,
+//! 2. **Async runtime** ([`cognia_observability::perf::runtime`]) — Tokio `RuntimeMetrics` (worker busy %,
 //!    alive tasks, queue depths) read off the dial9-traced runtime handle.
-//! 3. **Span hotspots** ([`registry`] + [`span`]) — an opt-in, in-process
+//! 3. **Span hotspots** ([`registry`] + [`cognia_instrument::span`]) — an opt-in, in-process
 //!    metrics registry that records `count / p50 / p95 / max / errors` for
 //!    coarse operation boundaries instrumented with [`guard`] / [`timed`].
 //!
@@ -22,9 +22,7 @@
 #![allow(dead_code)]
 
 pub mod commands;
-pub mod process;
-pub mod runtime;
-pub mod sampler;
+pub use cognia_observability::perf::{now_ms, sampler};
 
 // ADR-0067 Phase 1 — the span instrumentation API + registry moved into the
 // `cognia-instrument` crate so the Tier-A leaf crates can share it without a
@@ -54,11 +52,6 @@ macro_rules! perf_span {
     };
 }
 
-/// Milliseconds since the Unix epoch — the timestamp every sample carries.
-pub(crate) fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-
 /// Managed Tauri state holding the (ref-counted) sampler. The span registry is
 /// a process-global static ([`registry::REGISTRY`]) so deep call sites can
 /// instrument without threading `State` through every signature.
@@ -69,7 +62,15 @@ pub struct PerfState {
 impl PerfState {
     pub fn new() -> Self {
         Self {
-            sampler: Arc::new(sampler::SamplerHandle::default()),
+            sampler: Arc::new(sampler::SamplerHandle::new(sampler::PerfBuildDescriptor {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                commit: option_env!("GIT_COMMIT").map(str::to_string),
+                profile: if cfg!(debug_assertions) {
+                    "development".to_string()
+                } else {
+                    "production".to_string()
+                },
+            })),
         }
     }
 }
@@ -77,5 +78,19 @@ impl PerfState {
 impl Default for PerfState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_sampler_reports_application_version_and_commit() {
+        let source = PerfState::new().sampler.source();
+        assert_eq!(source.build.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(source.build.commit.as_deref(), option_env!("GIT_COMMIT"));
+        assert_eq!(source.runtime_kind, "tauri-rust");
+        assert_eq!(source.metric_schema_version, 2);
     }
 }

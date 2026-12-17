@@ -7,7 +7,7 @@
 //! (`app.emit`). This trait collapses those host-specific seams:
 //!
 //! - [`TauriSidecarHost`] — the desktop app, using bundled scripts and Node.
-//! - [`HeadlessSidecarHost`] — the `cognia-server` binary. The script comes
+//! - [`HeadlessSidecarHost`](cognia_companion_rpc::sidecar_runtime::HeadlessSidecarHost) — the `cognia-server` binary. The script comes
 //!   from `COGNIA_SIDECAR_SCRIPT`; events publish into the companion
 //!   [`EventBus`], riding `/ws/v1/events` to every connected client with the
 //!   **unchanged** channel names and payloads.
@@ -30,8 +30,6 @@ use tokio::process::Command;
 
 use crate::api_key::ApiKeyState;
 
-#[cfg(test)]
-pub use cognia_companion_rpc::sidecar_runtime::HeadlessSidecarHost;
 pub use cognia_companion_rpc::sidecar_runtime::SidecarHost;
 use cognia_companion_rpc::sidecar_runtime::{
     dispatch_runtime_rpc, inject_provider_env, report_sidecar_failure,
@@ -203,10 +201,12 @@ pub(crate) mod test_support {
 mod tests {
     #[test]
     fn the_desktop_adapter_forwards_canonical_agent_events() {
-        let source = include_str!("host.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
+        let (_, adapter) = include_str!("host.rs")
+            .split_once("impl SidecarHost for TauriSidecarHost {")
+            .expect("desktop host implementation");
+        let (source, _) = adapter
+            .split_once("#[cfg(test)]")
+            .expect("end of the desktop host implementation");
         assert!(source.contains("crate::cli_bridge::canonical_agent_envelope(payload)"));
         assert!(source.contains("event_bus.publish(channel.to_string(), payload.clone())"));
     }

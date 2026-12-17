@@ -13,7 +13,7 @@ pub fn sidecar_dir(_app: &AppHandle) -> Result<PathBuf, String> {
 /// release builds. `pub(crate)` so `host::TauriSidecarHost` can delegate.
 pub(crate) fn resolve_sidecar_script(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = sidecar_dir(app)?;
-    // ADR-0090 Phase 3: the host entry is agent-host.mjs; claude-host.mjs
+    // ADR-0090: the host entry is agent-host.mjs; claude-host.mjs
     // remains as a compatibility shim for stale bundles/spawn paths.
     let candidate = dir.join("agent-host.mjs");
     if candidate.exists() {
@@ -30,7 +30,7 @@ pub(crate) fn resolve_sidecar_script(app: &AppHandle) -> Result<PathBuf, String>
 }
 
 /// Send the current telemetry config (generic OTLP, PostHog, Langfuse) to the
-/// running sidecar, which swaps its exporters in place (F12). Restarting it
+/// running sidecar, which swaps its exporters in place. Restarting it
 /// instead would fail every turn in flight.
 pub(crate) async fn push_desktop_telemetry(app: &AppHandle) {
     use tauri::Manager as _;

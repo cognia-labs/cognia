@@ -41,9 +41,9 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, Runtime, WindowEvent};
 // same requirements (float over everything, never steal activation, survive a
 // dismissal that lands mid-conversion).
 use crate::pet_window::{
-    begin_overlay_panel_open, cancel_overlay_panel_reveal, configure_overlay_panel,
-    current_overlay_panel_generation, detach_overlay_panel, overlay_panel_generation_is_current,
-    reveal_overlay_panel, OverlayPanelRole,
+    cancel_overlay_panel_reveal, configure_overlay_panel, current_overlay_panel_generation,
+    detach_overlay_panel, overlay_panel_generation_is_current, reveal_overlay_panel,
+    OverlayPanelRole,
 };
 
 /// This module's role in the shared overlay-panel state machine.
@@ -510,14 +510,21 @@ fn live_tray_anchor<R: Runtime>(app: &AppHandle<R>) -> Option<TrayGeometry> {
 
 /* ── Window lifecycle ─────────────────────────────────────────────────── */
 
-/// Hide the panel. Cheap to re-show, so we hide rather than destroy.
+/// Keep quick toggles warm, then release the hidden renderer.
 pub fn close_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    cancel_overlay_panel_reveal(PANEL_ROLE);
+    let hidden = cancel_overlay_panel_reveal(PANEL_ROLE);
     PANEL_OPEN.store(false, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window(TRAY_PANEL_LABEL) {
         window.hide().map_err(|e| e.to_string())?;
         let _ = app.emit(TRAY_PANEL_HIDDEN_EVENT, serde_json::Value::Null);
     }
+    crate::pet_window::schedule_panel_reclaim(
+        app,
+        TRAY_PANEL_LABEL,
+        PANEL_ROLE,
+        hidden,
+        std::time::Duration::from_secs(30),
+    );
     Ok(())
 }
 
@@ -527,6 +534,13 @@ pub fn close_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 /// the renderer after its first painted frame — a `transparent(true)` window
 /// shown before the WebView commits paints an opaque rectangle on Windows.
 pub fn open_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    crate::pet_window::open_or_queue(app, PANEL_ROLE, open_panel_claimed)
+}
+
+fn open_panel_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), String> {
+    if !overlay_panel_generation_is_current(PANEL_ROLE, generation) {
+        return Ok(());
+    }
     let cfg = load_config();
     let recorded = app
         .try_state::<std::sync::Arc<TrayPanelAnchorStore>>()
@@ -582,18 +596,18 @@ pub fn open_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             .set_size(LogicalSize::new(cfg.width, cfg.height))
             .map_err(|e| e.to_string())?;
         window.set_position(position).map_err(|e| e.to_string())?;
-        let generation = begin_overlay_panel_open(PANEL_ROLE);
         if let Err(error) = reveal_overlay_panel(&window, PANEL_ROLE, true, generation) {
-            cancel_overlay_panel_reveal(PANEL_ROLE);
+            crate::pet_window::cancel_overlay_panel_reveal_if_generation(PANEL_ROLE, generation);
             PANEL_OPEN.store(false, Ordering::SeqCst);
             return Err(error);
+        }
+        if !overlay_panel_generation_is_current(PANEL_ROLE, generation) {
+            return Ok(());
         }
         let _ = app.emit(TRAY_PANEL_SHOWN_EVENT, serde_json::Value::Null);
         open_attempt.commit();
         return Ok(());
     }
-
-    let generation = begin_overlay_panel_open(PANEL_ROLE);
 
     let window = tauri::WebviewWindowBuilder::new(
         app,
@@ -610,7 +624,7 @@ pub fn open_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     .inner_size(cfg.width, cfg.height)
     .build()
     .map_err(|error| {
-        cancel_overlay_panel_reveal(PANEL_ROLE);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(PANEL_ROLE, generation);
         PANEL_OPEN.store(false, Ordering::SeqCst);
         error.to_string()
     })?;
@@ -621,7 +635,7 @@ pub fn open_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let _ = window.remove_menu();
 
     if let Err(error) = window.set_position(position) {
-        cancel_overlay_panel_reveal(PANEL_ROLE);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(PANEL_ROLE, generation);
         PANEL_OPEN.store(false, Ordering::SeqCst);
         let _ = window.close();
         return Err(error.to_string());
@@ -631,13 +645,10 @@ pub fn open_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     // the closure owns no window handle (avoids a self-referential capture).
     let app_handle = app.clone();
     window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Focused(false)) {
-            cancel_overlay_panel_reveal(PANEL_ROLE);
-            PANEL_OPEN.store(false, Ordering::SeqCst);
-            if let Some(w) = app_handle.get_webview_window(TRAY_PANEL_LABEL) {
-                let _ = w.hide();
-                let _ = app_handle.emit(TRAY_PANEL_HIDDEN_EVENT, serde_json::Value::Null);
-            }
+        if matches!(event, WindowEvent::Focused(false))
+            && !crate::pet_window::overlay_panel_is_destroying(PANEL_ROLE)
+        {
+            let _ = close_panel_inner(&app_handle);
         }
     });
 
@@ -646,17 +657,15 @@ pub fn open_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     // AppKit calls trap off-main, so this waits — the command must not report
     // success while a hidden ordinary NSWindow is all that exists.
     if let Err(error) = configure_overlay_panel(&window, PANEL_ROLE) {
-        cancel_overlay_panel_reveal(PANEL_ROLE);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(PANEL_ROLE, generation);
         PANEL_OPEN.store(false, Ordering::SeqCst);
         let _ = detach_overlay_panel(&window);
         let _ = window.close();
         return Err(error);
     }
     if !overlay_panel_generation_is_current(PANEL_ROLE, generation) {
-        // A dismissal landed while AppKit was still converting — this build is
-        // stale and is responsible for cleaning itself up.
-        let _ = detach_overlay_panel(&window);
-        let _ = window.close();
+        // The queued opener can reuse this configured label. If a hide
+        // won the race, its reclaimer waits for this build guard.
         return Ok(());
     }
 

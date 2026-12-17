@@ -100,7 +100,7 @@ pub(crate) fn install(app: &tauri::App) {
         crate::task_workspace::start_workspace_maintenance();
     }
 
-    // Give the gateway its link to the brain (ADR-0188 D9). Installing it does
+    // Give the gateway its link to the brain (ADR-0188). Installing it does
     // not switch anything on: `/v1/runs` stays refused until the renderer
     // pushes a snapshot saying the `gatewayRuns` surface is on.
     app.state::<crate::gateway::GatewayState>()

@@ -43,6 +43,11 @@ use crate::selection_toolbar::{desktop_monitors, place_window};
 
 mod macos_panel;
 mod popup;
+mod reclaim;
+
+pub(crate) use reclaim::{
+    destroy_overlay_panel, open_or_queue, reclaim_hidden_panel, schedule_panel_reclaim,
+};
 mod surfaces;
 pub use popup::*;
 pub use surfaces::*;
@@ -66,6 +71,8 @@ pub(crate) use macos_panel::{
     current_panel_generation as current_overlay_panel_generation,
     detach_pet_panel as detach_overlay_panel,
     panel_generation_is_current as overlay_panel_generation_is_current,
+    panel_is_destroying as overlay_panel_is_destroying,
+    panel_open_intent_is_set as overlay_panel_open_intent_is_set,
     reveal_pet_panel as reveal_overlay_panel,
     set_panel_key as set_overlay_panel_key,
     try_begin_panel_build as try_begin_overlay_panel_build,
@@ -838,7 +845,7 @@ async fn wait_for_window_removed<R: Runtime>(
     label: &str,
     role: macos_panel::PetPanelRole,
 ) -> Result<(), String> {
-    for _ in 0..200 {
+    for _ in 0..LIFECYCLE_WAIT_STEPS {
         // Check the guarded build count first. While destroy owns the role no
         // new builder can start, so once this reaches zero the following label
         // lookup cannot miss a not-yet-inserted pre-destroy builder.
@@ -849,7 +856,7 @@ async fn wait_for_window_removed<R: Runtime>(
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     Err(format!(
-        "pet: timed out waiting for window '{label}' to be destroyed"
+        "timed out waiting for window '{label}' to be destroyed"
     ))
 }
 
@@ -859,17 +866,10 @@ async fn wait_for_window_removed<R: Runtime>(
 /// doomed to close.
 async fn destroy_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     macos_panel::begin_panel_destroy(macos_panel::PetPanelRole::Sprite);
-    macos_panel::begin_panel_destroy(macos_panel::PetPanelRole::Popup);
-
-    let popup_result = (|| -> Result<(), String> {
-        // Tear the click popup down with the sprite so disabling the pet leaves
-        // no orphan window behind.
-        if let Some(window) = app.get_webview_window(popup::PET_POPUP_LABEL) {
-            macos_panel::detach_pet_panel(&window)?;
-            window.close().map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    })();
+    // A popup idle timer may already own the label. Join the same teardown
+    // path while the sprite gate prevents a new popup from opening.
+    let popup_result =
+        destroy_overlay_panel(app, popup::PET_POPUP_LABEL, OverlayPanelRole::Popup).await;
 
     let sprite_result = (|| -> Result<(), String> {
         if let Some(window) = app.get_webview_window("pet") {
@@ -882,17 +882,6 @@ async fn destroy_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), 
         Ok(())
     })();
 
-    let popup_result = match popup_result {
-        Ok(()) => {
-            wait_for_window_removed(
-                app,
-                popup::PET_POPUP_LABEL,
-                macos_panel::PetPanelRole::Popup,
-            )
-            .await
-        }
-        Err(error) => Err(error),
-    };
     let sprite_result = match sprite_result {
         Ok(()) => wait_for_window_removed(app, "pet", macos_panel::PetPanelRole::Sprite).await,
         Err(error) => Err(error),
@@ -901,9 +890,6 @@ async fn destroy_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), 
     // Only a successful wait proves both invariants: no Tauri label remains
     // and every builder that started before destroy has finished its stale
     // cleanup. On failure keep the gate raised rather than reuse a doomed label.
-    if popup_result.is_ok() {
-        let _ = macos_panel::finish_panel_destroy(macos_panel::PetPanelRole::Popup);
-    }
     if sprite_result.is_ok() {
         let _ = macos_panel::finish_panel_destroy(macos_panel::PetPanelRole::Sprite);
     }

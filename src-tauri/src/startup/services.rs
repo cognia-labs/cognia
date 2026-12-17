@@ -283,7 +283,7 @@ pub(crate) fn remote_sandboxes(app: &App) {
     });
 }
 
-/// Inbound LLM gateway auto-start (ADR-0043 M3). Mirrors the remote-control
+/// Inbound LLM gateway auto-start (ADR-0043). Mirrors the remote-control
 /// gate: only starts when `enabled` is persisted true AND the keyring still
 /// has a token (`GatewayState::new()` clears `enabled` when the token is
 /// missing). Requests are served from the renderer-pushed routing snapshot, so
@@ -381,7 +381,7 @@ pub(crate) fn managed_desktops(app: &App) {
         return;
     };
     let dir = cognia_data_dir(&app_data_dir);
-    // ADR-0233 A2: the signed bundle carries the trusted release manifest.
+    // ADR-0233: the signed bundle carries the trusted release manifest.
     let bundled_release = app
         .path()
         .resource_dir()

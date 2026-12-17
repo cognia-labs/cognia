@@ -63,6 +63,49 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 
 pub const ISLAND_LABEL: &str = "island";
 
+/// The island owns unsent replies and partially answered questions. Only the
+/// aggregate busy bit crosses IPC, never the content of a draft.
+static REPLY_PENDING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub async fn island_set_reply_pending(window: WebviewWindow, pending: bool) -> Result<(), String> {
+    if window.label() != ISLAND_LABEL {
+        return Err("only the island can update its reply state".into());
+    }
+    if REPLY_PENDING.swap(pending, Ordering::SeqCst) && !pending {
+        if let Some(hidden) = idle_island_generation() {
+            schedule_island_reclaim(window.app_handle(), hidden);
+        }
+    }
+    Ok(())
+}
+
+fn idle_island_generation() -> Option<u64> {
+    let role = crate::pet_window::OverlayPanelRole::Island;
+    let generation = crate::pet_window::current_overlay_panel_generation(role);
+    (!REPLY_PENDING.load(Ordering::SeqCst)
+        && !crate::pet_window::overlay_panel_open_intent_is_set(role))
+    .then_some(generation)
+}
+
+fn schedule_island_reclaim<R: Runtime>(app: &AppHandle<R>, hidden: u64) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Let blur and outstanding input events settle. A pending reply
+        // releases its own hold when sent, discarded or unmounted.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        if idle_island_generation() != Some(hidden) {
+            return;
+        }
+        let role = crate::pet_window::OverlayPanelRole::Island;
+        if let Err(error) =
+            crate::pet_window::reclaim_hidden_panel(&app, ISLAND_LABEL, role, hidden).await
+        {
+            log::warn!("island: failed to release closed window: {error}");
+        }
+    });
+}
+
 /// Renderer-facing geometry push. Emitted to the island window whenever a
 /// placement path runs against a possibly different monitor (re-show,
 /// set-monitor), so the shell can re-pad below the notch without polling.
@@ -92,10 +135,6 @@ const HOVER_POLL_HIDDEN_MS: u64 = 500;
 /// window enumeration — see `island_space`), but there is no reason to run it
 /// at cursor cadence: a Space switch is a human-scale event.
 const GEOMETRY_SAMPLE_EVERY_TICKS: u32 = 4;
-
-/// Single-flight guard for the hover monitor task (mirrors the runtime's
-/// `reaper_running` pattern).
-static HOVER_MONITOR_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Per-display notch metrics (physical px), keyed by [`monitor_cache_key`].
 ///
@@ -773,32 +812,31 @@ fn cursor_inside_island<R: Runtime>(window: &tauri::WebviewWindow<R>, cursor_sca
 /// back out. It also self-heals a stuck DOM `hovering` (a missed mouseleave
 /// after an OS-level window resize) because a cursor that is genuinely outside
 /// the frame always produces a trailing `hovering: false`.
-fn spawn_hover_monitor<R: Runtime>(app: &AppHandle<R>) {
-    if HOVER_MONITOR_RUNNING.swap(true, Ordering::SeqCst) {
-        return;
-    }
+fn spawn_hover_monitor<R: Runtime>(app: &AppHandle<R>, generation: u64) {
+    let role = crate::pet_window::OverlayPanelRole::Island;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut was_inside = false;
+        let mut was_inside = None;
         // `None` until the first sample, so the renderer always receives an
         // initial geometry push shortly after mount even if nothing changes.
         let mut last_geometry: Option<IslandAnchor> = None;
         let mut cursor_scale = cursor_space_scale(&app);
         let mut tick: u32 = 0;
-        loop {
+        // A hidden first paint can still become visible. An explicit
+        // close or a newer open ends this monitor, even on a rapid rebuild.
+        while crate::pet_window::overlay_panel_generation_is_current(role, generation) {
             let Some(window) = app.get_webview_window(ISLAND_LABEL) else {
-                // Window destroyed (app teardown) — let a future open respawn.
-                HOVER_MONITOR_RUNNING.store(false, Ordering::SeqCst);
                 return;
             };
             if !window.is_visible().unwrap_or(false) {
-                was_inside = false;
+                was_inside = None;
+                drop(window);
                 tokio::time::sleep(std::time::Duration::from_millis(HOVER_POLL_HIDDEN_MS)).await;
                 continue;
             }
             let inside = cursor_inside_island(&window, cursor_scale);
-            if inside != was_inside {
-                was_inside = inside;
+            if Some(inside) != was_inside {
+                was_inside = Some(inside);
                 let _ = app.emit_to(
                     ISLAND_LABEL,
                     ISLAND_HOVER_EVENT,
@@ -823,6 +861,7 @@ fn spawn_hover_monitor<R: Runtime>(app: &AppHandle<R>) {
                 }
             }
             tick = tick.wrapping_add(1);
+            drop(window);
             tokio::time::sleep(std::time::Duration::from_millis(HOVER_POLL_MS)).await;
         }
     });
@@ -958,12 +997,13 @@ fn apply_island_frame<R: Runtime>(
     Ok(())
 }
 
-/// Start a fresh native-panel reveal lifecycle for every island open.
+/// Exercise the same open intent that `open_or_queue` sets.
 ///
 /// `reveal_overlay_panel` deliberately rejects a generation unless its role
 /// has an active open intent. Without this call the renderer's first-paint
 /// reveal is a successful no-op and the late plain-`show()` fallback only
 /// appears reliably while Cognia owns the foreground Space.
+#[cfg(test)]
 fn begin_island_panel_open() -> u64 {
     crate::pet_window::begin_overlay_panel_open(crate::pet_window::OverlayPanelRole::Island)
 }
@@ -988,13 +1028,14 @@ fn open_island_window_claimed<R: Runtime>(
         if let Err(error) =
             crate::pet_window::reveal_overlay_panel(&window, role, false, generation)
         {
-            crate::pet_window::cancel_overlay_panel_reveal(role);
+            crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
             return Err(error);
         }
-        spawn_hover_monitor(app);
+        spawn_hover_monitor(app, generation);
         return Ok(());
     }
 
+    REPLY_PENDING.store(false, Ordering::SeqCst);
     let anchor = island_anchor(app);
     *ISLAND_CONTENT_SIZE
         .lock()
@@ -1022,7 +1063,7 @@ fn open_island_window_claimed<R: Runtime>(
     .inner_size(frame.w, frame.h)
     .build()
     .map_err(|error| {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         error.to_string()
     })?;
 
@@ -1030,7 +1071,7 @@ fn open_island_window_claimed<R: Runtime>(
     let _ = window.remove_menu();
 
     if let Err(error) = reposition_island_with(app, &window, anchor) {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         let _ = window.close();
         return Err(error);
     }
@@ -1046,18 +1087,18 @@ fn open_island_window_claimed<R: Runtime>(
     // success while this is still an ordinary NSWindow, nor can first-paint
     // reveal race ahead of the all-Spaces/full-screen collection behavior.
     if let Err(error) = crate::pet_window::configure_overlay_panel(&window, role) {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         let _ = crate::pet_window::detach_overlay_panel(&window);
         let _ = window.close();
         return Err(error);
     }
     if !crate::pet_window::overlay_panel_generation_is_current(role, generation) {
-        let _ = crate::pet_window::detach_overlay_panel(&window);
-        let _ = window.close();
+        // The queued opener can reuse this configured label. If a hide
+        // won the race, its reclaimer waits for this build guard.
         return Ok(());
     }
 
-    spawn_hover_monitor(app);
+    spawn_hover_monitor(app, generation);
 
     // Reveal is renderer-driven after first paint; force-show safety net
     // mirrors the pet window's (a hung hydrate must not strand an invisible
@@ -1099,37 +1140,21 @@ pub(crate) fn open_island_window_inner<R: Runtime>(
     opts: IslandWindowOpts,
 ) -> Result<(), String> {
     set_island_open_flag(true);
-    let role = crate::pet_window::OverlayPanelRole::Island;
-    let generation = begin_island_panel_open();
-    if let Some(_build_guard) = crate::pet_window::try_begin_overlay_panel_build(role) {
-        return open_island_window_claimed(app, opts, generation);
-    }
-
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        for _ in 0..200 {
-            if !crate::pet_window::overlay_panel_generation_is_current(role, generation) {
-                return;
-            }
-            if let Some(_build_guard) = crate::pet_window::try_begin_overlay_panel_build(role) {
-                if let Err(error) = open_island_window_claimed(&handle, opts, generation) {
-                    log::error!("island: queued open failed: {error}");
-                }
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        log::error!("island: timed out waiting for the window lifecycle to become idle");
-    });
-    Ok(())
+    crate::pet_window::open_or_queue(
+        app,
+        crate::pet_window::OverlayPanelRole::Island,
+        move |app, generation| open_island_window_claimed(app, opts, generation),
+    )
 }
 
 pub(crate) fn close_island_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     set_island_open_flag(false);
-    crate::pet_window::cancel_overlay_panel_reveal(crate::pet_window::OverlayPanelRole::Island);
+    let hidden =
+        crate::pet_window::cancel_overlay_panel_reveal(crate::pet_window::OverlayPanelRole::Island);
     if let Some(window) = app.get_webview_window(ISLAND_LABEL) {
         window.hide().map_err(|e| e.to_string())?;
     }
+    schedule_island_reclaim(app, hidden);
     Ok(())
 }
 
@@ -1901,6 +1926,23 @@ mod tests {
     // The Island panel statics are process-wide and shared with
     // `pet_window::macos_panel`'s tests, so each of these three holds the same
     // serialization lock for its whole body.
+    #[test]
+    fn drafts_hold_a_hidden_island_until_release_and_reopening_invalidates_the_timer() {
+        let _serial = crate::pet_window::lock_overlay_panel_state_for_test();
+        let role = crate::pet_window::OverlayPanelRole::Island;
+        begin_island_panel_open();
+        REPLY_PENDING.store(true, Ordering::SeqCst);
+        let hidden = crate::pet_window::cancel_overlay_panel_reveal(role);
+        assert_eq!(idle_island_generation(), None);
+        REPLY_PENDING.store(false, Ordering::SeqCst);
+        assert_eq!(idle_island_generation(), Some(hidden));
+        begin_island_panel_open();
+        assert_eq!(idle_island_generation(), None);
+        let next = crate::pet_window::cancel_overlay_panel_reveal(role);
+        assert_ne!(next, hidden);
+        assert_eq!(idle_island_generation(), Some(next));
+    }
+
     #[test]
     fn opening_the_island_arms_its_native_panel_reveal() {
         let _serial = crate::pet_window::lock_overlay_panel_state_for_test();

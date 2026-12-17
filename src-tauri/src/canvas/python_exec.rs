@@ -11,7 +11,7 @@
 //! UI detached and the interpreter kept running to its 30s timeout, holding
 //! whatever it had opened.
 //!
-//! ADR-0028 Phase 3 (coverage extension): when the caller passes
+//! ADR-0028 (coverage extension): when the caller passes
 //! `sandboxed = true` (driven by the renderer's Canvas sandbox toggle,
 //! `AppSettings.canvasCodeSandboxEnabled`), the interpreter is executed
 //! through the OS sandbox backend (`bwrap` / `sandbox-exec`) instead of a
@@ -179,7 +179,7 @@ pub async fn canvas_run_python(
     }
     let limit_ms = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
 
-    // ADR-0028 Phase 3 — route through the OS sandbox when the renderer's
+    // ADR-0028 — route through the OS sandbox when the renderer's
     // global sandbox toggle is on. Strict mode: a sandboxed request never
     // falls back to the bare interpreter.
     if sandboxed.unwrap_or(false) {

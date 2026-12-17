@@ -1,5 +1,5 @@
 //! `DispatchHost` — the host abstraction behind the RPC dispatch table
-//! (ADR-0059 W4, slice R5).
+//! (ADR-0059, slice R5).
 //!
 //! `rpc::dispatch` historically took a raw `tauri::AppHandle`, which made the
 //! whole companion RPC surface unreachable without a WebView (the Phase-D

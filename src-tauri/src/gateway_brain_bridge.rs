@@ -1,4 +1,4 @@
-//! The desktop host's implementation of the gateway's brain bridge (ADR-0188 D9, B2).
+//! The desktop host's implementation of the gateway's brain bridge (ADR-0188).
 //!
 //! `/v1/runs` is served by `cognia-gateway`, but Dexie — the authority on runs,
 //! money and events — lives in the brain: the desktop renderer, or the headless
@@ -12,7 +12,7 @@
 //!
 //! What this file adds is the only desktop-specific part: where the route comes
 //! from. It is resolved per call from the app handle, because it changes while
-//! the app runs — the companion listener starts and stops, a headless brain
+//! the app runs — the companion listener starts and stops, a headless Node backend
 //! connects and disconnects, and a window opens and closes.
 
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::companion_api::ws_bridge::resolve_bridge_transport;
 use crate::companion_api::CompanionServerState;
 
 /// The route a desktop brain call takes: the companion's writes bridge, and a
-/// connected headless brain when there is one, otherwise the window, whose own
+/// connected headless Node backend when there is one, otherwise the window, whose own
 /// emit is how every other brain-owned mutation travels.
 fn desktop_route(app: &tauri::AppHandle) -> WritesRoute {
     use tauri::Manager as _;

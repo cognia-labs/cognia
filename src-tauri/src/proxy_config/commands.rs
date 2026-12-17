@@ -205,6 +205,7 @@ pub struct ProxyTestInput {
 
 #[tauri::command]
 pub async fn proxy_test(input: ProxyTestInput) -> Result<ProxyTestResult, String> {
+    super::ensure_crypto_provider();
     let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(10_000));
     let (builder, route) =
         super::apply_reqwest_policy(reqwest::Client::builder().timeout(timeout), &input.url)
@@ -410,6 +411,7 @@ pub async fn proxy_http_request(
     } else {
         input.timeout_ms.unwrap_or(30_000)
     });
+    super::ensure_crypto_provider();
     let make_builder = |url: &str| {
         let builder = reqwest::Client::builder().timeout(timeout).redirect(
             cognia_net::guarded_http::redirect_policy(input.redirect.as_deref())?,
@@ -571,6 +573,30 @@ pub async fn proxy_http_request(
 mod tests {
     use super::*;
     use crate::proxy_config::{ProxyMode, ProxyProtocol};
+
+    // A policy publisher can also change the environment inherited by
+    // unrelated child processes. Run each non-default policy in its own
+    // test process so even a panic cannot leak it to other host tests.
+    fn run_isolated_policy_test(case: &str) -> bool {
+        const CHILD: &str = "COGNIA_PROXY_POLICY_TEST";
+        let module = module_path!().split_once("::").unwrap().1;
+        let name = format!("{module}::{case}");
+        if std::env::var(CHILD).as_deref() == Ok(&name) {
+            return false;
+        }
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--format", "pretty"])
+            .env(CHILD, &name)
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && output.contains("1 passed"),
+            "{name} did not pass in isolation: {output} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        true
+    }
 
     #[tokio::test]
     async fn pre_entry_cancel_and_stale_tokens_cannot_start_http_or_cancel_a_replacement() {
@@ -755,6 +781,9 @@ mod tests {
 
     #[tokio::test]
     async fn strict_download_does_not_bypass_a_configured_proxy() {
+        if run_isolated_policy_test("strict_download_does_not_bypass_a_configured_proxy") {
+            return;
+        }
         apply_current(ProxyConfig {
             mode: ProxyMode::Manual,
             protocol: ProxyProtocol::Http,
@@ -802,6 +831,9 @@ mod tests {
 
     #[tokio::test]
     async fn proxy_apply_and_get_roundtrip_is_sanitized() {
+        if run_isolated_policy_test("proxy_apply_and_get_roundtrip_is_sanitized") {
+            return;
+        }
         publish_applied_policy(ProxyApplyInput {
             mode: ProxyMode::Manual,
             protocol: ProxyProtocol::Http,
@@ -824,6 +856,9 @@ mod tests {
 
     #[tokio::test]
     async fn proxy_apply_off_does_not_require_a_stale_username_password() {
+        if run_isolated_policy_test("proxy_apply_off_does_not_require_a_stale_username_password") {
+            return;
+        }
         publish_applied_policy(ProxyApplyInput {
             mode: ProxyMode::Off,
             protocol: ProxyProtocol::Http,
@@ -840,6 +875,11 @@ mod tests {
 
     #[tokio::test]
     async fn authenticated_proxy_rejects_missing_credentials_after_worker_lookup() {
+        if run_isolated_policy_test(
+            "authenticated_proxy_rejects_missing_credentials_after_worker_lookup",
+        ) {
+            return;
+        }
         let error = publish_applied_policy(ProxyApplyInput {
             mode: ProxyMode::Manual,
             protocol: ProxyProtocol::Http,
@@ -989,6 +1029,7 @@ mod tests {
 
     #[tokio::test]
     async fn proxy_http_request_rejects_invalid_method() {
+        apply_current(ProxyConfig::default()).unwrap();
         let res = proxy_http_request(ProxyHttpRequestInput {
             request_id: "invalid-method".into(),
             admission_token: None,
@@ -1003,7 +1044,7 @@ mod tests {
             max_response_bytes: None,
         })
         .await;
-        assert!(res.is_err());
+        assert!(res.unwrap_err().starts_with("invalid HTTP method: "));
     }
 
     #[tokio::test]

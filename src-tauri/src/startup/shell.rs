@@ -80,7 +80,7 @@ pub(crate) fn menu_and_tray(app: &App) {
 /// (every window, overlays included); `Tray` hides the window so the app
 /// keeps living in the system tray; `Ask` intercepts the close and asks the
 /// frontend to show the exit-confirmation dialog. Always-on host mode
-/// (ADR-0224 A3) forces `Tray`. The tray menu's "Quit"
+/// (ADR-0224) forces `Tray`. The tray menu's "Quit"
 /// always exits cleanly regardless, since it routes through
 /// PredefinedMenuItem.
 #[cfg(desktop)]

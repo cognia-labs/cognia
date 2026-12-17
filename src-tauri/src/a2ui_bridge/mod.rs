@@ -39,7 +39,25 @@ pub fn socket_path(app: &AppHandle) -> Option<PathBuf> {
         .or_else(|| app.path().temp_dir().ok())?;
     let _ = std::fs::create_dir_all(&base);
 
-    Some(socket_path_for_base(&base))
+    let path = socket_path_for_base(&base);
+    #[cfg(all(unix, feature = "agent-debug"))]
+    if let Some(home) = cognia_core::sandbox_home::active_home() {
+        return sandbox_socket_path(&home, path);
+    }
+    Some(path)
+}
+
+// A debug sandbox adds a run directory and a suffixed bundle identifier.
+// Keep even the short endpoint inside the launcher's private per-run home.
+#[cfg(all(unix, any(test, feature = "agent-debug")))]
+fn sandbox_socket_path(home: &std::path::Path, path: PathBuf) -> Option<PathBuf> {
+    use std::os::unix::net::SocketAddr;
+
+    if SocketAddr::from_pathname(&path).is_ok() {
+        return Some(path);
+    }
+    let short = home.join(".a2ui.sock");
+    SocketAddr::from_pathname(&short).ok().map(|_| short)
 }
 
 fn socket_path_for_base(base: &std::path::Path) -> PathBuf {
@@ -54,9 +72,7 @@ fn socket_path_for_base(base: &std::path::Path) -> PathBuf {
         ));
     }
 
-    // Unix: socket file inside app local data. Length is well under the
-    // 100-byte sun_path limit on Linux / macOS for the default `~/.local/share`
-    // root.
+    // The normal Unix endpoint stays in the app's local data directory.
     #[cfg(not(windows))]
     {
         base.join("a2ui-bridge.sock")
@@ -74,6 +90,14 @@ fn stable_path_hash(path: &std::path::Path) -> u64 {
     })
 }
 
+#[cfg(unix)]
+fn remove_stale_socket(path: &std::path::Path) {
+    use std::os::unix::fs::FileTypeExt;
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Spawn the bridge listener. Idempotent — running it twice in the same
 /// process is harmless because each call creates its own task.
 pub async fn spawn(app: AppHandle) {
@@ -86,10 +110,8 @@ pub async fn spawn(app: AppHandle) {
     };
 
     // Best-effort cleanup of a stale socket file from a prior crash.
-    #[cfg(not(windows))]
-    {
-        let _ = std::fs::remove_file(&path);
-    }
+    #[cfg(unix)]
+    remove_stale_socket(&path);
 
     let path_str = path.to_string_lossy().to_string();
     log::info!("a2ui-bridge: listening on {}", path_str);
@@ -195,6 +217,46 @@ fn forward_line(app: &AppHandle, line: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn long_sandbox_socket_stays_bindable_and_private_to_each_launch() {
+        use std::os::unix::net::SocketAddr;
+        use std::path::PathBuf;
+
+        let resolve = |home: &std::path::Path| {
+            let base = home.join("Library/Application Support/com.cognia.desktop.sandbox-00000000");
+            super::sandbox_socket_path(home, super::socket_path_for_base(&base))
+        };
+        let home = PathBuf::from(format!("/{}", "x".repeat(90)));
+        let other = PathBuf::from(format!("/{}", "y".repeat(90)));
+        let path = resolve(&home).unwrap();
+        assert!(path.starts_with(&home));
+        assert!(SocketAddr::from_pathname(&path).is_ok());
+        assert_ne!(Some(path), resolve(&other));
+        assert!(resolve(&home.join("even-longer-directory")).is_none());
+        let short = PathBuf::from("/short");
+        assert_eq!(
+            resolve(&short).unwrap(),
+            short.join(
+                "Library/Application Support/com.cognia.desktop.sandbox-00000000/a2ui-bridge.sock"
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_socket_cleanup_preserves_other_files() {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join(".a2ui.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        super::remove_stale_socket(&path);
+        assert!(!path.exists());
+        std::fs::write(&path, "keep").unwrap();
+        super::remove_stale_socket(&path);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_pipe_path_is_unique_per_app_data_root() {

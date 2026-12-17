@@ -195,7 +195,7 @@ pub async fn codeserver_remote_relay_ensure(
     }
 }
 
-/// SPKI-pinned HTTPS proxy for desktop Tauri Companion RPCs (G5).
+/// SPKI-pinned HTTPS proxy for desktop Tauri Companion RPCs.
 #[tauri::command]
 pub async fn companion_pinned_fetch(
     request: cognia_codeserver::relay::PinnedFetchRequest,

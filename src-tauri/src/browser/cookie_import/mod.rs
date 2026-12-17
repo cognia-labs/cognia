@@ -236,7 +236,7 @@ async fn inject_local(
 
 /// Validate target sink availability, session kind (F16: reject UserChrome
 /// before OS presence or reading source cookies!), and embedded single-site
-/// current-page host binding (F7) up front.
+/// current-page host binding up front.
 fn validate_import_target(
     app: &tauri::AppHandle,
     scope: &CookieScope,
@@ -325,7 +325,7 @@ pub async fn browser_cookie_import_v2(
     session_id: Option<String>,
 ) -> Result<CookieImportV2Result, String> {
     require_main_window(webview.label())?;
-    // F16 + F7: fail closed on invalid/unsupported destination (e.g. UserChrome,
+    // Fail closed on invalid/unsupported destination (e.g. UserChrome,
     // closed embedded browser, or host mismatch) BEFORE OS presence or reading
     // source browser cookies.
     validate_import_target(&app, &scope, sink, session_id.as_deref())?;
@@ -529,7 +529,7 @@ pub async fn browser_cookie_clear_all(
     })
     .await
     .map_err(|_| "cookie clear worker failed".to_string())??;
-    // F5: also stop Cognia's local Chromium runtime and erase its persistent
+    // Also stop Cognia's local Chromium runtime and erase its persistent
     // profile cookie/session directories so "Clear all data" clears both sinks.
     crate::browser::local::clear_local_browser_profiles(&app).await?;
     Ok(CookieClearAllResult { removed })

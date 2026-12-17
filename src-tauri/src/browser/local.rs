@@ -29,6 +29,7 @@ use std::sync::Arc;
 use cognia_local_browser::bridge::{self, BridgeEvent, RuntimeTransport, StopHandle};
 use cognia_local_browser::client::RuntimeClient;
 use cognia_local_browser::document_viewer::{self, EventRoute, SessionPurpose};
+use cognia_local_browser::local_files::{stage_uploads, upload_roots};
 use cognia_local_browser::supervisor::{self, Supervisor, SupervisorConfig, SupervisorEvent};
 use cognia_local_browser::{installer, user_chrome};
 use parking_lot::Mutex;
@@ -644,98 +645,6 @@ pub(crate) async fn reload_extensions(app: &AppHandle, extension_paths: Vec<Stri
 /// from (created on demand).
 fn uploads_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(browser_root(app)?.join("uploads"))
-}
-
-/// The session's upload roots: only the staging directory. Files elsewhere
-/// reach a page only after the user picked them (`browser_local_stage_upload`).
-fn upload_roots(uploads: &std::path::Path) -> Result<Vec<String>, String> {
-    std::fs::create_dir_all(uploads)
-        .map_err(|error| format!("uploads_dir_unavailable: {}: {error}", uploads.display()))?;
-    Ok(vec![uploads.to_string_lossy().into_owned()])
-}
-
-/// The runtime's upload limits (`resolveLocalUploads`).
-pub(crate) const MAX_UPLOAD_FILES: usize = 10;
-pub(crate) const MAX_UPLOAD_FILE_BYTES: u64 = 100 * 1024 * 1024;
-/// Staged copies older than this are removed on the next staging.
-const STAGED_UPLOAD_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-
-/// Copy the user-picked `sources` into `uploads`, each into its own fresh
-/// subdirectory so the page sees the original file name and two picks never
-/// collide. Returns the staged paths. Stale staging directories are pruned
-/// first.
-pub(crate) fn stage_uploads(
-    uploads: &std::path::Path,
-    sources: &[PathBuf],
-) -> Result<Vec<PathBuf>, String> {
-    if sources.len() > MAX_UPLOAD_FILES {
-        return Err(format!(
-            "browser_upload_invalid: at most {MAX_UPLOAD_FILES} files can be uploaded at once"
-        ));
-    }
-    std::fs::create_dir_all(uploads)
-        .map_err(|error| format!("uploads_dir_unavailable: {}: {error}", uploads.display()))?;
-    prune_staged_uploads(uploads, STAGED_UPLOAD_TTL);
-    for source in sources {
-        let metadata = std::fs::metadata(source)
-            .map_err(|error| format!("browser_upload_invalid: {}: {error}", source.display()))?;
-        if !metadata.is_file() {
-            return Err(format!(
-                "browser_upload_invalid: {} is not a file",
-                source.display()
-            ));
-        }
-        if metadata.len() > MAX_UPLOAD_FILE_BYTES {
-            return Err(format!(
-                "browser_upload_invalid: {} is larger than 100 MB",
-                source.display()
-            ));
-        }
-    }
-    let mut staged = Vec::with_capacity(sources.len());
-    for source in sources {
-        let name = source
-            .file_name()
-            .map(|name| {
-                cognia_local_browser::local_files::sanitize_filename(&name.to_string_lossy())
-            })
-            .unwrap_or_else(|| "upload".to_string());
-        let dir = uploads.join(uuid::Uuid::new_v4().simple().to_string());
-        std::fs::create_dir(&dir)
-            .map_err(|error| format!("uploads_dir_unavailable: {}: {error}", dir.display()))?;
-        let target = dir.join(name);
-        std::fs::copy(source, &target)
-            .map_err(|error| format!("browser_upload_invalid: {}: {error}", source.display()))?;
-        staged.push(target);
-    }
-    Ok(staged)
-}
-
-/// Remove staging subdirectories last modified more than `ttl` ago.
-fn prune_staged_uploads(uploads: &std::path::Path, ttl: std::time::Duration) {
-    let Ok(entries) = std::fs::read_dir(uploads) else {
-        return;
-    };
-    let now = std::time::SystemTime::now();
-    for entry in entries.flatten() {
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        let stale = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age > ttl);
-        if !stale {
-            continue;
-        }
-        let path = entry.path();
-        let _ = if metadata.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-    }
 }
 
 /// Let the user pick files in a native picker and stage copies under
@@ -1548,60 +1457,6 @@ mod tests {
         assert!(state.install_lock.try_lock().is_err());
         drop(held);
         assert!(state.install_lock.try_lock().is_ok());
-    }
-
-    #[test]
-    fn upload_roots_are_only_the_staging_dir() {
-        let root = tempfile::tempdir().unwrap();
-        let uploads = root.path().join("browser").join("uploads");
-        assert_eq!(
-            upload_roots(&uploads).unwrap(),
-            vec![uploads.to_string_lossy().into_owned()]
-        );
-        assert!(uploads.is_dir());
-    }
-
-    #[test]
-    fn staging_copies_picked_files_under_uploads() {
-        let root = tempfile::tempdir().unwrap();
-        let uploads = root.path().join("uploads");
-        let picked = root.path().join("picked");
-        std::fs::create_dir_all(&picked).unwrap();
-        let a = picked.join("report.pdf");
-        let b = picked.join("report.pdf.copy");
-        std::fs::write(&a, b"a").unwrap();
-        std::fs::write(&b, b"b").unwrap();
-        let staged = stage_uploads(&uploads, &[a.clone(), a.clone(), b]).unwrap();
-        assert_eq!(staged.len(), 3);
-        for path in &staged {
-            assert!(path.starts_with(&uploads), "{}", path.display());
-        }
-        assert_eq!(staged[0].file_name().unwrap(), "report.pdf");
-        assert_ne!(staged[0], staged[1], "each pick lands in its own directory");
-        assert_eq!(std::fs::read(&staged[1]).unwrap(), b"a");
-        assert!(a.exists(), "the original stays in place");
-
-        assert!(stage_uploads(&uploads, &[picked.clone()])
-            .unwrap_err()
-            .contains("not a file"));
-        assert!(stage_uploads(&uploads, &[picked.join("missing")]).is_err());
-        let too_many = vec![a; MAX_UPLOAD_FILES + 1];
-        assert!(stage_uploads(&uploads, &too_many)
-            .unwrap_err()
-            .starts_with("browser_upload_invalid"));
-    }
-
-    #[test]
-    fn stale_staging_dirs_are_pruned() {
-        let root = tempfile::tempdir().unwrap();
-        let old = root.path().join("old");
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("f"), b"x").unwrap();
-        prune_staged_uploads(root.path(), std::time::Duration::from_secs(3600));
-        assert!(old.exists(), "fresh entries stay");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        prune_staged_uploads(root.path(), std::time::Duration::from_millis(1));
-        assert!(!old.exists(), "stale entries go");
     }
 
     #[test]

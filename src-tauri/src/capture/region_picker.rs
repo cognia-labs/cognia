@@ -6,7 +6,7 @@
 //! `cognia_automation::automation::region_pick`. This file owns only what
 //! needs Tauri:
 //!
-//! - the overlay window (`region-picker`): pre-warmed and hidden, converted
+//! - the overlay window (`region-picker`): pre-warmed while enabled, converted
 //!   to a key-capable, non-activating NSPanel at screen-saver level on macOS,
 //!   a top-most tool window on Windows; placed over the frozen display and
 //!   revealed only once the overlay has decoded the frozen frame;
@@ -163,6 +163,9 @@ struct LiveSession {
 struct PendingRelease {
     session_id: String,
     restore: Restore,
+    /// Disable can own `start_lock` while the renderer is swallowing a press.
+    /// Keep the acknowledgment with its session so a late release is harmless.
+    pointer_released: Arc<tokio::sync::Notify>,
 }
 
 /// Tauri state for the picker. One per process.
@@ -174,9 +177,11 @@ pub struct RegionPickerState {
     /// retiring session finishes invalidating its panel/toolbar/release state
     /// before the next session can observe a freed `PickStore` slot (#23).
     lifecycle_lock: Mutex<()>,
-    /// Serialises starts and confirm teardown: a second start waits for the
-    /// first to have taken (or finished confirming and tearing down) the slot.
+    /// Serialises starts, confirm teardown, prewarm and native window removal.
     start_lock: tokio::sync::Mutex<()>,
+    /// Order preference writes through native removal. Saving must be able to
+    /// cancel a start immediately, even while it owns `start_lock` to freeze.
+    preferences_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for RegionPickerState {
@@ -187,6 +192,7 @@ impl Default for RegionPickerState {
             release: Mutex::new(None),
             lifecycle_lock: Mutex::new(()),
             start_lock: tokio::sync::Mutex::new(()),
+            preferences_lock: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -308,9 +314,12 @@ fn restore_foreground(_hwnd: isize) {}
 
 /* ── Overlay window ────────────────────────────────────────────────────── */
 
-/// The overlay, built on first use and kept: building a webview costs far
-/// more than the 300 ms entry budget (plan §3).
+/// Caller holds `start_lock`. Keep the overlay while enabled, since building
+/// a webview costs far more than the 300 ms entry budget (plan §3).
 fn ensure_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, String> {
+    if crate::pet_window::overlay_panel_is_destroying(PANEL_ROLE) {
+        return Err("region picker: previous overlay is still closing".into());
+    }
     if let Some(window) = app.get_webview_window(REGION_PICKER_LABEL) {
         return Ok(window);
     }
@@ -359,17 +368,32 @@ fn ensure_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, St
     Ok(window)
 }
 
-/// Build the overlay ahead of the first use. Called once at startup on a
-/// desktop that supports the overlay picker (skipped on Wayland, which uses
-/// the system screenshot portal instead of an overlay window).
-pub fn prewarm<R: Runtime>(app: &AppHandle<R>) {
-    let state = app.state::<RegionPickerState>();
-    if !state.picker.capabilities().supported || state.picker.uses_system_portal() {
+/// The startup timer or an earlier enable may fire after a disable. Re-read
+/// the switch *under* the same lock that owns the label until removal.
+async fn prewarm_if_enabled(
+    start_lock: &tokio::sync::Mutex<()>,
+    supported: impl FnOnce() -> bool,
+    uses_system_portal: bool,
+    build: impl FnOnce() -> Result<(), String>,
+) {
+    let _transition = start_lock.lock().await;
+    if uses_system_portal || !supported() {
         return;
     }
-    if let Err(error) = ensure_overlay(app) {
+    if let Err(error) = build() {
         log::warn!("region picker: overlay pre-warm failed: {error}");
     }
+}
+
+async fn prewarm<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<RegionPickerState>();
+    prewarm_if_enabled(
+        &state.start_lock,
+        || state.picker.capabilities().supported,
+        state.picker.uses_system_portal(),
+        || ensure_overlay(app).map(|_| ()),
+    )
+    .await;
 }
 
 fn note_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) {
@@ -435,12 +459,65 @@ fn release_overlay_holding_start_lock<R: Runtime>(app: &AppHandle<R>, session_id
     }
 }
 
+fn release_signal(
+    release: &Mutex<Option<PendingRelease>>,
+    session_id: Option<&str>,
+) -> Option<Arc<tokio::sync::Notify>> {
+    release
+        .lock()
+        .as_ref()
+        .filter(|pending| session_id.is_none_or(|id| pending.session_id == id))
+        .map(|pending| Arc::clone(&pending.pointer_released))
+}
+
 /// Acquire `start_lock` before releasing the overlay so Session 1's hide/restore
 /// cannot race Session 2's start and reveal (#23).
-async fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
+async fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: &str) {
     let state = app.state::<RegionPickerState>();
+    // Signal before locking: disable may be waiting for this acknowledgment
+    // with the lock held. Only the lock owner may hide and restore windows.
+    if let Some(signal) = release_signal(&state.release, Some(session_id)) {
+        signal.notify_one();
+    }
     let _transition = state.start_lock.lock().await;
-    release_overlay_holding_start_lock(app, session_id);
+    release_overlay_holding_start_lock(app, Some(session_id));
+}
+
+/// Drain a concurrent start/build before looking up the window. The renderer
+/// gets the same bounded pointer-release grace as a normal session end.
+async fn retirement_guard<'a>(
+    start_lock: &'a tokio::sync::Mutex<()>,
+    release: &Mutex<Option<PendingRelease>>,
+    visible: impl FnOnce() -> bool,
+) -> tokio::sync::MutexGuard<'a, ()> {
+    let transition = start_lock.lock().await;
+    if let Some(signal) = release_signal(release, None) {
+        if visible() {
+            let _ = tokio::time::timeout(RELEASE_GRACE, signal.notified()).await;
+        }
+    }
+    transition
+}
+
+/// Called after cancelling the session, with preference writes serialized.
+/// Keep the label reserved until the manager has actually removed it.
+async fn retire_overlay<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<RegionPickerState>();
+    let _transition = retirement_guard(&state.start_lock, &state.release, || {
+        app.get_webview_window(REGION_PICKER_LABEL)
+            .is_some_and(|window| window.is_visible().unwrap_or(false))
+    })
+    .await;
+    release_overlay_holding_start_lock(app, None);
+    if !state.picker.uses_system_portal() {
+        if let Err(error) =
+            crate::pet_window::destroy_overlay_panel(app, REGION_PICKER_LABEL, PANEL_ROLE).await
+        {
+            // The preference was saved. The panel helper guards timed-out
+            // labels until removal, so do not report a failed save.
+            log::warn!("region picker: overlay removal failed: {error}");
+        }
+    }
 }
 
 /// Atomically cancel a session in the picker and commit its shell teardown
@@ -525,6 +602,7 @@ fn take_live_and_teardown_shell<R: Runtime>(
     *state.release.lock() = Some(PendingRelease {
         session_id: session_id.to_string(),
         restore: live.restore.clone(),
+        pointer_released: Arc::new(tokio::sync::Notify::new()),
     });
     Some(live)
 }
@@ -575,7 +653,7 @@ fn finalize_ended_session<R: Runtime>(
         if visible {
             tokio::time::sleep(RELEASE_GRACE).await;
         }
-        release_overlay(&handle, Some(&id)).await;
+        release_overlay(&handle, &id).await;
     });
 }
 
@@ -745,7 +823,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        prewarm(&handle);
+        prewarm(&handle).await;
     });
 }
 
@@ -772,6 +850,7 @@ pub async fn region_picker_set_preferences(
     preferences: RegionPickerPreferences,
 ) -> Result<PickCapabilities, PickError> {
     require_label(window.label(), MAIN_LABEL)?;
+    let _preferences = state.preferences_lock.lock().await;
     let picker = Arc::clone(&state.picker);
     let capabilities =
         tauri::async_runtime::spawn_blocking(move || picker.set_preferences(preferences))
@@ -779,11 +858,7 @@ pub async fn region_picker_set_preferences(
             .map_err(|error| PickError::PreferencesFailed {
                 message: format!("save task: {error}"),
             })??;
-    if capabilities.supported {
-        // Off this command's reply path: building the webview takes a while.
-        let handle = app.clone();
-        tauri::async_runtime::spawn(async move { prewarm(&handle) });
-    } else {
+    if !capabilities.supported {
         let _ = cancel_any_and_end_session(&app, EndReason::Disabled, false);
     }
     for label in CAPABILITIES_AUDIENCE {
@@ -792,6 +867,13 @@ pub async fn region_picker_set_preferences(
             CAPABILITIES_EVENT,
             capabilities.clone(),
         );
+    }
+    if capabilities.supported {
+        // Off this command's reply path: building the webview takes a while.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move { prewarm(&handle).await });
+    } else {
+        retire_overlay(&app).await;
     }
     Ok(capabilities)
 }
@@ -814,6 +896,12 @@ pub async fn region_picker_start(
         return Err(PickError::Forbidden);
     }
     let _start = state.start_lock.lock().await;
+    // A queued start after disable cannot claim the prior session's release
+    // while the overlay is still swallowing its final pointer event.
+    if state.release.lock().is_some() && !state.picker.capabilities().rollout.enabled {
+        notify_refused(&app, source, &PickError::Disabled);
+        return Err(PickError::Disabled);
+    }
     // An overlay still waiting for the last session's pointer release is let
     // go now, or the new session's reveal would race its hide.
     release_overlay_holding_start_lock(&app, None);
@@ -1003,6 +1091,16 @@ pub async fn region_picker_start(
         }
     };
 
+    // Disable can cancel while the blocking freeze returns. Do not build a
+    // cold overlay just to remove it as soon as this start drops its lock.
+    if state
+        .live
+        .lock()
+        .as_ref()
+        .is_none_or(|session| session.ticket.session_id != ticket.session_id)
+    {
+        return Err(PickError::Stale);
+    }
     let prepared = (|| {
         let overlay = ensure_overlay(&app)?;
         place_overlay(&overlay, &view)?;
@@ -1278,7 +1376,7 @@ pub async fn region_picker_release(
     session_id: String,
 ) -> Result<(), PickError> {
     require_label(window.label(), REGION_PICKER_LABEL)?;
-    release_overlay(&app, Some(&session_id)).await;
+    release_overlay(&app, &session_id).await;
     Ok(())
 }
 
@@ -1321,6 +1419,109 @@ pub fn region_picker_take_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_prewarm_rechecks_the_switch_after_an_in_flight_start_or_disable() {
+        let start_lock = tokio::sync::Mutex::new(());
+        let in_flight = start_lock.lock().await;
+        let enabled = std::cell::Cell::new(true);
+        let prewarm = prewarm_if_enabled(
+            &start_lock,
+            || enabled.get(),
+            false,
+            || panic!("stale prewarm recreated the disabled picker"),
+        );
+        tokio::join!(
+            biased;
+            prewarm,
+            async {
+                enabled.set(false);
+                drop(in_flight);
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn reenable_waits_for_label_removal_and_never_builds_for_the_system_portal() {
+        let start_lock = tokio::sync::Mutex::new(());
+        let in_flight = start_lock.lock().await;
+        let pending = Mutex::new(None);
+        let started = std::cell::Cell::new(false);
+        let removed = std::cell::Cell::new(false);
+        let built = std::cell::Cell::new(false);
+        let retire = async {
+            let _closing = retirement_guard(&start_lock, &pending, || panic!("no session")).await;
+            assert!(started.get(), "removal overtook a concurrent start");
+            tokio::task::yield_now().await;
+            removed.set(true);
+        };
+        let prewarm = prewarm_if_enabled(
+            &start_lock,
+            || true,
+            false,
+            || {
+                assert!(removed.get(), "reused a closing overlay");
+                assert!(
+                    start_lock.try_lock().is_err(),
+                    "disable can overtake a build"
+                );
+                built.set(true);
+                Ok(())
+            },
+        );
+        tokio::join!(
+            biased;
+            retire,
+            prewarm,
+            async {
+                started.set(true);
+                drop(in_flight);
+            }
+        );
+        assert!(built.get());
+        prewarm_if_enabled(
+            &start_lock,
+            || true,
+            true,
+            || panic!("portal built an overlay"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn disable_waits_only_for_the_matching_sessions_pointer_release() {
+        let start_lock = tokio::sync::Mutex::new(());
+        let pending = Mutex::new(Some(PendingRelease {
+            session_id: "new".into(),
+            restore: Restore {
+                hid_main: true,
+                previous_foreground: None,
+            },
+            pointer_released: Arc::new(tokio::sync::Notify::new()),
+        }));
+        assert!(release_signal(&pending, Some("old")).is_none());
+        let hidden = retirement_guard(&start_lock, &pending, || false);
+        drop(tokio::time::timeout(Duration::ZERO, hidden).await.unwrap());
+        release_signal(&pending, Some("new")).unwrap().notify_one();
+        // A release that arrived before disable started waiting still counts.
+        let visible = retirement_guard(&start_lock, &pending, || true);
+        drop(tokio::time::timeout(Duration::ZERO, visible).await.unwrap());
+        let released = std::cell::Cell::new(false);
+        tokio::join!(
+            biased;
+            async {
+                let _transition = retirement_guard(&start_lock, &pending, || true).await;
+                assert!(released.get());
+            },
+            async {
+                assert!(start_lock.try_lock().is_err());
+                released.set(true);
+                release_signal(&pending, Some("new")).unwrap().notify_one();
+            }
+        );
+        assert!(pending.lock().take().unwrap().restore.hid_main);
+        assert!(release_signal(&pending, None).is_none());
+    }
 
     #[test]
     fn each_entry_point_starts_only_from_its_own_window() {

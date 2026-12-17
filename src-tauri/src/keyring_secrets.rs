@@ -48,7 +48,7 @@ pub async fn secret_store_delete(input: SecretStoreInput) -> Result<(), String> 
     on_blocking_pool(move || clear(&input.namespace, &input.key)).await
 }
 
-/// One provider key sealed on this host by a paired device (ADR-0224 A6).
+/// One provider key sealed on this host by a paired device (ADR-0224).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HostProviderKey {
@@ -63,7 +63,7 @@ pub struct HostProviderKeys {
 
 /// The provider keys paired devices sealed on this desktop host, for its own
 /// renderer to fill in providers it has no key for. The same answer the
-/// headless brain gets from the service-only companion command of this name.
+/// headless Node backend gets from the service-only companion command of this name.
 #[tauri::command]
 pub async fn host_provider_credentials_load() -> Result<HostProviderKeys, String> {
     on_blocking_pool(|| {

@@ -29,7 +29,6 @@ pub mod placement;
 
 use placement::{DockEdge, Rect};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Runtime};
 
 pub const USAGE_DOCK_LABEL: &str = "usage-dock";
@@ -66,9 +65,6 @@ pub struct UsageDockGeometry {
 const HOVER_POLL_MS: u64 = 120;
 /// Idle cadence while the dock is hidden.
 const HOVER_POLL_HIDDEN_MS: u64 = 500;
-
-/// Single-flight guard for the hover monitor task.
-static HOVER_MONITOR_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Persisted dock GEOMETRY (`<cognia-home>/usage-dock.json`).
 ///
@@ -241,32 +237,33 @@ fn cursor_inside<R: Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
 /// Poll the global cursor against the dock frame and push enter/leave
 /// transitions. This is the dock's authoritative hover source while the rail
 /// is click-through, exactly as for the island.
-fn spawn_hover_monitor<R: Runtime>(app: &AppHandle<R>) {
-    if HOVER_MONITOR_RUNNING.swap(true, Ordering::SeqCst) {
-        return;
-    }
+fn spawn_hover_monitor<R: Runtime>(app: &AppHandle<R>, generation: u64) {
+    let role = crate::pet_window::OverlayPanelRole::UsageDock;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut was_inside = false;
-        loop {
+        let mut was_inside = None;
+        // A hidden first paint can still become visible. An explicit
+        // close or a newer open ends this monitor, even on a rapid rebuild.
+        while crate::pet_window::overlay_panel_generation_is_current(role, generation) {
             let Some(window) = app.get_webview_window(USAGE_DOCK_LABEL) else {
-                HOVER_MONITOR_RUNNING.store(false, Ordering::SeqCst);
                 return;
             };
             if !window.is_visible().unwrap_or(false) {
-                was_inside = false;
+                was_inside = None;
+                drop(window);
                 tokio::time::sleep(std::time::Duration::from_millis(HOVER_POLL_HIDDEN_MS)).await;
                 continue;
             }
             let inside = cursor_inside(&window);
-            if inside != was_inside {
-                was_inside = inside;
+            if Some(inside) != was_inside {
+                was_inside = Some(inside);
                 let _ = app.emit_to(
                     USAGE_DOCK_LABEL,
                     USAGE_DOCK_HOVER_EVENT,
                     UsageDockHover { hovering: inside },
                 );
             }
+            drop(window);
             tokio::time::sleep(std::time::Duration::from_millis(HOVER_POLL_MS)).await;
         }
     });
@@ -287,10 +284,10 @@ fn open_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), S
         if let Err(error) =
             crate::pet_window::reveal_overlay_panel(&window, role, false, generation)
         {
-            crate::pet_window::cancel_overlay_panel_reveal(role);
+            crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
             return Err(error);
         }
-        spawn_hover_monitor(app);
+        spawn_hover_monitor(app, generation);
         return Ok(());
     }
 
@@ -322,7 +319,7 @@ fn open_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), S
     .inner_size(logical.0, logical.1)
     .build()
     .map_err(|error| {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         error.to_string()
     })?;
 
@@ -330,24 +327,24 @@ fn open_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), S
     let _ = window.remove_menu();
 
     if let Err(error) = window.set_position(PhysicalPosition::new(x, y)) {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         let _ = window.close();
         return Err(error.to_string());
     }
 
     if let Err(error) = crate::pet_window::configure_overlay_panel(&window, role) {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         let _ = crate::pet_window::detach_overlay_panel(&window);
         let _ = window.close();
         return Err(error);
     }
     if !crate::pet_window::overlay_panel_generation_is_current(role, generation) {
-        let _ = crate::pet_window::detach_overlay_panel(&window);
-        let _ = window.close();
+        // The queued opener can reuse this configured label. If a hide
+        // won the race, its reclaimer waits for this build guard.
         return Ok(());
     }
 
-    spawn_hover_monitor(app);
+    spawn_hover_monitor(app, generation);
 
     // Safety net for a renderer that never signals first paint. Without it a
     // hung hydrate strands an invisible window that the user cannot recover
@@ -377,36 +374,20 @@ fn open_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), S
 /// Open or re-show the dock. Idempotent, and serialized against a concurrent
 /// open the same way the island's is.
 pub(crate) fn open_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    let role = crate::pet_window::OverlayPanelRole::UsageDock;
-    let generation = crate::pet_window::begin_overlay_panel_open(role);
-    if let Some(_build_guard) = crate::pet_window::try_begin_overlay_panel_build(role) {
-        return open_claimed(app, generation);
-    }
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        for _ in 0..200 {
-            if !crate::pet_window::overlay_panel_generation_is_current(role, generation) {
-                return;
-            }
-            if let Some(_build_guard) = crate::pet_window::try_begin_overlay_panel_build(role) {
-                if let Err(error) = open_claimed(&handle, generation) {
-                    log::error!("usage-dock: queued open failed: {error}");
-                }
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        log::error!("usage-dock: timed out waiting for the window lifecycle to become idle");
-    });
-    Ok(())
+    crate::pet_window::open_or_queue(
+        app,
+        crate::pet_window::OverlayPanelRole::UsageDock,
+        open_claimed,
+    )
 }
 
-pub(crate) fn close_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    crate::pet_window::cancel_overlay_panel_reveal(crate::pet_window::OverlayPanelRole::UsageDock);
+async fn close_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let role = crate::pet_window::OverlayPanelRole::UsageDock;
+    let hidden = crate::pet_window::cancel_overlay_panel_reveal(role);
     if let Some(window) = app.get_webview_window(USAGE_DOCK_LABEL) {
         window.hide().map_err(|e| e.to_string())?;
     }
-    Ok(())
+    crate::pet_window::reclaim_hidden_panel(app, USAGE_DOCK_LABEL, role, hidden).await
 }
 
 /* ── Commands ──────────────────────────────────────────────────────────── */
@@ -418,7 +399,7 @@ pub async fn usage_dock_open(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn usage_dock_close(app: AppHandle) -> Result<(), String> {
-    close_inner(&app)
+    close_inner(&app).await
 }
 
 #[tauri::command]

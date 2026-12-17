@@ -149,7 +149,7 @@ fn open_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), S
         if let Err(error) =
             crate::pet_window::reveal_overlay_panel(&window, role, false, generation)
         {
-            crate::pet_window::cancel_overlay_panel_reveal(role);
+            crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
             return Err(error);
         }
         return Ok(());
@@ -177,7 +177,7 @@ fn open_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), S
     .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
     .build()
     .map_err(|error| {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         error.to_string()
     })?;
 
@@ -191,20 +191,20 @@ fn open_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), S
     }
 
     if let Err(error) = reposition(app, &window, None) {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         let _ = window.close();
         return Err(error);
     }
 
     if let Err(error) = crate::pet_window::configure_overlay_panel(&window, role) {
-        crate::pet_window::cancel_overlay_panel_reveal(role);
+        crate::pet_window::cancel_overlay_panel_reveal_if_generation(role, generation);
         let _ = crate::pet_window::detach_overlay_panel(&window);
         let _ = window.close();
         return Err(error);
     }
     if !crate::pet_window::overlay_panel_generation_is_current(role, generation) {
-        let _ = crate::pet_window::detach_overlay_panel(&window);
-        let _ = window.close();
+        // The queued opener can reuse this configured label. If a hide
+        // won the race, its reclaimer waits for this build guard.
         return Ok(());
     }
 
@@ -235,28 +235,11 @@ fn open_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result<(), S
 /// Open or re-show the panel. Idempotent, and serialized against a concurrent
 /// open the same way the dock's is.
 fn open_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    let role = crate::pet_window::OverlayPanelRole::ChatCopilot;
-    let generation = crate::pet_window::begin_overlay_panel_open(role);
-    if let Some(_build_guard) = crate::pet_window::try_begin_overlay_panel_build(role) {
-        return open_claimed(app, generation);
-    }
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        for _ in 0..200 {
-            if !crate::pet_window::overlay_panel_generation_is_current(role, generation) {
-                return;
-            }
-            if let Some(_build_guard) = crate::pet_window::try_begin_overlay_panel_build(role) {
-                if let Err(error) = open_claimed(&handle, generation) {
-                    log::error!("chat-copilot: queued open failed: {error}");
-                }
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        log::error!("chat-copilot: timed out waiting for the window lifecycle to become idle");
-    });
-    Ok(())
+    crate::pet_window::open_or_queue(
+        app,
+        crate::pet_window::OverlayPanelRole::ChatCopilot,
+        open_claimed,
+    )
 }
 
 fn valid_anchor(anchor: Option<Anchor>) -> Result<Option<Anchor>, String> {
@@ -301,14 +284,15 @@ pub async fn chat_copilot_place(app: AppHandle, anchor: Anchor) -> Result<(), St
 
 #[tauri::command]
 pub async fn chat_copilot_close(app: AppHandle) -> Result<(), String> {
-    crate::pet_window::cancel_overlay_panel_reveal(
-        crate::pet_window::OverlayPanelRole::ChatCopilot,
-    );
+    // Only the main controller closes this overlay, after cancelling the
+    // active run, dropping its view and releasing its session.
+    let role = crate::pet_window::OverlayPanelRole::ChatCopilot;
+    let hidden = crate::pet_window::cancel_overlay_panel_reveal(role);
     set_anchor(None);
     if let Some(window) = app.get_webview_window(CHAT_COPILOT_LABEL) {
         window.hide().map_err(|e| e.to_string())?;
     }
-    Ok(())
+    crate::pet_window::reclaim_hidden_panel(&app, CHAT_COPILOT_LABEL, role, hidden).await
 }
 
 /// Renderer-driven first-paint reveal. Same contract as the dock's.

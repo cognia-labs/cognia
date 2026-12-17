@@ -6,7 +6,7 @@
 // `set_close_behavior` on change and at boot. The close-requested handler
 // installed in `lib.rs` reads it synchronously, so an `AtomicU8` is enough.
 //
-// It also holds the always-on host mode (ADR-0224 A3). Unlike the close
+// It also holds the always-on host mode (ADR-0224). Unlike the close
 // behavior, Rust owns that flag's persistence (`host-mode.json` in the app
 // config dir): a login launch has to decide to stay hidden and to hold the
 // machine awake before any renderer exists to tell it. The renderer reads and

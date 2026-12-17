@@ -28,7 +28,7 @@ impl cognia_sidecar::host::AutomationRunLifecycle for AutomationRuns {
     }
 }
 
-/// ADR-0020 W1 — automation subsystem. We construct the worker thread with an
+/// ADR-0020 — automation subsystem. We construct the worker thread with an
 /// `AppHandle` so it can emit `automation:worker-restart` /
 /// `automation:worker-dead` events when the backend panics. Built here
 /// (instead of `.manage({...})`) because the handle is only available after

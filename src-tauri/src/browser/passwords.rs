@@ -258,7 +258,7 @@ pub struct PasswordImportResult {
     errors: Vec<String>,
 }
 
-/// Value-free dry-run preview returned before committing an import (F6).
+/// Value-free dry-run preview returned before committing an import.
 #[derive(Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PasswordImportPreview {
@@ -397,7 +397,7 @@ pub async fn browser_password_import_browser(
     conflict_policy: Option<cognia_browser_cookies::passwords::vault::ImportConflictPolicy>,
 ) -> Result<PasswordImportResult, String> {
     require_main_window(webview.label())?;
-    // F7: require OS user presence before importing saved passwords from another browser profile.
+    // Require OS user presence before importing saved passwords from another browser profile.
     require_presence("import saved passwords from another browser").await?;
     let policy = conflict_policy.unwrap_or_default();
     let inner = state.inner.clone();
@@ -504,7 +504,7 @@ pub async fn browser_password_import_csv(
 }
 
 /// Preview passwords from another browser profile without writing to the vault
-/// or sending any password values to the renderer (F6).
+/// or sending any password values to the renderer.
 #[tauri::command]
 pub async fn browser_password_preview_browser(
     webview: Webview,
@@ -564,7 +564,7 @@ pub async fn browser_password_preview_browser(
 }
 
 /// Preview passwords from a CSV export without writing to the vault or
-/// returning any password values to the renderer (F6).
+/// returning any password values to the renderer.
 #[tauri::command]
 pub async fn browser_password_preview_csv(
     webview: Webview,
@@ -619,7 +619,7 @@ pub async fn browser_password_preview_csv(
 }
 
 /// Commit a previously previewed password import with optional per-item
-/// overwrite/skip selections (F6).
+/// overwrite/skip selections.
 #[tauri::command]
 pub async fn browser_password_import_commit(
     webview: Webview,
@@ -664,7 +664,7 @@ pub async fn browser_password_import_commit(
     .await
 }
 
-/// Undo newly created entries from a recorded password import batch (F6).
+/// Undo newly created entries from a recorded password import batch.
 #[tauri::command]
 pub async fn browser_password_import_undo(
     webview: Webview,
@@ -682,7 +682,7 @@ pub async fn browser_password_import_undo(
 }
 
 /// Atomically clear every saved password, metadata entry, never-save rule, and
-/// import batch record from the local desktop password vault (F5).
+/// import batch record from the local desktop password vault.
 #[tauri::command]
 pub async fn browser_password_clear_all(
     webview: Webview,

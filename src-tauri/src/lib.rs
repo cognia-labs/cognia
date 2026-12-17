@@ -954,6 +954,7 @@ pub fn run() {
             fleet::island_window::is_island_window_open,
             fleet::island_window::reveal_island_window,
             fleet::island_window::island_resize,
+            fleet::island_window::island_set_reply_pending,
             fleet::island_window::island_set_tucked,
             fleet::island_window::island_list_monitors,
             fleet::island_window::island_set_monitor,
@@ -1774,6 +1775,13 @@ pub fn run() {
             automation::commands::desktop_unsubscribe,
             automation::commands::desktop_get_focus,
             automation::commands::desktop_list_apps,
+            automation::commands::desktop_bind_window,
+            automation::commands::desktop_cancel_window_wait,
+            automation::commands::desktop_list_windows,
+            automation::commands::desktop_perform_window_action,
+            automation::commands::desktop_read_window,
+            automation::commands::desktop_unbind_window,
+            automation::commands::desktop_wait_for_condition,
             automation::commands::desktop_get_app_state,
             automation::commands::desktop_query_elements,
             automation::commands::desktop_expand_element,
@@ -2341,8 +2349,22 @@ mod tests {
                 "{command} must remain in tauri::generate_handler!"
             );
         }
+        assert!(production_source.contains(".setup(startup::run)"));
+        let index = crate::startup::step_position("companion_reachability");
+        let restore: fn(&tauri::App) = crate::startup::services::companion_reachability;
+        assert!(std::ptr::fn_addr_eq(
+            crate::startup::STEPS[index].run,
+            restore
+        ));
+        let service = include_str!("startup/services.rs")
+            .split_once("fn companion_reachability(")
+            .expect("reachability startup service")
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
         assert!(
-            production_source.contains("companion_api::commands::restore_reachability("),
+            service.contains("companion_api::commands::restore_reachability("),
             "saved companion reachability must be restored from the Tauri setup hook"
         );
     }

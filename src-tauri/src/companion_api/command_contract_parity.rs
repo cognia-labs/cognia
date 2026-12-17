@@ -1,6 +1,6 @@
 //! Holds the command contract to what the desktop actually dispatches and
 //! serializes. `command_manifest` lives in `cognia-companion-contract`
-//! (ADR-0196 P4), below the router and the domain crates these checks build
+//! (ADR-0196), below the router and the domain crates these checks build
 //! values from, so the checks live on the app side.
 
 #[cfg(test)]
@@ -25,7 +25,7 @@ mod tests {
     ///
     /// `integration_ingress_poll` shipped exactly that way. It returns
     /// `Vec<SpoolDelivery>`, which serializes to `[]` on an empty spool, and
-    /// `{"type":"object"}` refuses an array. So the headless brain's
+    /// `{"type":"object"}` refuses an array. So the headless Node backend's
     /// Integration ingress runtime failed to install on *every* boot, whether
     /// or not any Integration account existed.
     ///

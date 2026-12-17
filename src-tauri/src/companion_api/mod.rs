@@ -1,4 +1,4 @@
-//! The desktop app's side of the companion (ADR-0196 P7).
+//! The desktop app's side of the companion (ADR-0196).
 //!
 //! The companion core — state, the listener and its routes, authentication,
 //! canonical remote execution, the WebSocket planes, signaling, A2A and ACP —
@@ -30,7 +30,7 @@ mod event_catalog_parity;
 /// The crate's renderer port plus the desktop's WebView adapter.
 pub mod host;
 pub(crate) mod langfuse;
-/// What every dispatchable arm answers with (ADR-0175 B4).
+/// What every dispatchable arm answers with (ADR-0175).
 mod output_registry;
 pub use cognia_companion_rpc::rpc;
 pub use cognia_companion_rpc::skill_transactions;
@@ -42,7 +42,7 @@ mod tests {
     /// Every `.rs` file under `companion_api/` must be mounted by a `mod`
     /// declaration or a `#[path]` one. A file nothing mounts is never
     /// compiled, and it is what a move into `crates/` leaves behind when it
-    /// copies a module instead of moving it (ADR-0196 P4): the stale copy sits
+    /// copies a module instead of moving it (ADR-0196): the stale copy sits
     /// at the old path, reads as live code, and every test stays green.
     #[test]
     fn every_source_file_is_mounted() {

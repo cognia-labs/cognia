@@ -1,6 +1,6 @@
 //! Codex App dispatch on the desktop: the Tauri command shells, and the
 //! [`CodexAppHost`] the dispatcher runs against. The dispatcher itself lives in
-//! `cognia-codex-app` (ADR-0196 P6b); everything it exports is re-exported
+//! `cognia-codex-app` (ADR-0196); everything it exports is re-exported
 //! here, so the companion's `rpc::codex_app` arms keep their paths.
 
 use std::path::PathBuf;

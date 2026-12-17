@@ -1,3 +1,10 @@
+//! Native local-account authentication and unlock session state.
+//!
+//! Owns [`AccountSecuritySession`] as the Rust-side principal authority for
+//! gateway, file-share, Lume CUA sandbox, and SIWC bindings, along with
+//! Argon2id password verifier minting/verification/rotation, persistent
+//! failure backoff throttling, and person/cloud-deployment Tauri commands.
+
 use base64::{
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
     Engine as _,
