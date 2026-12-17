@@ -112,7 +112,7 @@ export interface BackgroundTaskJournalRecord {
    * must still surface its approvals in the session the user looks at.
    */
   rootSessionId?: string
-  /** Owning parent execution run id when launched under a run tree (F01/F02). */
+  /** Owning parent execution run id when launched under a run tree. */
   parentExecutionRunId?: string
   host: BackgroundTaskHost
   /**
@@ -185,7 +185,7 @@ export type BackgroundTaskJournalPatch = Partial<
 export interface BackgroundTaskJournalProjection {
   text: string
   error?: string
-  /** True when the run stopped due to cancellation/interruption rather than completion or failure (F47). */
+  /** True when the run stopped due to cancellation/interruption rather than completion or failure. */
   interrupted?: boolean
   /** True when a remote task paused awaiting user input/auth and has NOT settled yet (ADV05). */
   waiting?: boolean

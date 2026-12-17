@@ -6,7 +6,7 @@
  * conversation it reports into (the start call carried it), so the entry is
  * written once, from the end alone, keyed by the job or monitor id. An end
  * that arrives twice, or by an event and by reconciliation, writes the same
- * entry. Pure and host-agnostic: the renderer, the headless brain and the CLI
+ * entry. Pure and host-agnostic: the renderer, the headless Node backend and the CLI
  * share it.
  */
 

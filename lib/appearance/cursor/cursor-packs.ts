@@ -9,7 +9,7 @@
 //             accessibility option and that nobody offers inside an app.
 //   playful — the pixel-art and neon-outline looks that dominate the custom
 //             cursor scene.
-//   anime   — the 二次元 set: sakura petal, magic wand, cat paw, mecha HUD
+//   anime   — the anime-styled set: sakura petal, magic wand, cat paw, mecha HUD
 //             reticle, and a katana blade.
 //
 // A pack is a silhouette + four colors (see `cursor-art.ts`); everything else
@@ -92,7 +92,7 @@ export const CURSOR_PACKS: readonly CursorPack[] = [
     roles: ALL_ROLES,
   },
 
-  // ── anime (二次元) ────────────────────────────────────────────────────────
+  // ── anime ─────────────────────────────────────────────────────────────────
   {
     id: "sakura",
     name: "Sakura",

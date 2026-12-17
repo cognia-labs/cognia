@@ -66,7 +66,7 @@ export interface AgentRunsPanelProps {
   filterKind?: ExecutionFilterKind | "all"
   onFilterKind?: (kind: ExecutionFilterKind | "all") => void
   /**
-   * Which entry point asked for the run (ADR-0188 D24). Surfaces itself only
+   * Which entry point asked for the run (ADR-0188). Surfaces itself only
    * once a run arrived from somewhere other than this device — with Router +
    * Fusion's Run API off, every run is local and a control with one option is
    * noise, so the header keeps the shape it had before the feature existed.

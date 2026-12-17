@@ -1,5 +1,3 @@
-import { getDb } from "@/lib/db/schema"
-import { getRegisteredIntegration } from "@/lib/integrations/registry"
 /**
  * Installing, configuring, binding and uninstalling: the writes that create
  * and shape an installation rather than drive one.
@@ -35,6 +33,8 @@ import { getRegisteredIntegration } from "@/lib/integrations/registry"
  * both call, so the two cannot answer the same input differently.
  */
 
+import { getDb } from "@/lib/db/schema"
+import { getRegisteredIntegration } from "@/lib/integrations/registry"
 import {
   botSetupRequirements,
   resolveInstalledBot,
@@ -600,7 +600,7 @@ export async function uninstallBotInstallationLocally(installationId: string): P
 
 /**
  * The host is authoritative; do not optimistically install into the companion
- * mirror. The mutation is `approval: interactive` on the host (ADR-0224 A6),
+ * mirror. The mutation is `approval: interactive` on the host (ADR-0224),
  * so it carries an admin lease minted by the gesture that sent it; a host
  * waiting on a person throws `HostConsentRequiredError` with the code.
  */

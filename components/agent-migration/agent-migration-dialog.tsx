@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Multi-step dialog for migrating settings, sessions, skills, and MCP configs
+ * from external coding agents into Cognia.
+ *
+ * Guides the user through vendor detection, artifact selection, merge strategy
+ * preview, and progress-tracked import execution.
+ */
+
 import { useCallback, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ArrowLeftIcon, CheckCircle2Icon, RefreshCwIcon } from "lucide-react"
@@ -51,10 +59,12 @@ const log = loggers.ui.child("agent-migration")
 type Step = "vendor" | "artifacts" | "preview" | "result"
 type MigrationErrorKey = "errors.scanFailed" | "errors.previewFailed" | "errors.importFailed"
 
+/** Props for {@link AgentMigrationDialog}. */
 export interface AgentMigrationDialogProps {
   trigger: React.ReactNode
 }
 
+/** Dialog wizard that scans installed agent vendors and imports selected artifacts. */
 export function AgentMigrationDialog({ trigger }: AgentMigrationDialogProps) {
   const t = useTranslations("agentMigration")
   const [open, setOpen] = useState(false)

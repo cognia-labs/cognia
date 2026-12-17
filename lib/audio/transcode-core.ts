@@ -372,6 +372,7 @@ function toPcm24k(mono: Float32Array, sourceRate: number): Uint8Array {
   }
   return bytes
 }
+/** Decode supported input audio bytes, resample to 24 kHz mono PCM, and encode to WAV or SILK. */
 export async function transcodeAudioBytes(input: AudioTranscodeRequest): Promise<TranscodedAudio> {
   validateAudioRequest(input)
   try {

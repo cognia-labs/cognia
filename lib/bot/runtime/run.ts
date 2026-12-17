@@ -1,4 +1,3 @@
-import { botInputStillMatches } from "@/lib/bot/events/input-binding"
 /**
  * Drive one delivery to a settled Bot run.
  *
@@ -18,6 +17,7 @@ import { botInputStillMatches } from "@/lib/bot/events/input-binding"
  *   - CANCELLED: somebody stopped it. Not a failure and not retried.
  */
 
+import { botInputStillMatches } from "@/lib/bot/events/input-binding"
 import {
   completeBotDelivery,
   dismissBotDelivery,
@@ -553,7 +553,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
     await cancelAcceptedBotDeliveries(delivery.installationId, delivery.id)
     return { status: "unavailable", runId, error: "Input account binding changed" }
   }
-  // An archived workspace starts no new Bot run (F02). Dismissed with the
+  // An archived workspace starts no new Bot run. Dismissed with the
   // reason, not retried: the same delivery meets the same refusal until the
   // workspace is restored, and events after the restore run again. A run
   // already started (a re-entry, a resumed park) finishes.

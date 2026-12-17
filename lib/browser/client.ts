@@ -150,7 +150,7 @@ export const browserClient = {
   embedDestroy: () =>
     transport.call<void>("browser_embed_destroy", { ownerToken: requiredEmbedOwnerToken() }),
 
-  // --- Agent browser loop (Phase 1) ---------------------------------------
+  // --- Agent browser loop ---------------------------------------
   /**
    * Pull the accessibility-tree snapshot, unwrapping the ok/error envelope.
    * `opts.includeText` surfaces salient non-interactive text (headings, list

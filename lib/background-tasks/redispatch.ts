@@ -4,7 +4,7 @@
  *
  *  - Job Center "Re-run" (kind `manual`): explicit user intent, resets the
  *    auto-resume attempt counter and gives the re-run a ledger of its own
- *    with a fresh budget and deadline (ADR-0243 D5).
+ *    with a fresh budget and deadline (ADR-0243).
  *  - Lease-expiry auto-resume (kind `auto`, opt-in via
  *    `settings.backgroundTasks.autoResumeInterrupted`): re-dispatches expired
  *    owners and unclaimed versioned recovery records, chaining

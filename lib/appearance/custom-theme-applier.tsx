@@ -73,7 +73,7 @@ export function CustomThemeApplier(): null {
 
     // Resolve the unified palette first so high-contrast, colorblind, and WCAG
     // contrast rules follow the exact same layering whether a built-in, custom,
-    // or directly-activated plugin theme is active (首轮 5).
+    // or directly-activated plugin theme is active.
     const resolved = resolveAppPalette({
       colorTheme,
       resolvedTheme: variant,
@@ -95,9 +95,9 @@ export function CustomThemeApplier(): null {
     // Contrast overrides it. Clear our inline base vars so the plugin's styles
     // shine through, then overlay ONLY accessibility adjustments (colorblind
     // overrides and WCAG foreground hardening nudges) inline on `:root` so
-    // a11y settings are never bypassed by plugin themes (首轮 5).
+    // a11y settings are never bypassed by plugin themes.
     // If `activePluginThemeId` is set during cold start before the plugin has
-    // registered (A04), `activePluginTheme` is null and we fall through to
+    // registered, `activePluginTheme` is null and we fall through to
     // paint the fallback preset/custom + a11y palette cleanly until it arrives.
     if (activePluginTheme && !hcOverride) {
       clearInlinePalette(root)

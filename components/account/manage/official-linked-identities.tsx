@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Settings → Account → Identity → Backup sign-in methods (G1, G2).
+ * Settings → Account → Identity → Backup sign-in methods.
  *
  * Dedicated sub-panel for the official Cognia account's linked social sign-in
  * methods (`official-linked-identities.ts`), separated from `account-identity-tab.tsx`

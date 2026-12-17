@@ -1,3 +1,10 @@
+/**
+ * Zustand store (`useAccountStore` / `createAccountStore`) managing local
+ * Cognia accounts, vault locking/unlocking, and active account scope.
+ *
+ * Coordinates registry boot reads, account creation and deletion, auto-unlock
+ * error reporting, and host-side unlock flows.
+ */
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { notifyAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import Dexie from "dexie"
@@ -2222,7 +2229,7 @@ publishTopic("account.locked", useAccountStore.getState().locked)
 useAccountStore.subscribe((state) => publishTopic("account.locked", state.locked))
 
 /**
- * ADR-0059 T-B3 — unlock a local account for a HEADLESS HOST process (the
+ * ADR-0059 — unlock a local account for a HEADLESS HOST process (the
  * `cognia-agent serve` brain). The headless account has no interactive
  * password flow: the host process owns the whole database file, so unlock
  * is an assertion of host identity, not an authentication.

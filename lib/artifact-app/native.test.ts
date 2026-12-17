@@ -1,6 +1,8 @@
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
 jest.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: jest.fn() }))
 jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn(() => false) }))
+jest.mock("@/lib/tauri/command-descriptors", () => ({ isLocalOnlyCommand: jest.fn(() => true) }))
+import { isLocalOnlyCommand } from "@/lib/tauri/command-descriptors"
 import { invoke } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { isTauri } from "@/lib/platform/detect"
@@ -10,6 +12,7 @@ const invokeMock = invoke as jest.Mock
 const windowMock = getCurrentWindow as jest.Mock
 
 beforeEach(() => {
+  jest.mocked(isLocalOnlyCommand).mockReturnValue(true)
   invokeMock.mockReset().mockResolvedValue(undefined)
   windowMock.mockReset().mockReturnValue({ label: "main" })
 })
@@ -24,6 +27,19 @@ const rejectAsUnregistered = (shape: (command: string) => string) =>
   invokeMock.mockImplementation((command: string) => Promise.reject(shape(command)))
 
 describe("desktopArtifactAppNative", () => {
+  it("refuses entry creation before IPC on a build missing a required desktop command", async () => {
+    jest.mocked(isLocalOnlyCommand).mockReturnValueOnce(false)
+    await expect(
+      desktopArtifactAppNative.createEntry({
+        installId: "i1",
+        displayName: "Todos",
+        iconPng: new Uint8Array([1]),
+        operationGeneration: 3,
+      })
+    ).rejects.toThrow("artifact_app_unavailable")
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
+
   it("sends the icon as base64 with the generation", async () => {
     await desktopArtifactAppNative.createEntry({
       installId: "i1",
@@ -80,6 +96,7 @@ describe("desktopArtifactAppNative on a build without the native side", () => {
   it.each(Object.entries(unregistered))(
     "removes, closes and reports nothing after %s",
     async (_name, shape) => {
+      jest.mocked(isLocalOnlyCommand).mockReturnValue(false)
       rejectAsUnregistered(shape)
       await expect(desktopArtifactAppNative.removeEntry("i1", 2)).resolves.toBeUndefined()
       await expect(desktopArtifactAppNative.closeWindow("i1")).resolves.toBeUndefined()

@@ -7,7 +7,7 @@
  * handler Bot's own plugin code is covered while a run is live. A bot
  * account's own list (the connector settings) covers every send through that
  * account and is not repeated here. Conversations, email, GitHub
- * repositories (ADR-0239 phase 2: a Bot's GitHub writes outside the PR or
+ * repositories (ADR-0239: a Bot's GitHub writes outside the PR or
  * issue its event is about) and sites (phase 2b: the origins its browser
  * submissions may reach); a member is named within one bot account, so that
  * list is where members go. While the Site kind is picked, the editor says

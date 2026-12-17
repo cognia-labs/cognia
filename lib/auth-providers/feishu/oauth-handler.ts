@@ -19,7 +19,7 @@
  *      token endpoint (`exchangeCodeForUserAccessToken`; client_secret in body,
  *      no tenant token needed).
  *   5. Resolve who signed in (`fetchLarkUserInfo`). A link issued to someone
- *      else is refused here, before any token is stored (ADR-0243 phase 4);
+ *      else is refused here, before any token is stored (ADR-0243);
  *      the Host refuses it again when it publishes.
  *   6. Publish the tokens as that person's authorization on the adapter
  *      (`user_token.<key>` + `user_refresh_token.<key>`, `larkUserKey`).

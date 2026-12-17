@@ -121,7 +121,7 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
     return this.call("browser_navigate", { url })
   }
   /**
-   * ADR-0239 phase 2b: see {@link SubmissionGuardedEngine}. The gateway takes
+   * ADR-0239: see {@link SubmissionGuardedEngine}. The gateway takes
    * no agent lease for these, so a person holding the page never strands a
    * held submission.
    */

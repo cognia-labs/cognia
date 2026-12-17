@@ -56,4 +56,27 @@ describe("CaptureBubble", () => {
     expect(useCaptureStore.getState().pending).toBeNull()
     expect(mockPersist).not.toHaveBeenCalled()
   })
+
+  it("keeps the bubble open with retry affordance when saving fails and closes on retry success", async () => {
+    mockPersist.mockRejectedValueOnce(new Error("disk full")).mockResolvedValueOnce({ id: "c2" })
+    act(() => useCaptureStore.getState().request(candidate))
+    render(<CaptureBubble timeoutSec={99} />)
+
+    await userEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+
+    // Must not lose the pending capture on failure.
+    expect(useCaptureStore.getState().pending).toEqual(candidate)
+    expect(screen.getByTestId("capture-bubble")).toBeInTheDocument()
+    const retryBtn = screen.getByRole("button", { name: "Retry" })
+    expect(retryBtn).toBeInTheDocument()
+
+    // Toast also carries an actionable Retry callback.
+    const toastOpts = (toast.error as jest.Mock).mock.calls[0]?.[1]
+    expect(toastOpts?.action?.label).toBe("Retry")
+
+    await userEvent.click(retryBtn)
+    await waitFor(() => expect(useCaptureStore.getState().pending).toBeNull())
+    expect(toast.success).toHaveBeenCalled()
+  })
 })

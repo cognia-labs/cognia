@@ -236,7 +236,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     isDevLocalAccountEnabled() ||
     (process.env.NEXT_PUBLIC_E2E === "1" && process.env.NEXT_PUBLIC_E2E_CLOUD_GATE !== "1") ||
     // Feishu web entries handle Feishu SSO themselves before navigating into
-    // paired host / team surfaces, so cloud sign-in must not intercept them (F02).
+    // paired host / team surfaces, so cloud sign-in must not intercept them.
     /^\/lark\/(?:workbench|entry|shortcut)(?:\/|\.html)?$/.test(pathname ?? "") ||
     // The app's copy of a share link (`/share/import`) carries the link's
     // `#k=` key, and a web sign-in round-trips through the identity provider,
@@ -260,7 +260,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
         if (cause.code === "reauth-required") return t("error.reauthRequired")
         if (cause.code === "no-collaboration-service") return t("error.noCollaborationService")
       }
-      // F06: a targeted invitation names somebody else's verified email.
+      // A targeted invitation names somebody else's verified email.
       if (cause instanceof CollabError && cause.reason === "recipient_mismatch") {
         return t("error.invitationRecipient")
       }
@@ -277,7 +277,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
      * `onFailure` says where a failed settle leaves the person: a fresh
      * sign-in goes back to the sign-in screen; someone already in an
      * organization who opened an invitation keeps that organization and is
-     * offered a retry (F18).
+     * offered a retry.
      */
     async (
       session: LogtoSession,
@@ -486,7 +486,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
             document.addEventListener("visibilitychange", resume)
             // An organization invitation belongs to a self-hosted deployment,
             // never the personal official account: explain instead of silently
-            // dropping the user back onto `/` with a stranded token (F18/F41).
+            // dropping the user back onto `/` with a stranded token.
             if (hasPendingInvite) {
               setView({ kind: "invitation-failed", needsDeployment: true })
               setPhase("screen")

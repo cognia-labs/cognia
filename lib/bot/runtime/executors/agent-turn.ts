@@ -194,7 +194,7 @@ export function createAgentTurnBotExecutor(deps: AgentTurnExecutorDeps = {}): Bo
         // prompt delta and tool set belong to this Bot, and without it the turn
         // composed from the desktop composer's last choice.
         composition: ctx.composition.selection,
-        // The installation's resolved permission profile (ADR-0224 A7): what
+        // The installation's resolved permission profile (ADR-0224): what
         // this unattended turn may do without a person. Absent layers leave
         // the host's ceiling, which the turn applies on its own.
         capabilityGrants: [

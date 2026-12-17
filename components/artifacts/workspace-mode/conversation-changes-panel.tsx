@@ -166,7 +166,7 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
   if (destination && destination.id !== seenDestination) {
     setSeenDestination(destination.id)
     setChosen(fromDestination(destination))
-    // A14: clicking "View changes" while on Files or Activity returns to Changes.
+    // Clicking "View changes" while on Files or Activity returns to Changes.
     setView("changes")
   }
 
@@ -186,7 +186,7 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
   }, [ledger])
 
   // ── Patch sets: the state each run is in, and what its files hold.
-  // F01: include each run's settled state/timestamp from the ledger so a
+  // Include each run's settled state/timestamp from the ledger so a
   // selected run transitioning `running` -> `ready` re-fetches its patch set.
   const ledgerRunMeta = new Map(
     ledger.runs.map((entry) => [entry.run.runId, `${entry.run.state}:${entry.run.settledAt ?? ""}`])
@@ -306,8 +306,8 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     }
   }
 
-  // Sequential per-file / per-hunk Apply (F02), per-file / per-hunk Revert,
-  // and Reapply from Reverted (A06).
+  // Sequential per-file / per-hunk Apply, per-file / per-hunk Revert,
+  // and Reapply from Reverted.
   const fileActions = (file: ReviewScopeFileRef) => {
     if (source.kind === "conversation") return null
     const run = runOf(file)
@@ -396,9 +396,9 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     return actions
   }
 
-  // A12: an explicit historical reveal (carrying its own `origin`) must never
+  // An explicit historical reveal (carrying its own `origin`) must never
   // be masked by the current Host's empty ledger list.
-  // F03: a ledger read error with no turn projections renders an explicit
+  // A ledger read error with no turn projections renders an explicit
   // error state with Retry, never the generic "No changes" empty state.
   const hasExplicitSource = chosen?.source != null
   const loadFailed =

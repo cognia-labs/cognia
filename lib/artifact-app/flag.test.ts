@@ -1,7 +1,11 @@
 jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn(() => false) }))
 jest.mock("@/lib/platform/os", () => ({ detectOsFamily: jest.fn(() => "macos") }))
+jest.mock("@/lib/tauri/command-descriptors", () => ({ isLocalOnlyCommand: jest.fn(() => true) }))
+import { readFileSync } from "node:fs"
 import { isTauri } from "@/lib/platform/detect"
+import { isLocalOnlyCommand } from "@/lib/tauri/command-descriptors"
 import {
+  artifactAppEntryCommands,
   artifactAppsEnabled,
   artifactAppsUnavailableReason,
   currentArtifactAppsUnavailableReason,
@@ -52,6 +56,46 @@ describe("currentArtifactAppsUnavailableReason", () => {
       ;(isTauri as jest.Mock).mockReturnValueOnce(true)
       expect(currentArtifactAppsUnavailableReason()).toBe(null)
     })
+  })
+
+  it("keeps this desktop build dormant even with the release flag enabled", () => {
+    const manifest = jest.requireActual<typeof import("@/lib/tauri/command-descriptors")>(
+      "@/lib/tauri/command-descriptors"
+    )
+    // A companion dispatch arm alone cannot establish a desktop registration.
+    // build.rs generates this permission from the actual handler list.
+    const permission = readFileSync("src-tauri/permissions/all-app-commands.toml", "utf8")
+    for (const command of Object.values(artifactAppEntryCommands)) {
+      expect(manifest.isLocalOnlyCommand(command)).toBe(permission.includes(`"${command}"`))
+    }
+    const registered = jest.mocked(isLocalOnlyCommand)
+    registered.mockImplementation(manifest.isLocalOnlyCommand)
+    try {
+      withEnv({ NEXT_PUBLIC_COGNIA_ARTIFACT_APPS: "1" }, () => {
+        jest.mocked(isTauri).mockReturnValueOnce(true)
+        expect(currentArtifactAppsUnavailableReason()).toBe("build")
+      })
+    } finally {
+      registered.mockReturnValue(true)
+    }
+  })
+
+  it.each([
+    "artifact_app_entry_create",
+    "artifact_app_entry_remove",
+    "artifact_app_entry_status",
+    "artifact_app_window_close",
+  ])("keeps installation dormant if the desktop contract lacks %s", (missing) => {
+    const registered = jest.mocked(isLocalOnlyCommand)
+    registered.mockImplementation((command) => command !== missing)
+    try {
+      withEnv({ NEXT_PUBLIC_COGNIA_ARTIFACT_APPS: "1" }, () => {
+        ;(isTauri as jest.Mock).mockReturnValueOnce(true)
+        expect(currentArtifactAppsUnavailableReason()).toBe("build")
+      })
+    } finally {
+      registered.mockReturnValue(true)
+    }
   })
 
   // Rule 7: the native commands `native.ts` invokes are not built, so a

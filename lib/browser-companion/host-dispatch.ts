@@ -257,7 +257,7 @@ async function listHostWorkspaces(): Promise<{ id: string; label: string; isDefa
  * with the mode it actually resolved.
  *
  * This used to read `useSettingsStore`, which is hydrated by exactly one thing
- * in the repo: `components/providers/settings-hydrator.tsx`. A headless brain
+ * in the repo: `components/providers/settings-hydrator.tsx`. A headless Node backend
  * has no React tree, so on that host — the one a browser reaches when Cognia is
  * served as a web app or self-hosted — `settings` was null forever and the
  * panel was painted with the stock dark preset. The failure was silent, because

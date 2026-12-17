@@ -8,18 +8,21 @@
 
 import React, { memo, useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
-import { Loader2 } from "lucide-react"
+import { Loader2, Trash2Icon } from "lucide-react"
 import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { buttonVariants } from "@/components/ui/button"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import type { DeleteConfirmDialogProps } from "@/types/a2ui/renderer"
 
 export const DeleteConfirmDialog = memo(function DeleteConfirmDialog({
@@ -51,31 +54,39 @@ export const DeleteConfirmDialog = memo(function DeleteConfirmDialog({
   )
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="max-w-[90vw] sm:max-w-md">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t(titleKey)}</AlertDialogTitle>
-          <AlertDialogDescription>{t(descriptionKey)}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter className="flex-col sm:flex-row gap-2">
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && isConfirming) return
+        onOpenChange(next)
+      }}
+    >
+      <AlertDialogContent className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}>
+        <DecisionDialogHeader tone="danger" icon={<Trash2Icon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t(titleKey)}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
+            {t(descriptionKey)}
+          </AlertDialogDescription>
+        </DecisionDialogHeader>
+        <DecisionDialogFooter>
           <AlertDialogCancel
-            className="w-full sm:w-auto touch-manipulation"
+            className="w-full touch-manipulation sm:w-auto"
             disabled={isConfirming}
           >
             {t("cancel")}
           </AlertDialogCancel>
           <AlertDialogAction
-            className={buttonVariants({
-              variant: "destructive",
-              className: "w-full sm:w-auto touch-manipulation",
-            })}
+            variant="destructive"
+            className="w-full touch-manipulation sm:w-auto"
             onClick={handleConfirm}
             disabled={isConfirming}
           >
-            {isConfirming && <Loader2 className="h-4 w-4 animate-spin" />}
+            {isConfirming && <Loader2 className="size-4 animate-spin" />}
             {isConfirming ? t("deleting") : t("delete")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

@@ -14,16 +14,17 @@
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
+import { CheckCircle2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
 import { useHostProfile } from "@/hooks/use-host-profile"
 import { useExecutionRunDetail } from "@/hooks/agent-runs/use-execution-run-detail"
 import {
@@ -88,49 +89,71 @@ function DeliveryDecisionDialogBody({
   }
 
   const answered = outcome?.accepted === true
-  return (
-    <DialogContent className="sm:max-w-lg" data-testid="delivery-decision-dialog">
-      <DialogHeader>
-        <DialogTitle>{t("title")}</DialogTitle>
-        <DialogDescription>{t("description")}</DialogDescription>
-      </DialogHeader>
+  const outcomeAlert =
+    outcome && !outcome.accepted && outcome.reason ? (
+      <DecisionCallout tone="danger" role="alert">
+        {tOutcome(outcome.reason)}
+      </DecisionCallout>
+    ) : null
+  const openRunLink = (
+    <Button asChild variant="ghost" size="sm">
+      <Link href={`/agent-runs?run=${encodeURIComponent(request.runId)}`} onClick={onClose}>
+        {t("openRun")}
+      </Link>
+    </Button>
+  )
 
-      {answered ? (
-        <p role="status" className="text-sm">
-          {t("answered")}
-        </p>
-      ) : isLoading && !interrupt ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t("loading")}
-        </p>
-      ) : pending ? (
+  return (
+    <DialogContent className={DECISION_DIALOG_CONTENT_CLASS} data-testid="delivery-decision-dialog">
+      <DecisionDialogHeader tone="info" icon={<CheckCircle2Icon />}>
+        <DialogTitle className="text-[15px] leading-snug font-semibold">{t("title")}</DialogTitle>
+        <DialogDescription className="text-[12.5px] leading-relaxed">
+          {t("description")}
+        </DialogDescription>
+      </DecisionDialogHeader>
+
+      {!answered && !(isLoading && !interrupt) && pending ? (
         <DeliveryDecisionForm
+          embedded
           interrupt={pending}
           busy={busy}
+          alertSlot={outcomeAlert}
+          footerLeading={
+            <>
+              {openRunLink}
+              <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+                {t("close")}
+              </Button>
+            </>
+          }
           onDecide={(action, answer) => void decide(action, answer)}
         />
       ) : (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t("unavailable")}
-        </p>
-      )}
+        <>
+          <DecisionDialogBody>
+            {answered ? (
+              <DecisionCallout tone="info" role="status">
+                {t("answered")}
+              </DecisionCallout>
+            ) : isLoading && !interrupt ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                {t("loading")}
+              </p>
+            ) : (
+              <p role="status" className="text-sm text-muted-foreground">
+                {t("unavailable")}
+              </p>
+            )}
+            {outcomeAlert}
+          </DecisionDialogBody>
 
-      {outcome && !outcome.accepted && outcome.reason && (
-        <p role="alert" className="text-sm text-destructive">
-          {tOutcome(outcome.reason)}
-        </p>
+          <DecisionDialogFooter leading={openRunLink}>
+            <Button variant="outline" size="sm" onClick={onClose}>
+              {t("close")}
+            </Button>
+          </DecisionDialogFooter>
+        </>
       )}
-
-      <DialogFooter>
-        <Button asChild variant="ghost" size="sm">
-          <Link href={`/agent-runs?run=${encodeURIComponent(request.runId)}`} onClick={onClose}>
-            {t("openRun")}
-          </Link>
-        </Button>
-        <Button variant="outline" size="sm" onClick={onClose}>
-          {t("close")}
-        </Button>
-      </DialogFooter>
     </DialogContent>
   )
 }

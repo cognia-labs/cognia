@@ -123,7 +123,7 @@ export interface BrowserCompanionDeps {
    *
    * Async because the only source that answers on every host is the database.
    * A synchronous reader can only see in-memory state, and the one this used to
-   * read is hydrated by a React provider — which the headless brain does not
+   * read is hydrated by a React provider — which the headless Node backend does not
    * have, so it answered the stock preset there forever.
    *
    * `preferredMode` is the panel's own light/dark override, or the mode it

@@ -34,7 +34,7 @@ export const REDUCE_MOTION_ATTR = "data-reduce-motion"
  * Canonical `motion.reduce` wins when explicitly set; falls back to the legacy
  * top-level `reduceMotion` boolean when `motion.reduce` is unset. All UI
  * toggles, DOM appliers, and JS motion hooks must read through this helper so
- * mobile preferences, desktop menus, and the A11y tab can never disagree (A16).
+ * mobile preferences, desktop menus, and the A11y tab can never disagree.
  */
 export function resolveReduceMotion(
   settings: { motion?: Partial<MotionSettings>; reduceMotion?: boolean } | null | undefined
@@ -46,7 +46,7 @@ export function resolveReduceMotion(
 /**
  * Produce the synchronized settings patch for toggling reduce-motion so both
  * `motion.reduce` (canonical) and `reduceMotion` (legacy) always stay in
- * lock-step across every entry point (A16).
+ * lock-step across every entry point.
  */
 export function patchReduceMotion(
   currentMotion: Partial<MotionSettings> | undefined,

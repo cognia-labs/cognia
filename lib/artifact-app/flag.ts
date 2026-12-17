@@ -2,24 +2,26 @@
  * Whether this build and this machine offer Artifact Apps (ADR-0261 §6, plan
  * "放量和回退").
  *
- * DORMANT IN EVERY BUILD (Rule 7). The desktop half is not built yet: none of
- * the Tauri commands `native.ts` invokes (`artifact_app_entry_create`,
- * `artifact_app_entry_remove`, `artifact_app_entry_status`,
- * `artifact_app_window_close`) exists in `crates/` or `src-tauri/`. So no build
- * offers apps by default, `next dev` included: only an explicit
- * `NEXT_PUBLIC_COGNIA_ARTIFACT_APPS` of `1`/`true`/`on` opens them, and that
- * flag exists for whoever builds the native side, not for anyone shipping.
- * On top of that, each platform opens on its own: macOS is the release gate
- * and opens with the build flag, Windows waits for its own
- * `NEXT_PUBLIC_COGNIA_ARTIFACT_APPS_WINDOWS` until its adapter has passed on
- * real hardware, and every other platform (Linux, web, mobile) is never
- * offered. With the flag off nothing is installable and no OS entry is
- * created; installs made earlier stay protected and removable, the settings
- * section says why they cannot launch, and the artifact panel's App menu
- * offers no install and says the same. `flag.test.ts` pins it.
+ * The command implementations live in cognia-artifact-apps. Desktop builds
+ * without their IPC registrations must stay dormant even with a release flag.
+ * Cleanup remains available for installs made by an earlier build.
  */
 import { isTauri } from "@/lib/platform/detect"
 import { detectOsFamily, type OsFamily } from "@/lib/platform/os"
+import { isLocalOnlyCommand } from "@/lib/tauri/command-descriptors"
+
+// The companion manifest is checked against the desktop handler list. Only
+// client commands can operate on the local machine's OS entries.
+export const artifactAppEntryCommands = {
+  create: "artifact_app_entry_create",
+  remove: "artifact_app_entry_remove",
+  status: "artifact_app_entry_status",
+  close: "artifact_app_window_close",
+} as const
+
+export function hasArtifactAppEntryCommands(): boolean {
+  return Object.values(artifactAppEntryCommands).every(isLocalOnlyCommand)
+}
 
 /**
  * The build flags. There is deliberately no `NODE_ENV` here: a development
@@ -50,18 +52,15 @@ function parse(value: string | undefined): boolean | undefined {
 /**
  * Why Artifact Apps are not offered here, or `null` when they are.
  *
- * - `build`: the build flag is not set. This is every build today, because
- *   the desktop commands `native.ts` invokes are not built yet (see the module
- *   comment); the UI labels it "not available in this build".
+ * - `build`: the build flag is off or a required command is absent.
  * - `platform`: not the desktop shell, or a platform apps never reach.
  * - `platform-pending`: Windows, until its own flag says its adapter passed.
  */
 export type ArtifactAppsUnavailableReason = "build" | "platform" | "platform-pending"
 
 /**
- * Off unless `env.flag` explicitly turns it on: an unset or unparseable flag
- * is `build` in every build, development included, because the native side
- * does not exist yet.
+ * Evaluate release flags and platform policy. The runtime check below also
+ * requires the desktop command contract, even in development builds.
  */
 export function artifactAppsUnavailableReason(
   os: OsFamily,
@@ -83,5 +82,7 @@ export function artifactAppsEnabled(os: OsFamily, env?: ArtifactAppsFlagEnv): bo
  */
 export function currentArtifactAppsUnavailableReason(): ArtifactAppsUnavailableReason | null {
   if (!isTauri()) return "platform"
-  return artifactAppsUnavailableReason(detectOsFamily())
+  const reason = artifactAppsUnavailableReason(detectOsFamily())
+  if (reason) return reason
+  return hasArtifactAppEntryCommands() ? null : "build"
 }

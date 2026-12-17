@@ -11,7 +11,7 @@
  * result), and one notification says results are waiting. The budget check
  * is the caller's: a session whose budget is exhausted is not woken at all.
  *
- * Pure state per process: the renderer and the headless brain each keep one.
+ * Pure state per process: the renderer and the headless Node backend each keep one.
  */
 
 export const WAKE_CAP_PER_HOUR = 6

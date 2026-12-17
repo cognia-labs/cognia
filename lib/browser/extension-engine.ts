@@ -481,13 +481,13 @@ function waitBudget(options?: { timeoutMs?: number }): number {
 
 /**
  * This Host's own server: Tauri IPC on the desktop, the service plane in the
- * headless brain (`lib/browser-companion/host-transport.ts`).
+ * headless Node backend (`lib/browser-companion/host-transport.ts`).
  */
 const hostExtensionTransport: ExtensionTransport = (input) => callBrowserSocket(input)
 
 /**
  * Reads a file the agent names on this Host: through the desktop's fs plugin,
- * or through the file port installed by the headless brain on that machine.
+ * or through the file port installed by the headless Node backend on that machine.
  */
 export const hostFileReader: ExtensionFileReader = async (path) => {
   if (isTauri()) {

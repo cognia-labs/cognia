@@ -101,7 +101,7 @@ export function BrowserAutofillPrompt({
   pageId?: string
   /** The URL the page is showing. Detection restarts whenever it changes. */
   url: string
-  /** Optional navigation/reload generation to invalidate same-URL reloads (F30). */
+  /** Optional navigation/reload generation to invalidate same-URL reloads. */
   navigationKey?: string | number
 }) {
   const t = useTranslations("browserVault.autofill")
@@ -147,7 +147,7 @@ export function BrowserAutofillPrompt({
     }
   }, [contextKey, target, sessionId, pageId, url])
 
-  // F30: bind visibility to target + session + page + url + navigationKey so
+  // Bind visibility to target + session + page + url + navigationKey so
   // switching to another tab on the same URL drops the stale prompt immediately.
   const current = state && state.contextKey === contextKey && !state.closed ? state : null
   if (!target || !current) return null

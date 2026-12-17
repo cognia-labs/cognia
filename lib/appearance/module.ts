@@ -15,7 +15,7 @@ export default defineHostModule({
   // palettes it resolves the app's colours from. G4 checks this equals what it
   // imports.
   dependsOn: ["chat", "theme"],
-  // Uploaded wallpaper bytes in a backup (A11).
+  // Uploaded wallpaper bytes in a backup.
   provides: [{ port: "wallpaper-assets-backup", load: () => import("./wallpaper-assets-backup") }],
   // A plugin's `ctx.theme`, and the bridges that register the themes and theme
   // packs its manifest declares; the plugin host imports none of this code.

@@ -341,7 +341,7 @@ export function startDockPageSync(): () => void {
 }
 
 /**
- * D10: a conversation's pages follow it. Leaving a conversation closes its
+ * A conversation's pages follow it. Leaving a conversation closes its
  * pages, unless its run is in flight (streaming or awaiting approval) — then
  * they close when the run settles, if the conversation is still in the
  * background. Returns the unsubscribe.

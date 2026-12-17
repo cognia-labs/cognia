@@ -1,27 +1,19 @@
 "use client"
 
 /**
- * The chat dock's panel catalogue — every surface the right rail can show, for
- * both of its resource kinds.
+ * Chat dock panel catalogue — every surface the right rail can render for
+ * session and artifact resources.
  *
- * These definitions used to live inline in `artifact-dock.tsx`, interleaved with
- * that file's width-hint and reveal-intent plumbing. They are lifted out
- * verbatim for one reason: the dock kernel (ADR-0102) consumes a *list of panel
- * definitions*, so whichever engine renders the chat dock — today's
- * `ContextWorkbench`, tomorrow's `DockHost` — needs the same list from the same
- * place. Keeping them inline would mean maintaining two copies of nine panels
- * behind a feature flag.
- *
- * This module is deliberately pure catalogue: no layout, no persistence, no
- * engine. Each hook takes the facts a panel needs and returns the array.
+ * Kept separate from `artifact-dock.tsx` so both `ContextWorkbench` and the
+ * dock kernel (ADR-0102) consume one shared list of panel definitions without
+ * layout or persistence plumbing.
  *
  * **Renderer identity is a panel's lifetime.** The workbench mounts
- * `<panel.renderer />`, so a new renderer function is a new component and the
- * panel remounts. The renderers here are built once per conversation (and per
- * artifact) and read the facts they render from `usePanelInputs`, so a new
- * `session` object, a streamed message or an artifact save re-renders a panel
- * instead of rebuilding it. See `hooks/context-workbench/use-panel-inputs.ts`
- * for the loop this used to be.
+ * `<panel.renderer />`, so a new renderer function remounts the panel.
+ * Renderers here are memoized per conversation (and per artifact) and read
+ * reactive inputs via `usePanelInputs` so streamed updates or artifact saves
+ * re-render in place instead of remounting. See
+ * `hooks/context-workbench/use-panel-inputs.ts` for the input bridge.
  */
 
 import { SandboxDesktopViewer } from "@/components/settings/automation/sandbox-desktop-viewer"
@@ -214,7 +206,7 @@ function DockArtifactListPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>)
 
 /**
  * The browser below the desktop breakpoint, where no strip of page tabs is
- * drawn: the same task's page tabs, through `NarrowDockBrowser` (A14).
+ * drawn: the same task's page tabs, through `NarrowDockBrowser`.
  */
 function DockNarrowBrowserPanel<T extends DockPanelInputs>({
   inputs,
@@ -234,7 +226,7 @@ function DockNarrowBrowserPanel<T extends DockPanelInputs>({
  * layout: `openDockPage` would navigate the workbench to the browser (a swap)
  * or to the New Tab page (replacing the first pane), so there it picks the
  * conversation's last page in place, else draws the New Tab page inside the
- * pane, whose choices fill this pane rather than the one above it (F2).
+ * pane, whose choices fill this pane rather than the one above it.
  */
 function DockPageBrowserPanel<T extends DockPanelInputs>({
   inputs,
@@ -364,7 +356,7 @@ function DockWorkspacePanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
 function DockConversationChangesPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
   const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
   const workspaceLayout = usePanelInput(inputs, (input) => input.workspaceLayout)
-  // A14: when a split-chat secondary conversation dispatches "View changes",
+  // When a split-chat secondary conversation dispatches "View changes",
   // follow that split session instead of dropping its reveal on `activeSessionId`.
   const revealRequest = useArtifactDockLayoutStore((state) => state.workspaceRevealRequest)
   const splitSessionId = useChatStore((state) =>
@@ -633,13 +625,9 @@ function ArtifactResourceChatPanel({ inputs }: Inputs<ArtifactPanelInputs>) {
       getResourceContext={getResourceContext}
       pendingPrompt={pendingSelectionComment}
       onPendingPromptConsumed={() => submitSelectionComment(null)}
-      // The selection composer used to be a panel of its own
-      // (`selection-ai`), sharing the `ai` activity with this one at a
-      // higher `order` — so the rail button could only ever open this
-      // panel, and once two artifact tabs claimed the header the group
-      // tabs collapsed into an overflow menu and buried it a second time.
-      // Folding it in makes "select a range, hand it to the AI" one click
-      // from the rail, next to the conversation it feeds.
+      // Embed the selection composer directly above the workbench chat so
+      // sending a selected range to the AI takes one click from the rail
+      // instead of competing for a separate tab slot in the `ai` activity.
       selectionHeader={
         <ArtifactSelectionCommentPanel
           hasSelection={hasSelection}
@@ -976,8 +964,8 @@ export interface SessionSurfacePanelsInput {
   scopeKey: string
   onWidthHint: (mode: ContextPanelMode, panelId?: string) => void
   /**
-   * The desktop dock's one tab strip (ADR-0214): offer the New Tab page (D7)
-   * and show web pages as page tabs (D8), the browser panel rendering the one
+   * The desktop dock's one tab strip (ADR-0214): offer the New Tab page
+   * and show web pages as page tabs, the browser panel rendering the one
    * in front. The phone Sheet keeps its own panels and one browser (R13).
    */
   newTab?: boolean
@@ -1165,9 +1153,9 @@ export function useSessionSurfacePanels({
     onWidthHint,
   })
 
-  // Rebuilt, and so remounted, only when the conversation changes. The dock's
-  // `session` is a live query — a new object on every read — and this used to
-  // be keyed on it, so the sidechat remounted several times a second.
+  // Rebuilt, and so remounted, only when the active conversation ID changes.
+  // Keying on `session` (a live query returning a fresh object on every read)
+  // would remount the sidechat on every reactive update.
   const renderers = useMemo(() => {
     const key = activeSessionId ?? "none"
     return {
@@ -1208,7 +1196,7 @@ export function useSessionSurfacePanels({
   return useMemo<HostContextPanelDefinition[]>(
     () => [
       {
-        // The dock's start page (D7). Lowest-ordered, so a conversation whose
+        // The dock's start page. Lowest-ordered, so a conversation whose
         // dock has nothing recorded opens on it — the workbench seeds a fresh
         // scope with its first panel — instead of the empty artifact list.
         // Not customizable: it is where the strip's `+` goes, not a panel to
@@ -1467,11 +1455,9 @@ export function useSessionSurfacePanels({
         renderer: renderers.squad,
       },
       {
-        // Rooms only. A team conversation gets the roster, the shared notes
-        // and the per-member actions that used to be a third column of their
-        // own (`components/shell/member-list.tsx`, removed); an IM group or a
-        // shared conversation gets its room settings (ADR-0177 batch 4). A
-        // direct chat is not a room, so the panel claims no rail slot there.
+        // Rooms only. A team conversation shows the roster, shared notes, and
+        // per-member actions; an IM group or shared conversation shows room
+        // settings (ADR-0177). Direct chats are not rooms and omit this panel.
         id: TEAM_MEMBERS_PANEL_ID,
         activity: "ai",
         labelKey: isTeamSession

@@ -1,9 +1,9 @@
-import { safePatternTest } from "@/lib/utils/safe-pattern"
 /**
  * A2UI Event Handling
  * Manages user actions and data model changes from A2UI components
  */
 
+import { safePatternTest } from "@/lib/utils/safe-pattern"
 import type {
   A2UIUserAction,
   A2UIDataModelChange,

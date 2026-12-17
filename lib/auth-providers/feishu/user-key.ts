@@ -1,5 +1,5 @@
 /**
- * ADR-0243 phase 4: a Lark adapter holds one user authorization per person.
+ * ADR-0243: a Lark adapter holds one user authorization per person.
  * The Host names a person's tokens, epoch and pending sign-ins by the hex
  * SHA-256 of their app-scoped `open_id` (the adapter already fixes the app),
  * matching `lark_user_credential` in `crates/cognia-connectors/src/keyring.rs`.

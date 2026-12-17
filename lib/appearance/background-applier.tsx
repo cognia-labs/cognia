@@ -79,7 +79,7 @@ export function BackgroundApplier(): null {
   // it. On a wallpaper switch, `activeWallpaper` updates synchronously while
   // `resolveSourceToCss` runs asynchronously; passing the old image's CSS
   // alongside the new wallpaper id used to decode the old image and cache its
-  // analysis under the new wallpaper's key (A14).
+  // analysis under the new wallpaper's key.
   const [painted, setPainted] = useState<{ id: string; css: string } | null>(null)
   const { enabled: bgEnabled, activeId } = background
   const activeWallpaper = useMemo(

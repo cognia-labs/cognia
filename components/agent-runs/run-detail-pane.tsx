@@ -186,7 +186,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
       interrupt.status === "pending" &&
       interrupt.id === run?.latestSnapshot?.pendingInterrupt?.id
   )
-  // A Router + Fusion delegate run parked on a person (ADR-0188 B4). Like the
+  // A Router + Fusion delegate run parked on a person (ADR-0188). Like the
   // Squad review above, its decision is typed — what is approved is a digest
   // over paths and a revision — so `DelegateReviewPane` owns approve / deny
   // and the bare verbs are hidden.
@@ -198,7 +198,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   )
   // The fusion run whose delegate review this pane shows. A `fusion` row IS
   // one. A workflow or Squad run carries one when a delegate step parked its
-  // approval on it (ADR-0188 B4): the pending one while it waits, otherwise the
+  // approval on it (ADR-0188): the pending one while it waits, otherwise the
   // newest it ever raised, whose record stays reviewable.
   const carriedFusionApproval =
     row.kind === "fusion"

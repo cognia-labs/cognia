@@ -52,14 +52,14 @@ import {
 import type { ContextPanelMode } from "@/types/context-workbench"
 
 /**
- * The browser-style start page (D7). Its own panel so the workbench owns its
+ * The browser-style start page. Its own panel so the workbench owns its
  * mount and the strip closes it like any other panel tab; at most one per
  * conversation falls out of panel ids being unique per scope. Declared beside
  * the artifact list's id, which the session-focus seam reads too.
  */
 export { NEW_TAB_PANEL_ID }
 
-/** A session's bound sandbox desktop (ADR-0234 Phase 1). */
+/** A session's bound sandbox desktop (ADR-0234). */
 export const SANDBOX_DESKTOP_PANEL_ID = "sandbox-desktop"
 
 export interface DockPanelMeta {

@@ -14,13 +14,18 @@
  * redacted by the host before it is stored and never enters the run journal.
  */
 
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 
-import { Badge } from "@/components/ui/badge"
+import {
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionPill,
+} from "@/components/shared/decision-dialog-shell"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { cn } from "@/lib/utils"
 import { DELIVERY_DECISION_TEXT_MAX } from "@/lib/execution/delivery-decision-answer"
 import type {
   DeliveryDecision,
@@ -49,12 +54,25 @@ export function isPendingDeliveryDecision(
 export interface DeliveryDecisionFormProps {
   interrupt: DeliveryDecisionFormInterrupt
   busy?: boolean
+  /**
+   * When rendered inside `DeliveryDecisionDialogHost`, splits the form body
+   * and actions into the dialog's single `DecisionDialogBody` +
+   * `DecisionDialogFooter` (zero double borders or stacked double footers).
+   */
+  embedded?: boolean
+  /** Quiet leading controls (e.g. Open Run / Close) placed on the left of the embedded footer. */
+  footerLeading?: ReactNode
+  /** Optional inline alert shown at the bottom of the embedded body. */
+  alertSlot?: ReactNode
   onDecide: (action: "approve" | "deny", answer: DeliveryDecisionAnswer) => void
 }
 
 export function DeliveryDecisionForm({
   interrupt,
   busy = false,
+  embedded = false,
+  footerLeading,
+  alertSlot,
   onDecide,
 }: DeliveryDecisionFormProps) {
   const t = useTranslations("agentRuns.deliveryDecision")
@@ -68,28 +86,19 @@ export function DeliveryDecisionForm({
   const trimmed = text.trim()
   const textId = `delivery-decision-text-${interrupt.id}`
 
-  return (
-    <form
-      className="flex flex-col gap-3 rounded-md border p-3 text-sm"
-      aria-label={t("regionLabel")}
-      data-testid="delivery-decision-form"
-      data-decision-kind={kind}
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (trimmed) onDecide("deny", { outcome: "revise", text: trimmed })
-      }}
-    >
+  const fields = (
+    <>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="font-medium">{t(`kinds.${kind}.title`)}</p>
           <p className="text-xs text-muted-foreground">{t(`kinds.${kind}.description`)}</p>
         </div>
-        <Badge variant={overdue ? "destructive" : "outline"} className="shrink-0 text-[10px]">
+        <DecisionPill tone={overdue ? "danger" : "warning"} className="shrink-0">
           {overdue ? t("overdue", { when }) : t("due", { when })}
-        </Badge>
+        </DecisionPill>
       </div>
 
-      <p className="whitespace-pre-wrap break-words rounded-md bg-muted/50 p-2">
+      <p className="whitespace-pre-wrap break-words rounded-lg bg-muted/70 p-3 text-sm leading-relaxed">
         {interrupt.title}
       </p>
 
@@ -105,56 +114,93 @@ export function DeliveryDecisionForm({
         />
         <p className="text-xs text-muted-foreground">{t("textHint")}</p>
       </div>
+      {alertSlot}
+    </>
+  )
 
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          size="sm"
-          disabled={busy}
-          onClick={() => onDecide("approve", { outcome: "approve" })}
-        >
-          {t(`kinds.${kind}.approve`)}
-        </Button>
-        <Button type="submit" size="sm" variant="outline" disabled={busy || !trimmed}>
-          {t(`kinds.${kind}.revise`)}
-        </Button>
-        {confirmingReject ? (
-          <>
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              disabled={busy}
-              onClick={() => {
-                setConfirmingReject(false)
-                onDecide("deny", { outcome: "reject" })
-              }}
-            >
-              {t("confirmReject", { action: t(`kinds.${kind}.reject`) })}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => setConfirmingReject(false)}
-            >
-              {t("cancel")}
-            </Button>
-          </>
-        ) : (
+  const actions = (
+    <>
+      {confirmingReject ? (
+        <>
           <Button
             type="button"
             size="sm"
             variant="ghost"
-            className="text-destructive"
             disabled={busy}
-            onClick={() => setConfirmingReject(true)}
+            onClick={() => setConfirmingReject(false)}
           >
-            {t(`kinds.${kind}.reject`)}
+            {t("cancel")}
           </Button>
-        )}
-      </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => {
+              setConfirmingReject(false)
+              onDecide("deny", { outcome: "reject" })
+            }}
+          >
+            {t("confirmReject", { action: t(`kinds.${kind}.reject`) })}
+          </Button>
+        </>
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="text-destructive hover:text-destructive"
+          disabled={busy}
+          onClick={() => setConfirmingReject(true)}
+        >
+          {t(`kinds.${kind}.reject`)}
+        </Button>
+      )}
+      <Button type="submit" size="sm" variant="outline" disabled={busy || !trimmed}>
+        {t(`kinds.${kind}.revise`)}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        disabled={busy}
+        onClick={() => onDecide("approve", { outcome: "approve" })}
+      >
+        {t(`kinds.${kind}.approve`)}
+      </Button>
+    </>
+  )
+
+  if (embedded) {
+    return (
+      <form
+        className="flex min-h-0 flex-1 flex-col text-sm"
+        aria-label={t("regionLabel")}
+        data-testid="delivery-decision-form"
+        data-decision-kind={kind}
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (trimmed) onDecide("deny", { outcome: "revise", text: trimmed })
+        }}
+      >
+        <DecisionDialogBody>{fields}</DecisionDialogBody>
+        <DecisionDialogFooter leading={footerLeading}>{actions}</DecisionDialogFooter>
+      </form>
+    )
+  }
+
+  return (
+    <form
+      className={cn("flex flex-col gap-3 rounded-xl bg-card p-3.5 text-sm shadow-(--card-shadow)")}
+      aria-label={t("regionLabel")}
+      data-testid="delivery-decision-form"
+      data-decision-kind={kind}
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (trimmed) onDecide("deny", { outcome: "revise", text: trimmed })
+      }}
+    >
+      {fields}
+      <div className="flex flex-wrap justify-end gap-2">{actions}</div>
     </form>
   )
 }

@@ -951,7 +951,7 @@ interface ArtifactActions {
       changeDescription?: string
       /** Exact document content sent to the model so concurrent edits during flight mark the proposal stale (W02). */
       baselineContent?: string
-      /** Originating suggestion id when staged from SuggestionsPanel (A08). */
+      /** Originating suggestion id when staged from SuggestionsPanel. */
       sourceSuggestionId?: string
     }
   ) => CanvasPendingReview | null
@@ -1981,7 +1981,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           const currentDoc = state.canvasDocuments[documentId]
           let canvasDocuments = state.canvasDocuments
           // If replacing an earlier unapplied review, mark its pending history
-          // entry invalidated so stale runs never remain stuck in pending-review (A08).
+          // entry invalidated so stale runs never remain stuck in pending-review.
           if (previous && currentDoc?.aiWorkbench) {
             const actionHistory = currentDoc.aiWorkbench.actionHistory.map((entry) =>
               (entry.reviewId === previous.id || entry.requestId === previous.requestId) &&
@@ -2015,7 +2015,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       applyCanvasReview: (documentId, changeDescription) => {
         // Flush pending local/collaborative edits BEFORE evaluating staleness
         // so concurrent Yjs edits inside the 400ms projection window are never
-        // overwritten by a stale proposal (A09).
+        // overwritten by a stale proposal.
         flushPendingCanvasEdits(documentId)
         const state = get()
         const review = state.pendingReviews[documentId]

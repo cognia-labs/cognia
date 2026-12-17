@@ -1,5 +1,5 @@
 /**
- * Portable backup/restore of uploaded wallpaper binary bytes (A11), behind the
+ * Portable backup/restore of uploaded wallpaper binary bytes, behind the
  * `wallpaper-assets-backup` port (`types/modules/ports/wallpaper-assets-backup.ts`)
  * the kernel's backup writer and restorer ask through.
  *

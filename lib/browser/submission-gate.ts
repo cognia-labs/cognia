@@ -1,6 +1,5 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 /**
- * The browser submission gate (ADR-0239 phase 2b): every engine the host
+ * The browser submission gate (ADR-0239): every engine the host
  * hands an agent goes through here, so what its actions send to a site is
  * planned by the outbound policy (`lib/policy/action-review/plan-browser.ts`).
  *
@@ -32,6 +31,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * this gate answers a held submission.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { BrowserEngine } from "@/lib/browser/agent-engine"
 import { assertPersonalSink, isPersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 import {

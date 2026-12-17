@@ -1,6 +1,6 @@
 /**
  * Personal Lark access for built-in skills, the adapter's user-token HTTP path
- * and the lark-cli bridge (ADR-0243 phase 4): a call uses the authorization of
+ * and the lark-cli bridge (ADR-0243): a call uses the authorization of
  * the person the run acts as, admitted by the kernel's single admission point.
  */
 import {

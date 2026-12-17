@@ -1,6 +1,6 @@
 "use client"
 
-/** The devices console's notice that new devices wait for a sync approval (ADR-0215 phase 2). */
+/** The devices console's notice that new devices wait for a sync approval (ADR-0215). */
 
 import { useTranslations } from "next-intl"
 

@@ -7,15 +7,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { DeleteConfirmDialog } from "./delete-confirm-dialog"
 
-const mockButtonVariants = jest.fn((options?: { variant?: string; className?: string }) =>
-  `variant-${options?.variant ?? "default"} ${options?.className ?? ""}`.trim()
-)
-
-jest.mock("@/components/ui/button", () => ({
-  buttonVariants: (options?: { variant?: string; className?: string }) =>
-    mockButtonVariants(options),
-}))
-
 jest.mock("@/components/ui/alert-dialog", () => {
   const ReactImpl = jest.requireActual<typeof import("react")>("react")
   const AlertDialogContext = ReactImpl.createContext<{ onOpenChange?: (open: boolean) => void }>({})
@@ -66,15 +57,23 @@ jest.mock("@/components/ui/alert-dialog", () => {
     AlertDialogAction: ({
       children,
       className,
+      variant,
       onClick,
       disabled,
     }: {
       children: React.ReactNode
       className?: string
+      variant?: string
       onClick?: React.MouseEventHandler<HTMLButtonElement>
       disabled?: boolean
     }) => (
-      <button type="button" className={className} onClick={onClick} disabled={disabled}>
+      <button
+        type="button"
+        className={className}
+        data-variant={variant}
+        onClick={onClick}
+        disabled={disabled}
+      >
         {children}
       </button>
     ),
@@ -182,15 +181,10 @@ describe("DeleteConfirmDialog", () => {
     expect(screen.getByText("customDeleteDescription")).toBeInTheDocument()
   })
 
-  it("uses destructive button variant class for confirm action", () => {
+  it("uses destructive button variant for confirm action", () => {
     renderDialog()
 
     const deleteButton = screen.getByRole("button", { name: "Delete" })
-    expect(mockButtonVariants).toHaveBeenCalledWith(
-      expect.objectContaining({
-        variant: "destructive",
-      })
-    )
-    expect(deleteButton.className).toContain("variant-destructive")
+    expect(deleteButton).toHaveAttribute("data-variant", "destructive")
   })
 })

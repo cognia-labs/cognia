@@ -438,4 +438,15 @@ describe("CloudSignInScreen", () => {
     // Offline is not the way out: they are signed in with an org to go to.
     expect(screen.queryByTestId("cloud-sign-in-offline")).not.toBeInTheDocument()
   })
+
+  it("keeps horizontal padding on the inner section so safe-area-px cannot collapse it to zero", () => {
+    render(
+      <CloudSignInScreen view={{ kind: "checking" }} error={null} busy={false} {...handlers()} />
+    )
+    const main = screen.getByTestId("cloud-sign-in")
+    expect(main).toHaveClass("safe-area-px", "safe-area-py")
+    expect(main).not.toHaveClass("px-4")
+    expect(main).toHaveAttribute("data-bg-target", "global")
+    expect(main.querySelector("section")).toHaveClass("px-4", "py-6")
+  })
 })

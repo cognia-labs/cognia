@@ -37,6 +37,12 @@ jest.mock("@/lib/runtime/runtime-target-context", () => ({
   LOCAL_HOST_TARGET_ID: "local-host",
 }))
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+// Model a client built with the contract running against an older desktop.
+// Its runtime refusal still has to leave a removable installation record.
+jest.mock("@/lib/tauri/command-descriptors", () => ({
+  ...jest.requireActual("@/lib/tauri/command-descriptors"),
+  isLocalOnlyCommand: () => true,
+}))
 jest.mock("@tauri-apps/api/core", () => ({
   ...jest.requireActual("@tauri-apps/api/core"),
   invoke: jest.fn(),

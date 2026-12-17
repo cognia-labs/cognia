@@ -1,3 +1,10 @@
+/**
+ * Single-use Web Worker entry point for local audio transcoding.
+ *
+ * Accepts one `AudioTranscodeRequest`, runs `transcodeAudioBytes`, and posts
+ * back either the transferred result buffer or a structured error payload.
+ */
+
 import {
   transcodeAudioBytes,
   AudioTranscodeError,
@@ -5,12 +12,14 @@ import {
   type TranscodedAudio,
 } from "./transcode-core"
 
+/** Message payload posted back from the audio transcoding Worker. */
 export type AudioWorkerResponse =
   { result: TranscodedAudio } | { error: { code: AudioTranscodeError["code"]; message: string } }
 interface WorkerScope {
   onmessage: ((event: MessageEvent<AudioTranscodeRequest>) => void) | null
   postMessage(message: AudioWorkerResponse, transfer?: Transferable[]): void
 }
+/** Bind a single-request message handler onto a Worker global scope. */
 export function installAudioWorker(scope: WorkerScope): void {
   let started = false
   scope.onmessage = async (event) => {

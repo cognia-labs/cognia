@@ -176,7 +176,7 @@ export function hasRendererBackgroundRun(runId: string): boolean {
   return registry.has(runId)
 }
 
-/** Non-consuming metadata peek for execution-tree ownership checks (F01/F02). */
+/** Non-consuming metadata peek for execution-tree ownership checks. */
 export function getRendererBackgroundRunMeta(runId: string): BackgroundTaskStartMeta | undefined {
   return registry.peekMeta(runId)
 }

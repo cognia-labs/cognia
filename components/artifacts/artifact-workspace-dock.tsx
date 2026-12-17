@@ -34,7 +34,9 @@ import type { PanelImperativeHandle } from "react-resizable-panels"
 import { FocusScope } from "radix-ui/internal"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { onBrowserUrlReveal } from "@/lib/browser/open-url-request"
+import { registerConversationFocusHandler } from "@/lib/chat/conversation-focus"
 import { subscribeDockDocumentLifecycle } from "@/lib/artifacts/dock-documents"
+import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import { runShellViewTransition } from "@/lib/ui/shell-view-transition"
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import {
@@ -233,13 +235,10 @@ const CAP_EPSILON_PERCENT = 0.5
  * Raise the dock when something new wants attention inside it — a freshly
  * active artifact, or an AI revision proposal that just arrived.
  *
- * Mounted on the shared layer so the desktop dock and the mobile Sheet obey the
- * same rule. It used to live in the desktop branch alone while the Sheet was
- * force-opened straight from `artifact-store`, which cannot see `userDismissed`
- * — so the two platforms disagreed: the desktop honoured a dismissal and the
- * phone re-threw a full-height modal over the conversation regardless.
- * `notifyNewArtifact` is the one place that decides, and when the user has
- * dismissed the dock it only flags the toggle unread.
+ * Mounted on the shared layer so both the desktop dock and the mobile Sheet
+ * route through `notifyNewArtifact` and respect `userDismissed` uniformly:
+ * when the user has dismissed the dock, new arrivals only flag the toggle
+ * unread instead of reopening the surface over the conversation.
  */
 function useDockAttentionSignal({
   raiseOnConversationChange,
@@ -363,26 +362,24 @@ export const DOCK_BODY_PARK_MS = 5 * 60_000
  * - `warming` — opening from `gone`: the body pre-renders behind
  *   `<Activity mode="hidden">` while the dock slides open, then reveals.
  *
- * Why `concealed` and not `<Activity mode="hidden">`, which the collapsed body
- * used to be parked behind: hiding an Activity runs every effect's cleanup and
- * revealing it runs them all again — so each re-open of the Workspace re-ran
- * its git loads (twice), restarted the native recursive file watcher, re-walked
- * the TypeScript project for Monaco, reset the file tree to its root and
- * re-claimed the Pro IDE pane, all inside the frames of the open animation.
- * That was the lag on every expand. Only the browser's webview lease ever
- * needed tearing down, and the workbench now does that for its panel alone.
+ * Why `concealed` instead of `<Activity mode="hidden">` for a collapsed body:
+ * hiding an Activity runs every effect's cleanup and revealing it re-runs
+ * them all — which would redo git loads, restart the native recursive file
+ * watcher, re-walk the TypeScript project for Monaco, reset the file tree to
+ * its root, and re-claim the Pro IDE pane during the open animation. Keeping
+ * effects live while tearing down only the browser's exclusive webview lease
+ * avoids that expand lag.
  *
  * The first collapse delay is not cosmetic. `animateDockResize` captures the
  * open and collapsed layouts as compositor snapshots; concealing the body on
  * the same frame would capture an empty panel instead of letting it move
  * cleanly into the edge.
  *
- * `warming` is the cold path's answer to the same lag. A body that has to be
- * built from nothing (first open, or past the park window) used to mount in
- * the commit that started the open animation, so the slide waited for the
- * whole workbench to render. Behind a hidden Activity React renders it at
- * background priority without blocking, and its effects only start once the
- * dock has finished opening.
+ * `warming` handles the cold path (first open or past the park window):
+ * mounting inside the commit that starts the open animation would block the
+ * slide on the full workbench render. Behind a hidden Activity, React renders
+ * the body at background priority without blocking, and its effects only
+ * start once the dock has finished opening.
  *
  * A dock that mounts already collapsed starts `gone`: app launch must not build
  * a body nobody has asked to see.
@@ -544,6 +541,22 @@ function ArtifactWorkspaceDockShell({
 }) {
   const workbenchInstanceId = useContextWorkbenchInstanceId(ARTIFACT_DOCK_WORKBENCH_HOST_KEY)
   const activeSessionId = useChatStore((s) => s.activeSessionId)
+  // Register this mounted dock shell as the active ConversationFocus receiver
+  // (desktop dock & mobile drawer alike). Embedded chats without a dock read
+  // `useCanInspectConversationFocus() === false` and fall back inline.
+  useEffect(
+    () =>
+      registerConversationFocusHandler((sessionId, focus) => {
+        if (focus.kind === "session-usage") {
+          revealSessionPanel(sessionId, "session-usage", "wide")
+          return
+        }
+        // `inspectConversationFocus` already recorded the one-shot target for
+        // `RunContextPanel` on `lib/chat/conversation-focus.ts`.
+        revealSessionPanel(sessionId, "run-context", "wide")
+      }),
+    []
+  )
   // ⌘T (ADR-0214, D7) — here rather than on the strip, which only exists while
   // the dock is open; a shut dock opens on the New Tab page.
   useAppShortcut(
@@ -874,11 +887,10 @@ function ArtifactWorkspaceDockShell({
           latestDockPercentRef.current = dock
           if (dockCollapsed) return
           // `react-resizable-panels` collapses a `collapsible` panel on its own
-          // once a drag goes below `minSize`. Nothing used to tell the store, so
-          // the dock sat visually shut while `dockCollapsed` stayed false — and
-          // the next ⌘J (or header toggle, or Views menu) spent itself calling
-          // `collapse()` on an already-collapsed panel and appeared dead.
-          // Mirroring it here is what keeps those five entry points honest.
+          // once a drag goes below `minSize`. Mirror that collapse into the
+          // store so `dockCollapsed` stays in sync and toggle entry points
+          // (⌘J, header toggle, Views menu) expand instead of calling
+          // `collapse()` on an already-collapsed panel.
           //
           // Asked of the panel rather than inferred from the percentage: the
           // panel is the authority on its own collapsed state, and a percentage

@@ -136,7 +136,7 @@ export async function readHostBotCatalog() {
 
 /**
  * The mutation without its approval token. `bot_installation_mutate` is
- * `approval: interactive` (ADR-0224 A6), so a paired device sends an
+ * `approval: interactive` (ADR-0224), so a paired device sends an
  * `adminLease` the RPC layer has already checked and forwards untouched; the
  * mutation schema is closed and would refuse it as an unknown key.
  */

@@ -1,13 +1,13 @@
 "use client"
 
 /**
- * Settings → Account → Sync devices (ADR-0215 phase 2), shown to a profile
+ * Settings → Account → Sync devices (ADR-0215), shown to a profile
  * signed in to the official account when this build has the feature.
  *
  * It reads the poller's view of the space and offers what this device can do
  * from where it stands: set up the first device, join by approval or with the
  * sync recovery key, or see its data sync and manage the device list. A
- * "Preview" badge says the feature is in preview (ADR-0215 phase 3a).
+ * "Preview" badge says the feature is in preview (ADR-0215).
  */
 
 import { useCallback, useState } from "react"

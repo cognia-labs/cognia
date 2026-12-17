@@ -220,7 +220,7 @@ export interface ResolveVendorRootsDeps {
   /**
    * Resolve roots from THIS local desktop machine (`localTransport`) instead of
    * the routed execution host. Required for local desktop history scanners so
-   * pairing with a remote Host never hands remote paths to local `session_import_fs` (A18).
+   * pairing with a remote Host never hands remote paths to local `session_import_fs`.
    */
   local?: boolean
 }
@@ -250,7 +250,7 @@ async function resolveUncached(deps: ResolveVendorRootsDeps): Promise<VendorRoot
 /**
  * Resolve (and cache per runtime scope) the vendor roots. A failed resolution
  * is NOT cached so a later call can retry, and switching between local desktop
- * and a paired Host never serves another target's roots (A18).
+ * and a paired Host never serves another target's roots.
  */
 export async function resolveVendorRoots(deps: ResolveVendorRootsDeps = {}): Promise<VendorRoots> {
   // Explicit deps mean "don't touch (or poison) the shared cache".

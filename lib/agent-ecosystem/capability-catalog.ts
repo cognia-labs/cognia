@@ -58,7 +58,7 @@ export interface CapabilityManifestFile {
   hookToolKinds?: HookToolKindFacts
   /**
    * The pinned version of the SDK each of Cognia's runtimes runs hooks on
-   * (`sidecar/package.json`), so what Settings names is the build's (F08).
+   * (`sidecar/package.json`), so what Settings names is the build's.
    */
   hookRuntimeVersions?: Record<string, string>
   [section: string]: unknown

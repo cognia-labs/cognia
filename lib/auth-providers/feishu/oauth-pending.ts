@@ -9,7 +9,7 @@
  *
  * Both halves run **in the brain** (ADR-0059 host parity): on the desktop the
  * brain is the WebView, on a self-hosted install it is the `cognia-agent serve`
- * process. That is why this is no longer `localStorage` — the headless brain's
+ * process. That is why this is no longer `localStorage` — the headless Node backend's
  * Web Storage is an in-memory shim (`lib/headless/node-indexeddb.ts`, "the
  * brain's durable state is Dexie"), and the browser that opened the settings
  * dialog is a different process entirely, so a verifier written there was
@@ -21,7 +21,7 @@
  * durable and encrypted on both hosts, and it needs no schema version.
  *
  * Keyed by the sign-in's own `state` (`larkPendingCredential`), so several
- * people can authorize one adapter at once (ADR-0243 phase 4), with a
+ * people can authorize one adapter at once (ADR-0243), with a
  * 10-minute TTL and a clear-on-use contract so a completed or abandoned
  * authorization leaves no replayable residue. The Host checks the same record
  * when it publishes the tokens (`lark_user_auth` in `keyring.rs`): one issued

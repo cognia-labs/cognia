@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Remote browser preview component (`RemoteBrowserPreview`) and session
+ * recorder (`EngineRecorder`).
+ *
+ * Displays live remote browser frames with interactive input forwarding,
+ * clipboard paste, screenshot capture, downloads, and recording controls.
+ */
 import {
   CameraIcon,
   ClipboardPasteIcon,

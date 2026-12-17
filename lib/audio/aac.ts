@@ -363,6 +363,7 @@ function validateConfig(bytes: Uint8Array) {
   }
 }
 
+/** Validate and decode an ADTS or MP4/M4A AAC audio stream into bounded PCM chunks via `collect`. */
 export async function decodeAacAudio(
   bytes: Uint8Array,
   mime: string,

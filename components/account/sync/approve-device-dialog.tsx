@@ -10,18 +10,20 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { KeyRoundIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionPill,
+} from "@/components/shared/decision-dialog-shell"
 import { Spinner } from "@/components/ui/spinner"
+import { cn } from "@/lib/utils"
 import {
   beginApproval,
   confirmApproval,
@@ -151,49 +153,74 @@ function ApprovalFlow({ requestId }: { requestId: string }) {
   const minutes = request ? Math.max(0, Math.ceil((request.expiresAt - now) / 60_000)) : 0
 
   return (
-    <DialogContent className="sm:max-w-md" data-testid="approve-device-dialog" data-phase={phase}>
-      <DialogHeader>
-        <DialogTitle>{t("approve.title")}</DialogTitle>
+    <DialogContent
+      className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+      {...(!request ? { "aria-describedby": undefined } : {})}
+      data-testid="approve-device-dialog"
+      data-phase={phase}
+    >
+      <DecisionDialogHeader
+        tone="info"
+        icon={<KeyRoundIcon />}
+        badge={
+          request && device && phase !== "ended" ? (
+            <DecisionPill>{t("approve.expiresIn", { minutes })}</DecisionPill>
+          ) : null
+        }
+      >
+        <DialogTitle className="text-[15px] leading-snug font-semibold">
+          {t("approve.title")}
+        </DialogTitle>
         {request ? (
-          <DialogDescription>{t("approve.description", { name, platform })}</DialogDescription>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
+            {t("approve.description", { name, platform })}
+          </DialogDescription>
         ) : null}
-      </DialogHeader>
+      </DecisionDialogHeader>
 
-      {!request || !device ? (
-        <p className="text-sm" data-testid="approve-device-not-found">
-          {t("approve.notFound")}
-        </p>
-      ) : phase === "ended" ? (
-        <p className="text-sm" role="status" data-testid="approve-device-ended">
-          {ended}
-        </p>
-      ) : phase === "waiting" ? (
-        <p className="flex items-center gap-2 text-sm" role="status">
-          <Spinner className="size-3" />
-          {t("approve.waitingReveal")}
-        </p>
-      ) : phase === "code" ? (
-        <div className="flex flex-col gap-2">
-          <p className="text-xs text-muted-foreground">{t("approve.codePrompt")}</p>
-          <p
-            className="font-mono text-3xl font-semibold tracking-[0.2em]"
-            data-testid="approve-device-code"
-          >
-            {code}
-          </p>
-        </div>
-      ) : null}
+      {(!request || !device || phase !== "review") && (
+        <DecisionDialogBody>
+          {!request || !device ? (
+            <p className="text-sm text-muted-foreground" data-testid="approve-device-not-found">
+              {t("approve.notFound")}
+            </p>
+          ) : phase === "ended" ? (
+            <p
+              className="text-sm text-muted-foreground"
+              role="status"
+              data-testid="approve-device-ended"
+            >
+              {ended}
+            </p>
+          ) : phase === "waiting" ? (
+            <div
+              className="flex items-center gap-2.5 rounded-lg bg-muted/70 px-3.5 py-3 text-sm"
+              role="status"
+            >
+              <Spinner className="size-3.5" />
+              <span>{t("approve.waitingReveal")}</span>
+            </div>
+          ) : phase === "code" ? (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">{t("approve.codePrompt")}</p>
+              <p
+                className="rounded-xl bg-muted/80 px-4 py-4 text-center font-mono text-3xl font-bold tracking-[0.24em]"
+                data-testid="approve-device-code"
+              >
+                {code}
+              </p>
+            </div>
+          ) : null}
+        </DecisionDialogBody>
+      )}
 
-      {request && device && phase !== "ended" ? (
-        <p className="text-[11px] text-muted-foreground">{t("approve.expiresIn", { minutes })}</p>
-      ) : null}
-
-      <DialogFooter>
+      <DecisionDialogFooter>
         {request && device && phase === "review" ? (
           <>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
+              className="text-destructive hover:text-destructive"
               disabled={busy}
               onClick={() => void deny("denied")}
               data-testid="approve-device-deny"
@@ -213,7 +240,8 @@ function ApprovalFlow({ requestId }: { requestId: string }) {
           <>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
+              className="text-destructive hover:text-destructive"
               disabled={busy}
               onClick={() => void deny("mismatch")}
               data-testid="approve-device-mismatch"
@@ -239,7 +267,7 @@ function ApprovalFlow({ requestId }: { requestId: string }) {
             {t("approve.close")}
           </Button>
         )}
-      </DialogFooter>
+      </DecisionDialogFooter>
     </DialogContent>
   )
 }

@@ -20,17 +20,22 @@ jest.mock("@/lib/artifacts/agent-tools", () => ({
 }))
 
 const renderArtifactExport = jest.fn()
-jest.mock("@/lib/artifacts/export", () => ({
-  renderArtifactExport: (...args: unknown[]) => renderArtifactExport(...args),
-}))
+const loadRenderer = jest.fn(() => ({ renderArtifactExport }))
+jest.doMock("@/lib/artifacts/export", loadRenderer)
 
 let exportFormats: string[] = ["raw", "png", "pdf"]
 jest.mock("@/components/artifacts/runtime-adapters", () => ({
   getArtifactExportFormats: () => exportFormats,
 }))
 
-import "./workflow-nodes"
 import { getExecutor } from "@/lib/workflow/nodes/registry"
+
+jest.requireActual("./workflow-nodes")
+const loadsAtRegistration = loadRenderer.mock.calls.length
+
+it("registers artifact workflows without loading the export renderer", () => {
+  expect(loadsAtRegistration).toBe(0)
+})
 
 function run(kind: string, params: Record<string, unknown>, projectId?: string) {
   const registered = getExecutor(kind as never, 1)

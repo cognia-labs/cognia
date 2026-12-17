@@ -169,7 +169,7 @@ export function useBotLifecycleActions(): BotLifecycleActions {
         toast.error(t(`write.missing.${error.what}`))
         return
       }
-      // The host wants a person to approve this device first (ADR-0224 A6):
+      // The host wants a person to approve this device first (ADR-0224):
       // not a failure, and the code is what they approve.
       if (error instanceof HostConsentRequiredError) {
         toast.info(t("lifecycle.awaitingApproval", { code: error.consentCode ?? "—" }))

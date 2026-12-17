@@ -40,7 +40,7 @@ export interface LedgerFilesScope {
   taskIds: string[]
   /** Only these runs' resources; absent lists every run of the tasks. */
   runIds?: string[]
-  /** Originating Host for historical runs (F07). */
+  /** Originating Host for historical runs. */
   origin?: TaskWorkspaceOrigin
 }
 

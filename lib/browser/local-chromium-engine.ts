@@ -198,7 +198,7 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
     emitAgentActivity(`navigate ${url}`)
     return this.op("browser.navigate", { url })
   }
-  /** ADR-0239 phase 2b: see {@link SubmissionGuardedEngine}. */
+  /** ADR-0239: see {@link SubmissionGuardedEngine}. */
   configureSubmissionGuard(mode: BrowserSubmissionGuardMode): Promise<{ mode: string }> {
     return this.op("browser.submission.configure", { mode })
   }

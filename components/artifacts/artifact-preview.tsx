@@ -117,6 +117,34 @@ export interface ArtifactPreviewProps {
   storageSeed?: readonly StorageEntry[]
 }
 
+function PreviewErrorFallback({
+  errorMessage,
+  error,
+  onRetry,
+}: {
+  errorMessage?: string
+  error: Error | null
+  onRetry: () => void
+}) {
+  const t = useTranslations("artifactPreview")
+  return (
+    <Alert variant="destructive" className="m-4" role="alert" aria-live="assertive">
+      <AlertCircle className="h-4 w-4" aria-hidden="true" />
+      <AlertDescription>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="font-medium">{errorMessage || t("previewFailed")}</p>
+            {error?.message && <p className="mt-1 text-xs opacity-80">{error.message}</p>}
+          </div>
+          <Button size="sm" variant="ghost" onClick={onRetry} aria-label={t("reloadPreview")}>
+            <RefreshCw className="h-4 w-4" />
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
+  )
+}
+
 /**
  * Error boundary for artifact preview components
  */
@@ -131,6 +159,9 @@ class PreviewErrorBoundary extends Component<PreviewErrorBoundaryProps, PreviewE
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
+    loggers.ui.error("artifact preview boundary caught", error, {
+      componentStack: errorInfo.componentStack ?? undefined,
+    })
     this.props.onError?.(error, errorInfo)
   }
 
@@ -144,30 +175,11 @@ class PreviewErrorBoundary extends Component<PreviewErrorBoundaryProps, PreviewE
         return this.props.fallback
       }
       return (
-        <Alert variant="destructive" className="m-4" role="alert" aria-live="assertive">
-          <AlertCircle className="h-4 w-4" aria-hidden="true" />
-          <AlertDescription>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="font-medium">
-                  {this.props.errorMessage || "Preview failed to render"}
-                </p>
-                {this.state.error?.message && (
-                  <p className="text-xs mt-1 opacity-80">{this.state.error.message}</p>
-                )}
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={this.handleRetry}
-                // i18n-exempt: class error boundary cannot use hooks; pre-existing aria label
-                aria-label="Retry preview"
-              >
-                <RefreshCw className="h-4 w-4" />
-              </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
+        <PreviewErrorFallback
+          errorMessage={this.props.errorMessage}
+          error={this.state.error}
+          onRetry={this.handleRetry}
+        />
       )
     }
     return this.props.children
@@ -181,10 +193,11 @@ class PreviewErrorBoundary extends Component<PreviewErrorBoundaryProps, PreviewE
  */
 
 function PreviewLoading({ message }: { message?: string }) {
+  const t = useTranslations("artifactPreview")
   return (
     <div className="flex flex-col items-center justify-center h-full gap-2 text-muted-foreground">
       <Loader2 className="h-6 w-6 animate-spin" />
-      <p className="text-sm">{message || "Loading preview..."}</p>
+      <p className="text-sm">{message || t("loadingPreview")}</p>
     </div>
   )
 }

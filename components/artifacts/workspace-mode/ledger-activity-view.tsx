@@ -73,7 +73,7 @@ export function LedgerActivityView({
   runIds: string[]
   layout: "desktop" | "mobile"
   revision?: number
-  /** Originating Host for historical runs (F07). */
+  /** Originating Host for historical runs. */
   origin?: TaskWorkspaceOrigin
 }) {
   const t = useTranslations("artifacts.workspace.taskResources")
@@ -166,7 +166,7 @@ export function LedgerActivityView({
 
   const loadMore = useCallback(async () => {
     if (!runs) return
-    // A12: tag pagination requests with the active key and generation so a
+    // Tag pagination requests with the active key and generation so a
     // slow page from an earlier run can never overwrite a newly selected run.
     const requestKey = key
     const generation = ++loadMoreGenRef.current

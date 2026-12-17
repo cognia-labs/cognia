@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The merge-or-replace choice (ADR-0215 phase 3a, protocol §5.4), opened by
+ * The merge-or-replace choice (ADR-0215, protocol §5.4), opened by
  * the data engine when this device and the account both hold data, or when
  * this database last synced with another account's space.
  *

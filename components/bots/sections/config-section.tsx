@@ -21,7 +21,7 @@
  * uses, so what the form opens with is what a run would receive. Deriving
  * defaults here instead would give the form and the runtime two answers.
  *
- * The unattended permission profile (ADR-0224 A7) rides the same
+ * The unattended permission profile (ADR-0224) rides the same
  * `policyGrant` as the two authority switches: one installation layer, saved
  * together, so changing one never drops the other. A level wider than another
  * layer allows is refused by the fold, and the policy section says so.

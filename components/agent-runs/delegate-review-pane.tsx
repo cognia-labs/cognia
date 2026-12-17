@@ -2,12 +2,12 @@
 
 /**
  * The delegate review of one run, inside the cockpit's detail pane
- * (ADR-0188 B4, D21, WP-D5).
+ * (ADR-0188, WP-D5).
  *
  * A delegate run is the one Router + Fusion mode that proposes to change a
  * person's files, so its surface is built around the two things that make that
  * safe: the evidence (an acceptance report a runtime produced, in a sandbox it
- * names) and the decision (an approval bound to a digest, API-08).
+ * names) and the decision (an approval bound to a digest).
  *
  * Four rules are visible here:
  *
@@ -21,11 +21,11 @@
  *   request must not be settled by an answer that names something else;
  * - "Apply to workspace" is the approve verb of a `workspace_apply` request,
  *   not a write of its own. The write is a compare-and-swap inside the run
- *   (DEL-04), so a pane that wrote files itself would bypass the conflict
+ *  , so a pane that wrote files itself would bypass the conflict
  *   check and the run's journal;
  * - nothing about Router + Fusion is imported until the master switch is on:
  *   the record read is a dynamic import behind it, so a device with the switch
- *   off renders exactly what it rendered before (D36/D37).
+ *   off renders exactly what it rendered before.
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -164,7 +164,7 @@ export function DelegateReviewPane({
   if (!review) return null
 
   const pending = review.pendingApproval
-  // API-08: the interrupt's id IS the approval's id. A view that has drifted
+  // The interrupt's id IS the approval's id. A view that has drifted
   // offers nothing rather than settling the wrong request.
   const decidable =
     pending !== null &&

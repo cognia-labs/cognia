@@ -7,7 +7,7 @@
  * - the desktop app, which asks its server over Tauri IPC — always its own,
  *   even while the window is driving a remote Host, because the browser it
  *   pairs with is the one on this machine;
- * - the headless brain (`cognia-agent serve` beside `cognia-server`), which
+ * - the headless Node backend (`cognia-agent serve` beside `cognia-server`), which
  *   asks over its own server's service plane — the transport the serve boot
  *   installs (`rpc/service_plane.rs` answers these three for it alone).
  *

@@ -9,7 +9,7 @@
  * `mutateBotInstallationOnHost`, so each hook fires exactly once, never once
  * per peer.
  *
- * Semantics (Q3): the first three veto — a throw aborts the mutation before
+ * Semantics: the first three veto — a throw aborts the mutation before
  * its write. `onUninstall` can never veto; the installation is going away
  * regardless and a failing hook must not strand it, so its failure is only
  * logged.

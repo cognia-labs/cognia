@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Embedded browser preview pane coordinating local Chromium, native webview,
+ * and remote browser backends alongside navigation controls, find-in-page,
+ * devtools panels, element selection, autofill prompts, and session recording.
+ */
+
 import { useLiveQuery } from "dexie-react-hooks"
 import {
   CameraIcon,

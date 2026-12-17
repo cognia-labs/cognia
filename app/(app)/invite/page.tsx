@@ -42,7 +42,7 @@ function InviteLanding() {
   const router = useRouter()
   const params = useSearchParams()
   const [state, setState] = useState<"pending" | "kept" | "invalid">("pending")
-  // The token handed on to the installed app (F41), shown only in a browser:
+  // The token handed on to the installed app, shown only in a browser:
   // inside the app this page IS the app. Unknown (and hidden) until mounted,
   // so the static export's HTML never offers it.
   const [appLink, setAppLink] = useState<string | null>(null)

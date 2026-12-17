@@ -11,6 +11,7 @@ import { invoke, type InvokeArgs } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { isTauri } from "@/lib/platform/detect"
 import { isUnregisteredCommandError } from "@/lib/tauri/command-error"
+import { artifactAppEntryCommands, hasArtifactAppEntryCommands } from "./flag"
 
 export interface CreateEntryInput {
   installId: string
@@ -90,7 +91,8 @@ async function invokeCleanup<T>(command: string, args: InvokeArgs, absent: T): P
 
 export const desktopArtifactAppNative: ArtifactAppNative = {
   async createEntry(input) {
-    await invoke("artifact_app_entry_create", {
+    if (!hasArtifactAppEntryCommands()) throw new Error("artifact_app_unavailable")
+    await invoke(artifactAppEntryCommands.create, {
       request: {
         installId: input.installId,
         displayName: input.displayName,
@@ -101,16 +103,20 @@ export const desktopArtifactAppNative: ArtifactAppNative = {
   },
   async removeEntry(installId, operationGeneration) {
     await invokeCleanup<void>(
-      "artifact_app_entry_remove",
+      artifactAppEntryCommands.remove,
       { request: { installId, operationGeneration } },
       undefined
     )
   },
   entryStatus(installId) {
-    return invokeCleanup<EntryStatus>("artifact_app_entry_status", { installId }, { ...NO_ENTRY })
+    return invokeCleanup<EntryStatus>(
+      artifactAppEntryCommands.status,
+      { installId },
+      { ...NO_ENTRY }
+    )
   },
   async closeWindow(installId) {
-    await invokeCleanup<void>("artifact_app_window_close", { installId }, undefined)
+    await invokeCleanup<void>(artifactAppEntryCommands.close, { installId }, undefined)
   },
 }
 

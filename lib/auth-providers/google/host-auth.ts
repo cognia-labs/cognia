@@ -1,4 +1,4 @@
-/** Google Rust lineages adapted to Host connections (ADR-0246 P6a). */
+/** Google Rust lineages adapted to Host connections (ADR-0246). */
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import {
   getAuthConnection,

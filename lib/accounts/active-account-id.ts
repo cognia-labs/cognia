@@ -51,7 +51,7 @@ export function getActiveAccountId(): string {
 
 /**
  * In-process broadcast for active account / cloud identity / org scope changes
- * (A01). Owned by the kernel `account` layer so kernel auth/profile transitions
+ *. Owned by the kernel `account` layer so kernel auth/profile transitions
  * publish without depending upward on `collab`, while `lib/collab/scope-events`
  * subscribes to and re-exports the same channel.
  */

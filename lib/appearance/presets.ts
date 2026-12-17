@@ -64,7 +64,7 @@ export const BUILTIN_GRADIENT_PRESETS: Wallpaper[] = [
     kind: "gradient",
     css: "linear-gradient(135deg, #134e5e 0%, #71b280 100%)",
   }),
-  // ── 二次元 backgrounds ────────────────────────────────────────────────────
+  // ── Anime backgrounds ─────────────────────────────────────────────────────
   // Companions to the anime themes in `lib/themes/built-in-themes.ts`. Each is
   // keyed to one theme's surfaces so "pick Sakura, pick Sakura Sky" reads as
   // one look rather than two decisions; they stand on their own too.

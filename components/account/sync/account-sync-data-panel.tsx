@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Settings → Account → Sync devices → Your data (ADR-0215 phase 3a): what the
+ * Settings → Account → Sync devices → Your data (ADR-0215): what the
  * data engine of this window reports, and what this device syncs.
  *
  * Shown for an enrolled device. With no engine (this window shows a companion

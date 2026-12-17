@@ -381,7 +381,7 @@ export function screenshotToFile(base64Png: string, filename = "preview.png"): S
 }
 
 // ---------------------------------------------------------------------------
-// Agent browser loop (Phase 1) — canonical types shared by both engines so the
+// Agent browser loop — canonical types shared by both engines so the
 // model's tool surface stays engine-agnostic. See ADR-0055.
 // ---------------------------------------------------------------------------
 
@@ -507,7 +507,7 @@ export function redactNetworkHeaders(
   return out
 }
 
-// ── Submission guard (ADR-0239 phase 2b) ──────────────────────────────────
+// ── Submission guard (ADR-0239) ──────────────────────────────────
 
 /**
  * What a Chromium runtime does with what an agent action submits (see

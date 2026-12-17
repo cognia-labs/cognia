@@ -1,10 +1,5 @@
 "use client"
 
-import {
-  useBotLifecycleActions,
-  useBotLifecycleReadiness,
-} from "@/hooks/bots/use-bot-lifecycle-actions"
-
 /**
  * What wakes this Bot up, and which of those are armed.
  *
@@ -24,6 +19,10 @@ import {
  * row makes them look identical.
  */
 
+import {
+  useBotLifecycleActions,
+  useBotLifecycleReadiness,
+} from "@/hooks/bots/use-bot-lifecycle-actions"
 import { useTranslations } from "next-intl"
 
 import { Badge } from "@/components/ui/badge"

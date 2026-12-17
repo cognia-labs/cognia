@@ -14,7 +14,7 @@
  *     which names nobody in advance;
  *   - the `oauth-begin` operator intent (`cognia-agent lark authorize`), which
  *     is how a headless deployment authorizes without a UI;
- *   - a delegated authorization link (ADR-0243 phase 4), issued to exactly
+ *   - a delegated authorization link (ADR-0243), issued to exactly
  *     one requester (`issuedTo`), whom the Host lets publish only their own
  *     authorization.
  *

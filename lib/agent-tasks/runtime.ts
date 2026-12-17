@@ -1,4 +1,6 @@
 import type { CreateScheduledTaskInput, TaskExecution } from "@/types/scheduler"
+import { loggers } from "@cognia/logging"
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import type { AgentTask } from "@/types/agent/agent-task"
 import {
   type AgentTaskMoveOptions,
@@ -165,7 +167,16 @@ async function ensureAgentTaskScheduleInner(
     if (bound === null) {
       // Task became cancelled/completed while createTask was in flight: delete
       // the schedule so no active Scheduler row leaks onto a terminal task.
-      await deps.deleteTask(createdId).catch(() => undefined)
+      await deps.deleteTask(createdId).catch((cleanupErr: unknown) => {
+        loggers.scheduler.warn(
+          "agent-tasks: failed to clean up orphaned schedule after terminal task",
+          {
+            taskId,
+            scheduleId: createdId,
+            error: formatErrorValue(cleanupErr),
+          }
+        )
+      })
       throw new Error("Agent task ended before its schedule was bound")
     }
     if (typeof bound === "string" && bound.length > 0) {
@@ -177,14 +188,26 @@ async function ensureAgentTaskScheduleInner(
         refreshedAfterBind &&
         (refreshedAfterBind.status === "cancelled" || refreshedAfterBind.status === "completed")
       ) {
-        await deps.deleteTask(createdId).catch(() => undefined)
+        await deps.deleteTask(createdId).catch((cleanupErr: unknown) => {
+          loggers.scheduler.warn("agent-tasks: failed to clean up schedule after status race", {
+            taskId,
+            scheduleId: createdId,
+            error: formatErrorValue(cleanupErr),
+          })
+        })
         throw new Error(`Agent task became ${refreshedAfterBind.status} before its schedule bound`)
       }
       winningId = refreshedAfterBind?.scheduledTaskId || createdId
     }
   } catch (error) {
     if (createdFresh) {
-      await deps.deleteTask(createdId).catch(() => undefined)
+      await deps.deleteTask(createdId).catch((cleanupErr: unknown) => {
+        loggers.scheduler.warn("agent-tasks: failed to roll back newly created schedule", {
+          taskId,
+          scheduleId: createdId,
+          error: formatErrorValue(cleanupErr),
+        })
+      })
     }
     throw error
   }
@@ -192,11 +215,23 @@ async function ensureAgentTaskScheduleInner(
   if (createdFresh && winningId !== createdId) {
     // Lost a cross-process bind race against another schedule id: delete our
     // orphan so cancel/pause on the task's bound schedule reaches every run.
-    await deps.deleteTask(createdId).catch(() => undefined)
+    await deps.deleteTask(createdId).catch((cleanupErr: unknown) => {
+      loggers.scheduler.warn("agent-tasks: failed to delete losing race schedule", {
+        taskId,
+        scheduleId: createdId,
+        error: formatErrorValue(cleanupErr),
+      })
+    })
   }
 
   if (refreshedAfterBind?.status === "paused") {
-    await deps.pauseTask(winningId).catch(() => undefined)
+    await deps.pauseTask(winningId).catch((pauseErr: unknown) => {
+      loggers.scheduler.warn("agent-tasks: failed to mirror paused status onto schedule", {
+        taskId,
+        scheduleId: winningId,
+        error: formatErrorValue(pauseErr),
+      })
+    })
   }
 
   return winningId

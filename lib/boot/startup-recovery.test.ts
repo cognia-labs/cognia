@@ -224,7 +224,12 @@ it.each([
   "/pet-popup",
   "/island",
   "/selection-toolbar",
+  "/selection-toolbar/region-picker.html",
   "/tray-panel",
+  "/usage-dock",
+  "/usage-dock.html",
+  "/chat-copilot/",
+  "/chat-copilot.html",
   "/recorder-controller",
   "/prototype/test",
 ])("does not cover the lightweight route %s with workspace recovery", (pathname) => {

@@ -10,6 +10,7 @@ import type { AudioWorkerResponse } from "./transcode-worker"
 export { canTranscodeAudio, normalizeAudioMime, AudioTranscodeError } from "./transcode-core"
 export type { AudioSource, AudioTarget, TranscodedAudio } from "./transcode-core"
 
+/** Minimal Web Worker interface required by `createAudioTranscoder`. */
 export interface AudioWorker {
   onmessage: ((event: MessageEvent<AudioWorkerResponse>) => void) | null
   onerror: ((event: ErrorEvent) => void) | null
@@ -17,6 +18,7 @@ export interface AudioWorker {
   postMessage(request: AudioTranscodeRequest, transfer: Transferable[]): void
   terminate(): void
 }
+/** Create a serialized, deadline-bound audio transcoder backed by disposable Workers. */
 export function createAudioTranscoder(factory: () => AudioWorker, timeoutMs = 30_000) {
   let active = false
   return async (
@@ -99,6 +101,7 @@ export function createAudioTranscoder(factory: () => AudioWorker, timeoutMs = 30
     })
   }
 }
+/** Default browser/webview audio transcoder spawning the module transcode Worker. */
 export const transcodeAudio = createAudioTranscoder(
   () =>
     new Worker(new URL("./transcode-worker.ts", import.meta.url), {

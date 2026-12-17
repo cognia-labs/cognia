@@ -148,7 +148,7 @@ export function resolveBotPolicy(layers: readonly BotPolicyLayer[]): ResolvedBot
       policy[field] = next
     }
 
-    // The unattended permission profile narrows class by class (ADR-0224 A7).
+    // The unattended permission profile narrows class by class (ADR-0224).
     // A layer asking for a level above the one in force is refused for the
     // classes it would loosen; its stricter classes still apply.
     if (incoming.permissionProfile !== undefined) {

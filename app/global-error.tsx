@@ -18,7 +18,7 @@ import { useEffect, useState } from "react"
 import { XIcon } from "lucide-react"
 
 import { ErrorPage } from "@/components/error/error-page"
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
 import "./globals.css"
 
 interface WindowApi {
@@ -64,6 +64,7 @@ function RescueChrome() {
       <button
         type="button"
         onClick={handleClose}
+        // i18n-exempt: renders outside the next-intl provider (see header comment)
         aria-label="Close window"
         data-testid="global-error-close-window"
         className="flex h-8 w-10 items-center justify-center hover:bg-destructive hover:text-destructive-foreground"

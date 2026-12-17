@@ -102,11 +102,15 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
 
   return (
     <main
-      className="flex min-h-dvh items-center justify-center bg-background px-4 text-foreground"
+      className="flex min-h-dvh items-center justify-center bg-background text-foreground safe-area-py safe-area-px"
+      data-bg-target="global"
       data-testid="cloud-sign-in"
       data-view={view.kind}
     >
-      <section className="flex w-full max-w-md flex-col gap-4">
+      {/* Keep `px-4 py-6` on `<section>`, not `<main>`: `.safe-area-px/py`
+          in globals.css override Tailwind padding utilities on the same node,
+          collapsing horizontal padding to 0px in portrait mode. */}
+      <section className="flex w-full max-w-md flex-col gap-4 px-4 py-6">
         {view.kind === "checking" || view.kind === "signing-in" || view.kind === "settling" ? (
           <div className="flex flex-col gap-3">
             <Pending

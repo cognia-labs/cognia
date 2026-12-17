@@ -183,7 +183,7 @@ export function AppDetailDialog({
       toast.success(t("unpublishSuccess"))
     } catch (error) {
       loggers.ui.error("[AppDetailDialog] Failed to unpublish app:", error)
-      toast.error(t("publishFailed"))
+      toast.error(t("unpublishFailed"))
     } finally {
       setPublishing(false)
     }

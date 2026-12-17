@@ -1,3 +1,11 @@
+/**
+ * Artifact preview and apply dispatchers for cross-vendor agent migration.
+ *
+ * Bridges vendor-specific importers for settings, slash commands, sessions,
+ * MCP servers, subagents, skills, and memory into a uniform preview and
+ * application interface.
+ */
+
 import type { NativeSkill } from "@/lib/skills/host-client"
 import type { SessionSummary } from "@/lib/session-import"
 import type { SubagentImportDraft } from "@/lib/agents/subagent-importers"
@@ -10,6 +18,7 @@ import type {
 } from "./types"
 import type { PreviewArtifactOutput } from "./run"
 
+/** Injectable preview handlers for each migratable artifact category. */
 export interface ArtifactPreviewDeps {
   previewSettings: (vendor: MigrationVendor) => Promise<unknown[]>
   previewCommands: (vendor: MigrationVendor) => Promise<{ drafts: unknown[]; warnings: string[] }>
@@ -23,6 +32,7 @@ export interface ArtifactPreviewDeps {
   previewMemory: (vendor: MigrationVendor, cwd?: string) => Promise<unknown[]>
 }
 
+/** Injectable apply handlers for each migratable artifact category. */
 export interface ArtifactApplyDeps {
   applySettings: (
     items: unknown[],
@@ -269,6 +279,7 @@ async function defaultPreviewDeps(): Promise<ArtifactPreviewDeps> {
   }
 }
 
+/** Discover and preview items of a single artifact kind for a source vendor. */
 export async function previewMigrationArtifact(
   vendor: MigrationVendor,
   artifact: MigrationArtifact,
@@ -407,6 +418,7 @@ async function defaultApplyDeps(): Promise<ArtifactApplyDeps> {
   }
 }
 
+/** Apply a previewed artifact cell according to the migration plan and strategy. */
 export async function applyMigrationArtifact(
   vendor: MigrationVendor,
   artifact: MigrationArtifact,

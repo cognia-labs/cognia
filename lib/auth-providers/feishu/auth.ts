@@ -122,10 +122,10 @@ export function fetchLarkUserInfo(accessToken: string, brand?: FeishuBrand): Pro
 }
 
 // ---------------------------------------------------------------------------
-// Per-person user access tokens (ADR-0009, ADR-0243 phase 4)
+// Per-person user access tokens (ADR-0009, ADR-0243)
 //
 // `oauth-handler.ts` publishes each person's `user_token.<key>` +
-// `user_refresh_token.<key>` after the OAuth exchange (ADR-0243 phase 4).
+// `user_refresh_token.<key>` after the OAuth exchange (ADR-0243).
 // These helpers resolve + silently refresh one person's user access token;
 // the adapter's `send()` acts as the connected user (opt-in via
 // `settings.sendAsUser`) only for that person's own turns.

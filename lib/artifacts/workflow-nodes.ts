@@ -38,7 +38,6 @@ import {
   resolveArtifactToolProjectId,
   runArtifactBuiltinTool,
 } from "@/lib/artifacts/agent-tools"
-import { renderArtifactExport } from "@/lib/artifacts/export"
 import { getArtifactExportFormats } from "@/components/artifacts/runtime-adapters"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
@@ -228,6 +227,7 @@ registerNodeExecutor({
     // desktop, which would park an unattended run on a modal nobody is there to
     // answer. The bytes go into the flow instead, for `action.file.write` or
     // `action.connector.forward` to do something with.
+    const { renderArtifactExport } = await import("@/lib/artifacts/export")
     const rendered = await renderArtifactExport(artifact, format)
     if (typeof rendered.data === "string") {
       return {

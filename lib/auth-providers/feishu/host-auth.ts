@@ -1,6 +1,6 @@
 /**
  * Lark's Rust credential controller adapted to the Host connection contract
- * (ADR-0246 P5a). An adapter holds one authorization per person (ADR-0243
+ * (ADR-0246). An adapter holds one authorization per person (ADR-0243
  * phase 4): each is its own connection row, `hostMetadata.principal` names
  * the person (`larkUserKey`), and every read names the person it is for.
  */

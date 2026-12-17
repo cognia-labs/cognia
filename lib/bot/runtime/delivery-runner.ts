@@ -1,3 +1,5 @@
+import { loggers } from "@cognia/logging"
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import { botInputStillMatches } from "@/lib/bot/events/input-binding"
 /**
  * The loop that drains the Bot delivery queue.
@@ -308,7 +310,14 @@ export function startBotDeliveryRunner(options: BotDeliveryRunnerOptions): BotDe
       if (passes.size < (options.batch ?? BOT_RUNNER_BATCH)) {
         const pass = drainBotDeliveries({ ...options, signal: controller.signal })
         passes.add(pass)
-        void pass.catch(() => undefined).finally(() => passes.delete(pass))
+        void pass
+          .catch((err: unknown) => {
+            loggers.app.warn("bot delivery pass failed", {
+              owner: options.owner,
+              error: formatErrorValue(err),
+            })
+          })
+          .finally(() => passes.delete(pass))
       }
       const now = (options.now ?? Date.now)()
       if (now - lastFlush >= BOT_RUN_PUBLICATION_FLUSH_INTERVAL_MS) {
@@ -319,9 +328,13 @@ export function startBotDeliveryRunner(options: BotDeliveryRunnerOptions): BotDe
         lastPrune = now
         await pruneSettledBotDeliveries(now)
       }
-    } catch {
-      // A pass that threw must not kill the loop: the next one may well work,
-      // and a dead runner is a queue that silently stops draining.
+    } catch (err) {
+      // A pass that threw must not kill the loop: log and continue so the
+      // runner recovers on the next tick instead of silently stopping.
+      loggers.app.warn("bot delivery runner tick failed", {
+        owner: options.owner,
+        error: formatErrorValue(err),
+      })
     }
     if (!stopped) timer = setTimeout(() => void tick(), intervalMs)
   }

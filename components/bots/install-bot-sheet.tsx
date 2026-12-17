@@ -156,7 +156,7 @@ export function InstallBotSheet({ open, onOpenChange, onInstalled }: InstallBotS
   const activeWorkspaceId = remote ? null : clientWorkspaceId
   const [search, setSearch] = useState("")
   const [scopeKind, setScopeKind] = useState<BotScopeKind>("account")
-  // A Bot installed here can go on to the always-on host (ADR-0224 A5). Not
+  // A Bot installed here can go on to the always-on host (ADR-0224). Not
   // when this console already drives a paired host: the Bot is there already.
   const placement = usePlaceNewItem()
 

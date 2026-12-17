@@ -1,7 +1,7 @@
 /**
  * Artifact keys for a person partition's brain (plan §9a/§9b, P6c).
  *
- * A headless brain normally keeps account artifact keys (work submissions,
+ * A headless Node backend normally keeps account artifact keys (work submissions,
  * evaluation artifacts, …) in the Host keyring over RPC. A person brain must
  * not: the Host keyring is not partitioned, and the person brain's channel to
  * the Host admits only its tool-less chat commands. What a person brain does

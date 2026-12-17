@@ -368,7 +368,7 @@ export function createBotStepApi(input: {
       )
     }
 
-    // A person is needed: wake a paired phone (ADR-0224 A7). Only when this
+    // A person is needed: wake a paired phone (ADR-0224). Only when this
     // pass created the question and host policy did not answer it, so a run
     // re-entered every park interval does not buzz the phone each time.
     if (created) {

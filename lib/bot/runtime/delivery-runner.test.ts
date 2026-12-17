@@ -785,16 +785,19 @@ describe("startBotDeliveryRunner", () => {
     // A dead runner is a queue that silently stops draining, so a thrown pass
     // must not kill the loop.
     jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
-    const failing = jest
-      .spyOn(getDb().botEventDeliveries, "toArray")
-      .mockRejectedValueOnce(new Error("transient"))
+    const failing = jest.spyOn(getDb().botEventDeliveries, "where").mockImplementationOnce(() => {
+      throw new Error("transient")
+    })
 
     const handle = startBotDeliveryRunner({ owner: "host-a", intervalMs: 5, now })
-    await jest.advanceTimersByTimeAsync(20)
-    expect(failing).toHaveBeenCalled()
-    handle.stop()
-    jest.useRealTimers()
-    failing.mockRestore()
+    try {
+      await jest.advanceTimersByTimeAsync(20)
+      expect(failing).toHaveBeenCalled()
+    } finally {
+      handle.stop()
+      jest.useRealTimers()
+      failing.mockRestore()
+    }
   })
 })
 

@@ -6,6 +6,7 @@
  * Every other call carries or returns metadata only: saving sends a password
  * once, into Rust; filling asks Rust to put a stored password into the page.
  */
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import { localTransport, transport } from "@/lib/tauri"
 import type { CredentialFillReason } from "@cognia/plugin-contract/lib/browser/passwords"
 export type { CredentialFillReason } from "@cognia/plugin-contract/lib/browser/passwords"
@@ -126,7 +127,7 @@ async function call<T>(command: string, args: Record<string, unknown>): Promise<
     return await (localTransport ?? transport).call<T>(command, args)
   } catch (error) {
     if (error instanceof Error) throw error
-    throw new Error(typeof error === "string" ? error : JSON.stringify(error))
+    throw new Error(formatErrorValue(error), { cause: error })
   }
 }
 

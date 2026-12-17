@@ -109,7 +109,7 @@ export interface BackgroundDeliveryLane {
 let lane: BackgroundDeliveryLane | undefined
 /** The lane for character-team rooms this host orchestrates. */
 let roomLane: BackgroundDeliveryLane | undefined
-/** The lane for IM groups whose connector runs on this host (ADR-0177 batch 5). */
+/** The lane for IM groups whose connector runs on this host (ADR-0177). */
 let imRoomLane: BackgroundDeliveryLane | undefined
 let notifyStrings: BackgroundResultNotifyStrings | undefined
 /** In-memory pending queue: parentSessionId → runId → entry. */

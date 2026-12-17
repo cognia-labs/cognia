@@ -14,6 +14,8 @@ import { useTranslations } from "next-intl"
 import { ClipboardCheckIcon, LinkIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { loggers } from "@cognia/logging"
+import { formatErrorValue, toError } from "@/lib/error/serialize-error"
 import { useCaptureStore } from "@/stores/capture/capture-store"
 import { persistCapture } from "@/lib/capture/capture-manager"
 import { buildEnrichDeps } from "@/lib/capture/enrich"
@@ -50,27 +52,42 @@ function CaptureBubbleCard({
   const t = useTranslations("capture")
   const [remaining, setRemaining] = useState(timeoutSec)
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
   const busyRef = useRef(false)
+  const onSaveRef = useRef<() => Promise<void>>(async () => {})
 
   const onSave = useCallback(async () => {
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
-    onClose()
+    setFailed(false)
     try {
       const item = await persistCapture(candidate, { deps: buildEnrichDeps() })
       toast.success(item ? t("toast.saved") : t("toast.duplicate"))
+      onClose()
     } catch (err) {
-      toast.error(t("toast.failed", { message: err instanceof Error ? err.message : String(err) }))
+      setFailed(true)
+      loggers.ui.error("capture persist failed", toError(err))
+      toast.error(t("toast.failed", { message: formatErrorValue(err) }), {
+        action: {
+          label: t("retry"),
+          onClick: () => void onSaveRef.current(),
+        },
+      })
     } finally {
       busyRef.current = false
       setBusy(false)
     }
   }, [candidate, onClose, t])
 
-  // Countdown → auto-dismiss. setState happens only inside the interval
-  // callback (not the effect body).
   useEffect(() => {
+    onSaveRef.current = onSave
+  }, [onSave])
+
+  // Countdown → auto-dismiss. Paused while saving or after a failed save so
+  // the pending capture is never discarded before the user can retry.
+  useEffect(() => {
+    if (busy || failed) return
     const started = Date.now()
     const interval = setInterval(() => {
       const left = timeoutSec - Math.floor((Date.now() - started) / 1000)
@@ -81,7 +98,7 @@ function CaptureBubbleCard({
       }
     }, 250)
     return () => clearInterval(interval)
-  }, [timeoutSec, onClose])
+  }, [timeoutSec, onClose, busy, failed])
 
   const preview = candidate.kind === "url" ? candidate.sourceUrl : candidate.text
   return (
@@ -114,14 +131,14 @@ function CaptureBubbleCard({
       <p className="mb-2 line-clamp-3 break-words text-xs text-muted-foreground">{preview}</p>
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-muted-foreground">
-          {t("countdown", { seconds: Math.max(0, remaining) })}
+          {failed ? "" : t("countdown", { seconds: Math.max(0, remaining) })}
         </span>
         <div className="flex gap-1.5">
           <Button size="sm" variant="ghost" onClick={onClose} disabled={busy}>
             {t("dismiss")}
           </Button>
           <Button size="sm" onClick={() => void onSave()} disabled={busy}>
-            {t("save")}
+            {failed ? t("retry") : t("save")}
           </Button>
         </div>
       </div>

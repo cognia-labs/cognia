@@ -1,6 +1,6 @@
 /**
  * Asking a person about a browser submission the outbound policy held
- * (ADR-0239 phase 2b), the right way for whoever drives the action:
+ * (ADR-0239), the right way for whoever drives the action:
  *
  * 1. A captured turn (`lib/policy/action-review/captured-turns.ts`) asks
  *    through its own responder, as it asks about its other outbound calls: an
