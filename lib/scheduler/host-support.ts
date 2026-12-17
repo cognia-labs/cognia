@@ -5,7 +5,7 @@
  * The scheduler runs on four host shapes — the Tauri desktop, the headless
  * brain (`cognia-agent serve`), the Capacitor mobile shell and a plain
  * browser. Executors used to branch on `isTauri()` ad hoc, which silently
- * failed every chat/agent/script/backup task on the headless brain even though
+ * failed every chat/agent/script/backup task on the headless Node backend even though
  * the scheduler runtime is registered there. This module is the SINGLE source
  * of truth for "can task type X run on host H":
  *
@@ -22,7 +22,7 @@
  * capability vocabulary does not carry:
  *
  *   - `host-filesystem` — the executor reads/writes the host's own filesystem
- *     (backups). True on the desktop and the headless brain;
+ *     (backups). True on the desktop and the headless Node backend;
  *     false in a browser or the mobile webview.
  *   - `desktop-shell`   — the executor needs the Tauri desktop process itself
  *     (OS scheduler, tray, native windows). Never satisfied off-desktop.
@@ -271,7 +271,7 @@ export function assertTaskTypeSupportedOnHost(
 
 /**
  * Structured diagnostic codes for per-agent, per-host, per-workspace readiness
- * before submitting or running a scheduled external-agent task (F4).
+ * before submitting or running a scheduled external-agent task.
  *
  * Kept explicitly separate from global Host `/readyz`: the Host control plane
  * can be healthy (`hostReady: true`) while one specific external agent lacks a
@@ -350,7 +350,7 @@ function mapLifecycleStatusToCode(
 
 /**
  * Assess whether a scheduled `external-agent` task can actually execute for
- * `(agentId, host, workspace)` BEFORE task submission or dispatch (F4).
+ * `(agentId, host, workspace)` BEFORE task submission or dispatch.
  *
  * Uses lazy imports for default Host readers so `host-support.ts` remains a
  * pure leaf safe to import from UI, executors, and docs generators.

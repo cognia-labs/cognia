@@ -1,6 +1,7 @@
 "use client"
 
-import { Component, type ReactNode } from "react"
+import { Component, type ErrorInfo, type ReactNode } from "react"
+import { loggers } from "@cognia/logging"
 import { PanelErrorState } from "./empty-states"
 
 interface SchedulerErrorBoundaryProps {
@@ -33,9 +34,12 @@ export class SchedulerErrorBoundary extends Component<
     return { error }
   }
 
-  componentDidCatch(error: Error): void {
+  componentDidCatch(error: Error, info: ErrorInfo): void {
     const label = this.props.panelName ? `[${this.props.panelName}] ` : ""
-    console.error(`${label}Scheduler panel crashed:`, error)
+    loggers.ui.error(`${label}Scheduler panel crashed`, error, {
+      panelName: this.props.panelName,
+      componentStack: info.componentStack ?? undefined,
+    })
   }
 
   handleRetry = (): void => {

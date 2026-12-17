@@ -1,6 +1,6 @@
 /**
  * A scheduled execution's timeout, as a clock a running executor can stop
- * (ADR-0224 A7).
+ * (ADR-0224).
  *
  * `task.config.timeout` bounds how long a task may run. An unattended chat
  * turn that parks a tool request for a person is not running while it waits:

@@ -50,22 +50,25 @@ jest.mock("@/lib/db/settings", () => ({
   getSettings: jest.fn().mockResolvedValue({}),
 }))
 
-jest.mock("@cognia/logging", () => ({
-  loggers: {
-    app: {
-      info: jest.fn(),
-      warn: jest.fn(),
-      error: jest.fn(),
-      debug: jest.fn(),
-    },
-    scheduler: {
-      info: jest.fn(),
-      warn: jest.fn(),
-      error: jest.fn(),
-      debug: jest.fn(),
-    },
-  },
-}))
+jest.mock("@cognia/logging", () => {
+  const mk = (): Record<string, unknown> => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+    child: () => mk(),
+  })
+  const cache: Record<string, Record<string, unknown>> = {}
+  return {
+    createLogger: () => mk(),
+    loggers: new Proxy(cache, {
+      get(target, prop: string) {
+        if (!target[prop]) target[prop] = mk()
+        return target[prop]
+      },
+    }),
+  }
+})
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 const egressFixture = createDbTestFixture()
@@ -716,6 +719,37 @@ describe("notification-integration", () => {
         title: "Notification Test",
         body: "This is a test notification from the scheduler.",
       })
+    })
+  })
+
+  describe("notification guidance and truncation", () => {
+    it("attaches a scheduler task deep-link href and truncates oversized execution errors", async () => {
+      const longError = `Stack overflow\n${"x".repeat(500)}`
+      const execution: TaskExecution = {
+        ...mockExecution,
+        id: "exec-long",
+        taskId: mockTask.id,
+        status: "failed",
+        error: longError,
+      }
+      await deliverTaskNotification(
+        {
+          ...mockTask,
+          notification: { channels: ["toast"], onError: true },
+        } as ScheduledTask,
+        execution,
+        "error"
+      )
+      expect(mockCenterNotify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          href: `/scheduler?taskId=${encodeURIComponent(mockTask.id)}`,
+          body: expect.stringMatching(/…$/),
+        }),
+        expect.anything()
+      )
+      const body = mockCenterNotify.mock.calls.at(-1)?.[0]?.body ?? ""
+      expect(body.length).toBeLessThan(300)
+      expect(body).not.toContain("\n")
     })
   })
 })

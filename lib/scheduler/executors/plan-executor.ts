@@ -63,8 +63,8 @@ export async function executePlanTask(
           appSettings,
           featureId: "scheduler-plan-replan",
           // Repairing a plan mid-run is part of the plan's Agent work, so it is
-          // booked on agentsWorkflows (ADR-0188 D27), in the workspace the
-          // schedule belongs to (D30).
+          // booked on agentsWorkflows (ADR-0188), in the workspace the
+          // schedule belongs to.
           ledgerSurface: "agentsWorkflows",
           ledgerOrigin: "agent",
           workspaceId: task.projectId ?? null,

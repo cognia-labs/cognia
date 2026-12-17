@@ -26,8 +26,19 @@ jest.mock("@/components/ui/alert-dialog", () => ({
       {children}
     </button>
   ),
-  AlertDialogAction: ({ children, asChild }: { children: React.ReactNode; asChild?: boolean }) =>
-    asChild ? <>{children}</> : <button type="button">{children}</button>,
+  AlertDialogAction: ({
+    children,
+    asChild,
+    disabled,
+    onClick,
+  }: React.ButtonHTMLAttributes<HTMLButtonElement> & { asChild?: boolean }) =>
+    asChild ? (
+      <>{children}</>
+    ) : (
+      <button type="button" disabled={disabled} onClick={onClick}>
+        {children}
+      </button>
+    ),
 }))
 
 jest.mock("@/components/ui/checkbox", () => ({

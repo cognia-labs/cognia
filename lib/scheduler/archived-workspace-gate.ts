@@ -1,5 +1,5 @@
 /**
- * A scheduled task whose workspace is archived starts no new run (F02).
+ * A scheduled task whose workspace is archived starts no new run.
  *
  * The workspace a run belongs to is any of the three a task can name: the
  * task's own binding (`projectId`), the execution context its payload pins,

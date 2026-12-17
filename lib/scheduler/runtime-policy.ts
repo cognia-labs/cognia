@@ -1,4 +1,3 @@
-import { validateSafePattern, REGEX_INPUT_CAP } from "@/lib/utils/safe-pattern"
 /**
  * Pure helpers for scheduler runtime policy decisions: overlap policy
  * resolution (with legacy `allowConcurrent` fallback), scheduling jitter,
@@ -8,6 +7,7 @@ import { validateSafePattern, REGEX_INPUT_CAP } from "@/lib/utils/safe-pattern"
  * against deterministic inputs.
  */
 
+import { validateSafePattern, REGEX_INPUT_CAP } from "@/lib/utils/safe-pattern"
 import type {
   ScheduledTask,
   TaskExecutionConfig,

@@ -7,7 +7,7 @@
  *
  * What runs is the published version, so the new schedule starts only once
  * the workflow is published; the dialog says so and the Scheduler lists the
- * trigger as awaiting publish until then (WF-07). It used to register the
+ * trigger as awaiting publish until then. It used to register the
  * draft natively, arming a cron that admission then refused (no such node in
  * the active version) or ran against the older graph. Publishing from here
  * is deliberately not offered: it would also ship every other unpublished

@@ -9,7 +9,7 @@
  *
  *   - Tauri desktop → the synchronous `shell_exec` command (renderer-local,
  *     bounded output, unchanged behaviour).
- *   - Every other host with the `shell` capability (the headless brain today)
+ *   - Every other host with the `shell` capability (the headless Node backend today)
  *     → the jobs supervisor (`background_job_spawn_scheduled` +
  *     `background_job_read`), which cognia-server implements natively; the
  *     runner polls the job to completion and assembles the same result shape.

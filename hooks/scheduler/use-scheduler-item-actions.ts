@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { truncateInline } from "@/lib/error/serialize-error"
 import { getSchedulerSourceRegistry } from "@/lib/scheduler/sources/registry"
 import { useSchedulerStore } from "@/stores/scheduler/scheduler-store"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
@@ -241,9 +242,10 @@ export function useSchedulerItemActions(deps: SchedulerItemActionsDeps): Schedul
               return
             }
             if (execution.status === "failed") {
+              const summary = execution.error ? truncateInline(execution.error, 200) : undefined
               toast.error(tActions("runFailed", { name: item.name }), {
                 id: toastId,
-                ...(execution.error ? { description: execution.error } : {}),
+                ...(summary ? { description: summary } : {}),
                 action: viewRunAction(runUnifiedId),
               })
             } else if (stillStarting) {

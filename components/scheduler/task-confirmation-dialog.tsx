@@ -1,26 +1,31 @@
 "use client"
 
 import { AlertTriangle, Info, Shield, ShieldAlert, ShieldCheck, Terminal } from "lucide-react"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 
-import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { ScrollArea } from "@/components/ui/scroll-area"
 import { Label } from "@/components/ui/label"
-import { cn } from "@/lib/utils"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionPill,
+  DecisionSurfaceBox,
+  type DecisionTone,
+} from "@/components/shared/decision-dialog-shell"
 import type { TaskConfirmationRequest } from "@/types/scheduler"
 
 export interface TaskConfirmationDialogProps {
@@ -39,179 +44,186 @@ export function TaskConfirmationDialog({
   loading = false,
 }: TaskConfirmationDialogProps) {
   const t = useTranslations("scheduler")
-  const [understood, setUnderstood] = useState(false)
+  const [understoodForId, setUnderstoodForId] = useState<string | null>(null)
+  const confirmedRef = useRef(false)
 
   if (!confirmation) return null
 
+  const understood = understoodForId === confirmation.confirmation_id
   const isCritical = confirmation.risk_level === "critical"
   const isHighRisk = confirmation.risk_level === "high" || isCritical
 
   const operationLabelMap: Record<string, string> = {
-    create: t("operationCreate") || "Create Task",
-    update: t("operationUpdate") || "Update Task",
-    delete: t("operationDelete") || "Delete Task",
-    enable: t("operationEnable") || "Enable Task",
-    run_now: t("operationRunNow") || "Run Task Now",
+    create: t("operationCreate"),
+    update: t("operationUpdate"),
+    delete: t("operationDelete"),
+    enable: t("operationEnable"),
+    run_now: t("operationRunNow"),
   }
-  const operationLabel =
-    operationLabelMap[confirmation.operation] || t("operationDefault") || "Task Operation"
+  const operationLabel = operationLabelMap[confirmation.operation] || t("operationDefault")
+
+  const tone: DecisionTone =
+    confirmation.risk_level === "critical" || confirmation.risk_level === "high"
+      ? "danger"
+      : confirmation.risk_level === "medium"
+        ? "warning"
+        : confirmation.risk_level === "low"
+          ? "success"
+          : "info"
 
   const getRiskIcon = () => {
     switch (confirmation.risk_level) {
       case "low":
-        return <ShieldCheck className="h-5 w-5 text-green-500" />
+        return <ShieldCheck />
       case "medium":
-        return <Shield className="h-5 w-5 text-yellow-500" />
+        return <Shield />
       case "high":
-        return <ShieldAlert className="h-5 w-5 text-orange-500" />
+        return <ShieldAlert />
       case "critical":
-        return <AlertTriangle className="h-5 w-5 text-red-500" />
+        return <AlertTriangle />
       default:
-        return <Info className="h-5 w-5" />
+        return <Info />
     }
   }
 
   return (
-    <AlertDialog open={open} onOpenChange={(isOpen) => !isOpen && onCancel()}>
-      <AlertDialogContent className="max-w-lg">
-        <AlertDialogHeader>
-          <AlertDialogTitle className="flex items-center gap-2">
-            {getRiskIcon()}
-            <span>{operationLabel}</span>
+    <AlertDialog
+      open={open}
+      onOpenChange={(isOpen) => {
+        if (isOpen) return
+        if (confirmedRef.current) {
+          confirmedRef.current = false
+          return
+        }
+        onCancel()
+      }}
+    >
+      <AlertDialogContent className={DECISION_DIALOG_CONTENT_CLASS}>
+        <DecisionDialogHeader
+          tone={tone}
+          icon={getRiskIcon()}
+          badge={
+            <DecisionPill tone={tone}>{t(`riskLevels.${confirmation.risk_level}`)}</DecisionPill>
+          }
+          meta={
+            <>
+              {(confirmation.target_task_id || confirmation.task_id) && (
+                <DecisionPill mono>
+                  {confirmation.target_task_id || confirmation.task_id}
+                </DecisionPill>
+              )}
+              <DecisionPill mono>{confirmation.confirmation_id}</DecisionPill>
+            </>
+          }
+        >
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {operationLabel}
           </AlertDialogTitle>
-          <AlertDialogDescription asChild>
-            <div className="space-y-4">
-              {/* Task name */}
-              <Surface className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
-                <div className="space-y-1">
-                  <span className="text-sm font-medium">{confirmation.details.task_name}</span>
-                  {(confirmation.target_task_id || confirmation.task_id) && (
-                    <div className="text-muted-foreground text-[11px] font-mono">
-                      {confirmation.target_task_id || confirmation.task_id}
-                    </div>
-                  )}
-                </div>
-                <div className="flex flex-col items-end gap-1">
-                  <Badge
-                    variant={isCritical ? "destructive" : isHighRisk ? "secondary" : "outline"}
-                  >
-                    {t(`riskLevels.${confirmation.risk_level}`)}
-                  </Badge>
-                  <span className="text-muted-foreground text-[10px] font-mono">
-                    {confirmation.confirmation_id}
-                  </span>
-                </div>
-              </Surface>
-
-              <div className="text-muted-foreground grid grid-cols-2 gap-2 text-[11px]">
-                <div>
-                  {t("createdAt") || "Created"}:{" "}
-                  {new Date(confirmation.created_at).toLocaleString()}
-                </div>
-                <div className="text-right">
-                  {t("expiresAt") || "Expires"}:{" "}
-                  {new Date(confirmation.expires_at).toLocaleString()}
-                </div>
-              </div>
-
-              {/* Action summary */}
-              {confirmation.details.action_summary && (
-                <div className="space-y-1">
-                  <span className="text-muted-foreground text-xs">{t("action") || "Action"}</span>
-                  <p className="text-sm">{confirmation.details.action_summary}</p>
-                </div>
-              )}
-
-              {/* Trigger summary */}
-              {confirmation.details.trigger_summary && (
-                <div className="space-y-1">
-                  <span className="text-muted-foreground text-xs">{t("trigger") || "Trigger"}</span>
-                  <p className="text-sm">{confirmation.details.trigger_summary}</p>
-                </div>
-              )}
-
-              {/* Script preview */}
-              {confirmation.details.script_preview && (
-                <div className="space-y-1">
-                  <span className="text-muted-foreground flex items-center gap-1 text-xs">
-                    <Terminal className="h-3 w-3" />
-                    {t("scriptPreview") || "Script Preview"}
-                  </span>
-                  <ScrollArea className="h-24 rounded-md border">
-                    <pre className="bg-muted p-2 font-mono text-xs">
-                      {confirmation.details.script_preview}
-                    </pre>
-                  </ScrollArea>
-                </div>
-              )}
-
-              {/* Warnings */}
-              {confirmation.warnings.length > 0 && (
-                <div className="space-y-2">
-                  <span className="text-muted-foreground text-xs">
-                    {t("warnings") || "Warnings"}
-                  </span>
-                  <ul className="space-y-1">
-                    {confirmation.warnings.map((warning, i) => (
-                      <li
-                        key={i}
-                        className={cn(
-                          "flex items-start gap-2 rounded-md p-2 text-xs",
-                          isHighRisk ? "bg-destructive/10" : "bg-yellow-500/10"
-                        )}
-                      >
-                        <AlertTriangle
-                          className={cn(
-                            "mt-0.5 h-3 w-3 flex-shrink-0",
-                            isHighRisk ? "text-destructive" : "text-yellow-500"
-                          )}
-                        />
-                        <span>{warning}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Admin requirement */}
-              {confirmation.requires_admin && (
-                <div className="bg-destructive/10 flex items-center gap-2 rounded-md p-2">
-                  <ShieldAlert className="text-destructive h-4 w-4" />
-                  <span className="text-xs">
-                    {t("adminRequired") || "Administrator privileges required"}
-                  </span>
-                </div>
-              )}
-
-              {/* Confirmation checkbox for critical operations */}
-              {isCritical && (
-                <div className="flex items-center gap-2 rounded-md border p-3">
-                  <Checkbox
-                    id="understand-risk"
-                    checked={understood}
-                    onCheckedChange={(checked) => setUnderstood(checked === true)}
-                  />
-                  <Label htmlFor="understand-risk" className="cursor-pointer text-xs">
-                    {t("understandRisks") || "I understand the risks and confirm to proceed"}
-                  </Label>
-                </div>
-              )}
-            </div>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
+            {confirmation.details.task_name}
           </AlertDialogDescription>
-        </AlertDialogHeader>
+        </DecisionDialogHeader>
 
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={loading}>{t("cancel") || "Cancel"}</AlertDialogCancel>
-          <AlertDialogAction asChild>
-            <Button
-              variant={isHighRisk ? "destructive" : "default"}
-              onClick={onConfirm}
-              disabled={loading || (isCritical && !understood)}
-            >
-              {loading ? t("processing") || "Processing..." : t("confirm") || "Confirm"}
-            </Button>
+        <DecisionDialogBody>
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              {confirmation.details.action_summary && (
+                <DecisionKeyValueRow
+                  label={t("action")}
+                  value={confirmation.details.action_summary}
+                  mono={false}
+                />
+              )}
+              {confirmation.details.trigger_summary && (
+                <DecisionKeyValueRow
+                  label={t("trigger")}
+                  value={confirmation.details.trigger_summary}
+                  mono={false}
+                />
+              )}
+              <DecisionKeyValueRow
+                label={t("createdAt")}
+                value={new Date(confirmation.created_at).toLocaleString()}
+                mono={false}
+              />
+              <DecisionKeyValueRow
+                label={t("expiresAt")}
+                value={new Date(confirmation.expires_at).toLocaleString()}
+                mono={false}
+              />
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
+
+          {/* Script preview */}
+          {confirmation.details.script_preview && (
+            <div className="space-y-1.5">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Terminal className="size-3.5" aria-hidden="true" />
+                {t("scriptPreview")}
+              </span>
+              <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-(--terminal-surface) p-3 font-mono text-xs text-(--terminal-foreground)">
+                {confirmation.details.script_preview}
+              </pre>
+            </div>
+          )}
+
+          {/* Warnings */}
+          {confirmation.warnings.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-xs font-medium text-muted-foreground">{t("warnings")}</span>
+              <ul className="space-y-1.5">
+                {confirmation.warnings.map((warning, i) => (
+                  <li key={i}>
+                    <DecisionCallout
+                      tone={isHighRisk ? "danger" : "warning"}
+                      icon={<AlertTriangle />}
+                    >
+                      {warning}
+                    </DecisionCallout>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Admin requirement */}
+          {confirmation.requires_admin && (
+            <DecisionCallout tone="danger" icon={<ShieldAlert />}>
+              {t("adminRequired")}
+            </DecisionCallout>
+          )}
+
+          {/* Confirmation checkbox for critical operations */}
+          {isCritical && (
+            <div className="flex items-start gap-2.5 rounded-lg bg-muted/70 px-3 py-2.5">
+              <Checkbox
+                id="understand-risk"
+                className="mt-0.5"
+                checked={understood}
+                onCheckedChange={(checked) =>
+                  setUnderstoodForId(checked === true ? confirmation.confirmation_id : null)
+                }
+              />
+              <Label htmlFor="understand-risk" className="cursor-pointer text-xs leading-snug">
+                {t("understandRisks")}
+              </Label>
+            </div>
+          )}
+        </DecisionDialogBody>
+
+        <DecisionDialogFooter>
+          <AlertDialogCancel disabled={loading}>{t("cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            variant={isHighRisk ? "destructive" : "default"}
+            onClick={() => {
+              confirmedRef.current = true
+              onConfirm()
+            }}
+            disabled={loading || (isCritical && !understood)}
+          >
+            {loading ? t("processing") : t("confirm")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )
@@ -231,40 +243,51 @@ export function AdminElevationDialog({
   loading = false,
 }: AdminElevationDialogProps) {
   const t = useTranslations("scheduler")
+  const confirmedRef = useRef(false)
 
   return (
-    <AlertDialog open={open} onOpenChange={(isOpen) => !isOpen && onCancel()}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle className="flex items-center gap-2">
-            <ShieldAlert className="h-5 w-5 text-orange-500" />
-            {t("adminElevationTitle") || "Administrator Privileges Required"}
+    <AlertDialog
+      open={open}
+      onOpenChange={(isOpen) => {
+        if (isOpen) return
+        if (confirmedRef.current) {
+          confirmedRef.current = false
+          return
+        }
+        onCancel()
+      }}
+    >
+      <AlertDialogContent className={DECISION_DIALOG_CONTENT_CLASS}>
+        <DecisionDialogHeader tone="warning" icon={<ShieldAlert />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t("adminElevationTitle")}
           </AlertDialogTitle>
-          <AlertDialogDescription asChild>
-            <div className="space-y-4">
-              <p>
-                {t("adminElevationDesc") ||
-                  "This operation requires administrator privileges. Please restart the application as administrator, or click the button below to request elevation."}
-              </p>
-
-              <div className="bg-muted space-y-2 rounded-lg p-3">
-                <p className="text-xs font-medium">{t("platformWindows")}:</p>
-                <p className="text-muted-foreground text-xs">{t("adminElevationWindows")}</p>
-              </div>
-            </div>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
+            {t("adminElevationDesc")}
           </AlertDialogDescription>
-        </AlertDialogHeader>
+        </DecisionDialogHeader>
 
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={loading}>{t("cancel") || "Cancel"}</AlertDialogCancel>
-          <AlertDialogAction asChild>
-            <Button onClick={onRequestElevation} disabled={loading} variant="default">
-              {loading
-                ? t("requesting") || "Requesting..."
-                : t("requestElevation") || "Request Elevation"}
-            </Button>
+        <DecisionDialogBody>
+          <DecisionSurfaceBox label={t("platformWindows")}>
+            <p className="px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+              {t("adminElevationWindows")}
+            </p>
+          </DecisionSurfaceBox>
+        </DecisionDialogBody>
+
+        <DecisionDialogFooter>
+          <AlertDialogCancel disabled={loading}>{t("cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              confirmedRef.current = true
+              onRequestElevation()
+            }}
+            disabled={loading}
+            variant="default"
+          >
+            {loading ? t("requesting") : t("requestElevation")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

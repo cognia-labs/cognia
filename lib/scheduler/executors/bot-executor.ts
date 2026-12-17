@@ -115,7 +115,7 @@ export async function executeBotTask(
     // Every slot is its own event, keyed on the slot and not on when this host
     // got to it: two slots are two deliveries, and the same slot fired twice
     // (or retried under the same `originExecutionId`) lands on one. A tick
-    // started by hand is always its own across separate manual starts (ADR-0224 A9).
+    // started by hand is always its own across separate manual starts (ADR-0224).
     sourceRecordId: scheduledBotTickRecordId({
       installationId,
       triggerId,

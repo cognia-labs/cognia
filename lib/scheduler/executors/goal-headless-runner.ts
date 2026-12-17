@@ -156,7 +156,7 @@ export interface RunGoalLoopInput {
    */
   onPermissionRequest?: GoalPermissionResponder
   /**
-   * The run is unattended (ADR-0224 A7), which the scheduler says and the
+   * The run is unattended (ADR-0224), which the scheduler says and the
    * connector driver does not. Every turn then carries the permission
    * profile, and with no {@link onPermissionRequest} a request parks for a
    * person under {@link label} instead of being denied at once; the turn's
@@ -193,7 +193,7 @@ export interface RunGoalLoopResult {
 export async function runGoalLoopHeadless(input: RunGoalLoopInput): Promise<RunGoalLoopResult> {
   // Answer each permission request now, rather than leave it to whichever
   // listener the shell has: the desktop's silent "session not open" deny, or
-  // the headless brain's hang until the capture timeout. With no caller
+  // the headless Node backend's hang until the capture timeout. With no caller
   // responder nobody is watching, so every request gets a recorded denial.
   // With one, only the requests it hands back are recorded.
   const callerResponder = input.onPermissionRequest
@@ -328,7 +328,7 @@ async function driveGoalLoop(
         ? { project: null, readFailed: false }
         : await loadOwningWorkspace(owningProjectId, { goalId, sessionId })
     // A goal whose workspace was deleted does not run on with none, which
-    // would drop its roots, skills and trust gate (A10).
+    // would drop its roots, skills and trust gate.
     if ("missing" in owning && owning.missing && owningProjectId) {
       return { status: "stopped", turns: 0, error: missingOwningWorkspaceError(owningProjectId) }
     }
@@ -435,7 +435,7 @@ async function driveGoalLoop(
       // The runner books each turn its own sender runs, under the goal, naming
       // who served it so it reaches the provider and workspace budgets. The
       // desktop chat runtime books every `result` it sees as a `chat` row naming
-      // no provider, so the turn is claimed and counts once (F02). An injected
+      // no provider, so the turn is claimed and counts once. An injected
       // sender (the connector's `safeSendPrompt`) books its own row instead.
       const runnerBooks = input.sendTurn === undefined
       const usageTracker = trackCaptureUsage()

@@ -1,4 +1,3 @@
-import { sanitizeScheduledOutboundPayload } from "@cognia/a2ui-core/segment-sanitize"
 /**
  * Scheduler persistence.
  *
@@ -21,6 +20,7 @@ import { sanitizeScheduledOutboundPayload } from "@cognia/a2ui-core/segment-sani
  * `transaction`) rather than reaching through a table handle.
  */
 
+import { sanitizeScheduledOutboundPayload } from "@cognia/a2ui-core/segment-sanitize"
 import Dexie from "dexie"
 import type { EntityTable } from "dexie"
 import type {
@@ -83,7 +83,7 @@ export const SCHEDULER_SNAPSHOT_EXCLUDED_TABLES: readonly string[] = ["scheduled
 /**
  * Thrown by `createExecution(..., { disallowOverlap: true })` when another live
  * scheduler instance sharing the account database already holds a running or
- * non-queued pending execution for the same task (A11).
+ * non-queued pending execution for the same task.
  */
 export class SchedulerOverlapConflictError extends Error {
   readonly conflictingExecutionId: string
@@ -104,7 +104,7 @@ export function isSchedulerOverlapConflictError(
   )
 }
 
-/** Max compact execution receipts retained on each persisted task row (A5). */
+/** Max compact execution receipts retained on each persisted task row. */
 const MAX_RECENT_RUN_RECEIPTS = 16
 const MAX_RECEIPT_ERROR_CHARS = 512
 
@@ -775,7 +775,7 @@ class SchedulerDatabase {
 
   /**
    * Return the IDs of currently live (`running` or non-queued `pending`)
-   * executions of `taskId` in the shared account database (A11).
+   * executions of `taskId` in the shared account database.
    *
    * When `maxLiveAgeMs` is provided, rows whose `startedAt` is older than
    * `now - maxLiveAgeMs` are treated as stale/crashed so an abandoned row from
@@ -804,7 +804,7 @@ class SchedulerDatabase {
   /**
    * Like `createExecution`, but atomically refuses to insert a live start when
    * another live (`running` or non-queued `pending`) execution already exists
-   * for the same task in this shared account database (A11).
+   * for the same task in this shared account database.
    */
   async createExclusiveExecution(
     execution: TaskExecution,
@@ -833,7 +833,7 @@ class SchedulerDatabase {
    *
    * When `options.disallowOverlap` is true and the row represents a live start
    * (`running` or `pending`), the transaction also checks for any other live
-   * execution of the same task across scheduler instances sharing this DB (A11).
+   * execution of the same task across scheduler instances sharing this DB.
    */
   async createExecution(
     execution: TaskExecution,
@@ -1195,7 +1195,7 @@ class SchedulerDatabase {
    *
    * Falls back to bounded compact receipts persisted on `scheduledTasks` so
    * post-restart lookups by `executionId` still succeed on headless Hosts where
-   * `scheduledTaskRuns` is excluded from durability snapshots (A5). When
+   * `scheduledTaskRuns` is excluded from durability snapshots. When
    * `includePendingStarts` is true, also materializes unstarted queued/claimed/
    * retry entries from `task.pendingStarts` before re-admission.
    */
@@ -1343,7 +1343,7 @@ class SchedulerDatabase {
 
       // Reconcile persisted compact receipts in the same transaction so a
       // headless Host reboot (where `scheduledTaskRuns` starts empty) reports
-      // interrupted runs honestly (A5) without racing concurrent receipt writes.
+      // interrupted runs honestly without racing concurrent receipt writes.
       const tasksWithReceipts = await this.tasks
         .filter((row) => Boolean(row.recentRunReceipts))
         .toArray()

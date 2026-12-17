@@ -4,7 +4,7 @@
  * Creates a self-driving `/goal` (ADR-0019) in a fresh background session (or
  * a supplied one) and drives its turn loop to terminal headlessly via
  * `runGoalLoopHeadless`. Requires a host with the `sidecar` capability (the
- * desktop or the headless brain) — the loop drives real model turns through
+ * desktop or the headless Node backend) — the loop drives real model turns through
  * the sidecar; the gate lives in `lib/scheduler/host-support.ts`.
  */
 
@@ -24,7 +24,7 @@ const log = loggers.scheduler
 
 type GoalExecutionResult = TaskExecutorResult
 
-/** Read from Dexie: the headless brain has no project store. Fails open, like the budget. */
+/** Read from Dexie: the headless Node backend has no project store. Fails open, like the budget. */
 async function isOwningProjectPaused(projectId: string | undefined): Promise<boolean> {
   if (!projectId) return false
   const [{ getAllProjects }, { isProjectPausedConfig }] = await Promise.all([
@@ -123,7 +123,7 @@ export async function executeGoalTask(
       rawObjective: payload.objective,
       config: payload.config,
       appSettings,
-      // Headless: no operator to hold turns for (ADR-0070 Phase 2).
+      // Headless: no operator to hold turns for (ADR-0070).
       origin: "scheduler",
     })
     goalId = goal.id
@@ -151,7 +151,7 @@ export async function executeGoalTask(
     appSettings,
     signal,
     ...(unboundRun ? { workspace: "none" as const } : {}),
-    // Unattended (ADR-0224 A7): requests park for a person, and every turn
+    // Unattended (ADR-0224): requests park for a person, and every turn
     // carries the task's permission profile.
     unattended: {
       label: `Scheduled task: ${task.name}`,

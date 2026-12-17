@@ -71,7 +71,7 @@ function setLeader(value: boolean): void {
  */
 export async function startLeaderElection(): Promise<void> {
   if (!hasBrowserWindow()) {
-    // SSR / Node (the headless brain installs a bare `globalThis` window shim
+    // SSR / Node (the headless Node backend installs a bare `globalThis` window shim
     // without the DOM event surface) — a single process, always leader.
     setLeader(true)
     return

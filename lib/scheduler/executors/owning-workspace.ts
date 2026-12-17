@@ -10,7 +10,7 @@
  * workspace that no longer exists resolves to `null`, as it does for an
  * interactive turn.
  *
- * Read from Dexie rather than `useProjectStore`: the headless brain and a
+ * Read from Dexie rather than `useProjectStore`: the headless Node backend and a
  * timer firing before the renderer hydrates have no store to read.
  *
  * Own module because both the chat-style executors and the headless goal
@@ -39,7 +39,7 @@ export interface OwningWorkspace {
    */
   readFailed: boolean
   /**
-   * The run names a workspace that no longer exists (A10). Not the same as
+   * The run names a workspace that no longer exists. Not the same as
    * naming none: the task was bound to a workspace's roots, skills and trust,
    * and running it unbound would quietly drop all three. The executors refuse
    * the run and say to rebind the task ({@link missingOwningWorkspaceError}).
@@ -90,7 +90,7 @@ export interface ScheduledWorkspaceTrust extends WorkspaceTrustForSend {
 /**
  * Workspace Trust for a scheduled run, decided by the gate interactive chat
  * uses (`resolveWorkspaceTrustForSend`) over the run's owning workspace: the
- * Host's verdict, the same on the desktop and the headless brain. An untrusted
+ * Host's verdict, the same on the desktop and the headless Node backend. An untrusted
  * workspace runs in Restricted Mode: `resolveSendOptions` denies every
  * disk/host-mutating tool, no trust proof is sent, so the sidecar loads no
  * native SDK skills/plugins from it, and the sidecar asks the Host again at

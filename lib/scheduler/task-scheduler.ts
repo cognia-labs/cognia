@@ -642,7 +642,7 @@ class TaskSchedulerImpl {
    * Settled executions whose underlying executor promise has not yet returned
    * (e.g., manual cancel or timeout while the downstream agent is still winding
    * down). Held until `executorWork` settles so subsequent triggers cannot
-   * overlap still-running work (A3).
+   * overlap still-running work.
    */
   private drainingByTask: Map<string, Set<string>> = new Map()
   /** Abort controllers per running execution (cancel-previous + timeout share them). */
@@ -741,7 +741,7 @@ class TaskSchedulerImpl {
   private executionChannel: BroadcastChannel | null = null
   /**
    * Pluggable timing source. Resolved on `initialize()` by host platform —
-   * Rust alarm daemon (Tauri desktop), Node timers (headless brain), renderer
+   * Rust alarm daemon (Tauri desktop), Node timers (headless Node backend), renderer
    * timers + tab-lock (web / mobile) — unless a driver was injected via
    * `createTaskScheduler(driver)` for tests. See `resolveDefaultTimingDriver`.
    */
@@ -802,7 +802,7 @@ class TaskSchedulerImpl {
     return total
   }
 
-  /** Number of scheduled executions currently running or draining on this host (A4). */
+  /** Number of scheduled executions currently running or draining on this host. */
   getActiveWorkCount(): number {
     return this.totalRunning()
   }
@@ -2215,7 +2215,7 @@ class TaskSchedulerImpl {
     this.retryTimers.clear()
     this.retryChains.clear()
     this.queues.clear()
-    // P2-3 (A3): do NOT clear `drainingByTask` or `executionReleases` on stop —
+    // Do NOT clear `drainingByTask` or `executionReleases` on stop —
     // an executor ignoring abort may still be executing in JS, and its own
     // `.then()` removes both entries once the work actually exits. If the
     // scheduler restarts before it exits, `cancel-previous` must still wait on it.
@@ -2431,7 +2431,7 @@ class TaskSchedulerImpl {
    * `options.source` says who is writing. Only `"user"`, a person in the UI or
    * on a paired device, advances `humanRevision`, which is the task's
    * instruction epoch for the outbound policy engine (ADR-0239): an agent or
-   * plugin edit must not look like a new instruction from the person. The
+   * plugin edit must not look like a new instruction from the user. The
    * payload's IM provenance is never written here; the stored one is kept.
    */
   async updateTask(
@@ -2920,7 +2920,7 @@ class TaskSchedulerImpl {
       return null
     }
     // The OS timer fired for a slot; name the run after that slot, not the
-    // moment the wake reached us (ADR-0224 A9). A wake late by hours, or a
+    // moment the wake reached us (ADR-0224). A wake late by hours, or a
     // second wake for the same slot, still belongs to the same occurrence.
     // Promotion retains the canonical head even though the app timer is
     // disarmed. Older one-shot rows lost it; their trigger is authoritative.
@@ -3969,7 +3969,7 @@ class TaskSchedulerImpl {
     context: ExecuteTaskContext = {}
   ): Promise<TaskExecution> {
     // An automatic fire of a slot is that slot's one start on this host
-    // (ADR-0224 A9). Its row is named after the slot, so a second fire of the
+    // (ADR-0224). Its row is named after the slot, so a second fire of the
     // same slot (the catch-up path and a late alarm, an OS wake and a
     // restart) finds the first one instead of running again.
     const version = this.lifecycleVersion
@@ -4121,7 +4121,7 @@ class TaskSchedulerImpl {
         db
       )
     }
-    // An archived workspace starts no new run (F02), whichever path asked.
+    // An archived workspace starts no new run, whichever path asked.
     // Skipped, not failed: a failure counts toward auto-pause, and restoring
     // the workspace must be all it takes to run again.
     const archivedWorkspace = taskNamesWorkspace(task) ? await archivedWorkspaceOfTask(task) : null
@@ -4148,7 +4148,7 @@ class TaskSchedulerImpl {
     // the same logical run).
     const overlapPolicy = resolveOverlapPolicy(task.config)
     const retryBlocked = retryChainActive && !isRetryExecution
-    // R-13 (A11): bound cross-instance liveness to task timeout + 60s grace so
+    // Bound cross-instance liveness to task timeout + 60s grace so
     // an abandoned row from a crashed peer instance cannot permanently DoS skip.
     const maxLiveAgeMs =
       Math.max(task.config.timeout || DEFAULT_EXECUTION_CONFIG.timeout, 10_000) + 60_000
@@ -4406,7 +4406,7 @@ class TaskSchedulerImpl {
       }
     } catch (error) {
       if (isSchedulerOverlapConflictError(error)) {
-        // R-13 (A11): under `cancel-previous`, if two instances raced past the
+        // Under `cancel-previous`, if two instances raced past the
         // initial probe simultaneously, request cancellation of the winning peer
         // execution, wait for it to release, and retry exclusive admission once.
         let admittedAfterRetry = false
@@ -5018,7 +5018,7 @@ class TaskSchedulerImpl {
         this.executionControllers.delete(executionId)
         // Released when the executor itself has returned too, which for one that
         // ignored its abort signal is later than now. Keep it in `drainingByTask`
-        // until it exits so a fresh trigger cannot overlap still-running work (A3).
+        // until it exits so a fresh trigger cannot overlap still-running work.
         const stillDraining = executorWork !== undefined && !executorWorkSettled
         if (stillDraining) {
           this.trackDraining(task.id, executionId)
@@ -5865,7 +5865,7 @@ class TaskSchedulerImpl {
     timeoutMs: number,
     controller: AbortController = new AbortController()
   ): Promise<T> {
-    // Pausable: an unattended turn parked on a person holds it (ADR-0224 A7).
+    // Pausable: an unattended turn parked on a person holds it (ADR-0224).
     const clock = startExecutionClock(controller, timeoutMs)
     const abortError = () => this.abortErrorFor(controller, timeoutMs)
 
@@ -6184,7 +6184,7 @@ class TaskSchedulerImpl {
 
   /**
    * Wait until peer-instance executions sharing the same account database leave
-   * live (`running` / non-queued `pending`) state, for at most `timeoutMs` (A11).
+   * live (`running` / non-queued `pending`) state, for at most `timeoutMs`.
    */
   private async awaitRemoteReleased(
     taskId: string,

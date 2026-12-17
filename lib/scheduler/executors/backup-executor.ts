@@ -11,7 +11,7 @@
 //     so only the leader tab fires it.
 //
 // Host gate: needs the host filesystem (`lib/scheduler/host-support.ts`), so it
-// runs on the desktop and the headless brain and is refused with a structured
+// runs on the desktop and the headless Node backend and is refused with a structured
 // reason elsewhere. The local leg writes through `lib/data/backup-host-filesystem`
 // (Tauri plugin-fs on the desktop, the injected Node adapter on the brain).
 // Destinations: `local` writes the auto-key-encrypted package to disk;

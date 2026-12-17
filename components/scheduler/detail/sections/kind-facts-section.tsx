@@ -71,7 +71,7 @@ function WorkflowFacts({ item }: { item: UnifiedScheduledItem }) {
   const t = useTranslations("scheduler")
   const sourceId = item.sourceId
   // `null` = looked and found nothing; `undefined` = still loading. The
-  // schedule is derived from the active deployment and the draft (WF-07), so
+  // schedule is derived from the active deployment and the draft, so
   // it is read through the same function the Scheduler list uses.
   const entry = useLiveQuery(async () => {
     const key = parseWorkflowScheduleSourceId(sourceId)

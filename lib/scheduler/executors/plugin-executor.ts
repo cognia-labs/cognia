@@ -1,4 +1,3 @@
-import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin task executor (§B-2 activation).
  *
@@ -15,6 +14,7 @@ import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identit
  * call sites continue to work without edits.
  */
 
+import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import type { ScheduledTask, TaskExecution, TaskExecutionLog } from "@/types/scheduler"
 import { nanoid } from "nanoid"
 import { loggers } from "@cognia/logging"

@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
+import { loggers } from "@cognia/logging"
 import { SchedulerErrorBoundary } from "./scheduler-error-boundary"
 
 function BoomComponent({ shouldThrow }: { shouldThrow: boolean }) {
@@ -75,15 +76,21 @@ describe("SchedulerErrorBoundary", () => {
     expect(screen.queryByTestId("scheduler-panel-error")).not.toBeInTheDocument()
   })
 
-  it("logs with the panel name when supplied", () => {
-    render(
-      <SchedulerErrorBoundary panelName="dashboard">
-        <BoomComponent shouldThrow={true} />
-      </SchedulerErrorBoundary>
-    )
-    const logged = consoleErrorSpy.mock.calls.some(
-      (call) => typeof call[0] === "string" && call[0].includes("[dashboard]")
-    )
-    expect(logged).toBe(true)
+  it("logs with the panel name via the unified UI logger when supplied", () => {
+    const logSpy = jest.spyOn(loggers.ui, "error").mockImplementation(() => {})
+    try {
+      render(
+        <SchedulerErrorBoundary panelName="dashboard">
+          <BoomComponent shouldThrow={true} />
+        </SchedulerErrorBoundary>
+      )
+      expect(logSpy).toHaveBeenCalledWith(
+        "[dashboard] Scheduler panel crashed",
+        expect.any(Error),
+        expect.objectContaining({ panelName: "dashboard" })
+      )
+    } finally {
+      logSpy.mockRestore()
+    }
   })
 })

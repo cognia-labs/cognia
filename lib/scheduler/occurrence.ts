@@ -1,5 +1,5 @@
 /**
- * Scheduled occurrences (ADR-0224 A9).
+ * Scheduled occurrences (ADR-0224).
  *
  * A scheduled task's occurrence is its slot: the instant the schedule named.
  * Everything that identifies a scheduled run is derived from the slot, never

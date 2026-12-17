@@ -36,7 +36,7 @@ export type SchedulerEventType =
   | "agent-team:completed"
   | "plan:completed"
   | "custom"
-  // Platform Connectors — proactive outbound events (Task 108)
+  // Platform Connectors — proactive outbound events
   | "connection:outbound:send"
   | "connection:scheduled:digest"
   | "connection:housekeeping:daily"

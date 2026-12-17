@@ -120,7 +120,7 @@ export function GoalPayloadEditor({
       </div>
 
       {/* A goal drives its turns with nobody watching, so it gets the same
-          unattended profile as a scheduled chat (ADR-0224 A7). */}
+          unattended profile as a scheduled chat (ADR-0224). */}
       <div className="space-y-3 rounded-md border p-3">
         <Label className="text-sm font-medium">{t("payload.permissionProfile.heading")}</Label>
         <p className="text-xs text-muted-foreground">{t("payload.permissionProfile.help")}</p>

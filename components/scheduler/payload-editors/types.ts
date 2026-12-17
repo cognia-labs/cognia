@@ -67,7 +67,7 @@ export interface ChatLikeDraft {
   effort?: SendOptions["effort"]
   disabledSkillIds?: string[]
 
-  /** What the unattended run may do without a person (ADR-0224 A7). */
+  /** What the unattended run may do without a person (ADR-0224). */
   permissionProfile?: UnattendedPermissionProfileV1
 }
 
@@ -102,7 +102,7 @@ export interface GoalDraft {
   maxTurns?: number
   maxTokens?: number
   timeoutMinutes?: number
-  /** What the goal's unattended turns may do without a person (ADR-0224 A7). */
+  /** What the goal's unattended turns may do without a person (ADR-0224). */
   permissionProfile?: UnattendedPermissionProfileV1
 }
 

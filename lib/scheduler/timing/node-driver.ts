@@ -1,6 +1,6 @@
 /**
- * Node timing driver — the headless brain's timing source
- * (`cognia-agent serve`, ADR-0059 T-A10).
+ * Node timing driver — the headless Node backend's timing source
+ * (`cognia-agent serve`, ADR-0059).
  *
  * The brain is a single long-lived Node process: there is no second tab to
  * elect a leader against and no background-tab throttling to defend

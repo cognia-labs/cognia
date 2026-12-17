@@ -2,7 +2,7 @@
  * Workflow-source adapter: surfaces every workflow cron schedule as a unified
  * scheduled item.
  *
- * The list is DERIVED, never a second store (WF-07):
+ * The list is DERIVED, never a second store:
  *
  *   - every enabled `trigger.cron` node of each workflow's ACTIVE production
  *     version — what the native cron daemon actually fires, whether the

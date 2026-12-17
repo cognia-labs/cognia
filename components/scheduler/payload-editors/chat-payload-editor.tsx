@@ -392,7 +392,7 @@ export function ChatPayloadEditor({
         <p className="text-xs text-muted-foreground">{t("payload.permissionModeCapHelp")}</p>
       </div>
 
-      {/* Unattended permission profile (ADR-0224 A7) — collapsible */}
+      {/* Unattended permission profile (ADR-0224) — collapsible */}
       <Collapsible defaultOpen={!!draft.permissionProfile}>
         <CollapsibleTrigger asChild>
           <Button

@@ -1,4 +1,3 @@
-import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 /**
  * Task executor registry for the app scheduler.
  *
@@ -6,7 +5,7 @@ import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
  * directory. Which of them may run on the current host is decided by
  * `lib/scheduler/host-support.ts` (capability-based; executors do NOT branch
  * on `isTauri()`), so the same registry runs on the Tauri desktop, the
- * headless brain, the mobile shell and a plain browser and fails with a
+ * headless Node backend, the mobile shell and a plain browser and fails with a
  * structured `unsupported-on-host` reason where the host lacks a capability.
  *
  *   - chat            → drives a Claude session via sidecar-client sendPrompt,
@@ -46,6 +45,7 @@ import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
  * ran.
  */
 
+import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import type {
   AgentTaskPayload,
   ChatLikeTaskPayload,
@@ -335,7 +335,7 @@ function unionStrings(...sources: (readonly string[] | undefined)[]): string[] {
  *                                          mode, never raise it
  *   - `permissionProfile`               → the unattended profile; always
  *                                          present, empty meaning the host's
- *                                          ceiling (ADR-0224 A7)
+ *                                          ceiling (ADR-0224)
  *
  * Always a grant: every scheduled turn is unattended, so it always carries a
  * profile even when the payload customises nothing else.
@@ -684,7 +684,7 @@ async function runChatPrompt(
   options: RunChatPromptOptions = {}
 ): Promise<ChatExecutionResult> {
   // Host gate: chat-style tasks drive a Claude turn through the sidecar. The
-  // desktop and the headless brain both provide it; a plain browser does not.
+  // desktop and the headless Node backend both provide it; a plain browser does not.
   const refused = assertTaskTypeSupportedOnHost(task.type)
   if (refused) return refused
   const executionRunId = options.executionRunId ?? execution.id
@@ -782,7 +782,7 @@ async function runChatPrompt(
   const owning = await owningRead
   // A task bound to a workspace that no longer exists must not quietly run
   // with none: that would drop the workspace's roots, skills and Workspace
-  // Trust gate (an unbound run is ungated). It says to rebind instead (A10).
+  // Trust gate (an unbound run is ungated). It says to rebind instead.
   if (owning.missing && owningProjectId) {
     recordPhase(execution, "send-options", sendOptionsStartedAt, Date.now())
     return { success: false, error: missingOwningWorkspaceError(owningProjectId) }
@@ -931,7 +931,7 @@ async function runChatPrompt(
   }
   // Last rewrite of cwd / additionalDirectories above: confinement follows it.
   finalOptions = alignConfinementRoots(finalOptions)
-  // So does a placement that mounts the root it was bound with (ADR-0224 A8).
+  // So does a placement that mounts the root it was bound with (ADR-0224).
   if (taskLease) {
     const { rebindSendOptionsWorkspace } = await import("@/lib/sandbox/session-runtime")
     finalOptions = await rebindSendOptionsWorkspace(finalOptions)
@@ -993,10 +993,10 @@ async function runChatPrompt(
   })
 
   // Nobody is watching a scheduled turn. A permission request is parked here
-  // for a person (ADR-0224 A7): it raises an approval, wakes a paired phone,
+  // for a person (ADR-0224): it raises an approval, wakes a paired phone,
   // and the turn resumes on approval. Nobody answering in time ends the task
   // `needs_approval` with the tools named, instead of the desktop's silent
-  // auto-deny or the headless brain's five-minute hang that surfaced as
+  // auto-deny or the headless Node backend's five-minute hang that surfaced as
   // "timeout or cancellation".
   const permissions = createUnattendedPermissionResponder("scheduled task", {
     park: createUnattendedPark({
@@ -1663,7 +1663,7 @@ async function executeExternalAgentTask(
 
   try {
     // On an always-on Host a workspace whose folder is not here runs in a
-    // clone of its repository (ADR-0224 A11); one it cannot supply fails here.
+    // clone of its repository (ADR-0224); one it cannot supply fails here.
     let cwd = payload.cwd
     if (isHeadlessHost() && task.projectId) {
       const [{ getDb }, { hostWorkingDirectory }] = await Promise.all([
@@ -1694,7 +1694,7 @@ async function executeExternalAgentTask(
           )
         : null
     // An always-on Host starts the agent in the project's runtime environment
-    // (ADR-0224 A8); a refusal fails the run before anything starts.
+    // (ADR-0224); a refusal fails the run before anything starts.
     if (isHeadlessHost()) {
       const workingDirectory = workspaceLease?.primaryAlias ?? cwd
       const placement = await ensureHostAgentPlacement(
@@ -1706,7 +1706,7 @@ async function executeExternalAgentTask(
         },
         manager
       )
-      // F04 / A05: remote placement runs on another filesystem — abort any
+      // Remote placement runs on another filesystem — abort any
       // local capture instead of settling misleading local changes as `ready`.
       if (
         placement?.kind === "resolved" &&
@@ -1727,8 +1727,8 @@ async function executeExternalAgentTask(
     }
     // Mint the Host executionRuns authority row before dispatching to
     // ExternalAgentManager so `enforceExternalRunAuthority` resolves a live
-    // scheduled/service run instead of failing with `run_not_found` (A1).
-    // P2-2: guard against colliding with an unrelated pre-existing row id.
+    // scheduled/service run instead of failing with `run_not_found`.
+    // Guard against colliding with an unrelated pre-existing row id.
     const { startToolExecutionRun, finishToolExecutionRun } =
       await import("@/lib/execution/acting-authority")
     finishHostRun = finishToolExecutionRun
@@ -1761,7 +1761,7 @@ async function executeExternalAgentTask(
       )
     )
 
-    // A04: a late adapter completion after cancellation must never report
+    // A late adapter completion after cancellation must never report
     // success or settle the workspace as `ready`.
     if (signal?.aborted) {
       hostRunOutcome = "cancelled"
@@ -1773,7 +1773,7 @@ async function executeExternalAgentTask(
       hostRunOutcome = true
       confirmExecutorStop()
       await workspaceLease?.settle("failed", executorStop)
-      // R-12 (F4): surface structured per-agent/host/workspace readiness
+      // Surface structured per-agent/host/workspace readiness
       // diagnostic alongside the refusal instead of an opaque missing-agent string.
       const { assessScheduledExternalAgentReadiness } = await import("../host-support")
       const readiness = await assessScheduledExternalAgentReadiness(
@@ -1813,7 +1813,7 @@ async function executeExternalAgentTask(
           error: settleErr instanceof Error ? settleErr.message : String(settleErr),
         })
         if (result.success) {
-          // P2-1: flip Host executionRuns outcome to failed when workspace capture fails.
+          // Flip Host executionRuns outcome to failed when workspace capture fails.
           hostRunOutcome = true
           return {
             success: false,
