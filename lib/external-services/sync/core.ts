@@ -1,3 +1,11 @@
+/**
+ * External service synchronization engine with cursor tracking and lease locking.
+ *
+ * Coordinates full and incremental sync runs against external providers while
+ * preventing concurrent runs via named locks and sync leases, handling
+ * pagination, tombstones, backoff, and cancellation.
+ */
+
 import type { Table } from "dexie"
 import { getDb } from "@/lib/db/schema"
 import {
@@ -29,9 +37,11 @@ class SyncProtocolError extends Error {
 class ExternalSyncTargetRemoved extends Error {}
 
 const activeRuns = new Map<string, Set<AbortController>>()
+/** Return true if at least one external sync run is currently active for `key`. */
 export function isExternalSyncRunning(key: string): boolean {
   return (activeRuns.get(key)?.size ?? 0) > 0
 }
+/** Abort all currently active external sync runs associated with `key`. */
 export function abortExternalSyncRuns(key: string): void {
   for (const controller of activeRuns.get(key) ?? []) controller.abort()
 }
@@ -43,6 +53,7 @@ export function externalSyncBackoff(failures: number, random: () => number = Mat
   )
 }
 
+/** Execute a full or incremental external sync run for `target` using `driver`. */
 export async function runExternalSync<Item>(
   target: ExternalSyncTarget,
   driver: ExternalSyncDriver<Item>,

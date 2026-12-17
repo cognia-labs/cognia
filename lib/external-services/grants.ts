@@ -1,3 +1,10 @@
+/**
+ * Authorization evaluator and resource-scope extractor for external service capabilities.
+ *
+ * Matches incoming capability calls against connection state, enabled surfaces,
+ * risk classes, and scoped capability grants to produce allow/ask/deny decisions.
+ */
+
 import type {
   CapabilityGrant,
   ExternalCapability,
@@ -5,6 +12,7 @@ import type {
   ServiceConnection,
 } from "@/types/external-service"
 
+/** Runtime context supplied when evaluating whether a capability invocation is authorized. */
 export interface CapabilityAuthorizationContext {
   interactive: boolean
   surface?: ExternalServiceSurface
@@ -17,6 +25,7 @@ export interface CapabilityAuthorizationContext {
   now?: string
 }
 
+/** Result of evaluating an external capability request against connection state and grants. */
 export type CapabilityAuthorizationDecision =
   | {
       decision: "allow"
@@ -54,7 +63,7 @@ function operationMatches(pattern: string, operationId: string): boolean {
  * resource scopes aside: the connection and provider, expiry, an operation
  * pattern, the account, workflow and session it is bound to, and
  * `allowDestructive` for a destructive operation. The outbound policy reads a
- * grant's repository scopes itself (ADR-0239 phase 2).
+ * grant's repository scopes itself (ADR-0239).
  */
 export function grantCoversOperation(
   grant: CapabilityGrant,
@@ -116,6 +125,7 @@ function grantMatches(
   return true
 }
 
+/** Evaluate whether a capability call on a connection should be allowed, prompted, or denied. */
 export function authorizeExternalCapability(input: {
   capability?: ExternalCapability
   connection: ServiceConnection
@@ -167,6 +177,7 @@ function readJsonPointer(value: unknown, pointer: string): unknown {
   return current
 }
 
+/** Extract required resource scope values from capability arguments using configured JSON pointers. */
 export function extractCapabilityResourceScopes(
   capability: ExternalCapability,
   args: unknown

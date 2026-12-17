@@ -1,3 +1,11 @@
+/**
+ * Projects discovered MCP resources and prompts into interactive chat surfaces.
+ *
+ * Registers MCP resources as `@mention` DocsProviders and MCP prompts as
+ * `/mcp__<server>__<prompt>` slash commands, resolving current server rows
+ * and secrets dynamically through the MCP runtime gateway.
+ */
+
 import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
 
 import {
@@ -222,6 +230,7 @@ export function syncMcpChatSurfaces(server: McpServer, discovery: Discovery): vo
   })
 }
 
+/** Unregister all chat DocsProvider and slash command entries previously projected for `serverId`. */
 export function unregisterMcpChatSurfaces(serverId: string): boolean {
   const registration = registrations.get(serverId)
   if (!registration) return false
@@ -231,15 +240,18 @@ export function unregisterMcpChatSurfaces(serverId: string): boolean {
   return true
 }
 
+/** Sync chat surfaces only when `server` is managed by an external service plugin. */
 export function syncManagedMcpChatSurfaces(server: McpServer, discovery: Discovery): void {
   if (!server.managedBy) return
   syncMcpChatSurfaces(server, discovery)
 }
 
+/** Alias for `unregisterMcpChatSurfaces` scoped to managed MCP servers. */
 export function unregisterManagedMcpChatSurfaces(serverId: string): boolean {
   return unregisterMcpChatSurfaces(serverId)
 }
 
+/** Unregister all managed MCP chat surfaces belonging to `pluginId` and return the count removed. */
 export function unregisterManagedMcpChatSurfacesByPlugin(pluginId: string): number {
   const serverIds = [...registrations.entries()]
     .filter(([, registration]) => registration.pluginId === pluginId)
@@ -248,6 +260,7 @@ export function unregisterManagedMcpChatSurfacesByPlugin(pluginId: string): numb
   return serverIds.length
 }
 
+/** Unregister all tracked MCP chat surface registrations in unit tests. */
 export function __resetManagedMcpChatSurfacesForTesting(): void {
   ;[...registrations.keys()].forEach(unregisterManagedMcpChatSurfaces)
 }

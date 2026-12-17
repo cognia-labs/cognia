@@ -1,3 +1,10 @@
+/**
+ * In-process runtime registry and debounced trigger dispatcher for external sync targets.
+ *
+ * Manages target registrations, coalesces poll/push/online triggers, reruns
+ * superseded triggers cleanly, and recovers deferred targets on browser reconnect.
+ */
+
 import { listDeferredExternalSyncs } from "@/lib/db/external-sync"
 import { abortExternalSyncRuns, runExternalSync } from "./core"
 import type { ExternalSyncDriver, ExternalSyncTarget } from "./types"
@@ -20,6 +27,7 @@ interface Registration {
 const registrations = new Map<string, Registration>()
 const DEBOUNCE_MS = 2000
 
+/** Return whether an external sync driver factory is currently registered for `key`. */
 export function hasExternalSyncRegistration(key: string): boolean {
   return registrations.has(key)
 }
@@ -31,6 +39,7 @@ export function pendingExternalSyncKeys(): string[] {
     .map(([key]) => key)
 }
 
+/** Register a driver factory for an external sync target; returns an unregister callback. */
 export function registerExternalSync<Item>(
   target: ExternalSyncTarget,
   driverFactory: () => PreparedDriver<Item> | Promise<PreparedDriver<Item>>,
@@ -50,6 +59,7 @@ export function registerExternalSync<Item>(
   }
 }
 
+/** Remove the registration for `key`, cancel pending debounce timers, and abort active runs. */
 export function unregisterExternalSync(key: string): void {
   const entry = registrations.get(key)
   if (entry) {
@@ -116,6 +126,7 @@ function start(entry: Registration): void {
     })
 }
 
+/** Queue an external sync run for `key`, running immediately for manual triggers or debouncing otherwise. */
 export function requestExternalSync(
   key: string,
   reason: "poll" | "push" | "manual" | "online",
@@ -134,6 +145,7 @@ export function requestExternalSync(
   } else if (!entry.timer) entry.timer = setTimeout(() => start(entry), DEBOUNCE_MS)
 }
 
+/** Attach the browser online recovery listener and return a teardown callback that unregisters all targets. */
 export function installExternalSyncRuntime(): () => void {
   let disposed = false
   const online = () => {

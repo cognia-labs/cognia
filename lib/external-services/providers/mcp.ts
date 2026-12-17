@@ -1,3 +1,8 @@
+/**
+ * Capability projector translating managed MCP server discovery snapshots
+ * (tools, UI resources, resources, and prompts) into catalog entries and chat surfaces.
+ */
+
 import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
 
 import type { ExternalCapability } from "@/types/external-service"
@@ -6,6 +11,7 @@ import { matchesToolPattern } from "@/lib/mcp/tool-rules"
 import { getExternalService, registerExternalCapabilities } from "../catalog"
 import { syncManagedMcpChatSurfaces } from "./mcp-chat"
 
+/** Project discovered capabilities of a plugin-managed MCP server into the catalog and chat surfaces. */
 export function projectManagedMcpCapabilities(
   server: McpServer,
   discovery: Pick<McpCapabilityCacheRow, "tools" | "resources" | "prompts">

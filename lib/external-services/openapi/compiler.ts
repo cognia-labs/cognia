@@ -1,3 +1,11 @@
+/**
+ * OpenAPI 3.x document compiler for external service integrations.
+ *
+ * Parses JSON or YAML specifications, resolves local and approved external
+ * `$ref` pointers within size and node budgets, and emits normalized
+ * operations, security schemes, webhooks, and allowed origins.
+ */
+
 import { parseDocument } from "yaml"
 
 import type { ExternalServiceRisk, JsonSchema } from "@/types/external-service"
@@ -10,6 +18,7 @@ const HTTP_METHODS = ["get", "head", "options", "post", "put", "patch", "delete"
 type HttpMethodLower = (typeof HTTP_METHODS)[number]
 type UnknownRecord = Record<string, unknown>
 
+/** Error thrown when an OpenAPI document fails validation, size, or reference limits. */
 export class OpenApiCompileError extends Error {
   constructor(
     readonly code: string,
@@ -20,6 +29,7 @@ export class OpenApiCompileError extends Error {
   }
 }
 
+/** Normalized authentication scheme extracted from OpenAPI `components.securitySchemes`. */
 export interface CompiledOpenApiSecurityScheme {
   id: string
   type: "apiKey" | "http" | "oauth2" | "openIdConnect"
@@ -30,6 +40,7 @@ export interface CompiledOpenApiSecurityScheme {
   flows?: UnknownRecord
 }
 
+/** Normalized HTTP operation with inferred risk level and JSON schemas. */
 export interface CompiledOpenApiOperation {
   operationId: string
   method: Uppercase<HttpMethodLower>
@@ -45,6 +56,7 @@ export interface CompiledOpenApiOperation {
   callbackIds: string[]
 }
 
+/** Normalized webhook definition extracted from an OpenAPI specification. */
 export interface CompiledOpenApiWebhook {
   id: string
   operationId: string
@@ -53,6 +65,7 @@ export interface CompiledOpenApiWebhook {
   enabled: false
 }
 
+/** Compiled external service provider metadata produced from an OpenAPI document. */
 export interface CompiledOpenApiProvider {
   title: string
   version: string
@@ -64,6 +77,7 @@ export interface CompiledOpenApiProvider {
   webhooks: CompiledOpenApiWebhook[]
 }
 
+/** Configuration options controlling OpenAPI parsing, external refs, and risk overrides. */
 export interface CompileOpenApiOptions {
   sourceUrl?: string
   approvedExternalOrigins?: string[]
@@ -375,6 +389,7 @@ function compileOperation(
   }
 }
 
+/** Parse, resolve, and compile an OpenAPI 3.x specification into a provider definition. */
 export function compileOpenApiDocument(
   source: string | UnknownRecord,
   options: CompileOpenApiOptions = {}

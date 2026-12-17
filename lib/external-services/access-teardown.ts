@@ -1,3 +1,11 @@
+/**
+ * Durable access teardown pipeline for external service connections and plugins.
+ *
+ * Queues cleanup markers transactionally alongside revocation or removal and
+ * executes retriable local purges of sync leases, ingress subscriptions,
+ * action jobs, connection bindings, and registered derived-data stores.
+ */
+
 import { getDb } from "@/lib/db/schema"
 import { getIntegrationIngressEndpoint } from "@/lib/db/integrations"
 import { withAuthLock } from "@/lib/plugin/auth/connection-credentials"

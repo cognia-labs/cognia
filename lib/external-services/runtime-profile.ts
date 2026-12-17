@@ -1,3 +1,7 @@
+/**
+ * Resolves the active local and gateway runtime profiles for external service facets.
+ */
+
 import { currentRuntimeProfile } from "@/lib/plugin/character-pack/platform-availability"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { isRemoteHostActive } from "@/lib/tauri/transport-routing"

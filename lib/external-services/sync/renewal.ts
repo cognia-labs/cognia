@@ -1,3 +1,10 @@
+/**
+ * Scheduled subscription renewal coordinator for external service push channels.
+ *
+ * Tracks registered renewers, arms one-shot scheduler tasks ahead of expiry,
+ * maintains an hourly backstop sweep, and retries failed renewals with backoff.
+ */
+
 import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { listExternalSyncSubscriptions } from "@/lib/db/external-sync"
@@ -9,7 +16,10 @@ import { externalSyncBackoff } from "./core"
 import { requestExternalSync } from "./runtime"
 import type { ExternalSyncRenewer, ExternalSyncSubscription } from "./types"
 
+/** Scheduler task ID for the hourly external sync renewal backstop sweep. */
 export const EXTERNAL_SYNC_RENEWAL_SWEEP_ID = "system:external-sync-renewal-sweep"
+
+/** Build the scheduled task ID associated with a specific external sync key's renewal. */
 export const externalSyncRenewalTaskId = (key: string) => `external-sync-renewal::${key}`
 const renewers = new Map<string, ExternalSyncRenewer>()
 const running = new Map<string, AbortController>()
@@ -25,7 +35,7 @@ function schedule(task: () => Promise<void>): Promise<void> {
 
 const reportScheduleFailure = () => console.warn("External sync renewal scheduling failed")
 
-/** Dormant: no shipped provider registers this yet (ADR-0246 P8). */
+/** Dormant: no shipped provider registers this yet (ADR-0246). */
 export function registerExternalSyncRenewer(key: string, renew: ExternalSyncRenewer): () => void {
   if (renewers.has(key)) throw new Error("External sync renewer already registered")
   renewers.set(key, renew)
@@ -41,6 +51,7 @@ export function registerExternalSyncRenewer(key: string, renew: ExternalSyncRene
   }
 }
 
+/** Cancel any in-flight renewal, unregister the renewer for `key`, and remove its scheduled task. */
 export function abortExternalSyncRenewal(key: string): Promise<void> {
   running.get(key)?.abort()
   renewers.delete(key)
@@ -104,6 +115,7 @@ async function arm(
   signal?.throwIfAborted()
 }
 
+/** Persist an external sync subscription window for `key` and schedule its renewal task. */
 export async function setExternalSyncSubscription(
   key: string,
   subscription: { id: string; expiresAt: number },
@@ -197,6 +209,7 @@ async function syncSweep(): Promise<void> {
     await getTaskScheduler().updateTask(existing.id, { ...input, status: "active" })
 }
 
+/** Scheduler task executor handling both individual subscription renewals and the hourly sweep. */
 export async function executeExternalSyncRenewalTask(
   task: ScheduledTask,
   _execution: TaskExecution,
@@ -286,6 +299,7 @@ export async function executeExternalSyncRenewalTask(
   }
 }
 
+/** Abort and remove the scheduled renewal task for `key`. */
 export async function deleteExternalSyncRenewalTask(key: string): Promise<void> {
   await abortExternalSyncRenewal(key)
 }

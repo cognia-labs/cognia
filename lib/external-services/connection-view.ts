@@ -1,9 +1,15 @@
+/**
+ * Presentation view models combining Host authentication connections with
+ * their active consumer plugins and granted read/write operations.
+ */
+
 import type { AuthConnectionRow } from "@/lib/db/auth-connections"
 import type { CapabilityGrant, ServiceConnection } from "@/types/external-service"
 import type { PluginIntegrationDef } from "@/types/plugin/plugin-integration"
 import type { AuthenticationProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { getHostConnectionDriver } from "@/lib/plugin/auth/connection-manager"
 
+/** Summary of a single consumer capability grant split into read and write operations. */
 export interface ConsumerGrantView {
   id: string
   revision?: number
@@ -11,6 +17,8 @@ export interface ConsumerGrantView {
   readOperations: string[]
   writeOperations: string[]
 }
+
+/** Display model for an active Host auth connection, its reconnect eligibility, and its consumers. */
 export interface ConnectionView {
   connection: AuthConnectionRow
   providerLabel: string

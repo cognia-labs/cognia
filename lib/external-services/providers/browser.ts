@@ -1,3 +1,11 @@
+/**
+ * Browser-backed external service provider management.
+ *
+ * Provisions isolated browser profiles with domain grants, projects browser
+ * site connections into the external service catalog, tracks readiness drift,
+ * and flags sensitive fields requiring human takeover.
+ */
+
 import {
   createBrowserProfile,
   grantBrowserDomain,
@@ -11,6 +19,7 @@ import {
 import { registerExternalCapabilities, registerExternalServices } from "../catalog"
 import type { ServiceConnection } from "@/types/external-service"
 
+/** Configuration required to provision a browser-backed website service connection. */
 export interface ConnectBrowserSiteInput {
   name: string
   domains: string[]
@@ -48,6 +57,7 @@ function normalizeDomains(domains: string[]): string[] {
   return normalized
 }
 
+/** Create a dedicated browser profile, grant its domains, persist the connection, and register it. */
 export async function connectBrowserSite(
   input: ConnectBrowserSiteInput,
   deps: BrowserConnectionDeps = defaultDeps
@@ -94,6 +104,7 @@ export async function connectBrowserSite(
   return connection
 }
 
+/** Register a persisted browser-backed service connection in the external service catalog. */
 export function projectBrowserSiteConnection(connection: ServiceConnection): void {
   if (connection.providerRef.kind !== "browser") return
   const pluginId = connection.pluginId ?? "user"
@@ -117,6 +128,7 @@ export function projectBrowserSiteConnection(connection: ServiceConnection): voi
   registerExternalCapabilities(pluginId, connection.serviceId, connection.providerId, [])
 }
 
+/** Record or compare a browser site's readiness fingerprint, marking drift as degraded. */
 export async function validateBrowserSiteReadiness(
   connectionId: string,
   readinessFingerprint: string

@@ -1,3 +1,10 @@
+/**
+ * Lease coordination for Host external service sync tasks.
+ *
+ * Wraps IndexedDB sync lease rows with local abort signals, periodic renewal,
+ * fenced transactional commits, and immediate connection-wide revocation.
+ */
+
 import type { Table } from "dexie"
 import {
   claimSyncLease,
@@ -13,7 +20,7 @@ const runtimeOwnerId = crypto.randomUUID()
 const DEFAULT_TTL_MS = 30_000
 const active = new Map<string, Set<AbortController>>()
 
-/** Host-only. P8 sync tasks must use commit for cursors and heed signal on loss. */
+/** Host-only lease handle. Sync tasks must commit cursors through `commit` and heed `signal` on loss. */
 export interface SyncLease {
   readonly row: SyncLeaseRow
   readonly signal: AbortSignal
@@ -22,6 +29,7 @@ export interface SyncLease {
   commit<T>(tables: readonly Table[], task: () => Promise<T>): Promise<T>
 }
 
+/** Claim a named sync lease for a connection and duty, returning `null` if already held elsewhere. */
 export async function acquireSyncLease(
   ref: string,
   duty: string,
@@ -66,6 +74,7 @@ export async function acquireSyncLease(
   }
 }
 
+/** Run `task` under an auto-renewed sync lease and return `null` if the lease cannot be claimed. */
 export async function withSyncLease<T>(
   ref: string,
   duty: string,

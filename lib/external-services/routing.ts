@@ -1,7 +1,16 @@
+/**
+ * Provider routing and response classification for external service capabilities.
+ *
+ * Selects the highest-priority eligible provider for an operation on a given
+ * surface, enforces browser-fallback confirmation rules, classifies provider
+ * response envelopes, and annotates reviewed read-only MCP tool alternatives.
+ */
+
 import type { McpCachedToolEntry, McpServer } from "@cognia/agent-config-types"
 import { isToolPattern, matchesToolPattern } from "@/lib/mcp/tool-rules"
 import { getExternalService, listExternalCapabilities } from "./catalog"
 
+/** Parameters governing provider selection for an external service operation. */
 export interface ResolveCapabilityRouteInput {
   pluginId: string
   serviceId: string
@@ -14,6 +23,7 @@ export interface ResolveCapabilityRouteInput {
   browserFallbackConfirmed: boolean
 }
 
+/** Outcome of routing a capability request across a service's declared providers. */
 export type CapabilityRouteResult =
   | { status: "resolved"; providerId: string; capabilityId: string }
   | {
@@ -27,6 +37,7 @@ export type CapabilityRouteResult =
       reason: "service-not-found" | "no-provider" | "fallback-disabled"
     }
 
+/** Select the best available provider and capability for a service operation on a target surface. */
 export function resolveCapabilityRoute(input: ResolveCapabilityRouteInput): CapabilityRouteResult {
   const registered = getExternalService(input.pluginId, input.serviceId)
   if (!registered) return { status: "unavailable", reason: "service-not-found" }
@@ -126,6 +137,7 @@ export function classifyIntegrationResponse(url: URL, status: number, body: unkn
   return "success"
 }
 
+/** Cached MCP tool entry annotated with reviewed read-route preference metadata. */
 export interface ReviewedTool extends McpCachedToolEntry {
   reviewedRead?: { group: string; quality: number; preferred: boolean }
 }

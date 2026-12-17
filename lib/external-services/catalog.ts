@@ -1,6 +1,14 @@
+/**
+ * In-memory catalog of plugin-registered external services and capabilities.
+ *
+ * Stores service definitions and provider capability descriptors indexed by
+ * plugin, service, and provider identity, and notifies subscribers on updates.
+ */
+
 import type { ExternalCapability } from "@/types/external-service"
 import type { PluginServiceDef } from "@/types/plugin/plugin-service"
 
+/** Service definition paired with the plugin that registered it. */
 export interface RegisteredExternalService {
   pluginId: string
   definition: PluginServiceDef
@@ -32,6 +40,7 @@ function emitChange(): void {
   for (const listener of listeners) listener()
 }
 
+/** Register one or more external service definitions for a plugin, rejecting duplicate providers. */
 export function registerExternalServices(pluginId: string, definitions: PluginServiceDef[]): void {
   for (const definition of definitions) {
     const providerIds = new Set<string>()
@@ -48,6 +57,7 @@ export function registerExternalServices(pluginId: string, definitions: PluginSe
   if (definitions.length > 0) emitChange()
 }
 
+/** Register capability descriptors under an existing plugin service and provider. */
 export function registerExternalCapabilities(
   pluginId: string,
   serviceId: string,
@@ -72,6 +82,7 @@ export function registerExternalCapabilities(
   if (entries.length > 0) emitChange()
 }
 
+/** Look up a registered external service by owning plugin ID and service ID. */
 export function getExternalService(
   pluginId: string,
   serviceId: string
@@ -79,10 +90,12 @@ export function getExternalService(
   return services.get(serviceKey(pluginId, serviceId))
 }
 
+/** List all registered external services, optionally filtered to one plugin. */
 export function listExternalServices(pluginId?: string): RegisteredExternalService[] {
   return [...services.values()].filter((service) => !pluginId || service.pluginId === pluginId)
 }
 
+/** Return registered external capabilities matching the supplied filter fields. */
 export function listExternalCapabilities(filter: CapabilityFilter = {}): ExternalCapability[] {
   return [...capabilities.values()].filter(
     (entry) =>
@@ -94,6 +107,7 @@ export function listExternalCapabilities(filter: CapabilityFilter = {}): Externa
   )
 }
 
+/** Remove all external services and capabilities owned by `pluginId` and return the service count removed. */
 export function unregisterExternalServicesByPlugin(pluginId: string): number {
   let removed = 0
   for (const [key, service] of services) {
@@ -108,15 +122,18 @@ export function unregisterExternalServicesByPlugin(pluginId: string): number {
   return removed
 }
 
+/** Return the monotonically increasing catalog revision counter for reactive snapshots. */
 export function getExternalServiceCatalogRevision(): number {
   return revision
 }
 
+/** Subscribe to catalog registration and unregistration changes; returns an unsubscribe callback. */
 export function subscribeExternalServiceCatalog(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
 
+/** Clear all registered services, capabilities, listeners, and revision state in unit tests. */
 export function __resetExternalServiceCatalogForTesting(): void {
   services.clear()
   capabilities.clear()

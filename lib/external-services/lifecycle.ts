@@ -1,3 +1,8 @@
+/**
+ * Plugin lifecycle management for external service connections, managed MCP
+ * presets, consumer access revocation, and terminal uninstall cleanup.
+ */
+
 import type { McpServer } from "@cognia/agent-config-types"
 
 import { deleteBrowserProfile } from "@/lib/db/browser-profiles"
@@ -62,6 +67,7 @@ function canonicalize(value: unknown): unknown {
   )
 }
 
+/** Compute a deterministic SHA-256 fingerprint for a plugin-managed MCP preset definition. */
 export async function managedMcpPresetFingerprint(input: {
   pluginId: string
   pluginVersion: string
@@ -191,6 +197,7 @@ export async function reconcilePluginExternalServiceConnections(
   return reconciled
 }
 
+/** Suspend all active external service connections owned by `pluginId`. */
 export async function suspendPluginExternalServices(pluginId: string): Promise<number> {
   if (!hasExternalServicePersistence()) return 0
   return suspendPluginServiceConnections(pluginId)

@@ -1,3 +1,11 @@
+/**
+ * OpenAPI specification fetcher, inspector, and installer for external services.
+ *
+ * Enforces HTTPS, size budgets, and approved external reference origins during
+ * inspection, then persists reviewed imports and registers their services and
+ * capabilities in the external service catalog.
+ */
+
 import type {
   ExternalServiceRisk,
   ExternalServiceSurface,
@@ -24,6 +32,7 @@ const MAX_EXTERNAL_DOCUMENTS = 32
 
 type OpenApiFetch = typeof proxyFetch
 
+/** Inspection artifact produced from a raw OpenAPI document and its fetched external references. */
 export interface OpenApiInspection {
   document: string
   sourceKind: "url" | "file" | "plugin"
@@ -34,6 +43,7 @@ export interface OpenApiInspection {
   provider: CompiledOpenApiProvider
 }
 
+/** Input parameters for parsing, resolving, and fingerprinting an OpenAPI document. */
 export interface InspectOpenApiInput {
   document: string
   sourceKind: OpenApiInspection["sourceKind"]
@@ -143,6 +153,7 @@ async function compileWithExternalDocuments(
   }
 }
 
+/** Fetch an OpenAPI specification over HTTPS and inspect it along with approved external references. */
 export async function loadOpenApiFromUrl(
   sourceUrl: string,
   options: Omit<InspectOpenApiInput, "document" | "sourceKind" | "sourceUrl"> = {},
@@ -161,6 +172,7 @@ export async function loadOpenApiFromUrl(
   )
 }
 
+/** Validate size limits, compile an OpenAPI document, and compute its content fingerprint. */
 export async function inspectOpenApiDocument(
   input: InspectOpenApiInput,
   deps: ImporterDeps = defaultDeps
@@ -191,6 +203,7 @@ export async function inspectOpenApiDocument(
   }
 }
 
+/** User-reviewed installation options binding origins, risk overrides, and surfaces to an inspection. */
 export interface InstallReviewedOpenApiInput {
   inspection: OpenApiInspection
   label: string
@@ -205,6 +218,7 @@ export interface InstallReviewedOpenApiInput {
   accountId?: string
 }
 
+/** Verify full risk and origin review, persist an OpenAPI import and connection, and register it. */
 export async function installReviewedOpenApi(
   input: InstallReviewedOpenApiInput,
   deps: ImporterDeps = defaultDeps
@@ -292,6 +306,7 @@ export async function installReviewedOpenApi(
   return { row, connection, provider }
 }
 
+/** Register a persisted OpenAPI import and its compiled operations in the external service catalog. */
 export function projectOpenApiImport(
   row: OpenApiImportRow,
   connection: ServiceConnection,

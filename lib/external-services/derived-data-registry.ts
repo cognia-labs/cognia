@@ -1,3 +1,10 @@
+/**
+ * Registry of Host-derived data purgers executed when connection or plugin access is revoked.
+ *
+ * Coordinates cleanup of rebuildable caches, ingress endpoints, event audit logs,
+ * and external sync cursors without deleting user-kept local copies.
+ */
+
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import { getDb } from "@/lib/db/schema"
 import { withNamedLock } from "@/lib/locks/named-lock"
@@ -20,6 +27,7 @@ export type DerivedDataTarget =
   | { kind: "consumer"; ref: AuthConnectionRef; consumerPluginId: string }
   | { kind: "plugin-data"; pluginId: string }
 
+/** Outcome of running all registered derived-data purgers for a target. */
 export interface DerivedDataPurgeReport {
   purged: string[]
   failed: string[]
@@ -32,6 +40,7 @@ interface DerivedDataPurger {
 
 const purgers = new Map<string, DerivedDataPurger>()
 
+/** Register a named purger invoked during access teardown; returns an unregister callback. */
 export function registerDerivedDataPurger(purger: DerivedDataPurger): () => void {
   if (purgers.has(purger.id)) throw new Error("Derived data purger already registered")
   purgers.set(purger.id, purger)
@@ -40,6 +49,7 @@ export function registerDerivedDataPurger(purger: DerivedDataPurger): () => void
   }
 }
 
+/** Return the identifiers of all currently registered derived-data purgers. */
 export function listDerivedDataPurgerIds(): string[] {
   return [...purgers.keys()]
 }
@@ -58,6 +68,7 @@ export async function purgeDerivedData(target: DerivedDataTarget): Promise<Deriv
   return report
 }
 
+/** List integration accounts scoped to the given connection, consumer, or plugin teardown target. */
 export function listDerivedDataAccounts(target: DerivedDataTarget) {
   return getDb()
     .integrationAccounts.filter((account) =>

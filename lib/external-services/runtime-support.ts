@@ -1,10 +1,15 @@
-/** ES-33: one machine-readable matrix. No React or native transport dependencies. */
+/**
+ * Machine-readable runtime support matrix for external service facets across
+ * browser, Tauri, mobile, and headless profiles. Has no React or native
+ * transport dependencies.
+ */
 import type {
   AuthMethod,
   PluginAuthProviderDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import type { PluginRuntimeProfile } from "@/types/plugin"
 
+/** All external service auth, secret, network, and sync capability facets tracked in the support matrix. */
 export const EXTERNAL_SERVICE_RUNTIME_FACETS = [
   "auth-method:oauth-pkce",
   "auth-method:oauth-confidential",
@@ -17,7 +22,10 @@ export const EXTERNAL_SERVICE_RUNTIME_FACETS = [
   "network:cross-origin",
   "sync:background",
 ] as const
+/** Identifier of a single external service runtime capability facet. */
 export type Facet = (typeof EXTERNAL_SERVICE_RUNTIME_FACETS)[number]
+
+/** Suggested user recovery actions when a facet is degraded or blocked on a runtime profile. */
 export type RuntimeRecoveryAction =
   | "use-desktop"
   | "pair-with-desktop"
@@ -25,6 +33,8 @@ export type RuntimeRecoveryAction =
   | "unlock-vault"
   | "use-another-method"
   | "keep-app-open"
+
+/** Canonical machine-readable reason codes explaining why a facet is supported, degraded, or blocked. */
 export const RUNTIME_SUPPORT_REASONS = [
   "runtime-supported",
   "device-code-deferred",
@@ -36,11 +46,13 @@ export const RUNTIME_SUPPORT_REASONS = [
   "background-sync-unavailable",
   "host-process-required",
 ] as const
+/** Union of valid runtime support reason identifiers. */
 export type RuntimeSupportReason = (typeof RUNTIME_SUPPORT_REASONS)[number]
 /** Manifests may cite a matrix reason id in `runtimeCompatibility.<profile>.reason`. */
 export function isRuntimeSupportReason(value: unknown): value is RuntimeSupportReason {
   return (RUNTIME_SUPPORT_REASONS as readonly unknown[]).includes(value)
 }
+/** Support matrix cell describing facet availability, rationale, and recovery options. */
 export interface RuntimeSupportCell {
   availability: "supported" | "degraded" | "blocked"
   reason: RuntimeSupportReason
@@ -95,6 +107,7 @@ function client(browser: boolean): Record<Facet, RuntimeSupportCell> {
     ]),
   }
 }
+/** Full support matrix mapping every runtime profile and facet to its availability cell. */
 export const EXTERNAL_SERVICE_RUNTIME_SUPPORT: Record<
   PluginRuntimeProfile,
   Record<Facet, RuntimeSupportCell>
@@ -113,6 +126,7 @@ export interface RuntimeSupportContext {
   local: PluginRuntimeProfile
   gateway: PluginRuntimeProfile
 }
+/** Either a single runtime profile for all facets or a split local/gateway context. */
 export type RuntimeSupportTarget = PluginRuntimeProfile | RuntimeSupportContext
 /** Facets executed through the plugin gateway (`auth:exchange`, `network:fetch`). */
 export const GATEWAY_RUNTIME_FACETS: ReadonlySet<Facet> = new Set<Facet>([
@@ -121,6 +135,7 @@ export const GATEWAY_RUNTIME_FACETS: ReadonlySet<Facet> = new Set<Facet>([
   "auth-method:oauth-confidential",
   "network:cross-origin",
 ])
+/** Return which runtime profile serves `facet` under `target` (local vs. paired gateway). */
 export function runtimeProfileForFacet(
   facet: Facet,
   target: RuntimeSupportTarget
@@ -128,12 +143,16 @@ export function runtimeProfileForFacet(
   if (typeof target === "string") return target
   return GATEWAY_RUNTIME_FACETS.has(facet) ? target.gateway : target.local
 }
+
+/** Look up the support matrix cell for `facet` against `target`. */
 export function resolveRuntimeSupport(
   facet: Facet,
   target: RuntimeSupportTarget
 ): RuntimeSupportCell {
   return EXTERNAL_SERVICE_RUNTIME_SUPPORT[runtimeProfileForFacet(facet, target)][facet]
 }
+
+/** Error thrown when a required external service facet is blocked on the resolved runtime profile. */
 export class RuntimeSupportError extends Error {
   readonly code = "NOT_SUPPORTED"
   readonly reason: RuntimeSupportReason
@@ -149,11 +168,14 @@ export class RuntimeSupportError extends Error {
     this.recovery = [...support.recovery]
   }
 }
+/** Throw `RuntimeSupportError` if `facet` is blocked for `target`. */
 export function assertRuntimeSupported(facet: Facet, target: RuntimeSupportTarget): void {
   const support = resolveRuntimeSupport(facet, target)
   if (support.availability === "blocked")
     throw new RuntimeSupportError(facet, runtimeProfileForFacet(facet, target), support)
 }
+
+/** Return all runtime facets required to execute an authentication method for an optional provider. */
 export function authMethodFacets(method: AuthMethod, provider?: PluginAuthProviderDef): Facet[] {
   const facets: Facet[] = [`auth-method:${method}`]
   if (method === "oauth-pkce" || method === "oauth-confidential") facets.push("auth:callback")
@@ -187,6 +209,7 @@ export function resolveAuthMethodSupport(
     cells[0]
   )
 }
+/** Render the full external service runtime support matrix as a Markdown table. */
 export function renderRuntimeSupportTable(): string {
   const profiles = ["browser", "tauri", "mobile", "headless"] as const
   return [

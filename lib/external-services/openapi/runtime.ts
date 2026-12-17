@@ -1,3 +1,11 @@
+/**
+ * Execution runtime and capability projector for compiled OpenAPI providers.
+ *
+ * Validates inputs against JSON Schema, enforces the outbound PII gate and
+ * approved origin list, protects host-reserved headers and credentials, and
+ * validates response payloads against declared output schemas.
+ */
+
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 
 import type { ExternalServiceSurface } from "@/types/external-service"
@@ -5,8 +13,10 @@ import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-valida
 import { registerExternalCapabilities } from "../catalog"
 import type { CompiledOpenApiOperation, CompiledOpenApiProvider } from "./compiler"
 
+/** Serialized HTTP request body passed to an authenticated OpenAPI transport. */
 export type OpenApiRequestBody = string | URLSearchParams | FormData | undefined
 
+/** Host-provided HTTP transport that injects connection credentials and returns parsed responses. */
 export type AuthenticatedOpenApiRequest = (
   url: string,
   init: {
@@ -158,6 +168,7 @@ function buildRequest(
   }
 }
 
+/** Validate parameters, check PII and approved origins, execute an OpenAPI operation, and verify output. */
 export async function executeOpenApiOperation(input: {
   provider: CompiledOpenApiProvider
   operationId: string
@@ -198,6 +209,7 @@ export async function executeOpenApiOperation(input: {
   return result
 }
 
+/** Project all operations of a compiled OpenAPI provider into the external capability catalog. */
 export function projectOpenApiCapabilities(input: {
   pluginId: string
   serviceId: string

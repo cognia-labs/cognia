@@ -1,7 +1,13 @@
+/**
+ * Shared type contracts and error classes for the external service synchronization engine.
+ */
+
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 
+/** Sync traversal mode: incremental from a saved cursor or full rescan. */
 export type ExternalSyncMode = "incremental" | "full"
 
+/** Single page of remote items, deletions, and continuation tokens returned by a sync driver. */
 export interface ExternalSyncPage<Item> {
   items: Item[]
   /** Remote ids reported deleted in this page. */
@@ -12,6 +18,7 @@ export interface ExternalSyncPage<Item> {
   cursor?: string
 }
 
+/** Provider-specific adapter fetching remote pages, applying updates, and tombstoning removed items. */
 export interface ExternalSyncDriver<Item> {
   /** Yield after this many new pages, retaining the generation for the next run. */
   pageBudget?: number
@@ -36,20 +43,25 @@ export interface ExternalSyncDriver<Item> {
   complete?(ctx: { signal: AbortSignal }): Promise<void>
 }
 
+/** Error thrown by a sync driver when an upstream service requests rate-limit backoff. */
 export class ExternalSyncRateLimited extends Error {
   constructor(readonly retryAfterMs: number) {
     super("External sync rate limited")
     this.name = "ExternalSyncRateLimited"
   }
 }
+
+/** Error thrown by a sync driver when a stored incremental cursor is rejected and a full rescan is needed. */
 export class ExternalSyncCursorInvalid extends Error {}
 
+/** Identity and ownership metadata binding a sync cursor to the Host or a consumer plugin. */
 export interface ExternalSyncTarget {
   key: string
   owner: "host" | `plugin:${string}`
   connectionRef?: AuthConnectionRef
 }
 
+/** Structured result summary returned when an external sync run finishes, defers, or fails. */
 export interface ExternalSyncOutcome {
   status: "completed" | "deferred-offline" | "backoff" | "busy" | "cancelled" | "failed"
   mode: ExternalSyncMode
@@ -60,6 +72,7 @@ export interface ExternalSyncOutcome {
   truncated?: boolean
 }
 
+/** Runtime overrides and cancellation hooks passed to `runExternalSync`. */
 export interface ExternalSyncOptions {
   mode?: "auto" | "full"
   signal?: AbortSignal
@@ -68,7 +81,7 @@ export interface ExternalSyncOptions {
   random?: () => number
 }
 
-/** Dormant (ADR-0246 P8): no shipped provider registers an expiring-subscription renewer yet. */
+/** Dormant (ADR-0246): no shipped provider registers an expiring-subscription renewer yet. */
 export interface ExternalSyncSubscription {
   id: string
   expiresAt: number
@@ -77,6 +90,7 @@ export interface ExternalSyncSubscription {
   attempts: number
 }
 
+/** Callback renewing an expiring push subscription and returning its replacement ID and expiry timestamp. */
 export type ExternalSyncRenewer = (
   subscription: ExternalSyncSubscription,
   signal: AbortSignal
