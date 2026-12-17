@@ -148,12 +148,12 @@ async function trustFolder(trust: SshWorkspaceTrustDeps) {
 }
 
 describe("lightweight SSH workspace (D1.2)", () => {
-  it("exposes honest no-sandbox / shell-equivalent / stops-on-disconnect security metadata", () => {
+  it("exposes honest no-sandbox / shell-equivalent / needs-desktop-connected security metadata", () => {
     expect(LIGHTWEIGHT_SSH_BADGE).toEqual({
       mode: "lightweight-ssh",
       isolationLevel: "none",
       shellEquivalent: true,
-      stopsOnDisconnect: true,
+      needsDesktopConnected: true,
     })
     expect(LIGHTWEIGHT_SSH_CAPABILITIES.supported).toContain("sftpFiles")
     expect(LIGHTWEIGHT_SSH_CAPABILITIES.supported).toContain("builtinAgentRemoteTools")

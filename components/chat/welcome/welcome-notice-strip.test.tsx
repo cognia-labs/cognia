@@ -65,8 +65,8 @@ describe("WelcomeNoticeStripSlot", () => {
   it("draws a notice already there on mount at rest, unclipped so its halo shows", () => {
     render(<WelcomeNoticeStripSlot notice={base} className="px-5" />)
     const slot = screen.getByTestId("welcome-notice-strip-slot")
-    expect(slot).toHaveClass("px-5")
-    expect(slot).toHaveStyle({ overflow: "visible" })
+    expect(slot).toHaveClass("px-5", "overflow-visible")
+    expect(slot).not.toHaveClass("overflow-hidden")
     expect(screen.getByTestId("welcome-notice-strip")).toHaveTextContent("No model connected yet")
   })
 

@@ -133,8 +133,7 @@ export function WelcomeNoticeStripSlot({ notice, className }: WelcomeNoticeStrip
           transition={transition}
           onAnimationStart={() => setMoving(true)}
           onAnimationComplete={() => setMoving(false)}
-          style={{ overflow: moving ? "hidden" : "visible" }}
-          className={className}
+          className={cn(moving ? "overflow-hidden" : "overflow-visible", className)}
           data-testid="welcome-notice-strip-slot"
         >
           <WelcomeNoticeStrip notice={notice} />

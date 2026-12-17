@@ -81,14 +81,14 @@ export interface LightweightSshSecurityBadge {
   readonly mode: "lightweight-ssh"
   readonly isolationLevel: "none"
   readonly shellEquivalent: true
-  readonly stopsOnDisconnect: true
+  readonly needsDesktopConnected: true
 }
 
 export const LIGHTWEIGHT_SSH_BADGE: LightweightSshSecurityBadge = Object.freeze({
   mode: "lightweight-ssh",
   isolationLevel: "none",
   shellEquivalent: true,
-  stopsOnDisconnect: true,
+  needsDesktopConnected: true,
 })
 
 export type LightweightSshCapability =
