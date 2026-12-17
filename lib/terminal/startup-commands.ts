@@ -39,11 +39,11 @@ export interface StartupCommandSession {
  * method so the session can abort on close/disconnect.
  */
 export interface StartupCommandOptions {
-  /** Wait for an initial prompt_start before writing commands[0] (A21). */
+  /** Wait for an initial prompt_start before writing commands[0]. */
   waitForInitialPrompt?: boolean
-  /** Abort remaining commands when a wait times out instead of typing into a foreground program (A21). */
+  /** Abort remaining commands when a wait times out instead of typing into a foreground program. */
   abortOnTimeout?: boolean
-  /** Abort if the shell is currently running a foreground command (A21). */
+  /** Abort if the shell is currently running a foreground command. */
   isShellBusy?: () => boolean
 }
 
@@ -148,7 +148,7 @@ export function attachProfileStartupCommands(
   const hasOsc633 = session.info.integrationCapabilities
     ? session.info.integrationCapabilities.osc633
     : true
-  // A21: if a fast shell already emitted its initial `prompt_start` before
+  // If a fast shell already emitted its initial `prompt_start` before
   // `attachProfileStartupCommands` subscribed, don't wait 5s for another one.
   const alreadyAtPrompt = Boolean((session as { isAtPrompt?: boolean }).isAtPrompt)
   let shellBusy = Boolean(

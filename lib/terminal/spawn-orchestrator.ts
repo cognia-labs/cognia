@@ -167,7 +167,7 @@ export interface SpawnFromDockInput {
   replacesSessionId?: string
   /** Skip `dispatchTerminalWillSpawn` when caller already ran the veto gate. */
   skipWillSpawnHook?: boolean
-  /** Locked SSH target snapshot captured when spawning an SSH session (A06). */
+  /** Locked SSH target snapshot captured when spawning an SSH session. */
   sshLaunchSnapshot?: { profile: SshHostProfile; allProfiles: readonly SshHostProfile[] }
 }
 
@@ -341,7 +341,7 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
   // cross-host session restart says nothing about a different selected Host.
   const reportsHostState = (!input.local || !isRemoteHostActive()) && !input.boundRemoteTarget
 
-  // A02: capture the active remote target BEFORE awaiting async plugin veto
+  // Capture the active remote target BEFORE awaiting async plugin veto
   // hooks so switching Hosts during hook execution cannot redirect the spawn.
   let preCapturedTarget: BoundTerminalRemoteTarget | undefined = input.boundRemoteTarget
   let ownsPreCapturedTarget = false
@@ -363,7 +363,7 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
   // copy of the original request BEFORE running hooks and pass a separate copy
   // to hooks so in-place `args`/`env` mutation cannot bypass validation or leak
   // into the spawned process; hooks may only veto (`deny`), and allowed spawns
-  // always launch from the preserved original snapshot (F10).
+  // always launch from the preserved original snapshot.
   const lockedOriginal = input.lockLaunchIdentity ? cloneSpawnRequest(input.req) : null
   let req = lockedOriginal ? cloneSpawnRequest(lockedOriginal) : input.req
   try {
@@ -433,7 +433,7 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
           attemptTimeout,
           "terminal spawn",
           (lateSession) => {
-            // A05: when LAN and WAN share one `requestId`, keep late sessions
+            // When LAN and WAN share one `requestId`, keep late sessions
             // open until the fallback chain finishes — never detach prematurely
             // (which would prevent killing an orphan if every fallback fails),
             // and detach rather than killing if the winning leg adopted the same PTY.
@@ -856,7 +856,7 @@ async function restartFromDockImpl(input: {
     // If termination is refused (e.g. `not_controller` or `host_offline`), keep
     // both the live handle and the tab intact.
     const live = getLiveSession(input.sessionId)
-    // A09: when a remote tab was only marked exited because transport reconnect
+    // When a remote tab was only marked exited because transport reconnect
     // timed out (exitConfirmed === false), refuse silently spawning a duplicate
     // process while the original Host PTY may still be alive.
     if (!live && previous.exitConfirmed === false) {
@@ -899,7 +899,7 @@ async function restartFromDockImpl(input: {
       replacesSessionId: input.sessionId,
       skipWillSpawnHook: true,
     })
-    // A21: re-run the profile's startupCommands on Restart just like initial launch.
+    // Re-run the profile's startupCommands on Restart just like initial launch.
     if (outcome.kind === "spawned" && respawnReq.profileId) {
       try {
         const { useSettingsStore } = await import("@/stores/settings")

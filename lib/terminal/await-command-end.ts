@@ -66,13 +66,13 @@ export interface AwaitCommandEndOptions {
   /**
    * Runs after every listener is attached, so a write it performs cannot
    * produce output or a `command_end` the wait misses. Returning a rejected
-   * promise settles the wait immediately with `{ kind: "write_failed" }` (A10).
+   * promise settles the wait immediately with `{ kind: "write_failed" }`.
    */
   start?: () => void | Promise<void>
   /**
    * When true (for example a command submitted while another command is already
    * running in the same tab), ignore any `command_end` until a fresh
-   * `command_start` arrives for this invocation (A10).
+   * `command_start` arrives for this invocation.
    */
   requireCommandStart?: boolean
 }
@@ -126,7 +126,7 @@ export function awaitCommandEnd(
 
     cleanups.push(
       session.onInfo((info) => {
-        // A28: if SSH reconnect swapped the underlying shell process, this
+        // If SSH reconnect swapped the underlying shell process, this
         // waiter belongs to the dead shell and must never adopt events from the
         // replacement shell.
         if (

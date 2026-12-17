@@ -1,5 +1,5 @@
 /**
- * Global search (⌘K) provider for project actions (ADR-0268 P2): the active
+ * Global search (⌘K) provider for project actions (ADR-0268): the active
  * workspace's declared actions, each a row that runs it against the active
  * conversation's working copy (its worktree or checkout) when that
  * conversation belongs to the workspace, else against the workspace's primary

@@ -96,7 +96,7 @@ export interface SpawnDefaultTerminalOptions {
   sessionId?: string | null
   rows?: number
   cols?: number
-  /** Force local desktop PTY even while a remote Host is selected (A02). */
+  /** Force local desktop PTY even while a remote Host is selected. */
   local?: boolean
 }
 
@@ -113,7 +113,7 @@ interface TerminalSettings {
 export async function spawnDefaultTerminal(
   opts: SpawnDefaultTerminalOptions = {}
 ): Promise<SpawnOutcome> {
-  // A02: pin the execution Host at click time before awaiting settings,
+  // Pin the execution Host at click time before awaiting settings,
   // profile sync, or host capability probes so a concurrent Host switch never
   // moves a new tab onto another machine.
   const initialChain = selectTerminalTransportChain()
@@ -125,7 +125,7 @@ export async function spawnDefaultTerminal(
         endpointResolver: getConfiguredCompanionEndpointResolver(),
       })
     } catch (error) {
-      // A02: fail closed if the Host switched or binding failed; only allow
+      // Fail closed if the Host switched or binding failed; only allow
       // `unpaired` to fall through to downstream WAN/unpaired handling.
       if (!(error instanceof TerminalSessionError && error.code === "unpaired")) {
         return {
@@ -168,7 +168,7 @@ async function spawnDefaultTerminalBound(
   const terminal = (useSettingsStore.getState().settings?.terminal ?? {}) as TerminalSettings
   const enableShellIntegration = terminal.enableShellIntegration ?? true
   const forceUtf8 = terminal.forceUtf8 ?? true
-  // ADR-0028 Phase 3 (P4.1) — opt-in sandboxed terminal. Off by default.
+  // ADR-0028 (P4.1) — opt-in sandboxed terminal. Off by default.
   const sandboxed = terminal.sandboxed ?? false
   const rows = opts.rows ?? 24
   const cols = opts.cols ?? 80
@@ -237,7 +237,7 @@ async function spawnDefaultTerminalBound(
 
   // Only probed when nothing more specific was chosen, and a no-op on the
   // local PTY (where `shell-detect` is already describing the right machine).
-  // A02: never fetch a remote Host's `defaultShell` when pinned to local PTY.
+  // Never fetch a remote Host's `defaultShell` when pinned to local PTY.
   const hostDefaultShell =
     pinnedLocal || (opts.shellOverride && opts.shellOverride.trim().length > 0)
       ? undefined

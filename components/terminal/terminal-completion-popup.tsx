@@ -2,7 +2,7 @@
 
 /**
  * Multi-candidate completion popup for the integrated terminal
- * (ADR-0039 phase 2). Purely presentational: the parent
+ * (ADR-0039). Purely presentational: the parent
  * (`terminal-instance.tsx`) anchors it to the cursor pixel position and
  * the `AutocompleteController` owns all state — open/close, selection,
  * acceptance. The popup never takes focus (no tabindex; pointer events

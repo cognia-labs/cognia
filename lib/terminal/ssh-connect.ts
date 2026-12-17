@@ -225,7 +225,7 @@ export async function connectSshFromDock(input: {
 
   const hooks = getPluginEventHooks()
   registerLiveSession(session)
-  // A06: lock the resolved SSH profile and jump-chain set onto the session row
+  // Lock the resolved SSH profile and jump-chain set onto the session row
   // so SSH Restart reconnects to the original target instead of re-resolving a
   // mutable profile id from settings.
   input.store.registerSession(session.info, {
@@ -275,7 +275,7 @@ async function connectThroughHost(input: {
   spawn?: typeof spawnFromDock
   dialsLocally?: () => boolean
 }): Promise<SshConnectOutcome> {
-  // A06: when the profile explicitly names a remote Cognia Host scope, bind to
+  // When the profile explicitly names a remote Cognia Host scope, bind to
   // that exact Host; on desktop, fail closed if the Host is missing from the
   // registry rather than silently falling back to the local desktop Host.
   const explicitRemoteScope = !isLocalSshHostScope(input.profile.hostScope)

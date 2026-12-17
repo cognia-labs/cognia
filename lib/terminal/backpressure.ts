@@ -89,7 +89,7 @@ export class TerminalBackpressure {
 
   /**
    * Flush pending bytes immediately and invoke `cb` at the exact xterm write
-   * ack barrier right after this flush (A26) — never starved by subsequent
+   * ack barrier right after this flush — never starved by subsequent
    * output from later commands. Runs synchronously when nothing is in flight.
    */
   flushAndThen(cb: () => void): void {

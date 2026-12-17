@@ -1,8 +1,5 @@
 "use client"
 
-import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
-import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
-
 /**
  * Policy entry point for *unattended* terminal execution — the shared
  * seam workflow terminal nodes (and, later, agent tools) call to run a
@@ -15,7 +12,7 @@ import type { PersonalCredentialContext } from "@/lib/execution/personal-credent
  *   3. `allow` verdicts run on the active host execution backend: the
  *      desktop `terminal_headless_exec` / `terminal_headless_run` commands
  *      when this shell owns a PTY, otherwise the routed `terminal_exec` RPC —
- *      which covers the headless brain, a browser paired to a cognia-server,
+ *      which covers the headless Node backend, a browser paired to a cognia-server,
  *      and the Capacitor shell alike.
  *   4. `ask` verdicts follow the effective ask-policy
  *      (`input.onAskVerdict` → `settings.terminal.unattendedAskPolicy` →
@@ -26,6 +23,8 @@ import type { PersonalCredentialContext } from "@/lib/execution/personal-credent
  * durable `unattendedExecAudit` table.
  */
 
+import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { classifyCommand } from "@cognia/plugin-contract/lib/claude/permissions/command-safety"
 import { useSettingsStore } from "@/stores/settings"
 
@@ -359,7 +358,7 @@ async function execHeadless(
 }
 
 /**
- * Run one command on a host this shell does not own — the headless brain, a
+ * Run one command on a host this shell does not own — the headless Node backend, a
  * paired cognia-server, or the desktop a phone is attached to.
  *
  * The constraints below are the execution plane's, not a policy choice: the

@@ -1,5 +1,5 @@
 /**
- * Built-in head-word completion provider (ADR-0039 phase 2): completes the
+ * Built-in head-word completion provider (ADR-0039): completes the
  * *command name* — the first token of the line — from PATH executables
  * (Rust scan, desktop only) merged with the shell's builtin commands
  * (static lists, work everywhere).

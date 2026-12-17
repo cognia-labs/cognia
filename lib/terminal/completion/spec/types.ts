@@ -1,5 +1,5 @@
 /**
- * Declarative CLI completion specs (ADR-0039 phase 2).
+ * Declarative CLI completion specs (ADR-0039).
  *
  * A deliberately tiny, in-repo format — NOT Fig's autocomplete-spec
  * runtime (600+ specs coupled to async generators) and NOT carapace

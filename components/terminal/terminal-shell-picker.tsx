@@ -292,7 +292,7 @@ export function TerminalShellPicker({
   const [serialPorts, setSerialPorts] = useState<
     readonly { path: string; product: string | null }[]
   >([])
-  // A18: subscribe reactively to remote endpoint changes so `activeHostKey`
+  // Subscribe reactively to remote endpoint changes so `activeHostKey`
   // updates immediately even when the picker stays mounted without a parent re-render.
   const [activeHostKey, setActiveHostKey] = useState(() => currentTerminalTargetKey())
   useEffect(() => {
@@ -309,7 +309,7 @@ export function TerminalShellPicker({
     hostKey: string
     sessions: readonly { name: string; windowCount: number }[]
   }>(() => ({ hostKey: activeHostKey, sessions: [] }))
-  // A18: derive empty immediately when activeHostKey changes so stale tmux
+  // Derive empty immediately when activeHostKey changes so stale tmux
   // entries from a previous Host can never render even for a single frame.
   const tmuxSessions = tmuxState.hostKey === activeHostKey ? tmuxState.sessions : []
   useEffect(() => {

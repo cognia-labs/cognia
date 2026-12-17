@@ -1,6 +1,6 @@
 /**
  * Static shell-builtin command lists for the exe completion provider
- * (ADR-0039 phase 2). These are commands the PATH scan can never find —
+ * (ADR-0039). These are commands the PATH scan can never find —
  * they live inside the shell — so they're merged into head-word
  * completion from these curated lists. Web-safe (no fs, no Tauri).
  *

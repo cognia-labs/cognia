@@ -442,7 +442,7 @@ export function TerminalDock({
   )
 
   // Close a whole tab — kills every pane in the group strictly so a refused
-  // Kill keeps the live handle and tab retryable (A15).
+  // Kill keeps the live handle and tab retryable.
   const doCloseTab = useCallback(
     (anchorId: string) => {
       const state = useTerminalStore.getState()
@@ -530,7 +530,7 @@ export function TerminalDock({
           toast.error(t("restartSshUnknownProfile"))
           return
         }
-        // A06: a cold-rehydrated remote SSH tab without `sshLaunchSnapshot`
+        // A cold-rehydrated remote SSH tab without `sshLaunchSnapshot`
         // must stay pinned to its owning `row.remoteHost` (or fail closed) and
         // NEVER fall back to resolving a local desktop profile with the same id.
         let lockedProfile = row.sshLaunchSnapshot?.profile
@@ -594,7 +594,7 @@ export function TerminalDock({
     [handleClosePane, requestCloseTab]
   )
 
-  // A15: respect detach-by-default for live host-owned tabs when closing other
+  // Respect detach-by-default for live host-owned tabs when closing other
   // tabs instead of silently force-killing running processes without confirmation.
   const handleCloseOthers = useCallback(
     (anchorId: string) => {

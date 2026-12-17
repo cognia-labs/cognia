@@ -234,7 +234,7 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
   const connect = useCallback(
     async (input: SshConnectInput): Promise<SshConnectOutcome | null> => {
       const baseProfiles = input.profiles ?? readSavedSshHosts()
-      // A06: always override any same-id entry with `lockedProfile` so an edited
+      // Always override any same-id entry with `lockedProfile` so an edited
       // settings profile with the same id can never hijack an SSH Restart.
       const effectiveProfiles = input.lockedProfile
         ? [input.lockedProfile, ...baseProfiles.filter((p) => p.id !== input.lockedProfile!.id)]
@@ -344,7 +344,7 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
       if (input.replacesSessionId) {
         const store = useTerminalStore.getState()
         store.adoptReplacedSessionMeta?.(input.replacesSessionId, outcome.sessionId)
-        // A06: use strict kill so a refused/failed stop is surfaced instead of
+        // Use strict kill so a refused/failed stop is surfaced instead of
         // silently dropping the tab while leaving an orphan SSH session alive.
         await killFromDock(input.replacesSessionId, store, undefined, { strict: true }).catch(
           (error) => {

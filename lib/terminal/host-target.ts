@@ -232,7 +232,7 @@ export interface BoundTerminalRemoteTarget {
   /**
    * Claim a session-scoped WAN reconnect handle that outlives the spawn
    * operation's `target.release()` call while staying pinned to the same
-   * remote transport (A13). Caller must call `.release()` when the session ends.
+   * remote transport. Caller must call `.release()` when the session ends.
    */
   claimWanReconnect?(): WanReconnectBinding
   assertCurrent(): Promise<void>
@@ -509,7 +509,7 @@ export async function openBoundSessionTarget(
       throw new TerminalSessionError("host_offline", "paired terminal host changed")
     }
   }
-  // A12: re-validate the pinned paired endpoint around every call so a global
+  // Re-validate the pinned paired endpoint around every call so a global
   // Host switch cannot silently redirect reads through dynamic `appTransport`.
   const pinnedTransport: Pick<Transport, "call"> = deps.pairedTransport
     ? underlying

@@ -121,7 +121,7 @@ export abstract class BaseTerminalSession {
     return this.exited
   }
 
-  /** True once the shell has emitted at least one OSC 633 `prompt_start` (A21). */
+  /** True once the shell has emitted at least one OSC 633 `prompt_start`. */
   get hasSeenPromptStart(): boolean {
     return this.seenPromptStart
   }
@@ -423,7 +423,7 @@ export abstract class BaseTerminalSession {
    */
   /**
    * Allow subclasses (e.g. `RemoteTerminalSession`) to preserve client-side
-   * metadata (`remoteHost`, logical `profileId`) that Host snapshots omit (A17).
+   * metadata (`remoteHost`, logical `profileId`) that Host snapshots omit.
    */
   protected mergeSessionSnapshot(next: SessionInfo): SessionInfo {
     if (next.remoteHost === undefined && this.info.remoteHost !== undefined) {

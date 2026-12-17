@@ -105,7 +105,7 @@ export interface TerminalSessionRow {
   origin: "local" | "remote"
   status: TerminalTabStatus
   exitCode: number | null
-  /** False when status became exited due to transport disconnect rather than confirmed process exit (A09). */
+  /** False when status became exited due to transport disconnect rather than confirmed process exit. */
   exitConfirmed?: boolean
   cwd: string | null
   createdAt: number
@@ -160,9 +160,9 @@ export interface TerminalReloadLayout {
    * persisting it directly would accumulate garbage forever.
    */
   tabOrder: Record<string, string[]>
-  /** Non-secret launch context (shell/args/cwd/sandboxed/flags) kept across webview reload (A01). */
+  /** Non-secret launch context (shell/args/cwd/sandboxed/flags) kept across webview reload. */
   launchSpecsBySession?: Record<string, SpawnRequest>
-  /** Non-secret SSH target snapshots kept across webview reload so Restart keeps the original target (A06). */
+  /** Non-secret SSH target snapshots kept across webview reload so Restart keeps the original target. */
   sshLaunchSnapshotsBySession?: Record<
     string,
     {

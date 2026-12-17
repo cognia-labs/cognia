@@ -1,4 +1,5 @@
 import type { ToolCallContext, ToolSurfaceContext } from "@/lib/modules/manifest-types"
+import { bindPreviewTools } from "./preview-tools"
 import { runTerminalDockAction } from "./dock-tool-handler"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import { TERMINAL_DOCK_TOOL_NAMES, buildTerminalDockToolEntries, toolFamily } from "./agent-tools"
@@ -36,6 +37,40 @@ const call: ToolCallContext = {
 afterEach(() => {
   jest.mocked(runTerminalDockAction).mockReset()
   jest.mocked(isSessionScratchWorkspace).mockReturnValue(false)
+})
+
+it("offers preview tools only for the opted-in interactive CLI session", async () => {
+  const execute = jest.fn(async () => ({ ok: true }))
+  const dispose = bindPreviewTools(call.sessionId, "preview", execute)
+  try {
+    const ctx = surfaceContext({
+      settings: null,
+      host: "cli",
+      session: { id: call.sessionId } as never,
+    })
+    expect((await toolFamily.surface(ctx))?.tools.map((t) => t.name)).toEqual([
+      "terminal_browser_open",
+      "terminal_browser_action",
+    ])
+    for (const extra of [
+      { host: "desktop" as const },
+      { host: "brain" as const },
+      { session: null },
+      { agent: { disablePluginTools: true } as never },
+    ]) {
+      expect(await toolFamily.surface({ ...ctx, ...extra })).toBeNull()
+    }
+    expect(
+      await toolFamily.run(
+        "terminal_browser_action",
+        { action: "snapshot", previewId: "preview" },
+        { ...call, turnId: "turn", signal: new AbortController().signal }
+      )
+    ).toEqual({ ok: true })
+    expect(execute).toHaveBeenCalledTimes(1)
+  } finally {
+    dispose()
+  }
 })
 
 describe("terminal dock tool entries", () => {

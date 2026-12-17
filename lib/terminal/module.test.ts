@@ -3,6 +3,15 @@ import { SSH_WORKSPACE_TOOL_NAMES } from "./ssh-workspace-tools"
 import terminal from "./module"
 
 describe("the terminal manifest", () => {
+  it("delegates consent for bound preview requests to the interactive host and retains network write policy", () => {
+    for (const tool of ["terminal_browser_open", "terminal_browser_action"] as const) {
+      expect(terminal.tools!.declare[tool]).toEqual({
+        consent: "allow",
+        effect: "write",
+        network: true,
+      })
+    }
+  })
   it("declares a stable module whose real-world smoke is still owed", () => {
     expect(terminal).toMatchObject({ id: "terminal", kind: "module", stage: "stable" })
     expect(terminal.acceptance).toEqual({ realSmoke: "pending" })
@@ -66,7 +75,12 @@ describe("the terminal manifest", () => {
     })
     // Every declared name is one the family runs, and nothing else is declared.
     expect(Object.keys(declare).sort()).toEqual(
-      [...TERMINAL_DOCK_TOOL_NAMES, ...SSH_WORKSPACE_TOOL_NAMES].sort()
+      [
+        "terminal_browser_action",
+        "terminal_browser_open",
+        ...TERMINAL_DOCK_TOOL_NAMES,
+        ...SSH_WORKSPACE_TOOL_NAMES,
+      ].sort()
     )
   })
 

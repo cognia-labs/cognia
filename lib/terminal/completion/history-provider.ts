@@ -4,7 +4,7 @@
  * autocomplete feature degrades to fish/zsh-style history suggestion when
  * no LLM is configured or the AI provider is disabled.
  *
- * Two tiers (ADR-0039 phase 2):
+ * Two tiers (ADR-0039):
  *   1. The in-memory ring (`context.recentCommands`, this session only) —
  *      synchronous, instant, survives nothing.
  *   2. The durable `terminalHistory` Dexie table — cross-session and

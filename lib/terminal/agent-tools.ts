@@ -32,6 +32,7 @@ import {
   TERMINAL_DOCK_WRITE_SCHEMA,
   type TerminalDockAction,
 } from "./dock-tool-schemas"
+import { isPreviewTool, previewToolEntries, runPreviewTool } from "./preview-tools"
 import { isSshWorkspaceSession } from "./ssh-workspace-binding"
 import {
   buildSshWorkspaceToolEntries,
@@ -102,9 +103,13 @@ export const toolFamily: ModuleToolFamily = {
     if (isSshWorkspaceSession(ctx.session)) {
       return ctx.host === "desktop" ? { tools: buildSshWorkspaceToolEntries() } : null
     }
-    return (await terminalDockToolsOffered(ctx)) ? { tools: buildTerminalDockToolEntries() } : null
+    const tools = (await terminalDockToolsOffered(ctx)) ? buildTerminalDockToolEntries() : []
+    if (ctx.host === "cli" && ctx.session && !ctx.agent?.disablePluginTools)
+      tools.push(...previewToolEntries(ctx.session.id))
+    return tools.length ? { tools } : null
   },
   async run(name, args, call) {
+    if (isPreviewTool(name)) return runPreviewTool(name, args, call)
     if (isSshWorkspaceToolName(name)) return runSshWorkspaceTool(name, args, call)
     const action = dockAction(name)
     if (!action) return { ok: false, reason: `unknown terminal dock tool: ${name}` }

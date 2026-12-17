@@ -10,7 +10,7 @@
  * external agent CLI) needs a Cognia Host installed there. Each surface that
  * offers one of those draws this in place of the action, naming the
  * capability, and offers the installer for the very host the conversation is
- * bound to (`SshHostInstallEntry`, ADR-0235 P5).
+ * bound to (`SshHostInstallEntry`, ADR-0235).
  */
 
 import { useTranslations } from "next-intl"

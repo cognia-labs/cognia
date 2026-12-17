@@ -1,5 +1,5 @@
 /**
- * Built-in file/directory path completion provider (ADR-0039 phase 2).
+ * Built-in file/directory path completion provider (ADR-0039).
  *
  * Completes the token under the cursor against the session cwd (tracked
  * via OSC 633 P) by asking the Rust side to list + prefix-filter the

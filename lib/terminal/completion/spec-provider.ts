@@ -1,5 +1,5 @@
 /**
- * Built-in declarative spec completion provider (ADR-0039 phase 2):
+ * Built-in declarative spec completion provider (ADR-0039):
  * subcommand + flag completion for common CLIs (git, npm, cargo, docker,
  * …) from the in-repo spec set. Pure and web-safe — no fs, no Tauri.
  *

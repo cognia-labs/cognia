@@ -60,7 +60,7 @@ interface TerminalDataChannelBinding {
   remoteHost?: SessionInfo["remoteHost"]
   /** Reads a replacement channel from the same captured transport, never the active host. */
   getChannel?: () => RTCDataChannel | null
-  /** Releases the retained remote transport when the session disposes (A13). */
+  /** Releases the retained remote transport when the session disposes. */
   release?: () => void
 }
 
@@ -83,7 +83,7 @@ const defaultTerminalDataChannelResolver: TerminalDataChannelResolver = async ()
   }
   const channel = capable.getTerminalDataChannel?.() ?? null
   if (!channel) return null
-  // A13: retain the active remote transport for the session lifetime so
+  // Retain the active remote transport for the session lifetime so
   // switching hosts or disconnecting does not tear down this WAN channel early.
   const release = activeRemote ? retainRemoteTransport(activeRemote) : undefined
   return {
@@ -291,7 +291,7 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     options?: { requestId?: string; logicalProfileId?: string }
   ): Promise<RemoteTerminalSession> {
     await target.assertCurrent()
-    // A13: claim a session-scoped WAN binding that stays valid after
+    // Claim a session-scoped WAN binding that stays valid after
     // `spawnFromDock` releases the spawn target, and release it when this
     // session closes/detaches/exits.
     const claimed = target.claimWanReconnect?.() ?? null
@@ -670,7 +670,7 @@ export class RemoteTerminalSession extends BaseTerminalSession {
 
   async detach(): Promise<void> {
     if (this.intentionalClose) return
-    // A14: if disconnected or mid-reconnect (including Attach RTT / flush),
+    // If disconnected or mid-reconnect (including Attach RTT / flush),
     // stop reconnect cleanly and drop offline queued writes so an in-flight
     // reconnect can never re-attach or race with Detach.
     if (
@@ -783,7 +783,7 @@ export class RemoteTerminalSession extends BaseTerminalSession {
   }
 
   protected override mergeSessionSnapshot(next: SessionInfo): SessionInfo {
-    // A17: preserve client-side endpoint attribution and logical profile id
+    // Preserve client-side endpoint attribution and logical profile id
     // when unsolicited Host snapshots omit or rewrite them.
     return {
       ...next,
@@ -952,11 +952,11 @@ export class RemoteTerminalSession extends BaseTerminalSession {
   }
 
   private async attemptReconnect(): Promise<void> {
-    // A14: abort if detach/exit happened before reconnect started.
+    // Abort if detach/exit happened before reconnect started.
     if (this.intentionalClose || this.detaching || this.isExited) return
     try {
       const connection = await this.connectionFactory()
-      // A14: re-check after awaiting connectionFactory — a concurrent detach()
+      // Re-check after awaiting connectionFactory — a concurrent detach()
       // or exit must not let a late reconnect attach and flush queued input.
       if (this.intentionalClose || this.detaching || this.isExited) {
         if (connection.transport !== "wan") await connection.close().catch(() => undefined)
@@ -985,7 +985,7 @@ export class RemoteTerminalSession extends BaseTerminalSession {
         this.disposeSessionBinding()
         return
       }
-      // A17: preserve both remoteHost and logicalProfileId across reconnects.
+      // Preserve both remoteHost and logicalProfileId across reconnects.
       this.info = this.mergeSessionSnapshot(decodeTerminalJson<SessionInfo>(response))
       this.backoffIndex = 0
       // C05 + A14: start draining queued writes BEFORE clearing

@@ -43,7 +43,7 @@ export interface SpawnRequest {
   /** Defaults to `"local"`. The LAN-only WS bridge sets `"remote"`. */
   origin?: SessionOrigin
   /**
-   * ADR-0028 Phase 3 (P4.1) — opt-in OS sandbox for the interactive shell.
+   * ADR-0028 (P4.1) — opt-in OS sandbox for the interactive shell.
    * When `true` the backend launches the shell under `bwrap` / `sandbox-exec`
    * (writes confined to `cwd`, `$HOME` read-only, network on). Default
    * `false` keeps the dock byte-identical. Strict: a sandboxed spawn fails
@@ -129,7 +129,7 @@ export interface SessionInfo {
     cwdTracking: boolean
     degradedReason: string | null
   }
-  /** True once a nonce-valid OSC 633 event has been observed on the active shell (A28). */
+  /** True once a nonce-valid OSC 633 event has been observed on the active shell. */
   integrationReady?: boolean
   /** Bumped whenever the backing shell process is replaced in place (e.g. SSH reconnect — A28). */
   shellGeneration?: number

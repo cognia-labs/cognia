@@ -140,7 +140,7 @@ function unquote(value: string): string {
   return trimmed
 }
 
-/** Strip an unquoted trailing `# comment` token while preserving quoted `#` values (A22). */
+/** Strip an unquoted trailing `# comment` token while preserving quoted `#` values. */
 function stripInlineComment(raw: string): string {
   let inQuotes = false
   for (let i = 0; i < raw.length; i++) {
@@ -462,7 +462,7 @@ export function parseSshConfig(text: string): SshConfigDocument {
     const primary = entry.aliases[0]!
     const identityFiles: string[] = []
     for (const block of blocks) {
-      // A22: match OpenSSH's primary alias evaluation so negated patterns
+      // Match OpenSSH's primary alias evaluation so negated patterns
       // (`Host * !prod`) still exclude `prod` instead of matching a sibling alias.
       if (!matchesHostPatterns(primary, block.patterns)) continue
       if (block.hostName !== undefined) entry.hostName ??= block.hostName
@@ -485,7 +485,7 @@ export function parseSshConfig(text: string): SshConfigDocument {
         }
       }
     }
-    // A22: OpenSSH expands only %h, %n, %% in HostName, and %h, %n, %p, %r, %%
+    // OpenSSH expands only %h, %n, %% in HostName, and %h, %n, %p, %r, %%
     // in IdentityFile (keeping literal %r when User is not configured).
     const expandHostNameTokens = (raw: string): string =>
       raw.replace(/%([%hn])/g, (_match, token: string) => {
@@ -701,7 +701,7 @@ export function planSshConfigImport(
   // Second pass: `ProxyJump` can name an alias defined further down the file,
   // so resolve each referenced alias's own `ProxyJump` first (cycle-guarded)
   // before inspecting its `jumpKey` — ensuring declaration order never creates
-  // duplicate synthesized nodes (A23).
+  // duplicate synthesized nodes.
   const indexByKey = new Map<string, number>()
   for (let i = 0; i < document.entries.length; i++) {
     indexByKey.set(entries[i]!.key, i)
@@ -732,7 +732,7 @@ export function planSshConfigImport(
       if (known) {
         const knownIndex = indexByKey.get(known.key)
         if (knownIndex !== undefined) resolveProxyJumpForIndex(knownIndex)
-        // A23: never mutate a shared alias's own `jumpKey` in place — doing so
+        // Never mutate a shared alias's own `jumpKey` in place — doing so
         // would silently force direct connections or other ProxyJump chains
         // that share this bastion through an unrelated predecessor hop.
         if (!previousKey || known.jumpKey === previousKey || previousKey === known.key) {
@@ -789,7 +789,7 @@ export function planSshConfigImport(
           continue
         }
       }
-      // A23: include `previousKey` in the synthesized key so two different
+      // Include `previousKey` in the synthesized key so two different
       // jump chains sharing the same hop never collide on one synthesized node.
       const key = previousKey ? `jump:${previousKey}->${hop}` : `jump:${hop}`
       let synthesized = entries.find((candidate) => candidate.key === key)
@@ -910,7 +910,7 @@ export function applySshConfigImport(
     }
 
     const previous = next.get(id)
-    // A08: route changes (`jumpHostId` / `proxyCommand`) also change the
+    // Route changes (`jumpHostId` / `proxyCommand`) also change the
     // endpoint reached, so never carry an existing keyring reference across them.
     const sameEndpoint =
       previous !== undefined &&

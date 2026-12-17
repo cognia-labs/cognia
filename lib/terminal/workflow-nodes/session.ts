@@ -93,7 +93,7 @@ registerNodeExecutor({
           )
         }
         const { invoke } = await import("@tauri-apps/api/core")
-        // ADR-0028 Phase 3.3 — honor the global sandbox toggle so an
+        // ADR-0028 — honor the global sandbox toggle so an
         // unattended workflow shell is confined just like the dock terminal.
         const sandboxed = useSettingsStore.getState().settings?.terminal?.sandboxed ?? false
         const spawned = (await invoke("terminal_headless_spawn", {

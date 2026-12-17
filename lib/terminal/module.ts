@@ -30,8 +30,10 @@ export default defineHostModule({
   // the personal-egress lease a terminal opened for a run holds, and the
   // hooks a pane mounts a transport or an SSH connection with. And the
   // lightweight SSH workspace (ADR-0082 D1.2): its binding, its open request,
-  // its facade, its trust, and the parts the chat chip, the composer gates,
-  // the dock's Workspace pane, the devices card and the hand-off dialog draw.
+  // its facade, its trust, its trust-gated Git channel (a Squad's member
+  // worktrees and integration run through it), and the parts the chat chip,
+  // the composer gates, the dock's Workspace pane, the devices card and the
+  // hand-off dialog draw.
   api: [
     "components/terminal/ssh-workspace/remote-workspace-pane.tsx",
     "components/terminal/ssh-workspace/ssh-workspace-host-guidance.tsx",
@@ -54,6 +56,7 @@ export default defineHostModule({
     "lib/terminal/lightweight-ssh-workspace.ts",
     "lib/terminal/personal-egress.ts",
     "lib/terminal/pick-transport.ts",
+    "lib/terminal/preview-tools.ts",
     "lib/terminal/project-actions.ts",
     "lib/terminal/remote-api.ts",
     "lib/terminal/run-cognia.ts",
@@ -71,6 +74,7 @@ export default defineHostModule({
     "lib/terminal/ssh-probe.ts",
     "lib/terminal/ssh-profiles.ts",
     "lib/terminal/ssh-workspace-binding.ts",
+    "lib/terminal/ssh-workspace-git.ts",
     "lib/terminal/ssh-workspace-open.ts",
     "lib/terminal/ssh-workspace-trust.ts",
     "lib/terminal/tab-appearance.ts",
@@ -98,6 +102,12 @@ export default defineHostModule({
   // cancel signal: a write waits for the command it typed.
   tools: {
     declare: {
+      // This admits a request to the interactive CLI only while the user has
+      // bound a preview. The handler validates the exact page and requires
+      // fresh human consent before every operation and snapshot disclosure.
+      // A generic preliminary prompt would offer a meaningless permanent grant.
+      terminal_browser_open: { consent: "allow", effect: "write", network: true },
+      terminal_browser_action: { consent: "allow", effect: "write", network: true },
       terminal_dock_spawn: { consent: "default", effect: "write", cancellable: false },
       terminal_dock_write: { consent: "default", effect: "write", cancellable: false },
       terminal_dock_read_recent: { consent: "default", effect: "read", cancellable: false },

@@ -186,14 +186,14 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
     }
   }
 
-  // A10: serialize programmatic command runs per session so two concurrent
+  // Serialize programmatic command runs per session so two concurrent
   // callers never interleave writes or claim the same `command_end`.
   return withSessionRunLock(sessionId, input.signal, async () => {
     const liveRow = useTerminalStore.getState().sessions[sessionId]
     const ended = await awaitCommandEnd(session, {
       timeoutMs: resolveTimeoutMs(input.timeoutMs),
       signal: input.signal,
-      // A10: when another command is already running in this tab, wait for a
+      // When another command is already running in this tab, wait for a
       // fresh `command_start` before accepting `command_end`.
       requireCommandStart: liveRow?.status === "running",
       // 4. Trailing CR triggers shell submit (and OSC 633 C, then D).

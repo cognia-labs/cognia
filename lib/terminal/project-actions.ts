@@ -2,7 +2,7 @@
  * A workspace's declared project actions (ADR-0147: an environment's
  * `actions`, such as run, test or preview), offered from the command palette
  * and the composer's More menu and run against a conversation's working copy
- * (ADR-0268 P2).
+ * (ADR-0268).
  *
  * An action whose environment carries no secrets runs live in a new terminal
  * tab, titled by the action, so a dev server or a test watcher keeps printing

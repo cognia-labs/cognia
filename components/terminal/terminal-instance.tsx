@@ -173,7 +173,7 @@ interface CommandMarkerEntry {
   endMarker: IMarker | undefined
   /** Authoritative command line (keystroke capture via the store's ring). */
   commandLine: string
-  /** Session cwd captured when this command ran, for historical file-link resolution (A25). */
+  /** Session cwd captured when this command ran, for historical file-link resolution. */
   cwd: string | null
   /** ms-since-epoch when the command started / ended (for the duration header). */
   startedAt: number
@@ -345,7 +345,7 @@ const toCuloriRgb = converter("rgb")
 /**
  * Convert any valid CSS color string (`oklch(...)`, `color(srgb ...)`, `hsl(...)`,
  * hex, `rgb(...)`, `rgba(...)`) into an `rgb(r, g, b)` string that xterm.js
- * reliably parses (A17).
+ * reliably parses.
  */
 function cssColorToRgb(raw: string | null | undefined): string | null {
   if (!raw) return null
@@ -401,7 +401,7 @@ function readAppAutoTokens(): Partial<
   return out
 }
 
-/** Exported for unit tests covering OKLCH / CSS token resolution (A17). */
+/** Exported for unit tests covering OKLCH / CSS token resolution. */
 export const __TERMINAL_THEME_INTERNALS__ = {
   cssColorToRgb,
   rgbToRgba,
@@ -1484,7 +1484,7 @@ function TerminalInstanceImpl(
             entry.commandLine = ring && ring.length > 0 ? ring[ring.length - 1].cmd : ""
             entry.decoration?.dispose()
             decorate(entry)
-            // A26: flush rAF-buffered bytes and wait for xterm to finish
+            // Flush rAF-buffered bytes and wait for xterm to finish
             // rendering them before placing `endMarker` and extracting output
             // for Copy Output / Quick Fix so trailing lines are never truncated.
             bp.flushAndThen(() => {
@@ -1545,7 +1545,7 @@ function TerminalInstanceImpl(
                 toast.info(t("fileViewer.unsupportedSession"))
                 return
               }
-              // A03 + A25: explicit `remoteHost === null` is local; basic paired
+              // Explicit `remoteHost === null` is local; basic paired
               // Web/Mobile clients are connected to their paired remote Host.
               const sessionIsRemote =
                 session?.remoteHost === null
@@ -1574,7 +1574,7 @@ function TerminalInstanceImpl(
               // confinement boundary: the shell rewrites it on every `cd`, so a
               // root derived from it would widen to `/` the moment the user
               // typed one and narrow enough to break sibling links the next.
-              // A25: resolve relative links using the cwd active when that
+              // Resolve relative links using the cwd active when that
               // command produced the clicked line, falling back to current cwd.
               const clickedRow = bufferLineNumber - 1
               let historicalCwd: string | null = null
@@ -1611,7 +1611,7 @@ function TerminalInstanceImpl(
       const linkDisposable = term.registerLinkProvider?.(fileLinkProvider)
 
       // Watch `<html>` for `.dark` flips AND same-mode palette/accent/style updates,
-      // plus `<head>` for plugin theme `<style>` swaps, coalescing burst writes (A17).
+      // plus `<head>` for plugin theme `<style>` swaps, coalescing burst writes.
       let themeRefreshQueued = false
       const scheduleThemeRefresh = () => {
         if (themeRefreshQueued || cancelled) return
