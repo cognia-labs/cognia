@@ -1,4 +1,4 @@
-//! Push notification channel (Wave 3.4) — minimal in-house dispatcher.
+//! Push notification channel — minimal in-house dispatcher.
 //!
 //! `fcm-rust` / `a2-rs` would be the off-the-shelf clients; we keep the
 //! crate footprint minimal and use plain `reqwest` for HTTP delivery.

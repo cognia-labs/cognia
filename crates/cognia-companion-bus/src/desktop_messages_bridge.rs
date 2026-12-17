@@ -27,46 +27,14 @@
 //! Default timeout is 30 seconds — same as `sync_bridge` — so a slow
 //! Dexie write doesn't strand the phone.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::oneshot;
-use uuid::Uuid;
 
-use super::bridge_transport::{BridgeRequestGuard, BridgeTransport};
-
-type PendingBridgeRequest = (
-    String,
-    oneshot::Receiver<Result<Value, String>>,
-    BridgeRequestGuard,
-);
-
-/// Serialize a typed bridge payload and emit it, cleaning up the pending slot
-/// on either serialization or transport failure. Shared by all five methods.
-fn emit_or_cleanup<T: Serialize>(
-    bridge: &DesktopMessagesBridge,
-    transport: &dyn BridgeTransport,
-    request_id: &str,
-    event: &str,
-    payload: T,
-) -> Result<(), String> {
-    let value = match serde_json::to_value(&payload) {
-        Ok(v) => v,
-        Err(err) => {
-            bridge.pending.lock().remove(request_id);
-            return Err(format!("failed to serialize {event}: {err}"));
-        }
-    };
-    if let Err(err) = transport.emit(event, value) {
-        bridge.pending.lock().remove(request_id);
-        return Err(err);
-    }
-    Ok(())
-}
+use super::bridge_transport::BridgeTransport;
+use super::pending_bridge::{deserialize_present_result, PendingPool};
 
 const UPDATE_EVENT: &str = "companion://message-update-request";
 const DELETE_EVENT: &str = "companion://message-delete-request";
@@ -286,23 +254,74 @@ pub struct MediaBridgeResponse {
 pub struct MessageBridgeResponse {
     #[serde(alias = "requestId")]
     pub request_id: String,
+    #[serde(default, deserialize_with = "deserialize_present_result")]
     pub result: Option<Value>,
     pub error: Option<String>,
 }
 
 /// In-memory pool of pending requests. Each Rust HTTP handler registers a
-/// oneshot receiver under its request_id, then awaits.
+/// oneshot receiver under its request_id, then awaits. Cancel-safe via
+/// [`PendingPool`].
 pub struct DesktopMessagesBridge {
-    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
-    pending_media: Mutex<HashMap<String, oneshot::Sender<Result<MediaBridgeResponse, String>>>>,
+    pending: PendingPool<Value>,
+    pending_media: PendingPool<MediaBridgeResponse>,
 }
 
 impl DesktopMessagesBridge {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            pending: Mutex::new(HashMap::new()),
-            pending_media: Mutex::new(HashMap::new()),
+            pending: PendingPool::new(),
+            pending_media: PendingPool::new(),
         })
+    }
+
+    async fn dispatch_json<P: Serialize>(
+        &self,
+        transport: &dyn BridgeTransport,
+        event: &str,
+        build_payload: impl FnOnce(String) -> P,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let request_guard = transport.reserve_request()?;
+        let (request_id, slot, rx) = self.pending.register();
+        let payload = build_payload(request_id);
+        let value = serde_json::to_value(&payload)
+            .map_err(|err| format!("failed to serialize {event}: {err}"))?;
+        transport.emit(event, value)?;
+        PendingPool::await_with_transport(
+            slot,
+            rx,
+            timeout,
+            request_guard,
+            "desktop-message-response sender dropped before responding",
+            "desktop-message request",
+        )
+        .await
+    }
+
+    async fn dispatch_media<P: Serialize>(
+        &self,
+        transport: &dyn BridgeTransport,
+        event: &str,
+        build_payload: impl FnOnce(String) -> P,
+        timeout: Duration,
+        dropped_msg: &str,
+        timeout_prefix: &str,
+    ) -> Result<MediaBridgeResponse, String> {
+        let request_guard = transport.reserve_request()?;
+        let (request_id, slot, rx) = self.pending_media.register();
+        let payload = build_payload(request_id);
+        let value = serde_json::to_value(&payload).map_err(|error| error.to_string())?;
+        transport.emit(event, value)?;
+        PendingPool::await_with_transport(
+            slot,
+            rx,
+            timeout,
+            request_guard,
+            dropped_msg,
+            timeout_prefix,
+        )
+        .await
     }
 
     /// Run a `message_update` round-trip through the bridge.
@@ -314,17 +333,19 @@ impl DesktopMessagesBridge {
         updates: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = MessageUpdateRequest {
-            request_id: request_id.clone(),
-            kind: "update",
-            session_id,
-            message_id,
-            updates,
-        };
-        emit_or_cleanup(&self, transport, &request_id, UPDATE_EVENT, payload)?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+        self.dispatch_json(
+            transport,
+            UPDATE_EVENT,
+            |request_id| MessageUpdateRequest {
+                request_id,
+                kind: "update",
+                session_id,
+                message_id,
+                updates,
+            },
+            timeout,
+        )
+        .await
     }
 
     /// Run a `message_delete` round-trip through the bridge.
@@ -335,16 +356,18 @@ impl DesktopMessagesBridge {
         message_id: String,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = MessageDeleteRequest {
-            request_id: request_id.clone(),
-            kind: "delete",
-            session_id,
-            message_id,
-        };
-        emit_or_cleanup(&self, transport, &request_id, DELETE_EVENT, payload)?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+        self.dispatch_json(
+            transport,
+            DELETE_EVENT,
+            |request_id| MessageDeleteRequest {
+                request_id,
+                kind: "delete",
+                session_id,
+                message_id,
+            },
+            timeout,
+        )
+        .await
     }
 
     /// Run a `session_list` round-trip through the bridge.
@@ -356,17 +379,19 @@ impl DesktopMessagesBridge {
         before: Option<i64>,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = SessionListRequest {
-            request_id: request_id.clone(),
-            kind: "session_list",
-            limit,
-            offset,
-            before,
-        };
-        emit_or_cleanup(&self, transport, &request_id, LIST_EVENT, payload)?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+        self.dispatch_json(
+            transport,
+            LIST_EVENT,
+            |request_id| SessionListRequest {
+                request_id,
+                kind: "session_list",
+                limit,
+                offset,
+                before,
+            },
+            timeout,
+        )
+        .await
     }
 
     /// Ask the app that holds a conversation for its FileSpace mount table
@@ -378,15 +403,17 @@ impl DesktopMessagesBridge {
         session_id: String,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = FileSpaceMountsRequest {
-            request_id: request_id.clone(),
-            kind: "filespace_mounts",
-            session_id,
-        };
-        emit_or_cleanup(&self, transport, &request_id, FILESPACE_MOUNTS_EVENT, payload)?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+        self.dispatch_json(
+            transport,
+            FILESPACE_MOUNTS_EVENT,
+            |request_id| FileSpaceMountsRequest {
+                request_id,
+                kind: "filespace_mounts",
+                session_id,
+            },
+            timeout,
+        )
+        .await
     }
 
     /// Run a `message_get_by_session` round-trip through the bridge (Phase A1).
@@ -398,17 +425,19 @@ impl DesktopMessagesBridge {
         offset: Option<u32>,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = GetMessagesRequest {
-            request_id: request_id.clone(),
-            kind: "message_get_by_session",
-            session_id,
-            limit,
-            offset,
-        };
-        emit_or_cleanup(&self, transport, &request_id, GET_BY_SESSION_EVENT, payload)?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+        self.dispatch_json(
+            transport,
+            GET_BY_SESSION_EVENT,
+            |request_id| GetMessagesRequest {
+                request_id,
+                kind: "message_get_by_session",
+                session_id,
+                limit,
+                offset,
+            },
+            timeout,
+        )
+        .await
     }
 
     /// Run a `message_send` round-trip through the bridge (Phase A2).
@@ -420,17 +449,19 @@ impl DesktopMessagesBridge {
         role: Option<String>,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = SendMessageRequest {
-            request_id: request_id.clone(),
-            kind: "message_send",
-            session_id,
-            content,
-            role,
-        };
-        emit_or_cleanup(&self, transport, &request_id, SEND_EVENT, payload)?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+        self.dispatch_json(
+            transport,
+            SEND_EVENT,
+            |request_id| SendMessageRequest {
+                request_id,
+                kind: "message_send",
+                session_id,
+                content,
+                role,
+            },
+            timeout,
+        )
+        .await
     }
 
     pub async fn transcript_capabilities(
@@ -438,20 +469,16 @@ impl DesktopMessagesBridge {
         transport: &dyn BridgeTransport,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = TranscriptCapabilitiesRequest {
-            request_id: request_id.clone(),
-            kind: "transcript_capabilities",
-        };
-        emit_or_cleanup(
-            &self,
+        self.dispatch_json(
             transport,
-            &request_id,
             TRANSCRIPT_CAPABILITIES_EVENT,
-            payload,
-        )?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+            |request_id| TranscriptCapabilitiesRequest {
+                request_id,
+                kind: "transcript_capabilities",
+            },
+            timeout,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -464,24 +491,20 @@ impl DesktopMessagesBridge {
         limit: Option<u32>,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = SessionTimelineRequest {
-            request_id: request_id.clone(),
-            kind: "session_timeline",
-            session_id,
-            direction,
-            cursor,
-            limit,
-        };
-        emit_or_cleanup(
-            &self,
+        self.dispatch_json(
             transport,
-            &request_id,
             SESSION_TIMELINE_EVENT,
-            payload,
-        )?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+            |request_id| SessionTimelineRequest {
+                request_id,
+                kind: "session_timeline",
+                session_id,
+                direction,
+                cursor,
+                limit,
+            },
+            timeout,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -496,26 +519,22 @@ impl DesktopMessagesBridge {
         limit: Option<u32>,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let (request_id, rx, request_guard) = self.register(transport)?;
-        let payload = SessionTurnMessagesRequest {
-            request_id: request_id.clone(),
-            kind: "session_turn_messages",
-            session_id,
-            turn_key,
-            revision,
-            detail_revision,
-            cursor,
-            limit,
-        };
-        emit_or_cleanup(
-            &self,
+        self.dispatch_json(
             transport,
-            &request_id,
             SESSION_TURN_MESSAGES_EVENT,
-            payload,
-        )?;
-        self.await_response(request_id, rx, timeout, request_guard)
-            .await
+            |request_id| SessionTurnMessagesRequest {
+                request_id,
+                kind: "session_turn_messages",
+                session_id,
+                turn_key,
+                revision,
+                detail_revision,
+                cursor,
+                limit,
+            },
+            timeout,
+        )
+        .await
     }
 
     pub async fn session_media(
@@ -526,43 +545,21 @@ impl DesktopMessagesBridge {
         variant: String,
         timeout: Duration,
     ) -> Result<MediaBridgeResponse, String> {
-        let mut request_guard = transport.reserve_request()?;
-        let request_id = Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel();
-        self.pending_media.lock().insert(request_id.clone(), tx);
-        let payload = SessionMediaRequest {
-            request_id: request_id.clone(),
-            kind: "session_media",
-            session_id,
-            hash,
-            variant,
-        };
-        let value = serde_json::to_value(payload).map_err(|error| {
-            self.pending_media.lock().remove(&request_id);
-            error.to_string()
-        })?;
-        if let Err(error) = transport.emit(SESSION_MEDIA_EVENT, value) {
-            self.pending_media.lock().remove(&request_id);
-            return Err(error);
-        }
-        tokio::select! {
-            biased;
-            () = request_guard.disconnected() => {
-                self.pending_media.lock().remove(&request_id);
-                Err("brain bridge disconnected".to_string())
+        self.dispatch_media(
+            transport,
+            SESSION_MEDIA_EVENT,
+            |request_id| SessionMediaRequest {
+                request_id,
+                kind: "session_media",
+                session_id,
+                hash,
+                variant,
             },
-            result = tokio::time::timeout(timeout, rx) => match result {
-                Ok(Ok(result)) => result,
-                Ok(Err(_)) => {
-                    self.pending_media.lock().remove(&request_id);
-                    Err("desktop media responder dropped".to_string())
-                }
-                Err(_) => {
-                    self.pending_media.lock().remove(&request_id);
-                    Err("desktop media request timed out".to_string())
-                }
-            },
-        }
+            timeout,
+            "desktop media responder dropped",
+            "desktop media request",
+        )
+        .await
     }
 
     /// Read one slice of a Dexie-backed FileSpace file (ADR-0222 live
@@ -580,124 +577,61 @@ impl DesktopMessagesBridge {
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
         let length = length.min(MAX_FILESPACE_ASSET_SLICE);
-        let mut request_guard = transport.reserve_request()?;
-        let request_id = Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel();
-        self.pending_media.lock().insert(request_id.clone(), tx);
-        let payload = FileSpaceAssetRequest {
-            request_id: request_id.clone(),
-            kind: "filespace_asset",
-            session_id,
-            mount_id,
-            source_id,
-            offset,
-            length: length as u64,
-        };
-        let value = serde_json::to_value(payload).map_err(|error| {
-            self.pending_media.lock().remove(&request_id);
-            error.to_string()
-        })?;
-        if let Err(error) = transport.emit(FILESPACE_ASSET_EVENT, value) {
-            self.pending_media.lock().remove(&request_id);
-            return Err(error);
-        }
-        let response = tokio::select! {
-            biased;
-            () = request_guard.disconnected() => {
-                self.pending_media.lock().remove(&request_id);
-                return Err("brain bridge disconnected".to_string());
-            },
-            result = tokio::time::timeout(timeout, rx) => match result {
-                Ok(Ok(result)) => result?,
-                Ok(Err(_)) => {
-                    self.pending_media.lock().remove(&request_id);
-                    return Err("filespace asset responder dropped".to_string());
-                }
-                Err(_) => {
-                    self.pending_media.lock().remove(&request_id);
-                    return Err("filespace asset request timed out".to_string());
-                }
-            },
-        };
+        let response = self
+            .dispatch_media(
+                transport,
+                FILESPACE_ASSET_EVENT,
+                |request_id| FileSpaceAssetRequest {
+                    request_id,
+                    kind: "filespace_asset",
+                    session_id,
+                    mount_id,
+                    source_id,
+                    offset,
+                    length: length as u64,
+                },
+                timeout,
+                "filespace asset responder dropped",
+                "filespace asset request",
+            )
+            .await?;
         if response.bytes.len() > length {
             return Err("filespace asset answer exceeded the requested slice".to_string());
         }
         Ok(response.bytes)
     }
 
-    fn register(&self, transport: &dyn BridgeTransport) -> Result<PendingBridgeRequest, String> {
-        let request_guard = transport.reserve_request()?;
-        let request_id = Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        self.pending.lock().insert(request_id.clone(), tx);
-        Ok((request_id, rx, request_guard))
-    }
-
-    async fn await_response(
-        self: Arc<Self>,
-        request_id: String,
-        rx: oneshot::Receiver<Result<Value, String>>,
-        timeout: Duration,
-        mut request_guard: BridgeRequestGuard,
-    ) -> Result<Value, String> {
-        tokio::select! {
-            biased;
-            () = request_guard.disconnected() => {
-                self.pending.lock().remove(&request_id);
-                Err("brain bridge disconnected".to_string())
-            },
-            result = tokio::time::timeout(timeout, rx) => match result {
-                Ok(Ok(Ok(value))) => Ok(value),
-                Ok(Ok(Err(err))) => Err(err),
-                Ok(Err(_recv_err)) => {
-                    self.pending.lock().remove(&request_id);
-                    Err("desktop-message-response sender dropped before responding".to_string())
-                }
-                Err(_) => {
-                    self.pending.lock().remove(&request_id);
-                    Err(format!(
-                        "desktop-message request timed out after {} ms",
-                        timeout.as_millis()
-                    ))
-                }
-            },
-        }
-    }
-
     /// Resolve a pending request from the WebView.  No-op if the request
     /// already timed out — the sender is gone, fire-and-forget.
     pub fn resolve(&self, response: MessageBridgeResponse) {
-        let sender = {
-            let mut pending = self.pending.lock();
-            pending.remove(&response.request_id)
-        };
-        let Some(sender) = sender else {
-            return;
-        };
         let payload = match (response.result, response.error) {
-            (Some(value), _) => Ok(value),
-            (None, Some(err)) => Err(err),
+            (_, Some(err)) => Err(err),
+            (Some(value), None) => Ok(value),
             (None, None) => {
                 Err("desktop-message-response had neither result nor error".to_string())
             }
         };
-        let _ = sender.send(payload);
+        self.pending.resolve(&response.request_id, payload);
     }
 
     pub fn resolve_media(&self, response: MediaBridgeResponse) {
-        let sender = self.pending_media.lock().remove(&response.request_id);
-        let Some(sender) = sender else { return };
+        let request_id = response.request_id.clone();
         let result = match response.error.as_ref() {
             Some(error) => Err(error.clone()),
             None => Ok(response),
         };
-        let _ = sender.send(result);
+        self.pending_media.resolve(&request_id, result);
     }
 
     /// Test-only — number of in-flight requests.
     #[cfg(test)]
     pub fn pending_count(&self) -> usize {
-        self.pending.lock().len()
+        self.pending.len()
+    }
+
+    #[cfg(test)]
+    pub fn pending_media_count(&self) -> usize {
+        self.pending_media.len()
     }
 }
 
@@ -910,8 +844,8 @@ mod tests {
     async fn resolve_completes_a_pending_request() {
         let bridge = DesktopMessagesBridge::new();
         let request_id = "test-rid".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(MessageBridgeResponse {
             request_id: request_id.clone(),
@@ -928,8 +862,8 @@ mod tests {
     async fn resolve_propagates_error_field() {
         let bridge = DesktopMessagesBridge::new();
         let request_id = "rid-err".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(MessageBridgeResponse {
             request_id,
@@ -956,8 +890,8 @@ mod tests {
     async fn resolve_with_neither_result_nor_error_returns_a_generic_error() {
         let bridge = DesktopMessagesBridge::new();
         let request_id = "rid-malformed".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(MessageBridgeResponse {
             request_id,
@@ -971,11 +905,57 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn register_grows_pending_count() {
+    async fn resolve_preserves_explicit_json_null_result() {
+        let bridge = DesktopMessagesBridge::new();
+        let request_id = "rid-null".to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
+
+        let response: MessageBridgeResponse =
+            serde_json::from_str(r#"{"requestId":"rid-null","result":null}"#).unwrap();
+        bridge.resolve(response);
+        assert_eq!(rx.await.unwrap().unwrap(), Value::Null);
+    }
+
+    #[tokio::test]
+    async fn dropping_inflight_json_and_media_requests_leaks_zero_slots() {
+        use std::future::Future;
+
         let bridge = DesktopMessagesBridge::new();
         let transport = RecordingBridgeTransport::new();
-        let (_id1, _rx1, _guard1) = bridge.register(transport.as_ref()).unwrap();
-        let (_id2, _rx2, _guard2) = bridge.register(transport.as_ref()).unwrap();
+        for _ in 0..100 {
+            let fut = Arc::clone(&bridge).list_sessions(
+                transport.as_ref(),
+                10,
+                0,
+                None,
+                DEFAULT_TIMEOUT,
+            );
+            let mut fut = Box::pin(fut);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+            drop(fut);
+
+            let mfut = Arc::clone(&bridge).session_media(
+                transport.as_ref(),
+                "s1".into(),
+                "h1".into(),
+                "original".into(),
+                DEFAULT_TIMEOUT,
+            );
+            let mut mfut = Box::pin(mfut);
+            assert!(mfut.as_mut().poll(&mut cx).is_pending());
+            drop(mfut);
+        }
+        assert_eq!(bridge.pending_count(), 0);
+        assert_eq!(bridge.pending_media_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn register_grows_pending_count() {
+        let bridge = DesktopMessagesBridge::new();
+        let (_id1, _slot1, _rx1) = bridge.pending.register();
+        let (_id2, _slot2, _rx2) = bridge.pending.register();
         assert_eq!(bridge.pending_count(), 2);
     }
 }

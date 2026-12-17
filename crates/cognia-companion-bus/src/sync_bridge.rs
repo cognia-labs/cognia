@@ -20,17 +20,14 @@
 //! Default timeout is 30 seconds — enough room for a slow Dexie scan on a
 //! sleeping desktop without leaving the phone hanging forever.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::oneshot;
-use uuid::Uuid;
 
 use super::bridge_transport::BridgeTransport;
+use super::pending_bridge::{deserialize_present_result, PendingPool};
 
 const REQUEST_EVENT: &str = "companion://sync-pull-request";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -58,6 +55,7 @@ pub struct SyncPullResponse {
     #[serde(alias = "requestId")]
     pub request_id: String,
     /// Either the full delta JSON, or null when the WebView reports an error.
+    #[serde(default, deserialize_with = "deserialize_present_result")]
     pub delta: Option<Value>,
     pub error: Option<String>,
 }
@@ -67,19 +65,19 @@ pub struct SyncPullResponse {
 /// calls back via [`SyncBridge::resolve`], the oneshot fires and the
 /// handler returns.
 pub struct SyncBridge {
-    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
+    pending: PendingPool<Value>,
 }
 
 impl SyncBridge {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            pending: Mutex::new(HashMap::new()),
+            pending: PendingPool::new(),
         })
     }
 
     /// Run a sync pull through the bridge.  Emits the request event, waits
     /// up to `timeout` for the WebView to respond, returns the delta or an
-    /// error string.
+    /// error string. Cancel-safe via [`PendingPool`].
     #[allow(clippy::too_many_arguments)]
     pub async fn pull(
         self: Arc<Self>,
@@ -91,17 +89,11 @@ impl SyncBridge {
         cursor: Option<String>,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let mut request_guard = transport.reserve_request()?;
-        let request_id = Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-
-        {
-            let mut pending = self.pending.lock();
-            pending.insert(request_id.clone(), tx);
-        }
+        let request_guard = transport.reserve_request()?;
+        let (request_id, slot, rx) = self.pending.register();
 
         let payload = SyncPullRequest {
-            request_id: request_id.clone(),
+            request_id,
             table,
             since,
             account_id,
@@ -112,68 +104,37 @@ impl SyncBridge {
         // Preserve the wire shape: SyncPullRequest serializes snake_case
         // (request_id / account_id), unlike the camelCase messages/writes
         // payloads — the TS listener depends on this.
-        let value = match serde_json::to_value(&payload) {
-            Ok(v) => v,
-            Err(err) => {
-                self.pending.lock().remove(&request_id);
-                return Err(format!("failed to serialize sync-pull-request: {err}"));
-            }
-        };
-        if let Err(err) = transport.emit(REQUEST_EVENT, value) {
-            self.pending.lock().remove(&request_id);
-            return Err(err);
-        }
+        let value = serde_json::to_value(&payload)
+            .map_err(|err| format!("failed to serialize sync-pull-request: {err}"))?;
+        transport.emit(REQUEST_EVENT, value)?;
 
-        let outcome = tokio::select! {
-            biased;
-            _ = request_guard.disconnected() => None,
-            outcome = tokio::time::timeout(timeout, rx) => Some(outcome),
-        };
-
-        match outcome {
-            Some(Ok(Ok(Ok(value)))) => Ok(value),
-            Some(Ok(Ok(Err(err)))) => Err(err),
-            Some(Ok(Err(_recv_err))) => {
-                self.pending.lock().remove(&request_id);
-                Err("sync-pull-response sender dropped before responding".to_string())
-            }
-            Some(Err(_)) => {
-                self.pending.lock().remove(&request_id);
-                Err(format!(
-                    "sync-pull-request timed out after {} ms",
-                    timeout.as_millis()
-                ))
-            }
-            None => {
-                self.pending.lock().remove(&request_id);
-                Err("brain bridge disconnected".to_string())
-            }
-        }
+        PendingPool::await_with_transport(
+            slot,
+            rx,
+            timeout,
+            request_guard,
+            "sync-pull-response sender dropped before responding",
+            "sync-pull-request",
+        )
+        .await
     }
 
     /// Resolve a pending request from the WebView.  No-op if the request
     /// already timed out — the sender is gone, fire-and-forget.
     pub fn resolve(&self, response: SyncPullResponse) {
-        let sender = {
-            let mut pending = self.pending.lock();
-            pending.remove(&response.request_id)
-        };
-        let Some(sender) = sender else {
-            return;
-        };
         let payload = match (response.delta, response.error) {
-            (Some(value), _) => Ok(value),
-            (None, Some(err)) => Err(err),
+            (_, Some(err)) => Err(err),
+            (Some(value), None) => Ok(value),
             (None, None) => Err("sync-pull-response had neither delta nor error".to_string()),
         };
-        let _ = sender.send(payload);
+        self.pending.resolve(&response.request_id, payload);
     }
 
     /// Test-only — number of in-flight requests.  Production code should
     /// not depend on this.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pending_count(&self) -> usize {
-        self.pending.lock().len()
+        self.pending.len()
     }
 }
 
@@ -336,8 +297,8 @@ mod tests {
     async fn resolve_completes_a_pending_request() {
         let bridge = SyncBridge::new();
         let request_id = "test-rid".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(SyncPullResponse {
             request_id: request_id.clone(),
@@ -354,8 +315,8 @@ mod tests {
     async fn resolve_propagates_error_field() {
         let bridge = SyncBridge::new();
         let request_id = "rid-err".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(SyncPullResponse {
             request_id,
@@ -383,8 +344,8 @@ mod tests {
     async fn resolve_with_neither_delta_nor_error_returns_a_generic_error() {
         let bridge = SyncBridge::new();
         let request_id = "rid-malformed".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(SyncPullResponse {
             request_id,
@@ -395,5 +356,29 @@ mod tests {
         let result = rx.await.unwrap();
         let err = result.unwrap_err();
         assert!(err.contains("neither delta nor error"));
+    }
+
+    #[tokio::test]
+    async fn dropping_inflight_pull_cleans_up_pending_slot() {
+        use std::future::Future;
+
+        let bridge = SyncBridge::new();
+        let transport = RecordingBridgeTransport::new();
+        for _ in 0..100 {
+            let fut = Arc::clone(&bridge).pull(
+                transport.as_ref(),
+                "sessions".into(),
+                0,
+                "local_acct_a".into(),
+                None,
+                None,
+                DEFAULT_TIMEOUT,
+            );
+            let mut fut = Box::pin(fut);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+            drop(fut);
+        }
+        assert_eq!(bridge.pending_count(), 0);
     }
 }

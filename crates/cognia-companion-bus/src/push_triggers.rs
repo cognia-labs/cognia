@@ -188,18 +188,18 @@ pub const PUSH_TRIGGER_CHANNELS: &[&str] = &[
     // out the renderer-side backstop. Emitted by
     // `lib/companion/needs-input-notifier.ts`.
     NEEDS_INPUT_CHANNEL,
-    // ADR-0061 P2 — terminal workflow runs (failed always; succeeded /
+    // ADR-0061 — terminal workflow runs (failed always; succeeded /
     // cancelled only when a paired device triggered the run — policy lives
     // in `companion-run-events.ts`). Payload carries ids + status only.
     "workflow://run-terminal",
-    // ADR-0061 P2 — a workflow is blocked on a human approval; wake
+    // ADR-0061 — a workflow is blocked on a human approval; wake
     // backgrounded devices. Ids only (transits APNs/FCM) — the phone
     // fetches the request text via `workflow_approval_list` on open.
     "workflow://approval-pending",
     // A workflow is blocked on a human-input form; wake backgrounded devices.
     // Ids only — the phone fetches the form via `workflow_human_input_list`.
     "workflow://human-input-pending",
-    // ADR-0061 P3 — a remote step is waiting on a device. Ids only; the
+    // ADR-0061 — a remote step is waiting on a device. Ids only; the
     // request params ride the WS frame the device receives on open.
     "workflow://step-pending",
     // Host computer-use is blocked on a HITL consent decision. Without this
@@ -214,7 +214,7 @@ pub const PUSH_TRIGGER_CHANNELS: &[&str] = &[
     // fix (bot on the desktop, operator on the phone). Payload is ids + the
     // `/inbox/c?key=…` deep link; message text never rides the push.
     CONNECTOR_MESSAGE_ADDED_CHANNEL,
-    // ADR-0224 A7 — an unattended run (a Bot, a scheduled task) is parked on a
+    // ADR-0224 — an unattended run (a Bot, a scheduled task) is parked on a
     // person. Nobody is at the host by design, so the phone is the approver;
     // without a push the run waits out its timeout unseen. Allowlisted down
     // to ids by `push_data_for_channel`.

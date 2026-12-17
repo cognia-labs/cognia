@@ -1,4 +1,4 @@
-//! Declarative sync-table registry (Wave 3.5).
+//! Declarative sync-table registry.
 //!
 //! Replaces the hardcoded `const ALLOWED: &[&str] = &[...]` allowlist
 //! that the `sync_pull` RPC walked. Plugins or future internal modules
@@ -246,7 +246,7 @@ fn default_tables() -> Vec<SyncTableDescriptor> {
             description: "Long-term memory rows (read-only mirror for the mobile memory viewer)".to_string(),
             has_tombstones: true,
         },
-        // ADR-0056 (Wave 4) — configured MCP servers. Read-only mirror so the
+        // ADR-0056 — configured MCP servers. Read-only mirror so the
         // mobile `/me/mcp` page lists the desktop's servers; the phone has no
         // MCP push RPC and the standalone engine runs no MCP, so it never
         // writes back.

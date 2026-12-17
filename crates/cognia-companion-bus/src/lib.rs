@@ -1,4 +1,5 @@
-//! The companion's event, push and bridge plumbing (ADR-0196 P4).
+//! Companion event stream, push delivery, and request/response bridge
+//! infrastructure (ADR-0196).
 //!
 //! - [`event_bus`] — the sequenced, replayable stream of host events every
 //!   transport forwards to paired devices. [`event_batcher`] batches it per
@@ -10,7 +11,7 @@
 //! - [`bridge_transport`], [`sync_bridge`], [`desktop_messages_bridge`],
 //!   [`desktop_writes_bridge`] — request/response bridges from the companion
 //!   server to whichever process holds the canonical store: the desktop
-//!   WebView, or the headless brain over its socket.
+//!   WebView, or the headless Node backend over its socket.
 //! - [`store`] — the `AppStore` trait and the SQLite store the headless
 //!   server owns. [`sync_registry`] names the tables a sync pull may read.
 //! - [`remote_context`] — which paired device a turn answers to.
@@ -29,6 +30,7 @@ pub mod event_batcher;
 pub mod event_bus;
 pub mod event_channels;
 pub mod event_leases;
+pub mod pending_bridge;
 pub mod push;
 pub mod push_creds;
 pub mod push_triggers;

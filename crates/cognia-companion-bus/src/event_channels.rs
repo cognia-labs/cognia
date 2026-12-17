@@ -79,7 +79,7 @@ pub enum ChannelAudience {
     Any,
     /// Paired-device data with no service renderer audience.
     DeviceOnly,
-    /// The loopback headless brain only (`scope = "service"`).
+    /// The loopback headless Node backend only (`scope = "service"`).
     ///
     /// Used for channels that are *requests addressed to the renderer* rather
     /// than observations: the brain is the party that answers them, and a
@@ -740,7 +740,7 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
         note: "external agent sandbox placement; image digest, isolation tier and user, \
                or the fallback reason",
     },
-    // ADR-0221 D6 — a remote sandbox's session ended and its work was pushed
+    // ADR-0221 — a remote sandbox's session ended and its work was pushed
     // (or kept, or lost). The badge a paired client shows reads it.
     EventChannelSpec {
         pattern: "external-agent://workspace-publish",
@@ -937,7 +937,7 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
     // renderer's publisher emits it with a plain Tauri `emit` through
     // `lib/companion/host-event-publisher.ts`, and only while some phone
     // holds a lease (`glance_subscribe`), so a client that is not showing
-    // glance has no use for it: opt-in, like its siblings. A headless brain
+    // glance has no use for it: opt-in, like its siblings. A headless Node backend
     // builds no glance and never publishes it.
     EventChannelSpec {
         pattern: "glance://update",

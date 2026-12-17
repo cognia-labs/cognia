@@ -1,17 +1,18 @@
-//! `BridgeTransport` — the one seam the three companion bridges
+//! `BridgeTransport` — the transport boundary that the three companion bridges
 //! (`sync_bridge`, `desktop_messages_bridge`, `desktop_writes_bridge`) use to
-//! deliver a request frame to whichever process hosts the brain (ADR-0059 W1).
+//! deliver a request frame to whichever process owns the application runtime
+//! (ADR-0059).
 //!
-//! Every bridge's only WebView coupling was a single `AppHandle.emit(channel,
-//! payload)`. That collapses behind this trait:
+//! Each bridge's only WebView dependency is emitting a named event and JSON
+//! payload, which collapses behind this trait:
 //!
-//!   - [`WebViewBridgeTransport`] — desktop, delegates to `AppHandle::emit`
-//!     (today's behavior, byte-identical). The desktop WebView listens for the
-//!     Tauri event and resolves the matching oneshot via its response command.
-//!   - a socket implementation (ADR-0059 W3, added in a later slice) — the
-//!     headless Node brain over `/internal/bridge`; the frame carries the SAME
-//!     channel name + payload, so the TS listener code is shared between
-//!     `listen()` (desktop) and WS frames (headless).
+//!   - [`WebViewBridgeTransport`] — desktop transport delegating to
+//!     `AppHandle::emit`. The desktop WebView listens for the Tauri event and
+//!     resolves the matching oneshot via its response command.
+//!   - Socket transport — headless Node backend transport over
+//!     `/internal/bridge`. Frames carry the same channel name and JSON payload,
+//!     allowing the TypeScript listener code to be shared between Tauri
+//!     `listen()` (desktop) and WebSocket frames (headless).
 //!
 //! The pending-map / oneshot / timeout machinery in each bridge is already
 //! transport-agnostic and is untouched.

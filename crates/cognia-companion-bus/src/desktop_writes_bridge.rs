@@ -30,17 +30,14 @@
 //! because its HTTP caller went away (the gateway's Run API, ADR-0188) —
 //! removes the slot, so nothing outlives the request it was made for.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::oneshot;
-use uuid::Uuid;
 
-use super::bridge_transport::{BridgeRequestGuard, BridgeTransport};
+use super::bridge_transport::BridgeTransport;
+use super::pending_bridge::{deserialize_present_result, PendingPool};
 
 const REQUEST_EVENT: &str = "companion://desktop-write-request";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -67,31 +64,22 @@ pub struct DesktopWriteResponse {
     pub error: Option<String>,
 }
 
-// Successful void handlers return an explicit JSON null. Serde's ordinary
-// Option decoder collapses that into a missing result on the Headless WS path.
-fn deserialize_present_result<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Value::deserialize(deserializer).map(Some)
-}
-
 /// Pending-request pool keyed by request_id.
 pub struct DesktopWritesBridge {
-    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
+    pending: PendingPool<Value>,
 }
 
 impl DesktopWritesBridge {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            pending: Mutex::new(HashMap::new()),
+            pending: PendingPool::new(),
         })
     }
 
     /// Round-trip a single command through the desktop WebView.
     ///
     /// Cancel-safe: dropping the returned future at any point leaves no
-    /// pending slot behind (see `PendingSlot`).
+    /// pending slot behind (via [`PendingPool`]).
     pub async fn dispatch(
         self: Arc<Self>,
         transport: &dyn BridgeTransport,
@@ -100,105 +88,39 @@ impl DesktopWritesBridge {
         timeout: Duration,
     ) -> Result<Value, String> {
         let request_guard = transport.reserve_request()?;
-        let (request_id, rx) = self.register();
-        // From here on every way out — an error below, the wait's own
-        // outcome, or this future being dropped — goes through the slot.
-        let slot = PendingSlot {
-            bridge: Arc::clone(&self),
-            request_id: request_id.clone(),
-            answered: false,
-        };
+        let (request_id, slot, rx) = self.pending.register();
         let event_payload = DesktopWriteRequest {
             request_id,
             command: command.to_string(),
             payload,
         };
-        let value = match serde_json::to_value(&event_payload) {
-            Ok(v) => v,
-            Err(err) => {
-                return Err(format!("failed to serialize desktop-write-request: {err}"));
-            }
-        };
+        let value = serde_json::to_value(&event_payload)
+            .map_err(|err| format!("failed to serialize desktop-write-request: {err}"))?;
         transport.emit(REQUEST_EVENT, value)?;
-        Self::await_response(slot, rx, timeout, request_guard).await
-    }
-
-    fn register(&self) -> (String, oneshot::Receiver<Result<Value, String>>) {
-        let request_id = Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        self.pending.lock().insert(request_id.clone(), tx);
-        (request_id, rx)
-    }
-
-    /// Wait for the WebView's answer. Every unanswered outcome — and a drop
-    /// of this future mid-wait — releases the slot through its guard.
-    async fn await_response(
-        mut slot: PendingSlot,
-        rx: oneshot::Receiver<Result<Value, String>>,
-        timeout: Duration,
-        mut request_guard: BridgeRequestGuard,
-    ) -> Result<Value, String> {
-        let outcome = tokio::select! {
-            biased;
-            _ = request_guard.disconnected() => None,
-            outcome = tokio::time::timeout(timeout, rx) => Some(outcome),
-        };
-        match outcome {
-            Some(Ok(Ok(answer))) => {
-                // `resolve` already took the slot out of the map.
-                slot.answered = true;
-                answer
-            }
-            Some(Ok(Err(_recv_err))) => {
-                Err("desktop-write-response sender dropped before responding".to_string())
-            }
-            Some(Err(_)) => Err(format!(
-                "desktop-write request timed out after {} ms",
-                timeout.as_millis()
-            )),
-            None => Err("brain bridge disconnected".to_string()),
-        }
+        PendingPool::await_with_transport(
+            slot,
+            rx,
+            timeout,
+            request_guard,
+            "desktop-write-response sender dropped before responding",
+            "desktop-write request",
+        )
+        .await
     }
 
     /// Resolve a pending request from the WebView. No-op for unknown ids.
     pub fn resolve(&self, response: DesktopWriteResponse) {
-        let sender = {
-            let mut pending = self.pending.lock();
-            pending.remove(&response.request_id)
-        };
-        let Some(sender) = sender else {
-            return;
-        };
         let payload = match (response.result, response.error) {
             (_, Some(err)) => Err(err),
             (Some(value), None) => Ok(value),
             (None, None) => Err("desktop-write-response had neither result nor error".to_string()),
         };
-        let _ = sender.send(payload);
+        self.pending.resolve(&response.request_id, payload);
     }
 
     #[cfg(test)]
     pub fn pending_count(&self) -> usize {
-        self.pending.lock().len()
-    }
-}
-
-/// A registered request's claim on the pending map. Dropped without an answer
-/// — the wait timed out, the brain disconnected, the emit failed, or the
-/// waiting future was dropped because its caller went away — it removes the
-/// request's entry, which would otherwise hold its sender until the process
-/// exits. An answered request's entry was already taken out by `resolve`.
-struct PendingSlot {
-    bridge: Arc<DesktopWritesBridge>,
-    request_id: String,
-    answered: bool,
-}
-
-impl Drop for PendingSlot {
-    fn drop(&mut self) {
-        if !self.answered {
-            self.bridge.pending.lock().remove(&self.request_id);
-        }
+        self.pending.len()
     }
 }
 
@@ -222,7 +144,7 @@ mod tests {
             ),
         ] {
             let bridge = DesktopWritesBridge::new();
-            let (request_id, receiver) = bridge.register();
+            let (request_id, _slot, receiver) = bridge.pending.register();
             let mut wire = payload;
             wire["requestId"] = Value::String(request_id);
             bridge.resolve(serde_json::from_value(wire).unwrap());
@@ -365,8 +287,8 @@ mod tests {
     async fn resolve_completes_a_pending_request() {
         let bridge = DesktopWritesBridge::new();
         let request_id = "rid-1".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(DesktopWriteResponse {
             request_id,
@@ -383,8 +305,8 @@ mod tests {
     async fn resolve_propagates_error_field() {
         let bridge = DesktopWritesBridge::new();
         let request_id = "rid-err".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(DesktopWriteResponse {
             request_id,
@@ -411,8 +333,8 @@ mod tests {
     async fn resolve_with_neither_result_nor_error_returns_a_generic_error() {
         let bridge = DesktopWritesBridge::new();
         let request_id = "rid-malformed".to_string();
-        let (tx, rx) = oneshot::channel::<Result<Value, String>>();
-        bridge.pending.lock().insert(request_id.clone(), tx);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+        bridge.pending.insert_for_test(request_id.clone(), tx);
 
         bridge.resolve(DesktopWriteResponse {
             request_id,
@@ -428,8 +350,8 @@ mod tests {
     #[tokio::test]
     async fn register_grows_pending_count() {
         let bridge = DesktopWritesBridge::new();
-        let (_id1, _rx1) = bridge.register();
-        let (_id2, _rx2) = bridge.register();
+        let (_id1, _slot1, _rx1) = bridge.pending.register();
+        let (_id2, _slot2, _rx2) = bridge.pending.register();
         assert_eq!(bridge.pending_count(), 2);
     }
 }

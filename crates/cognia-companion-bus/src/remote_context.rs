@@ -9,7 +9,7 @@
 //! only for the latest generation, and only once.
 //!
 //! Split out of `remote_execution` so the event bus can register pending
-//! requests without depending on the execution pipeline (ADR-0196 P4).
+//! requests without depending on the execution pipeline (ADR-0196).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -57,12 +57,74 @@ struct RegistryState {
 /// of at most this many ids is cheaper than a second index.
 const SCOPED_RESPONSES_PER_SESSION: usize = 512;
 
+/// Maximum number of sessions retained in-memory before oldest expired
+/// sessions are pruned. Prevents unbounded growth on long-running Hosts while
+/// preserving remote-scope records for active turns.
+const MAX_RETAINED_SESSIONS: usize = 1024;
+
+/// Grace window past `expires_at` before an idle expired session is eligible
+/// for opportunistic pruning on new registrations.
+const EXPIRED_SESSION_GRACE_MS: u64 = CONTEXT_TTL_MS;
+
 #[derive(Debug, Default)]
 pub struct RemoteExecutionRegistry {
     state: Mutex<RegistryState>,
 }
 
 impl RemoteExecutionRegistry {
+    fn prune_expired_locked(state: &mut RegistryState, keep_session_id: &str, now_ms: u64) {
+        let mut to_remove: Vec<String> = state
+            .latest
+            .iter()
+            .filter(|(sid, ctx)| {
+                sid.as_str() != keep_session_id
+                    && now_ms.saturating_sub(ctx.expires_at) > EXPIRED_SESSION_GRACE_MS
+            })
+            .map(|(sid, _)| sid.clone())
+            .collect();
+
+        if state.latest.len().saturating_sub(to_remove.len()) > MAX_RETAINED_SESSIONS {
+            let mut remaining_expired: Vec<(u64, String)> = state
+                .latest
+                .iter()
+                .filter(|(sid, ctx)| {
+                    sid.as_str() != keep_session_id
+                        && ctx.expires_at < now_ms
+                        && !to_remove.contains(sid)
+                })
+                .map(|(sid, ctx)| (ctx.expires_at, sid.clone()))
+                .collect();
+            remaining_expired.sort_by_key(|(exp, _)| *exp);
+            let excess = state
+                .latest
+                .len()
+                .saturating_sub(to_remove.len())
+                .saturating_sub(MAX_RETAINED_SESSIONS);
+            for (_, sid) in remaining_expired.into_iter().take(excess) {
+                to_remove.push(sid);
+            }
+        }
+
+        if to_remove.is_empty() {
+            return;
+        }
+        let removed_set: HashSet<&str> = to_remove.iter().map(String::as_str).collect();
+        for sid in &to_remove {
+            state.latest.remove(sid);
+            state.scoped.remove(sid);
+        }
+        state.pending.retain(|key| {
+            key.split(':')
+                .next()
+                .is_none_or(|sid| !removed_set.contains(sid))
+        });
+        state.consumed.retain(|key| {
+            key.split(':')
+                .next()
+                .is_none_or(|sid| !removed_set.contains(sid))
+        });
+    }
+
     pub fn register(
         &self,
         host_id: &str,
@@ -71,6 +133,7 @@ impl RemoteExecutionRegistry {
         now_ms: u64,
     ) -> RemoteExecutionContext {
         let mut state = self.state.lock();
+        Self::prune_expired_locked(&mut state, session_id, now_ms);
         let generation = state
             .latest
             .get(session_id)
@@ -480,6 +543,26 @@ mod tests {
         // host-originated approval still falls back to the control grant.
         assert!(!registry.is_remote_scoped("session-a", "req-2"));
         assert!(!registry.is_remote_scoped("session-b", "req-1"));
+    }
+
+    #[test]
+    fn expired_sessions_are_pruned_instead_of_growing_unboundedly() {
+        let registry = RemoteExecutionRegistry::default();
+        for i in 0..1500 {
+            let sid = format!("expired-session-{i}");
+            let ctx = registry.register("host-a", "device-a", &sid, 100);
+            registry.register_pending(&ctx, "req-1").unwrap();
+        }
+        // Advance past expires_at + EXPIRED_SESSION_GRACE_MS and register one active session.
+        let future_ms = 100 + CONTEXT_TTL_MS + EXPIRED_SESSION_GRACE_MS + 1;
+        let active = registry.register("host-a", "device-a", "active-session", future_ms);
+        registry.register_pending(&active, "req-live").unwrap();
+
+        let state = registry.state.lock();
+        assert_eq!(state.latest.len(), 1);
+        assert_eq!(state.scoped.len(), 1);
+        assert!(state.latest.contains_key("active-session"));
+        assert_eq!(state.pending.len(), 1);
     }
 
     #[test]
