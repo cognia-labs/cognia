@@ -1,5 +1,5 @@
 /**
- * Paired-desktop half of ADR-0231 phase 2 previews.
+ * Paired-desktop half of ADR-0231 previews.
  *
  * The Host owner shares one preview grant with one paired device. The grant is
  * served on the Host's `/api/sandbox/previews/<id>/` device route, which

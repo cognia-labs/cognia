@@ -163,7 +163,7 @@ export function useProjectRuntimeEnvironment(
   sources?: RunEnvironmentSources
 ): ProjectRuntimeEnvironmentState & ProjectRuntimeEnvironmentActions {
   const { projectId, executionRoot, policy, saved } = input
-  // Reactive Host scope key (F9): switching desktop remote Hosts or paired
+  // Reactive Host scope key: switching desktop remote Hosts or paired
   // runtime targets invalidates Host-owned state and reloads against the new Host.
   const hostScopeKey = useSyncExternalStore(
     subscribeEnvironmentHostChange,

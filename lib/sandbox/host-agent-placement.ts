@@ -1,6 +1,6 @@
 /**
  * Where an always-on Host starts an external agent for dispatched work
- * (ADR-0224 A8).
+ * (ADR-0224).
  *
  * The interactive lane resolves a project's runtime environment before it
  * connects an agent (`ensureExternalAgentReady`). Every other surface on a
@@ -182,8 +182,8 @@ export async function placeDispatchedAgent(
 
 /**
  * A workspace's directories on this host besides its own folders: the clone
- * of its repository when its folder is not here (ADR-0224 A11), and the
- * checkout a conversation handed to this host with its code works in (A11b).
+ * of its repository when its folder is not here (ADR-0224), and the
+ * checkout a conversation handed to this host with its code works in.
  * A path in either belongs to the workspace, so a run there is placed by the
  * workspace's environment rather than run on the host as if it had none.
  */

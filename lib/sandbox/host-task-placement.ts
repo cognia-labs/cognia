@@ -1,5 +1,5 @@
 /**
- * Where an always-on Host runs a dispatched turn's work (ADR-0224 A8).
+ * Where an always-on Host runs a dispatched turn's work (ADR-0224).
  *
  * On a headless Host, nothing a task runs may run on the Host by default.
  * Every built-in turn (a phone chat, a scheduled task, a Bot, a goal, a

@@ -1,5 +1,5 @@
 /**
- * The workspace a remote sandbox clones (ADR-0221 D6).
+ * The workspace a remote sandbox clones (ADR-0221).
  *
  * A remote sandbox cannot mount this machine's checkout, so it clones the
  * repository's remote at the branch the checkout tracks and works on its own

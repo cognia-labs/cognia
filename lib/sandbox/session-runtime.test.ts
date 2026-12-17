@@ -663,6 +663,39 @@ function runningConnection(
 }
 
 describe("SandboxSessionRuntime", () => {
+  it("limits a preview to its live local placement, workspace and network ceiling", async () => {
+    const deps = createDeps()
+    deps.makeRef
+      .mockReturnValueOnce("first")
+      .mockReturnValueOnce("second")
+      .mockReturnValueOnce("third")
+    const runtime = new SandboxSessionRuntime(deps)
+    const local = {
+      sessionId: "preview",
+      binding: { shellTier: "os", computerTarget: "local" } as const,
+      policy: { network: "off" } as const,
+      confine: null,
+      sandboxEnabled: true,
+      computerUseEnabled: false,
+      workspaceRoot: "/work",
+    }
+    const first = await runtime.bindSession(local)
+    expect(runtime.localPreviewRoot("preview", first)).toBe("/work")
+    expect(runtime.localPreviewRoot("other", first)).toBeUndefined()
+    expect(runtime.localPreviewRoot("preview", first, "example.org")).toBeUndefined()
+    const second = await runtime.bindSession({
+      ...local,
+      policy: { network: "allowlist", networkAllowlist: ["example.org"] },
+    })
+    expect(runtime.localPreviewRoot("preview", first)).toBeUndefined()
+    expect(runtime.localPreviewRoot("preview", second, "example.org")).toBe("/work")
+    expect(runtime.localPreviewRoot("preview", second, "other.net")).toBeUndefined()
+    const unplaced = runtime.bindUnplacedSession(
+      { ...local, binding: { shellTier: "container", computerTarget: "local" } },
+      new Error("unavailable")
+    )
+    expect(runtime.localPreviewRoot("preview", unplaced)).toBeUndefined()
+  })
   it("never lends the desktop file OCR reader to a sandbox", async () => {
     const deps = createDeps()
     deps.makeRef.mockReturnValueOnce("ocr:desktop").mockReturnValueOnce("ocr:sandbox")

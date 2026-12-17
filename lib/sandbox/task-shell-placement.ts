@@ -1,5 +1,5 @@
 /**
- * Where a session's `container` shell tier runs (ADR-0224 A8): the runtime
+ * Where a session's `container` shell tier runs (ADR-0224): the runtime
  * environment its project resolves to, through the same resolution an
  * external agent's spawn goes through (`prepareRunEnvironment`).
  *

@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import {
   sandboxSnapshotCreate,
   sandboxSnapshotDelete,
@@ -80,16 +81,11 @@ export function useSandboxSnapshots(projectId: string) {
       else setForked(result)
     } catch (cause) {
       if (current !== epoch.current) return
-      const message =
-        cause instanceof Error
-          ? cause.message
-          : typeof cause === "string"
-            ? cause
-            : JSON.stringify(cause)
+      const message = formatErrorValue(cause, "")
       setError(
-        message?.includes("snapshot_busy")
+        message.includes("snapshot_busy")
           ? "busy"
-          : message?.includes("snapshot_budget_exceeded")
+          : message.includes("snapshot_budget_exceeded")
             ? "budget"
             : "action"
       )

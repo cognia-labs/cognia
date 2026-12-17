@@ -1085,6 +1085,39 @@ export class SandboxSessionRuntime {
     )
   }
 
+  /** An interactive preview belongs to the local TUI workspace. A remote,
+   * unplaced or superseded runtime cannot authorize a local browser. */
+  localPreviewRoot(
+    sessionId: string,
+    ref: SandboxRuntimeRef,
+    hostname?: string
+  ): string | undefined {
+    if (this.activeRefForSession(sessionId) !== ref) return undefined
+    const record = this.requireRecord(ref)
+    if (
+      record.sessionId !== sessionId ||
+      record.unplaced ||
+      record.binding.shellTier !== "os" ||
+      record.binding.computerTarget !== "local"
+    )
+      return undefined
+    if (hostname && record.sandboxEnabled) {
+      if (
+        clampNetwork("allowlist", [hostname], record.policy ?? { network: "off" }).network === "off"
+      )
+        return undefined
+      if (
+        record.confine?.network &&
+        clampNetwork("allowlist", [hostname], {
+          network: record.confine.network,
+          networkAllowlist: record.confine.networkHosts,
+        }).network === "off"
+      )
+        return undefined
+    }
+    return record.workspaceRoot
+  }
+
   /** Copy the frozen write ceiling for native canonicalization at process launch. */
   writableRootsFor(ref: SandboxRuntimeRef): readonly string[] | undefined {
     const roots = this.requireRecord(ref).policy?.writableRoots

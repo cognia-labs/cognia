@@ -1,5 +1,5 @@
 /**
- * Which of the Host's sandbox drivers runs a placed spawn (ADR-0221 D9).
+ * Which of the Host's sandbox drivers runs a placed spawn (ADR-0221).
  *
  * A Host's driver status lists its provider set — the local driver as
  * `local`, every remote provider by id. A project's `runtime.target` picks

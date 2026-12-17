@@ -90,7 +90,7 @@ const PROVIDER_CAPABILITIES: Record<SandboxConnectionProvider, SandboxCapabiliti
     workspaceExec: true,
   }),
   // Lifecycle exists; creation additionally requires a Host qualification receipt.
-  // Agent GUI is projected separately for delegated managed rows (ADR-0233 A5).
+  // Agent GUI is projected separately for delegated managed rows (ADR-0233).
   e2b: caps({ create: true, connect: true, delete: true, health: true }),
   "cua-cloud": caps({}),
   lume: caps({}),
@@ -194,7 +194,7 @@ export function hasCurrentManagedDesktopQualification(
 }
 
 /**
- * A delegated managed desktop row (ADR-0233 A5): a local Host desktop whose
+ * A delegated managed desktop row (ADR-0233): a local Host desktop whose
  * routing id is exactly `managed:<desktopId>:<generation>` and that carries the
  * Host delegation it was projected from. Only such rows may ever claim GUI.
  */

@@ -11,7 +11,7 @@ export type PreviewPort =
 export type PreviewAudience =
   | { kind: "localOwner" }
   /**
-   * One paired device (ADR-0231 phase 2). The Host mints no bootstrap secret:
+   * One paired device (ADR-0231). The Host mints no bootstrap secret:
    * it serves the grant on `/api/sandbox/previews/<id>/` to that device's own
    * DPoP credentials only, and the owner cannot open it locally.
    */

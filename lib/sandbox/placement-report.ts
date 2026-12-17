@@ -309,7 +309,7 @@ export function readPlacementEvent(payload: unknown): SandboxPlacementReport | n
 }
 
 /**
- * Read a workspace-publish event (ADR-0221 D6). `null` for one that names no
+ * Read a workspace-publish event (ADR-0221). `null` for one that names no
  * agent; every other field is kept only when it has the expected type.
  */
 export function readWorkspacePublishEvent(payload: unknown): {

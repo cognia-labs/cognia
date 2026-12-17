@@ -1,4 +1,4 @@
-/** Renderer projection of Host delegations into the existing connection registry (ADR-0233 A5). */
+/** Renderer projection of Host delegations into the existing connection registry (ADR-0233). */
 import {
   managedDesktopClient,
   managedDesktopIdentityScope,

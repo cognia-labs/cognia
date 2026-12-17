@@ -1,4 +1,4 @@
-// ADR-0028 Phase 7 — `useSandboxHealth` hook.
+// ADR-0028 — `useSandboxHealth` hook.
 //
 // Polls the Rust `sandbox_health_probe` Tauri command and exposes the
 // current `SandboxHealth` to the renderer. Used by the Settings → Sandbox

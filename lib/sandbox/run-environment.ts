@@ -11,7 +11,7 @@
  *
  * A project with no `runtime` selection returns `off` before any other source
  * is touched: no Host call, no filesystem read, no Dexie read, and no
- * `sandbox` field on the spawn (Q39). That is the single most important
+ * `sandbox` field on the spawn. That is the single most important
  * property here, and it is the first test.
  *
  * # Why the outcome is remembered
@@ -130,7 +130,7 @@ export interface RunEnvironmentSources {
    * Host's only driver places every run, as before remote providers.
    */
   driverStatus?: () => Promise<DriverStatus>
-  /** The clone a remote provider runs (ADR-0221 D6). Required to place remotely. */
+  /** The clone a remote provider runs (ADR-0221). Required to place remotely. */
   remoteWorkspace?: (request: {
     root: string | null | undefined
     agentId: string
@@ -239,7 +239,7 @@ export async function prepareRunEnvironment(
   sources: RunEnvironmentSources
 ): Promise<SandboxPlacementOutcome> {
   const project = await sources.selection(request.projectId, request.environmentId)
-  // Q39: nothing selected, nothing read, nothing sent.
+  // Nothing selected, nothing read, nothing sent.
   if (project.runtime === undefined) return { kind: "off" }
 
   let effectiveProject = project
@@ -656,7 +656,7 @@ export class RunEnvironmentRefusedError extends Error {
  * the connect proceed would start the agent on the ordinary path — which is
  * precisely what the refusal said must not happen, since a refusal is only
  * ever raised when running unsandboxed would silently do less than was asked
- * (Q40).
+ *.
  *
  * `off`, `fallback` and `placed` all proceed: the first two by design, the
  * third because the placement is already parked for the spawn.

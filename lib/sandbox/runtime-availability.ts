@@ -20,7 +20,7 @@ export type SandboxAvailabilityReason =
   | "probe-failed"
   | "adapter-missing"
   | "workspace-required"
-  /** The `container` tier runs only on an always-on Host (ADR-0224 A8). */
+  /** The `container` tier runs only on an always-on Host (ADR-0224). */
   | "always-on-host-only"
 
 export interface SandboxRuntimeAvailability {

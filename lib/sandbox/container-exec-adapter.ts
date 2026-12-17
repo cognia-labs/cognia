@@ -1,5 +1,5 @@
 /**
- * The `container` shell tier's adapter (ADR-0224 A8).
+ * The `container` shell tier's adapter (ADR-0224).
  *
  * On an always-on Host a built-in turn's `sandbox_bash`, `edit`, `write` and
  * `text_editor` must not run on the Host. This adapter sends each command to

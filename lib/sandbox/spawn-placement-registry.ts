@@ -40,7 +40,7 @@
  * With nothing ever registered, {@link withSpawnPlacement} returns the
  * caller's own object after one size check — the same reference, so no key is
  * added, no key is reordered, and the payload is byte-for-byte what it was
- * before runtime environments existed (Q39).
+ * before runtime environments existed.
  */
 
 import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
