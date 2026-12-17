@@ -1,4 +1,4 @@
-//! Plugin signing and verification (Batch 3c).
+//! Plugin signing and verification.
 //!
 //! Uses `ed25519-dalek` (Cargo.toml line ~93) for keypair generation,
 //! signing, and verification. The digest input ordering is `(plugin_id ||

@@ -75,7 +75,7 @@ pub struct RespawnSpec {
     pub idle_shutdown_min: u64,
     /// Per-plugin override of [`CALL_TIMEOUT`] (clamped 1s..=3600s).
     pub call_timeout_ms: Option<u64>,
-    /// ADR-0028 Phase 3 — carry the OS-sandbox choice across respawns so a host
+    /// ADR-0028 — carry the OS-sandbox choice across respawns so a host
     /// demoted to lazy and later revived stays sandboxed.
     pub sandboxed: bool,
     /// Plugin install root mounted read-only inside the OS sandbox.

@@ -107,7 +107,7 @@ impl Readiness {
 
 /// The `plugin_python_readiness` reply: the state, the installer a
 /// preparation would run with, and the interpreter warning the load would
-/// raise (P2), which never blocks.
+/// raise, which never blocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadinessReport {

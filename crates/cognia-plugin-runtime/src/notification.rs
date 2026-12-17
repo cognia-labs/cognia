@@ -1,4 +1,4 @@
-//! Plugin notification Tauri command (Batch 3b).
+//! Plugin notification Tauri command.
 //!
 //! Uses `tauri-plugin-notification` to actually surface a system notification
 //! when the OS supports it. The TS-side wrapper at

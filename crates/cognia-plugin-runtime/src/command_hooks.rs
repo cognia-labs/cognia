@@ -561,7 +561,7 @@ mod tests {
     }
 
     /// `hooks/plugin-root-binding.json`, which the CLI collector's suite
-    /// (`lib/plugin/utils/plugin-root-tokens.test.ts`) also reads (Q2).
+    /// (`lib/plugin/utils/plugin-root-tokens.test.ts`) also reads.
     const ROOT_BINDING: &str = include_str!("../../../hooks/plugin-root-binding.json");
 
     #[test]

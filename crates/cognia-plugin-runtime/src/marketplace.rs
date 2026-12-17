@@ -1,4 +1,4 @@
-//! Plugin marketplace Tauri commands (Batch 3c).
+//! Plugin marketplace Tauri commands.
 //!
 //! Phase-1 implementations are intentionally network-light: `plugin_get_directory`
 //! returns the install root; `plugin_invalidate_cache` clears the

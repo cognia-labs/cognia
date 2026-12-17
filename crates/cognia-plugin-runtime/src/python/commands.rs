@@ -78,7 +78,7 @@ pub struct PythonHostSettings {
     /// User override of the manifest's `pythonVenv`. `shared` | `isolated`.
     /// The user's choice wins: they are the one paying for the disk.
     pub venv_scope: Option<String>,
-    /// ADR-0028 Phase 3 — run the interpreter under the OS sandbox
+    /// ADR-0028 — run the interpreter under the OS sandbox
     /// (`bwrap` / `sandbox-exec`) on Linux/macOS. Defaults to enabled when an
     /// OS sandbox backend is available on the host, degrading with a warning on
     /// hosts without one (Windows or Linux without `bwrap`). An explicit

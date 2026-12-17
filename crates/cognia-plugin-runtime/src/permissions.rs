@@ -1,4 +1,4 @@
-//! Plugin permission ledger Tauri commands (Batch 3a).
+//! Plugin permission ledger Tauri commands.
 //!
 //! Persists per-plugin permission grants to the host-owned
 //! `<install_dir>/.host-state/<plugin_id>/permissions.json`. The TS-side

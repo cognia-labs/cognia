@@ -1,4 +1,4 @@
-//! Plugin context-menu Tauri commands (Batch 3b).
+//! Plugin context-menu Tauri commands.
 //!
 //! Records context-menu registrations in state so `plugin_context_menu_unregister`
 //! can find them. Rendering of the actual menu happens in the webview — TS at

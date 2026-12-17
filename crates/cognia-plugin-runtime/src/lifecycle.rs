@@ -1,4 +1,4 @@
-//! Plugin lifecycle Tauri commands (Batch 3a).
+//! Plugin lifecycle Tauri commands.
 //!
 //! These ten handlers persist the filesystem-side view of every plugin:
 //! installed directory, runtime state JSON, and last known status. The TS

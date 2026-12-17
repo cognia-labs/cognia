@@ -1,4 +1,4 @@
-//! Plugin global-shortcut Tauri commands (Batch 3b).
+//! Plugin global-shortcut Tauri commands.
 //!
 //! Records shortcut registrations in state so `plugin_shortcut_unregister`
 //! can find them on the way out. Actual OS-level binding is delegated to

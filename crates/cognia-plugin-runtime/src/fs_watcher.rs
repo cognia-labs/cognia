@@ -1,4 +1,4 @@
-//! Filesystem watcher Tauri commands (Batch 3b).
+//! Filesystem watcher Tauri commands.
 //!
 //! TS-side at `lib/plugin/core/context.ts:869-889` calls
 //! `invoke('plugin_fs_watch', { pluginId, path, watchId })` and listens for

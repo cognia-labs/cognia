@@ -1,4 +1,4 @@
-//! Plugin backup snapshots (Batch 3c).
+//! Plugin backup snapshots.
 //!
 //! Backup tarballs land at
 //! `<install_dir>/_backups/<plugin_id>-<timestamp>.tar.gz`. The `_backups`

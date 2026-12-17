@@ -119,7 +119,7 @@ pub struct HostOptions {
     pub max_outbound_host_calls: Option<usize>,
     /// Extra environment variables forwarded to the host process.
     pub env: HashMap<String, String>,
-    /// ADR-0028 Phase 3 — when true, the interpreter is launched under the OS
+    /// ADR-0028 — when true, the interpreter is launched under the OS
     /// sandbox (`bwrap` / `sandbox-exec`) on Linux/macOS. Off by default;
     /// Windows is not wrapped (its restricted-token runner captures output to
     /// a temp file and can't host a long-lived stdio JSON-RPC process — a
