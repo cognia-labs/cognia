@@ -1,5 +1,5 @@
 /**
- * Who drives an orchestrated run in this process (ADR-0188 D9, B3).
+ * Who drives an orchestrated run in this process (ADR-0188).
  *
  * An orchestrated run (`FusionRunRow.driver === "orchestrator"`) is executed by
  * `executeFusionRun` from its stored input. It is started after the request

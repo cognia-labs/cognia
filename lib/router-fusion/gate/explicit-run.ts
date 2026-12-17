@@ -1,6 +1,6 @@
 /**
  * The one entry an agent turn, a Squad member or a workflow node uses to run
- * its turn as Router + Fusion work (ADR-0188 B5, D3; master plan D3/D21).
+ * its turn as Router + Fusion work (ADR-0188; master plan D3/D21).
  *
  * Three call sites share the same three-line dance — read the choice, ask the
  * gate, run the explicit guard — and getting any of it wrong on one of them
@@ -10,8 +10,8 @@
  *   auto / no choice  → `{ kind: "skipped" }`: the caller runs exactly the code
  *                       it ran before. `auto` is today's behaviour, which on an
  *                       enabled surface already means a ledgered ordinary call
- *                       (`utility-ledger.ts`) that falls back on a fault (D38).
- *   Router + Fusion off → `{ kind: "skipped" }` as well (D37). The surface
+ *                       (`utility-ledger.ts`) that falls back on a fault.
+ *   Router + Fusion off → `{ kind: "skipped" }` as well. The surface
  *                       switch governs only the surface's ordinary traffic:
  *                       a mode chosen by name needs the master switch alone.
  *   surface tripped   → `RouterFusionUnavailableError`. Explicitly chosen fusion
@@ -48,7 +48,7 @@ export type {
   FusionActionChoice,
 } from "@cognia/plugin-contract/lib/router-fusion/gate/explicit-run"
 
-/** The surface every agent, Squad and workflow generation is booked on (D27). */
+/** The surface every agent, Squad and workflow generation is booked on. */
 export const AGENTS_WORKFLOWS_SURFACE = "agentsWorkflows" as const
 /** A choice that asks for a fusion run; `auto` is excluded by construction. */
 export type FusionActionMode = Exclude<FusionActionChoice, "auto">

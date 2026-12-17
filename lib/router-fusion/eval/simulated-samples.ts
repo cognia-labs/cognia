@@ -1,5 +1,5 @@
 /**
- * The simulated routing sample set (ADR-0188 B6, EVAL-04).
+ * The simulated routing sample set (ADR-0188, EVAL-04).
  *
  * `cognia eval routing --fake` and the panel's "simulated run" need a sample
  * set that is large and varied enough to actually train, calibrate and gate a

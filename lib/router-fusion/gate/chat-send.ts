@@ -1,6 +1,6 @@
 /**
  * The chat controller's single entry into Router + Fusion at dispatch
- * (ADR-0188 D36–D38).
+ * (ADR-0188).
  *
  * A send without a Router + Fusion stamp — every send while the switch is off —
  * returns untouched after one property check; nothing is loaded. A stamped send
@@ -51,7 +51,7 @@ function unledgered(options: SendOptions, bypass: SendOptions["routerFusionBypas
 }
 
 /**
- * Chat is ordinary traffic (D38): a fault in the fusion step sends the options
+ * Chat is ordinary traffic: a fault in the fusion step sends the options
  * it was working on, unledgered, with the notice the message shows.
  */
 function guardChatSend(
@@ -65,7 +65,7 @@ function guardChatSend(
     surface: "chat",
     threshold: breakerThresholdOf(settings),
     // A created run is not yet a healthy turn: the turn's seal records the
-    // success once the whole turn stayed ledgered (D38).
+    // success once the whole turn stayed ledgered.
     recordSuccess: false,
     fusion,
     onBypass: (bypass) => {
@@ -122,7 +122,7 @@ export async function prepareRouterFusionSend(
   )
 }
 
-/** The most reroutes one ledgered chat turn may take, all before anything was shown (D5). */
+/** The most reroutes one ledgered chat turn may take, all before anything was shown. */
 export const MAX_LEDGERED_REROUTES = 2
 
 export interface RerouteRouterFusionSendInput {
@@ -136,7 +136,7 @@ export interface RerouteRouterFusionSendInput {
 }
 
 /**
- * Route a routing-fallback retry of a ledgered turn as a new run (D5): the
+ * Route a routing-fallback retry of a ledgered turn as a new run: the
  * next candidate passes the hard filters and gets its own reservation, or the
  * retry is refused. The failed turn's run was sealed when it ended. A fault
  * sends the retry on the original path with the notice, like any send.

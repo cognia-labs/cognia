@@ -1,5 +1,5 @@
 /**
- * Building routing samples out of runs that already happened (ADR-0188 B6).
+ * Building routing samples out of runs that already happened (ADR-0188).
  *
  * The router's hot path writes nothing extra for the experiment: the fusion
  * database already holds the run, the route decision it was made from, the

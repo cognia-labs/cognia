@@ -1,6 +1,6 @@
 /**
  * The four ports a delegate run needs on this device, built in one call
- * (ADR-0188 B4, WP-D3).
+ * (ADR-0188, WP-D3).
  *
  * `runDelegateWorkflow` takes `workspace`, `acceptance`, `tools`, `journal`
  * and `approvals`. The first four are this device's — a workspace it can read

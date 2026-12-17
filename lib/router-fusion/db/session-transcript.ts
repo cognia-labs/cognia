@@ -1,5 +1,5 @@
 /**
- * A Run API run's conversation, written into its session (ADR-0188 D24,
+ * A Run API run's conversation, written into its session (ADR-0188,
  * DESIGN §12.1).
  *
  * The run is created with its input and ends with its answer; both belong in

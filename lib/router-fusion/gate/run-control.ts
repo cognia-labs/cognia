@@ -1,5 +1,5 @@
 /**
- * Stopping a Router + Fusion run from this device (ADR-0188 D21/D24, B2).
+ * Stopping a Router + Fusion run from this device (ADR-0188).
  *
  * `/agent-runs` renders its buttons from the projection's `allowedActions`, and
  * a projected `fusion` row offers `stop`. The control plane dispatches by run
@@ -8,13 +8,13 @@
  * shared module may hold, and the reason the engine still loads lazily.
  *
  * Deliberately NOT `cancelRunFromApi`: that check exists so one API key cannot
- * touch another's run (AUTH-03), and the person at this machine is not an API
+ * touch another's run, and the person at this machine is not an API
  * key. Whoever is at the device may stop work the device is doing; the key that
  * asked learns about it the same way it learns about any other terminal state.
  *
  * Pressing stop is explicitly chosen fusion work, so an infrastructure fault
  * fails with `ROUTER_FUSION_UNAVAILABLE` rather than reporting a cancel that did
- * not happen (D38).
+ * not happen.
  */
 
 import {
@@ -94,7 +94,7 @@ export async function projectedRunSurfaceOf(
   } catch {
     // Reading which surface a run belongs to is a hint, not the control. A
     // fault here falls back to the projection's guess, and the control itself
-    // still fails explicitly (D38).
+    // still fails explicitly.
     return null
   }
 }
@@ -132,7 +132,7 @@ export async function cancelRouterFusionRun(
 }
 
 export interface DecideRouterFusionApprovalDeps extends CancelRouterFusionRunDeps {
-  /** The interrupt the person answered; it is the approval's own id (API-08). */
+  /** The interrupt the person answered; it is the approval's own id. */
   interruptId?: string | null
   /** Drive the resumed run. The cockpit's own control plane has no driver. */
   drive?: (runId: string) => void
@@ -140,7 +140,7 @@ export interface DecideRouterFusionApprovalDeps extends CancelRouterFusionRunDep
 
 /**
  * Answer, from the cockpit, the approval a parked delegate run is waiting on
- * (ADR-0188 B4, D21).
+ * (ADR-0188).
  *
  * The cockpit's `expectedRevision` belongs to the EXECUTION run, not the
  * fusion run, and the control gate has already checked it before any handler

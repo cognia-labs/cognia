@@ -1,5 +1,5 @@
 /**
- * Runs the live smoke's cases through the real engine (ADR-0188 D20, B5 WP-E3).
+ * Runs the live smoke's cases through the real engine (ADR-0188 WP-E3).
  *
  * Nothing here re-implements the engine. Each case is:
  *
@@ -411,7 +411,7 @@ export async function runLiveSmoke(input: RunLiveSmokeInput): Promise<LiveSmokeR
           maxModelCalls: route.maxModelCalls,
           deadlineMs: route.deadlineMs,
           budgetMode: request.budget.mode,
-          // The total cap, as the ledger's tenant limit (D20).
+          // The total cap, as the ledger's tenant limit.
           tenantLimitRemainingMicrousd: remaining,
           title: definition.title,
           task: route.task,

@@ -1,11 +1,11 @@
 /**
- * A delegate run's durable state outside the money ledger (ADR-0188 B4, D39).
+ * A delegate run's durable state outside the money ledger (ADR-0188).
  *
  * Three stores, one module, because they answer the same question from three
  * angles — "what did this run already do, and what was it allowed to do?":
  *
  * - **`fusionAcceptanceApprovals`** — what a person allowed, bound to a digest
- *   (API-08). The row id is derived from the run and the digest, so the id a
+ *  . The row id is derived from the run and the digest, so the id a
  *   surface presents IS the thing being approved: other arguments, or the same
  *   arguments against a workspace that moved, hash differently and cannot be
  *   released by an approval given for the first one. Approving is idempotent
@@ -139,7 +139,7 @@ export type DecideApprovalOutcome =
   /**
    * The decision named something other than what the run is waiting on — a
    * different digest, a stale revision, or another run's approval. The pending
-   * row is left exactly as it was (API-08).
+   * row is left exactly as it was.
    */
   | { ok: false; code: "APPROVAL_MISMATCH"; pendingId: string }
 

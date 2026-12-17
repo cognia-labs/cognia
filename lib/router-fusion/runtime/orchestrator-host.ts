@@ -1,5 +1,5 @@
 /**
- * The worker that runs a Router + Fusion run to its end (ADR-0188 B2–B3).
+ * The worker that runs a Router + Fusion run to its end (ADR-0188).
  *
  * A chat turn is a direct run whose model loop belongs to the sidecar; the
  * ledger only gates it. A run the Run API owns has no sidecar, so Router +
@@ -116,7 +116,7 @@ export interface OrchestratorDeps {
     run: FusionRunRow,
     signal?: AbortSignal
   ) => Promise<DelegateHostPorts>
-  /** A reason the deployment may not be called now (AUTH-07), or null. */
+  /** A reason the deployment may not be called now, or null. */
   liveRefusal?: (run: FusionRunRow, deploymentId: string) => string | null
   now?: () => number
   newId?: () => string
@@ -130,7 +130,7 @@ export interface ExecuteFusionRunInput {
   runId: string
   /** The run's input. Omitted, it is read back from the run's input artifact. */
   messages?: Message[]
-  /** Deliver the answer as it arrives. Only direct runs stream (D7). */
+  /** Deliver the answer as it arrives. Only direct runs stream. */
   stream?: boolean
   onDelta?: (text: string) => void
   signal?: AbortSignal
@@ -303,7 +303,7 @@ async function conversationWorksRemotely(sessionId: string): Promise<boolean> {
 }
 
 /**
- * A delegate run's four device ports (ADR-0188 B4, WP-D3), built from what the
+ * A delegate run's four device ports (ADR-0188, WP-D3), built from what the
  * run itself pinned: its project, its checkout, and the acceptance profile it
  * was routed with.
  *
@@ -418,7 +418,7 @@ async function recordDelegatePatchSet(
   }
 }
 
-/** Refuse a call the account no longer allows, before it is sent (AUTH-07). */
+/** Refuse a call the account no longer allows, before it is sent. */
 function guardedExecutor(
   inner: RoleCallExecutor,
   refusal: (deploymentId: string) => string | null
@@ -436,7 +436,7 @@ function guardedExecutor(
  * Take the run and drive it to a terminal state. Returns the outcome; it never
  * throws a workflow failure at the caller, because the run's own record of what
  * happened is the answer. An infrastructure fault still propagates — the gate's
- * guard decides what an explicit run does with it (D38).
+ * guard decides what an explicit run does with it.
  */
 export async function executeFusionRun(
   deps: OrchestratorDeps,

@@ -1,5 +1,5 @@
 /**
- * The route host a simulated smoke routes against (ADR-0188 D4, EVAL-04).
+ * The route host a simulated smoke routes against (ADR-0188, EVAL-04).
  *
  * `routeRunRequest` needs a `ChatRouteHost`: something that resolves each
  * role alias to deployments and describes them — capabilities, prices,

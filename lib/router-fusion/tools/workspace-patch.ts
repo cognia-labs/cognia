@@ -1,5 +1,5 @@
 /**
- * The host's {@link WorkspacePort} for delegate (ADR-0188 B4, WP-D3).
+ * The host's {@link WorkspacePort} for delegate (ADR-0188, WP-D3).
  *
  * The delegate workflow never touches a disk. This module is the only thing
  * that does, and it answers four questions:
@@ -7,7 +7,7 @@
  * - **What revision is the workspace at?** A git checkout's identity is its
  *   HEAD plus what is uncommitted: two runs must not call two different trees
  *   the same revision, or the compare-and-swap that protects the user's work
- *   (DEL-04) would compare equal on a tree that moved. A workspace that is not
+ *   would compare equal on a tree that moved. A workspace that is not
  *   a git checkout gets a tree digest instead, never a constant.
  * - **What may a worker read?** A file under the path rules of
  *   `delegate-tool-policy.ts`, at a revision this run pinned, that passes the
@@ -29,11 +29,11 @@
  *   only while the workspace is still at the patch's base revision. A
  *   workspace that moved is `PATCH_CONFLICT` with nothing written — the
  *   conflict is detected before the first byte, so a refusal cannot half-apply
- *   (DEL-04). The apply itself goes through `lib/task-workspace/client.ts`, so
+ *  . The apply itself goes through `lib/task-workspace/client.ts`, so
  *   it takes the same lease, records the same resource ledger and is undoable
  *   like every other change this app makes to a person's files.
  *
- * Every path is refused three times over (DEL-05): here, before any I/O; by
+ * Every path is refused three times over: here, before any I/O; by
  * the host stat, which refuses a symlink rather than following it; and in Rust,
  * where `fs_read_workspace_file` / `fs_write_workspace_file` canonicalize root
  * and target and refuse a real location outside the root.
@@ -921,7 +921,7 @@ export function createDelegateWorkspacePort(
           path: null,
         }
       }
-      // DEL-04: the compare half of the compare-and-swap. Nothing below this
+      // The compare half of the compare-and-swap. Nothing below this
       // line has written a byte, so a conflict leaves the workspace untouched.
       // The host's `apply_revision_patch` compares again under its own lock.
       if (current !== request.baseRevision) {

@@ -1,5 +1,5 @@
 /**
- * Row shapes of the Router + Fusion database (ADR-0188 D39).
+ * Row shapes of the Router + Fusion database (ADR-0188).
  *
  * Money is integer microusd everywhere. Model output and prompt text never sit
  * in these rows directly: content lives only in `fusionArtifacts`, encrypted
@@ -28,7 +28,7 @@ export type { DelegateStepRow, DelegateStepState } from "../runtime/delegate-ste
  *
  * `gateway` is a `/v1/runs` run — work the Run API asked Router + Fusion to
  * DO. `gatewayPassthrough` is the other gateway lane: a plain chat-completions
- * proxy request that the ledger only measures (D13). They are separate because
+ * proxy request that the ledger only measures. They are separate because
  * the second one is not a task anybody is waiting to read about — it is one
  * upstream call with a bill — so it never becomes a row in the cockpit.
  */
@@ -67,7 +67,7 @@ export interface FusionRunRow {
   status: RunStatus
   budget: RunBudgetState
   budgetMode: "tracked" | "strict"
-  /** Single-run grant a human approved over the tenant limit (D35); never reusable. */
+  /** Single-run grant a human approved over the tenant limit; never reusable. */
   grantMicrousd: number
   /** Role → pinned deployment id for the run's lifetime. */
   roleDeployments: Record<string, string>
@@ -95,12 +95,12 @@ export interface FusionRunRow {
    */
   resultRecordArtifactId?: string | null
   error: FusionRunError | null
-  /** Session transcript version the run was created against (API-03). */
+  /** Session transcript version the run was created against. */
   sessionVersion: number | null
   /**
    * The gateway API key that created this run, or null for a run the app itself
    * started. Only the actor that created a run may read, cancel or give feedback
-   * on it (D8/D24, AUTH-03): another key gets the same answer as for a run that
+   * on it (D8/D24): another key gets the same answer as for a run that
    * does not exist.
    */
   actorKeyId: string | null
@@ -119,14 +119,14 @@ export interface FusionRunRow {
    */
   title: string | null
   /**
-   * The run writes its own conversation (DESIGN §12.1): its input is appended
+   * The run writes its own conversation: its input is appended
    * to the session when the run is created, its answer when it succeeds, and a
    * failure marker — never an invented answer — when it does not. A chat turn
    * leaves this unset: the chat path writes its own transcript.
    */
   writesSessionTranscript?: boolean
   /**
-   * A chat fusion turn: the chat path wrote the person's message itself, so
+   * A chat fusion turn: the chat path wrote the user's message itself, so
    * the run writes only its verified answer — carrying the run card's summary —
    * and nothing when it does not succeed (the chat shows that failure).
    */
@@ -135,7 +135,7 @@ export interface FusionRunRow {
   phase?: string
   /** The task label the route was decided for; the acceptance claim reads it (PROF-01). */
   task?: TaskKind
-  /** The profile the result must reach, after the task minimum raised it (D14). */
+  /** The profile the result must reach, after the task minimum raised it. */
   acceptanceProfile?: VerifierProfile
   /**
    * The `.cognia/workspace.json` acceptance profile a delegate run verifies
@@ -152,7 +152,7 @@ export interface FusionRunRow {
    *
    * `workspace_updated` is DORMANT in B4. The graph implements it — a person
    * approves exactly that patch on exactly that base, and the apply is a
-   * compare-and-swap that refuses a workspace that moved (DEL-04) — and the
+   * compare-and-swap that refuses a workspace that moved — and the
    * orchestrator passes it through, but no surface sets this field yet. The
    * review pane (WP-D5) is where it is meant to be chosen. Until then the
    * value is unreachable by design rather than by omission, and
@@ -172,7 +172,7 @@ export interface FusionRunRow {
    * reached it anyway.
    */
   projectId?: string
-  /** The data class the run was routed under; every call is re-checked against it (AUTH-07). */
+  /** The data class the run was routed under; every call is re-checked against it. */
   dataClass?: DataClass
   /**
    * The workspace a panel's read-only file tool may read: the project the
@@ -189,7 +189,7 @@ export interface FusionRunRow {
   driver?: FusionRunDriver
   /**
    * What a run parked in `waiting_for_input` asked: the artifact holding the
-   * questions and the step that asked them. A resume with the person's
+   * questions and the step that asked them. A resume with the user's
    * answers carries the questions into the run's input as the round they
    * answer, then clears this. Absent whenever the run is not waiting for input.
    */
@@ -198,7 +198,7 @@ export interface FusionRunRow {
    * When the run was parked (`waiting_for_input` / `waiting_for_approval`), so
    * the resume can give back the wall time a person spent deciding.
    *
-   * The deadline is a bound on the WORK a run may do (D29), and an approval
+   * The deadline is a bound on the WORK a run may do, and an approval
    * wait is not work: a run parked for an hour would otherwise replay straight
    * into `DEADLINE_EXCEEDED`, because `performDurableCall` checks the deadline
    * before it replays a committed step. `resumeRun` moves `deadlineAt` forward
@@ -317,7 +317,7 @@ export interface FusionArtifactRow {
 }
 
 /**
- * One `Idempotency-Key` a caller used, and the run it produced (API-02).
+ * One `Idempotency-Key` a caller used, and the run it produced.
  *
  * The same key with the same body replays that run; the same key with a
  * different body is a conflict, never a second run. Keys are scoped to the
@@ -331,7 +331,7 @@ export interface FusionIdempotencyRow {
    * The run this key replays. Null while the request that claimed the key is
    * still being accepted: the claim is written before anything else, in one
    * transaction with the check, so two concurrent requests never both start
-   * a run (API-01).
+   * a run.
    */
   runId: string | null
   /** Which acceptance holds the key while `runId` is null; only it may bind or release it. */
@@ -357,7 +357,7 @@ export interface FusionFeedbackRow {
 }
 
 /**
- * The Run API's name for a conversation (ADR-0188 D24).
+ * The Run API's name for a conversation (ADR-0188).
  *
  * The contracts name a session with a UUID; the app's sessions have ids of
  * their own. The API id is minted when a key opens a conversation and belongs
@@ -372,7 +372,7 @@ export interface FusionApiSessionRow {
 
 /**
  * One tool operation a run's model requested and the runtime decided
- * (DESIGN §11). Keyed by what makes it the same operation — the step, the
+ *. Keyed by what makes it the same operation — the step, the
  * policy, the tool, its canonical arguments and the content it read — so a
  * repeat returns this receipt and a change of arguments or content is a new
  * operation, never a reused grant.
@@ -410,7 +410,7 @@ export type FusionApprovalStatus = "pending" | "approved" | "denied"
 
 /**
  * One thing a delegate run asked a person to allow, bound to a digest
- * (ADR-0188 B4, API-08, D21).
+ * (ADR-0188).
  *
  * The digest is `sha256(kind + canonical args + revision)`
  * (`delegateApprovalDigest`), and the row's `id` is a UUID derived from
@@ -431,7 +431,7 @@ export interface FusionAcceptanceApprovalRow {
   /** The project the run belongs to; null for a run created without one. */
   projectId: string | null
   kind: DelegateApprovalKind
-  /** sha256 over the kind, the canonical arguments and the revision (API-08). */
+  /** sha256 over the kind, the canonical arguments and the revision. */
   requestDigest: string
   /** The workspace revision the digest covers. */
   revision: string
@@ -451,7 +451,7 @@ export interface FusionAcceptanceApprovalRow {
 
 /**
  * The combined patch a delegate run produced, against the revision it started
- * from (ADR-0188 B4, DEL-04).
+ * from (ADR-0188).
  *
  * The patch itself is an artifact (encrypted, on the artifact content window);
  * this row is its index: what it touches, what revision it applies to, what
@@ -584,7 +584,7 @@ export interface FusionPredictorManifestRow {
 
 /**
  * What the learned router WOULD have chosen for a sample, recorded beside the
- * rules decision that actually ran (ADR-0188 D28).
+ * rules decision that actually ran (ADR-0188).
  *
  * A shadow decision never acts: nothing reads it on a routing path, and the
  * only consumers are the report and the UI. It exists so a candidate predictor

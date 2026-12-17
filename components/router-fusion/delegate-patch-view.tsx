@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The change a delegate run produced, file by file (ADR-0188 B4, DEL-04).
+ * The change a delegate run produced, file by file (ADR-0188).
  *
  * A delegate patch is whole-file writes and deletes against one base revision
  * (`DelegatePatch`), so each file is rendered in the source-control diff

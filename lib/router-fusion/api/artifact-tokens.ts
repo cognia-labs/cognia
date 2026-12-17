@@ -1,5 +1,5 @@
 /**
- * Short-lived read tokens for `GET /v1/artifacts/{id}` (ADR-0188 B2, DESIGN §16).
+ * Short-lived read tokens for `GET /v1/artifacts/{id}` (ADR-0188).
  *
  * The spec hands a client a read URL that expires after sixty seconds and never
  * treats a storage key as a link. Here the URL is the gateway's own content
@@ -10,7 +10,7 @@
  * that key a minute later.
  *
  * The signing key belongs to the account, not to the process. A brain that
- * restarts — a reloaded window, a headless brain its supervisor brought back —
+ * restarts — a reloaded window, a headless Node backend its supervisor brought back —
  * or a second brain serving the same account from the same vault must accept a
  * link the first one issued a few seconds earlier, so the key is a 256-bit
  * secret created once per account and kept in the account's Browser Vault

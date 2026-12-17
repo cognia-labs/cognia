@@ -1,5 +1,5 @@
 /**
- * The LLM classifier absorbs the difficulty judge (ADR-0188 D18, B5).
+ * The LLM classifier absorbs the difficulty judge (ADR-0188).
  *
  * Legacy Auto's second-opinion judge had its own settings: a router model
  * (`autoRouting.routerModel`), a timeout (`autoRouting.judge.timeoutMs`) and a

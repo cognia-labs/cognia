@@ -4,7 +4,7 @@
  * The fusion database follows the main database's name, so an account switch
  * or a runtime-target switch lands on a different fusion database without any
  * bookkeeping here. Opening is lazy and every failure is an infrastructure
- * fault (ADR-0188 D38).
+ * fault (ADR-0188).
  * Each store also carries a live account-pair guard: an old store or its due
  * wake cannot drain into a newly selected account, even before its fusion
  * database is closed. An unavailable account database makes the guard false.

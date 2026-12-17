@@ -1,6 +1,6 @@
 /**
  * A turn an agent, a Squad member or a workflow node chose to run as Router +
- * Fusion work (ADR-0188 B5, D3/D21; master plan D3).
+ * Fusion work (ADR-0188; master plan D3).
  *
  * The chat surface has `chat/chat-fusion-turn.ts`: a fusion turn there belongs
  * to a conversation, holds that conversation's session lock and writes its
@@ -10,11 +10,11 @@
  *  - the caller already owns the conversation (a chat session, a Squad run, a
  *    workflow run), so the run is created **session-less**: it takes no session
  *    lock and writes no transcript. A Squad's team run keeps the one session
- *    lock and the members' runs are children of it (D21);
+ *    lock and the members' runs are children of it;
  *  - the answer is returned to the caller, which decides what to do with it —
  *    a teammate's reply, a node's `completion`, an agent's captured text;
  *  - the mode was chosen explicitly, so a route that fits nothing is a refusal
- *    the caller must show, never a quiet fall back to an ordinary call (D38);
+ *    the caller must show, never a quiet fall back to an ordinary call;
  *  - a delegate run that parks on a person (a write outside its allowed paths,
  *    or applying its patch into the workspace) is WAITED ON, not failed. The
  *    run is not projected as a cockpit row of its own — the workflow run or
@@ -82,7 +82,7 @@ export interface AgentFusionRunInput {
   messages: readonly Message[]
   /** A structured answer the caller asked for; enables the schema verifier. */
   jsonSchema?: Record<string, unknown> | null
-  /** The app project the turn belongs to; it may raise the data class (D30). */
+  /** The app project the turn belongs to; it may raise the data class. */
   workspaceId?: string | null
   /**
    * The directory the caller works in; a panel may read files there. A
@@ -290,7 +290,7 @@ export async function runAgentsWorkflowsFusion(
   const created = await store.createRun({
     runId,
     inputArtifactId: inputArtifact.artifactId,
-    // D21: the caller owns the conversation and its lock. A member run that
+    // The caller owns the conversation and its lock. A member run that
     // took the team session's lock would make the team look busy to itself.
     sessionId: null,
     surface: "agentsWorkflows",
@@ -430,7 +430,7 @@ interface WaitForDecisionInput {
 
 /**
  * Wait for a person to answer the approval a delegate run parked on, then
- * carry the run on (ADR-0188 B4, D21).
+ * carry the run on (ADR-0188).
  *
  * The decision itself happens elsewhere — the cockpit answers the interrupt,
  * `gate/run-control.ts` records it against the digest and resumes the run —

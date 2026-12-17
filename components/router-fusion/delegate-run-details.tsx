@@ -2,7 +2,7 @@
 
 /**
  * What a delegate run spent, beside the cascade and panel facts
- * `FusionRunDetails` already shows (ADR-0188 B4, D15).
+ * `FusionRunDetails` already shows (ADR-0188).
  *
  * A separate component rather than a branch inside `fusion-run-details.tsx`:
  * that file is the cockpit's shared summary and is owned elsewhere, and the

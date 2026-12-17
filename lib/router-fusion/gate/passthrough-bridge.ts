@@ -1,8 +1,8 @@
 /**
- * Where the gateway's passthrough reserve/settle lands in the brain (ADR-0188 D13, B2).
+ * Where the gateway's passthrough reserve/settle lands in the brain (ADR-0188).
  *
  * Sibling of `run-api-bridge.ts`, deliberately separate, because the two lanes
- * answer a failure in OPPOSITE ways (D38):
+ * answer a failure in OPPOSITE ways:
  *
  *  - `/v1/runs` is work the caller explicitly asked Router + Fusion to do, so a
  *    fault fails the request rather than quietly doing something else;

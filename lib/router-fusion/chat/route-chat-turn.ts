@@ -1,5 +1,5 @@
 /**
- * Route a chat turn as a Router + Fusion direct run (ADR-0188 B1, D5/D10/D11/D31/D34).
+ * Route a chat turn as a Router + Fusion direct run (ADR-0188).
  *
  * Two steps, because the facts a route needs arrive at two points of the send
  * pipeline:
@@ -114,9 +114,9 @@ export interface ChatRouteHost {
   pricingOf: (providerId: string, modelId: string) => Partial<ModelPricing> | null
   /** The provider's credentials can be a subscription (OAuth) rather than a billed key. */
   subscriptionCapable: (providerId: string) => boolean
-  /** Aggregators cannot prove where restricted data ends up (D30). */
+  /** Aggregators cannot prove where restricted data ends up. */
   isAggregator: (providerId: string) => boolean
-  /** Settings as they are NOW, for the live check at every reservation (AUTH-07). */
+  /** Settings as they are NOW, for the live check at every reservation. */
   currentSettings: () => AppSettings | undefined
   environment: RuntimeEnvironment
   now: () => number
@@ -137,7 +137,7 @@ export interface ChatRouteHost {
    */
   hasFusionAncestor?: boolean
   /**
-   * The opt-in LLM classifier (D18), present only while the user has it on.
+   * The opt-in LLM classifier, present only while the user has it on.
    * Absent, every request is labelled by the rules classifier, as before B5.
    */
   classify?: RouteClassifier
@@ -245,7 +245,7 @@ export function dataClassFor(
   settings: RouterFusionSettings,
   workspaceId: string | null
 ): DataClass {
-  // A workspace may only raise the default, never lower it (D30).
+  // A workspace may only raise the default, never lower it.
   return resolveDataClass(settings, workspaceId ?? undefined)
 }
 
@@ -438,7 +438,7 @@ export async function selectChatDeployment(
   input: ChatSelectionInput
 ): Promise<ChatSelection> {
   const dataClass = dataClassFor(host.settings, input.workspaceId)
-  // The soft per-request cap is replaced by the run cap (D5/D31): the engine
+  // The soft per-request cap is replaced by the run cap: the engine
   // must not drop or reorder candidates by it.
   const baseRequest: RoutingRequest = {
     ...input.routingRequest,

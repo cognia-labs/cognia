@@ -1,6 +1,6 @@
 /**
  * A chat fusion run as its answer message and its progress card show it
- * (ADR-0188 B3).
+ * (ADR-0188).
  *
  * Built from the run row and its journal only: counts, reasons, phase names,
  * money. Nothing a model wrote is in either, so the summary can travel on a

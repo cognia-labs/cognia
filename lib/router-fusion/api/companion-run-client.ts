@@ -1,5 +1,5 @@
 /**
- * Router + Fusion runs from a paired phone or browser (ADR-0188 D25, B2
+ * Router + Fusion runs from a paired phone or browser (ADR-0188
  * companion RPC).
  *
  * The companion side of `execution_run_*`. A run is started from the mobile
@@ -10,7 +10,7 @@
  *    retried after a lost answer replays the same run instead of starting a
  *    second one.
  *  - **Read back.** Once the queue has delivered the row, the same request
- *    under the same key answers with the run it started (API-02) — the host's
+ *    under the same key answers with the run it started — the host's
  *    idempotency cache, or the Run API's own replay behind it — so the view
  *    learns the run id without the create ever running twice.
  *  - **Follow** pages `execution_run_events` by sequence number (REC-07). A
@@ -169,7 +169,7 @@ export async function enqueueCompanionFusionRun(
 
 /**
  * The run a delivered queue row started. The same request under the same key
- * is a replay (API-02): it answers with that run and never starts another.
+ * is a replay: it answers with that run and never starts another.
  */
 export async function readBackCompanionFusionRun(
   pending: Pick<PendingCompanionRun, "payload" | "idempotencyKey">,

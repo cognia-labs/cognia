@@ -1,47 +1,30 @@
 /**
- * The Run API, for a paired phone or browser (ADR-0188 D25, B2 companion RPC).
+ * Companion RPC bridge to the Router+Fusion Run API for paired mobile and web clients (ADR-0188).
  *
- * A companion reaches the same brain path `/v1/runs` does — `run-api.ts` keeps
- * the promises (scopes, actor isolation, idempotency, session versions), and
- * `run-api-host.ts` routes and creates the run — with two differences, both
- * decided here:
+ * Reuses the same core Run API pipeline as `/v1/runs` (`run-api.ts` for scopes,
+ * actor isolation, idempotency, and session versions; `run-api-host.ts` for
+ * routing and creation) with two companion-specific rules:
  *
- *  - **The actor is the paired device, not a gateway key.** Rust stamps the
- *    authenticated `callerDeviceId` on every `execution_run_*` call
- *    (`CALLER_DEVICE_ID_COMMANDS`), and that device becomes the key the Run API
- *    reasons about: `device:<deviceId>`, named by the device's own pairing
- *    label. The `device:` prefix cannot collide with a gateway key id, so a
- *    device's runs are isolated from every key's and every other device's
- *    exactly as one key's are from another's (AUTH-03). The device reached this
- *    arm holding `agent.run` (the descriptor capability, checked by Rust before
- *    dispatch), which is the Control grant; the Run API scopes that grant
- *    stands for are all of them.
- *  - **The run belongs to the `companion` surface** (`lane: "companion"`), so
- *    the live checks before each reservation, the boot sweep and the retention
- *    pass read the companion switch.
+ * - **Paired-device actor isolation**: Rust stamps the authenticated `callerDeviceId`
+ *   on every `execution_run_*` RPC call, which becomes the Run API actor key
+ *   `device:<deviceId>`. The `device:` prefix prevents collisions with gateway
+ *   API keys so each paired device's runs stay isolated from keys and other devices.
+ *   Because Rust already verified the `agent.run` control capability before dispatch,
+ *   the device receives full Run API scopes.
+ * - **Companion execution lane**: Runs execute under `lane: "companion"` so admission
+ *   checks, startup sweeps, and retention respect the companion feature switch.
  *
- * A companion does not send a contract `RunRequest`: it names a mode and a
- * message, and this host builds the request from ITS OWN settings (run cap,
- * budget mode), because the host's settings are authoritative for runs it
- * executes (D36) and a phone does not hold them (`routerFusion` never syncs).
- * The message is the person's own text on their own device, so it — and the
- * conversation it continues — pass the same PII gate a chat send does before
- * anything is stored or reserved.
+ * Request construction & security:
+ * - Paired clients send only a mode and a single user message; the host constructs
+ *   the full `RunRequest` using its own authoritative `routerFusion` settings (run
+ *   cap, budget mode), which are never synced to phones.
+ * - Both the user message and any loaded conversation context pass the standard PII
+ *   gate before storage or reservation.
+ * - For follow-up turns on an existing conversation, the host prepends recent turns
+ *   from its own transcript (preventing the client from forging history) and writes
+ *   in `answer-only` mode after appending the single new user message once.
  *
- * **A follow-up carries its conversation.** A run bound to an existing
- * conversation is a follow-up ("summarise what we just decided"), so this host
- * reads that conversation's recent turns and puts them in front of the new
- * message. The turns come from the host's own transcript, never from the
- * device: the phone's payload contributes the mode and one message and nothing
- * else, so a device cannot put words in the conversation's mouth. Such a run
- * writes `answer-only` (the person's message is appended here, once, with the
- * id the transcript would have given it), because a run whose input carries
- * the history would otherwise append the whole conversation again. A run that
- * opens a NEW conversation has no history and keeps the Run API's own
- * behaviour: it appends its one message and its answer.
- *
- * Loaded only through `gate/companion-bridge.ts`, after the companion gate said
- * `on`, by a dynamic import.
+ * Dynamically imported via `gate/companion-bridge.ts` only when the companion gate is enabled.
  */
 
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
@@ -254,7 +237,7 @@ export interface CreateCompanionRunInput {
  * Create a companion run: build the request from this host's settings, bind
  * the conversation, store the input and start the run. Idempotent on the
  * device's key: the same key and message replay the same run, a different
- * message under the same key is a conflict (API-02).
+ * message under the same key is a conflict.
  */
 export async function createCompanionRun(
   appSettings: AppSettings | null | undefined,

@@ -1,5 +1,5 @@
 /**
- * Route a Run API request across every mode it allows (ADR-0188 D10/D11/D13, B3).
+ * Route a Run API request across every mode it allows (ADR-0188).
  *
  * A chat turn is a direct run, so its route only ever chooses a direct action.
  * A Run API request can ask for `auto`, `cascade` or `panel`, and the answer is
@@ -97,7 +97,7 @@ export interface RunRouteInput {
   webToolsAvailable: boolean
   executableModes: readonly ExecutionMode[]
   /**
-   * The app project a chat turn belongs to, for its data class (D30). A Run API
+   * The app project a chat turn belongs to, for its data class. A Run API
    * request names its workspace in `request.workspace_id` instead.
    */
   workspaceId?: string | null
@@ -333,7 +333,7 @@ export async function routeRunRequest(
         : factsFor(host, ref, { subscription: false, lane: "ai-sdk" }),
   })
   // The user's role texts are resolved once, here, and frozen into the
-  // snapshot the run pins; a later edit is a new action identity (A13).
+  // snapshot the run pins; a later edit is a new action identity.
   const rolePrompts = await runRolePromptsFor(host.settings)
   // A request nothing can serve is a REFUSAL with reasons, never a throw.
   //
@@ -446,7 +446,7 @@ export async function routeRunRequest(
     ruleId: result.ruleId,
     mode: selected.mode,
     roles: selected.roles,
-    // A request may lower the action's cap and deadline, never raise them (D22).
+    // A request may lower the action's cap and deadline, never raise them.
     capMicrousd: Math.min(compiled.extension.run_cap_microusd, capMicrousd),
     maxModelCalls: compiled.extension.limits.max_model_calls,
     deadlineMs: Math.min(compiled.extension.limits.deadline_ms, request.deadline_ms),

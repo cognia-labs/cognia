@@ -1,7 +1,7 @@
 "use client"
 
 // The "Run with Cascade / Panel" entry of the mobile remote-session composer
-// (ADR-0188 D25, the `companion` surface).
+// (ADR-0188, the `companion` surface).
 //
 // The desktop composer's FusionModeChip semantics, for a paired device:
 // Direct sends the message as it always did; Cascade and Panel ask the host for

@@ -1,5 +1,5 @@
 /**
- * The routing experiment (ADR-0188 D12/D28, B6): accepted cost, a trained and
+ * The routing experiment (ADR-0188): accepted cost, a trained and
  * calibrated learned router, and the promotion gate that decides whether it may
  * ever act.
  *

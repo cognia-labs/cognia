@@ -1,5 +1,5 @@
 /**
- * The durable step journal a delegate run replays from (ADR-0188 B4, REC-06).
+ * The durable step journal a delegate run replays from (ADR-0188, REC-06).
  *
  * A delegate run does things a model call cannot undo: it pins a revision, it
  * stages a patch into a worktree, it runs an acceptance command, it writes a

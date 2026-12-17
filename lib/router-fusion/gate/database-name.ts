@@ -1,5 +1,5 @@
 /**
- * The Router + Fusion database's name, as a zero-import leaf (ADR-0188 D39).
+ * The Router + Fusion database's name, as a zero-import leaf (ADR-0188).
  *
  * The fusion database is a sibling of the main database it belongs to:
  * `<main database>-router-fusion-v1`. Code that deletes a main database —

@@ -1,5 +1,5 @@
 /**
- * One utility call's run, from reservation to seal (ADR-0188 D27, B2).
+ * One utility call's run, from reservation to seal (ADR-0188).
  *
  * D27 puts every LLM generation through the ledger, background utilities
  * included — a conversation title, a timeline label, the `/goal` judge, a
@@ -31,7 +31,7 @@ export interface UtilityRunDeps {
   store: () => Promise<FusionLedgerStore>
   /** This window's lease owner id, shared with chat runs. */
   leaseOwner: string
-  /** Remaining allowance of the tightest cost-budget scope; null = no tenant limit (D22). */
+  /** Remaining allowance of the tightest cost-budget scope; null = no tenant limit. */
   tenantLimitRemainingMicrousd: number | null
   newId?: () => string
 }
@@ -68,7 +68,7 @@ function uuid(): string {
 
 /**
  * Create the run and reserve the call. Returns a refusal — a real answer, never
- * bypassed (D38) — when the budget, the model-call limit or a policy change
+ * bypassed — when the budget, the model-call limit or a policy change
  * says this call may not be made. Anything else that goes wrong is an
  * infrastructure fault and reaches the caller as one.
  */

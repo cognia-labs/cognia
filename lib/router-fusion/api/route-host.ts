@@ -1,10 +1,10 @@
 /**
  * The route host a headless Router + Fusion entry point routes against
- * (ADR-0188 B3).
+ * (ADR-0188).
  *
  * `POST /v1/runs`, the companion lane and the live smoke all route the same
  * way: the user's own providers, through the app's routing engine, with the
- * settings snapshot standing in for the settings store no headless brain
+ * settings snapshot standing in for the settings store no headless Node backend
  * loads. That construction lived twice — once in `run-api-host.ts` and once in
  * `live/live-smoke-runner.ts` — and two copies of a routing host is two sets of
  * capabilities a run can be assessed against. It lives here once instead.
@@ -27,7 +27,7 @@ import type { ChatRouteHost } from "../chat/route-chat-turn"
  * Build the Run API's route host from one settings snapshot.
  *
  * The snapshot is also what the host's live check reads (`currentSettings`): a
- * headless brain has no settings store to ask, so the reservations of a run it
+ * headless Node backend has no settings store to ask, so the reservations of a run it
  * drives are checked against the settings the run was accepted with.
  */
 export function createRunApiRouteHost(appSettings: AppSettings): ChatRouteHost {

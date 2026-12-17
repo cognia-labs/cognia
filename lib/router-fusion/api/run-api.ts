@@ -1,5 +1,5 @@
 /**
- * The Run API, on the side that owns the data (ADR-0188 D8/D9/D24, B2–B3).
+ * The Run API, on the host that owns the data (ADR-0188).
  *
  * `POST /v1/runs` and its siblings are served by the Rust gateway, but the
  * gateway holds no state: Dexie is authoritative and lives in the brain (the
@@ -16,10 +16,10 @@
  *  - **actor isolation** (AUTH-03, CACHE-05) — a run, a conversation and an
  *    artifact belong to the key that created them. Another key is told they do
  *    not exist, which is the truth as far as that key is concerned.
- *  - **idempotency** (API-02) — the same key with the same body replays its
+ *  - **idempotency** — the same key with the same body replays its
  *    run; with a different body it is a conflict, never a second run.
- *  - **session binding** (D24) — a run either continues a conversation the
- *    caller names (at the version it expects, API-03) or opens one tagged with
+ *  - **session binding** — a run either continues a conversation the
+ *    caller names (at the version it expects) or opens one tagged with
  *    the key that opened it, so it is findable in the app like any other. The
  *    contract names a conversation with a UUID; `fusionApiSessions` maps it to
  *    the app's own session id.
@@ -61,7 +61,7 @@ import { decodeRunInput, encodeRunInput } from "../db/run-input"
 import type { FusionArtifactRow, FusionRunEventRow, FusionRunRow } from "../db/types"
 import { issueArtifactReadToken, verifyArtifactReadToken } from "./artifact-tokens"
 
-/** The scopes a gateway key can carry (D8). A legacy key has none of them. */
+/** The scopes a gateway key can carry. A legacy key has none of them. */
 export const RUN_API_SCOPES = [
   "runs:create",
   "runs:read",
@@ -96,7 +96,7 @@ export type RunApiResult<T> = { ok: true; value: T } | { ok: false; error: RunAp
  * The modes this build executes. B4 added `delegate`, which needs a workspace,
  * a sandbox tier and an approved acceptance profile — all three are asked per
  * request (`routing/run-route.ts`), so a delegate request the device cannot
- * serve is refused with the router's own reasons rather than downgraded (D38).
+ * serve is refused with the router's own reasons rather than downgraded.
  *
  * Delegate is reachable ONLY here, through `/v1/runs`. The `cognia/*` virtual
  * models keep their `422`: a chat-completions caller has no way to name a
@@ -106,7 +106,7 @@ export type RunApiResult<T> = { ok: true; value: T } | { ok: false; error: RunAp
  */
 export const EXECUTABLE_MODES: readonly ExecutionMode[] = ["direct", "cascade", "panel", "delegate"]
 
-/** What the compat lane executes: delegate is Run API only (D13). */
+/** What the compat lane executes: delegate is Run API only. */
 export const COMPAT_EXECUTABLE_MODES: readonly ExecutionMode[] = EXECUTABLE_MODES.filter(
   (mode) => mode !== "delegate"
 )
@@ -317,7 +317,7 @@ async function bindSession(
     await apiSessionIdFor(store, session.id, actor, deps)
     return { ok: true, value: { session, sessionVersion: sessionVersionOf(session) } }
   }
-  // A key may only continue a conversation it opened (D24).
+  // A key may only continue a conversation it opened.
   const session = await sessionForActor(deps, store, request.session_id, actor)
   if (!session) return { ok: false, error: SESSION_NOT_FOUND }
   const version = sessionVersionOf(session)
@@ -346,7 +346,7 @@ function questionsOf(content: string | null | undefined): string[] {
   }
 }
 
-// ── idempotency (API-01, API-02) ──────────────────────────────────────────────
+// ── idempotency ──────────────────────────────────────────────
 
 /**
  * How long an acceptance may hold a key before the key is free again. Ample
@@ -470,7 +470,7 @@ export interface AcceptRunInput {
   /**
    * The modes this ENTRY POINT executes. `/v1/runs` gets them all; the compat
    * lane passes {@link COMPAT_EXECUTABLE_MODES}, because a chat-completions
-   * caller cannot name a workspace or answer an approval (D13).
+   * caller cannot name a workspace or answer an approval.
    */
   executableModes?: readonly ExecutionMode[]
   /** See {@link CreateRunFromApiInput.delegateDelivery}. */
@@ -513,7 +513,7 @@ export async function acceptRun(
 
   // Claim the key before anything else exists, in one transaction with the
   // check: a second request with the same key and body waits for this one
-  // and replays its run, rather than creating its own (API-01).
+  // and replays its run, rather than creating its own.
   let claimId: string | null = null
   if (scopedKey) {
     const claim = await claimIdempotencyKey(store, scopedKey, requestHash, deps)
@@ -556,7 +556,7 @@ export async function acceptRun(
       `api-input/${newId()}`
     )
 
-    // A request may lower the action's run cap, never raise it (D22).
+    // A request may lower the action's run cap, never raise it.
     const created = await deps.createRun({
       request: input.request,
       messages: input.messages,
@@ -743,7 +743,7 @@ export async function snapshotOf(
         }
       : null,
     // The approval the run is parked on — its id is what `POST .../resume`
-    // must present (API-08). Null whenever the run is not waiting on one.
+    // must present. Null whenever the run is not waiting on one.
     pending_approval_id:
       run.status === "waiting_for_approval"
         ? ((await pendingApprovalOf(store.db, run.runId))?.id ?? null)
@@ -990,7 +990,7 @@ const STORED_RATING = { positive: "up", negative: "down" } as const
 /**
  * `POST /v1/runs/{id}/feedback` with the contract's `FeedbackRequest`
  * (`rating: positive | negative`, optional `comment`). Feedback is a record,
- * never a training label (DESIGN §15): nothing here changes a route.
+ * never a training label: nothing here changes a route.
  */
 export async function submitFeedbackFromApi(
   deps: RunApiDeps,
@@ -1107,7 +1107,7 @@ export interface ArtifactContentResponse {
 
 /**
  * `GET /v1/artifacts/{id}/content?token=`: the content, re-authorized on every
- * read (DESIGN §16) — the key must still own the run and the token must still
+ * read — the key must still own the run and the token must still
  * be the one issued to it.
  */
 export async function readArtifactFromApi(

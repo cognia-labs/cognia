@@ -1,6 +1,6 @@
 "use client"
 
-// What a cascade or panel run went through (ADR-0188 B3, D23): its roles, the
+// What a cascade or panel run went through (ADR-0188): its roles, the
 // phases it passed, the panel's candidates and judge, a cascade's escalation,
 // a degraded answer, and what it cost. Shared by the answer's run card and the
 // progress card of a run still in flight. The data is the plain summary the

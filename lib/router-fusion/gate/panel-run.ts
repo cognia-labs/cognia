@@ -1,5 +1,5 @@
 /**
- * Ask a Panel by name (ADR-0188 B3, ADR-0268 R5): two independent models
+ * Ask a Panel by name (ADR-0188, ADR-0268 R5): two independent models
  * answer, a judge compares them and one answer is written from what survived.
  *
  * `/council` (desktop and TUI), `/orchestrate` and the Squad auto-compose
@@ -11,7 +11,7 @@
  * A Panel asked for by name is explicit work: it needs Router + Fusion on, not
  * the Agents ledger switch (`routerFusionExplicitGate`). With Router + Fusion
  * off nothing loads and the caller is told so; it is never answered by a
- * single model instead (D38).
+ * single model instead.
  */
 
 import {

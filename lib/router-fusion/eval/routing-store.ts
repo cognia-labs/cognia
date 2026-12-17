@@ -1,5 +1,5 @@
 /**
- * Fusion-database access for the routing experiment (ADR-0188 B6, fusion DB
+ * Fusion-database access for the routing experiment (ADR-0188, fusion DB
  * v5): routing samples, sealed predictor manifests and shadow decisions.
  *
  * Three rules this module exists to keep:

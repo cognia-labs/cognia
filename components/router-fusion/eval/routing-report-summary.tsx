@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The routing experiment's report, as a person reads it (ADR-0188 B6).
+ * The routing experiment's report, as a person reads it (ADR-0188).
  *
  * Presentational only — it takes a report and renders it, so the panel owns
  * every effect and this file can be tested with a literal.

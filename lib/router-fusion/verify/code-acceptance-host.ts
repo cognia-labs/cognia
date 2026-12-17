@@ -1,6 +1,6 @@
 /**
  * The host's {@link AcceptancePort}: running a `code_fixture` acceptance
- * profile in a sandbox (ADR-0188 B4, WP-D3; ADR-0182/0183 for the tiers).
+ * profile in a sandbox (ADR-0188, WP-D3; ADR-0182/0183 for the tiers).
  *
  * Only a report this module produced can accept delegated work, so everything
  * it does is about making that report mean something:

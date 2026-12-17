@@ -1,6 +1,6 @@
 /**
  * What the delegate surfaces show, derived from durable records only
- * (ADR-0188 B4, WP-D5).
+ * (ADR-0188, WP-D5).
  *
  * The rule this module exists to keep: a delegate review may only ever state
  * what the run's own records prove. The patch comes from `fusionPatchSets` and
@@ -12,7 +12,7 @@
  * the one the report ATTESTS, never the one the run asked for.
  *
  * Everything Router + Fusion is reached with a dynamic `import()` behind the
- * master switch (D36/D37): with Router + Fusion off this module loads nothing
+ * master switch: with Router + Fusion off this module loads nothing
  * and answers `{ state: "off" }`, so the cockpit is byte-for-byte what it was.
  *
  * The record shapes below are structural on purpose. `lib/router-fusion/db`

@@ -1,5 +1,5 @@
 /**
- * Where a `/v1/runs` request lands in the brain (ADR-0188 D9, B2).
+ * Where a `/v1/runs` request lands in the brain (ADR-0188).
  *
  * The gateway serves the HTTP; the brain owns the data. Rust round-trips each
  * request through the companion writes bridge, and
@@ -9,11 +9,11 @@
  * Two things happen here and nowhere else:
  *
  *  - **The gate is checked on this side too.** The gateway checks its own copy
- *    of the switch, but the brain's setting is the authoritative one (D36): a
+ *    of the switch, but the brain's setting is the authoritative one: a
  *    surface switched off between the gateway's last snapshot and now must not
  *    execute a run. Off is `403 ROUTER_FUSION_DISABLED`, and a tripped breaker
  *    is `503` — the Run API is explicitly chosen work, so it fails rather than
- *    being answered by the ordinary path (D38).
+ *    being answered by the ordinary path.
  *  - **Errors are values, not throws.** Rust needs the status and code to
  *    answer with, so every outcome comes back as `{ ok }`, including the ones
  *    that went wrong.

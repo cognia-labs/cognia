@@ -1,5 +1,5 @@
 /**
- * The Router + Fusion gate every shared call site asks first (ADR-0188 D36–D38).
+ * The Router + Fusion gate every shared call site asks first (ADR-0188).
  *
  *   off      the master or the surface switch is off (as set, or by default:
  *            `@cognia/router-fusion/settings/switches`) → run the existing

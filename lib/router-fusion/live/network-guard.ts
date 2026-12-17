@@ -1,5 +1,5 @@
 /**
- * The live smoke's hold on the network (ADR-0188 D20; handoff rule 14).
+ * The live smoke's hold on the network (ADR-0188; handoff rule 14).
  *
  * A dry run and a simulated run must not reach any provider, and "must not"
  * is enforced, not assumed: in `block` mode the process's `fetch` is replaced

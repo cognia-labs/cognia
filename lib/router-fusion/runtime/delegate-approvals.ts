@@ -1,5 +1,5 @@
 /**
- * The approval half of a delegate run (ADR-0188 B4, D21, API-08).
+ * The approval half of a delegate run (ADR-0188).
  *
  * `runDelegateWorkflow` never decides anything. When it needs permission — a
  * write outside a subtask's allowed paths, or delivering a patch into the
@@ -15,7 +15,7 @@
  * IS what they approved. Approving a request for different paths, or the same
  * paths against a workspace that has since moved, produces a different digest,
  * a different id, and `APPROVAL_MISMATCH` — with the standing request left
- * pending and undecided (API-08).
+ * pending and undecided.
  *
  * That also makes the port idempotent, which recovery needs: a run resumed
  * after a park asks again with the same digest and finds the decision, instead

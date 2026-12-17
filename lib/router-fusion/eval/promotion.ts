@@ -1,5 +1,5 @@
 /**
- * Promotion and rollback of the learned router (ADR-0188 D12/D28, B6).
+ * Promotion and rollback of the learned router (ADR-0188).
  *
  * Two guards stand in front of a promotion, and both are refusals rather than
  * warnings:

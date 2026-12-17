@@ -1,5 +1,5 @@
 /**
- * The opt-in LLM classifier (ADR-0188 D18, B5; ROUTE-03).
+ * The opt-in LLM classifier (ADR-0188; ROUTE-03).
  *
  * The rules classifier labels every routed request by default. With
  * `llmClassifier.enabled`, an Auto route asks the configured router model
@@ -360,7 +360,7 @@ export interface RouteClassifierRequest {
   hints: RulesClassifierHints
   /** The surface that is routing: the classification call is booked, and re-checked, on it. */
   surface: RouterFusionSurface
-  /** For the data class of the call (D30): a restricted project keeps its text off aggregators. */
+  /** For the data class of the call: a restricted project keeps its text off aggregators. */
   workspaceId: string | null
 }
 
@@ -476,7 +476,7 @@ export function createRouteClassifier(
   }
 }
 
-// ── the absorbed difficulty judge (D18) ──────────────────────────────────────
+// ── the absorbed difficulty judge ──────────────────────────────────────
 
 /**
  * The difficulty judge's question, answered by the classifier. The legacy Auto

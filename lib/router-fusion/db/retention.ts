@@ -1,5 +1,5 @@
 /**
- * Router + Fusion retention (ADR-0188 D39).
+ * Router + Fusion retention (ADR-0188).
  *
  * Every routed chat turn leaves a run, its events, call attempts, reservations,
  * route decision and outbox effects in the fusion database. Without a reaper

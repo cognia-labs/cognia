@@ -275,6 +275,17 @@ export function webEvidenceAvailable(): boolean {
   return isTauriWindow()
 }
 
+/**
+ * Stateless, credential-free public-only fetch installed by headless Node hosts
+ * (such as the CLI's DNS-rebinding-safe `createGuardedWebFetch({ allowPrivateHosts: false })`)
+ * so `hostWebEvidence()` never depends on per-session state or bare `fetch`.
+ */
+let headlessPublicFetch: FetchLike | null = null
+
+export function registerHeadlessPublicFetch(transport: FetchLike | null): void {
+  headlessPublicFetch = transport
+}
+
 /** The production evidence tools, over the host transport and the search providers chat uses. */
 export async function hostWebEvidence(): Promise<WebEvidence | null> {
   if (!webEvidenceAvailable()) return null
@@ -301,6 +312,10 @@ export async function hostWebEvidence(): Promise<WebEvidence | null> {
         blockPrivateHosts: true,
         maxResponseBytes: RESPONSE_BYTE_CEILING,
       })
+  } else if (headlessPublicFetch) {
+    transport = headlessPublicFetch
+  } else if (shared.fetchImpl && shared.allowPrivateHosts !== true) {
+    transport = shared.fetchImpl
   } else {
     // A headless brain is a Node process: no WebView CSP, no renderer proxy
     // store, and a fetch that reports redirects instead of hiding them.

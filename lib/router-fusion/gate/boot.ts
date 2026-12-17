@@ -1,5 +1,5 @@
 /**
- * Router + Fusion work at window boot (ADR-0188 D38/D39).
+ * Router + Fusion work at window boot (ADR-0188).
  *
  * Recovery: a window that closed mid-turn left its run holding the session lock
  * and the budget hold. The run's lease lapses on its own; this sweep seals such
@@ -121,7 +121,7 @@ export interface RetentionScheduleDeps {
  * schedule. Overlapping ticks are skipped. Returns the stop function.
  *
  * The reader may be asynchronous: the desktop window reads its loaded store,
- * while a headless brain reads the account row from the database each tick.
+ * while a headless Node backend reads the account row from the database each tick.
  */
 export function startRouterFusionRetention(
   readSettings: () =>

@@ -1,5 +1,5 @@
 /**
- * The tenant level of the two-level budget (ADR-0188 D22): what the existing
+ * The tenant level of the two-level budget (ADR-0188): what the existing
  * cost-budget ceilings still allow. Every configured scope that applies to the
  * provider and the run's project counts — daily and monthly, global,
  * per-provider and per-project — and the tightest one is the limit. No

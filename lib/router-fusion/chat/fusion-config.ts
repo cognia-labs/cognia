@@ -73,7 +73,7 @@ export interface DeploymentFacts {
   local: boolean
   subscription: boolean
   lane: ChatLane
-  /** Aggregators cannot prove where restricted data ends up (D30). */
+  /** Aggregators cannot prove where restricted data ends up. */
   aggregator: boolean
 }
 

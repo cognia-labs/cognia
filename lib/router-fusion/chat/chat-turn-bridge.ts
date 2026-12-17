@@ -1,6 +1,6 @@
 /**
  * The chat controller's and event handler's side of a Router + Fusion turn
- * (ADR-0188 B1). Everything here runs only for a send that was stamped with a
+ * (ADR-0188). Everything here runs only for a send that was stamped with a
  * ledger, and is reached only through the dynamically loaded host.
  *
  *   start   — right before dispatch: tenant hold (with the one-run grant of
@@ -105,7 +105,7 @@ function usd(microusd: number): string {
 }
 
 /**
- * D35: the cost budget cannot cover this run's cap. Ask the user for a grant
+ * The cost budget cannot cover this run's cap. Ask the user for a grant
  * that covers exactly the shortfall of this one run. Declining, or abandoning
  * the wait, is never a grant.
  */
@@ -429,7 +429,7 @@ export async function finishRouterFusionChatTurn(
     const seal = await finalizeChatRun(sessionId, outcome, depsFor(sessionId))
     if (!seal) return null
     const turnBypass = fusionTurnBypassOf(sessionId) ?? bypass
-    // The breaker counts consecutive faulted TURNS (D38): only a turn that was
+    // The breaker counts consecutive faulted TURNS: only a turn that was
     // sealed with no fault anywhere in it — not at run creation, not at a
     // reservation, not while sealing — resets the streak. A refused or failed
     // model call is an answer, not a fault, so it still counts as healthy.

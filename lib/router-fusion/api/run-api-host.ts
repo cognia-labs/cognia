@@ -1,5 +1,5 @@
 /**
- * What the Run API needs from the rest of the app (ADR-0188 B2–B3).
+ * What the Run API needs from the rest of the app (ADR-0188).
  *
  * `run-api.ts` decides who may do what and keeps the API's promises —
  * idempotency, actor isolation, session versions. This module is the wiring
@@ -41,7 +41,7 @@ import {
 } from "./run-api"
 
 /**
- * What a delegate request may name on this device (ADR-0188 B4, WP-D4).
+ * What a delegate request may name on this device (ADR-0188, WP-D4).
  *
  * A workspace is "authorized" when it is a project this app knows AND its
  * acceptance profiles could be read and approved — the same answer the router
@@ -161,7 +161,7 @@ const LANE_ORIGIN: Record<RunApiLane, "gateway" | "companion"> = {
 }
 
 /**
- * What a run writes into its conversation (DESIGN §12.1).
+ * What a run writes into its conversation.
  *
  * `input-and-answer` is the Run API's own contract: the run appends the
  * messages it was created with and, when it succeeds, its answer. A companion
@@ -185,7 +185,7 @@ export interface CreateRoutedRunOptions {
  * Route the request against the user's own providers and create its run. A
  * request that nothing can serve is refused with the router's own reasons — a
  * Run API caller asked for Router + Fusion explicitly, so it is never quietly
- * answered by something else (D5/D38).
+ * answered by something else.
  */
 export async function createRoutedRun(
   input: CreateRunFromApiInput,
@@ -195,7 +195,7 @@ export async function createRoutedRun(
   const newId = options.newId ?? (() => globalThis.crypto.randomUUID())
   const lane = options.lane ?? "gatewayRuns"
   // The user's providers through the app's routing engine, with the snapshot
-  // standing in for the settings store no headless brain loads. The live smoke
+  // standing in for the settings store no headless Node backend loads. The live smoke
   // routes against the same host, so it is built in one place.
   const host = createRunApiRouteHost(appSettings)
   const runId = newId()
@@ -239,7 +239,7 @@ export async function createRoutedRun(
     ruleId: route.ruleId,
     roleDeployments: { ...route.roles } as Record<string, string>,
     config: route.config,
-    // A request may lower the action's cap, never raise it (D22).
+    // A request may lower the action's cap, never raise it.
     capMicrousd: Math.min(route.capMicrousd, input.capMicrousd),
     maxModelCalls: route.maxModelCalls,
     deadlineMs: route.deadlineMs,
@@ -294,7 +294,7 @@ export async function createRoutedRun(
  * The Run API, wired to this app.
  *
  * `snapshot` is the settings the bridge read for its gate check. The desktop
- * window's live store wins whenever it is loaded; a headless brain, which never
+ * window's live store wins whenever it is loaded; a headless Node backend, which never
  * loads that store, works from the snapshot instead of from nothing.
  *
  * `lane` names the surface the runs it creates belong to (see {@link RunApiLane});

@@ -1,5 +1,5 @@
 /**
- * Keeps the Router + Fusion breaker's trips across restarts (ADR-0188 D38).
+ * Keeps the Router + Fusion breaker's trips across restarts (ADR-0188).
  *
  * The breaker itself lives in memory so the send path reads it synchronously.
  * A trip is also written into `AppSettings.routerFusion.trippedSurfaces`, so a

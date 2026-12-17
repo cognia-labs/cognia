@@ -1,5 +1,5 @@
 /**
- * The shadow router (ADR-0188 D28, B6): the learned router predicts beside the
+ * The shadow router (ADR-0188): the learned router predicts beside the
  * rules router and never acts.
  *
  * "Never acts" is a property of where this module is imported from, so it is

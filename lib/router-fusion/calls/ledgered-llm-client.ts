@@ -1,5 +1,5 @@
 /**
- * What a ledgered utility call does before the request leaves (ADR-0188 D27, B2).
+ * What a ledgered utility call does before the request leaves (ADR-0188).
  *
  * The client wrapper itself lives in `gate/utility-ledger.ts`, where the off
  * path can reach it without loading anything. This is the half behind the gate:
@@ -62,7 +62,7 @@ export function utilityRouteHost(appSettings: AppSettings): RouteFactsHost {
 /**
  * Route and reserve one utility call. Every failure that is not a refusal is an
  * infrastructure fault and propagates, so the gate's ordinary-traffic guard can
- * send the call on the original, unledgered path with the notice (D38).
+ * send the call on the original, unledgered path with the notice.
  */
 export async function beginLedgeredUtilityCall(
   input: BeginLedgeredUtilityCallInput & { appSettings?: AppSettings }

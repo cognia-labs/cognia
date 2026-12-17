@@ -1,5 +1,5 @@
 /**
- * What this device can actually do for a delegate request (ADR-0188 D15/D16,
+ * What this device can actually do for a delegate request (ADR-0188,
  * WP-D4), asked once per route.
  *
  * The action router excludes a delegate action unless BOTH hold
@@ -73,7 +73,7 @@ export async function delegateProjectRoot(projectId: string): Promise<string | n
     const fromStore = useProjectStore.getState().projects.find((p) => p.id === projectId)
     if (fromStore) return approvalKeyFor(fromStore)
   } catch {
-    // A headless brain never loads the project store; fall through to Dexie.
+    // A headless Node backend never loads the project store; fall through to Dexie.
   }
   const rows = await getAllProjects().catch(() => [])
   const row = rows.find((project) => project.id === projectId)

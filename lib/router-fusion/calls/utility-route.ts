@@ -1,5 +1,5 @@
 /**
- * Route one utility call as a Router + Fusion direct run (ADR-0188 D27, B2).
+ * Route one utility call as a Router + Fusion direct run (ADR-0188).
  *
  * A utility call — a conversation title, a timeline label, the `/goal` judge, a
  * workflow prompt node, a room member's turn — has already chosen its provider
@@ -51,7 +51,7 @@ export function utilityFeatures(): RoutingFeatures {
 }
 
 export interface UtilityRouteInput {
-  /** The surface asking — its switch is what `liveRefusal` re-checks (AUTH-07). */
+  /** The surface asking — its switch is what `liveRefusal` re-checks. */
   surface: RouterFusionSurface
   providerId: string
   modelId: string

@@ -1,5 +1,5 @@
 /**
- * The provider call behind one role of a Router + Fusion run (ADR-0188 B2).
+ * The provider call behind one role of a Router + Fusion run (ADR-0188).
  *
  * A chat turn's model calls are the sidecar's; it owns the conversation, the
  * tools and the stream, and the ledger only gates them. A run the Run API owns
@@ -14,7 +14,7 @@
  * The step's tool policy is offered to the model as tools with **no**
  * `execute`, so the SDK hands their requests back instead of running them: a
  * model only ever asks, and the run's `ToolRuntime` decides and executes every
- * request (D26, DESIGN §11). A request whose arguments the model did not write
+ * request. A request whose arguments the model did not write
  * as JSON is still returned, under a key no tool declares, so the runtime
  * refuses it as `INVALID_ARGUMENTS` rather than a tool round quietly vanishing.
  */
@@ -169,7 +169,7 @@ export function sdkPrompt(
  * The tools this step's policy offers, as an AI SDK tool set with **no**
  * `execute`. The SDK then hands the model's request back instead of running
  * anything: the run's own `ToolRuntime` authorizes, validates and executes
- * every tool call, and records it (D26, DESIGN §11). A tool the model invents
+ * every tool call, and records it. A tool the model invents
  * is not here at all, and the runtime refuses it whatever the text asked for.
  */
 export function toSdkToolSet(
@@ -233,7 +233,7 @@ export function finishReasonWithTools(
 /**
  * A deployment the run pinned but this host cannot call — its provider was
  * switched off, its key removed, or its protocol only runs in the sidecar. It is
- * a failure of this attempt, never a quiet switch to another model (D5).
+ * a failure of this attempt, never a quiet switch to another model.
  */
 const NO_CREDENTIALS = "the pinned deployment has no usable renderer credentials"
 

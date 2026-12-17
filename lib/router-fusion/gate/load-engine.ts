@@ -1,5 +1,5 @@
 /**
- * The only way shared code reaches Router + Fusion (ADR-0188 D37).
+ * The only way shared code reaches Router + Fusion (ADR-0188).
  *
  * Shared send, gateway and sidecar-facing modules may import `lib/router-fusion/
  * gate/*` statically and nothing else; everything behind the gate is loaded

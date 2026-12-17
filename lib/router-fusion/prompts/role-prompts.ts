@@ -16,7 +16,7 @@
  *
  * The classifier is not here on purpose: it labels a request before any action
  * is chosen, so it has no per-action version to carry an edit, and an entry
- * whose edit could not change what is sent is forbidden (A16). It always runs
+ * whose edit could not change what is sent is forbidden. It always runs
  * the shipped roles-1 classifier text.
  */
 

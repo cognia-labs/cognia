@@ -1,5 +1,5 @@
 /**
- * The Router + Fusion database — separate from the account database (ADR-0188 D39).
+ * The Router + Fusion database — separate from the account database (ADR-0188).
  *
  * One IndexedDB per account database, named `<main database>-router-fusion-v1`,
  * so it follows account switches and runtime targets exactly as the main
@@ -47,7 +47,7 @@ import type {
 export { FUSION_DB_SUFFIX, fusionDatabaseName, isFusionDatabaseName } from "../gate/database-name"
 
 /**
- * v2 (ADR-0188 B2) adds `fusionIdempotency` and `fusionFeedback` for the Run
+ * v2 (ADR-0188) adds `fusionIdempotency` and `fusionFeedback` for the Run
  * API, and an `actorKeyId` index on `fusionRuns` so a gateway key sees only its
  * own runs. v3 (B3) adds `fusionApiSessions`, the Run API's UUID for a
  * conversation, and `fusionToolOperations`, the receipts of the read-only tools

@@ -1,5 +1,5 @@
 /**
- * A chat turn that runs as a cascade or a panel (ADR-0188 B3, D7/D10/D11/D38).
+ * A chat turn that runs as a cascade or a panel (ADR-0188).
  *
  * A direct chat turn streams from the sidecar with the agent's tools. A fusion
  * turn is a different kind of work: several model calls, checked before
@@ -86,7 +86,7 @@ export interface ChatFusionSelectionInput {
   hasImages: boolean
   /** Whether this host can run the panel's web evidence tools; detected when omitted. */
   webToolsAvailable?: boolean
-  /** The conversation's project: a workspace may raise the data class (D30). */
+  /** The conversation's project: a workspace may raise the data class. */
   workspaceId?: string | null
 }
 

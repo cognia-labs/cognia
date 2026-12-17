@@ -1,5 +1,5 @@
 /**
- * The host's half of the `delegate-work-1` tool policy (ADR-0188 B4, WP-D3).
+ * The host's half of the `delegate-work-1` tool policy (ADR-0188, WP-D3).
  *
  * The package decides what a worker may ASK for (`DELEGATE_WORK_TOOLS`,
  * `DelegateToolArgs`, `normalizeDelegatePath`). This module decides what this
@@ -20,13 +20,13 @@
  *    letters, `~` and the `.git` / `.ssh` / `.aws` / `.gnupg` / `.kube` /
  *    `.docker` directories are already refused by `normalizeDelegatePath`.
  * 3. **A symlink is refused, not followed.** The host stats the path first and
- *    refuses a symlink outright (DEL-05); the Rust
+ *    refuses a symlink outright; the Rust
  *    `fs_read_workspace_file` / `fs_write_workspace_file` commands canonicalize
  *    root and target independently and refuse an escape on disk, so an
  *    unrefused symlink still cannot leave the worktree.
  * 4. **A write is refused outside the subtask's allowed paths**, even when the
  *    workflow already checked: the scope in the tool context is the authority,
- *    and only a person's approval widens it (DEL-07).
+ *    and only a person's approval widens it.
  *
  * Everything here is pure; the I/O lives in `workspace-patch.ts` (the
  * WorkspacePort) and in `tool-runtime.ts` (the receipts). Keeping the rules in
@@ -139,7 +139,7 @@ export function delegateSymlinkRefusal(stat: {
 /**
  * Whether a normalized path may be WRITTEN under this scope. The scope is the
  * subtask's `allowed_paths` plus the expansions a person approved; nothing
- * else widens it (DEL-07).
+ * else widens it.
  */
 export function delegateWriteAllowed(path: string, scope: readonly string[]): boolean {
   return pathInScope(path, scope)

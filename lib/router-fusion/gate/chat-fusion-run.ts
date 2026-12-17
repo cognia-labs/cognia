@@ -1,5 +1,5 @@
 /**
- * The chat controller's entry into a cascade or panel turn (ADR-0188 B3, D38).
+ * The chat controller's entry into a cascade or panel turn (ADR-0188).
  *
  * A send reaches this only when the send pipeline stamped it with
  * `SendOptions.routerFusionRun`, which it does only while the chat surface is

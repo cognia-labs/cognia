@@ -1,5 +1,5 @@
 /**
- * A chat turn as a Router + Fusion direct run, on the renderer (ADR-0188 B1).
+ * A chat turn as a Router + Fusion direct run, on the renderer (ADR-0188).
  *
  *   route (build options) → begin (before dispatch: tenant hold, session lock,
  *   lease, running) → per-call reserve / result → finalize (turn end).
@@ -55,7 +55,7 @@ export interface PreparedChatRoute {
   deadlineMs: number
   unknownPriceCallReserveMicrousd: number
   /**
-   * Live policy check at every reservation (AUTH-07): the provider was disabled,
+   * Live policy check at every reservation: the provider was disabled,
    * its key removed or its data permission withdrawn since routing. A code
    * means "refuse now"; null means the deployment may still be called.
    */
@@ -333,7 +333,7 @@ export async function recoverStaleFusionRuns(deps: ChatRunDeps): Promise<number>
   for (const run of open) {
     if (await recoverStaleRun(store, run.runId, deps)) recovered += 1
   }
-  // Effects are replayed at boot and recovery (D39), not only for the runs
+  // Effects are replayed at boot and recovery, not only for the runs
   // sealed just now: a window that sealed its run and closed before the drain
   // (or whose drain failed) left effects pending that no later seal of that
   // run will ever carry across. Replay is idempotent by effect id.

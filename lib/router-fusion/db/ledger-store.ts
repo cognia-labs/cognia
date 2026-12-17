@@ -140,7 +140,7 @@ export const TENANT_ROW_ID = "tenant" as const
 
 /**
  * The media type of a committed call result that carries tool requests
- * (ADR-0188 B3, REC-03).
+ * (ADR-0188, REC-03).
  *
  * A call's committed output is one encrypted artifact. When the model ended on
  * a tool request the artifact holds `{ text, tool_calls }` under this type
@@ -238,10 +238,10 @@ export interface CreateRunInput {
   maxModelCalls: number
   deadlineMs: number
   budgetMode: "tracked" | "strict"
-  /** Remaining allowance of the tightest cost-budget scope; null = no limit (D22). */
+  /** Remaining allowance of the tightest cost-budget scope; null = no limit. */
   tenantLimitRemainingMicrousd: number | null
   grantMicrousd?: number
-  /** API-03: the caller's view of the session version, checked against `currentSessionVersion`. */
+  /** The caller's view of the session version, checked against `currentSessionVersion`. */
   expectedSessionVersion?: number
   currentSessionVersion?: number
   /** The gateway key this run belongs to; null (the default) for the app's own runs. */
@@ -298,7 +298,7 @@ export interface FinalizeInput {
   /**
    * Journal events that belong to the seal itself — the verified answer's
    * delivery — appended in the same transaction, just before the terminal
-   * event (DESIGN §15.2).
+   * event.
    */
   events?: Array<{ type: string; payload: Record<string, unknown> }>
 }
@@ -457,7 +457,7 @@ export class FusionLedgerStore {
 
   /**
    * Keep the account database's execution run in step with a fusion run that no
-   * local engine started (ADR-0188 D39).
+   * local engine started (ADR-0188).
    *
    * `execution_run_milestone` annotates a run some engine already owns. This is
    * the other half: for a run that arrived over the external Run API there is
@@ -492,14 +492,14 @@ export class FusionLedgerStore {
 
   /**
    * Show the person the decision their run is waiting on, wherever they are
-   * (ADR-0188 B4, D21).
+   * (ADR-0188).
    *
    * A parked delegate run is useless if the only place the request appears is
    * an API snapshot: the cockpit renders `approve` / `deny` from a PENDING
    * INTERRUPT on the execution run, so parking queues one. It travels on the
    * same `execution_run_projection` effect as the run's own phases — it IS the
    * run advancing — with the approval's id as the interrupt's, so the id the
-   * surface sends back names exactly the digest that was approved (API-08).
+   * surface sends back names exactly the digest that was approved.
    *
    * A run whose execution run belongs to another engine is skipped here
    * rather than failed. Delegate reaches this from three places: the Run API
@@ -584,7 +584,7 @@ export class FusionLedgerStore {
     return this.account()
   }
 
-  /** Replace the set of deployments whose data permission is currently revoked (AUTH-07). */
+  /** Replace the set of deployments whose data permission is currently revoked. */
   async setRevokedDeployments(deploymentIds: readonly string[]): Promise<void> {
     await this.db.transaction("rw", this.db.fusionAccount, async () => {
       const account = await this.account()
@@ -789,7 +789,7 @@ export class FusionLedgerStore {
    * be in the account's usage rows yet. A settled call gives its tenant hold
    * back at once, while its usage row reaches the account database later (the
    * outbox, or the chat's own row after it seals the run), so the tenant limit
-   * counts the difference itself (F23).
+   * counts the difference itself.
    */
   async recentRunSpend(
     createdSince: number,
@@ -1025,7 +1025,7 @@ export class FusionLedgerStore {
   /**
    * Continue a waiting run. With `kind`, the resume must match what the run is
    * waiting for (input vs approval) and, with `expectedVersion`, the caller
-   * must have seen the run's latest event (API-08): a stale resume is a
+   * must have seen the run's latest event: a stale resume is a
    * conflict, not a guess. Input that arrives with the resume replaces the
    * run's stored input in the same transaction.
    */
@@ -1058,7 +1058,7 @@ export class FusionLedgerStore {
       // Give back exactly the wall time the run spent parked, before the
       // deadline is checked.
       //
-      // The deadline bounds the WORK a run may do (D29); waiting on a person
+      // The deadline bounds the WORK a run may do; waiting on a person
       // is not work. Without this, a run approved an hour later would fail
       // here, or — worse — pass this check and then fail inside
       // `performDurableCall`, which re-reads `deadlineAt` before it REPLAYS a
@@ -2102,7 +2102,7 @@ export class FusionLedgerStore {
   }
 
   /**
-   * Append one workflow event to a running run's journal (ADR-0188 B2).
+   * Append one workflow event to a running run's journal (ADR-0188).
    *
    * The journal is the single status source for an enabled run, so a graph's
    * phase and verification events go here and the SSE stream replays them by

@@ -1,5 +1,5 @@
 /**
- * Acceptance profiles, as Router + Fusion asks about them (ADR-0188 D15, WP-D2).
+ * Acceptance profiles, as Router + Fusion asks about them (ADR-0188, WP-D2).
  *
  * A delegate run is accepted only on a tool report produced by a command the
  * repository declares in `.cognia/workspace.json` (`acceptanceProfiles`), or
@@ -12,7 +12,7 @@
  * # Call sites
  *
  * Every caller reaches this module with a dynamic `import()` behind the
- * Router + Fusion gate (ADR-0188 D37); nothing on the off path imports it.
+ * Router + Fusion gate (ADR-0188); nothing on the off path imports it.
  *
  * - `lib/router-fusion/routing/run-route.ts` (WP-D4), per request:
  *   `capabilities.acceptanceProfileAvailable = (await acceptanceProfileAvailable(projectId)).available`,

@@ -1,6 +1,6 @@
 /**
  * The routing sample: one routed decision as the learned router sees it
- * (ADR-0188 D12/D28, B6).
+ * (ADR-0188).
  *
  * Pure, and text-free by construction. `encodeRoutingFeatures` turns the
  * router's categorical `RoutingFeatures` into a fixed-width numeric vector, and

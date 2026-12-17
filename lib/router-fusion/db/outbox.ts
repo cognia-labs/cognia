@@ -1,5 +1,5 @@
 /**
- * Cross-database effects of the fusion ledger (ADR-0188 D39).
+ * Cross-database effects of the fusion ledger (ADR-0188).
  *
  * The fusion database cannot share a transaction with the account database, so
  * anything the ledger must also make visible there — a usage row, a milestone

@@ -5,7 +5,7 @@
  * and the live settings store.
  *
  * The same host routes Run API requests (`api/run-api-host.ts`). It carries
- * the opt-in LLM classifier (D18) while the user has it on, so both
+ * the opt-in LLM classifier while the user has it on, so both
  * entry points classify Auto requests the same way, and the routing surface
  * its creator names (chat's send path passes `chat`).
  */

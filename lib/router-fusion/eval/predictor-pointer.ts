@@ -1,6 +1,6 @@
 /**
  * The learned router's active-manifest pointer, as an evaluation configuration
- * target (ADR-0188 B6).
+ * target (ADR-0188).
  *
  * `lib/ai/eval/configuration-targets.ts` reads and writes a recommended
  * configuration through one `read`/`write` pair per target type, and records

@@ -1,5 +1,5 @@
 /**
- * A Run API run's input, as it is stored (ADR-0188 B2/B3).
+ * A Run API run's input, as it is stored (ADR-0188).
  *
  * `POST /v1/runs` answers 202 and the request is gone. Everything a worker
  * needs to execute the run later — after a reload, on another window, after a

@@ -2,11 +2,11 @@
 
 /**
  * The Router + Fusion runs a paired device started from one conversation
- * (ADR-0188 D25, the `companion` surface).
+ * (ADR-0188, the `companion` surface).
  *
  * `available` is the host's answer, not a guess: the host declares the
  * `router-fusion.companion` operations and reports them healthy only while its
- * companion switch is on (D36), and names the capabilities this device holds.
+ * companion switch is on, and names the capabilities this device holds.
  * Nothing Router + Fusion loads on this device until a run is started — the
  * client is a dynamic import.
  */

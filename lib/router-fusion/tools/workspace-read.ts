@@ -1,5 +1,5 @@
 /**
- * Read-only workspace access for a panel candidate (ADR-0188 D26, DESIGN §10/§12.4).
+ * Read-only workspace access for a panel candidate (ADR-0188, DESIGN §10/§12.4).
  *
  * Three layers, each one on its own enough to refuse an escape:
  *

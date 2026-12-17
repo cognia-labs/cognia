@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The routing experiment panel (ADR-0188 B6) — the user path into everything
+ * The routing experiment panel (ADR-0188) — the user path into everything
  * WP-F2 builds: collect samples from routed runs, export them with their
  * propensity, train and gate a learned router, watch it shadow the rules
  * router, promote it, and put it back.

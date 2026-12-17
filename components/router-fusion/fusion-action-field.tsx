@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The Router + Fusion action picker shared by the node inspector (ADR-0188 B5).
+ * The Router + Fusion action picker shared by the node inspector (ADR-0188).
  *
  * `Auto` is the default and means the node behaves exactly as it always has.
  * The other values run the step as a fusion run on the `agentsWorkflows`

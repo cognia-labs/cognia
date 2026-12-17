@@ -1,7 +1,7 @@
 "use client"
 
 // The run card on an assistant message routed through Router + Fusion
-// (ADR-0188 D23): a compact chip with the booked cost that expands into how
+// (ADR-0188): a compact chip with the booked cost that expands into how
 // the turn was routed and what the ledger recorded. A turn that fell back to
 // the original path shows a "not ledgered" chip instead, and the verified
 // answer of a cascade or panel run shows its roles and phase timeline (B3).

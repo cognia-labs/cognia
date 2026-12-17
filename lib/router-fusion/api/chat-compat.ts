@@ -1,10 +1,10 @@
 /**
  * `POST /v1/chat/completions` for the virtual router models, on the brain side
- * (ADR-0188 D13, B3).
+ * (ADR-0188).
  *
  * The gateway serves the compat HTTP shape: it creates the run here, waits on
  * the run's events (heartbeat comments only, never a draft, while the run is
- * not verified — DESIGN §22), then asks here for the compat answer. A compat
+ * not verified), then asks here for the compat answer. A compat
  * run is an ordinary Run API run in its own new conversation, created by the
  * same `acceptRun` a `POST /v1/runs` goes through, so idempotency, actor
  * isolation, the stored input and the account policy are the same promises.

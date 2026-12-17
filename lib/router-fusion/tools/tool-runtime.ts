@@ -1,11 +1,11 @@
 /**
  * The tool runtime a Router + Fusion run's models request tools through
- * (ADR-0188 D26, DESIGN §11).
+ * (ADR-0188).
  *
  * A model only ever produces a request. This runtime decides it: the policy
  * must offer the tool, the tool must be read-only, the arguments must parse,
  * and then — and only then — it runs. Nothing a page, a candidate or a prompt
- * says changes that decision (AUTH-05); a tool the policy does not name is
+ * says changes that decision; a tool the policy does not name is
  * refused and recorded whatever it is called.
  *
  * Every operation is recorded in `fusionToolOperations`, keyed by what makes it
@@ -21,7 +21,7 @@
  *  - `panel-verify-1` — the judge's verification requests: re-read stored
  *    evidence, and re-fetch a page to check it still says the same thing.
  *    `compute` and `test` are not offered: a panel has no sandbox.
- *  - `delegate-work-1` — a delegate worker's tools (ADR-0188 B4): read and
+ *  - `delegate-work-1` — a delegate worker's tools (ADR-0188): read and
  *    list the workspace AT THE RUN'S REVISION, and propose a whole-file patch.
  *    It is the only policy with a non-read-only tool, and the exception is
  *    narrow on purpose: `propose_patch` writes nothing anywhere. It authorises
@@ -425,7 +425,7 @@ export function createHostToolRuntime(
       case "patch": {
         // Nothing is written: the proposal is recorded, and the workflow
         // stages the whole patch into an isolated worktree when the session
-        // ends. A path outside the subtask's scope needs a person (DEL-07).
+        // ends. A path outside the subtask's scope needs a person.
         if (!delegateWriteAllowed(prepared.path, context.allowedPaths)) {
           return refused("PATH_OUT_OF_SCOPE")
         }

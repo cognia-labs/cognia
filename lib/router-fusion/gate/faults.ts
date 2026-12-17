@@ -1,5 +1,5 @@
 /**
- * What counts as a Router + Fusion infrastructure fault (ADR-0188 D38).
+ * What counts as a Router + Fusion infrastructure fault (ADR-0188).
  *
  * The distinction decides what the user sees:
  * - an INFRASTRUCTURE fault (the fusion database will not open, a transaction

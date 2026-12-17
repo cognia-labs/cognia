@@ -1,13 +1,13 @@
 /**
  * The visible notice for an ordinary call Router + Fusion let through unledgered
- * (ADR-0188 D38).
+ * (ADR-0188).
  *
  * A chat turn that bypasses the ledger carries a "Not ledgered" badge on its
  * message. A background utility, an Agent completion or a workflow node has no
  * message to badge, so its bypass is raised as a `routerFusionBypassed`
  * diagnostic instead: the notification center files it (with the fault code and
  * the feature that called), and the structured log records it even where no UI
- * listens (the headless brain).
+ * listens (the headless Node backend).
  *
  * Not spammy by construction. A fault that recurs is one incident, so a surface
  * raises the notice once per app session; every later bypass on that surface is

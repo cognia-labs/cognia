@@ -1,6 +1,6 @@
 /**
  * Where a paired phone's or browser's Router + Fusion call lands in the brain
- * (ADR-0188 D25, the `companion` surface; B2 companion RPC).
+ * (ADR-0188, the `companion` surface; B2 companion RPC).
  *
  * A companion reaches the brain over the companion RPC: Rust dispatches the
  * command to the writes bridge (`rpc/data_sync.rs`), and
@@ -26,10 +26,10 @@
  *    {@link routeCompanionRunControl} when it names a companion run, which has
  *    no execution-run projection for the cockpit's control plane to find.
  *
- * The gate is checked on this side, and it is the authoritative one (D36):
+ * The gate is checked on this side, and it is the authoritative one:
  * off is `403 ROUTER_FUSION_DISABLED`; a tripped breaker is `503`, because a
  * companion run is explicitly chosen fusion work and fails rather than being
- * answered by an ordinary turn (D38). Every outcome is a value, never a throw,
+ * answered by an ordinary turn. Every outcome is a value, never a throw,
  * in the `{ ok, value | error }` envelope the gateway's Run API bridge uses.
  */
 

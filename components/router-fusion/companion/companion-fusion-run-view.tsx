@@ -1,6 +1,6 @@
 "use client"
 
-// One Router + Fusion run a paired device started (ADR-0188 D25, the
+// One Router + Fusion run a paired device started (ADR-0188, the
 // `companion` surface), followed from the mobile remote-session view.
 //
 // Three stages, each read from where its truth lives:

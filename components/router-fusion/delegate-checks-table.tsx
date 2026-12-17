@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The acceptance report of a delegate run, as a table (ADR-0188 B4, DEL-01…03).
+ * The acceptance report of a delegate run, as a table (ADR-0188, DEL-01…03).
  *
  * Three rules are visible in what this renders, because they are the whole
  * point of the report:
@@ -12,11 +12,11 @@
  * - the revision shown is the one the report is about. A report with no
  *   revision cannot prove anything about the delivered change, and says so;
  * - a check the runtime did not execute is labelled with who did, next to the
- *   note that only a runtime check is evidence (DEL-01).
+ *   note that only a runtime check is evidence.
  *
  * Counts are `null` when the report carries none; they render as "—" rather
  * than as zero, because "no tests discovered" and "the report did not say" are
- * different findings (DEL-02).
+ * different findings.
  */
 
 import { useTranslations } from "next-intl"

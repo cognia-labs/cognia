@@ -1,5 +1,5 @@
 /**
- * The ledger behind the gateway's passthrough lane (ADR-0188 D13/D27, B2).
+ * The ledger behind the gateway's passthrough lane (ADR-0188).
  *
  * A passthrough request is a plain chat-completions proxy call: the caller
  * named a concrete model or one of the user's aliases, the gateway picked a
@@ -22,7 +22,7 @@
  *    Nobody is waiting to read about a proxy hop; it is one upstream call with
  *    a price, and a row per proxied request would bury every real run.
  *
- * Passthrough is ORDINARY traffic (D38): a fault here must never stop the
+ * Passthrough is ORDINARY traffic: a fault here must never stop the
  * request. This module therefore throws on infrastructure faults and lets the
  * gate's ordinary guard turn that into `x-cognia-ledger: bypassed`, and it
  * returns refusals — budget, limits, a hard filter — as values, because those

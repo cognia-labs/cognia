@@ -1,6 +1,6 @@
 "use client"
 
-// The progress card of a cascade or panel run still in flight (ADR-0188 B3,
+// The progress card of a cascade or panel run still in flight (ADR-0188,
 // D7/D23). A fusion answer is shown only once it is verified, so while the run
 // works this card, pinned above the composer, says which phase it is in, how
 // many model calls it made and what it has spent against its cap; it expands

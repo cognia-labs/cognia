@@ -1,9 +1,9 @@
 /**
  * The settings a Router + Fusion gate check reads, on whichever host this is
- * (ADR-0188 D36, B2).
+ * (ADR-0188).
  *
  * The desktop window keeps `useSettingsStore` loaded — `SettingsHydrator`
- * mounts at the root layout and loads it once. A headless brain never mounts
+ * mounts at the root layout and loads it once. A headless Node backend never mounts
  * that provider, so its store stays empty, and a gate reading the store there
  * would find every switch "off" even after the account turned one on. That
  * matters since B2: the brain answers the gateway's Run API and passthrough

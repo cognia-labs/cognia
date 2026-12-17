@@ -1,5 +1,5 @@
 /**
- * `pnpm router-fusion:live-smoke` (ADR-0188 D4/D20, B5 WP-E3).
+ * `pnpm router-fusion:live-smoke` (ADR-0188 WP-E3).
  *
  * `scripts/smoke/router-fusion-live.mjs` bundles this module with the CLI's
  * esbuild pipeline and calls `runLiveSmokeCli` with Node's file system behind
@@ -17,7 +17,7 @@
  *    a routed deployment has no credential, or when the cap is not in place.
  *
  * The heavy engine modules are imported only after the IndexedDB and window
- * shims are installed, the same order the headless brain boots in.
+ * shims are installed, the same order the headless Node backend boots in.
  */
 
 import type { RoleCallExecutor } from "@cognia/router-fusion"

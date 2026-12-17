@@ -1,5 +1,5 @@
 /**
- * The seam every renderer-side generation passes through (ADR-0188 D27, D36–D38).
+ * The seam every renderer-side generation passes through (ADR-0188).
  *
  * `buildRendererLlmClient` is where roughly twenty features get the client they
  * call a provider with directly, outside the sidecar: conversation titles,
@@ -13,7 +13,7 @@
  * becomes its own session-less utility run: reserved before the request leaves,
  * settled from that call's own usage when it comes back.
  *
- * Utilities are ordinary traffic (D38), so an infrastructure fault sends the
+ * Utilities are ordinary traffic, so an infrastructure fault sends the
  * call out on the original path, unledgered, counts towards the breaker, and
  * raises the `routerFusionBypassed` notice (`bypass-diagnostic.ts`). A
  * refusal — no budget left, no route past the hard filters — is an answer and
@@ -379,7 +379,7 @@ export function ledgerUtilityCalls(inner: LlmClient, input: LedgerUtilityCallsIn
           (await load()).beginLedgeredUtilityCall({
             ...call,
             // The same settings this gate just read, so the host does not
-            // re-read them from a store a headless brain never loads.
+            // re-read them from a store a headless Node backend never loads.
             ...(input.settings ? { appSettings: input.settings as AppSettings } : {}),
           }),
         // Utilities have no message to badge: the notice is a diagnostic

@@ -1,5 +1,5 @@
 /**
- * The settings a live smoke runs with (ADR-0188 D20, B5 WP-E3).
+ * The settings a live smoke runs with (ADR-0188 WP-E3).
  *
  * They start from the user's own configuration: a settings export
  * (Settings → Actions → Export settings), validated by the same importer the

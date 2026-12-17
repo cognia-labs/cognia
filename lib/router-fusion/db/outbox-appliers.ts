@@ -1,4 +1,3 @@
-import { recordedRunMetadata } from "@/lib/execution/acting-authority"
 /**
  * Production appliers for the fusion outbox: they write into the account
  * database. Each is idempotent by construction — the usage row is keyed by a
@@ -7,6 +6,7 @@ import { recordedRunMetadata } from "@/lib/execution/acting-authority"
  * a session message has an id derived from its run (`session-transcript.ts`).
  */
 
+import { recordedRunMetadata } from "@/lib/execution/acting-authority"
 import type { UIMessage } from "ai"
 
 import {
@@ -114,11 +114,11 @@ interface ProjectionPayload {
   status?: string
   errorCode?: string
   /**
-   * The decision a parked run is waiting on (`phase: "waiting"`, ADR-0188 B4).
+   * The decision a parked run is waiting on (`phase: "waiting"`, ADR-0188).
    *
    * `id` is the fusion approval's own id, which is derived from the request
    * digest, so the interrupt id a surface sends back when a person approves
-   * names exactly what was approved (API-08). `summary` is paths and counts;
+   * names exactly what was approved. `summary` is paths and counts;
    * no file content and no model text ever travels here.
    */
   interrupt?: {
@@ -181,7 +181,7 @@ export async function ensureChatFusionExecutionRun(p: ProjectionPayload): Promis
 }
 
 /**
- * The `fusion_approval` interrupt a parked delegate run raises (ADR-0188 B4).
+ * The `fusion_approval` interrupt a parked delegate run raises (ADR-0188).
  *
  * One builder for both places it is raised:
  *
@@ -194,7 +194,7 @@ export async function ensureChatFusionExecutionRun(p: ProjectionPayload): Promis
  *   the step, and `subject.fusionRunId` says which fusion run it approves.
  *
  * `id` is the fusion approval's own id, derived from the request digest, so
- * the id a surface sends back names exactly what was approved (API-08).
+ * the id a surface sends back names exactly what was approved.
  *
  * `title` is the approval KIND (`scope_expansion` / `workspace_apply`), a
  * closed vocabulary like every other interrupt's title (a Squad review's kind,

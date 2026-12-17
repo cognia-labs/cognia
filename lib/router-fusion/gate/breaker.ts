@@ -1,5 +1,5 @@
 /**
- * Per-surface runtime breaker (ADR-0188 D38).
+ * Per-surface runtime breaker (ADR-0188).
  *
  * Counts CONSECUTIVE infrastructure faults per surface. Crossing the threshold
  * trips the surface: from then on the gate answers "tripped" and the surface

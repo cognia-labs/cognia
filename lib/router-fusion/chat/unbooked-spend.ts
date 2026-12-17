@@ -1,5 +1,5 @@
 /**
- * Router + Fusion spend the account's usage rows do not hold yet (F23).
+ * Router + Fusion spend the account's usage rows do not hold yet.
  *
  * A run's tenant hold covers its money until a call settles; settling gives
  * the hold back at once, but the usage row that books the cost reaches the

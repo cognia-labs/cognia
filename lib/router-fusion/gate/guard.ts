@@ -1,5 +1,5 @@
 /**
- * The two failure policies of ADR-0188 D38, as wrappers around a fusion step.
+ * The two failure policies of ADR-0188, as wrappers around a fusion step.
  *
  * `runOrdinaryWithFallback` — ordinary traffic (direct chat, direct Agent and
  * workflow calls, utilities, gateway passthrough). The fusion step covers only
