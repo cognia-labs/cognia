@@ -1,5 +1,5 @@
 /**
- * Cost and latency estimates per action (DESIGN §6.4).
+ * Cost and latency estimates per action.
  *
  * Two different numbers:
  *  - `reserve`: what must be held before the action may START. Conservative on

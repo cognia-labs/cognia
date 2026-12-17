@@ -1,5 +1,5 @@
 /**
- * The Fake Provider side of `--fake` (ADR-0188 D4, EVAL-04).
+ * The Fake Provider side of `--fake` (ADR-0188, EVAL-04).
  *
  * A simulated smoke runs the same cases through the same router, ledger and
  * orchestrator as a live one; only the deployments and the answers are fake.

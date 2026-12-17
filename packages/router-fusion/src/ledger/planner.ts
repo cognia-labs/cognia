@@ -1,5 +1,5 @@
 /**
- * Two-level budget arithmetic (DESIGN §13.2), as pure functions over value
+ * Two-level budget arithmetic, as pure functions over value
  * snapshots. The host store runs each plan inside ONE read-write transaction
  * (lock order tenant → session → run → reservation → call) and persists the
  * returned `next` state plus the ledger rows the plan names. Nothing here

@@ -1,5 +1,5 @@
 /**
- * ActionRouter (DESIGN §6, ADR-0188 D10/D11).
+ * ActionRouter (DESIGN §6, ADR-0188).
  *
  *   features → classify → enumerate actions → hard filter H → quality
  *   → total cost / latency → select (stable rule order) → RouteDecision
@@ -8,7 +8,7 @@
  * exclusion reasons, versions and estimates (ROUTE-06); nothing is explained
  * after the fact. In rule mode no candidate carries a success probability
  * (`p_pass = null`, ROUTE-01). Auto only picks the conservative baseline unless
- * the user approved a rule row for that slice (D11). When no action satisfies
+ * the user approved a rule row for that slice. When no action satisfies
  * data scope, capabilities and budget together, the decision says so plainly
  * instead of relaxing a requirement (ROUTE-08).
  */

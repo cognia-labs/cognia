@@ -7,9 +7,9 @@
  *   moves the user's current revision; the same patch on the same base is the
  *   same revision;
  * - the apply is a compare-and-swap on the base revision: a workspace that
- *   moved is `PATCH_CONFLICT` and nothing is written (DEL-04);
+ *   moved is `PATCH_CONFLICT` and nothing is written;
  * - `..`, absolute paths, credential directories and paths the fixture marks
- *   as symlinks out of the root are refused on every operation (DEL-05).
+ *   as symlinks out of the root are refused on every operation.
  */
 
 import { sha256Hex } from "../util/sha256"

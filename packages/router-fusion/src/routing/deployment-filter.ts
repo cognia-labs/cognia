@@ -1,5 +1,5 @@
 /**
- * Deployment-level hard filter (DESIGN §6.1) and alias resolution.
+ * Deployment-level hard filter and alias resolution.
  *
  * Every constraint here is evaluated BEFORE cost: a cheaper deployment that
  * cannot see the image, cannot take restricted data or has no audited price
@@ -47,7 +47,7 @@ export interface DataPolicyView {
   dataClass: DataClass
   allowedProviderIds?: string[]
   excludedProviderIds?: string[]
-  /** Providers the user explicitly granted restricted data (D30). */
+  /** Providers the user explicitly granted restricted data. */
   restrictedGrantProviderIds: string[]
 }
 

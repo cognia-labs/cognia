@@ -97,7 +97,7 @@ export const ACCEPTANCE_BATCH: Record<string, AcceptanceBatch> = {
 
 /**
  * Cognia-specific cases added by ADR-0188 on top of the spec: the opt-in
- * guarantees (D36/D37 — off means untouched) and fault isolation (D38/D39).
+ * guarantees (D36/D37 — off means untouched) and fault isolation.
  */
 export const COGNIA_ACCEPTANCE_BATCH: Record<string, AcceptanceBatch> = {
   /** Each switch reads as set, or by its default: Router + Fusion and the two ledgers on, ordinary routing off (ADR-0268 R7). */

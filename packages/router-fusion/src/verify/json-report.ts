@@ -1,5 +1,5 @@
 /**
- * JSON test reports (ADR-0188 B4, DEL-02).
+ * JSON test reports (ADR-0188).
  *
  * Two shapes, told apart by their top-level keys:
  *

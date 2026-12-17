@@ -1,5 +1,5 @@
 /**
- * Cascade workflow (DESIGN §8): CHEAP → VERIFY → [STRONG → VERIFY] → FINALIZE.
+ * Cascade workflow: CHEAP → VERIFY → [STRONG → VERIFY] → FINALIZE.
  *
  * The cheap deployment answers first and is verified against the run's
  * acceptance profile. A pass finishes the run without the strong deployment

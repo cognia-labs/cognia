@@ -1,5 +1,5 @@
 /**
- * JUnit XML test reports (ADR-0188 B4, DEL-02).
+ * JUnit XML test reports (ADR-0188).
  *
  * Read with `@xmldom/xmldom`, never a hand scanner. The document is parsed
  * strictly: any parser error — a malformed tag, an entity it does not know —

@@ -1,5 +1,5 @@
 /**
- * What a run went through, read back from its journal (ADR-0188 B3, B4).
+ * What a run went through, read back from its journal (ADR-0188).
  *
  * The run card shows a cascade's escalation, a panel's candidates and judge,
  * and a delegate's attempts, turns, tool operations, sandbox tier, approvals

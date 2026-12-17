@@ -409,11 +409,17 @@ const RecordedIntents = z.object({
 
 /** A dispatched side effect that never answered: reconciliation, never a re-run (REC-06). */
 export class SideEffectOutcomeUnknownError extends WorkflowError {
-  constructor(stepId: string, kind: DelegateSideEffectKind, cause?: string) {
+  constructor(
+    stepId: string,
+    kind: DelegateSideEffectKind,
+    cause?: string,
+    options?: { cause?: unknown }
+  ) {
     super(
       "SIDE_EFFECT_OUTCOME_UNKNOWN",
       `step ${stepId} (${kind}) was dispatched and its outcome is unknown`,
-      { logical_step_id: stepId, side_effect: kind, ...(cause ? { cause } : {}) }
+      { logical_step_id: stepId, side_effect: kind, ...(cause ? { cause } : {}) },
+      options
     )
     this.name = "SideEffectOutcomeUnknownError"
   }
@@ -722,7 +728,8 @@ export async function runDelegateWorkflow(
       throw new SideEffectOutcomeUnknownError(
         stepId,
         kind,
-        error instanceof Error ? error.message : String(error)
+        error instanceof Error ? error.message : String(error),
+        { cause: error }
       )
     }
     await ports.journal.commit(stepId, receipt)

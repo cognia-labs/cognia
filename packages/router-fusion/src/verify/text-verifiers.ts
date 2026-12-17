@@ -1,5 +1,5 @@
 /**
- * Runtime verifiers for text results (DESIGN §25.3).
+ * Runtime verifiers for text results.
  *
  * `text_basic`: non-empty, length bound, required fields present for a JSON
  * result, forbidden markers absent. It proves format, not truth, and the report

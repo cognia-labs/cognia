@@ -1,5 +1,5 @@
 /**
- * The providers a live smoke may call (ADR-0188 D20).
+ * The providers a live smoke may call (ADR-0188).
  *
  * The provider list is the user's own configuration, read from a settings
  * export; the export never carries a key, so credentials come from the

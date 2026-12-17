@@ -1,5 +1,5 @@
 /**
- * Integer money (DESIGN §13.1). 1 USD = 1,000,000 microusd. Nothing here ever
+ * Integer money. 1 USD = 1,000,000 microusd. Nothing here ever
  * touches a binary float: decimal strings are parsed into scaled BigInts, cost
  * is computed per billing bucket with an exact ceiling division, and only the
  * final safe integer leaves this module.

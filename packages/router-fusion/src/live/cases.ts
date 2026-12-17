@@ -1,5 +1,5 @@
 /**
- * The live smoke's cases (ADR-0188 D4/D20, B5 WP-E3).
+ * The live smoke's cases (ADR-0188 WP-E3).
  *
  * One case per execution mode, each small enough that a real provider answers
  * it for cents, and each run through the real engine: the ActionRouter picks
@@ -42,7 +42,7 @@ export interface LiveSmokeCase {
   allowDegraded: boolean
   profile: "economy" | "balanced" | "quality"
   deadlineMs: number
-  /** The case's own cap. The account's per-mode run cap can only lower it (D22). */
+  /** The case's own cap. The account's per-mode run cap can only lower it. */
   capUsd: string
   /** The case runs against the fixture repository the host creates in a temp dir. */
   usesFixtureRepo: boolean
@@ -65,7 +65,7 @@ export const FIXTURE_ACCEPTANCE_PROFILE_ID = "smoke"
 /**
  * The tiny fixture repository for the delegate case: one module with one bug,
  * the tests that catch it, and the acceptance profile that runs them (the
- * `acceptanceProfiles` shape of ADR-0188 D15: a command plus a JUnit report).
+ * `acceptanceProfiles` shape of ADR-0188: a command plus a JUnit report).
  * It only uses Node's own test runner, so the acceptance run needs no install.
  */
 export const DELEGATE_FIXTURE_FILES: Readonly<Record<string, string>> = {

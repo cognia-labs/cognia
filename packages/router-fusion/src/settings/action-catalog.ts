@@ -1,5 +1,5 @@
 /**
- * The action catalog as the user edits it (ADR-0188 D17, B3).
+ * The action catalog as the user edits it (ADR-0188).
  *
  * The built-in actions are fixed code; what the user owns is a set of
  * overrides on them and a list of actions of their own. Everything that reads

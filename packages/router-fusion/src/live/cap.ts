@@ -1,5 +1,5 @@
 /**
- * Money for the live smoke (ADR-0188 D20): a hard total of $5 across every
+ * Money for the live smoke (ADR-0188): a hard total of $5 across every
  * case, in integer microusd like the rest of the ledger.
  *
  * The total is not a promise the harness makes to itself. Each case's run is
@@ -12,19 +12,19 @@
  * The per-case caps only have to add up to no more than the total, so every
  * case is guaranteed its hold; each is also lowered to the account's own run
  * cap for its mode, because a request may lower a cap and never raise it
- * (D22).
+ *.
  */
 
 import type { ExecutionMode } from "../contracts/schemas"
 import { addMicrousd, microusdToUsd, usdToMicrousd, type Microusd } from "../money/microusd"
 import type { LiveSmokeCase } from "./cases"
 
-/** D20: the live smoke may never spend more than this, in total. */
+/** The live smoke may never spend more than this, in total. */
 export const LIVE_SMOKE_HARD_CAP_USD = "5.00"
 export const LIVE_SMOKE_HARD_CAP_MICROUSD: Microusd = usdToMicrousd(LIVE_SMOKE_HARD_CAP_USD)
 
 /**
- * Every case runs under a strict budget (D6): a deployment without an audited
+ * Every case runs under a strict budget: a deployment without an audited
  * price, or whose bill is only an estimate (a subscription lane), is excluded
  * by the router instead of being reserved with a placeholder. What the ledger
  * reserves is then a bound on what the call can cost.

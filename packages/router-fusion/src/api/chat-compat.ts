@@ -1,6 +1,6 @@
 /**
  * The chat-completions subset Cognia serves for its virtual router models
- * (DESIGN §15, ADR-0188 D13): the mapping between the compat shapes and a run.
+ * (DESIGN §15, ADR-0188): the mapping between the compat shapes and a run.
  *
  * A compat call is stateless: the caller sends the whole conversation every
  * time. It becomes an ordinary run in a new conversation, with the full
@@ -154,7 +154,7 @@ export function chatResponseOf(input: ChatResponseInput): ChatResponse {
   }
 }
 
-/** The HTTP statuses a compat call may fail with (DESIGN §15.1). */
+/** The HTTP statuses a compat call may fail with. */
 export type ChatFailureStatus = 409 | 422 | 429 | 503
 
 const CONFLICT_CODES = new Set([

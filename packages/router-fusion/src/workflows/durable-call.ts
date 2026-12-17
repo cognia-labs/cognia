@@ -25,9 +25,10 @@ export class WorkflowError extends Error {
   constructor(
     readonly code: string,
     message: string,
-    readonly details: Record<string, unknown> = {}
+    readonly details: Record<string, unknown> = {},
+    options?: { cause?: unknown }
   ) {
-    super(message)
+    super(message, options)
     this.name = "WorkflowError"
   }
 }
@@ -47,10 +48,13 @@ export class PolicyRefusalError extends WorkflowError {
 }
 
 export class CallOutcomeUnknownError extends WorkflowError {
-  constructor(attemptId: string) {
-    super("CALL_OUTCOME_UNKNOWN", `call ${attemptId} was sent and its outcome is unknown`, {
-      attemptId,
-    })
+  constructor(attemptId: string, options?: { cause?: unknown }) {
+    super(
+      "CALL_OUTCOME_UNKNOWN",
+      `call ${attemptId} was sent and its outcome is unknown`,
+      { attemptId },
+      options
+    )
     this.name = "CallOutcomeUnknownError"
   }
 }
@@ -175,7 +179,7 @@ export async function performDurableCall(
         type: "call.finished",
         payload: { logical_step_id: input.logicalStepId, status: "unknown" },
       })
-      throw new CallOutcomeUnknownError(prepared.attemptId)
+      throw new CallOutcomeUnknownError(prepared.attemptId, { cause: error })
     }
 
     if (response.outcome === "ok") {

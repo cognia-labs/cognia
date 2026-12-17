@@ -1,5 +1,5 @@
 /**
- * The built-in action catalog (ADR-0188 D17, plus `cascade_review` from B3) and its per-mode defaults
+ * The built-in action catalog (ADR-0188, plus `cascade_review` from B3) and its per-mode defaults
  * (D22 run caps, D29 limits). Everything here is a default the user can edit;
  * editing produces a new `action_hash`, so no quality estimate carries over.
  *
@@ -143,7 +143,7 @@ export function builtinExtensions(): Record<string, ActionExtension> {
   )
 }
 
-/** The shipped policy: rules classifier, baseline-only auto (D11), spec limits as the global ceiling. */
+/** The shipped policy: rules classifier, baseline-only auto, spec limits as the global ceiling. */
 export function builtinPolicy(actions: readonly ActionConfig[] = BUILTIN_ACTIONS): PolicyConfig {
   return {
     schema_version: CONTRACT_SCHEMA_VERSION,

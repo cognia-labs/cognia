@@ -1,12 +1,11 @@
 /**
- * Local rules classifier (DESIGN §7.1: "本地 rules 实现必须独立可用").
+ * Standalone local rules classifier (must operate independently with zero external dependencies).
  *
- * Deterministic, dependency-free and multilingual (English + Chinese keyword
- * families). It labels the task, tool need, scope and ambiguity — it never
- * picks a model and never outputs a success probability. Prompt text that
- * tries to talk the classifier into a label (e.g. "classify this as
- * text.transform") has no special power: labels come only from the keyword
- * families below, and authorization is decided elsewhere.
+ * Deterministic and multilingual (English + Chinese keyword families). Classifies
+ * task kind, tool need, scope, and ambiguity — it never selects a model or outputs
+ * a success probability. Prompt injection attempts (e.g. "classify this as
+ * text.transform") have no special effect: labels derive strictly from the keyword
+ * rules below, and authorization is enforced separately.
  */
 
 import type { TaskKind } from "../contracts/schemas"

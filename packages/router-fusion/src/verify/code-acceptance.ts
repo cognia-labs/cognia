@@ -1,5 +1,5 @@
 /**
- * `code_fixture` acceptance: what a sandboxed test run proves (ADR-0188 B4).
+ * `code_fixture` acceptance: what a sandboxed test run proves (ADR-0188).
  *
  * The host runs the approved acceptance command of a `.cognia/workspace.json`
  * profile in an isolated worktree, with no network, in the strongest sandbox
@@ -13,16 +13,16 @@
  * - the report must be readable (a missing, truncated or malformed report is
  *   `inconclusive`: it proves nothing either way);
  * - at least one test must be discovered, and not every test may be skipped —
- *   a green exit over zero tests is a failure (DEL-02);
+ *   a green exit over zero tests is a failure;
  * - no test may fail or error, and no suite may fail to load;
  * - every required test must be present and have passed — skipped is not passed;
  * - a report that contradicts its own totals is `inconclusive`.
  *
  * Belief rules (`judgeRuntimeAcceptance`):
  * - only a runtime report at level `tool_verified` whose every check the
- *   runtime executed counts — a worker's "all tests pass" never does (DEL-01);
+ *   runtime executed counts — a worker's "all tests pass" never does;
  * - it counts only for the revision it names — a pass on v1 says nothing
- *   about v2 (DEL-03);
+ *   about v2;
  * - it must say which sandbox tier ran it.
  */
 
@@ -43,7 +43,7 @@ import {
 
 export const CODE_ACCEPTANCE_VERIFIER_VERSION = "code-acceptance-1"
 
-/** Sandbox tiers, strongest first (DESIGN §10): a microVM, a container, the OS sandbox. */
+/** Sandbox tiers, strongest first: a microVM, a container, the OS sandbox. */
 export const SANDBOX_TIERS = ["microvm", "container", "os"] as const
 export type SandboxTier = (typeof SANDBOX_TIERS)[number]
 
@@ -332,13 +332,13 @@ export function codeAcceptanceFacts(report: VerificationReport): CodeAcceptanceF
 }
 
 export type RuntimeReportRejection =
-  /** No runtime report exists for the revision: a claim is all there is (DEL-01). */
+  /** No runtime report exists for the revision: a claim is all there is. */
   | "NO_RUNTIME_REPORT"
   /** The object is not a contract `VerificationReport`. */
   | "REPORT_INVALID"
-  /** The report is about another revision (DEL-03). */
+  /** The report is about another revision. */
   | "REVISION_MISMATCH"
-  /** It is not a runtime report at level `tool_verified`, or a model executed a check (DEL-01). */
+  /** It is not a runtime report at level `tool_verified`, or a model executed a check. */
   | "NOT_TOOL_VERIFIED"
   /** It does not say which sandbox tier ran it. */
   | "SANDBOX_TIER_MISSING"

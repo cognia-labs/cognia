@@ -3,7 +3,7 @@
  *
  * The spec's `PolicyConfig` / `ActionConfig` / `RateCard` contracts are kept
  * verbatim. Cognia adds what a desktop host needs on top of them — per-action
- * limits and run caps (ADR-0188 D22/D29), deployments that describe any
+ * limits and run caps (ADR-0188), deployments that describe any
  * provider the app can reach rather than the spec's three, and the facts the
  * hard filter needs (billing transparency, hidden retries, data classes).
  */
@@ -91,7 +91,7 @@ export interface ActionLimits {
 }
 
 /**
- * V1 ceilings of the delegate graph (DESIGN §10, ADR-0188 B4). The compiler
+ * V1 ceilings of the delegate graph (DESIGN §10, ADR-0188). The compiler
  * refuses a limit above them (a JSON-pointer issue per field) and the workflow
  * clamps to them again, so no edited setting can buy an unbounded worker.
  */
@@ -113,7 +113,7 @@ export const SUBTASK_MAX_STEPS = 20
 export interface ActionExtension {
   limits: ActionLimits
   run_cap_microusd: Microusd
-  /** Panel/cascade read-only web tools (D26); ignored for other modes. */
+  /** Panel/cascade read-only web tools; ignored for other modes. */
   web_tools_enabled: boolean
   /** Maximum output tokens reserved per role call. */
   role_output_tokens: number

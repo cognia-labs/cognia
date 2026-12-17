@@ -1,6 +1,6 @@
 /**
- * Cross-object request validation the JSON Schema cannot express (DESIGN §25.6),
- * idempotency hashing (§15.1) and the chat-compat strict subset (§15, API-04).
+ * Cross-object request validation the JSON Schema cannot express,
+ * idempotency hashing (§15.1) and the chat-compat strict subset (§15).
  *
  * Parsing a request successfully is not the same as the request being allowed:
  * a mode outside `allowed_modes`, a delegate without an authorized workspace,
@@ -40,7 +40,7 @@ export interface ApiIssue {
 }
 
 export interface RunRequestPolicy {
-  /** Whether the account enabled tracked budgets (ADR-0188 D6 default: yes). */
+  /** Whether the account enabled tracked budgets (ADR-0188 default: yes). */
   trackedBudgetEnabled: boolean
   /** Upper bound per run for the requested modes (per-action run caps). */
   maxRunCapMicrousd: (mode: ExecutionMode | "auto") => Microusd
@@ -167,7 +167,7 @@ export const RUN_REQUEST_EXTENSION_FIELD = "x-cognia" as const
  * `delegate_delivery` — how a delegate run delivers its verified change.
  * `patch_only` (the default) hands back a patch; `workspace_updated` writes it
  * into the workspace, but only after a person approves exactly that patch on
- * exactly that base (DEL-04). Only a request that may run delegate may ask.
+ * exactly that base. Only a request that may run delegate may ask.
  */
 export const RunRequestExtensionSchema = z.strictObject({
   delegate_delivery: z.enum(["patch_only", "workspace_updated"]).optional(),
@@ -252,7 +252,7 @@ export function idempotencyRequestHash(
 export type IdempotencyDecision =
   | { kind: "new" }
   | { kind: "replay"; runId: string }
-  /** The same request is still being accepted: wait for it, then replay its run (API-01). */
+  /** The same request is still being accepted: wait for it, then replay its run. */
   | { kind: "in_flight" }
   | { kind: "conflict" }
 

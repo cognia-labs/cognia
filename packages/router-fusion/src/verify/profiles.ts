@@ -1,5 +1,5 @@
 /**
- * Acceptance profiles (DESIGN §25.3).
+ * Acceptance profiles.
  *
  * A profile names the MINIMUM checks behind a result and the verification
  * level the result may claim. `accepted` means "passed the declared profile",

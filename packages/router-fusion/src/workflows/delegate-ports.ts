@@ -1,12 +1,12 @@
 /**
- * What the delegate workflow runs against (ADR-0188 B4, DESIGN §10).
+ * What the delegate workflow runs against (ADR-0188).
  *
  * The workflow never touches a disk, a sandbox or a person. The host supplies:
  *
  * - a {@link WorkspacePort} — the target workspace's revision, reads at a
  *   revision, staging a patch into an isolated worktree (never the user's
  *   checkout), and the one write to the user's workspace: a compare-and-swap
- *   apply that refuses when the workspace moved (DEL-04);
+ *   apply that refuses when the workspace moved;
  * - an {@link AcceptancePort} — the approved acceptance command of a
  *   `.cognia/workspace.json` profile, run on a staged revision in the
  *   strongest sandbox tier available, with no network;
@@ -249,7 +249,7 @@ export function patchBytes(edits: ReadonlyMap<string, DelegatePatchEdit>): numbe
   return total
 }
 
-// ── approvals (DEL-07, API-08) ────────────────────────────────────────────────
+// ── approvals ────────────────────────────────────────────────
 
 /**
  * `scope_expansion`: a write outside the subtask's allowed paths.
@@ -332,7 +332,7 @@ export type StagePatchResult =
 
 export type ApplyPatchResult =
   | { ok: true; revision: string }
-  /** The workspace is no longer at the patch's base: nothing was written (DEL-04). */
+  /** The workspace is no longer at the patch's base: nothing was written. */
   | { ok: false; code: "PATCH_CONFLICT"; currentRevision: string; message: string }
   | { ok: false; code: "PATCH_REFUSED"; message: string; path: string | null }
 

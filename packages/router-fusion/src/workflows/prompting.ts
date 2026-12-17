@@ -1,5 +1,5 @@
 /**
- * How a workflow puts text in front of a model (roles-1, DESIGN §11, AUTH-05).
+ * How a workflow puts text in front of a model (roles-1, DESIGN §11).
  *
  * Two rules, applied in one place:
  *

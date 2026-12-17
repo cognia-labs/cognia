@@ -23,7 +23,7 @@ export type MemoryAcceptanceStep =
       timedOut?: boolean
       report: { format: AcceptanceReportFormat; content: string | null; truncated?: boolean }
       tier?: SandboxTier
-      /** Report about another revision than the one asked for (DEL-03). */
+      /** Report about another revision than the one asked for. */
       reportRevision?: string
       requiredTests?: string[]
     }

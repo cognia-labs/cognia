@@ -1,11 +1,11 @@
 /**
- * Direct workflow (DESIGN §8): CONTEXT → INVOKE → [FORMAT_REPAIR] → VERIFY → FINALIZE.
+ * Direct workflow: CONTEXT → INVOKE → [FORMAT_REPAIR] → VERIFY → FINALIZE.
  *
  * One solver, at most one global format repair, verification against the
  * resolved acceptance profile, and a result that claims only what its checks
  * proved. A semantic verification failure never quietly swaps in a stronger
  * model; that is a new decision, not a retry. Chat turns stream deltas live
- * (ADR-0188 D7) — a replaced draft after a format repair is announced with
+ * (ADR-0188) — a replaced draft after a format repair is announced with
  * `answer.replaced` so the host can label it.
  *
  * Host wiring: in B1 no host runs this graph. A chat turn is a direct run whose

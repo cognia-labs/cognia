@@ -1,6 +1,6 @@
 /**
- * Ports the workflow graphs run against (DESIGN §3: "模块不能直接绕过 runtime
- * 调用模型或 shell"). A workflow never talks to a provider, a database or a
+ * Ports the workflow graphs run against (modules must never bypass the
+ * runtime to invoke models or the shell directly). A workflow never talks to a provider, a database or a
  * clock directly; the host supplies these, and tests supply the deterministic
  * Fake Provider and the in-memory ledger.
  */
@@ -45,7 +45,7 @@ export interface RoleCallRequest {
   /**
    * The tools the model may REQUEST under that policy. The executor offers
    * them without an implementation: a tool call comes back as a request, and
-   * the workflow decides what the runtime executes (DESIGN §11).
+   * the workflow decides what the runtime executes.
    */
   tools?: ToolDescriptor[]
   /** Deliver partial text as it arrives (direct mode only; never for fusion candidates). */
@@ -183,7 +183,7 @@ export interface JudgeParseResult {
   error?: string
 }
 
-// ── tools (DESIGN §11) ────────────────────────────────────────────────────────
+// ── tools ────────────────────────────────────────────────────────
 
 /**
  * `read_only` reads files or sources; `sandbox_write` changes an isolated

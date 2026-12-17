@@ -116,7 +116,7 @@ export function toHex(bytes: Uint8Array): string {
  * guessable from their input (DESIGN §7.1, §12.4). An HMAC is not
  * anonymization: the key material and the digests stay tenant-private.
  *
- * Used by the LLM classifier's result cache (ADR-0188 D18, B5,
+ * Used by the LLM classifier's result cache (ADR-0188,
  * `lib/router-fusion/routing/llm-classifier.ts`), whose key must be computed
  * synchronously on the routing path.
  * The Run API's read tokens use WebCrypto HMAC instead (`artifact-tokens.ts`).
@@ -147,7 +147,7 @@ export function hmacSha256Hex(key: string, message: string): string {
 /**
  * Canonical JSON: object keys sorted, no insignificant whitespace, `undefined`
  * members dropped. Strings are NOT normalized — two requests that differ only
- * in whitespace inside message text hash differently (DESIGN §15.1).
+ * in whitespace inside message text hash differently.
  */
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== "object") {

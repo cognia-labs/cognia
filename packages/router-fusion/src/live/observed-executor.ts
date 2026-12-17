@@ -1,5 +1,5 @@
 /**
- * A window onto every provider call a smoke run makes (ADR-0188 D20).
+ * A window onto every provider call a smoke run makes (ADR-0188).
  *
  * The ledger records what it reserved and settled; this records what the
  * executor saw on the way: how long each call took, the provider's own

@@ -1,5 +1,5 @@
 /**
- * The Router + Fusion on/off question, as a zero-import leaf (ADR-0188 D36/D37).
+ * The Router + Fusion on/off question, as a zero-import leaf (ADR-0188).
  *
  * Host call sites on the shared send, gateway and utility paths may import this
  * module statically — and nothing else from `@cognia/router-fusion`. It pulls

@@ -1,5 +1,5 @@
 /**
- * Router + Fusion user settings (ADR-0188 D36–D39).
+ * Router + Fusion user settings (ADR-0188).
  *
  * The switches' defaults live in `./switches` (the master switch, the utility
  * ledger and the Agents/workflows ledger on; every surface that changes how an
@@ -32,7 +32,7 @@ export type RuleRowProvenance = "user" | "migrated_legacy_auto"
 
 /**
  * What the difficulty judge's settings were when the LLM classifier was first
- * enabled, and which of them were carried over (D18). `autoRouting` itself is
+ * enabled, and which of them were carried over. `autoRouting` itself is
  * never modified, so this is provenance for the settings section, not a restore
  * point: switching the classifier off hands the judge back its own settings.
  */
@@ -81,7 +81,7 @@ export interface RouterFusionSettings {
   ruleRowProvenance: Partial<Record<RuleRowId, RuleRowProvenance>>
   runCapUsdByMode: Record<ExecutionMode, string>
   /**
-   * Edits to the built-in actions and user-defined actions (D17), written by
+   * Edits to the built-in actions and user-defined actions, written by
    * the action catalog editor (`settings/action-catalog.ts`). Every route
    * compiles both into its snapshot; normalization keeps only what compiles.
    */
@@ -92,7 +92,7 @@ export interface RouterFusionSettings {
   /** Default data class for work that names no workspace; workspaces may only raise it. */
   defaultDataClass: DataClass
   /**
-   * Per-workspace data class, which may only raise the default (D30). Set on
+   * Per-workspace data class, which may only raise the default. Set on
    * the workspace page and honoured by every route through `resolveDataClass`.
    */
   dataClassByWorkspaceId: Record<string, DataClass>
@@ -100,7 +100,7 @@ export interface RouterFusionSettings {
   /** Consecutive infrastructure faults before a surface trips back to the original path. */
   breakerThreshold: number
   /**
-   * Surfaces the runtime breaker tripped (D38). A tripped surface runs the
+   * Surfaces the runtime breaker tripped. A tripped surface runs the
    * original path until the user re-arms it; persisted so a restart does not
    * silently re-arm a surface that kept failing.
    */
@@ -117,7 +117,7 @@ export interface RouterFusionSettings {
    * `settings.test.ts` pins its readers.
    */
   llmClassifier: LlmClassifierSettings
-  /** Prior Auto settings captured at first enable, for one-click restore (D37). */
+  /** Prior Auto settings captured at first enable, for one-click restore. */
   legacyAutoSnapshot?: { capturedAt: number; autoRouting: unknown }
   migrationNoticeDismissed: boolean
 }

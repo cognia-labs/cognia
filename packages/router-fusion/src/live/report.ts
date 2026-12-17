@@ -1,5 +1,5 @@
 /**
- * The live smoke's report (ADR-0188 D20, Verification §6; EVAL-04).
+ * The live smoke's report (ADR-0188, Verification §6; EVAL-04).
  *
  * One JSON document and its Markdown rendering. Every figure in it comes from
  * the run's own ledger — the attempt rows, the settled amounts, the run's

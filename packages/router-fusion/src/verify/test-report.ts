@@ -1,5 +1,5 @@
 /**
- * The one shape every test-report parser produces (ADR-0188 B4, DEL-02).
+ * The one shape every test-report parser produces (ADR-0188).
  *
  * A delegate run is accepted only on a report its acceptance command wrote in
  * the sandbox — JUnit XML or a JSON report. Both parsers normalise to this
