@@ -65,7 +65,7 @@ export interface PdfRouterDeps {
   /** Provider id passed to the OCR call when a page is empty. */
   ocrProviderId?: string
   /**
-   * Streaming / resume hooks (ADR-0024 Phase 2 / 2e). All optional — when
+   * Streaming / resume hooks (ADR-0024 / 2e). All optional — when
    * absent the router behaves exactly as before (whole-document, no cache).
    *   - `readPage`  — return a cached page to SKIP processing (resume).
    *   - `writePage` — persist a freshly-produced page (incremental cache).

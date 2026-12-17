@@ -116,7 +116,7 @@ export interface OcrResult {
   /** True when this result was returned from the Dexie cache. */
   cached: boolean
   /**
-   * Typed intermediate representation (ADR-0024 Phase 2). Optional + additive:
+   * Typed intermediate representation (ADR-0024). Optional + additive:
    * synthesized from `pages` by `buildOcrDocument` so citation anchors and the
    * Live-Text overlay have a uniform structure. Older cached rows may lack it.
    */
@@ -228,7 +228,7 @@ export interface UserOcrSettings {
    */
   ocrInboundImages?: boolean
   /**
-   * Confidence-driven escalation (ADR-0024 Phase 2 / 2c). When `"escalate"`,
+   * Confidence-driven escalation (ADR-0024 / 2c). When `"escalate"`,
    * a result whose mean block confidence falls below `confidenceThreshold` is
    * re-OCR'd with a stronger provider (`escalationProviderId`, defaulting to the
    * cloud fallback) and the escalated result is kept. `"off"` (default) never

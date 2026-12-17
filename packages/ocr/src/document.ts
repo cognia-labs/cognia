@@ -1,5 +1,5 @@
 /**
- * OCR typed-IR construction + serialization (ADR-0024 Phase 2).
+ * OCR typed-IR construction + serialization (ADR-0024).
  *
  * `buildOcrDocument` synthesizes an {@link OcrDocument} from the per-page
  * provider output (`OcrPage[]`), assigning a stable reading order and citation

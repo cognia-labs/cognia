@@ -1,5 +1,5 @@
 /**
- * Citation anchors over the OCR typed IR (ADR-0024 Phase 2 / 2b).
+ * Citation anchors over the OCR typed IR (ADR-0024 / 2b).
  *
  * Each block carries a stable id `"<pageIndex>.<readingOrderIndex>"`. An LLM
  * answering from OCR'd text can cite a block by id; `resolveCitation` maps the

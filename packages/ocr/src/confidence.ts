@@ -1,5 +1,5 @@
 /**
- * Confidence-driven escalation (ADR-0024 Phase 2 / 2c).
+ * Confidence-driven escalation (ADR-0024 / 2c).
  *
  * When a result's mean block confidence is low, re-OCR the whole document with
  * a stronger provider and keep the escalated output. Document-level (not

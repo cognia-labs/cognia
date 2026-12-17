@@ -1,5 +1,5 @@
 /**
- * hOCR export from the OCR typed IR (ADR-0024 Phase 2 / 2g).
+ * hOCR export from the OCR typed IR (ADR-0024 / 2g).
  *
  * hOCR is an XHTML microformat (the de-facto interchange format consumed by
  * Tesseract tooling, OCR-D, archival pipelines, and browser viewers) that

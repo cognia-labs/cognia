@@ -1,5 +1,5 @@
 /**
- * OCR typed intermediate representation (ADR-0024 Phase 2 / IR).
+ * OCR typed intermediate representation (ADR-0024 / IR).
  *
  * Inspired by Docling's `DoclingDocument` and Surya's per-block reading-order
  * model: a provider-agnostic document tree of ordered, typed blocks carrying

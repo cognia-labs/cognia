@@ -1,5 +1,5 @@
 /**
- * Streaming / resumable large-PDF OCR (ADR-0024 Phase 2 / 2e).
+ * Streaming / resumable large-PDF OCR (ADR-0024 / 2e).
  *
  * Thin wrapper over `extractPdf` that wires the injected per-page cache
  * (`ExtractDeps.pageCache`) and surfaces an `onPage` progress
