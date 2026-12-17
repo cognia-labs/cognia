@@ -23,6 +23,15 @@
     "hint": "Suggest follow-up messages after the assistant replies.",
     "label": "Follow-up suggestions"
   },
+  "followUpPresentation": {
+    "label": "Suggestion layout",
+    "hint": "Choose how follow-up suggestions appear above or inside the composer.",
+    "options": {
+      "list": "Quiet vertical list",
+      "ghost": "Inline ghost preview",
+      "cards": "Compact horizontal cards"
+    }
+  },
   "ghostText": {
     "debounceLabel": "Debounce (ms)",
     "hint": "Show a dim AI continuation as you type; press Tab to accept, Alt+\\ to ask the agent for one. Off by default.",

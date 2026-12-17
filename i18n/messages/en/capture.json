@@ -8,6 +8,7 @@
     "text": "Text",
     "url": "Link"
   },
+  "retry": "Retry",
   "save": "Save",
   "settings": {
     "confirmTimeout": "Confirm timeout (s)",

@@ -5,20 +5,11 @@
   "blocked": "blocked",
   "blockedDomainPlaceholder": "example.com",
   "blockedDomains": "Blocked",
-  "description": "Score search results by credibility before injecting into the conversation.",
+  "description": "Score search results by domain credibility and apply trusted / blocked domain policies.",
   "domainManagement": "Trusted / blocked domains",
-  "enableCrossValidation": "Cross-validation",
-  "enableCrossValidationDesc": "Compare claims across sources",
+  "invalidDomain": "Enter a valid domain such as example.com",
   "loose": "Loose",
   "minimumThreshold": "Minimum credibility",
-  "mode": {
-    "ask": "Ask",
-    "askDesc": "Show a confirmation dialog",
-    "auto": "Auto",
-    "autoDesc": "Auto-verify silently",
-    "disabled": "Off",
-    "disabledDesc": "Skip verification entirely"
-  },
   "removeDomain": "Remove {domain}",
   "rules": "rules",
   "showBadges": "Show badges",
@@ -27,6 +18,5 @@
   "title": "Source verification",
   "trusted": "trusted",
   "trustedDomainPlaceholder": "example.com",
-  "trustedDomains": "Trusted",
-  "verificationMode": "Mode"
+  "trustedDomains": "Trusted"
 }

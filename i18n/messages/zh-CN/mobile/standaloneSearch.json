@@ -1,13 +1,23 @@
 {
+  "answerCleared": "部分来源已被策略过滤，已隐藏服务商摘要。",
   "answerTitle": "回答",
   "backAria": "返回我的页面",
   "configureCta": "配置服务商",
+  "credibility": {
+    "high": "高可信",
+    "low": "低可信",
+    "medium": "中可信",
+    "unknown": "未知"
+  },
+  "credibilityHeuristicNote": "基于域名的启发式估计，并非事实核查。",
+  "degradedControls": "已忽略不支持的筛选：{controls}",
   "errors": {
     "answer-failed": "无法生成回答",
     "empty-query": "请输入问题",
     "no-model-provider": "尚未配置模型服务商",
     "no-search-provider": "尚未配置网络搜索服务商",
-    "search-failed": "网络搜索失败"
+    "search-failed": "网络搜索失败",
+    "web-disabled": "已在设置中停用联网工具"
   },
   "idleHint": "输入问题，搜索网络并生成带引用的回答。",
   "loading": "正在搜索并生成回答…",
@@ -15,8 +25,22 @@
   "noResults": "未找到来源。",
   "placeholder": "输入一个网络问题…",
   "queryAria": "网络搜索问题",
+  "recency": {
+    "any": "任意时间",
+    "day": "最近一天",
+    "month": "最近一月",
+    "week": "最近一周",
+    "year": "最近一年"
+  },
+  "recencyAria": "时间范围",
   "run": "搜索",
   "sourcesTitle": "来源",
   "stop": "停止",
-  "title": "网络搜索"
+  "title": "网络搜索",
+  "typeAria": "搜索类型",
+  "types": {
+    "academic": "学术",
+    "general": "通用",
+    "news": "新闻"
+  }
 }

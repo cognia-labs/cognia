@@ -730,7 +730,9 @@
     "description": "Manage API keys programmatically using OpenRouter's provisioning API",
     "keyCreatedHint": "Copy this key now. You won't be able to see it again.",
     "keyCreatedSuccess": "API Key Created Successfully",
+    "keyNamePlaceholder": "My API Key",
     "limitResetPeriod": "Limit Reset Period",
+    "limitResetsEvery": "Resets {period}",
     "monthly": "Monthly",
     "noKeysFound": "No API keys found. Create one to get started.",
     "noReset": "No reset",
@@ -978,6 +980,13 @@
     "contextLength": "{count}K context",
     "credits": "OpenRouter Credits",
     "enableProviderOrdering": "Enable Provider Ordering",
+    "errors": {
+      "createKeyFailed": "Couldn't create the API key. Check your provisioning key and try again.",
+      "deleteKeyFailed": "Couldn't delete the API key. Please try again.",
+      "fetchCreditsFailed": "Couldn't fetch credits. Check your API key and network connection.",
+      "fetchKeysFailed": "Couldn't fetch API keys. Check your provisioning key and try again.",
+      "updateKeyFailed": "Couldn't update the API key. Please try again."
+    },
     "keyName": "Key name (optional)",
     "learnMoreByok": "Learn more about BYOK",
     "moreModels": "+{count} more models",

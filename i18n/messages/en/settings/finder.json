@@ -11,6 +11,7 @@
     "fontScale": "Font size",
     "language": "Language",
     "networkProxy": "Network proxy",
+    "notificationSound": "Notification sound",
     "notifications": "Notifications",
     "permissionMode": "Permission mode",
     "projectsRoot": "New workspace folder",

@@ -267,7 +267,10 @@
         "launch_failed": "the Squad could not start this run",
         "reentry_failed": "the Squad could not resume this run",
         "dispatch_initialization_failed": "the Squad could not prepare to dispatch its tasks",
-        "evidence_incomplete": "required completion evidence is missing"
+        "evidence_incomplete": "required completion evidence is missing",
+        "ssh_host_unreachable": "the SSH host of the workspace stopped answering; the run resumes once it answers again",
+        "ssh_host_unverified": "the SSH host presented a changed or unknown host key, or asks for a one-time code; verify it, then retry",
+        "ssh_workspace_untrusted": "the SSH workspace folder is restricted now; trust it again, then retry"
       }
     }
   },

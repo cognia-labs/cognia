@@ -53,6 +53,16 @@ describe("routeMessageScope", () => {
     expect(routeMessageScope("/recorder-controller")).toBe("overlayRecorder")
   })
 
+  it.each([
+    ["/usage-dock", "overlayUsageDock"],
+    ["/chat-copilot", "overlayChatCopilot"],
+  ])("scopes %s in every export spelling", (route, scope) => {
+    for (const suffix of ["", "/", ".html", "/index.html"]) {
+      expect(routeMessageScope(route + suffix)).toBe(scope)
+    }
+    expect(routeMessageScope(`${route}-settings`)).toBeNull()
+  })
+
   it("keeps every other route on the full catalog", () => {
     for (const pathname of [
       null,
@@ -174,6 +184,36 @@ describe("loadRouteMessages", () => {
       const toolbar = await loadRouteMessages("overlaySelectionToolbar", locale)
       expect(toolbar.selectionToolbar).toEqual(full.selectionToolbar)
       expect(toolbar.plugins).toEqual({ consent: full.plugins.consent })
+    }
+  )
+
+  it.each(["en", "zh-CN"] as const)(
+    "gives the %s usage dock only its own copy and dynamic quota provider names",
+    async (locale) => {
+      const full = locale === "en" ? en : zh
+      const dock = await loadRouteMessages("overlayUsageDock", locale)
+      expect(dock).toEqual({
+        ...startupMessages[locale],
+        errorPage: full.errorPage,
+        notFound: full.notFound,
+        usageDock: full.usageDock,
+        subscription: { providers: full.subscription.providers },
+      })
+    }
+  )
+
+  it.each(["en", "zh-CN"] as const)(
+    "gives the %s chat overlay its consent, capture errors and reply result copy",
+    async (locale) => {
+      const full = locale === "en" ? en : zh
+      const copilot = await loadRouteMessages("overlayChatCopilot", locale)
+      expect(copilot).toEqual({
+        ...startupMessages[locale],
+        errorPage: full.errorPage,
+        notFound: full.notFound,
+        chatCopilot: full.chatCopilot,
+        replyCopilot: full.replyCopilot,
+      })
     }
   )
 

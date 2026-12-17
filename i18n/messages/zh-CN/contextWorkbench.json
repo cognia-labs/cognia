@@ -302,7 +302,24 @@
     },
     "tabs": {
       "review": "复盘",
+      "trace": "Trace",
       "workingSet": "工作集"
+    },
+    "trace": {
+      "description": "查看当前对话的实时工具调用、子代理执行与 Agent Trace 调用链。",
+      "elapsed": "耗时",
+      "empty": "当前对话尚无工具调用或 Trace 记录。",
+      "emptyDescription": "轮次执行产生工具调用或 Trace 跨度后将显示在此处。",
+      "emptyTitle": "暂无 Trace 记录",
+      "liveTools": "当前轮次工具调用",
+      "openLogs": "在日志页查看",
+      "spans": "执行 Trace 调用树",
+      "spanTree": "Agent Trace 调用瀑布图",
+      "speed": "输出速率",
+      "subagents": "子代理",
+      "title": "运行 Trace",
+      "tools": "工具数",
+      "ttft": "首字延迟"
     },
     "title": "运行上下文",
     "workingSet": {

@@ -33,6 +33,7 @@
     "markDone": "Archive",
     "markRead": "Mark as read",
     "moreActions": "More actions",
+    "muteSound": "Mute notification sounds",
     "open": "Open",
     "refresh": "Refresh",
     "remove": "Remove",
@@ -41,6 +42,7 @@
     "showDone": "Show archived",
     "snooze": "Snooze",
     "title": "Notifications",
+    "unmuteSound": "Unmute notification sounds",
     "unreadCount": "{count} unread",
     "unsnooze": "Unsnooze"
   },

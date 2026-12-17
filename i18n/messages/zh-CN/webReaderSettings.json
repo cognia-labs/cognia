@@ -55,5 +55,12 @@
   "replace": "替换配置",
   "cancel": "取消",
   "saveFailed": "无法保存阅读器配置，请重试。",
-  "priorityDescription": "自动模式先尝试匹配的平台或 FxTwitter 阅读器，再直接阅读。优先级按钮调整其余远程阅读器的外部回退顺序。"
+  "priorityDescription": "自动模式先尝试匹配的平台或 FxTwitter 阅读器，再直接阅读。优先级按钮调整其余远程阅读器的外部回退顺序。",
+  "timeout": "阅读总超时",
+  "timeoutSeconds": "{seconds} 秒",
+  "timeoutDescription": "单次网页阅读（含回退尝试与可选蒸馏）允许消耗的最大总时长。",
+  "maxAttempts": "最大阅读器尝试次数",
+  "maxAttemptsOne": "1 次",
+  "maxAttemptsOther": "{count} 次",
+  "maxAttemptsDescription": "单次网页阅读放弃前最多依次尝试的阅读器数量。"
 }

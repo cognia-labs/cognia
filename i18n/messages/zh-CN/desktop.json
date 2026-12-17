@@ -204,6 +204,8 @@
       "workspaces": "搜索所有工作区"
     },
     "selectConversationsHere": "选择此处的对话",
+    "loadFailed": "无法加载对话列表。",
+    "retryLoad": "重试",
     "emptyLine": {
       "dm": "还没有对话，点上方的 + 开始。",
       "team": "这个群聊还没有对话，点上方的 + 开始。"

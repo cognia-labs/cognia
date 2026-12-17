@@ -302,7 +302,24 @@
     },
     "tabs": {
       "review": "Review",
+      "trace": "Trace",
       "workingSet": "Working Set"
+    },
+    "trace": {
+      "description": "Live tool calls, sub-agents, and recorded execution spans for this conversation.",
+      "elapsed": "Elapsed",
+      "empty": "No tool calls or trace spans recorded for this conversation yet.",
+      "emptyDescription": "Tool calls and agent trace spans appear here as turns execute.",
+      "emptyTitle": "No trace activity yet",
+      "liveTools": "Current turn tools",
+      "openLogs": "Open in Logs",
+      "spans": "Execution trace spans",
+      "spanTree": "Agent trace waterfall",
+      "speed": "Speed",
+      "subagents": "Sub-agents",
+      "title": "Run Trace",
+      "tools": "Tools",
+      "ttft": "TTFT"
     },
     "title": "Run Context",
     "workingSet": {

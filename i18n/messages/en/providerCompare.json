@@ -1,5 +1,6 @@
 {
   "compare": "Compare",
+  "degradedControls": "Ignored filters: {controls}",
   "description": "Run the same query against two providers side-by-side.",
   "noResult": "No result yet",
   "providerA": "Provider A",

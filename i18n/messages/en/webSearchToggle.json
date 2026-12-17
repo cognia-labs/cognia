@@ -2,6 +2,7 @@
   "searchFailed": "Web search failed: {message}",
   "searchedVia": "Searched via {provider} — {count} results",
   "setupNoProvider": "No search provider — set one up in Settings → Web search",
+  "setupNativePreSearch": "Native web search is active for this model. Configure a search provider in Settings → Web search to enable pre-search before sending.",
   "setupSwitchOff": "Web search is off — turn it on in Settings → Web search",
   "setupToolsOff": "Web tools are off — enable them in Settings → Tools",
   "goToSettings": "Open settings",

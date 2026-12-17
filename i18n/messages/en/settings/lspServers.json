@@ -29,8 +29,8 @@
       "workspaceFolderRequired": "Requires on-disk workspace"
     },
     "hint": {
-      "args": "One argument per line.  substitution is supported.",
-      "command": "Absolute path or a path relative to your cognia install.  substitution is supported.",
+      "args": "One argument per line. $'{'workspaceFolder'}' substitution is supported.",
+      "command": "Absolute path or a path relative to your cognia install. $'{'workspaceFolder'}' substitution is supported.",
       "env": "One KEY=VALUE per line, merged onto the spawned process environment.",
       "extensions": "Comma-separated, with or without the leading dot. Used by the agent engine to match files.",
       "languages": "Comma-separated list of Monaco language ids.",

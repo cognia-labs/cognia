@@ -60,7 +60,20 @@
     "snoozeAutoWake": "Wake on activity",
     "snoozeAutoWakeHelp": "Re-surface a snoozed notification when related activity resumes.",
     "sound": "Sound",
-    "soundHelp": "Play a sound for new notifications.",
+    "soundHelp": "Choose when notifications play a sound.",
+    "soundMode": {
+      "all": "All notifications",
+      "directed": "Needs attention",
+      "off": "Off"
+    },
+    "soundPreview": "Preview chime",
+    "soundTone": {
+      "semantic": "Match severity",
+      "soft-dual": "Soft dual chime",
+      "subtle-ping": "Subtle ping"
+    },
+    "soundToneHelp": "Tone used for in-app notification chimes.",
+    "soundToneLabel": "Chime sound",
     "source": {
       "agent-team": "Squads",
       "collab": "Collaboration",

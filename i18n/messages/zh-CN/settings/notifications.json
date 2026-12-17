@@ -80,7 +80,29 @@
   "retentionItemsLabel": "最多保存条数",
   "snoozeAutoWakeHint": "同一会话有新动态时，重新唤起被暂停的通知。",
   "snoozeAutoWakeLabel": "有新动态时唤醒已暂停项",
-  "soundHint": "新通知时播放提示音。",
-  "soundLabel": "声音",
+  "soundHint": "选择哪些通知弹出时播放提示音。实时语音和安静时段保持静音（严重提醒除外）。",
+  "soundLabel": "提示音",
+  "soundMode": {
+    "all": {
+      "hint": "所有弹出应用内 Toast 或系统弹窗的通知都播放柔和提示音（1.5 秒内自动防抖合并）。",
+      "label": "全部通知"
+    },
+    "directed": {
+      "hint": "仅在等待工具审批、@提及你或发生错误时播放；常规提示与后台完成保持安静。",
+      "label": "仅需我处理时"
+    },
+    "off": {
+      "hint": "所有应用内 Toast 和系统通知均静音，仅保留视觉弹窗与未读角标。",
+      "label": "关闭（完全静音）"
+    }
+  },
+  "soundModeRecommended": "推荐",
+  "soundPreview": "试听",
+  "soundTone": {
+    "semantic": "按级别变调",
+    "soft-dual": "柔和双音",
+    "subtle-ping": "极轻单音"
+  },
+  "soundToneLabel": "提示音音色",
   "title": "通知"
 }

@@ -1,13 +1,23 @@
 {
+  "answerCleared": "Provider summary withheld because some sources were filtered by policy.",
   "answerTitle": "Answer",
   "backAria": "Back to Me",
   "configureCta": "Configure providers",
+  "credibility": {
+    "high": "High",
+    "low": "Low",
+    "medium": "Medium",
+    "unknown": "Unknown"
+  },
+  "credibilityHeuristicNote": "Domain-based heuristic estimate, not fact verification.",
+  "degradedControls": "Ignored filters: {controls}",
   "errors": {
     "answer-failed": "Could not synthesize an answer",
     "empty-query": "Enter a question",
     "no-model-provider": "No model provider is configured",
     "no-search-provider": "No web-search provider is configured",
-    "search-failed": "Web search failed"
+    "search-failed": "Web search failed",
+    "web-disabled": "Web tools are disabled in Settings"
   },
   "idleHint": "Ask a question to search the web and build a cited answer.",
   "loading": "Searching and synthesizing…",
@@ -15,8 +25,22 @@
   "noResults": "No sources found.",
   "placeholder": "Ask a question about the web…",
   "queryAria": "Web-search question",
+  "recency": {
+    "any": "Any time",
+    "day": "Past day",
+    "month": "Past month",
+    "week": "Past week",
+    "year": "Past year"
+  },
+  "recencyAria": "Time range",
   "run": "Search",
   "sourcesTitle": "Sources",
   "stop": "Stop",
-  "title": "Web Search"
+  "title": "Web Search",
+  "typeAria": "Search type",
+  "types": {
+    "academic": "Academic",
+    "general": "General",
+    "news": "News"
+  }
 }

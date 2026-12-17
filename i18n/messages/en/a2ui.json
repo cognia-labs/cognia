@@ -413,6 +413,7 @@
   "undo": "Undo",
   "unfavorite": "Unfavorite",
   "unpublish": "Unpublish",
+  "unpublishFailed": "Failed to unpublish app. Please try again.",
   "unpublishSuccess": "App unpublished",
   "unversioned": "Unversioned",
   "urlLabel": "Website",

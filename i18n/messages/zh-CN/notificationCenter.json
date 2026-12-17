@@ -33,6 +33,7 @@
     "markDone": "归档",
     "markRead": "标为已读",
     "moreActions": "更多操作",
+    "muteSound": "静音通知提示音",
     "open": "打开",
     "refresh": "刷新",
     "remove": "移除",
@@ -41,6 +42,7 @@
     "showDone": "显示已归档",
     "snooze": "暂停提醒",
     "title": "通知",
+    "unmuteSound": "恢复通知提示音",
     "unreadCount": "{count} 条未读",
     "unsnooze": "取消暂停"
   },

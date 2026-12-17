@@ -47,6 +47,8 @@ export type RouteMessageScope =
   | "overlayIsland"
   | "overlayTrayPanel"
   | "overlayRecorder"
+  | "overlayUsageDock"
+  | "overlayChatCopilot"
 
 type Loader = () => Promise<AbstractIntlMessages>
 
@@ -179,6 +181,37 @@ const SCOPE_LOADERS: Record<RouteMessageScope, Record<Locale, Loader>> = {
     en: () => import("./messages/en/skills.json").then((m) => ({ skills: m.default })),
     "zh-CN": () => import("./messages/zh-CN/skills.json").then((m) => ({ skills: m.default })),
   },
+  // Quota rows resolve subscription.providers.<id> through the root translator.
+  overlayUsageDock: {
+    en: () =>
+      Promise.all([
+        import("./messages/en/usageDock.json"),
+        import("./messages/en/subscription.json"),
+      ]).then(([dock, subscription]) => ({
+        usageDock: dock.default,
+        subscription: { providers: subscription.default.providers },
+      })),
+    "zh-CN": () =>
+      Promise.all([
+        import("./messages/zh-CN/usageDock.json"),
+        import("./messages/zh-CN/subscription.json"),
+      ]).then(([dock, subscription]) => ({
+        usageDock: dock.default,
+        subscription: { providers: subscription.default.providers },
+      })),
+  },
+  overlayChatCopilot: {
+    en: () =>
+      Promise.all([
+        import("./messages/en/chatCopilot.json"),
+        import("./messages/en/replyCopilot.json"),
+      ]).then(([chat, reply]) => ({ chatCopilot: chat.default, replyCopilot: reply.default })),
+    "zh-CN": () =>
+      Promise.all([
+        import("./messages/zh-CN/chatCopilot.json"),
+        import("./messages/zh-CN/replyCopilot.json"),
+      ]).then(([chat, reply]) => ({ chatCopilot: chat.default, replyCopilot: reply.default })),
+  },
 }
 
 /** The route each scope belongs to, matched with its export spellings. */
@@ -195,6 +228,8 @@ const ROUTE_SCOPES: ReadonlyArray<readonly [route: string, scope: RouteMessageSc
   ["/island", "overlayIsland"],
   ["/tray-panel", "overlayTrayPanel"],
   ["/recorder-controller", "overlayRecorder"],
+  ["/usage-dock", "overlayUsageDock"],
+  ["/chat-copilot", "overlayChatCopilot"],
 ]
 
 /** The scoped catalog a pathname renders with, or null for the full catalog. */

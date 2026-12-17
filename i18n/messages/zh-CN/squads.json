@@ -107,14 +107,36 @@
       "environment_not_found": "所选的环境版本已被删除，请另选一个。",
       "environment_unenforceable": "这台电脑无法满足该环境的要求（{missingCapabilities}）。",
       "host_unavailable": "小队在 Cognia 桌面应用里运行，请在那里启动。",
-      "workspace_controller_unavailable": "小队需要桌面应用的工作区服务才能运行，请在 Cognia 桌面应用里启动。"
+      "workspace_controller_unavailable": "小队需要桌面应用的工作区服务才能运行，请在 Cognia 桌面应用里启动。",
+      "remote_profile_unavailable": "此对话的文件夹所用的 SSH 主机已不再保存在这台电脑上，或由另一个 Cognia Host 连接。请在这台电脑上重新打开该文件夹。",
+      "remote_workspace_untrusted": "这个 SSH 文件夹处于受限模式，小队无法在其中运行任何命令，包括 Git。请先信任该文件夹。",
+      "remote_host_unreachable": "SSH 主机没有响应。请检查连接后再检查一次。",
+      "remote_host_unverified": "无法验证 SSH 主机：它的主机密钥已变更或未知，或要求一次性验证码。请在 SSH 终端标签页中连接它以完成验证。",
+      "remote_git_missing": "SSH 主机上没有安装 Git（在那里的 PATH 中找不到）。",
+      "remote_git_too_old": "SSH 主机上的 Git（{gitVersion}）版本过旧。小队需要那里的 Git 2.17 或更高版本。",
+      "remote_not_git_repository": "该文件夹不是 Git 仓库。小队的每个成员都在它的一个 Git 工作树中工作。",
+      "remote_repository_no_commit": "该仓库还没有任何提交。成员的工作树需要从一个提交开始。",
+      "remote_not_repository_root": "该文件夹位于某个 Git 仓库内，但不是它的顶层文件夹。{hasTopLevel, select, yes {请改为打开仓库的顶层文件夹：{topLevel}} other {请改为打开仓库的顶层文件夹。}}",
+      "remote_linked_checkout": "该文件夹是一个链接的工作树或子模块。请改为打开仓库的主检出目录。",
+      "remote_checkout_dirty": "检出目录中有 {dirtyFiles} 个已跟踪文件存在未提交的更改，成员的工作树看不到这些更改。请先提交或暂存它们。",
+      "remote_checkout_detached": "小队会集成到当前检出的分支，但 SSH 主机上的检出处于分离 HEAD 状态。请在那里检出一个分支，或改为集成到新分支。",
+      "remote_additional_repositories": "此小队绑定了多个仓库（{repositoryIds}）。在 SSH 文件夹中，小队只在该仓库中工作。请只保留一个绑定。",
+      "remote_github_delivery": "GitHub 交付和 PR 反馈会从这台电脑的检出目录和 GitHub 会话发布，无法触及 SSH 主机。请为此小队关闭它们。",
+      "remote_acceptance_checks": "必需的验收检查在这台电脑上运行，无法触及 SSH 主机。请从小队的集成设置中移除它们。",
+      "remote_environment_secrets": "该环境会读取这台电脑钥匙串中的密钥，或在这里运行引导智能体，两者都无法触及 SSH 主机。请选择不使用它们的环境。",
+      "remote_external_member": "部分成员运行外部智能体，它们会在这台电脑上的文件夹中工作，而不是在 SSH 主机上。请将它们切换为内置智能体。",
+      "remote_member_fusion": "部分成员使用 Router + Fusion 作答，无法在 SSH 文件夹中工作。请将它们的 Fusion 操作设为“自动”。"
     },
     "actions": {
       "bindWorkspaceRepository": "绑定工作区仓库",
       "bindEnvironment": "绑定环境",
       "createDefaultEnvironment": "创建默认环境",
       "openEnvironments": "打开环境设置",
-      "addTeammate": "添加成员"
+      "addTeammate": "添加成员",
+      "initRemoteRepository": "初始化仓库…",
+      "configureTeammates": "编辑成员",
+      "configureDelivery": "编辑交付设置",
+      "checkAgain": "重新检查"
     },
     "bound": {
       "repository": "已绑定仓库：{path}",
@@ -124,6 +146,39 @@
     "errors": {
       "noWorkspaceRoot": "当前工作区没有可绑定的根目录。",
       "bindFailed": "无法保存绑定。"
+    },
+    "remoteFolder": "在 {host} 上的 {folder} 中工作",
+    "initDialog": {
+      "title": "在这里初始化 Git 仓库？",
+      "description": "这会把 {host} 上的 {folder} 变成 Git 仓库（执行 git init，若已是仓库则跳过），并把其中的所有文件作为第一次提交，但不包括 .env、密钥等凭据类文件以及 .gitignore 忽略的内容。",
+      "confirm": "初始化",
+      "cancel": "取消",
+      "trustFirst": "初始化前请先信任该文件夹。",
+      "done": "{folder} 现在是一个 Git 仓库。",
+      "failed": "无法初始化仓库：{reason}"
+    }
+  },
+  "sshWorkspace": {
+    "waiting": {
+      "title": "正在等待 SSH 主机",
+      "reasons": {
+        "ssh_host_unreachable": "{host} 没有响应。运行以及成员在 {folder} 中的工作树都会保留，主机恢复后运行会自动继续。",
+        "ssh_host_unverified": "无法验证 {host}：它的主机密钥已更改或未知，或者它要求输入一次性验证码。请先在终端中连接一次，然后重试。",
+        "ssh_workspace_untrusted": "{host} 上的 {folder} 已不再受信任。重新信任它后，运行会继续。"
+      },
+      "retry": "立即重试",
+      "outcomes": {
+        "resumed": "主机已重新响应，运行已继续。",
+        "host_unreachable": "主机仍然没有响应。",
+        "host_unverified": "仍然无法验证主机。",
+        "untrusted": "该文件夹不受信任。",
+        "not_resumable": "运行在继续之前已发生变化。"
+      }
+    },
+    "changes": {
+      "open": "Agent 更改",
+      "title": "{host} 上的 Agent 更改",
+      "description": "小队成员在 {folder} 中所做的更改，在主机上审查和集成。"
     }
   },
   "overview": {

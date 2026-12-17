@@ -51,5 +51,6 @@
     "hide": "隐藏源码",
     "view": "查看源码"
   },
-  "backToTop": "返回顶部"
+  "backToTop": "返回顶部",
+  "searchError": "搜索索引加载失败，请检查网络连接后重试。"
 }

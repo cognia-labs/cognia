@@ -730,7 +730,9 @@
     "description": "使用 OpenRouter 的配置 API 程序化管理 API 密钥",
     "keyCreatedHint": "请立即复制此密钥，之后将无法再次查看。",
     "keyCreatedSuccess": "API 密钥创建成功",
+    "keyNamePlaceholder": "我的 API 密钥",
     "limitResetPeriod": "限制重置周期",
+    "limitResetsEvery": "{period}重置",
     "monthly": "每月",
     "noKeysFound": "未找到 API 密钥。创建一个开始使用。",
     "noReset": "不重置",
@@ -978,6 +980,13 @@
     "contextLength": "{count}K 上下文",
     "credits": "OpenRouter 额度",
     "enableProviderOrdering": "启用服务商排序",
+    "errors": {
+      "createKeyFailed": "无法创建 API 密钥，请检查 Provisioning Key 后重试。",
+      "deleteKeyFailed": "无法删除 API 密钥，请稍后重试。",
+      "fetchCreditsFailed": "无法获取额度，请检查 API 密钥和网络连接后重试。",
+      "fetchKeysFailed": "无法获取 API 密钥列表，请检查 Provisioning Key 后重试。",
+      "updateKeyFailed": "无法更新 API 密钥，请稍后重试。"
+    },
     "keyName": "密钥名称（可选）",
     "learnMoreByok": "了解更多关于 BYOK",
     "moreModels": "还有 {count} 个模型",

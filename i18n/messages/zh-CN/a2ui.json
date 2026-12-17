@@ -413,6 +413,7 @@
   "undo": "撤销",
   "unfavorite": "取消收藏",
   "unpublish": "取消发布",
+  "unpublishFailed": "取消发布失败，请稍后重试。",
   "unpublishSuccess": "已取消发布",
   "unversioned": "未设置版本",
   "urlLabel": "网站",

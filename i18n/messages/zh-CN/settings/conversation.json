@@ -169,6 +169,26 @@
       "description": "运行回合中的工具调用次数。",
       "heading": "工具数",
       "label": "显示工具数"
+    },
+    "ttft": {
+      "description": "在本机流式请求测得首字延迟时，在运行状态条中一并展示。",
+      "heading": "首字延迟 (TTFT)",
+      "label": "显示 TTFT"
+    },
+    "showWhenIdle": {
+      "description": "回合结束后继续在输入框上方常驻显示上一轮「Last run」摘要条。",
+      "heading": "空闲时保留 Last run 状态条",
+      "label": "空闲时显示 Last run"
+    },
+    "inspectBehavior": {
+      "description": "点击运行中的工具名或中断「核对」时，在何处展开调用轨迹。",
+      "heading": "轨迹查看方式",
+      "label": "轨迹查看方式",
+      "options": {
+        "auto": "自动（宽屏开右侧栏，窄栏自动内联）",
+        "dock": "右侧面板 / 手机抽屉",
+        "inline": "输入框上方就地展开"
+      }
     }
   },
   "sidebar": {

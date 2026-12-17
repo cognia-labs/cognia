@@ -3,6 +3,7 @@
   "baseUrlLabel": "服务器地址",
   "biometricFailed": "未退出登录。{reason}",
   "brandMark": "Cognia",
+  "checkingSubtitle": "正在与 Host 确认连接状态…",
   "checkingTitle": "正在重新检查链路",
   "codeError": {
     "invalid_pair_code": "配对码必须是 6 位数字。",

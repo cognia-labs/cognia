@@ -51,5 +51,6 @@
     "hide": "Hide source",
     "view": "View source"
   },
-  "backToTop": "Back to top"
+  "backToTop": "Back to top",
+  "searchError": "Couldn't load the search index. Check your connection and try again."
 }

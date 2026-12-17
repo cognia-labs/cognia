@@ -24,6 +24,7 @@
   "createDialog": {
     "cancel": "取消",
     "create": "创建",
+    "createFailed": "创建工作流失败，请稍后重试。",
     "description": "先取个名字即可 —— 描述和图谱都能在编辑器里继续完善。",
     "descriptionLabel": "描述",
     "descriptionPlaceholder": "（可选）一句话简介",

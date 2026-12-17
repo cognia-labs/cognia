@@ -3,6 +3,7 @@
   "baseUrlLabel": "Server URL",
   "biometricFailed": "You were not signed out. {reason}",
   "brandMark": "Cognia",
+  "checkingSubtitle": "Confirming the link with your Host…",
   "checkingTitle": "Re-checking link",
   "codeError": {
     "invalid_pair_code": "Pair code must be exactly 6 digits.",

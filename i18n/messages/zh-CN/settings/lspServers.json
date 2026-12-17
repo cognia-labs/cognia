@@ -29,8 +29,8 @@
       "workspaceFolderRequired": "需要磁盘工作区"
     },
     "hint": {
-      "args": "每行一个参数。支持 ${workspaceFolder} 占位符。",
-      "command": "绝对路径或相对于 cognia 安装目录的路径。支持 ${workspaceFolder} 占位符。",
+      "args": "每行一个参数。支持 $'{'workspaceFolder'}' 占位符。",
+      "command": "绝对路径或相对于 cognia 安装目录的路径。支持 $'{'workspaceFolder'}' 占位符。",
       "env": "每行一个 KEY=VALUE，合并到进程环境变量。",
       "extensions": "逗号分隔，带不带前导点均可。Agent 引擎用它匹配文件。",
       "languages": "逗号分隔的 Monaco 语言 id 列表。",

@@ -1,4 +1,38 @@
 {
+  "backgroundWindowActivity": {
+    "title": "后台窗口 W{slot}",
+    "slot": "W{slot}",
+    "show": "显示窗口 W{slot}",
+    "read": "读取窗口",
+    "find": "在辅助功能可读内容中本地查找",
+    "setValue": "填写搜索词",
+    "click": "按下搜索按钮",
+    "insertText": "在光标处插入文本",
+    "zoomIn": "放大页面",
+    "zoomOut": "缩小页面",
+    "sortByName": "切换名称排序",
+    "wait": "检查结果",
+    "running": "进行中",
+    "observed": "已读取",
+    "contentMatched": "找到匹配文本",
+    "noMatch": "可读内容中未找到匹配",
+    "inconclusive": "无法确定是否匹配",
+    "fieldUpdated": "仅核实了输入框的值",
+    "documentChanged": "文档文本已更改",
+    "pageEnlarged": "PDF 页面已放大",
+    "pageReduced": "PDF 页面已缩小",
+    "orderChanged": "列表行顺序已更改",
+    "windowUnavailable": "原选窗口当前不可用",
+    "notDelivered": "动作未派发",
+    "deliveryUncertain": "派发状态未知",
+    "deliveredUnverified": "已接受，待验证",
+    "verified": "结果已验证",
+    "unverified": "结果未验证",
+    "cancelled": "已取消",
+    "timedOut": "验证超时",
+    "unavailable": "操作不可用",
+    "private": "不截屏"
+  },
   "agentFlow": {
     "count": {
       "glob": "{count} 次匹配",
@@ -616,8 +650,22 @@
       "accept": "编辑预测：{text}",
       "send": "发送预测：{text}",
       "dismiss": "关闭建议",
-      "label": "追问建议"
+      "label": "追问建议",
+      "fillAction": "填入",
+      "sendAction": "发送",
+      "moreCount": "+{count}",
+      "collapseMore": "收起",
+      "expandMore": "展开其余 {count} 条建议",
+      "generateOnDemand": "按需生成后续输入建议",
+      "ghostLabel": "建议",
+      "ghostCycleHint": "Alt+] 切换",
+      "selectCandidate": "选择第 {index} 条建议"
     },
+    "abovePrompt": {
+      "collapse": "收起上方辅助条",
+      "expand": "上方辅助条已折叠 · 点击展开"
+    },
+    "draftActionsOverflow": "更多草稿操作",
     "ghostAccept": "接受",
     "ghostCardAriaLabel": "补全建议",
     "ghostCardCandidate": "候选 {index}",
@@ -1139,6 +1187,7 @@
       "sdkHistoryLost": "Claude 未能保存部分对话，继续对话时可能缺少最近的消息。",
       "compactFailed": "无法压缩此对话：{reason}",
       "compactNow": "立即压缩",
+      "viewFullUsage": "查看完整用量",
       "compactNothingYet": "暂无可压缩的内容。收到第一条回复后即可压缩。",
       "compactThreshold": "{pct} 时自动压缩",
       "contextTitle": "上下文窗口",
@@ -2105,7 +2154,7 @@
     "workspaceBusy": "另一个回合仍在占用该对话的工作副本。请等它结束，或在正在运行它的设备上发送。",
     "workspaceStopUnconfirmed": "此文件夹中较早的一次运行从未被确认停止，它的 Agent 可能仍在这里写入。请在运行它的设备上确认其已停止，然后重试。",
     "sshWorkspaceBuiltinOnly": "此对话通过 SSH 在另一台机器上的文件夹中工作，只有内置智能体可以在那里工作。请切换回内置智能体，或在那台机器上安装 Cognia Host 以使用其他引擎。",
-    "sshWorkspaceSquad": "此对话通过 SSH 在另一台机器上的文件夹中工作，小队无法在那里工作：小队成员会在这台电脑上的本地工作树中工作。请在这里使用内置智能体，或在那台机器上安装 Cognia Host 后在那里运行小队。"
+    "squadWorkspaceUnreadable": "无法读取此对话以确定其小队应在何处工作，因此未启动任何内容。请重试。"
   },
   "jump": {
     "back": "返回原处",
@@ -2823,6 +2872,7 @@
     "sectionQueue": "待发送",
     "sectionSubagents": "子 Agent",
     "sectionSummary": "概要",
+    "activityPluginOverflow": "更多运行状态项",
     "sectionTools": "工具",
     "steerNowConfirmAccept": "中断并发送",
     "steerNowConfirmBody": "这会停止当前回合、取消正在运行的工具调用，并立即开始你排队的消息，每条单独成一轮。已经完成的工作会保留。",
@@ -2834,9 +2884,11 @@
   },
   "runStatus": {
     "ariaSteerNow": "中断当前回合并立即发送队列中的消息",
+    "inspectTool": "查看 {tool} 的执行轨迹",
     "metricContext": "上下文 {pct}%",
     "metricSpeed": "{value} tok/s",
     "metricTokens": "{value} tok",
+    "metricTtft": "TTFT {value}",
     "queued": "{count} 条待发送",
     "steerNow": "中断并发送",
     "steerNowHint": "停止当前回合、取消正在运行的工具，并立即开始你排队的消息，每条单独成一轮",
@@ -2957,6 +3009,7 @@
   },
   "sessionCost": {
     "byModelTitle": "按模型拆分",
+    "viewFullUsage": "查看完整用量",
     "cache": "缓存",
     "cacheHit": "缓存命中",
     "cacheReadShort": "读",
@@ -3182,13 +3235,32 @@
     "recipientWorkspace": "工作区 {id} 的团队文件",
     "recipientPublic": "公开链接（{tool}）",
     "recipientUnknown": "无法识别的收件人",
-    "recipientsLabel": "发送给"
+    "recipientsLabel": "发送给",
+    "parametersLabel": "调用参数",
+    "showJson": "JSON",
+    "showParameters": "参数表",
+    "collapseDock": "收起",
+    "expandDock": "展开",
+    "waitingForApproval": "等待审批",
+    "dockRegionLabel": "待处理会话决策",
+    "queuedCount": "{current} / {total}",
+    "sourceMcp": "{server} · MCP",
+    "sourcePluginTools": "插件工具 · MCP"
   },
   "toolCards": {
     "webSearch": {
       "via": "来自 {provider}",
       "failed": "搜索失败。",
-      "noResults": "没有结果。"
+      "noResults": "没有结果。",
+      "answerCleared": "部分参考来源已被策略过滤，已隐藏服务商摘要。",
+      "degradedControls": "当前服务商忽略了不支持的筛选条件：{controls}",
+      "credibilityHeuristicNote": "基于域名的启发式估计，并非事实核查。",
+      "credibility": {
+        "high": "高可信",
+        "medium": "中可信",
+        "low": "低可信",
+        "unknown": "未知"
+      }
     },
     "webFetch": {
       "empty": "无返回内容。",
@@ -3390,6 +3462,12 @@
     },
     "recoveryRequired": {
       "title": "需要你处理",
+      "compactToolPause": "工具执行中途中断，已暂停自动重试",
+      "compactToolPauseMobile": "工具执行中断",
+      "compactResumeHint": "点 ▷ 续跑",
+      "inspect": "核对",
+      "inspectDetails": "详情",
+      "inlineConfirm": "已运行的工具操作可能被重复触发，确认从中断处继续？",
       "body": "应用无法安全恢复这一轮，因此没有自动重试。请先查看对话和执行详情，再决定是否重新发送。",
       "resume": "从中断处重试",
       "resuming": "正在继续…",

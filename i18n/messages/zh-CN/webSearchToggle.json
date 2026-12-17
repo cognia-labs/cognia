@@ -2,6 +2,7 @@
   "searchFailed": "联网搜索失败：{message}",
   "searchedVia": "通过 {provider} 搜索 — {count} 条结果",
   "setupNoProvider": "未配置搜索 Provider — 前往 设置 → 联网搜索 配置",
+  "setupNativePreSearch": "当前模型已具备原生联网搜索能力。如需在发送前预搜索，请前往 设置 → 联网搜索 配置搜索服务商。",
   "setupSwitchOff": "联网搜索已关闭 — 前往 设置 → 联网搜索 开启",
   "setupToolsOff": "联网工具已停用 — 前往 设置 → 内置工具 启用",
   "goToSettings": "前往设置",

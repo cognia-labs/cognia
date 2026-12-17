@@ -80,7 +80,29 @@
   "retentionItemsLabel": "Maximum stored",
   "snoozeAutoWakeHint": "Re-surface a snoozed notification when new activity arrives in the same thread.",
   "snoozeAutoWakeLabel": "Wake snoozed on activity",
-  "soundHint": "Play a sound for new notifications.",
+  "soundHint": "Choose which notifications play a chime. Live voice and quiet hours stay silent (except critical alerts).",
   "soundLabel": "Sound",
+  "soundMode": {
+    "all": {
+      "hint": "Play a gentle chime for every notification shown in a toast or OS alert (coalesced within 1.5s).",
+      "label": "All notifications"
+    },
+    "directed": {
+      "hint": "Play only for approvals, mentions, and errors. Routine notices and background completions stay silent.",
+      "label": "Needs attention only"
+    },
+    "off": {
+      "hint": "Keep all in-app toasts and OS notifications silent, showing visual alerts and badges only.",
+      "label": "Off (muted)"
+    }
+  },
+  "soundModeRecommended": "Recommended",
+  "soundPreview": "Preview",
+  "soundTone": {
+    "semantic": "Match severity",
+    "soft-dual": "Soft dual chime",
+    "subtle-ping": "Subtle ping"
+  },
+  "soundToneLabel": "Chime sound",
   "title": "Notifications"
 }

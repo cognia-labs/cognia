@@ -169,6 +169,26 @@
       "description": "Number of tool calls in the running turn.",
       "heading": "Tool count",
       "label": "Show tool count"
+    },
+    "ttft": {
+      "description": "Show time-to-first-token latency when measured on local streams.",
+      "heading": "First-token latency (TTFT)",
+      "label": "Show TTFT"
+    },
+    "showWhenIdle": {
+      "description": "Keep the previous turn's summary strip docked above the composer after a turn finishes.",
+      "heading": "Keep Last run strip when idle",
+      "label": "Show Last run when idle"
+    },
+    "inspectBehavior": {
+      "description": "Where clicking a live tool or recovery review opens the execution trace.",
+      "heading": "Trace inspection target",
+      "label": "Trace inspection target",
+      "options": {
+        "auto": "Auto (right panel on wide screens, inline on narrow)",
+        "dock": "Right panel / mobile drawer",
+        "inline": "Inline above composer"
+      }
     }
   },
   "sidebar": {

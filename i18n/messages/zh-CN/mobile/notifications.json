@@ -59,8 +59,21 @@
     "retentionTitle": "保留",
     "snoozeAutoWake": "活动时唤醒",
     "snoozeAutoWakeHelp": "相关活动恢复时，重新显示已暂停的通知。",
-    "sound": "声音",
-    "soundHelp": "新通知时播放提示音。",
+    "sound": "提示音",
+    "soundHelp": "选择何时播放通知提示音。",
+    "soundMode": {
+      "all": "全部通知",
+      "directed": "仅需处理",
+      "off": "关闭"
+    },
+    "soundPreview": "试听提示音",
+    "soundTone": {
+      "semantic": "按级别变调",
+      "soft-dual": "柔和双音",
+      "subtle-ping": "极轻单音"
+    },
+    "soundToneHelp": "应用内通知弹窗使用的提示音音色。",
+    "soundToneLabel": "提示音音色",
     "source": {
       "agent-team": "小队",
       "collab": "协作",

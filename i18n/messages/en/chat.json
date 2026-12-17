@@ -1,4 +1,38 @@
 {
+  "backgroundWindowActivity": {
+    "title": "Background window W{slot}",
+    "slot": "W{slot}",
+    "show": "Show window W{slot}",
+    "read": "Read window",
+    "find": "Find locally in accessible content",
+    "setValue": "Set search value",
+    "click": "Press search button",
+    "insertText": "Insert text at caret",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "sortByName": "Toggle name sorting",
+    "wait": "Check result",
+    "running": "In progress",
+    "observed": "Observed",
+    "contentMatched": "Matching text found",
+    "noMatch": "No match in readable content",
+    "inconclusive": "Unable to determine a match",
+    "fieldUpdated": "Only the field value was verified",
+    "documentChanged": "Document text changed",
+    "pageEnlarged": "PDF page enlarged",
+    "pageReduced": "PDF page reduced",
+    "orderChanged": "Row order changed",
+    "windowUnavailable": "Selected window unavailable",
+    "notDelivered": "Action not delivered",
+    "deliveryUncertain": "Delivery unknown",
+    "deliveredUnverified": "Accepted, awaiting verification",
+    "verified": "Result verified",
+    "unverified": "Result unverified",
+    "cancelled": "Cancelled",
+    "timedOut": "Verification timed out",
+    "unavailable": "Operation unavailable",
+    "private": "No screenshots"
+  },
   "agentFlow": {
     "count": {
       "glob": "{count, plural, =1 {1 glob} other {# globs}}",
@@ -616,8 +650,22 @@
       "accept": "Edit prediction: {text}",
       "send": "Send prediction: {text}",
       "dismiss": "Dismiss suggestions",
-      "label": "Follow-up suggestions"
+      "label": "Follow-up suggestions",
+      "fillAction": "Edit",
+      "sendAction": "Send",
+      "moreCount": "+{count}",
+      "collapseMore": "Less",
+      "expandMore": "Show {count} more suggestions",
+      "generateOnDemand": "Generate follow-up suggestions",
+      "ghostLabel": "Suggested",
+      "ghostCycleHint": "Alt+] to cycle",
+      "selectCandidate": "Select suggestion {index}"
     },
+    "abovePrompt": {
+      "collapse": "Hide above-prompt items",
+      "expand": "Above-prompt items hidden — click to show"
+    },
+    "draftActionsOverflow": "More draft actions",
     "ghostAccept": "Accept",
     "ghostCardAriaLabel": "Completion suggestion",
     "ghostCardCandidate": "Candidate {index}",
@@ -1139,6 +1187,7 @@
       "sdkHistoryLost": "Claude could not save part of this conversation. Resuming may omit recent messages.",
       "compactFailed": "Couldn't compact this conversation: {reason}",
       "compactNow": "Compact now",
+      "viewFullUsage": "View full usage",
       "compactNothingYet": "Nothing to compact yet. Compaction becomes available after the first reply.",
       "compactThreshold": "Auto-compact at {pct}",
       "contextTitle": "Context window",
@@ -2105,7 +2154,7 @@
     "workspaceBusy": "Another turn is still using this conversation's working copy. Wait for it to finish, or send from the device that is running it.",
     "workspaceStopUnconfirmed": "An earlier run in this folder was never confirmed stopped, so its agent may still be writing here. Confirm it stopped on the device that ran it, then retry.",
     "sshWorkspaceBuiltinOnly": "This conversation works in a folder on another machine over SSH, and only the built-in agent can work there. Switch it back to the built-in agent, or install Cognia Host on that machine to use other engines.",
-    "sshWorkspaceSquad": "This conversation works in a folder on another machine over SSH, and a Squad cannot work there: its members work in local worktrees on this computer. Ask the built-in agent here, or install Cognia Host on that machine to run a Squad there."
+    "squadWorkspaceUnreadable": "Couldn't read this conversation to tell where its Squad should work, so nothing was started. Try again."
   },
   "jump": {
     "back": "Back to where you were",
@@ -2823,6 +2872,7 @@
     "sectionQueue": "Queued",
     "sectionSubagents": "Sub-agents",
     "sectionSummary": "Summary",
+    "activityPluginOverflow": "More run indicators",
     "sectionTools": "Tools",
     "steerNowConfirmAccept": "Interrupt and send",
     "steerNowConfirmBody": "This stops the current turn, cancelling any tool call still running, and starts your queued messages right away, each as its own turn. Work already finished is kept.",
@@ -2834,9 +2884,11 @@
   },
   "runStatus": {
     "ariaSteerNow": "Interrupt the current turn and send queued messages now",
+    "inspectTool": "Inspect {tool} in Trace",
     "metricContext": "context {pct}%",
     "metricSpeed": "{value} tok/s",
     "metricTokens": "{value} tok",
+    "metricTtft": "TTFT {value}",
     "queued": "{count} queued",
     "steerNow": "Interrupt & send",
     "steerNowHint": "Stops the current turn, cancelling any running tool, and starts your queued messages now, one turn each",
@@ -2957,6 +3009,7 @@
   },
   "sessionCost": {
     "byModelTitle": "By model",
+    "viewFullUsage": "View full usage",
     "cache": "Cache",
     "cacheHit": "Cache hit",
     "cacheReadShort": "Read",
@@ -3182,13 +3235,32 @@
     "recipientWorkspace": "Team files in workspace {id}",
     "recipientPublic": "A public link ({tool})",
     "recipientUnknown": "A recipient it could not name",
-    "recipientsLabel": "Sends to"
+    "recipientsLabel": "Sends to",
+    "parametersLabel": "Parameters",
+    "showJson": "JSON",
+    "showParameters": "Table",
+    "collapseDock": "Collapse",
+    "expandDock": "Expand",
+    "waitingForApproval": "Waiting for approval",
+    "dockRegionLabel": "Pending session decision",
+    "queuedCount": "{current} / {total}",
+    "sourceMcp": "{server} · MCP",
+    "sourcePluginTools": "Plugin Tools · MCP"
   },
   "toolCards": {
     "webSearch": {
       "via": "via {provider}",
       "failed": "Search failed.",
-      "noResults": "No results."
+      "noResults": "No results.",
+      "answerCleared": "Provider summary withheld because some grounding sources were filtered by policy.",
+      "degradedControls": "Unsupported filters ignored by provider: {controls}",
+      "credibilityHeuristicNote": "Domain-based heuristic estimate, not fact verification.",
+      "credibility": {
+        "high": "High",
+        "medium": "Medium",
+        "low": "Low",
+        "unknown": "Unknown"
+      }
     },
     "webFetch": {
       "empty": "No content returned.",
@@ -3390,6 +3462,12 @@
     },
     "recoveryRequired": {
       "title": "Needs your attention",
+      "compactToolPause": "Turn paused after tools — auto-retry held",
+      "compactToolPauseMobile": "Paused after tools",
+      "compactResumeHint": "Press ▷ to continue",
+      "inspect": "Review",
+      "inspectDetails": "Details",
+      "inlineConfirm": "Tools may have already run — continuing could repeat effects. Continue?",
       "body": "The app could not safely restore this turn, so it was not retried automatically. Review the conversation and execution details before deciding whether to send it again.",
       "resume": "Continue from where it stopped",
       "resuming": "Continuing…",

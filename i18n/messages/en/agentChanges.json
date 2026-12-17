@@ -224,6 +224,13 @@
     "aborted": "The integration was cancelled.",
     "host_error": "The host could not complete the integration. Refresh and retry.",
     "executor_stop_unproven": "A check's executor has not confirmed it stopped. Its worktree is kept until the check's time limit passes.",
+    "unsupported_on_remote": "This action is not available for a repository on an SSH host. Do it on the host itself, for example in its terminal.",
+    "target_outside_workspace": "The target branch is checked out in a folder outside this SSH workspace, so it was not moved. Check it out inside the folder, or integrate into a new branch.",
+    "sensitive_history": "The agent's commits touched a credential file, so the change was not captured. Remove the credential from those commits first.",
+    "ssh_workspace_unreachable": "The SSH host did not answer. Check the connection and retry.",
+    "ssh_workspace_host_unverified": "The SSH host could not be verified: its host key changed, is not pinned yet, or it asks for a one-time code. Connect to it from the terminal first.",
+    "lightweight_ssh_workspace_untrusted": "This folder on the SSH host is in restricted mode. Trust it before Git can write there.",
+    "ssh_workspace_git_failed": "Git failed on the SSH host. Check the repository there and retry.",
     "unknown": "Integration stopped: {code}"
   }
 }

@@ -107,14 +107,36 @@
       "environment_not_found": "The chosen environment version was deleted. Choose another.",
       "environment_unenforceable": "This computer can't provide what the environment needs ({missingCapabilities}).",
       "host_unavailable": "Squads run in the Cognia desktop app. Start this one there.",
-      "workspace_controller_unavailable": "Squads need the desktop app's workspace service to run. Start this one in the Cognia desktop app."
+      "workspace_controller_unavailable": "Squads need the desktop app's workspace service to run. Start this one in the Cognia desktop app.",
+      "remote_profile_unavailable": "The SSH host this conversation's folder uses is no longer saved on this computer, or another Cognia Host dials it. Open the folder again from this computer.",
+      "remote_workspace_untrusted": "This SSH folder is in restricted mode, so a Squad can't run anything in it, not even Git. Trust the folder first.",
+      "remote_host_unreachable": "The SSH host didn't answer. Check the connection, then check again.",
+      "remote_host_unverified": "The SSH host can't be verified: its host key changed or is unknown, or it asks for a one-time code. Connect to it in an SSH terminal tab to verify it.",
+      "remote_git_missing": "Git isn't installed on the SSH host (it isn't on the PATH there).",
+      "remote_git_too_old": "The SSH host's Git ({gitVersion}) is too old. A Squad needs Git 2.17 or later there.",
+      "remote_not_git_repository": "The folder isn't a Git repository. Each member of a Squad works in a Git worktree of it.",
+      "remote_repository_no_commit": "The repository has no commit yet. Members' worktrees start from a commit.",
+      "remote_not_repository_root": "The folder is inside a Git repository but isn't its top folder. {hasTopLevel, select, yes {Open the repository's top folder instead: {topLevel}} other {Open the repository's top folder instead.}}",
+      "remote_linked_checkout": "The folder is a linked worktree or a submodule. Open the repository's main checkout instead.",
+      "remote_checkout_dirty": "The checkout has uncommitted changes to {dirtyFiles, plural, one {# tracked file} other {# tracked files}}, which the members' worktrees wouldn't see. Commit or stash them first.",
+      "remote_checkout_detached": "The Squad integrates into the checked-out branch, but the checkout on the SSH host is detached. Check out a branch there, or integrate into a new branch instead.",
+      "remote_additional_repositories": "This Squad binds several repositories ({repositoryIds}). In an SSH folder a Squad works in that one repository only. Keep a single binding.",
+      "remote_github_delivery": "GitHub delivery and PR feedback publish from this computer's checkout and GitHub session, which can't reach the SSH host. Turn them off for this Squad.",
+      "remote_acceptance_checks": "Required acceptance checks run on this computer and can't reach the SSH host. Remove them from the Squad's integration settings.",
+      "remote_environment_secrets": "The environment reads secrets from this computer's keyring or runs a bootstrap agent here, and neither reaches the SSH host. Choose an environment without them.",
+      "remote_external_member": "Some members run an external agent, which works in a folder on this computer rather than on the SSH host. Switch them to the built-in agent.",
+      "remote_member_fusion": "Some members answer with Router + Fusion, which can't work in an SSH folder. Set their Fusion action to Auto."
     },
     "actions": {
       "bindWorkspaceRepository": "Bind workspace repository",
       "bindEnvironment": "Bind environment",
       "createDefaultEnvironment": "Create a default environment",
       "openEnvironments": "Open environments",
-      "addTeammate": "Add a teammate"
+      "addTeammate": "Add a teammate",
+      "initRemoteRepository": "Initialize repository…",
+      "configureTeammates": "Edit members",
+      "configureDelivery": "Edit delivery settings",
+      "checkAgain": "Check again"
     },
     "bound": {
       "repository": "Repository bound: {path}",
@@ -124,6 +146,39 @@
     "errors": {
       "noWorkspaceRoot": "The active workspace has no root directory to bind.",
       "bindFailed": "Could not save the binding."
+    },
+    "remoteFolder": "Works in {folder} on {host}",
+    "initDialog": {
+      "title": "Initialize a Git repository here?",
+      "description": "This makes {folder} on {host} a Git repository (git init, unless it already is one) and commits every file in it as the first commit, except credential-shaped files such as .env and keys and whatever .gitignore ignores.",
+      "confirm": "Initialize",
+      "cancel": "Cancel",
+      "trustFirst": "Trust the folder before initializing it.",
+      "done": "{folder} is now a Git repository.",
+      "failed": "Couldn't initialize the repository: {reason}"
+    }
+  },
+  "sshWorkspace": {
+    "waiting": {
+      "title": "Waiting for the SSH host",
+      "reasons": {
+        "ssh_host_unreachable": "{host} doesn't answer. The run and its members' worktrees in {folder} are kept, and the run resumes on its own once the host is back.",
+        "ssh_host_unverified": "{host} couldn't be verified: its host key changed or is unknown, or it asks for a one-time code. Connect to it once in a terminal, then retry.",
+        "ssh_workspace_untrusted": "{folder} on {host} isn't trusted anymore. Trust it again and the run resumes."
+      },
+      "retry": "Retry now",
+      "outcomes": {
+        "resumed": "The host answers again. The run resumed.",
+        "host_unreachable": "The host still doesn't answer.",
+        "host_unverified": "The host still can't be verified.",
+        "untrusted": "The folder isn't trusted.",
+        "not_resumable": "The run moved on before it could be resumed."
+      }
+    },
+    "changes": {
+      "open": "Agent changes",
+      "title": "Agent changes on {host}",
+      "description": "What the Squad's members changed in {folder}, reviewed and integrated on the host."
     }
   },
   "overview": {

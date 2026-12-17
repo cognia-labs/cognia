@@ -559,5 +559,6 @@
     "title": "允许 SSH 文件传输",
     "toggleAria": "切换 {label} 的 SSH 文件传输"
   },
-  "signInInterrupted": "登录过程中应用被关闭，登录未完成。请重新发起登录。"
+  "signInInterrupted": "登录过程中应用被关闭，登录未完成。请重新发起登录。",
+  "webviewOutdated": "当前 Android WebView 版本（{version}）低于 {minMajor}，配色或布局可能异常，请更新 Android System WebView。"
 }

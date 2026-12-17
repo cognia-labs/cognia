@@ -204,6 +204,8 @@
       "workspaces": "Search all workspaces"
     },
     "selectConversationsHere": "Select conversations here",
+    "loadFailed": "Couldn’t load your conversations.",
+    "retryLoad": "Retry",
     "emptyLine": {
       "dm": "No conversations yet. Start one with + above.",
       "team": "No conversations in this group chat yet. Start one with + above."

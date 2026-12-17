@@ -55,5 +55,12 @@
   "replace": "Replace settings",
   "cancel": "Cancel",
   "saveFailed": "Reader settings could not be saved. Try again.",
-  "priorityDescription": "Auto tries a matching platform or FxTwitter reader, then Direct. Priority controls order the other remote readers for external fallback."
+  "priorityDescription": "Auto tries a matching platform or FxTwitter reader, then Direct. Priority controls order the other remote readers for external fallback.",
+  "timeout": "Read timeout",
+  "timeoutSeconds": "{seconds} s",
+  "timeoutDescription": "Maximum total time budget for one page read across attempts and optional distillation.",
+  "maxAttempts": "Maximum reader attempts",
+  "maxAttemptsOne": "1 attempt",
+  "maxAttemptsOther": "{count} attempts",
+  "maxAttemptsDescription": "Maximum number of readers tried for one page before giving up."
 }

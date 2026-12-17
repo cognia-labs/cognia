@@ -255,6 +255,17 @@
     "description": "让宠物保持安静（仍会动画）。",
     "label": "静音气泡"
   },
+  "nia": {
+    "active": "Nia 已设为默认形象",
+    "conflict": "另一个宠物已使用 Nia 的标识，当前宠物未更改。",
+    "description": "Cognia 的小小领航员，会打字、看书，还会抱着星星睡觉。",
+    "failed": "未能加载 Nia，请重试。",
+    "hint": "点点 Nia 试试不同动作。换上新形象后，宠物的名字和成长进度都会保留。",
+    "installing": "正在准备 Nia…",
+    "label": "Cognia 官方桌宠",
+    "preview": "预览 Nia",
+    "use": "使用 Nia"
+  },
   "proactive": {
     "description": "宠物会自己开口——庆祝里程碑、空闲时闲聊、按时间问候。始终遵守勿扰时段。",
     "enabled": {
@@ -353,18 +364,18 @@
     "agentPrompt": {
       "concept": "宠物设定：{concept}",
       "defaultConcept": "一只适合 Cognia 的友好自定义宠物",
-      "instruction": "使用 $hatch-pet skill 创建一个与 Codex 兼容的 v2 动画宠物。",
-      "outputFiles": "保留最终的 pet.json 和 spritesheet.webp 文件，并报告它们的绝对路径。",
-      "qa": "完成所有必需的动画行和质量检查关卡。",
-      "scope": "这是为 Cognia 的 v2 精灵图导入器生成的；不要修改 Cognia 源代码。"
+      "instruction": "使用 $hatch-pet 为 Cognia 创作一只原创全身动画桌宠。",
+      "outputFiles": "交付含有 spriteVersionNumber 数值 2 的 pet.json，以及透明的 1536×2288 精灵图 spritesheet.webp 或 spritesheet.png。校验通过后，将同一目录下两个文件的绝对路径分行列出。",
+      "qa": "设计有辨识度的轮廓，让四肢或配饰随动作变化。在 96 像素下预览全部 9 行动作和 16 个注视方向，检查脚底打滑、画面裁切和循环跳帧。",
+      "scope": "使用新的输出目录，保留 Cognia 源代码和已有宠物不变。"
     },
     "conceptLabel": "描述你的宠物",
     "conceptPlaceholder": "一只戴青绿色围巾的迷你黏土狐狸……",
     "create": "前往对话继续",
-    "createDescription": "使用已安装的 hatch-pet skill 准备 Agent 任务草稿；请在对话中确认并发送，以继续生成和质量检查。",
+    "createDescription": "描述桌宠的轮廓、标志性细节和动作。前往对话后可先编辑草稿，再发送给智能体。",
     "createTitle": "AI 外观孵化室",
-    "hatchSkillMissing": "未在本地技能库检测到 hatch-pet 技能。请确认所选对话 Agent 支持 $hatch-pet，并在生成后于下方导入产出的 pet.json 与精灵图。",
-    "hatchSkillReady": "已检测到本地 hatch-pet 技能。生成完成后请在下方导入产出的 pet.json 与精灵图。",
+    "hatchSkillMissing": "本地 hatch-pet 技能暂不可用。请在技能库中检查是否已启用，或选择支持 $hatch-pet 的智能体。",
+    "hatchSkillReady": "本地已启用 hatch-pet。请选择能加载 Cognia 技能、绘图并保存文件的智能体。生成后可在本次对话中导入，也可以在下方同时选择两个文件。",
     "delete": "删除 {name}",
     "empty": "还没有安装精灵图宠物。",
     "error": {

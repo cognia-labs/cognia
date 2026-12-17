@@ -24,6 +24,7 @@
   "createDialog": {
     "cancel": "Cancel",
     "create": "Create",
+    "createFailed": "Couldn't create workflow. Please try again.",
     "description": "Pick a name to get started — you can refine the description and graph in the editor.",
     "descriptionLabel": "Description",
     "descriptionPlaceholder": "(optional) one-line summary",

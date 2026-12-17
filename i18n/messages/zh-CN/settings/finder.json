@@ -11,6 +11,7 @@
     "fontScale": "字号",
     "language": "语言",
     "networkProxy": "网络代理",
+    "notificationSound": "通知提示音",
     "notifications": "通知",
     "permissionMode": "权限模式",
     "projectsRoot": "新建工作区的位置",

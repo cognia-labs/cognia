@@ -153,6 +153,7 @@
   },
   "endSession": "结束会话",
   "enterTitle": "输入标题",
+  "componentStack": "组件堆栈",
   "errorDescription": "渲染编辑器时出现异常。可以重试，或复制错误详情上报。",
   "errorTitle": "画布出错了",
   "errors": "错误",

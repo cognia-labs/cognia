@@ -559,5 +559,6 @@
     "title": "Allow SSH file transfer",
     "toggleAria": "Toggle SSH file transfer for {label}"
   },
-  "signInInterrupted": "Sign-in didn't finish because the app was closed while it was running. Start the sign-in again."
+  "signInInterrupted": "Sign-in didn't finish because the app was closed while it was running. Start the sign-in again.",
+  "webviewOutdated": "Android WebView {version} is older than {minMajor}; colors or layout may look degraded until Android System WebView is updated."
 }

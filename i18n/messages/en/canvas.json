@@ -153,6 +153,7 @@
   },
   "endSession": "End session",
   "enterTitle": "Enter a title",
+  "componentStack": "Component Stack",
   "errorDescription": "Something went wrong while rendering the editor. You can retry, or copy the error details to report it.",
   "errorTitle": "Canvas crashed",
   "errors": "Errors",

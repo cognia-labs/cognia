@@ -224,6 +224,13 @@
     "aborted": "集成已取消。",
     "host_error": "主机未能完成集成，请刷新后重试。",
     "executor_stop_unproven": "某项检查的执行器尚未确认已停止。在检查时限过去之前，集成工作树会被保留。",
+    "unsupported_on_remote": "SSH 主机上的仓库不支持此操作。请直接在主机上完成，例如在它的终端里。",
+    "target_outside_workspace": "目标分支检出在此 SSH 工作区之外的文件夹中，因此未移动它。请在该文件夹内检出它，或改为集成到新分支。",
+    "sensitive_history": "智能体的提交改动了凭据文件，因此未捕获该变更。请先从这些提交中移除凭据。",
+    "ssh_workspace_unreachable": "SSH 主机没有响应。请检查连接后重试。",
+    "ssh_workspace_host_unverified": "无法验证 SSH 主机：它的主机密钥已变化、尚未固定，或要求输入一次性验证码。请先在终端中连接它。",
+    "lightweight_ssh_workspace_untrusted": "SSH 主机上的这个文件夹处于受限模式。请先信任它，Git 才能在其中写入。",
+    "ssh_workspace_git_failed": "SSH 主机上的 Git 操作失败。请检查主机上的仓库后重试。",
     "unknown": "集成已停止：{code}"
   }
 }

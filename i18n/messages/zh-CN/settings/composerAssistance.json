@@ -23,6 +23,15 @@
     "hint": "助手回复后推荐可发送的追问。",
     "label": "追问建议"
   },
+  "followUpPresentation": {
+    "label": "建议呈现形态",
+    "hint": "选择追问建议在输入框上方或内部的显示方式。",
+    "options": {
+      "list": "极轻纵向列表",
+      "ghost": "输入框内联幽灵预览",
+      "cards": "紧凑横排短卡"
+    }
+  },
   "ghostText": {
     "debounceLabel": "防抖(毫秒)",
     "hint": "打字时显示灰色 AI 续写，按 Tab 接受，按 Alt+\\ 让 Agent 生成一条。默认关闭。",
