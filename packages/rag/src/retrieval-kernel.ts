@@ -1,3 +1,12 @@
+/**
+ * Core hybrid retrieval kernel shared across memory, digital twin, workspace knowledge,
+ * and knowledge-base search.
+ *
+ * Combines lexical and vector candidate streams via reciprocal rank fusion, enforces
+ * content-trust guardrails, applies optional reranking, trims results to the caller's
+ * token budget, and records structured degrade reasons and trace telemetry.
+ */
+
 import { reciprocalRankFusion } from "./hybrid-search"
 import { sha256Hex, type RetrievalProfileV1 } from "./retrieval-profile"
 import { assessRetrievedContentTrust } from "./rag-guardrails"

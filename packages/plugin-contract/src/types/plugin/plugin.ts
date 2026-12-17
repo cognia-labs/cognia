@@ -5651,6 +5651,40 @@ export interface ChatInputEffortSlotContext {
   compact: boolean
 }
 
+/** `context` passed to `chat.input.deck` (single-row fused upper deck inside the composer card). */
+export interface ChatInputDeckSlotContext {
+  sessionId?: string
+  disabled: boolean
+  compact: boolean
+  /** Coarse boolean only (never raw per-keystroke text) to preserve typing render-isolation. */
+  hasDraft: boolean
+}
+
+/** `context` passed to `chat.input.draft.actions` (trailing inline draft icons beside enhance/save). */
+export interface ChatInputDraftActionsSlotContext {
+  sessionId?: string
+  disabled: boolean
+  compact: boolean
+  hasDraft: boolean
+}
+
+/** `context` passed to `chat.input.attach` (plugin entries inside the `+` attach menu / mobile sheet). */
+export interface ChatInputAttachSlotContext {
+  sessionId?: string
+  disabled: boolean
+  /** Closes the attach popover or mobile sheet after the plugin handles an action. */
+  closeMenu: () => void
+  /** Appends text/mentions into the composer draft when supported by the host. */
+  insertText?: (text: string) => void
+}
+
+/** `context` passed to `chat.input.activity` (compact runtime indicators inside the live run strip). */
+export interface ChatInputActivitySlotContext {
+  sessionId?: string
+  status: "idle" | "streaming" | "awaiting_approval" | "error"
+  toolCount: number
+}
+
 /**
  * `context` the issue slots (`issue.card.badges`, `issue.detail.panel`) pass.
  * Ids and labels only: read anything more through `ctx.issues`.

@@ -1,7 +1,7 @@
 // Cross-host thread handoff ticket (ADR-0103).
 //
 // NAMING: `HandoffEnvelope` in this same package means something else entirely
-// — parent→child DELEGATION within one run (ADR-0090 Phase 7). This module is
+// — parent→child DELEGATION within one run (ADR-0090). This module is
 // about moving one CONVERSATION from one host to another. The types here are
 // always `ThreadHandoff*`, never bare `Handoff*`, so the two never blur at an
 // import site.

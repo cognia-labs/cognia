@@ -103,15 +103,38 @@ function isAsyncPromptUnsupported(error: unknown): boolean {
   return /\b(?:async\s+not\s+supported|not\s+implemented|method\s+not\s+allowed)\b/i.test(message)
 }
 
+function formatOpenCodeError(error: unknown, fallback = "Unknown error"): string {
+  if (error instanceof Error) return error.message || error.name || fallback
+  if (typeof error === "string") return error || fallback
+  if (error && typeof error === "object") {
+    const record = error as Record<string, unknown>
+    const data = record.data
+    if (
+      data &&
+      typeof data === "object" &&
+      typeof (data as { message?: unknown }).message === "string"
+    ) {
+      return (data as { message: string }).message || fallback
+    }
+    if (typeof record.message === "string" && record.message) return record.message
+    if (typeof record.name === "string" && record.name) return record.name
+    try {
+      return JSON.stringify(error) || fallback
+    } catch {
+      return String(error)
+    }
+  }
+  return fallback
+}
+
 function unwrap<T>(result: { data?: T; error?: unknown; response?: { status?: number } }): T {
   if (result.error !== undefined) {
     const errorRecord =
       result.error && typeof result.error === "object"
         ? (result.error as Record<string, unknown>)
         : undefined
-    const errMsg =
-      typeof errorRecord?.message === "string" ? errorRecord.message : JSON.stringify(result.error)
-    throw Object.assign(new Error(`OpenCode SDK error: ${errMsg}`), {
+    const errMsg = formatOpenCodeError(result.error)
+    throw Object.assign(new Error(`OpenCode SDK error: ${errMsg}`, { cause: result.error }), {
       status: result.response?.status,
       code: errorRecord?.code ?? errorRecord?._tag,
     })
@@ -2680,16 +2703,11 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
         const { sessionID, error } = event.properties
         if (sessionID && sessionID !== sessionId) break
 
-        const errorMessage = error
-          ? "message" in error.data
-            ? (error.data as { message: string }).message
-            : JSON.stringify(error)
-          : "Unknown error"
         events.push({
           type: "error",
           sessionId,
           timestamp: now,
-          error: errorMessage,
+          error: formatOpenCodeError(error),
           recoverable: true,
         })
         break

@@ -109,8 +109,13 @@ export async function startCrushNodeBridge(): Promise<void> {
         }
       }
       await send({ type: "end", requestId: id })
-    } catch {
-      await send({ type: "error", requestId: id }).catch(() => {})
+    } catch (err) {
+      await send({
+        type: "error",
+        requestId: id,
+        code: "request_failed",
+        error: err instanceof Error ? err.message : String(err),
+      }).catch(() => {})
     } finally {
       requests.delete(id)
     }
@@ -156,13 +161,18 @@ export async function startCrushNodeBridge(): Promise<void> {
     child.stdout?.on("data", () => {})
     child.stderr?.on("data", () => {})
     let childFailure: Error | undefined
-    child.once("error", () => {
-      childFailure = new Error("Crush child failed to start")
+    child.once("error", (err) => {
+      childFailure = new Error(`Crush child failed to start: ${err.message}`, { cause: err })
     })
-    child.once("exit", () => {
+    child.once("exit", (code, signal) => {
       if (!closing) {
-        childFailure = new Error("Crush child exited")
-        void send({ type: "error" }).catch(() => {})
+        const detail = `Crush child exited (${signal ?? code ?? "unknown"})`
+        childFailure ??= new Error(detail)
+        void send({
+          type: "error",
+          code: "child_exited",
+          error: detail,
+        }).catch(() => {})
         void close()
       }
     })
@@ -205,8 +215,12 @@ export async function startCrushNodeBridge(): Promise<void> {
       const line = buffer.slice(0, index)
       buffer = buffer.slice(index + 1)
       if (line)
-        void receive(line).catch(async () => {
-          await send({ type: "error" }).catch(() => {})
+        void receive(line).catch(async (err) => {
+          await send({
+            type: "error",
+            code: "bridge_protocol_error",
+            error: err instanceof Error ? err.message : String(err),
+          }).catch(() => {})
           await close()
           process.exitCode = 1
         })

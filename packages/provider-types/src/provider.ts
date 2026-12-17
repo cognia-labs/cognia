@@ -389,7 +389,7 @@ export interface UserProviderSettings {
   baseURL?: string
   /**
    * Extra static headers stamped on every request to this provider
-   * (ADR-0090 Phase 1). Validated at write time by the shared transport
+   * (ADR-0090). Validated at write time by the shared transport
    * header policy (`transport-header-policy.ts`) — auth/hop-by-hop/internal
    * header names are rejected before they reach the store. Projected into
    * the derived TransportProfile's `staticHeaders`.

@@ -1,6 +1,6 @@
 /**
  * Legacy provider settings → Provider Profile Store derivation
- * (ADR-0090 Phase 1).
+ * (ADR-0090).
  *
  * Pure, deterministic and idempotent: the same inputs always derive the same
  * documents (stable ids, sorted output), so the settings dual-write hook can

@@ -155,6 +155,42 @@
       "formFactor": "row"
     },
     {
+      "id": "chat.input.deck",
+      "kind": "ui-slot",
+      "stability": "stable",
+      "status": "implemented",
+      "introducedIn": "0.1.0",
+      "permission": "extension:ui",
+      "formFactor": "block"
+    },
+    {
+      "id": "chat.input.draft.actions",
+      "kind": "ui-slot",
+      "stability": "stable",
+      "status": "implemented",
+      "introducedIn": "0.1.0",
+      "permission": "extension:ui",
+      "formFactor": "row"
+    },
+    {
+      "id": "chat.input.attach",
+      "kind": "ui-slot",
+      "stability": "stable",
+      "status": "implemented",
+      "introducedIn": "0.1.0",
+      "permission": "extension:ui",
+      "formFactor": "block"
+    },
+    {
+      "id": "chat.input.activity",
+      "kind": "ui-slot",
+      "stability": "stable",
+      "status": "implemented",
+      "introducedIn": "0.1.0",
+      "permission": "extension:ui",
+      "formFactor": "row"
+    },
+    {
       "id": "chat.message.before",
       "kind": "ui-slot",
       "stability": "stable",

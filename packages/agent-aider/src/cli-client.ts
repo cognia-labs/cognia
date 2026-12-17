@@ -1,3 +1,10 @@
+/**
+ * Protocol adapter driving the Aider CLI as an external coding agent.
+ *
+ * Manages persisted Aider session records, CLI argument and model environment
+ * validation, outbound prompt gating, turn process streaming, and cancellation.
+ */
+
 import type {
   AcpPermissionMode,
   AcpPermissionResponse,
@@ -93,7 +100,7 @@ export interface AiderCliClientDeps {
  * Aider owns editing and model calls; Cognia owns process lifetime and history
  * identity. CLI output stays text: it is never fabricated into tool approvals.
  * Every process and file goes through the host's ports, so the same adapter
- * runs in the desktop renderer, the CLI and the headless brain.
+ * runs in the desktop renderer, the CLI and the headless Node backend.
  */
 export class AiderCliClientAdapter extends BaseProtocolAdapter {
   readonly protocol = AIDER_CLI_PROTOCOL

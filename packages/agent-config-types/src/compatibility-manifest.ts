@@ -1,12 +1,14 @@
-// Compatibility manifests (ADR-0090 Phase 5).
-//
-// A manifest is the SIGNED output of one full conformance-suite run against
-// one exact execution path. It is the ONLY artifact `auto` may accept as
-// evidence (plan §3.3): connectivity probes and experimental opt-ins are
-// different types on purpose — they cannot be converted into a manifest.
-//
-// Storage authority is the bundle directory (desktop + headless share the
-// layout); Dexie only ever holds a rebuildable projection.
+/**
+ * Signed compatibility manifests for certified agent execution paths (ADR-0090).
+ *
+ * A compatibility manifest is the signed output of a full conformance-suite run
+ * against one exact execution path. Automatic routing accepts only signed
+ * manifests as compatibility evidence; connectivity probes and experimental
+ * opt-ins are distinct types and cannot be promoted into a manifest.
+ *
+ * The on-disk bundle directory (shared by desktop and headless hosts) is the
+ * authoritative store; Dexie holds only a rebuildable read cache.
+ */
 
 import type { AgentCapabilityId } from "./agent-execution"
 import { isAgentCapabilityId } from "./agent-execution"

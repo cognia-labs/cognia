@@ -1,3 +1,8 @@
+/**
+ * Browser capability detection for the Transformers.js runtime.
+ * Checks Web Worker and WebGPU availability without spawning a worker or loading ONNX.
+ */
+
 import type { TransformersCapabilities } from "./types"
 
 /** Detects browser primitives only; it never creates a Worker or imports Transformers.js. */

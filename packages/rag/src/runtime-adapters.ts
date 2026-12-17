@@ -1,3 +1,8 @@
+/**
+ * Host runtime adapter types, storage-backend readiness types, and default model context
+ * window limits used by `@cognia/rag` without coupling the package to a specific host or network layer.
+ */
+
 export type StorageBackendId =
   | "web-dexie"
   | "vector-native"

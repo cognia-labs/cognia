@@ -1,8 +1,15 @@
-/** Browser-only Transformers.js runtime contracts. This module has no runtime imports. */
+/**
+ * Browser-only Transformers.js runtime contracts.
+ * Defines task identifiers, request/result types, and worker message protocols without runtime imports.
+ */
 
+/** Execution backend used by Transformers.js inside the browser worker. */
 export type TransformersDevice = "wasm" | "webgpu"
+
+/** Model weight quantization precision passed to Transformers.js. */
 export type TransformersDtype = "fp32" | "fp16" | "q8" | "q4"
 
+/** Supported Hugging Face pipeline task identifiers. */
 export type TransformersTask =
   | "automatic-speech-recognition"
   | "depth-estimation"
@@ -23,6 +30,7 @@ export type TransformersTask =
   | "translation"
   | "zero-shot-classification"
 
+/** Machine-readable error codes emitted by the worker and manager. */
 export type TransformersErrorCode =
   | "runtime_unavailable"
   | "worker_unavailable"
@@ -34,11 +42,13 @@ export type TransformersErrorCode =
   | "out_of_memory"
   | (string & {})
 
+/** Controls LRU pipeline retention inside the background worker. */
 export interface TransformersCachePolicy {
   enabled?: boolean
   maxCachedModels?: number
 }
 
+/** Common execution options shared by model loading, inference, and embedding calls. */
 export interface TransformersRequestOptions {
   signal?: AbortSignal
   device?: TransformersDevice
@@ -48,6 +58,7 @@ export interface TransformersRequestOptions {
   onProgress?: (progress: TransformersModelProgress) => void
 }
 
+/** Task-specific decoding and classification options for generic pipeline inference. */
 export interface TransformersInferenceOptions extends TransformersRequestOptions {
   topK?: number
   temperature?: number
@@ -59,12 +70,14 @@ export interface TransformersInferenceOptions extends TransformersRequestOptions
   hypothesisTemplate?: string
 }
 
+/** Options for sentence and batch embedding extraction. */
 export interface TransformersEmbeddingOptions extends TransformersRequestOptions {
   pooling?: "mean" | "cls" | "max"
   normalize?: boolean
   batchSize?: number
 }
 
+/** Single-text embedding vector and timing metadata. */
 export interface TransformersEmbeddingResult {
   embedding: number[]
   modelId: string
@@ -72,6 +85,7 @@ export interface TransformersEmbeddingResult {
   duration: number
 }
 
+/** Batch embedding vectors and aggregate timing metadata. */
 export interface TransformersBatchEmbeddingResult {
   embeddings: number[][]
   modelId: string
@@ -79,6 +93,7 @@ export interface TransformersBatchEmbeddingResult {
   duration: number
 }
 
+/** Generic pipeline inference output and timing metadata. */
 export interface TransformersInferenceResult<T = unknown> {
   task: TransformersTask
   modelId: string
@@ -86,6 +101,7 @@ export interface TransformersInferenceResult<T = unknown> {
   duration: number
 }
 
+/** Metadata for a model pipeline currently cached in the worker. */
 export interface TransformersLoadedModel {
   task: TransformersTask
   modelId: string
@@ -95,11 +111,13 @@ export interface TransformersLoadedModel {
   lastUsedAt: number
 }
 
+/** Snapshot of worker liveness and cached model pipelines. */
 export interface TransformersRuntimeStatus {
   workerAlive: boolean
   models: TransformersLoadedModel[]
 }
 
+/** Browser feature detection result for Web Worker, WebGPU, and WASM support. */
 export interface TransformersCapabilities {
   available: boolean
   worker: boolean
@@ -108,6 +126,7 @@ export interface TransformersCapabilities {
   recommendedDevice: TransformersDevice
 }
 
+/** Normalized model download and initialization progress update. */
 export interface TransformersModelProgress {
   task?: TransformersTask
   modelId: string
@@ -126,6 +145,7 @@ interface WorkerRuntimeConfig {
   cache: Required<TransformersCachePolicy>
 }
 
+/** Worker request message for batch text embedding extraction. */
 export interface TransformersWorkerEmbedRequest {
   id: string
   type: "embed"
@@ -136,12 +156,14 @@ export interface TransformersWorkerEmbedRequest {
   }
 }
 
+/** Worker request message to preload and cache a model pipeline. */
 export interface TransformersWorkerLoadRequest {
   id: string
   type: "load"
   payload: WorkerRuntimeConfig
 }
 
+/** Worker request message to run task inference on a model pipeline. */
 export interface TransformersWorkerInferRequest {
   id: string
   type: "infer"
@@ -151,18 +173,21 @@ export interface TransformersWorkerInferRequest {
   }
 }
 
+/** Worker request message to dispose one or all cached pipelines. */
 export interface TransformersWorkerDisposeRequest {
   id: string
   type: "dispose"
   payload: { task?: TransformersTask; modelId?: string }
 }
 
+/** Worker request message to query currently loaded model pipelines. */
 export interface TransformersWorkerStatusRequest {
   id: string
   type: "status"
   payload: Record<string, never>
 }
 
+/** Union of all request messages accepted by the Transformers.js worker. */
 export type TransformersWorkerRequest =
   | TransformersWorkerEmbedRequest
   | TransformersWorkerLoadRequest
@@ -170,6 +195,7 @@ export type TransformersWorkerRequest =
   | TransformersWorkerDisposeRequest
   | TransformersWorkerStatusRequest
 
+/** Union of all response and progress messages posted by the Transformers.js worker. */
 export type TransformersWorkerResponse =
   | { id: string; type: "progress"; progress: TransformersModelProgress }
   | { id: string; type: "embedding-result"; embeddings: number[][]; duration: number }

@@ -1,3 +1,8 @@
+/**
+ * Gateway runtime profile and subagent model-binding helpers for OpenCode.
+ * Translates Cognia model bindings and provider credentials into OpenCode launch configuration.
+ */
+
 import type { ExternalAgentConfig } from "@cognia/agent-contracts/external-agent"
 import type {
   GatewayRuntimeProfile,
@@ -302,6 +307,7 @@ const OPENCODE_V1_SLOTS: readonly AgentModelSlotDescriptor[] = [
 const OPENCODE_V2_SLOTS: readonly AgentModelSlotDescriptor[] = [
   { id: "subagent.default", kind: "child-default", evidence: OPENCODE_EVIDENCE },
 ]
+/** Gateway runtime profile declaring how Cognia binds models and credentials for OpenCode launches. */
 export const opencodeGatewayProfile: GatewayRuntimeProfile = {
   runtime: "opencode",
   traits: { ingress: "openai-chat", continuity: "native-resume" },

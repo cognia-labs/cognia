@@ -1,4 +1,7 @@
-/** Pure identity/capability contribution; no runtime or Node bridge imports. */
+/**
+ * Static integration manifest and capability matrix for the Continue CLI (`cn`).
+ * Pure metadata contribution with no runtime or Node process bridge imports.
+ */
 import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
@@ -8,7 +11,10 @@ import type { AgentExecutionSemantics } from "@cognia/agent-contracts/semantics"
 import { EXTERNAL_AGENT_CAPABILITY_IDS } from "@cognia/agent-contracts/external-agent-capability"
 import type { ExternalAgentCapabilityMatrix } from "@cognia/agent-contracts/external-agent-capability"
 
+/** Protocol identifier for the Continue headless JSON CLI transport. */
 export const CONTINUE_PROTOCOL = "continue-cli"
+
+/** Execution, history-replay resume, and permission semantics for Continue CLI sessions. */
 export const CONTINUE_EXECUTION_SEMANTICS: AgentExecutionSemantics = {
   cancel: { scope: "turn", reconnectsAfterCancel: false },
   resume: "history-replay",
@@ -17,6 +23,7 @@ export const CONTINUE_EXECUTION_SEMANTICS: AgentExecutionSemantics = {
   processModel: "per-turn",
   usageReport: "none",
 }
+/** Ecosystem, launch-matching, and runtime registration manifest for Continue CLI. */
 export const continueDevManifest: AgentIntegrationManifest = {
   ecosystem: {
     id: "continue-dev",
@@ -68,6 +75,7 @@ const supported = new Set([
   "session.store",
   "session.manage",
 ])
+/** Declared protocol capability matrix advertised by the Continue CLI adapter. */
 export const CONTINUE_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     [CONTINUE_PROTOCOL]: {

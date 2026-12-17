@@ -39,6 +39,7 @@ interface PendingRequest {
   dispose: () => void
 }
 
+/** Structured error thrown by `TransformersManager` with a machine-readable error code. */
 export class TransformersManagerError extends Error {
   readonly code: TransformersErrorCode
   readonly cause?: unknown
@@ -51,16 +52,22 @@ export class TransformersManagerError extends Error {
   }
 }
 
+/**
+ * Manages a lazily created Web Worker for local Transformers.js inference and embeddings.
+ * Handles request correlation, progress callbacks, timeouts, aborts, and idle worker teardown.
+ */
 export class TransformersManager {
   private worker: Worker | null = null
   private pending = new Map<string, PendingRequest>()
   private requestCounter = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
 
+  /** Returns whether the backing Web Worker is currently running. */
   get isWorkerAlive(): boolean {
     return this.worker !== null
   }
 
+  /** Preloads a model pipeline for the given task in the background worker. */
   async loadModel(
     task: TransformersTask,
     modelId: string,
@@ -75,6 +82,7 @@ export class TransformersManager {
     return response.model
   }
 
+  /** Runs task inference on the specified model and returns transferable output. */
   async infer<T = unknown>(
     task: TransformersTask,
     modelId: string,
@@ -104,6 +112,7 @@ export class TransformersManager {
     return response as TransformersInferenceResult<T>
   }
 
+  /** Computes a single embedding vector for one input string. */
   async generateEmbedding(
     text: string,
     modelId: string,
@@ -120,6 +129,7 @@ export class TransformersManager {
     return { embedding, modelId, dimension: embedding.length, duration: result.duration }
   }
 
+  /** Computes embedding vectors for a list of strings in configurable batches. */
   async generateEmbeddings(
     texts: string[],
     modelId: string,
@@ -161,6 +171,7 @@ export class TransformersManager {
     return { embeddings, modelId, dimension: embeddings[0]?.length ?? 0, duration }
   }
 
+  /** Queries the worker for its liveness and list of currently cached models. */
   async getStatus(): Promise<TransformersRuntimeStatus> {
     if (!this.worker) return { workerAlive: false, models: [] }
     const response = await this.send({ type: "status", payload: {} })
@@ -168,12 +179,14 @@ export class TransformersManager {
     return { workerAlive: true, models: response.models }
   }
 
+  /** Disposes a specific cached model pipeline inside the worker. */
   async disposeModel(task: TransformersTask, modelId: string): Promise<void> {
     if (!this.worker) return
     const response = await this.send({ type: "dispose", payload: { task, modelId } })
     if (response.type !== "disposed") throw unexpectedResponse("disposed", response.type)
   }
 
+  /** Disposes all cached pipelines and terminates the background worker. */
   async dispose(): Promise<void> {
     if (!this.worker) return
     const response = await this.send({ type: "dispose", payload: {} })
@@ -346,6 +359,7 @@ function getDefaultDevice(): TransformersDevice {
 
 let instance: TransformersManager | null = null
 
+/** Returns the process-wide singleton `TransformersManager` instance. */
 export function getTransformersManager(): TransformersManager {
   instance ??= new TransformersManager()
   return instance

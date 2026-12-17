@@ -1,4 +1,4 @@
-import { generateEmbedding, type EmbeddingConfig } from "@cognia/provider-embedding/embedding"
+import type { EmbeddingConfig } from "@cognia/provider-embedding/embedding"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 
 export type MemoryEmbedder = (text: string) => Promise<number[]>
@@ -18,6 +18,7 @@ export function createProviderEmbeddingAdapter(config: EmbeddingConfig): MemoryE
   return async (text) => {
     const safeText = redactText(text).redacted
     if (!hasNoLeakingPii(safeText)) throw new MemoryEmbeddingPiiError()
+    const { generateEmbedding } = await import("@cognia/provider-embedding/embedding")
     const result = await generateEmbedding(safeText, config)
     return result.embedding
   }

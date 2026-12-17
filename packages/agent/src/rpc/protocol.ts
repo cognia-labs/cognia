@@ -1,3 +1,11 @@
+/**
+ * JSON-RPC 2.0 wire types, error codes, method registry, and Valibot schemas
+ * for the Cognia agent runtime protocol.
+ *
+ * Defines request, notification, and response contracts across session, model,
+ * auth, worker handoff, and runtime control RPC methods.
+ */
+
 import * as v from "valibot"
 
 import { isHandoffEnvelope, type HandoffEnvelope } from "../handoff-envelope"

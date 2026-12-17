@@ -1,3 +1,11 @@
+/**
+ * Provider configuration completeness and runtime eligibility evaluation.
+ *
+ * Computes readiness states, setup checklists, verification fingerprints, and
+ * guard results for both built-in and custom model providers based on
+ * credentials, base URLs, and connectivity checks.
+ */
+
 import {
   getAllProviders,
   isLocalProviderName,
@@ -21,11 +29,14 @@ function resolveEffectiveBaseURL(providerId: string, settings?: SettingsLike): s
         getAllProviders()[providerId]?.defaultBaseURL)
 }
 
+/** Lifecycle readiness state of a configured model provider. */
 export type ProviderReadinessState = "unconfigured" | "configured" | "verified"
 
+/** Machine-readable reason code explaining why a provider guard failed. */
 export type ProviderGuardCode =
   "provider_disabled" | "missing_credential" | "missing_base_url" | "invalid_base_url"
 
+/** Recommended next setup step to make a provider usable. */
 export type ProviderNextAction =
   | "enable_provider"
   | "add_api_key"
@@ -33,6 +44,7 @@ export type ProviderNextAction =
   | "select_default_model"
   | "verify_connection"
 
+/** Outcome of checking whether a provider can perform a specific action. */
 export interface ProviderGuardResult {
   allowed: boolean
   reason?: string
@@ -40,6 +52,7 @@ export interface ProviderGuardResult {
   nextAction?: ProviderNextAction
 }
 
+/** Static credential, endpoint, and locality requirements for a provider. */
 export interface ProviderRequirements {
   providerId: string
   requiresCredential: boolean
@@ -65,6 +78,7 @@ export interface ProviderSetupChecklist {
   nextAction?: ProviderNextAction
 }
 
+/** Aggregated readiness, checklist, and action eligibility for a built-in provider. */
 export interface BuiltInProviderCompleteness {
   readiness: ProviderReadinessState
   verificationStatus: ProviderVerificationStatus
@@ -213,6 +227,7 @@ function getCredentialAtIndex(
   return apiKeys.find((key) => hasText(key))
 }
 
+/** Return the first non-empty API key or credential header value from provider settings. */
 export function getActiveCredential(settings?: SettingsLike): string {
   if (!settings) return ""
   if (hasText(settings.apiKey)) return settings.apiKey!.trim()
@@ -220,6 +235,7 @@ export function getActiveCredential(settings?: SettingsLike): string {
   return keyFromPool?.trim() || ""
 }
 
+/** Return true when provider settings include at least one usable credential. */
 export function hasAnyCredential(settings?: SettingsLike): boolean {
   if (!settings) return false
   if (hasText(settings.apiKey)) return true
@@ -227,6 +243,7 @@ export function hasAnyCredential(settings?: SettingsLike): boolean {
   return settings.apiKeys.some((key) => hasText(key))
 }
 
+/** Return true when `value` parses as a valid HTTP or HTTPS URL. */
 export function isValidHttpUrl(value?: string): boolean {
   if (!hasText(value)) return false
   try {
@@ -263,6 +280,7 @@ function sortedHeaders(settings?: SettingsLike): [string, string][] {
   return Object.entries(settings?.customHeaders ?? {}).sort(([a], [b]) => a.localeCompare(b))
 }
 
+/** Build a stable fingerprint of provider settings used to invalidate cached verification results. */
 export function buildProviderVerificationFingerprint(settings?: SettingsLike): string {
   const bedrock = settings?.bedrock
   const credentialMaterial = JSON.stringify({
@@ -346,6 +364,7 @@ export type LatestConnectivityResult =
   | null
   | undefined
 
+/** Return credential, base URL, and locality requirements for `providerId`. */
 export function getProviderRequirements(providerId: string): ProviderRequirements {
   const catalogEntry = getBuiltInProviderCatalogEntry(providerId)
   const adapter = resolveBuiltInProviderAdapter(providerId)
@@ -505,6 +524,7 @@ function createSetupChecklist(params: {
   }
 }
 
+/** Evaluate readiness, setup checklist, and action eligibility for a built-in provider. */
 export function evaluateBuiltInProviderCompleteness(
   providerId: string,
   settings?: Partial<UserProviderSettings>,
@@ -572,6 +592,7 @@ export function customProviderAllowsKeyless(
   return isPrivateOrLinkLocalHostname(new URL(provider!.baseURL!.trim()).hostname)
 }
 
+/** Evaluate readiness, setup checklist, and action eligibility for a custom provider. */
 export function evaluateCustomProviderCompleteness(
   provider: Partial<CustomProviderSettings> | undefined,
   latestTestResult?: LatestConnectivityResult
@@ -641,6 +662,7 @@ export function evaluateCustomProviderCompleteness(
   }
 }
 
+/** Check whether a provider is eligible to serve live runtime requests. */
 export function evaluateRuntimeEligibility(
   providerId: string,
   settings?: SettingsLike

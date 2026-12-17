@@ -1,3 +1,7 @@
+jest.mock("ai", () => {
+  throw new Error("The retrieval kernel must load without the generation SDK")
+})
+
 import * as rag from "./index"
 
 describe("rag package barrel", () => {

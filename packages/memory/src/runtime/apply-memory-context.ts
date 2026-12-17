@@ -56,7 +56,7 @@ export interface ApplyMemoryContextInput {
   proceduralMaxTokens?: number
   /**
    * Query embedding already computed for this turn (e.g. for twin RAG). Passed
-   * through to the retriever's vector leg so the same query isn't re-embedded.
+   * through to the retriever's vector search path so the same query isn't re-embedded.
    */
   precomputedQueryEmbedding?: number[]
   /** Heuristic synonym expansion of the memory BM25 keyword leg. Off by default. */

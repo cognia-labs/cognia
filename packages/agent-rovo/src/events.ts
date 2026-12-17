@@ -1,4 +1,9 @@
-/** Native SSE contract from atlassian/atlascode's responseParser.ts. */
+/**
+ * Server-Sent Events (SSE) parser and wire event decoder for the Rovo Dev HTTP service.
+ * Normalizes part wrappers and snake_case event names into typed `RovoWireEvent` records.
+ */
+
+/** Normalized event decoded from the Rovo Dev `/v3/stream_chat` SSE stream. */
 export interface RovoWireEvent {
   kind: string
   data: Record<string, unknown>
@@ -26,6 +31,7 @@ const KINDS = new Set([
   "ui_changes_detected",
 ])
 
+/** Validates and normalizes a raw Rovo SSE event name and JSON payload. */
 export function decodeRovoEvent(kind: string, value: unknown): RovoWireEvent {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Malformed Rovo event payload")
@@ -44,7 +50,10 @@ export function decodeRovoEvent(kind: string, value: unknown): RovoWireEvent {
   return { kind, data }
 }
 
-/** Preserves event: names (including payload-free close), with bounded framing. */
+/**
+ * Reads an HTTP SSE response body into decoded `RovoWireEvent` items.
+ * Preserves event names (including payload-free `close` frames) and enforces a 2 MiB frame limit.
+ */
 export async function* readRovoStream(
   body: ReadableStream<Uint8Array>
 ): AsyncIterable<RovoWireEvent> {

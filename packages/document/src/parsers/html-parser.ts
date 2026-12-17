@@ -333,41 +333,69 @@ export function extractHTMLEmbeddableContent(result: HTMLParseResult): string {
   return parts.join("\n\n")
 }
 
+const SAFE_MARKDOWN_SCHEMES = new Set(["http:", "https:", "mailto:"])
+
+function sanitizeMarkdownUrl(raw: string): string {
+  // Strip ASCII control characters / tabs / newlines that browsers ignore
+  // during WHATWG URL scheme parsing (e.g. `java\tscript:alert(1)`).
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, "").trim()
+  if (!cleaned) return ""
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(cleaned)
+  if (schemeMatch) {
+    if (!SAFE_MARKDOWN_SCHEMES.has(`${schemeMatch[1].toLowerCase()}:`)) {
+      return ""
+    }
+  } else if (/^[\\/]{2}/.test(cleaned)) {
+    return ""
+  }
+  return cleaned.replace(/\s/g, "%20").replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"))
+}
+
 /**
  * Convert HTML to Markdown-like text
  */
 export async function htmlToMarkdown(content: string): Promise<string> {
   const cheerio = await import("cheerio")
   const $ = cheerio.load(content)
+  const replaceWithText = (el: Parameters<typeof $>[0], text: string) => {
+    $(el).replaceWith($("<span></span>").text(text))
+  }
 
   // Remove unwanted elements
   $("script, style, noscript, nav, footer, header").remove()
+
+  // Fenced code blocks BEFORE inline <code> so `<pre><code>...</code></pre>`
+  // does not get double-wrapped with inline backticks and preserves raw `<T>`.
+  $("pre").each((_, el) => {
+    const text = $(el).text().replace(/\s+$/, "")
+    $(el).replaceWith($("<div></div>").text(`\n\`\`\`\n${text}\n\`\`\`\n`))
+  })
 
   // Inline elements FIRST — otherwise flattening a block via `.text()` strips
   // the inner anchors/emphasis before their own pass runs (the historical bug:
   // links inside <p> were lost). Innermost → outermost: code, strong, em, a.
   $("code").each((_, el) => {
     const text = $(el).text().trim()
-    $(el).replaceWith(`\`${text}\``)
+    replaceWithText(el, `\`${text}\``)
   })
   $("strong, b").each((_, el) => {
     const text = $(el).text().trim()
-    if (text) $(el).replaceWith(`**${text}**`)
+    if (text) replaceWithText(el, `**${text}**`)
   })
   $("em, i").each((_, el) => {
     const text = $(el).text().trim()
-    if (text) $(el).replaceWith(`*${text}*`)
+    if (text) replaceWithText(el, `*${text}*`)
   })
   $("a").each((_, el) => {
     const text = $(el).text().trim()
-    const href = $(el).attr("href") || ""
-    $(el).replaceWith(href && text ? `[${text}](${href})` : text)
+    const href = sanitizeMarkdownUrl($(el).attr("href") || "")
+    replaceWithText(el, href && text ? `[${text}](${href})` : text)
   })
   // Images — WeChat/article bodies lazy-load via data-src.
   $("img").each((_, el) => {
     const alt = $(el).attr("alt")?.trim() || ""
-    const src = $(el).attr("src") || $(el).attr("data-src") || ""
-    $(el).replaceWith(src ? `![${alt}](${src})` : "")
+    const src = sanitizeMarkdownUrl($(el).attr("src") || $(el).attr("data-src") || "")
+    replaceWithText(el, src ? `![${alt}](${src})` : "")
   })
   // Tables as GFM pipe tables. Their cells used to run together into one line
   // of text, and a merged cell shifted every value after it a column left.
@@ -379,22 +407,18 @@ export async function htmlToMarkdown(content: string): Promise<string> {
   }
   // Line breaks.
   $("br").each((_, el) => {
-    $(el).replaceWith("\n")
+    replaceWithText(el, "\n")
   })
 
   // Block elements.
   $("h1, h2, h3, h4, h5, h6").each((_, el) => {
     const level = parseInt((el as CheerioElement).tagName.charAt(1), 10)
     const text = $(el).text().trim()
-    $(el).replaceWith(`\n${"#".repeat(level)} ${text}\n`)
+    replaceWithText(el, `\n${"#".repeat(level)} ${text}\n`)
   })
   $("blockquote").each((_, el) => {
     const text = $(el).text().trim()
-    if (text) $(el).replaceWith(`\n> ${text.split("\n").join("\n> ")}\n`)
-  })
-  $("pre").each((_, el) => {
-    const text = $(el).text().replace(/\s+$/, "")
-    $(el).replaceWith(`\n\`\`\`\n${text}\n\`\`\`\n`)
+    if (text) replaceWithText(el, `\n> ${text.split("\n").join("\n> ")}\n`)
   })
   $("ul, ol").each((_, el) => {
     const isOrdered = (el as CheerioElement).tagName === "ol"
@@ -403,12 +427,12 @@ export async function htmlToMarkdown(content: string): Promise<string> {
       .each((i, li) => {
         const text = $(li).text().trim()
         const prefix = isOrdered ? `${i + 1}.` : "-"
-        $(li).replaceWith(`${prefix} ${text}\n`)
+        replaceWithText(li, `${prefix} ${text}\n`)
       })
   })
   $("p").each((_, el) => {
     const text = $(el).text().trim()
-    $(el).replaceWith(`\n${text}\n`)
+    replaceWithText(el, `\n${text}\n`)
   })
 
   // Get final text

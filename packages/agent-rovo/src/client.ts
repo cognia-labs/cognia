@@ -1,3 +1,8 @@
+/**
+ * Native HTTP and SSE protocol adapter for Atlassian Rovo Dev (`acli rovodev serve`).
+ * Manages per-session loopback services, turn streaming, cancellation, and interactive tool approvals.
+ */
+
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import type {
   AgentApprovalPolicy,
@@ -20,16 +25,19 @@ import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import { readRovoStream } from "./events"
 import { ROVO_EXECUTION_SEMANTICS, ROVO_PROTOCOL } from "./manifest"
 
+/** Handle to a running loopback Rovo Dev HTTP service owned by a session. */
 export interface RovoDevOwnedService {
   endpoint: string
   headers?: Record<string, string>
   close(): Promise<void>
 }
+/** Factory that starts a session-scoped Rovo Dev HTTP service for a workspace directory. */
 export type RovoDevServiceLauncher = (
   config: ExternalAgentConfig,
   cwd: string,
   signal?: AbortSignal
 ) => Promise<RovoDevOwnedService>
+/** Host dependencies injected into `RovoDevAdapter` for networking, PII gating, and approvals. */
 export interface RovoDevClientDeps {
   fetch: AgentFetch
   outboundGate: AgentOutboundGate
@@ -47,7 +55,7 @@ interface NativeSession {
   cancelled: boolean
 }
 
-/** First-party native HTTP/SSE protocol, not ACP or rendered terminal scraping. */
+/** Protocol adapter communicating with Rovo Dev over its native loopback HTTP/SSE API. */
 export class RovoDevAdapter extends BaseProtocolAdapter {
   readonly protocol = ROVO_PROTOCOL
   readonly semantics = ROVO_EXECUTION_SEMANTICS

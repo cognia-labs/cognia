@@ -1,3 +1,8 @@
+/**
+ * SSE stream reader and snapshot-to-delta event decoder for the Crush v1 HTTP API.
+ * Diffs cumulative message part snapshots into incremental text, thinking, and tool events.
+ */
+
 import type { ExternalAgentEvent } from "@cognia/agent-contracts/external-agent"
 
 function record(value: unknown): Record<string, unknown> {
@@ -6,7 +11,10 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-/** Converts native snapshots into deltas; queued turns end only on their own run_id. */
+/**
+ * Stateful decoder that converts Crush message snapshots into incremental `ExternalAgentEvent` deltas.
+ * Filters out prior history messages and ends a turn only when its own `run_id` emits `run_complete`.
+ */
 export class CrushEventDecoder {
   ended = false
   private text = new Map<string, string>()
@@ -128,7 +136,10 @@ export class CrushEventDecoder {
   }
 }
 
-/** Bounded native SSE framing; an incomplete event cannot report success. */
+/**
+ * Reads a Crush SSE response body into raw JSON data strings with a 2 MiB frame limit.
+ * Throws if the stream terminates with a truncated or incomplete SSE frame.
+ */
 export async function* readCrushStream(body: ReadableStream<Uint8Array>): AsyncIterable<string> {
   const reader = body.getReader(),
     decoder = new TextDecoder()

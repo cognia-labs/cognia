@@ -25,6 +25,12 @@ export interface SemanticToolRoutingSettings {
   }
 }
 
+/** Local, keyless default shared by settings-driven preloading and routing. */
+export const DEFAULT_SEMANTIC_EMBEDDING = {
+  provider: "transformersjs",
+  model: "Xenova/all-MiniLM-L6-v2",
+} as const
+
 export const DEFAULT_SEMANTIC_TOOL_ROUTING: SemanticToolRoutingSettings = {
   enabled: false,
   activationToolCount: 24,

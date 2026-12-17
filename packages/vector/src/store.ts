@@ -6,8 +6,31 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { getVectorRuntimeAdapters, isTauri } from "./runtime-adapters"
 import type { EmbeddingModelConfig } from "./embedding"
-import { generateEmbedding, generateEmbeddings } from "./embedding"
 import { vectorCloudInvoke, type CloudProvider, type FilterOpWire, type FilterWire } from "./invoke"
+
+/**
+ * Read the on-disk size (bytes) of the native sqlite-vec store, including
+ * its WAL/SHM siblings. Returns 0 when not running inside Tauri or when the
+ * native store failed to initialise — never throws, since the storage
+ * breakdown panel is purely informational.
+ */
+export async function getNativeVectorStoreSize(): Promise<number> {
+  if (!isTauri()) return 0
+  try {
+    const { invoke } = await import("@tauri-apps/api/core")
+    return await invoke<number>("vector_get_store_size", {})
+  } catch {
+    return 0
+  }
+}
+
+// Opening or inspecting a store needs no embedder. Keep provider loading
+// behind operations that actually convert text to vectors.
+const generateEmbedding: typeof import("./embedding").generateEmbedding = async (...args) =>
+  (await import("./embedding")).generateEmbedding(...args)
+
+const generateEmbeddings: typeof import("./embedding").generateEmbeddings = async (...args) =>
+  (await import("./embedding")).generateEmbeddings(...args)
 
 export type VectorStoreProvider =
   "chroma" | "pinecone" | "qdrant" | "milvus" | "native" | "weaviate"

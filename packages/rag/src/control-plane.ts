@@ -1,8 +1,20 @@
+/**
+ * Pure control-plane state machines and AES-256-GCM envelope helpers for local retrieval.
+ *
+ * Defines:
+ * - Index generation lifecycle (`staging` -> `validating` -> `active` -> `retiring` / `failed`),
+ * - Background retrieval job leasing, heartbeats, retries, and validated status transitions,
+ * - Authenticated AES-256-GCM content envelopes bound to caller-supplied additional data (AAD),
+ * - Schema types for compaction checkpoints, lifecycle events, and persisted retrieval traces.
+ */
+
 import { sha256Hex } from "./retrieval-profile"
 import type { RetrievalDomain, RetrievalTraceV1 } from "./retrieval-kernel"
 
+/** Lifecycle status of an atomic retrieval index generation. */
 export type IndexGenerationStatus = "staging" | "validating" | "active" | "retiring" | "failed"
 
+/** Integrity check summary produced before a staged index generation may be activated. */
 export interface IndexGenerationValidation {
   count: number
   contentHash: string
@@ -11,6 +23,7 @@ export interface IndexGenerationValidation {
   failureCode?: string
 }
 
+/** Metadata record for one versioned retrieval index generation in a corpus. */
 export interface IndexGeneration {
   id: string
   corpusId: string
@@ -24,11 +37,13 @@ export interface IndexGeneration {
   validation?: IndexGenerationValidation
 }
 
+/** Input accepted by `createIndexGeneration` (defaults `status` to `"staging"`). */
 export interface CreateIndexGenerationInput extends Omit<IndexGeneration, "status" | "validation"> {
   status?: IndexGenerationStatus
   validation?: IndexGenerationValidation
 }
 
+/** Construct a new index generation record after checking required identity fields. */
 export function createIndexGeneration(input: CreateIndexGenerationInput): IndexGeneration {
   if (!input.id || !input.corpusId || !input.profileFingerprint) {
     throw new Error("Generation id, corpus id, and profile fingerprint are required")
@@ -36,6 +51,10 @@ export function createIndexGeneration(input: CreateIndexGenerationInput): IndexG
   return { ...input, status: input.status ?? "staging" }
 }
 
+/**
+ * Promote a validated generation to `"active"` and mark the previous active generation
+ * in the same corpus and domain as `"retiring"`.
+ */
 export function activateValidatedGeneration(
   next: IndexGeneration,
   previous: IndexGeneration | undefined,
@@ -121,6 +140,7 @@ const JOB_TRANSITIONS: Record<RetrievalJobStatus, ReadonlySet<RetrievalJobStatus
   cancelled: new Set(),
 }
 
+/** Thrown when a retrieval job attempts an illegal state-machine transition. */
 export class RetrievalJobTransitionError extends Error {
   constructor(from: RetrievalJobStatus, to: RetrievalJobStatus) {
     super(`Invalid retrieval job transition: ${from} -> ${to}`)
@@ -128,6 +148,7 @@ export class RetrievalJobTransitionError extends Error {
   }
 }
 
+/** Create a queued retrieval job record with validated identity and retry budget. */
 export function createRetrievalJob(input: CreateRetrievalJobInput): RetrievalJob {
   if (!input.id || !input.dedupeKey || !input.corpusId) {
     throw new Error("Job id, dedupe key, and corpus id are required")
@@ -138,12 +159,14 @@ export function createRetrievalJob(input: CreateRetrievalJobInput): RetrievalJob
   return { ...input, status: input.status ?? "queued", attempt: input.attempt ?? 0 }
 }
 
+/** Return true if a worker may claim this job now (queued, due for retry, or expired lease). */
 export function canClaimRetrievalJob(job: RetrievalJob, now: number): boolean {
   if (job.status === "queued") return true
   if (job.status === "retry_wait") return (job.nextAttemptAt ?? Number.POSITIVE_INFINITY) <= now
   return job.status === "running" && (job.leaseExpiresAt ?? Number.POSITIVE_INFINITY) <= now
 }
 
+/** Claim a claimable retrieval job for `workerId`, incrementing `attempt` and setting its lease expiry. */
 export function claimRetrievalJob(
   job: RetrievalJob,
   workerId: string,
@@ -171,6 +194,7 @@ export function claimRetrievalJob(
   }
 }
 
+/** Extend the active worker lease on a running retrieval job before it expires. */
 export function heartbeatRetrievalJob(
   job: RetrievalJob,
   workerId: string,
@@ -184,6 +208,7 @@ export function heartbeatRetrievalJob(
   return { ...job, heartbeatAt: now, leaseExpiresAt: now + leaseTtlMs }
 }
 
+/** Move a retrieval job to its next valid state, recording completion time and releasing any lease. */
 export function transitionRetrievalJob(
   job: RetrievalJob,
   status: RetrievalJobStatus,
@@ -209,6 +234,7 @@ export function transitionRetrievalJob(
   }
 }
 
+/** Serialized AES-256-GCM ciphertext envelope with key ID and SHA-256 hash of its AAD. */
 export interface EncryptedContentEnvelopeV1 {
   version: 1
   algorithm: "AES-256-GCM"
@@ -218,11 +244,13 @@ export interface EncryptedContentEnvelopeV1 {
   aadHash: string
 }
 
+/** Key and authenticated additional data (AAD) required to open an encrypted content envelope. */
 export interface ContentEnvelopeCryptoInput {
   key: CryptoKey
   additionalData: string
 }
 
+/** Encryption inputs for sealing an `EncryptedContentEnvelopeV1`. */
 export interface EncryptContentEnvelopeInput extends ContentEnvelopeCryptoInput {
   keyId: string
 }
@@ -254,6 +282,7 @@ function assertAes256Key(key: CryptoKey): void {
   }
 }
 
+/** Encrypt UTF-8 plaintext with a fresh 96-bit IV under AES-256-GCM, binding `additionalData`. */
 export async function encryptContentEnvelope(
   plainText: string,
   input: EncryptContentEnvelopeInput
@@ -277,6 +306,7 @@ export async function encryptContentEnvelope(
   }
 }
 
+/** Verify the envelope's AAD hash and decrypt its AES-256-GCM ciphertext back to UTF-8 text. */
 export async function decryptContentEnvelope(
   envelope: EncryptedContentEnvelopeV1,
   input: ContentEnvelopeCryptoInput

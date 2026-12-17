@@ -1,3 +1,10 @@
+/**
+ * Catalog of built-in LLM provider definitions, model metadata, pricing, and
+ * quick-add presets.
+ *
+ * Exposes lookup helpers for default models, base URLs, wire protocols,
+ * adapter IDs, coding package bundles, and initial provider settings.
+ */
 export type BuiltInProviderType = "cloud" | "local"
 export type BuiltInProviderCategory =
   "flagship" | "aggregator" | "specialized" | "local" | "enterprise"

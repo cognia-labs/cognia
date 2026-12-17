@@ -1,6 +1,6 @@
 /**
  * Accepted-cost metric and the grouped bootstrap promotion gate (DESIGN §7.3,
- * §19; ADR-0188 D12, EVAL-03).
+ * §19; ADR-0188, EVAL-03).
  *
  * Accepted cost is `sum(all actual costs) / count(accepted runs)`: every run's
  * spend — degraded, failed, cancelled, unknown, refused — stays in the

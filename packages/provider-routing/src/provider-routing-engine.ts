@@ -236,7 +236,7 @@ export class ProviderRoutingEngine {
           })
         : undefined
 
-    // Auto policy (ADR-0043 Phase 12): preferred/excluded providers, a soft
+    // Auto policy (ADR-0043): preferred/excluded providers, a soft
     // per-request cost cap, and category→alias overrides. Per field, a value
     // on the request wins; otherwise the runtime adapter's persisted policy
     // supplies it — the same seam `judge` uses. A manual selection is a hard
@@ -407,7 +407,7 @@ export class ProviderRoutingEngine {
       throw new RoutingNoCandidatesError(alias ?? request.selection.kind)
     }
 
-    // ---- Soft per-request cost cap (ADR-0043 Phase 12) -------------------
+    // ---- Soft per-request cost cap (ADR-0043) -------------------
     // Candidates whose KNOWN estimate exceeds the cap drop out. A candidate
     // with unknown pricing is always kept — a cap is a preference, and we
     // never reject on missing information. If dropping would empty the list

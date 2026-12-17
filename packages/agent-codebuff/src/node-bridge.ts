@@ -1,4 +1,8 @@
-/** Node-only executable entry. Never re-export from ./index or ./manifest. */
+/**
+ * Node-only executable entry point for the network-isolated Codebuff SDK bridge process.
+ * Confines filesystem and subprocess access to the workspace, brokers all network requests
+ * through the host over stdio JSONL, and is never re-exported from the browser-safe package root.
+ */
 import * as fs from "node:fs/promises"
 import { type MakeDirectoryOptions } from "node:fs"
 import * as path from "node:path"
@@ -17,7 +21,7 @@ import {
   validateCodebuffSearchFlags,
 } from "./native-process"
 
-/** CLI host entry is dependency-injected in tests; SDK loading remains after RPC fetch setup. */
+/** Starts the stdin/stdout JSONL loop for the isolated Codebuff SDK Node bridge process. */
 export async function startCodebuffNodeBridge(): Promise<void> {
   let output = Promise.resolve()
   const send = (frame: BridgeFrame): Promise<void> => {

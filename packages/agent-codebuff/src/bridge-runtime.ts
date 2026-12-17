@@ -1,15 +1,23 @@
+/**
+ * Runtime-neutral JSONL bridge engine for executing `@codebuff/sdk` runs inside a worker process.
+ * Multiplexes turn lifecycle, tool approval prompts, and backpressure-acknowledged HTTP fetches
+ * back to the host process over stdio frames.
+ */
+
 import { encodeBridgeFrame, parseBridgeFrame, type BridgeFrame } from "./bridge-protocol"
 
-/** Structural surface verified against published @codebuff/sdk 0.10.7 declarations. */
+/** Subset of `@codebuff/sdk` run parameters consumed by the bridge runtime. */
 export interface CodebuffSdkRun {
   agent: string
   prompt: string
   previousRun?: unknown
   signal: AbortSignal
 }
+/** Minimal client interface satisfied by `@codebuff/sdk`'s `CodebuffClient`. */
 export interface CodebuffSdkClient {
   run(options: CodebuffSdkRun): Promise<unknown>
 }
+/** Transport and SDK factory callbacks supplied by the Node bridge entry point. */
 export interface CodebuffBridgeHost {
   send(frame: BridgeFrame): Promise<void>
   createClient(options: {
@@ -28,7 +36,10 @@ interface FetchState {
   cleanup?(): void
 }
 
-/** Node-independent engine; the Node entry provides native, confined SDK IO. */
+/**
+ * Stateful bridge dispatcher that runs Codebuff SDK turns while routing approvals and HTTP I/O
+ * through host-brokered JSONL frames.
+ */
 export class CodebuffBridgeRuntime {
   private client?: CodebuffSdkClient
   private turn?: { id: string; controller: AbortController }
@@ -246,11 +257,12 @@ export class CodebuffBridgeRuntime {
     }
   }
 }
-/** Useful for entry points that receive objects instead of raw lines. */
+/** Encodes a `BridgeFrame` object into a validated JSONL line string. */
 export function codebuffBridgeLine(frame: BridgeFrame): string {
   return encodeBridgeFrame(frame)
 }
 
+/** Reads a UTF-8 `ReadableStream` into a string while enforcing a strict byte ceiling. */
 export async function readCodebuffBoundedText(
   body: ReadableStream<Uint8Array>,
   limit: number

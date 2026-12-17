@@ -329,7 +329,7 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
     id: string,
     updates: UpdateExternalAgentInput &
       Partial<ExternalAgentLifecycleFields> & {
-        /** Credential slots to clear atomically alongside this edit (A12). */
+        /** Credential slots to clear atomically alongside this edit. */
         clearCredentialSlots?: readonly ExternalAgentCredentialSlot[]
       }
   ): Promise<void> {

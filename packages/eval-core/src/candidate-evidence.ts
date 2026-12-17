@@ -1,3 +1,11 @@
+/**
+ * Statistical evidence aggregation for evaluation experiment candidates.
+ *
+ * Projects task attempts into sample metrics, computes bootstrap confidence
+ * intervals and paired quality comparisons across variants, and summarizes
+ * candidate decision evidence for experiment finalization.
+ */
+
 import { bootstrapMean, pairedBootstrap, type BootstrapResult } from "./statistics"
 import type { EvalCandidateEvidence, EvalExperimentManifest, EvalTask } from "./types"
 import type { EvalSample, Score } from "./domain/eval"
@@ -5,6 +13,7 @@ import { LAB_PAIR_PROTOCOL_VERSION } from "./judging"
 import { LAB_JUDGE_RUBRICS } from "./scorers/index"
 import { sampleExecutionFailed } from "./report"
 
+/** Minimal experiment manifest fields required to compute candidate evidence. */
 export type EvalEvidenceManifest = Pick<
   EvalExperimentManifest,
   "variants" | "randomSeed" | "decisionPolicy" | "judgePolicy"
@@ -32,9 +41,11 @@ export interface EvalMetricSample {
   reviewByPeer?: ReadonlyMap<string, number>
 }
 
+/** Minimal scorer output linked to a sample for evidence aggregation. */
 export type EvalMetricScore = Pick<Score, "scorerId" | "value" | "passed"> &
   Partial<Pick<Score, "status" | "insufficientEvidence" | "metadata">> & { sampleId: string }
 
+/** Input samples, scores, and optional resource ledger used to build candidate evidence. */
 export interface EvalEvidenceInput {
   samples: readonly EvalMetricSample[]
   scores: readonly EvalMetricScore[]
@@ -42,6 +53,7 @@ export interface EvalEvidenceInput {
   resourceSamples?: readonly EvalMetricSample[]
 }
 
+/** Minimal task record supplying attempt counts and status for evidence projection. */
 export type EvalEvidenceTask = Pick<EvalTask, "id" | "attempts"> &
   Partial<Pick<EvalTask, "variantId" | "caseId" | "repetition" | "state">> & {
     lastError?: string
@@ -250,6 +262,7 @@ function qualityBySample(rows: EvalEvidenceInput): Map<string, number> {
   return result
 }
 
+/** Paired bootstrap comparison result between a candidate variant and a peer variant. */
 export interface EvalPairedComparison {
   leftVariantId: string
   rightVariantId: string
@@ -261,6 +274,7 @@ export interface EvalPairedComparison {
   rightGradedCaseCount: number
 }
 
+/** Compute paired quality bootstrap comparisons across all candidate variant pairs. */
 export function buildPairedQualityComparisons(
   manifest: EvalEvidenceManifest,
   rows: EvalEvidenceInput
@@ -477,6 +491,7 @@ function measureCandidates(manifest: EvalEvidenceManifest, rows: EvalEvidenceInp
   return { evidence, provisional, maxCost, maxLatency }
 }
 
+/** Aggregate per-variant quality, latency, cost, and reliability metrics from evaluation samples. */
 export function buildEvalCandidateEvidence(
   manifest: EvalEvidenceManifest,
   rows: EvalEvidenceInput
@@ -484,12 +499,14 @@ export function buildEvalCandidateEvidence(
   return measureCandidates(manifest, rows).evidence
 }
 
+/** Paired utility delta between two candidate variants under the decision policy. */
 export interface EvalPairedUtility {
   leftVariantId: string
   rightVariantId: string
   result: BootstrapResult
 }
 
+/** Build full candidate and paired utility decision evidence for an evaluation run. */
 export function buildEvalDecisionEvidence(manifest: EvalEvidenceManifest, rows: EvalEvidenceInput) {
   const { evidence, provisional, maxCost, maxLatency } = measureCandidates(manifest, rows)
   const dimensions = manifest.decisionPolicy.dimensions.filter((d) => d.weight > 0)

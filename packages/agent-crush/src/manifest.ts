@@ -50,7 +50,11 @@ export const crushManifest: AgentIntegrationManifest = {
       systemCommand: "crush",
       launchArgs: ["server"],
       versionProbe: { args: ["--version"], parser: "semver-anywhere", timeoutMs: 10000 },
-      supportedRange: ">=0.98.2 <0.99.0",
+      // v1 HTTP endpoints (/v1/health, /v1/workspaces, /v1/clients, /agent,
+      // /sessions, /permissions/grant, /events) and SSE envelopes (message,
+      // run_complete, agent_event, permission) verified unchanged through v1.0.0.
+      // Uncertified: a version in range still asks for consent once.
+      supportedRange: ">=0.98.2 <1.1.0",
       certifiedVersions: [],
       distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },

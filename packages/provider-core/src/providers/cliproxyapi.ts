@@ -41,9 +41,10 @@ export class CLIProxyAPIError extends Error {
   constructor(
     message: string,
     public status?: number,
-    public code?: string
+    public code?: string,
+    options?: { cause?: unknown }
   ) {
-    super(message)
+    super(message, options)
     this.name = "CLIProxyAPIError"
   }
 }
@@ -149,7 +150,12 @@ export async function fetchModels(
     if (error instanceof CLIProxyAPIError) {
       throw error
     }
-    throw new CLIProxyAPIError(error instanceof Error ? error.message : "Failed to fetch models")
+    throw new CLIProxyAPIError(
+      error instanceof Error ? error.message : "Failed to fetch models",
+      undefined,
+      undefined,
+      { cause: error }
+    )
   }
 }
 

@@ -244,14 +244,14 @@ export type RoutingReasonCode =
   | "fallback-context"
   | "fallback-content-policy"
   | "committed-no-replay"
-  // Difficulty judge (ADR-0043 Phase 10). `agreed` when it confirmed the
+  // Difficulty judge (ADR-0043). `agreed` when it confirmed the
   // deterministic tier, `overrode` when it moved it, `unavailable` when it was
   // consulted and returned nothing (timeout, PII gate, malformed output) — in
   // which case the deterministic tier stands, unchanged.
   | "judge-agreed"
   | "judge-overrode"
   | "judge-unavailable"
-  // Auto policy (ADR-0043 Phase 12): a configured task-category alias beat the
+  // Auto policy (ADR-0043): a configured task-category alias beat the
   // difficulty tier ladder; a configured provider preference ordered the
   // candidates; the per-request cost cap could not be satisfied so the plan
   // proceeded over-cap rather than dead-ending the send.
@@ -394,7 +394,7 @@ export interface AutoRouterSettings {
 
   // Routing mode preference
   /**
-   * Dormant (ADR-0043 Phase 12): persisted for backward compatibility and read
+   * Dormant (ADR-0043): persisted for backward compatibility and read
    * by nothing. `judge.enabled`/`judge.uncertaintyBand` replace it — the
    * deterministic score always runs; the only "mode" left is whether the
    * optional second opinion is consulted.
@@ -409,7 +409,7 @@ export interface AutoRouterSettings {
 
   // Allow user to override routing decisions
   /**
-   * Dormant (ADR-0043 Phase 12): persisted for backward compatibility and read
+   * Dormant (ADR-0043): persisted for backward compatibility and read
    * by nothing. Concrete session models are always hard overrides
    * (`selection.kind === "manual"`), so there is nothing left for a flag to
    * allow.
@@ -427,7 +427,7 @@ export interface AutoRouterSettings {
 
   // Custom tier overrides
   /**
-   * Dormant (ADR-0043 Phase 12): persisted for backward compatibility and read
+   * Dormant (ADR-0043): persisted for backward compatibility and read
    * by nothing. Tier models are `modelMappings` aliases named in
    * `candidateAliases`.
    */
@@ -471,7 +471,7 @@ export interface AutoRouterSettings {
   /** Compute and trace decisions without dispatching them. */
   shadowMode: boolean
   /**
-   * Second-opinion difficulty judge (ADR-0043 Phase 10).
+   * Second-opinion difficulty judge (ADR-0043).
    *
    * An opt-in INSIDE an already-opted-in feature: `enabled` here does nothing
    * unless `autoRouting.enabled` is also on, so turning routing on never

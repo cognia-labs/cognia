@@ -57,7 +57,7 @@ export interface HandoffExecutionBinding {
   /**
    * Reserved turn defaults; never a descendant authority cap. Dormant: no
    * production sender emits this field today. HEAD-enforced remote limits
-   * remain in `policy` (ADR-0243 M2); keep this only as a receiver seam.
+   * remain in `policy` (ADR-0243); keep this only as a receiver seam.
    */
   turnOptions?: HandoffTurnOptions
   policy?: HandoffPolicyV1

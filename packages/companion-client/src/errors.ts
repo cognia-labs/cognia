@@ -10,19 +10,31 @@ import { parseProblem, problemRetryAfterMs } from "./problem"
  * English server copy to tell them apart.
  */
 export class CompanionApiError extends Error {
+  readonly retryable: boolean
+  readonly retryAfterMs: number | null
+
   constructor(
     message: string,
     readonly code: string,
     readonly status: number,
     /**
-     * How long the Host asked the caller to wait before trying again, when it
-     * said (`details.retryAfterSeconds`, else a `Retry-After` header). A poller
-     * that ignores it hammers a Host that is shedding load.
+     * Either the Host-requested retry delay in ms (`details.retryAfterSeconds`
+     * / `Retry-After` header) OR a boolean `retryable` flag (for legacy app
+     * callers migrating from `lib/tauri/companion-auth.ts`).
      */
-    readonly retryAfterMs: number | null = null
+    retryAfterOrRetryable: number | null | boolean = null,
+    retryable?: boolean
   ) {
     super(message)
     this.name = "CompanionApiError"
+    const defaultRetryable = status === 408 || status === 429 || status >= 500
+    if (typeof retryAfterOrRetryable === "boolean") {
+      this.retryAfterMs = null
+      this.retryable = retryAfterOrRetryable
+    } else {
+      this.retryAfterMs = retryAfterOrRetryable
+      this.retryable = retryable ?? defaultRetryable
+    }
   }
 }
 
@@ -48,7 +60,8 @@ export async function expectCompanionJson(
       problem && problem.detail.length > 0 ? problem.detail : `HTTP ${response.status}`,
       problem?.code ?? "",
       response.status,
-      (problem ? problemRetryAfterMs(problem) : null) ?? retryAfterHeaderMs(response)
+      (problem ? problemRetryAfterMs(problem) : null) ?? retryAfterHeaderMs(response),
+      problem?.retryable
     )
   }
   return body ?? {}

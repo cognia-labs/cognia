@@ -13,6 +13,7 @@ it("declares its native protocol, confined process, and unverified installed ver
     processModel: "per-session",
   })
   expect(openClaudeManifest.runtimes?.[0]).toMatchObject({
+    supportedRange: ">=0.33.0 <0.40.0",
     certifiedVersions: [],
     sandbox: { required: true },
   })

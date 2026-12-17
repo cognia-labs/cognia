@@ -22,7 +22,7 @@ describe("plugin interface catalog", () => {
         namespace: {
           enforcement: "active",
           runtimes: ["frontend", "hybrid"],
-          platforms: ["desktop", "web", "mobile"],
+          platforms: ["desktop", "web", "mobile", "headless"],
           lifecycle: "plugin",
         },
       })
@@ -63,13 +63,13 @@ describe("plugin interface catalog", () => {
     })
     expect(getPluginApiMethodContract("docsProviders.register")).toMatchObject({
       requiredPermissions: ["docs:provide"],
-      namespace: { enforcement: "shadow", runtimes: ["frontend", "hybrid"] },
+      namespace: { enforcement: "active", runtimes: ["frontend", "hybrid"] },
       resourceEffect: { kind: "returned-handle", disposeMethod: "unregister" },
     })
     for (const method of ["get", "list", "requestGrant", "onDidChange"]) {
       expect(getPluginApiMethodContract(`auth.connections.${method}`)).toMatchObject({
         requiredPermissions: ["auth:consume"],
-        namespace: { enforcement: "shadow", transport: "direct" },
+        namespace: { enforcement: "active", transport: "direct" },
       })
     }
     expect(getPluginApiMethodContract("files.save")).toMatchObject({
@@ -198,6 +198,43 @@ describe("plugin interface catalog", () => {
     expect(evaluate("shell.showInFolder")).toMatchObject({ allowed: false, reason: "platform" })
   })
 
+  it("allows core non-UI plugin namespaces on headless CLI hosts while still denying UI/desktop-only APIs", () => {
+    const evaluate = (methodId: string) =>
+      evaluatePluginApiCall({
+        methodId,
+        runtime: "frontend",
+        platform: "headless",
+        hasPermission: () => true,
+      })
+    for (const methodId of [
+      "logger.info",
+      "i18n.t",
+      "prompts.register",
+      "sandbox.execute",
+      "resources.listSkills",
+      "storage.get",
+      "artifact.createArtifact",
+      "chat.use",
+    ]) {
+      expect(evaluate(methodId)).toMatchObject({ allowed: true })
+    }
+    for (const methodId of [
+      "recorder.getAvailability",
+      "files.save",
+      "ui.openViewContainer",
+      "clipboard.readText",
+      "uri.registerHandler",
+      "chat.appendToComposer",
+      "export.download",
+      "artifact.openArtifact",
+      "auth.createPkceFlow",
+      "auth.connections.requestGrant",
+      "permissions.requestPermission",
+    ]) {
+      expect(evaluate(methodId)).toMatchObject({ allowed: false, reason: "platform" })
+    }
+  })
+
   it("allows Python IPC calls but enforces JS-only method overrides", () => {
     const evaluate = (methodId: string) =>
       evaluatePluginApiCall({
@@ -231,7 +268,7 @@ describe("plugin interface catalog", () => {
       })
     ).toMatchObject({
       allowed: false,
-      mode: "shadow",
+      mode: "active",
       reason: "permission",
       missingPermissions: ["session:read"],
     })

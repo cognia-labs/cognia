@@ -1,4 +1,4 @@
-import type { ClientCapabilities } from "@agentclientprotocol/sdk"
+import type { AcpClientCapabilities as ClientCapabilities } from "@cognia/agent-contracts/external-agent"
 
 export const ACP_V1_SCHEMA_VERSION = "1.21.0" as const
 

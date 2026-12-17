@@ -1,5 +1,5 @@
 /**
- * Project-level Agent-Eval preferences (Settings → Agent 评估).
+ * Project-level Agent-Eval preferences (Settings → Agent Eval).
  *
  * These are the run-time DEFAULTS the eval UI reads before a user overrides
  * anything per-run: which model judges, how many repetitions, which scorers are

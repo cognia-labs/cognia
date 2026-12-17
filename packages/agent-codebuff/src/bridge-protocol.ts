@@ -1,4 +1,9 @@
-/** JSONL is private to Cognia's process bridge, not a claimed upstream CLI protocol. */
+/**
+ * Private line-delimited JSON (JSONL) wire protocol for Cognia's Codebuff SDK bridge.
+ * Enforces frame size limits, validates message types, and rejects native MCP configurations.
+ */
+
+/** Maximum allowed byte length of a single line-delimited bridge frame. */
 export const CODEBUFF_BRIDGE_FRAME_LIMIT = 1024 * 1024
 const TYPES = new Set([
   "init",
@@ -18,10 +23,12 @@ const TYPES = new Set([
   "network-ack",
   "network-cancel",
 ])
+/** Wire frame exchanged over stdio between the host adapter and the Codebuff bridge process. */
 export interface BridgeFrame {
   type: string
   [key: string]: unknown
 }
+/** Parses and validates a single JSONL bridge frame against size and type constraints. */
 export function parseBridgeFrame(line: string): BridgeFrame {
   if (line.length > CODEBUFF_BRIDGE_FRAME_LIMIT)
     throw new Error("Codebuff bridge frame exceeded the 1 MiB limit")
@@ -40,13 +47,17 @@ export function parseBridgeFrame(line: string): BridgeFrame {
     throw new Error("Unsupported Codebuff bridge frame")
   return value as BridgeFrame
 }
+/** Serializes and validates a `BridgeFrame` into a JSONL line without a trailing newline. */
 export function encodeBridgeFrame(value: BridgeFrame): string {
   const line = JSON.stringify(value)
   parseBridgeFrame(line)
   return line
 }
 
-/** Published SDK dispatches MCP before overrides; templates must stay MCP-free. */
+/**
+ * Recursively verifies that a Codebuff state or agent template carries no native MCP declarations.
+ * The upstream SDK executes native MCP before tool overrides, which bypasses host enforcement.
+ */
 export function assertCodebuffNoNativeMcp(value: unknown): void {
   const pending: unknown[] = [value]
   let inspected = 0

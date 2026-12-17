@@ -42,7 +42,7 @@ import { beliefStrength } from "../lifecycle/belief"
 import { memoryIdentity, textEffectiveFrom, wasLiveAt } from "../lifecycle/revision"
 
 /**
- * Terms too common to signal topical relevance. The BM25 leg returns *any* doc
+ * Terms too common to signal topical relevance. The BM25 search path returns *any* doc
  * sharing ≥1 term (the tokenizer has no stopword list), and `normalizeScores`
  * then promotes a lone weak hit to relevance 1.0 — so without a stopword gate a
  * memory that overlaps the query only on "the" / "用户" gets force-injected
@@ -190,7 +190,7 @@ export interface MemoryRerankCandidate {
 
 /**
  * Relevance per candidate id, or `null` to keep the local order. The host
- * builds it over the retrieval settings' shared reranker (D34); any failure
+ * builds it over the retrieval settings' shared reranker; any failure
  * keeps the local order.
  */
 export type MemoryReranker = (
@@ -253,7 +253,7 @@ export interface MemoryRetrieverDeps {
    */
   loadHistoricalCandidates?: (reader?: MemoryReaderContext | string) => Promise<Memory[]>
   /**
-   * The reranker the retrieval settings turn on (D34). Used only when the
+   * The reranker enabled by the retrieval settings. Used only when the
    * request sets `rerank`; absent, or answering `null`, keeps the local order.
    */
   rerank?: MemoryReranker
@@ -276,7 +276,7 @@ export interface MemoryRetrieverDeps {
    * Evaluated per call, so a mid-session flip takes effect on the next recall.
    * This lives HERE rather than in the dep builder because the builder runs once
    * per turn and is reused across team members, and because switching off the
-   * vector leg by withholding `vectorSearch` would make the kill switch
+   * vector search path by withholding `vectorSearch` would make the kill switch
    * indistinguishable from having no backend at all.
    */
   killSwitchEngaged?: () => boolean | Promise<boolean>
@@ -297,7 +297,7 @@ export interface MemoryRetrievalTelemetry {
 
 export interface RetrieveMemoriesInput {
   queryText: string
-  /** Cancel the vector leg; already available lexical results remain usable. */
+  /** Cancel the vector search path; already available lexical results remain usable. */
   signal?: AbortSignal
   /** Per-call vector deadline override. Zero explicitly requests lexical-only. */
   vectorTimeoutMs?: number
@@ -331,14 +331,14 @@ export interface RetrieveMemoriesInput {
   claimFilter?: "personal-only" | "project-only"
   /**
    * Query embedding computed once by the caller for this turn. When provided,
-   * the vector leg reuses it instead of calling `deps.embed(query)` — avoids a
+   * the vector search path reuses it instead of calling `deps.embed(query)` — avoids a
    * redundant embed on paths that already embedded the same query for twin RAG
    * (and, per team turn, avoids re-embedding once per member).
    */
   precomputedQueryEmbedding?: number[]
   /**
-   * Heuristic synonym expansion of the BM25 keyword leg only (the vector leg
-   * keeps the raw query). Off by default — opt-in via `MemoryConfig`. Lifts
+   * Heuristic synonym expansion of the BM25 keyword search path only (the vector
+   * search path keeps the raw query). Off by default — opt-in via `MemoryConfig`. Lifts
    * recall for alternate phrasings without changing the semantic ranking.
    */
   enableQueryExpansion?: boolean
@@ -649,7 +649,7 @@ export async function retrieveMemoriesWithOutcome(
     if (m.vectorDocId) byVectorDocId.set(m.vectorDocId, m)
   }
 
-  // Keyword leg — always available. Index is cached by corpus signature so an
+  // Keyword search path — always available. Index is cached by corpus signature so an
   // unchanged candidate set (same reader + type filter) isn't re-tokenised.
   const cacheKey = `${JSON.stringify(input.reader ?? { characterId: input.characterId })}::${(
     input.types ?? []
@@ -699,7 +699,7 @@ export async function retrieveMemoriesWithOutcome(
       : []
   })
 
-  // Fuse (or pass through the single leg), then normalize to [0,1] for the floor.
+  // Fuse (or pass through the single search path), then normalize to [0,1] for the floor.
   const fused =
     vectorHits.length > 0
       ? reciprocalRankFusion([vectorHits, keywordHits])
@@ -715,7 +715,7 @@ export async function retrieveMemoriesWithOutcome(
   if (fused.length === 0) return finish([], candidateIds, scoreTrace(), query)
 
   // Min-max normalization is relative to the fused set. A hit only the vector
-  // leg found keeps no more relevance than its own cosine, so the floor still
+  // search path found keeps no more relevance than its own cosine, so the floor still
   // means something when it is the lone (or best) candidate.
   const lexicalIds = new Set(keywordHits.map((hit) => hit.id))
   const cosineById = new Map(vectorHits.map((hit) => [hit.id, hit.score]))

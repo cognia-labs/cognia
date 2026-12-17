@@ -1,3 +1,9 @@
+/**
+ * Native HTTP and SSE protocol adapter for Crush (`crush server` v1 API).
+ * Manages workspace/client registration, SSE event subscriptions, incremental message decoding,
+ * turn cancellation, and interactive tool permission grants behind host ports.
+ */
+
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import type {
   AgentApprovalPolicy,
@@ -20,16 +26,19 @@ import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import { CrushEventDecoder, readCrushStream } from "./events"
 import { CRUSH_EXECUTION_SEMANTICS, CRUSH_PROTOCOL } from "./manifest"
 
+/** Handle to a running Crush v1 HTTP service owned by a session. */
 export interface CrushOwnedService {
   endpoint: string
   headers?: Record<string, string>
   close(): Promise<void>
 }
+/** Factory that starts a session-scoped Crush HTTP service for a workspace directory. */
 export type CrushServiceLauncher = (
   config: ExternalAgentConfig,
   cwd: string,
   signal?: AbortSignal
 ) => Promise<CrushOwnedService>
+/** Host dependencies injected into `CrushAdapter` for networking, PII gating, and approvals. */
 export interface CrushClientDeps {
   fetch: AgentFetch
   outboundGate: AgentOutboundGate
@@ -48,7 +57,7 @@ interface NativeSession {
   cancelled: boolean
 }
 
-/** Released Crush v1 HTTP API. Every machine operation remains behind host ports. */
+/** Protocol adapter communicating with Crush over its v1 HTTP and SSE API. */
 export class CrushAdapter extends BaseProtocolAdapter {
   readonly protocol = CRUSH_PROTOCOL
   readonly semantics = CRUSH_EXECUTION_SEMANTICS

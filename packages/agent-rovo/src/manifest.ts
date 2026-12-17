@@ -1,4 +1,7 @@
-/** Pure identity/capability contribution; no runtime or Node bridge imports. */
+/**
+ * Static integration manifest and capability matrix for Atlassian Rovo Dev.
+ * Pure metadata contribution with no runtime or Node process bridge imports.
+ */
 import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
@@ -8,7 +11,10 @@ import type { AgentExecutionSemantics } from "@cognia/agent-contracts/semantics"
 import { EXTERNAL_AGENT_CAPABILITY_IDS } from "@cognia/agent-contracts/external-agent-capability"
 import type { ExternalAgentCapabilityMatrix } from "@cognia/agent-contracts/external-agent-capability"
 
+/** Protocol identifier for the Rovo Dev native local HTTP/SSE service. */
 export const ROVO_PROTOCOL = "rovo-http"
+
+/** Execution, cancellation, and tool-approval semantics for Rovo Dev sessions. */
 export const ROVO_EXECUTION_SEMANTICS: AgentExecutionSemantics = {
   cancel: { scope: "turn", reconnectsAfterCancel: false },
   resume: "native",
@@ -17,6 +23,7 @@ export const ROVO_EXECUTION_SEMANTICS: AgentExecutionSemantics = {
   processModel: "per-session",
   usageReport: "none",
 }
+/** Ecosystem, launch-matching, and runtime registration manifest for Rovo Dev. */
 export const rovoDevManifest: AgentIntegrationManifest = {
   ecosystem: {
     id: "rovo-dev",
@@ -71,6 +78,7 @@ const supported = new Set([
   "session.store",
   "session.manage",
 ])
+/** Declared protocol capability matrix advertised by the Rovo Dev adapter. */
 export const ROVO_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     [ROVO_PROTOCOL]: {

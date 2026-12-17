@@ -397,7 +397,7 @@ export interface MemoryConfig {
   temporary: boolean
   /**
    * Heuristic synonym expansion of the memory BM25 keyword leg (recall lift for
-   * alternate phrasings). Off by default; the vector leg is unaffected.
+   * alternate phrasings). Off by default; the vector search path is unaffected.
    */
   enableQueryExpansion?: boolean
   /**

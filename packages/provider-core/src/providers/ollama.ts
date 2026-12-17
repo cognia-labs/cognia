@@ -224,7 +224,7 @@ async function postOllamaEmbed(
   } catch (e) {
     options?.signal?.throwIfAborted()
     const detail = e instanceof Error ? e.message : String(e)
-    throw new Error(`Ollama embedding request failed (url=${url}): ${detail}`)
+    throw new Error(`Ollama embedding request failed (url=${url}): ${detail}`, { cause: e })
   }
 
   if (!response.ok) {
@@ -245,7 +245,7 @@ async function postOllamaEmbed(
   } catch (e) {
     options?.signal?.throwIfAborted()
     const detail = e instanceof Error ? e.message : String(e)
-    throw new Error(`Ollama embedding response was not valid JSON: ${detail}`)
+    throw new Error(`Ollama embedding response was not valid JSON: ${detail}`, { cause: e })
   }
 
   if (

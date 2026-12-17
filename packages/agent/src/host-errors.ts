@@ -1,13 +1,9 @@
 /**
- * Host errors that callers match on, split out of `host.ts`.
+ * Browser-safe re-export of `HostNotFoundError` for `instanceof` checks.
  *
- * `host.ts` spawns the agent binary and therefore imports `node:child_process`
- * and friends. Re-exporting this class from there would drag that whole graph
- * into any bundle that merely wants to `instanceof`-check the error — including
- * the browser bundle, which reaches the runtime over injected streams and never
- * spawns anything.
- *
- * The class itself lives in `errors.ts` so there is exactly one identity for
- * `instanceof` to match, and so it inherits the shared `CogniaError` contract.
+ * Kept separate from `host.ts` (which imports `node:child_process` to spawn
+ * the agent binary) so browser bundles can match the error without pulling in
+ * Node-only process dependencies. The single class definition lives in
+ * `errors.ts` to preserve `instanceof` identity and `CogniaError` inheritance.
  */
 export { HostNotFoundError } from "./errors"

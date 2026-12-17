@@ -2065,7 +2065,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         approvalsReviewer: "user",
         approvalPolicy: this.approvalPolicyFor(session?.permissionMode),
       }
-      // A10: honor per-turn `options.workingDirectory` on reused sessions so
+      // Honor per-turn `options.workingDirectory` on reused sessions so
       // `turn/start.cwd` matches the active worktree instead of a stale session cwd.
       const cwd =
         (typeof options?.workingDirectory === "string" && options.workingDirectory.trim()
@@ -3474,7 +3474,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       title: kind === "command" ? command || "Run command" : "Apply file changes",
       kind: kind === "command" ? "execute" : "file_write",
       // The native tool, as Codex's own items name it (`shell`, `edit`), not
-      // the command text, which a `tool_name` matcher would then test (F29).
+      // the command text, which a `tool_name` matcher would then test.
       // The command stays in `title` and `rawInput`.
       toolInfo: {
         id: itemId,

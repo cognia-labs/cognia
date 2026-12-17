@@ -1,3 +1,8 @@
+/**
+ * Local process launcher and MCP projection helpers for OpenCode V2 services.
+ * Validates local placement, projects allowed MCP server configs, and spawns confined V2 instances.
+ */
+
 import type {
   AcpMcpServerConfig,
   ExternalAgentConfig,
@@ -16,6 +21,7 @@ export interface OpenCodeV2Placement {
   processesLocal(): boolean
 }
 
+/** Handle to a running OpenCode V2 HTTP service owned by an adapter session. */
 export interface OpenCodeV2OwnedService {
   endpoint: string
   headers: Record<string, string>
@@ -34,6 +40,7 @@ export function assertOpenCodeV2LocalPlacement(
   }
 }
 
+/** Returns whether an ACP MCP server configuration can be projected into OpenCode V2 format. */
 export function canProjectOpenCodeV2Mcp(
   config: ExternalAgentConfig,
   placement: OpenCodeV2Placement

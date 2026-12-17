@@ -64,15 +64,17 @@ import { deriveAcpPermissionInput } from "./permission-input"
 import { createGooseSessionControls, type GooseSessionControls } from "./goose-session"
 import type { ExternalAgentCompactionOptions } from "@cognia/agent-contracts/session-operations"
 import type {
-  InitializeRequest as SdkInitializeRequest,
-  InitializeResponse as SdkInitializeResponse,
   NewSessionRequest as SdkNewSessionRequest,
   NewSessionResponse as SdkNewSessionResponse,
   PromptRequest as SdkPromptRequest,
-  PromptResponse as SdkPromptResponse,
   ContentBlock as SdkContentBlock,
-  Usage as SdkUsage,
 } from "@agentclientprotocol/sdk"
+import type {
+  InitializeRequest as SdkInitializeRequest,
+  InitializeResponse as SdkInitializeResponse,
+  PromptResponse as SdkPromptResponse,
+  Usage as SdkUsage,
+} from "@agentclientprotocol/sdk/unstable"
 
 /**
  * ACP protocol versions this client implements. The client advertises

@@ -1,5 +1,11 @@
+/**
+ * Curated browser-friendly Hugging Face model presets grouped by pipeline task.
+ * Provides lightweight defaults while allowing callers to pass any Hub model ID.
+ */
+
 import type { TransformersDtype, TransformersTask } from "./types"
 
+/** Descriptor for a recommended browser-compatible Transformers.js model. */
 export interface TransformersModelPreset {
   task: TransformersTask
   modelId: string
@@ -82,6 +88,7 @@ export const TRANSFORMERS_MODEL_PRESETS: readonly TransformersModelPreset[] = [
   },
 ] as const
 
+/** Returns all curated model presets that match the given pipeline task. */
 export function getModelPresetsForTask(task: TransformersTask): TransformersModelPreset[] {
   return TRANSFORMERS_MODEL_PRESETS.filter((preset) => preset.task === task)
 }

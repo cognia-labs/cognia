@@ -13,6 +13,8 @@ export interface ModelContextLimits {
 }
 
 export interface SemanticToolRouterRuntimeDeps {
+  /** Dev-only chunk preparation. Never receives query text or accesses a model. */
+  prepare?: (provider: string) => Promise<void>
   listRoutes: () => Promise<ToolRouteRecord[]>
   embed: (
     texts: string[],

@@ -1,13 +1,20 @@
+/**
+ * Spawns and verifies a dedicated local `acli rovodev serve` HTTP service per session.
+ * Binds a random loopback port with a private bearer token and proves listener ownership before use.
+ */
+
 import type {
   AgentFetch,
   AgentProcessHost,
   AgentLaunchEnvironmentResolver,
 } from "@cognia/agent-contracts/host"
 import type { RovoDevServiceLauncher } from "./client"
+/** Host callbacks required to validate local execution and resolve launch environment variables. */
 export interface RovoServiceHost {
   assertLocal(id: string): void
   resolveEnvironment: AgentLaunchEnvironmentResolver
 }
+/** Error thrown when a local Rovo listener fails bearer-token ownership verification. */
 export class RovoOwnershipError extends Error {
   readonly code = "rovo_ownership_unproven"
 }
@@ -44,6 +51,7 @@ async function proveRovoOwnership(
   )
     throw new RovoOwnershipError("Rovo listener did not accept its owned bearer token")
 }
+/** Creates a session-scoped launcher that spawns `acli rovodev serve` and proves bearer-token ownership. */
 export function createRovoDevServiceLauncher(
   processHost: AgentProcessHost,
   fetch: AgentFetch,

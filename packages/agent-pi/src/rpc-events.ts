@@ -93,7 +93,7 @@ export interface PiEventMapContext {
   sessionId: string
   /**
    * The native-tool table this session's extension applies. A confirm for a
-   * tool it marks `check` is a hook-check ask (D24); the table, not anything
+   * tool it marks `check` is a hook-check ask; the table, not anything
    * the Pi process sent, decides that.
    */
   toolPolicy?: PiToolPolicy

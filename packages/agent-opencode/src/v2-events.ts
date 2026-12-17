@@ -1,3 +1,9 @@
+/**
+ * Event and message mapper for OpenCode V2 SSE streams.
+ * Translates OpenCode V2 token usage, session messages, tool updates, and form prompts
+ * into normalized `ExternalAgentEvent` records.
+ */
+
 import type {
   FormField,
   FormInfo,
@@ -19,10 +25,12 @@ import { normalizeAcpElicitationRequest } from "@cognia/agent-runtime-kit/elicit
 
 // Restored forms use the HTTP representation, whose numeric values can include
 // serialized non-finite values; live events are assignable to this wider shape.
+/** Raw event union emitted by the OpenCode V2 SSE stream. */
 export type OpenCodeEvent =
   | Exclude<V2Event, { type: "form.created" }>
   | (Omit<Extract<V2Event, { type: "form.created" }>, "data"> & { data: { form: FormInfo } })
 
+/** Converts OpenCode V2 token counters and optional cost into normalized `ExternalAgentTokenUsage`. */
 export function mapOpenCodeV2Usage(tokens: TokenUsageInfo, cost?: number): ExternalAgentTokenUsage {
   return {
     promptTokens: tokens.input,

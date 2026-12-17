@@ -1,4 +1,8 @@
-/** Dedicated worker for the optional Transformers.js browser runtime. */
+/**
+ * Dedicated Web Worker for the optional Transformers.js browser runtime.
+ * Dynamically imports `@huggingface/transformers` on first request, manages an LRU
+ * cache of loaded pipelines, and converts tensor outputs into structured-cloneable data.
+ */
 
 import type {
   TransformersDevice,

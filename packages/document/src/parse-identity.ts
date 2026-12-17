@@ -1,5 +1,5 @@
 /**
- * How a document's text and structure were produced (G1): which reader ran,
+ * How a document's text and structure were produced: which reader ran,
  * at which processing version, with which output-shaping options, by which
  * strategy, and when. A parse with a different identity key is a different
  * parse, even over the same bytes: a consumer that keeps a parse compares

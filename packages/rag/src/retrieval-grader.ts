@@ -12,7 +12,6 @@
  */
 
 import type { LanguageModel } from "ai"
-import { generateText } from "ai"
 import {
   generateThroughSeam,
   modelIdOf,
@@ -178,13 +177,15 @@ REASON: <one sentence explanation>`
     const answer = await generateThroughSeam(
       options.generate,
       { stage: "rag.grade", modelId: modelIdOf(model), prompt, temperature: 0 },
-      (overrides) =>
-        generateText({
+      async (overrides) => {
+        const { generateText } = await import("ai")
+        return generateText({
           model,
           prompt,
           temperature: 0,
           ...overrides,
         })
+      }
     )
 
     const text = answer.trim()

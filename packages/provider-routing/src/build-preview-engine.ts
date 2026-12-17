@@ -250,7 +250,7 @@ export function buildRoutingEngineDeps(
   const runtime = getProviderRoutingRuntimeAdapters()
   const catalogSnapshot = getRoutingCatalogSnapshot(appSettings)
   return {
-    // Real reliability telemetry (ADR-0043 Phase 4), fed per-turn by
+    // Real reliability telemetry (ADR-0043), fed per-turn by
     // `recordProviderOutcome`. A provider with zero recorded requests reports
     // `undefined` so the engine treats it as "no-info" and keeps priority
     // order until rolling stats accrue.

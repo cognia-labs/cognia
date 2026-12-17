@@ -35,7 +35,7 @@
     "pack:test": "node ../../scripts/build/pack-test-agent-package.mjs agent-acp"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "1.5.0",
+    "@agentclientprotocol/sdk": "2.15.0",
     "@cognia/agent-contracts": "workspace:*",
     "@cognia/agent-runtime-kit": "workspace:*"
   },

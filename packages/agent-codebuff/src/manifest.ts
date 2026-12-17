@@ -1,4 +1,7 @@
-/** Pure identity/capability contribution; no runtime or Node bridge imports. */
+/**
+ * Static integration manifest and capability matrix for the Codebuff SDK bridge.
+ * Pure metadata contribution with no runtime or Node process bridge imports.
+ */
 import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
@@ -8,7 +11,10 @@ import type { AgentExecutionSemantics } from "@cognia/agent-contracts/semantics"
 import { EXTERNAL_AGENT_CAPABILITY_IDS } from "@cognia/agent-contracts/external-agent-capability"
 import type { ExternalAgentCapabilityMatrix } from "@cognia/agent-contracts/external-agent-capability"
 
+/** Protocol identifier for the Codebuff SDK stdio bridge transport. */
 export const CODEBUFF_PROTOCOL = "codebuff-sdk"
+
+/** Execution, history-replay resume, and tool-approval semantics for Codebuff sessions. */
 export const CODEBUFF_EXECUTION_SEMANTICS: AgentExecutionSemantics = {
   cancel: { scope: "process", reconnectsAfterCancel: true },
   resume: "history-replay",
@@ -17,6 +23,7 @@ export const CODEBUFF_EXECUTION_SEMANTICS: AgentExecutionSemantics = {
   processModel: "per-session",
   usageReport: "none",
 }
+/** Ecosystem and runtime registration manifest for the Codebuff SDK bridge. */
 export const codebuffManifest: AgentIntegrationManifest = {
   ecosystem: {
     id: "codebuff",
@@ -65,6 +72,7 @@ const supported = new Set([
   "session.store",
   "session.manage",
 ])
+/** Declared protocol capability matrix advertised by the Codebuff adapter. */
 export const CODEBUFF_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     [CODEBUFF_PROTOCOL]: {

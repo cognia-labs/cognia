@@ -97,7 +97,7 @@ export function parseLarkDocUrl(input: string, knownKind?: LarkDocRefKind): Lark
  * Parse a Feishu/Lark cloud-object URL or bare token into a `LarkResourceRef`.
  *
  * Superset of {@link parseLarkDocUrl}: it additionally recognizes
- * `/sheets/<token>` (电子表格) and `/base/<token>` (多维表格 / Bitable), which
+ * `/sheets/<token>` (Sheets) and `/base/<token>` (Bitable), which
  * the twin pipeline deliberately rejects because it has no reader for them.
  *
  * Recognized shapes:

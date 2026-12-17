@@ -1,3 +1,9 @@
+/**
+ * Headless CLI protocol adapter for Continue (`cn -p --format json`).
+ * Spawns one process per turn, passes prompts via a workspace file to avoid `argv` limits,
+ * and persists conversation history under `.cognia/agent-sessions/` for replay across turns.
+ */
+
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import type {
   AgentDiagnosticRedactor,
@@ -19,6 +25,7 @@ import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import { CONTINUE_EXECUTION_SEMANTICS, CONTINUE_PROTOCOL } from "./manifest"
 import { parseContinueOutput } from "./output"
 
+/** Host dependencies injected into `ContinueAdapter` for process spawning, file I/O, and PII gating. */
 export interface ContinueClientDeps {
   processHost: AgentProcessHost
   fileHost: AgentFileHost
@@ -58,7 +65,7 @@ const ID = /^continue-[0-9a-f-]{36}$/
  */
 const CONTINUE_PROMPT_FILE_INSTRUCTION = "Follow the instructions in the prompt file above."
 
-/** Published Continue headless JSON; history is explicitly Cognia-owned replay. */
+/** Protocol adapter driving Continue CLI in headless JSON mode with Cognia-managed history replay. */
 export class ContinueAdapter extends BaseProtocolAdapter {
   readonly protocol = CONTINUE_PROTOCOL
   readonly semantics = CONTINUE_EXECUTION_SEMANTICS
@@ -181,9 +188,8 @@ export class ContinueAdapter extends BaseProtocolAdapter {
     if (state.turn) throw new Error("Continue session already has a turn in flight")
     validateOptions(options)
     const record = state.record
-    // A10 + R2-P1 #7: honor per-turn `options.workingDirectory` for file
-    // containment and CLI process cwd WITHOUT mutating `record.cwd` (which is
-    // the session's stable persistence root for `statePath`).
+    // Honor per-turn `options.workingDirectory` for file containment and CLI process
+    // cwd without mutating `record.cwd`, which remains the stable session persistence root.
     const effectiveCwd = options.workingDirectory?.trim() || record.cwd
     const permissionMode = mode(options.permissionMode ?? record.session.permissionMode)
     if (this._config.requireApprovalFor?.length || this._config.autoApprovePatterns?.length)

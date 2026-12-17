@@ -15,12 +15,15 @@
  * fully offline; settings can point at any configured engine instead.
  */
 
-import type { SemanticToolRoutingSettings, ToolRouteRecord } from "./routing-types"
+import {
+  DEFAULT_SEMANTIC_EMBEDDING,
+  type SemanticToolRoutingSettings,
+  type ToolRouteRecord,
+} from "./routing-types"
 import {
   getProviderRoutingRuntimeAdapters,
   type SemanticToolRouterRuntimeDeps,
 } from "./runtime-adapters"
-import { calculateSimilarity } from "@cognia/vector/embedding"
 
 export interface SemanticToolCandidate {
   name: string
@@ -35,11 +38,7 @@ export interface SemanticPruneResult {
   scores: Record<string, number>
 }
 
-/** Local, keyless default (same model family the vector store defaults to). */
-export const DEFAULT_SEMANTIC_EMBEDDING = {
-  provider: "transformersjs",
-  model: "Xenova/all-MiniLM-L6-v2",
-} as const
+export { DEFAULT_SEMANTIC_EMBEDDING }
 
 type RouterDeps = SemanticToolRouterRuntimeDeps
 
@@ -48,14 +47,6 @@ let depsOverride: RouterDeps | null = null
 /** Test-only deps injection (pass null to restore defaults). */
 export function __setSemanticToolRouterDepsForTesting(deps: RouterDeps | null): void {
   depsOverride = deps
-}
-
-async function defaultDeps(): Promise<RouterDeps> {
-  const deps = getProviderRoutingRuntimeAdapters().semanticToolRouterDeps
-  if (!deps) {
-    throw new Error("Semantic tool router runtime dependencies are not wired")
-  }
-  return deps
 }
 
 /** Utterance vectors are only comparable within one embedding space. */
@@ -121,20 +112,30 @@ export async function pruneToolsSemantica(
   const topK = Math.max(1, settings.topK)
   if (candidates.length <= topK) return null
 
-  if (input.signal?.aborted) return null
+  const deps = depsOverride ?? getProviderRoutingRuntimeAdapters().semanticToolRouterDeps
+  if (!deps || input.signal?.aborted) return null
   // This optional step runs before the first token. Release the caller even
   // when an offline worker or an IndexedDB request cannot be interrupted.
   const controller = new AbortController()
   const cancel = () => controller.abort()
-  const timer = setTimeout(cancel, 1500)
+  const cancelled = new Promise<null>((resolve) =>
+    controller.signal.addEventListener("abort", () => resolve(null), { once: true })
+  )
+  let timer: ReturnType<typeof setTimeout> | undefined
   input.signal?.addEventListener("abort", cancel, { once: true })
   try {
-    return await Promise.race([
-      scoreTools(input, topK, controller.signal),
-      new Promise<null>((resolve) =>
-        controller.signal.addEventListener("abort", () => resolve(null), { once: true })
-      ),
-    ])
+    // An immediate first send can race the settings-triggered dev compile.
+    // Bound that wait separately. Database, worker and network work must
+    // always stay inside the original 1.5 s budget, including on cold starts.
+    if (deps.prepare) {
+      timer = setTimeout(cancel, 5000)
+      const provider = (settings.embedding ?? DEFAULT_SEMANTIC_EMBEDDING).provider
+      await Promise.race([deps.prepare(provider), cancelled])
+      if (controller.signal.aborted) return null
+      clearTimeout(timer)
+    }
+    timer = setTimeout(cancel, 1500)
+    return await Promise.race([scoreTools(input, topK, controller.signal, deps), cancelled])
   } catch {
     return null
   } finally {
@@ -146,9 +147,9 @@ export async function pruneToolsSemantica(
 async function scoreTools(
   { query, candidates, settings }: SemanticPruneInput,
   topK: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  deps: RouterDeps
 ): Promise<SemanticPruneResult | null> {
-  const deps = depsOverride ?? (await defaultDeps())
   const embeddingConfig = settings.embedding ?? DEFAULT_SEMANTIC_EMBEDDING
   const space = JSON.stringify([
     embeddingConfig.provider,
@@ -188,10 +189,13 @@ async function scoreTools(
   }
 
   // The query is never stored. Both inputs use the same embedding task.
-  const [queryVector, ...vectors] = await deps.embed([query.slice(0, 2000), ...missing], {
-    ...embeddingConfig,
-    abortSignal: signal,
-  })
+  const [[queryVector, ...vectors], { calculateSimilarity }] = await Promise.all([
+    deps.embed([query.slice(0, 2000), ...missing], {
+      ...embeddingConfig,
+      abortSignal: signal,
+    }),
+    import("@cognia/vector/embedding"),
+  ])
   if (
     signal.aborted ||
     !queryVector?.length ||

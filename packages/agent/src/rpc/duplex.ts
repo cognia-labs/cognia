@@ -224,7 +224,7 @@ export class RpcStreamSource extends MinimalEmitter implements RpcReadable {
  * The write side of a transport that carries one newline-free frame per send.
  *
  * The peer writes `${json}\n`; every transport that multiplexes Agent RPC —
- * the headless brain bridge and the desktop IPC channel alike — must hand the
+ * the headless Node backend bridge and the desktop IPC channel alike — must hand the
  * host exactly one frame per message with the delimiter stripped, because the
  * ingress rejects frames containing a newline outright.
  */

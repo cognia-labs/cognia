@@ -217,6 +217,85 @@ it("scores query and all missing utterances in one batch, writing a shared route
   expect(embed.mock.calls.at(-1)?.[0]).toEqual([input.query, "new text"])
 })
 
+describe("on-demand compilation before semantic routing", () => {
+  const input = {
+    query: "search the codebase for a pattern",
+    candidates: CANDIDATES,
+    settings: { ...SETTINGS, embedding: { provider: "lmstudio", model: "local" } },
+  }
+  const prepare = jest.fn<Promise<void>, [string]>()
+  const listRoutes = jest.fn(async () => [])
+  const embed = jest.fn(fakeEmbed)
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+    jest.clearAllMocks()
+    __setSemanticToolRouterDepsForTesting({
+      prepare,
+      listRoutes,
+      embed,
+      cacheRouteEmbeddings: jest.fn(),
+    })
+  })
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it("keeps the first query and gives scoring its own budget after a cold compile", async () => {
+    prepare.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 2500)))
+    const pending = pruneToolsSemantica(input)
+    await jest.advanceTimersByTimeAsync(2000)
+    expect(prepare.mock.calls).toEqual([["lmstudio"]])
+    expect(listRoutes).not.toHaveBeenCalled()
+    expect(embed).not.toHaveBeenCalled()
+    await jest.advanceTimersByTimeAsync(500)
+    expect((await pending)?.kept.map((tool) => tool.name)).toContain("rg_search")
+    expect(embed).toHaveBeenCalledTimes(1)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  it("still stops scoring after 1500 ms once the code is ready", async () => {
+    prepare.mockResolvedValueOnce(undefined)
+    embed.mockImplementationOnce(() => new Promise(() => {}))
+    const pending = pruneToolsSemantica(input)
+    await jest.advanceTimersByTimeAsync(1500)
+    expect(await Promise.race([pending, Promise.resolve("waiting")])).toBeNull()
+    expect(embed).toHaveBeenCalledTimes(1)
+  })
+
+  it("bounds a stalled compile without starting a lookup or embedding", async () => {
+    prepare.mockImplementationOnce(() => new Promise(() => {}))
+    const pending = pruneToolsSemantica(input)
+    await jest.advanceTimersByTimeAsync(5000)
+    expect(await Promise.race([pending, Promise.resolve("waiting")])).toBeNull()
+    expect(listRoutes).not.toHaveBeenCalled()
+    expect(embed).not.toHaveBeenCalled()
+  })
+
+  it("stops immediately during compilation and ignores a late import", async () => {
+    prepare.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 2500)))
+    const controller = new AbortController()
+    const pending = pruneToolsSemantica({ ...input, signal: controller.signal })
+    await jest.advanceTimersByTimeAsync(1)
+    controller.abort()
+    await expect(pending).resolves.toBeNull()
+    await jest.advanceTimersByTimeAsync(2500)
+    expect(listRoutes).not.toHaveBeenCalled()
+    expect(embed).not.toHaveBeenCalled()
+  })
+
+  it("skips ineligible requests, and can retry after a failed local chunk", async () => {
+    await pruneToolsSemantica({ ...input, query: "" })
+    await pruneToolsSemantica({ ...input, candidates: CANDIDATES.slice(0, 1) })
+    expect(prepare).not.toHaveBeenCalled()
+    prepare.mockRejectedValueOnce(new Error("chunk unavailable")).mockResolvedValueOnce(undefined)
+    await expect(pruneToolsSemantica({ ...input, settings: SETTINGS })).resolves.toBeNull()
+    expect(prepare.mock.calls).toEqual([["transformersjs"]])
+    expect(embed).not.toHaveBeenCalled()
+    expect(await pruneToolsSemantica(input)).not.toBeNull()
+  })
+})
+
 it("does not hold a send for a stuck vector engine or persist its late result", async () => {
   jest.useFakeTimers()
   try {

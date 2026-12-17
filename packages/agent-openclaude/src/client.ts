@@ -1,7 +1,7 @@
 /**
- * OpenClaude's published bidirectional stream-json CLI protocol. This needs its
- * own integration package: it is neither ACP nor the OpenCode HTTP contract.
- * All process, policy, privacy and diagnostic authority stays with host ports.
+ * Bidirectional `stream-json` CLI protocol adapter for OpenClaude.
+ * Manages one confined child process per session, streaming text/thinking/tool deltas,
+ * PreToolUse permission hooks, and interactive user-question forms through host ports.
  */
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import type {
@@ -35,6 +35,7 @@ import {
 import { elicitationFormSchemaSafetyError } from "@cognia/agent-contracts/external-agent"
 import { OPENCLAUDE_EXECUTION_SEMANTICS, OPENCLAUDE_PROTOCOL } from "./manifest"
 
+/** Host dependencies and timeout overrides injected into `OpenClaudeAdapter`. */
 export interface OpenClaudeDeps {
   processHost: AgentProcessHost
   resolveLaunchEnvironment: AgentLaunchEnvironmentResolver
@@ -122,6 +123,7 @@ function usage(value: unknown): ExternalAgentTokenUsage | undefined {
   }
 }
 
+/** Protocol adapter communicating with the OpenClaude CLI over newline-delimited `stream-json`. */
 export class OpenClaudeAdapter extends BaseProtocolAdapter {
   readonly protocol = OPENCLAUDE_PROTOCOL
   readonly semantics = OPENCLAUDE_EXECUTION_SEMANTICS
@@ -955,8 +957,8 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
         await this.respondToPermission(record.session.id, { requestId: id, granted })
         return
       }
-      // Managed PreToolUse hooks apply (ADR-0040, D24): a call this adapter
-      // would grant unasked still waits on them, and the host answers it.
+      // When managed PreToolUse hooks are enabled, defer auto-approved tool calls to
+      // the host so hook policies can still inspect or deny them.
       permission.hookCheck = true
     }
     this.push(record, {
@@ -1041,6 +1043,7 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
   }
 }
 
+/** Factory that creates a configured `OpenClaudeAdapter` instance. */
 export function createOpenClaudeAdapter(deps: OpenClaudeDeps): OpenClaudeAdapter {
   return new OpenClaudeAdapter(deps)
 }

@@ -47,7 +47,7 @@ export interface AgentTeamGithubDeliveryPolicy {
   mergeMode: "approved-bottom-up"
   /**
    * A person turned stacked delivery on, for the repositories bound then
-   * (ADR-0239 phase 2): the team may publish its stack to those with nobody
+   * (ADR-0239): the team may publish its stack to those with nobody
    * watching. Written only by the host when a person flips the switch; a team
    * created or reconfigured any other way (a plugin, a template, an automatic
    * team) carries none, so its stack waits for a person to approve the publish.

@@ -284,12 +284,12 @@ export type DiagnosticCode =
   | "budgetExhausted"
   /** Router + Fusion refused a chat turn: no route, or its run budget or limits were reached (ADR-0188). */
   | "routerFusionRefused"
-  /** A Router + Fusion cascade or panel run stopped before its answer was verified (ADR-0188 B3). */
+  /** A Router + Fusion cascade or panel run stopped before its answer was verified (ADR-0188). */
   | "routerFusionRunFailed"
   /**
    * A background utility, Agent or workflow model call went out on the original
    * path, unledgered, because Router + Fusion hit an infrastructure fault
-   * (ADR-0188 D38). Such calls have no message to badge.
+   * (ADR-0188). Such calls have no message to badge.
    */
   | "routerFusionBypassed"
   | "dispatchRejectedCycle"
@@ -364,7 +364,7 @@ export type DiagnosticCode =
    */
   | "workspaceStopUnconfirmed"
   /**
-   * A message carried team files (ADR-0262 S6) but cannot take them: a
+   * A message carried team files (ADR-0262) but cannot take them: a
    * follow-up to a running turn, a Squad or verified run, or an agent lane
    * that runs where the files cannot be fetched. Nothing was sent; the files
    * stay picked in the composer.
@@ -475,9 +475,9 @@ export type DiagnosticCode =
   | "credentialDeliveryRefused"
   /** A person brain attempted to choose Host-owned sandbox placement. */
   | "placementClientSupplied"
-  /** A member's sandboxed agent process ended before its turn did (P6e). */
+  /** A member's sandboxed agent process ended before its turn did. */
   | "personAgentExited"
-  /** A member's agent was sent an attachment it has no prompt slot for (P6e). */
+  /** A member's agent was sent an attachment it has no prompt slot for. */
   | "personAgentAttachmentUnsupported"
   /** ADR-0253 §3: the Host stopped a member's turn or run because their standing ended mid-run. */
   | "revokedDuringRun"

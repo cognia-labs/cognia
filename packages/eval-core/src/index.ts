@@ -34,7 +34,7 @@ export * from "./evaluator-spec"
 export * from "./observation"
 export * from "./online-policy"
 
-// The learned router (ADR-0188 D12): logistic heads per action, independent
+// The learned router (ADR-0188): logistic heads per action, independent
 // Platt calibration, grouped time-shifted splits, the grouped bootstrap
 // promotion gate with the accepted-cost metric, and sealed manifests.
 export * from "./routing/logistic"

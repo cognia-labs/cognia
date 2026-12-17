@@ -30,7 +30,7 @@ const log = getRAGLogger()
 export interface QueryExpansionConfig {
   model?: LanguageModel
   /**
-   * Generation seam for every LLM call the expansion makes (ADR-0188 D27). A
+   * Generation seam for every LLM call the expansion makes (ADR-0188). A
    * host passes the ledgered seam (`lib/ai/ledgered-generation-seam.ts`) when
    * its surface is on; absent, the model is called directly, exactly as before.
    */
@@ -58,7 +58,7 @@ export async function generateQueryVariants(
   options: {
     count?: number
     context?: string
-    /** Generation seam (ADR-0188 D27); absent, the model is called directly. */
+    /** Generation seam (ADR-0188); absent, the model is called directly. */
     generate?: GenerationSeam
   } = {}
 ): Promise<string[]> {
@@ -139,7 +139,7 @@ export async function generateHypotheticalAnswer(
   options: {
     domain?: string
     maxLength?: number
-    /** Generation seam (ADR-0188 D27); absent, the model is called directly. */
+    /** Generation seam (ADR-0188); absent, the model is called directly. */
     generate?: GenerationSeam
     /**
      * Render the prompt from this call's values; defaults to filling
@@ -190,7 +190,7 @@ export async function rewriteQuery(
   options: {
     style?: "concise" | "detailed" | "technical" | "simple"
     context?: string
-    /** Generation seam (ADR-0188 D27); absent, the model is called directly. */
+    /** Generation seam (ADR-0188); absent, the model is called directly. */
     generate?: GenerationSeam
   } = {}
 ): Promise<string> {
@@ -291,7 +291,7 @@ export async function decomposeQuery(
   query: string,
   model: LanguageModel,
   options: {
-    /** Generation seam (ADR-0188 D27); absent, the model is called directly. */
+    /** Generation seam (ADR-0188); absent, the model is called directly. */
     generate?: GenerationSeam
   } = {}
 ): Promise<string[]> {
@@ -350,7 +350,7 @@ export async function generateStepBackQuery(
   query: string,
   model: LanguageModel,
   options: {
-    /** Generation seam (ADR-0188 D27); absent, the model is called directly. */
+    /** Generation seam (ADR-0188); absent, the model is called directly. */
     generate?: GenerationSeam
     /**
      * Render the prompt from this call's values; defaults to filling

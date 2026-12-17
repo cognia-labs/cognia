@@ -1,8 +1,24 @@
+/**
+ * Content safety scanner for prompt-injection and privacy-leakage checks.
+ *
+ * Inspects plain text, structured tool results, tool definitions, and conversation
+ * history across bounded Unicode-normalized and URL/HTML-decoded views so obfuscated
+ * prompt injections are caught without unbounded expansion or leaking matched secrets
+ * into finding payloads.
+ */
+
 import { hasNoLeakingPii, normalizeForRedaction } from "@cognia/redact"
 
+/** Schema version tag emitted on every `ContentAssessment`. */
 export const CONTENT_SAFETY_VERSION = "2"
+
+/** Trust origin of the content being scanned (`user`, `external` tool/web data, or `trusted`). */
 export type ContentSource = "user" | "external" | "trusted"
+
+/** Pipeline checkpoint where the safety scan is running. */
 export type ContentStage = "admission" | "model-input" | "tool-result" | "retrieval"
+
+/** Non-sensitive diagnostic entry describing one privacy or prompt-injection detection. */
 export interface ContentFinding {
   category: "privacy" | "prompt-injection"
   code: string
@@ -10,6 +26,8 @@ export interface ContentFinding {
   /** Findings never contain matched text, secrets, or a reversible redaction map. */
   view: "original" | "normalized" | "decoded"
 }
+
+/** Complete or budget-truncated result of scanning a text or structured payload. */
 export interface ContentAssessment {
   version: string
   source: ContentSource

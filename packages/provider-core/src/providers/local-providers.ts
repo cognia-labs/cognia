@@ -278,7 +278,7 @@ export async function listLocalProviderModels(
     throw new Error("Invalid model list response")
   } catch (error) {
     if (error instanceof Error) throw error
-    throw new Error("Failed to list models")
+    throw new Error(`Failed to list models: ${String(error)}`, { cause: error })
   }
 }
 

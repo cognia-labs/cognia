@@ -141,7 +141,7 @@ export interface DocumentTable {
 }
 
 /**
- * How a document's text and structure were produced (G1). Two parses with
+ * How a document's text and structure were produced. Two parses with
  * the same `parseIdentityKey` read the same bytes the same way; any other
  * difference is a new parse, and a kept one says which code produced it.
  */

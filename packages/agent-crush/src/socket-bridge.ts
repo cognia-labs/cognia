@@ -1,22 +1,34 @@
+/**
+ * Host-side transport bridge for communicating with Crush over a private Unix domain socket.
+ * Encodes HTTP requests and chunked response streams as line-delimited JSON frames over stdio
+ * so Crush never exposes an unauthenticated TCP port.
+ */
+
 import type { AgentFetch, AgentOutboundGate, AgentProcessHost } from "@cognia/agent-contracts/host"
 import type { ExternalAgentConfig } from "@cognia/agent-contracts/external-agent"
 import type { CrushServiceLauncher } from "./client"
 
+/** Executable command, arguments, and environment used to spawn the Node Unix-socket bridge. */
 export interface CrushBridgeLaunch {
   command: string
   args: string[]
   env?: Record<string, string>
 }
+/** Host dependencies required to launch and gate the Crush Unix-socket bridge. */
 export interface CrushSocketBridgeDeps {
   processHost: AgentProcessHost
   outboundGate: AgentOutboundGate
   resolveBridgeLaunch(config: ExternalAgentConfig, cwd: string): Promise<CrushBridgeLaunch>
 }
+/** Maximum allowed byte length of a single line-delimited bridge control or body frame. */
 export const CRUSH_SOCKET_FRAME_LIMIT = 1024 * 1024
+
+/** Wire frame exchanged over stdio between the host and the Node Unix-socket bridge process. */
 export interface CrushSocketFrame {
   type: string
   [key: string]: unknown
 }
+/** Parses and validates a line-delimited JSON frame from the Crush socket bridge. */
 export function decodeCrushSocketFrame(raw: string): CrushSocketFrame {
   if (raw.length > CRUSH_SOCKET_FRAME_LIMIT)
     throw new Error("Crush socket frame exceeded the limit")
@@ -41,6 +53,7 @@ export function decodeCrushSocketFrame(raw: string): CrushSocketFrame {
     throw new Error("Malformed Crush socket frame")
   return value as CrushSocketFrame
 }
+/** Serializes and validates a `CrushSocketFrame` for transmission over stdio. */
 export function encodeCrushSocketFrame(value: CrushSocketFrame): string {
   const raw = JSON.stringify(value)
   decodeCrushSocketFrame(raw)
@@ -63,7 +76,10 @@ interface Lease {
   close(): Promise<void>
 }
 
-/** A fake routing origin only: no public TCP listener or global fetch fallback. */
+/**
+ * Creates a paired `fetch` transport and `launch` factory backed by private Unix-socket leases.
+ * Routes requests addressed to `http://127.0.0.1` via the `X-Cognia-Crush-Lease` header without opening TCP ports.
+ */
 export function createCrushSocketBridge(deps: CrushSocketBridgeDeps): {
   fetch: AgentFetch
   launch: CrushServiceLauncher

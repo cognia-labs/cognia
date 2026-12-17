@@ -1,5 +1,5 @@
 /**
- * Shared transport header policy (ADR-0090 Phase 1).
+ * Shared transport header policy (ADR-0090).
  *
  * The single authority on which HTTP headers a TransportProfile may stamp
  * (`context: "static"`) or forward from an inbound request
@@ -64,7 +64,7 @@ const INTERNAL_PREFIXES = ["x-cognia-"]
 
 /**
  * Inbound semantic headers forwarded upstream by default on same-protocol
- * routes (Phase 2). Auth headers are structurally excluded above.
+ * routes. Auth headers are structurally excluded above.
  */
 export const SEMANTIC_FORWARD_PREFIXES = ["anthropic-", "x-claude-code-", "x-stainless-"]
 export const SEMANTIC_FORWARD_HEADERS = new Set(["x-app"])
@@ -146,7 +146,7 @@ export function validateForwardedSemanticHeaders(
 
 /**
  * Whether an inbound header is on the built-in semantic forwarding
- * allowlist (same-protocol passthrough, Phase 2). Auth/hop-by-hop/etc. are
+ * allowlist (same-protocol passthrough). Auth/hop-by-hop/etc. are
  * excluded structurally — a blocked name is never semantic.
  */
 export function isForwardableSemanticHeader(name: string): boolean {

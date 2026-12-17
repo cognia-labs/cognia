@@ -500,7 +500,7 @@ export function mapA2aResult(
   const state = normalizeTaskState(status?.state)
   // A full Task object may also carry artifacts. Only a `completed` task may
   // mark snapshot artifacts complete; canceled/failed/working snapshots keep
-  // `complete: false` so partial artifacts are never falsely finalized (A07).
+  // `complete: false` so partial artifacts are never falsely finalized.
   if (kind === "task") {
     const snapshotComplete = state === "completed"
     for (const [index, art] of ((result as A2aTask).artifacts ?? []).entries()) {
@@ -514,7 +514,7 @@ export function mapA2aResult(
     // terminal tasks must never be targeted by the next user message or
     // resurrected by late in-flight frames (L2).
     // Only a `completed` task may finalize buffered artifacts as `complete: true`;
-    // a canceled/failed/rejected task must never falsely mark partial chunks complete (A07).
+    // a canceled/failed/rejected task must never falsely mark partial chunks complete.
     retireTaskId(ctx, taskId ?? ctx.taskId)
     if (state === "completed") {
       for (const [artifactId, entry] of ctx.artifacts ?? []) {
@@ -550,7 +550,7 @@ export function mapA2aResult(
       // *interrupted* (resumable) states per the spec, not terminal completion.
       // Preserve `taskPause` (reason + taskId/contextId + prompt message) so
       // durable child runs and delegations project a waiting interrupt instead
-      // of marking the work completed (F10), while interactive chat turns can
+      // of marking the work completed, while interactive chat turns can
       // still display the prompt and continue on the live contextId.
       const pauseMessage = status?.message ? textOfParts(status.message.parts) : ""
       events.push({
@@ -983,7 +983,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         throw new Error("A2A outbound payload blocked by the PII gate")
       }
 
-      // ADV06: Drain offline-recovered artifacts/messages only after outbound
+      // Drain offline-recovered artifacts/messages only after outbound
       // PII gates pass so a rejected prompt never discards recovered results.
       if (ctx.pendingRecoveryEvents?.length) {
         const recovered = ctx.pendingRecoveryEvents

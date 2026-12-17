@@ -1,6 +1,6 @@
 # Vendored Codex model catalog
 
-`codex-catalog.json` holds two files from [openai/codex](https://github.com/openai/codex) at tag `rust-v0.163.0` (commit `83086188ae0614bd882818ff1aa23f3194962012`), Apache-2.0 (see `LICENSE` and `NOTICE`):
+`codex-catalog.json` holds two files from [openai/codex](https://github.com/openai/codex) at tag `rust-v0.178.0` (commit `1009efd55b938f3e7c7e04d2ca19e4e54b2d389d`), Apache-2.0 (see `LICENSE` and `NOTICE`):
 
 - `models`: `codex-rs/models-manager/models.json`, the catalog Codex bundles.
 - `fallbackInstructions`: `codex-rs/models-manager/prompt.md`, the instructions Codex gives a model its catalog does not list.

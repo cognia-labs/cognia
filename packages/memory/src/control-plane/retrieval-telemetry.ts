@@ -8,7 +8,7 @@
  * every other retrieval domain and its trace lands in the same table.
  *
  * The point of all this is one specific lie the retriever used to tell: a
- * vector leg that threw was caught, emptied, and reported as a perfectly normal
+ * vector search path that threw was caught, emptied, and reported as a perfectly normal
  * BM25 result. "The vector backend is down" and "the corpus has nothing" were
  * indistinguishable from outside.
  */
@@ -34,7 +34,7 @@ export interface MemoryRetrievalOutcome {
 }
 
 /**
- * Why the vector leg was never wired for a call, in the CONFIGURATION
+ * Why the vector search path was never wired for a call, in the CONFIGURATION
  * vocabulary that `describeMemoryRetrievalMode` owns and the settings chip
  * renders. Mirrored here so this module stays free of app imports.
  */
@@ -44,7 +44,7 @@ export type MemoryRetrievalConfigReason =
 /**
  * Collapse the four configuration reasons onto the one recall code.
  *
- * All four mean the same thing to a trace: the vector leg did not run. Nothing
+ * All four mean the same thing to a trace: the vector search path did not run. Nothing
  * is lost, because the four-way "why" stays in `MemoryRetrievalMode`, which is
  * what the chip and the settings panel read.
  *
@@ -69,8 +69,8 @@ export function toRetrievalDegradeCode(reason: MemoryRetrievalConfigReason): Ret
  * Narrower than the kernel's predicate on purpose. `allowCloudEmbedding`
  * defaults to false, so most profiles run BM25-only by configuration, and
  * treating that as degraded would pin the badge on permanently for the
- * majority of users. A recall that never had a vector leg is not degraded; a
- * recall whose vector leg broke, or was stopped by the kill switch, is.
+ * majority of users. A recall that never had a vector search path is not degraded; a
+ * recall whose vector search path broke, or was stopped by the kill switch, is.
  */
 export function isMemoryRuntimeDegrade(code: RetrievalDegradeCode): boolean {
   return isDegradingRetrievalReason(code) && code !== "vector_not_configured"

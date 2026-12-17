@@ -50,7 +50,7 @@
     "zod": "*"
   },
   "devDependencies": {
-    "@ai-sdk/azure": "4.0.92",
+    "@ai-sdk/azure": "4.0.144",
     "@tauri-apps/api": "^2.12.1",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.4",

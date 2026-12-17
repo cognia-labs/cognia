@@ -1,4 +1,8 @@
-/** Node-only subprocess policy, separate so its security boundary is testable. */
+/**
+ * Node-only subprocess containment helpers for the Codebuff SDK bridge.
+ * Blocks unbrokered `node:child_process` calls and restricts read-only git/ripgrep helpers
+ * and approved terminal tool commands to the active workspace with bounded output and timeouts.
+ */
 import childProcess, { type ChildProcess, type SpawnOptions } from "node:child_process"
 import { syncBuiltinESMExports } from "node:module"
 import { realpathSync } from "node:fs"
@@ -6,7 +10,10 @@ import * as path from "node:path"
 
 const nativeSpawn = childProcess.spawn
 
-/** Install before importing the SDK; unsupported MCP cannot spawn its own client. */
+/**
+ * Replaces `node:child_process` spawn/exec functions with fail-closed stubs before importing the SDK.
+ * Returns a restore callback that reinstates the original functions.
+ */
 export function installCodebuffSubprocessGuard(): () => void {
   const originals = new Map<string, unknown>()
   const api = childProcess as unknown as Record<string, unknown>
@@ -31,6 +38,7 @@ export function installCodebuffSubprocessGuard(): () => void {
   }
 }
 
+/** Spawns an allowlisted read-only `git` or `rg` helper confined to `root` with safe flags. */
 export function spawnCodebuffReadHelper(
   root: string,
   command: string,
@@ -96,6 +104,7 @@ export function spawnCodebuffReadHelper(
   return nativeSpawn(command, safeArgs, { ...options, cwd, env, shell: false })
 }
 
+/** Validates and tokenizes allowlisted ripgrep flags passed to the Codebuff `code_search` tool. */
 export function validateCodebuffSearchFlags(flags = ""): string[] {
   const tokens = flags.split(/\s+/).filter(Boolean),
     switches = new Set([
@@ -120,6 +129,7 @@ export function validateCodebuffSearchFlags(flags = ""): string[] {
 }
 
 /** Native tool implementations have a bounded output and process lifetime. */
+/** Runs an approved Codebuff tool command with a 512 KiB output cap and bounded timeout. */
 export function runCodebuffProcess(
   command: string,
   args: string[],

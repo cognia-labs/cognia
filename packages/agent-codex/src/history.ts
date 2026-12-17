@@ -1541,7 +1541,7 @@ const ASYNC_PARSE_YIELD_LINES = 512
 
 /**
  * Async chunked rollout parser that yields via `yieldBudget` every 512 lines,
- * preventing main-thread stalls on huge multi-megabyte rollouts (A22).
+ * preventing main-thread stalls on huge multi-megabyte rollouts.
  */
 export async function parseCodexRolloutAsync(
   content: string,

@@ -1,3 +1,11 @@
+/**
+ * High-level Cognia Agent SDK client (`createCogniaClient`) and domain API
+ * interfaces.
+ *
+ * Exposes typed client facades for runtimes, models, sessions, authentication,
+ * agents, MCP servers, plugins, skills, tasks, and trace subscriptions over
+ * the host RPC protocol.
+ */
 import type {
   AgentDefinitionChanges,
   AgentDefinitionInput,

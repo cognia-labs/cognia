@@ -632,3 +632,41 @@ it("tracks the mounted rail and palette components", () => {
     )
   }
 })
+
+describe("interior composer extension points (Slice 5)", () => {
+  const slots = [
+    { id: "chat.input.deck", formFactor: "block", binding: "components/chat/composer.tsx" },
+    {
+      id: "chat.input.draft.actions",
+      formFactor: "row",
+      binding: "components/chat/composer/composer-box.tsx",
+    },
+    {
+      id: "chat.input.attach",
+      formFactor: "block",
+      binding:
+        "components/chat/composer/attach-menu.tsx + components/mobile/chat/composer-plus-menu.tsx",
+    },
+    {
+      id: "chat.input.activity",
+      formFactor: "row",
+      binding: "components/chat/run-panel.tsx",
+    },
+  ] as const
+
+  it("registers all four interior composer slots as canonical implemented UI slots", () => {
+    for (const slot of slots) {
+      expect(CANONICAL_EXTENSION_POINTS).toContain(slot.id)
+      expect(getExtensionPointFormFactor(slot.id)).toBe(slot.formFactor)
+      const contract = PLUGIN_POINT_CONTRACTS.find((c) => c.id === slot.id)
+      expect(contract?.status).toBe("implemented")
+      expect(contract?.binding).toBe(slot.binding)
+      const verdict = validateExtensionPoint(slot.id, {
+        governanceMode: "block",
+        hasPermission: () => true,
+      })
+      expect(verdict.allowed).toBe(true)
+      expect(verdict.diagnostics).toEqual([])
+    }
+  })
+})

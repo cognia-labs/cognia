@@ -1,4 +1,9 @@
-/** --format json is model output, not a native tool-event protocol. */
+/**
+ * Parser for Continue CLI `--format json` headless output.
+ * Validates the 8 MiB payload cap, detects error statuses, and extracts response text.
+ */
+
+/** Parses raw Continue CLI JSON stdout into assistant text and structured payload data. */
 export function parseContinueOutput(raw: string): { text: string; structured: unknown } {
   if (raw.length > 8 * 1024 * 1024) throw new Error("Continue JSON output exceeded the 8 MiB limit")
   let value: unknown

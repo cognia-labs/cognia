@@ -198,4 +198,17 @@ describe("htmlToMarkdown", () => {
     expect(md).toContain("> quoted")
     expect(md).toContain("![pic](https://img/1.png)")
   })
+
+  it("preserves fenced <pre><code> blocks, generics <T>, and strips unsafe/control-char links", async () => {
+    const md = await htmlToMarkdown(
+      `<pre><code>const arr: Array&lt;T&gt; = []</code></pre><p><a href="java&#x09;script:alert(1)">Click</a> <a href="file:///etc/passwd">Local</a> <a href="\\\\evil.example/x">UNC</a> <a href="https://example.com/a(b) c">Parens</a></p>`
+    )
+    expect(md).toContain("```\nconst arr: Array<T> = []\n```")
+    expect(md).not.toContain("`const arr")
+    expect(md).not.toContain("javascript:")
+    expect(md).not.toContain("file:")
+    expect(md).not.toContain("evil.example")
+    expect(md).toContain("[Parens](https://example.com/a%28b%29%20c)")
+    expect(md).toContain("Click")
+  })
 })

@@ -61,7 +61,7 @@ function codexAutoCompactTokenLimit(
   )
 }
 const CODEX_EVIDENCE =
-  "codex >= 0.145 ([agents] keys); task-owned model_catalog_json (rust-v0.163.0)"
+  "codex >= 0.145 ([agents] keys); task-owned model_catalog_json (rust-v0.178.0)"
 const CODEX_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const
 const CODEX_SLOTS: readonly AgentModelSlotDescriptor[] = [
   {

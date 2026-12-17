@@ -215,6 +215,19 @@ export const CANONICAL_EXTENSION_POINTS = [
   // replacing) `chat.input.actions` so flat buttons and menu groups can
   // coexist in the composer toolbar.
   "chat.input.menu",
+  // Bounded interior composer slots (Slices 5):
+  // - `chat.input.deck`: single-row upper deck fused inside the composer card
+  //   (yields to host approval & recovery notices).
+  // - `chat.input.draft.actions`: inline draft action icons beside enhance/save
+  //   when the user has typed text (limit 2 + overflow).
+  // - `chat.input.attach`: plugin attachment sources inside the `+` menu
+  //   popover / mobile sheet (limit 5).
+  // - `chat.input.activity`: compact runtime indicator inside the live run
+  //   strip (limit 2 + overflow).
+  "chat.input.deck",
+  "chat.input.draft.actions",
+  "chat.input.attach",
+  "chat.input.activity",
   "chat.message.before",
   "chat.message.after",
   "chat.message.actions",
@@ -356,6 +369,10 @@ const IMPLEMENTED_EXTENSION_POINTS = new Set<CanonicalExtensionPoint>([
   "chat.input.actions",
   "chat.input.effort",
   "chat.input.menu",
+  "chat.input.deck",
+  "chat.input.draft.actions",
+  "chat.input.attach",
+  "chat.input.activity",
   "chat.message.before",
   "chat.message.after",
   "chat.message.actions",
@@ -460,6 +477,8 @@ export const EXTENSION_POINT_FORM_FACTORS: Record<
   "chat.input.actions": "row",
   "chat.input.effort": "row",
   "chat.input.menu": "row",
+  "chat.input.draft.actions": "row",
+  "chat.input.activity": "row",
   "chat.message.actions": "row",
   "chat.message.footer": "row",
   "chat.tool-call.actions": "row",
@@ -487,6 +506,8 @@ export const EXTENSION_POINT_FORM_FACTORS: Record<
   "chat.footer": "block",
   "chat.input.above": "block",
   "chat.input.below": "block",
+  "chat.input.deck": "block",
+  "chat.input.attach": "block",
   "chat.message.before": "block",
   "chat.message.after": "block",
   "welcome.section": "block",
@@ -544,6 +565,11 @@ const IMPLEMENTED_EXTENSION_POINT_BINDINGS: Partial<Record<CanonicalExtensionPoi
   "chat.input.actions": "components/chat/composer/bottom-toolbar.tsx",
   "chat.input.effort": "components/chat/composer/bottom-toolbar.tsx",
   "chat.input.menu": "components/chat/composer/bottom-toolbar.tsx",
+  "chat.input.deck": "components/chat/composer.tsx",
+  "chat.input.draft.actions": "components/chat/composer/composer-box.tsx",
+  "chat.input.attach":
+    "components/chat/composer/attach-menu.tsx + components/mobile/chat/composer-plus-menu.tsx",
+  "chat.input.activity": "components/chat/run-panel.tsx",
   "chat.message.before": "components/chat/message-renderer.tsx",
   "chat.message.after": "components/chat/message-renderer.tsx",
   "chat.message.actions": "components/chat/message-renderer.tsx",

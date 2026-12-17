@@ -1,5 +1,5 @@
 /**
- * Provider Profile Store document types (ADR-0090 Phase 1).
+ * Provider Profile Store document types (ADR-0090).
  *
  * Separates three concerns the legacy `providerSettings` row conflates:
  *  - `ProviderProfile`   — the vendor ("who" — zhipu, moonshot, a custom org);
@@ -127,7 +127,7 @@ export type DeploymentModel = z.infer<typeof deploymentModelSchema>
 
 /**
  * Role bindings consumed by Agent SDK model selectors (primary/fast/powerful)
- * and frozen into Gateway route tickets (Phase 2). Declared now so ticket
+ * and frozen into Gateway route tickets. Declared now so ticket
  * minting never forces a document schema bump.
  */
 export const deploymentModelRolesSchema = z.object({

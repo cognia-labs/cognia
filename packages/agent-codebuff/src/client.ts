@@ -1,3 +1,9 @@
+/**
+ * Runtime-neutral host adapter for Codebuff sessions backed by an isolated Node SDK bridge.
+ * Launches the bridge with OS network isolation, proxies allowlisted Codebuff API fetches and
+ * tool approval requests, and persists SDK run state under `.cognia/agent-sessions/`.
+ */
+
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import type {
   AgentApprovalPolicy,
@@ -27,12 +33,14 @@ import {
 import { readCodebuffBoundedText } from "./bridge-runtime"
 import { CODEBUFF_EXECUTION_SEMANTICS, CODEBUFF_PROTOCOL } from "./manifest"
 
+/** Executable launch specification for the network-isolated Codebuff Node bridge process. */
 export interface CodebuffBridgeLaunch {
   command: string
   args: string[]
   env?: Record<string, string>
   networkIsolated: true
 }
+/** Host dependencies injected into `CodebuffAdapter` for process, file, network, and policy control. */
 export interface CodebuffClientDeps {
   processHost: AgentProcessHost
   fileHost: AgentFileHost
@@ -73,7 +81,7 @@ interface State {
 }
 const ID = /^codebuff-[0-9a-f-]{36}$/
 
-/** Runtime-neutral client. The official SDK exists only in ./node-bridge. */
+/** Protocol adapter driving Codebuff SDK sessions through a confined stdio bridge process. */
 export class CodebuffAdapter extends BaseProtocolAdapter {
   readonly protocol = CODEBUFF_PROTOCOL
   readonly semantics = CODEBUFF_EXECUTION_SEMANTICS

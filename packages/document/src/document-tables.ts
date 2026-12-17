@@ -1,5 +1,5 @@
 /**
- * Tables as typed grids (G3).
+ * Tables as typed grids.
  *
  * A table is its cells, each anchored at its top-left row and column with how
  * many rows and columns it spans, whether it heads the table and, from a

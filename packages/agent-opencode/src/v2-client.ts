@@ -1,3 +1,9 @@
+/**
+ * Protocol adapter for OpenCode V2 servers.
+ * Manages local or discovered V2 service lifecycles, permission rulesets, SSE event streaming,
+ * interactive approvals/elicitations, and session history operations.
+ */
+
 import type {
   OpenCodeClient,
   ModelInfo,
@@ -80,6 +86,7 @@ function modelRef(value: string): ModelRef {
   return { providerID: value.slice(0, slash), id, ...(variant ? { variant } : {}) }
 }
 
+/** Builds an OpenCode V2 permission ruleset from Cognia permission mode and tool allowlists. */
 export function permissionRules(
   mode: AcpPermissionMode,
   mountedServers: string[] = [],
@@ -305,7 +312,7 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
   private connection = new AbortController()
   private owned = new Map<string, OpenCodeV2OwnedService & { client: OpenCodeClient }>()
   private mountedMcp = new Map<string, string[]>()
-  /** Each session's rules before hook checks: what decides a `hookCheck` ask (D24). */
+  /** Each session's rules before hook checks: what decides a `hookCheck` ask. */
   private unforcedRules = new Map<string, PermissionRuleset>()
   private channels = new Map<string, SessionChannel>()
 
@@ -1020,7 +1027,7 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
       session.metadata = { ...session.metadata, pendingInteractions: pending }
       // With hook checks the server must hold this connection's rules even when
       // no mode was asked for: a session created before managed hooks applied
-      // still carries rules that allow calls unasked (D24).
+      // still carries rules that allow calls unasked.
       const resumeMode =
         options?.permissionMode ??
         (this._config?.hookChecks
@@ -1100,14 +1107,14 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     }))
   }
 
-  /** The rules OpenCode is sent for `rules`: with hook checks when they apply (D24). */
+  /** The rules OpenCode is sent for `rules`: with hook checks when they apply. */
   private sentRules(rules: PermissionRuleset): PermissionRuleset {
     return this._config?.hookChecks ? withHookCheckRules(rules) : rules
   }
 
   /**
    * Mark an ask the session's unforced rules would have allowed as a
-   * `hookCheck` (D24). Decided from the rules Cognia keeps, never from
+   * `hookCheck`. Decided from the rules Cognia keeps, never from
    * anything the server sent.
    */
   private markHookCheck(sessionId: string, event: ExternalAgentEvent): ExternalAgentEvent {
