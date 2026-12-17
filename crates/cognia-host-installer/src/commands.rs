@@ -1,4 +1,4 @@
-//! The Tauri shells over [`InstallerSessions`] (ADR-0235 P5/P6), behind the
+//! The Tauri shells over [`InstallerSessions`] (ADR-0235), behind the
 //! `tauri-host` feature only `src-tauri` enables.
 //!
 //! Each command is one step of a bootstrap session; the stage transitions it

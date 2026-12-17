@@ -18,12 +18,12 @@
 //! the machine as a server-ops deployment target.
 //!
 //! **Adapters.** [`ssh::SshShell`] reaches a machine through a saved SSH
-//! profile (P6). The VS Code tunnel adapter arrives with the
+//! profile. The VS Code tunnel adapter arrives with the
 //! `services/devtunnel-helper` package once spike S2 has run.
 //!
 //! **Caller.** [`desktop::InstallerSessions`] is the desktop's registry of open
 //! sessions and `commands` (feature `tauri-host`) its Tauri shells, registered
-//! in `src-tauri`. The Devices UI that calls them (P5) is behind the
+//! in `src-tauri`. The Devices UI that calls them is behind the
 //! `NEXT_PUBLIC_COGNIA_HOST_INSTALLER` build flag, off by default;
 //! `tests::the_desktop_registers_the_commands` pins the registration.
 

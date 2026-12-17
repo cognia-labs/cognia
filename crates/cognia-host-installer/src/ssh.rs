@@ -1,4 +1,4 @@
-//! The SSH adapter (ADR-0235 P6): [`RemoteShell`] over a saved SSH profile.
+//! The SSH adapter (ADR-0235): [`RemoteShell`] over a saved SSH profile.
 //!
 //! The connection is the terminal's own (`cognia_terminal::ssh::
 //! open_hosted_exec`): the same dial and jump chain, the same TOFU

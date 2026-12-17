@@ -1,4 +1,4 @@
-//! The desktop's bootstrap sessions (ADR-0235 P5/P6): what the Devices UI
+//! The desktop's bootstrap sessions (ADR-0235): what the Devices UI
 //! drives, as data the renderer can read.
 //!
 //! One entry per open remote shell. The renderer holds only its random id; the
@@ -132,7 +132,7 @@ pub struct PairView {
 /// Relay (D1.5). Every mode registers a route that outlives the installer:
 /// a pairing through the installer's own SSH connection would leave the
 /// device with an address that stops answering once the installer closes
-/// (F22), so there is none.
+///, so there is none.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PairFallback {

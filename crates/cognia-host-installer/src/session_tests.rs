@@ -386,7 +386,7 @@ async fn a_repair_keeps_the_existing_master_key_and_data() {
         shell.machine.lock().state.get("key").map(String::as_str),
         Some("existing")
     );
-    // F19: the reinstalled service runs as the old one did, so devices find
+    // The reinstalled service runs as the old one did, so devices find
     // it where they did.
     assert_eq!(
         String::from_utf8(shell.machine.lock().files[DEFINITION].clone()).unwrap(),
@@ -718,7 +718,7 @@ async fn fetch_takes_the_signed_release_for_the_machine_and_reports_the_stage() 
     ));
 }
 
-/// F19: an install whose binary or `current` link is gone is still an
+/// An install whose binary or `current` link is gone is still an
 /// install. Its service definition names its data dir, and it is never
 /// offered a fresh install that would write a new service over it.
 #[tokio::test]
@@ -764,7 +764,7 @@ async fn a_broken_install_is_found_by_its_service_definition() {
     assert_eq!(inspection.repair_version(PlanKind::Repair), None);
 }
 
-/// F19: a definition the installer cannot read is not guessed around.
+/// A definition the installer cannot read is not guessed around.
 #[tokio::test]
 async fn an_unreadable_service_definition_stops_the_inspection() {
     let shell = linux_host();
@@ -797,7 +797,7 @@ async fn an_unreadable_service_definition_stops_the_inspection() {
     ));
 }
 
-/// F23: a repair reinstalls the installed version; an archive of another
+/// A repair reinstalls the installed version; an archive of another
 /// version is refused before anything is uploaded.
 #[tokio::test]
 async fn a_repair_never_changes_the_installed_version() {
@@ -818,7 +818,7 @@ async fn a_repair_never_changes_the_installed_version() {
     assert_eq!(shell.commands().len(), before);
 }
 
-/// F24: a ready answer from another process on the port, or from this data
+/// A ready answer from another process on the port, or from this data
 /// dir's server still on the old version, is not this install being ready.
 #[tokio::test]
 async fn only_this_data_dirs_server_at_the_new_version_counts_as_ready() {

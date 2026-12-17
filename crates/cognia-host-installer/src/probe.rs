@@ -13,7 +13,7 @@ use crate::shell::{
 };
 
 /// The oldest glibc a Linux host archive runs on. The Linux archives are built
-/// against it (ADR-0235 P2/P3); a machine below it is refused at probe time
+/// against it (ADR-0235); a machine below it is refused at probe time
 /// rather than failing to load the binary after an upload.
 pub const GLIBC_BASELINE: (u32, u32) = (2, 35);
 

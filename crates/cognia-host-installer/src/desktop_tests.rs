@@ -359,7 +359,7 @@ fn a_changed_host_key_stays_machine_readable() {
     );
 }
 
-/// F22: every pairing fallback leaves a route that outlives the installer; a
+/// Every pairing fallback leaves a route that outlives the installer; a
 /// pairing through the installer's own SSH connection is not one of them.
 #[test]
 fn only_durable_pairing_fallbacks_are_accepted() {

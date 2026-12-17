@@ -9,7 +9,7 @@
 //! does; the Worker's per-host rollout answer is a question about upgrading an
 //! installed version and is not asked.
 //!
-//! A repair takes exactly the version installed (F23): moving a Host to
+//! A repair takes exactly the version installed: moving a Host to
 //! another version is its own update, with the trial and rollback that come
 //! with it, never a side effect of repairing it. That version is looked up in
 //! the client's channel first and then in the others, since the Host may have

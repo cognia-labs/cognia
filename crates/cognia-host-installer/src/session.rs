@@ -165,7 +165,7 @@ pub enum PlanKind {
     /// An install exists: reinstall the version it runs over it, with the
     /// options its service runs with. Data and the master key are kept, and
     /// the version never changes here: moving to another one is the Host's
-    /// own update, with its trial (F23).
+    /// own update, with its trial.
     Repair,
     /// An install exists: only issue a new pair invitation.
     RePair,
@@ -183,7 +183,7 @@ pub struct Inspection {
     /// The installed service's data dir, else the one a user-scope install
     /// uses on this machine.
     pub data_dir: String,
-    /// The installed user service, read back from its definition (F19).
+    /// The installed user service, read back from its definition.
     pub installed_service: Option<InstalledServerService>,
     /// The version the install home's `current` names, even when the files
     /// it points at are gone.
@@ -385,7 +385,7 @@ fn installed_binary(data_dir: &str) -> String {
 
 /// What may be done with what an inspection found. Anything installed (a
 /// service definition, a `current` link, a binary that answers) is never
-/// offered a fresh install, which would write a new service over it (F19).
+/// offered a fresh install, which would write a new service over it.
 /// Re-pairing and uninstalling run the installed binary, so they wait for
 /// one that answers; a repair is what brings it back.
 fn offers_for(
@@ -406,7 +406,7 @@ fn offers_for(
 }
 
 /// `service install` for the staged version: a repair keeps the port, public
-/// URL, mDNS choice and account the installed service runs with (F19); a
+/// URL, mDNS choice and account the installed service runs with; a
 /// fresh install takes the defaults and the chosen account.
 fn service_install_request(
     staged_binary: &str,
@@ -990,7 +990,7 @@ impl<'a> Session<'a> {
     /// Poll `service status --json` until this data dir's server answers
     /// ready at `version`. A ready answer from another process on the port,
     /// or from this one before it restarted into `version`, is not this
-    /// install being ready (F24).
+    /// install being ready.
     async fn wait_ready(&self, data_dir: &str, version: &str) -> Result<Readiness, InstallError> {
         let started = tokio::time::Instant::now();
         let mut last_seen: Option<String> = None;
