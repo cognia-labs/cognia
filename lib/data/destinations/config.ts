@@ -2,7 +2,7 @@
  * Backup-destination configuration + secrets (spec 2026-08-16, D).
  *
  * Non-secret fields live in `AppSettings.backupDestinations`; secrets live in
- * the host keyring under ONE namespace so a headless brain (secret store via
+ * the host keyring under ONE namespace so a headless Node backend (secret store via
  * the service transport) and the desktop (OS keyring) share the same code:
  *
  *   backup-destinations / github-token                 — GitHub PAT (keyring credential mode)

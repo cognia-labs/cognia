@@ -1,7 +1,5 @@
-import { listBackupDestinations, dispatchBackupDestination } from "./destinations"
-import { runRemoteBackupSyncNow } from "./destinations/sync-now"
 /**
- * Host-neutral scheduled-backup runtime (ADR-0059 T-A6).
+ * Host-neutral scheduled-backup runtime (ADR-0059).
  *
  * React/Tauri and the Node brain share this implementation. Host filesystem
  * access and translated user-facing messages are injected at the boundary;
@@ -9,6 +7,8 @@ import { runRemoteBackupSyncNow } from "./destinations/sync-now"
  * periodic remote-newer notification remain single-source.
  */
 
+import { listBackupDestinations, dispatchBackupDestination } from "./destinations"
+import { runRemoteBackupSyncNow } from "./destinations/sync-now"
 import {
   buildBackupPackage,
   defaultExportFileName,
@@ -236,7 +236,7 @@ async function runIntervalBackup(
 
     // Re-read current retention and remote-sync settings after the async write
     // so destructive pruning never acts on a stale schedule disabled, retargeted,
-    // or raised while the backup was in flight (F30).
+    // or raised while the backup was in flight.
     let latestSettings = settings
     try {
       latestSettings = await getSettings({ db, assertActive })

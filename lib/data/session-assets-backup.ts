@@ -239,7 +239,7 @@ export interface BackupSourceCollectorOptions {
    * What a chunk below the bytes already collected for its hash means.
    * `reject` (the default): a malformed stream, since session assets and
    * message media carry each hash once. `skip`: a later item repeating bytes an
-   * earlier one carried, as the pet's appearance files do (ADR-0058 D20): each
+   * earlier one carried, as the pet's appearance files do (ADR-0058): each
    * asset carries all of its own bytes so a streaming restore can write it
    * from its own chunks. Skipped bytes are verified by their hash like any.
    */

@@ -91,7 +91,7 @@ export function useImportFlow() {
     setState({ status: "idle" })
   }, [])
 
-  // Drop any preview bound to a previous database target when the user switches targets (F25).
+  // Drop any preview bound to a previous database target when the user switches targets.
   useEffect(() => {
     if (typeof onActiveDatabaseChange !== "function") return
     return onActiveDatabaseChange(() => {

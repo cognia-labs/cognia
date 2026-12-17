@@ -20,6 +20,6 @@ export type {
 export interface ChatImportResult {
   format: ChatImportFormat
   conversations: ImportedConversation[]
-  /** Aggregated conversion warnings across all parsed conversations / archive entries (F4 / F5). */
+  /** Aggregated conversion warnings across all parsed conversations / archive entries. */
   warnings?: ChatImportWarning[]
 }

@@ -1,4 +1,4 @@
-// Pure backup-health classifier for the "我的" surface. No React, no Dexie,
+// Pure backup-health classifier for the mobile "Me" tab. No React, no Dexie,
 // no `window` — runs inside component loaders and inside tests.
 //
 // The mobile Me page used to surface only `getLatestSuccessful()` as a bare

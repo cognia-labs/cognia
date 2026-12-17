@@ -1,6 +1,5 @@
-import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/execution/acting-identity"
-// Guarded persistence for external-agent session imports (ADR-0062 fidelity
-// upgrade). A naive `bulkPut` replaces the whole `ChatSession` row, which — on
+// Guarded persistence for external-agent session imports (ADR-0062).
+// A naive `bulkPut` replaces the whole `ChatSession` row, which — on
 // a RE-import of a session the user already continued in Cognia — would wipe
 // its `engineSession` (breaking SDK resume) plus every local decoration (pin,
 // folder, manual order, rename, archive). Live fs-watch re-imports make that
@@ -23,6 +22,7 @@ import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/exec
 // fresh random ids so `existing` is always undefined and the merge is a no-op —
 // behaviour is unchanged for that path.
 
+import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type { ChatImportConflictStrategy, ImportedConversation } from "./importers/types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import { normalizeStoredMessageMedia } from "@/lib/chat/media/normalize-message-media"
@@ -36,25 +36,25 @@ type Db = ReturnType<typeof getDb>
 
 export interface ApplyImportedOptions {
   db?: Db
-  /** Target workspace/project id for newly imported sessions & messages (F5). */
+  /** Target workspace/project id for newly imported sessions & messages. */
   projectId?: string
-  /** Conflict handling when a deterministic session id already exists (F5). */
+  /** Conflict handling when a deterministic session id already exists. */
   conflictStrategy?: ChatImportConflictStrategy
-  /** Database scope captured when preview started (F25). */
+  /** Database scope captured when preview started. */
   expectedScope?: DatabaseScopeSnapshot
-  /** Checked between batches so cancellation or target switching stops cleanly (F10 / F25). */
+  /** Checked between batches so cancellation or target switching stops cleanly. */
   shouldContinue?: () => boolean
-  /** Progress callback per committed batch (F10). */
+  /** Progress callback per committed batch. */
   onProgress?: (info: { processed: number; total: number }) => void
   /**
    * True when the caller parsed only a partial graph (e.g., single-file watch
    * mode): suppresses stale-child tombstoning and preserves parent graph
-   * ownership on child rows (A04).
+   * ownership on child rows.
    */
   partialGraph?: boolean
   /**
    * Timestamp (ms) captured when the source snapshot was read. Prevents a slow
-   * older parse from overwriting a newer committed source mirror (A29).
+   * older parse from overwriting a newer committed source mirror.
    */
   sourceSnapshotAt?: number
 }
@@ -294,7 +294,7 @@ function isFrozenImport(session: ChatSession): boolean {
  * Deterministic `(sessionId prefix, messageId prefix)` pairs emitted by the
  * built-in chat-export importers before `metadata.importSourceOwned` was added.
  * Keeps legacy already-imported rows cleanable on `"overwrite"` re-import
- * without ever deleting locally authored messages (which use random ids) (D01).
+ * without ever deleting locally authored messages (which use random ids).
  */
 const LEGACY_SOURCE_ID_PREFIXES: ReadonlyArray<
   readonly [sessionPrefix: string, msgPrefix: string]
@@ -328,7 +328,7 @@ const IMPORT_BATCH_SIZE = 25
 
 /**
  * Latest committed snapshot timestamp per `(dbName, sessionId)` so a slow
- * concurrent manual import cannot overwrite a fresher watch commit (A29).
+ * concurrent manual import cannot overwrite a fresher watch commit.
  * Keyed WeakMap-by-db instance so DB resets/tests never leak stale timestamps.
  */
 const committedSnapshotAt = new WeakMap<Db, Map<string, number>>()
@@ -374,7 +374,7 @@ function isUnchangedMirrorSession(
 
 /**
  * Walk descendants of `rootIds` via the indexed `parentSessionId` field rather
- * than scanning the full `sessions` table (A24).
+ * than scanning the full `sessions` table.
  */
 async function collectIndexedGraphDescendants(
   db: Db,
@@ -416,7 +416,7 @@ export interface MarkMissingImportRootsOptions {
 /**
  * Mark vanished non-frozen `source-mirror` root sessions when their backing
  * file disappears on disk, without touching `cognia-owned` or `native-bound`
- * conversations (A10).
+ * conversations.
  */
 export async function markMissingImportRoots(opts: MarkMissingImportRootsOptions): Promise<number> {
   const db = opts.db ?? getDb()
@@ -507,7 +507,7 @@ export async function applyImportedMerged(
 
   // Track stale graph children across the full incoming set ONLY when the
   // caller observed an authoritative full graph — never for partial/single-file
-  // watch updates (A04).
+  // watch updates.
   const incomingByGraphRoot = new Map<string, Set<string>>()
   if (!partialGraph) {
     for (const conv of conversations) {
@@ -590,7 +590,7 @@ export async function applyImportedMerged(
           }
           if (existing && isFrozenImport(existing)) continue
 
-          // Guard against a stale concurrent snapshot overwriting a fresher commit (A29).
+          // Guard against a stale concurrent snapshot overwriting a fresher commit.
           if (existing && sourceSnapshotAt !== undefined) {
             const lastCommitted = snapshotMap.get(conv.session.id)
             if (lastCommitted !== undefined && sourceSnapshotAt < lastCommitted) {
@@ -601,7 +601,7 @@ export async function applyImportedMerged(
 
           const merged = mergeImportedSession(conv.session, existing)
           // Single-file watch on a child rollout must not detach it from its
-          // existing parent graph root (A04).
+          // existing parent graph root.
           if (
             partialGraph &&
             existing?.importGraphRootId &&
@@ -614,7 +614,7 @@ export async function applyImportedMerged(
 
           // Reconcile every incoming message's `projectId` to the merged session's
           // owning workspace so cross-project re-imports never split session vs
-          // message/search ownership (A06).
+          // message/search ownership.
           const reconciledMessages = entry.messages.map((message) => {
             if (merged.projectId !== undefined) {
               return message.projectId === merged.projectId
@@ -633,7 +633,7 @@ export async function applyImportedMerged(
             : []
 
           // Skip write amplification (revision bump, message/media/search rewrites)
-          // when an existing non-frozen mirror is already identical (A24).
+          // when an existing non-frozen mirror is already identical.
           if (
             existing &&
             conflictStrategy === "overwrite" &&
@@ -728,7 +728,7 @@ export async function applyImportedMerged(
     if (candidateIds.length > 0) {
       assertCanContinue()
       // Re-read and re-check ownership INSIDE the rw transaction to eliminate
-      // TOCTOU races with concurrent continuations or native binds (A29).
+      // TOCTOU races with concurrent continuations or native binds.
       await db.transaction("rw", [db.sessions], async () => {
         const tombstonedAt = Date.now()
         for (const id of candidateIds) {

@@ -1,4 +1,3 @@
-import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 /**
  * Google Drive backup destination — uploads encrypted snapshots into a folder
  * under My Drive with the `drive.file` scope (spec 2026-08-16, D).
@@ -12,6 +11,7 @@ import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
  * the bound Google Host connection. Rust owns refresh.
  */
 
+import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { getSettings } from "@/lib/db/settings"
 import { loggers } from "@cognia/logging"

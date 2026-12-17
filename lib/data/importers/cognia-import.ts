@@ -1,5 +1,5 @@
 /**
- * Native Cognia conversation importers (F4) + deterministic import IDs (F5).
+ * Native Cognia conversation importers + deterministic import IDs.
  *
  * Supports lossless round-trip of:
  *   • Single-session JSON (`version: "cognia-next-1.0"`, produced by `exportToRichJSON`)
@@ -13,7 +13,7 @@ import type { ChatImportOptions, ChatImportWarning, ImportedConversation } from 
 
 /**
  * Deterministic 64-bit FNV-1a pair encoded in base36 so re-importing the same
- * export file produces identical session and message IDs across runs (F5).
+ * export file produces identical session and message IDs across runs.
  */
 export function stableImportId(prefix: string, seed: string): string {
   let h1 = 0x811c9dc5

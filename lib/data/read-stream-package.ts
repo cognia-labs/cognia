@@ -174,7 +174,7 @@ export interface ReadStreamPackageResult {
 /** SHA-256 of a zero-byte Blob (emits zero source chunks in backup streams). */
 const EMPTY_BLOB_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-/** Cryptographic identity binding a confirmed apply pass to the exact previewed stream (F23). */
+/** Cryptographic identity binding a confirmed apply pass to the exact previewed stream. */
 export interface StreamIdentityDigest {
   traceId: string
   headerHash: string
@@ -192,7 +192,7 @@ export interface InspectedBackupStream {
 
 /**
  * Thrown when a segmented streaming restore fails AFTER one or more earlier
- * transactions already committed rows, so the UI can report partial progress (F10).
+ * transactions already committed rows, so the UI can report partial progress.
  */
 export class PartialBackupRestoreError extends Error {
   readonly code = "partial_backup_restore"
@@ -230,9 +230,9 @@ export interface ApplyBackupStreamExtras extends Omit<
 > {
   /** Skip the pre-flight authentication pass when the caller already verified the stream. */
   preAuthenticated?: boolean
-  /** Cryptographic identity captured during preview; rejects file swap/mutation before writes (F23). */
+  /** Cryptographic identity captured during preview; rejects file swap/mutation before writes. */
   expectedIdentity?: StreamIdentityDigest
-  /** Pinned database scope captured at preview time; aborts if target switched (F25). */
+  /** Pinned database scope captured at preview time; aborts if target switched. */
   expectedScope?: DatabaseScopeSnapshot
   /** Optional progress callback invoked after each streamed section batch commits. */
   onSectionProgress?: (progress: { section: string; processedRows: number }) => void
@@ -537,7 +537,7 @@ export async function readStreamForPreview(
 }
 
 const AUTHORED_SECTION_SET = new Set<string>([...AUTHORED_CONTENT_TABLES, "issueCounters"])
-/** Sections referencing session IDs that must not flush before `sessions` have streamed (F21). */
+/** Sections referencing session IDs that must not flush before `sessions` have streamed. */
 const SESSION_DEPENDENT_SECTIONS = new Set<string>([
   "chatGoals",
   "loops",
@@ -612,7 +612,7 @@ export async function applyBackupStreamPackage(
 
   // Authenticate the full stream before any write unless pre-authenticated without
   // an identity check. When `expectedIdentity` is provided (preview -> confirm),
-  // verify the reopened stream still matches the previewed file BEFORE writing (F23).
+  // verify the reopened stream still matches the previewed file BEFORE writing.
   if (!extras.preAuthenticated || extras.expectedIdentity) {
     const inspected = await inspectBackupStream(sourceFactory(), passphrase)
     dbScope.assertActive()
@@ -678,7 +678,7 @@ export async function applyBackupStreamPackage(
     let activeAssetHash: string | null = null
     let activeAssetCollector: BackupSourceCollector | null = null
     // Content hashes already committed to `db.messageMedia` as `original:${hash}`
-    // earlier in this restore so later assets sharing the same hash can reuse them (F20).
+    // earlier in this restore so later assets sharing the same hash can reuse them.
     const persistedAssetHashes = new Set<string>()
 
     const pendingMediaRows: MessageMediaBackupRow[] = []
@@ -686,7 +686,7 @@ export async function applyBackupStreamPackage(
     const completedMediaHashes = new Set<string>()
     const completedMediaBlobs = new Map<string, Blob>()
     // Variant content hashes already persisted to `db.messageMedia` earlier in
-    // this restore so deduplicated shared blobs/thumbs stay reachable in O(1) RAM (F20).
+    // this restore so deduplicated shared blobs/thumbs stay reachable in O(1) RAM.
     const persistedMediaVariants = new Map<
       string,
       { rowHash: string; field: "blob" | "thumbBlob" | "originalBlob" }
@@ -731,7 +731,7 @@ export async function applyBackupStreamPackage(
         activeAssetCollector = null
         return
       }
-      // Drop any assets belonging to tombstoned/skipped parent sessions (F22).
+      // Drop any assets belonging to tombstoned/skipped parent sessions.
       if (skippedSessionIds.size > 0 && pendingSessionAssets.length > 0) {
         for (let i = pendingSessionAssets.length - 1; i >= 0; i -= 1) {
           if (skippedSessionIds.has(pendingSessionAssets[i]!.sessionId)) {
@@ -752,7 +752,7 @@ export async function applyBackupStreamPackage(
         )
         // Include `db.sessions`, `db.memoryEvidence`, and `db.memories` alongside
         // media tables because `restoreSessionAssetBackup` verifies parent sessions
-        // and revokes claims on changed attachments (F19).
+        // and revokes claims on changed attachments.
         await db.transaction(
           "rw",
           [db.sessions, db.messageMedia, db.messageMediaRefs, db.memoryEvidence, db.memories],
@@ -783,7 +783,7 @@ export async function applyBackupStreamPackage(
 
       // Restore any pending assets that need no additional chunks: metadata-only
       // (`sourceRetained === false`), 0-byte files (which emit zero chunks), or
-      // assets reusing a deduplicated hash already committed earlier (F20).
+      // assets reusing a deduplicated hash already committed earlier.
       if (pendingSessionAssets.length > 0) {
         const readyAssets: SessionAsset[] = []
         const readySources = new Map<string, Blob>()
@@ -819,7 +819,7 @@ export async function applyBackupStreamPackage(
       }
 
       if (forceAll && pendingSessionAssets.length > 0) {
-        // Never silently drop assets whose binary source was missing at EOF (F20).
+        // Never silently drop assets whose binary source was missing at EOF.
         throw new Error("session_asset_backup_source_incomplete")
       }
     }
@@ -882,7 +882,7 @@ export async function applyBackupStreamPackage(
           continue
         }
         if (!allReady && forceAll) {
-          // Never silently drop a wanted media row whose binary source never arrived (F20).
+          // Never silently drop a wanted media row whose binary source never arrived.
           throw new Error("message_media_backup_source_incomplete")
         }
         const rowSources = new Map<string, Blob>()
@@ -925,7 +925,7 @@ export async function applyBackupStreamPackage(
       }
     }
 
-    // The pet's appearance files (ADR-0058 D20): each descriptor's bytes follow
+    // The pet's appearance files (ADR-0058): each descriptor's bytes follow
     // it, so an asset is written as soon as the next record is anything else.
     // Their model rows are in the deferred bundle, so the orphan prune and the
     // missing-asset report wait for it.
@@ -967,7 +967,7 @@ export async function applyBackupStreamPackage(
         shell({ [section]: rows } as BackupPayloadV3),
         opts,
         { ...extras, expectedScope: dbScope, storage: null, projectMcp: async () => [] },
-        // Forward both session and authored ID maps + skipped tombstoned sessions (F21/F22/F24).
+        // Forward both session and authored ID maps plus skipped tombstoned sessions.
         { sessionMapping, authoredMaps, skippedSessionIds, relations }
       )
       mergeImportSummary(summary, part.summary)
@@ -1043,8 +1043,8 @@ export async function applyBackupStreamPackage(
           assertScope()
           activeSection = "sessions"
           const sessions = remapAuthoredReferences(rows, authoredMaps) as ChatSession[]
-          // `syncFieldClocks`: a "skip" restore leaves a session this device
-          // deleted deleted (its tombstone), as the package importer does (F22).
+          // `syncFieldClocks`: a "skip" restore preserves tombstones for
+          // sessions deleted on this device, matching the package importer.
           const batchSummary = emptySummary()
           await db.transaction("rw", [db.sessions, db.syncFieldClocks], async () => {
             for (let i = 0; i < sessions.length; i += IMPORT_BATCH_SIZE) {
@@ -1061,7 +1061,7 @@ export async function applyBackupStreamPackage(
                 const existing = existingRows[idx]
                 if (!existing && clockRows?.[idx]?.tombstone !== undefined) {
                   // Tombstoned parent session will be skipped: do NOT map it so
-                  // child messages, state, assets, and goals skip cleanly (F22).
+                  // child messages, state, assets, and goals skip cleanly.
                   skippedSessionIds.add(session.id)
                   prepared.push(session)
                   continue
@@ -1112,7 +1112,7 @@ export async function applyBackupStreamPackage(
             }
           }
           // `applyMessagesBatch` reads `syncFieldClocks` for tombstones under "skip"
-          // and remaps projectId (F24) and branch/quote IDs (F2).
+          // and remaps projectId and branch/quote IDs.
           const batchSummary = emptySummary()
           await db.transaction("rw", [db.messages, db.messageMediaRefs, db.syncFieldClocks], () =>
             applyMessagesBatch({
@@ -1316,7 +1316,7 @@ export async function applyBackupStreamPackage(
         }
 
         // High-volume & standalone sections: batch up to IMPORT_BATCH_SIZE and flush immediately,
-        // EXCEPT session-dependent tables arriving before `sessions` in legacy v4 files (F21).
+        // EXCEPT session-dependent tables arriving before `sessions` in legacy v4 files.
         // Parent tails can be smaller than one batch while their children stream
         // immediately. Apply those tails before resolving any child IDs.
         for (const dependency of SECTION_DEPENDENCIES.get(section) ?? []) {
@@ -1340,8 +1340,8 @@ export async function applyBackupStreamPackage(
 
       await flushAuthoredIfReady()
 
-      // Remap `projects.sessionIds` on projects written before `sessions` streamed (F21),
-      // and finalize duplicated session/message branch & parent references (F2).
+      // Remap `projects.sessionIds` on projects written before `sessions` streamed,
+      // and finalize duplicated session/message branch & parent references.
       if (opts.includeSessions && (restoredSessionIds.size > 0 || authoredMaps.projects?.size)) {
         assertScope()
         activeSection = "sessions"
@@ -1430,7 +1430,7 @@ export async function applyBackupStreamPackage(
             expectedScope: dbScope,
             projectMcp: async () => [],
           },
-          // Files items and relational bundles receive both session and authored maps (F21/F22/F24).
+          // Files items and relational bundles receive both session and authored maps.
           { sessionMapping, authoredMaps, skippedSessionIds }
         )
         mergeImportSummary(summary, part.summary)

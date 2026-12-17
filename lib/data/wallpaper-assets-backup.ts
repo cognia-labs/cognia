@@ -1,5 +1,5 @@
 /**
- * The backup writer's and restorer's side of uploaded wallpaper bytes (A11).
+ * The backup writer's and restorer's side of uploaded wallpaper bytes.
  *
  * The wallpaper store (the `cognia-wallpapers` IndexedDB on the web and
  * mobile, `<app_data>/cognia/wallpapers/` on Tauri) is the appearance

@@ -1,14 +1,13 @@
 /**
- * Host filesystem seam for the LOCAL backup leg of the cron `backup`
- * executor (spec 2026-08-16, D). Mirrors the interval scheduler's
- * `BackupFilesystem` injection (`lib/data/backup-scheduler.ts`) so the same
- * executor writes to disk on the desktop (Tauri plugin-fs under
- * `appDataDir()/backups`) and on the headless brain (Node adapter installed
- * by the `backup-scheduler` headless runtime, directory =
- * `backupAutoSchedule.dirPath`).
+ * Host filesystem seam for the local backup path of the scheduled `backup`
+ * executor. Mirrors the interval scheduler's `BackupFilesystem` injection
+ * (`lib/data/backup-scheduler.ts`) so the same executor writes to disk on the
+ * desktop (Tauri plugin-fs under `appDataDir()/backups`) and on the headless
+ * Node backend (Node adapter installed by the `backup-scheduler` headless
+ * runtime, directory = `backupAutoSchedule.dirPath`).
  *
  * Hosts without a filesystem (browser, mobile webview) resolve to `null` and
- * the executor reports a clear error for the local leg.
+ * the executor reports a clear error for the local backup path.
  */
 
 import { isTauri } from "@/lib/platform/detect"
@@ -17,7 +16,7 @@ import type { BackupFilesystem } from "./backup-scheduler"
 
 export interface BackupHostFilesystem {
   filesystem: BackupFilesystem
-  /** Directory the local leg writes into, or `null` when the host has none configured. */
+  /** Directory the local backup path writes into, or `null` when the host has none configured. */
   resolveBackupDir(): Promise<string | null>
   /** Join a directory and file name with the host's separator. */
   join(dir: string, name: string): string
@@ -28,7 +27,7 @@ export interface BackupHostFilesystem {
 let injected: BackupHostFilesystem | null = null
 
 /**
- * Install a host filesystem (headless brain, tests). Pass `null` to remove.
+ * Install a host filesystem (headless Node backend, tests). Pass `null` to remove.
  * Returns a disposer that removes it again.
  */
 export function setBackupHostFilesystem(host: BackupHostFilesystem | null): () => void {
@@ -81,7 +80,7 @@ async function createTauriBackupHost(): Promise<BackupHostFilesystem> {
 }
 
 /**
- * Build the injected-host adapter used by the headless brain: the Node
+ * Build the injected-host adapter used by the headless Node backend: the Node
  * filesystem from the runtime context, directory from `backupAutoSchedule`.
  */
 export function createInjectedBackupHost(filesystem: BackupFilesystem): BackupHostFilesystem {

@@ -119,7 +119,7 @@ export interface BackupManifestV3 {
  * importer skips writes against locally-built-in rows regardless.
  */
 /**
- * One uploaded wallpaper's image bytes in a backup (A11), paired with its
+ * One uploaded wallpaper's image bytes in a backup, paired with its
  * `settings.wallpapers` entry. The appearance module writes and restores them
  * through the `wallpaper-assets-backup` port
  * (`types/modules/ports/wallpaper-assets-backup.ts`).
@@ -275,7 +275,7 @@ export interface BackupPayloadV3 extends AuthoredContentPayload {
    */
   petModels?: PetModelRow[]
   /**
-   * The pet's appearance files (ADR-0058 D20): one descriptor per Live2D model
+   * The pet's appearance files (ADR-0058): one descriptor per Live2D model
    * file, Sprite atlas and Media Pack, written by the `pet-assets-backup` port.
    * Only the stream backup carries them; a v3 package (share links, mobile,
    * sync) omits them, and its restore reports what is missing.
@@ -474,7 +474,7 @@ export interface ImportSummary {
     incomingLevel: number
   }
   /**
-   * Pet appearance assets this device lacks after the restore (ADR-0058 D20):
+   * Pet appearance assets this device lacks after the restore (ADR-0058):
    * a Live2D model whose files did not arrive, or a skin a setting or binding
    * selects that is not installed. The receipt names each with re-import as
    * the recovery. Absent when the backup carried no pet appearance data.

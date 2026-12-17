@@ -68,7 +68,7 @@ export async function parseGemini(
 
   // Group adjacent user-question + answer pairs into a single conversation.
   // Gemini Takeout doesn't preserve session boundaries; we use a 30-minute
-  // gap as the heuristic and warn the user explicitly (F5).
+  // gap as the heuristic and warn the user explicitly.
   const SESSION_GAP_MS = 30 * 60 * 1000
   const conversations: GeminiActivity[][] = []
   let current: GeminiActivity[] = []

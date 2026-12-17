@@ -207,7 +207,7 @@ export async function* buildBackupSections(
     yield* tableSections("petInventory", db.petInventory, iterate)
     yield* tableSections("petCharacterBindings", db.petCharacterBindings, iterate)
     yield* tableSections("petModels", db.petModels, iterate)
-    // The pet's appearance files ride their own binary section (ADR-0058 D20),
+    // The pet's appearance files ride their own binary section (ADR-0058),
     // through the pet module's port; without one they stay behind.
     const petAssets = await loadPort("pet-assets-backup")
     if (petAssets) {
@@ -332,7 +332,7 @@ export async function* buildBackupSections(
           portableSessionsById.get(row.sessionId)
         )
         // Collect media hashes directly from the exact emitted messages so a
-        // concurrent edit cannot make exported messages and media diverge (F29).
+        // concurrent edit cannot make exported messages and media diverge.
         for (const hash of collectMessageMediaHashes(projected.parts)) {
           emittedMessageMediaHashes.add(hash)
         }
@@ -346,7 +346,7 @@ export async function* buildBackupSections(
   }
 
   // Session-linked core tables follow `sessions` so streaming restores already
-  // have the session ID mapping when these rows arrive (F21).
+  // have the session ID mapping when these rows arrive.
   if (includeCoreData) {
     yield* tableSections("traceAnnotations", db.traceAnnotations, iterate)
     yield* tableSections("chatGoals", db.chatGoals, iterate)

@@ -1,12 +1,10 @@
+/**
+ * Applies a `BackupPackageV3` archive to the local Dexie database under one of
+ * three merge strategies (`skip`, `overwrite`, or `duplicate`).
+ * Built-in rows (`isBuiltIn === true`) are never overwritten regardless of
+ * strategy because they are managed by the built-in seed.
+ */
 import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/execution/acting-identity"
-// Applies a `BackupPackageV3` to the local Dexie database under one of three
-// merge strategies:
-//   - skip:      keep the local row, drop the import row (default; safest)
-//   - overwrite: replace the local row with the import row (id-keyed)
-//   - duplicate: assign a fresh id to the import row and add alongside
-//
-// Built-in rows (characters/skills/teams with `isBuiltIn === true`) are NEVER
-// overwritten regardless of strategy — they're managed by the seed.
 
 import {
   applyAuthoredContent,
@@ -180,7 +178,7 @@ export interface ApplyBackupExtras {
   /** Authenticated v4 binary records, kept outside the JSON preview payload. */
   attachmentSources?: ReadonlyMap<string, Blob>
   previewSources?: ReadonlyMap<string, Blob>
-  /** Authenticated `petAssetChunks` bytes by content hash (ADR-0058 D20). */
+  /** Authenticated `petAssetChunks` bytes indexed by content hash for post-commit pet appearance restore. */
   petAssetSources?: ReadonlyMap<string, Blob>
   /** Override the `localStorage` shim. Defaults to `browserSnapshotStorage()`
    * (which itself returns `null` outside the browser). */
@@ -192,7 +190,7 @@ export interface ApplyBackupExtras {
   projectMcp?: () => Promise<SyncProjectionReport[]>
   /** Test/runtime seam for the native keyring or Browser Vault. */
   profileDekStore?: PortableImportStore
-  /** Optional pinned database scope from preview time; aborts if target switched (F25). */
+  /** Optional pinned database scope from preview time; aborts if the target database switched. */
   expectedScope?: DatabaseScopeSnapshot
 }
 
@@ -232,8 +230,8 @@ export async function applyBackupSectionSlice(
       projectMcp: extras.projectMcp ?? (async () => []),
     },
     plan,
-    // The stream writes pet files as they arrive and settles them after its
-    // last slice (ADR-0058 D20).
+    // The stream writes pet appearance files as they arrive and settles them
+    // after its last slice.
     false
   )
 }
@@ -247,9 +245,9 @@ export interface SectionSlicePlan {
    * reaches the sessions, so it decides the ids up front.
    */
   sessionMapping?: ReadonlyMap<string, string>
-  /** Authored ID remappings produced by an earlier authored slice in v4 streaming (F21/F24). */
+  /** Authored ID remappings produced by an earlier authored slice in v4 streaming. */
   authoredMaps?: AuthoredIdMaps
-  /** Source session IDs skipped due to local sync tombstones so children are also skipped (F22). */
+  /** Source session IDs skipped due to local sync tombstones so children are also skipped. */
   skippedSessionIds?: ReadonlySet<string>
 }
 
@@ -271,7 +269,7 @@ export interface DeferredMessageRefPatch {
 
 /**
  * Remap message-level branch and reply references (`branchOwnerId`, `replyTo.messageId`)
- * after duplicate conflict resolution assigns fresh message IDs (F2).
+ * after duplicate conflict resolution assigns fresh message IDs.
  */
 export function remapMessageMetadataIds(
   metadata: Record<string, unknown> | undefined,
@@ -320,7 +318,7 @@ export function remapMessageMetadataIds(
 /**
  * Remap session-level parent and message references (`parentSessionId`,
  * `activeBranchByGroup`, `branchedFromMessageId`, `asidePinnedParentMessageIds`,
- * `asideContextCursor.parentMessageId`) using the restored ID maps (F2).
+ * `asideContextCursor.parentMessageId`) using the restored ID maps.
  */
 export function remapSessionGraphReferences(
   session: ChatSession,
@@ -398,7 +396,7 @@ export function remapSessionGraphReferences(
 
 /**
  * Finalize deferred message-reference patches and session branch/parent pointers
- * after all messages for a restore have been written (F2).
+ * after all messages for a restore have been written.
  */
 export async function finalizeRestoredMessageAndSessionRefs(args: {
   db: CogniaDB
@@ -745,7 +743,7 @@ async function applyBackupPackageLocked(
             const existing = existingRows[j]
             if (!existing && clockRows?.[j]?.tombstone !== undefined) {
               // Parent session is tombstoned locally and will be skipped under
-              // `skip`: do not map it so child messages/state/assets/goals skip too (F22).
+              // `skip`: do not map it so child messages/state/assets/goals skip too.
               skippedSessionIds.add(session.id)
               sessionMapping.delete(session.id)
               continue
@@ -789,7 +787,7 @@ async function applyBackupPackageLocked(
           }
         }
       }
-      // Reuse the same authored-id plan across ALL project/authored-scoped portable domains (F21/F24).
+      // Reuse the same authored-id plan across ALL project/authored-scoped portable domains.
       // Session-scoped tables below (`chatGoals`, `loops`, `agentPlans`, `libraryItems`,
       // `mediaGenerationJobs`) filter/remap `sessionId` explicitly against `skippedSessionIds`
       // and `sessionMapping`, so exclude `sessions` from generic authored remapping for them.
@@ -1050,8 +1048,8 @@ async function applyBackupPackageLocked(
           summary,
           keyOf: (row) => row.characterId,
         })
-        // Metadata. A stream backup carries the model FILES in `petAssets`,
-        // written after this transaction commits (ADR-0058 D20); a package
+        // Metadata. A stream backup carries the model files in `petAssets`,
+        // written after this transaction commits; a package
         // that does not leaves the model listed as missing in the receipt,
         // and `resolveEffectiveSkin` falls back to the SVG skin meanwhile.
         await applyKeyedCollection<PetModelRow>({
@@ -1977,9 +1975,9 @@ async function applyBackupPackageLocked(
     await commitRestoredProviderSecrets(restoredSecretsRef).catch(() => undefined)
   }
   await collectReleasedTwinSourceOriginals(releasedTwinOriginals)
-  // The pet's appearance files (ADR-0058 D20), after the commit: their bytes
-  // are verified by hash, which cannot run inside the transaction, and the
-  // orphan prune needs the model rows in place.
+  // Restore pet appearance files after the transaction commits: their bytes
+  // are verified by content hash, which cannot run inside the Dexie
+  // transaction, and orphan pruning needs the model rows in place.
   if (settlePetAppearance && carriesPetAppearance(env)) {
     const port = await loadPetAssetsBackupPort()
     if (port) {
@@ -2249,7 +2247,7 @@ interface ApplyArgs<T extends { id: string }> {
   idPrefix: string
   /** Default true. When true, local rows with isBuiltIn=true are never overwritten. */
   respectBuiltIn?: boolean
-  /** Account Sync field clocks table for tombstone-aware `skip` restores (Q9). */
+  /** Account Sync field clocks table for tombstone-aware `skip` restores. */
   syncFieldClocks?: Pick<CogniaDB["syncFieldClocks"], "bulkGet">
 }
 
@@ -2411,7 +2409,7 @@ export async function applyMessagesBatch(args: {
       : undefined
 
     // Pass 1: filter skipped/tombstoned rows and assign final IDs up front so
-    // intra-batch `branchOwnerId` and `replyTo.messageId` references resolve cleanly (F2).
+    // intra-batch `branchOwnerId` and `replyTo.messageId` references resolve cleanly.
     const surviving: Array<{
       message: StoredMessage
       existing: StoredMessage | undefined
@@ -2442,7 +2440,7 @@ export async function applyMessagesBatch(args: {
       surviving.push({ message, existing, id })
     }
 
-    // Pass 2: materialize rows with remapped sessionId, projectId (F24), and branch/quote IDs (F2).
+    // Pass 2: materialize rows with remapped sessionId, projectId, and branch/quote IDs.
     const toPut: StoredMessage[] = []
     const mediaRefDeleteIds: string[] = []
     const mediaRefsToPut = []

@@ -299,7 +299,7 @@ export type ClearAllFailureKind =
   "providerSecrets" | "mcpSecrets" | "browserPreview" | "passwordVault" | "appData"
 
 export interface ClearAllOptions {
-  /** Also clear the device-scoped desktop browser password vault (F5). */
+  /** Also clear the device-scoped desktop browser password vault. */
   includePasswordVault?: boolean
   /** Test seam / override for password vault cleanup. */
   clearPasswordVault?: () => Promise<unknown>
@@ -407,7 +407,7 @@ async function runExternalCleanupSteps(
   return failures
 }
 
-/** Retry only the external cleanup steps that failed during `clearAll` (F5). */
+/** Retry only the external cleanup steps that failed during `clearAll`. */
 export async function retryClearAllFailures(
   failures: readonly ClearAllFailureKind[],
   options: RetryClearAllOptions = {}

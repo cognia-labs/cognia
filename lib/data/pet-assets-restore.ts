@@ -1,4 +1,4 @@
-// The restore side of the pet's appearance files (ADR-0058 D20), shared by the
+// The restore side of the pet's appearance files (ADR-0058), shared by the
 // buffered package restore (`apply-package.ts`) and the streaming restore
 // (`read-stream-package.ts`). The files' shapes and validators are the pet's,
 // reached through the `pet-assets-backup` port; this file only accounts for

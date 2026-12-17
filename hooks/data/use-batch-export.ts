@@ -27,7 +27,7 @@ interface RunArgs {
   customTheme?: ThemeTokens
   includeMetadata?: boolean
   includeTimestamps?: boolean
-  /** Scope and DB pinned when the selection list was loaded (F25). */
+  /** Scope and DB pinned when the selection list was loaded. */
   pinnedScope?: string
   pinnedDatabase?: CogniaDB
 }
@@ -43,7 +43,7 @@ export interface BatchExportResult {
   outcome: SaveExportOutcome
   /** Number of sessions packed into the archive (0 when cancelled/errored). */
   exportedCount: number
-  /** Sessions skipped due to empty history or Host read failure (F1). */
+  /** Sessions skipped due to empty history or Host read failure. */
   skippedSessions: BatchExportSkippedSession[]
 }
 

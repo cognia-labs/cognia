@@ -1,4 +1,3 @@
-import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 /**
  * GitHub backup destination — commits encrypted snapshots to a PRIVATE
  * repository through the contents API (spec 2026-08-16, D).
@@ -19,6 +18,7 @@ import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
  * few MB at most and one file per run keeps the history linear.
  */
 
+import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 import { getSettings } from "@/lib/db/settings"
 import { loggers } from "@cognia/logging"
 import {

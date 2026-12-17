@@ -41,7 +41,7 @@ interface RunArgs {
  * it straight into `notifyExportOutcome` for the where-did-it-go toast.
  */
 export type SingleExportResult = SaveExportOutcome & {
-  /** Set when `jsonl-chat` all-branches hit the path cap (F3). */
+  /** Set when `jsonl-chat` all-branches hit the path cap. */
   truncatedPaths?: { emitted: number; limit: number }
 }
 

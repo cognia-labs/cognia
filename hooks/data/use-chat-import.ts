@@ -124,7 +124,7 @@ export function useChatImport() {
         filters: [{ name: "Chat export", extensions }],
       }
 
-      // Use binary picker when available so raw `.zip` archives work seamlessly (F10 / F26);
+      // Use binary picker when available so raw `.zip` archives work seamlessly;
       // fall back to text picker if a test harness only mocks `pickAndReadFiles`.
       const pickedFiles: Array<{ name: string; bytes?: Uint8Array; content?: string }> =
         typeof pickAndReadBinaryFiles === "function"
@@ -144,7 +144,7 @@ export function useChatImport() {
 
       if (!isCurrentOp()) return
 
-      // Guard against empty conversions reporting 0/0 preview/success (F27).
+      // Guard against empty conversions reporting 0/0 preview/success.
       const hasExplicitMessageArrays = result.conversations.every((c) => Array.isArray(c.messages))
       const totalMessages = hasExplicitMessageArrays
         ? result.conversations.reduce((sum, c) => sum + c.messages.length, 0)
@@ -207,7 +207,7 @@ export function useChatImport() {
       const pinned = pinnedTargetRef.current
 
       // Reject applying into a different runtime target / database than the one
-      // that was active when the user selected the file (F25).
+      // that was active when the user selected the file.
       if (pinned) {
         try {
           if (getRuntimeTargetScopeKey() !== pinned.runtimeScope) {

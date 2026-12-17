@@ -3,7 +3,7 @@
  *
  *   - Tauri desktop → `connectors_http_request` (reqwest) so the WebView's
  *     CORS policy never gets in the way and TLS is the OS trust store;
- *   - every other host (the headless brain, tests) → global `fetch`.
+ *   - every other host (the headless Node backend, tests) → global `fetch`.
  *
  * Bodies are text (the encrypted envelope is JSON; multipart uploads are
  * text parts), so a single `{status, headers, body}` shape covers both paths.
