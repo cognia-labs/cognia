@@ -1,5 +1,3 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
-import { settleApprovalCard } from "./approval-card-state"
 /**
  * IM tool-permission approval responder (control-plane HITL).
  *
@@ -24,6 +22,8 @@ import { settleApprovalCard } from "./approval-card-state"
  * promise via `bus.dispatchConnectorCallback`'s `tool_approve` short-circuit.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
+import { settleApprovalCard } from "./approval-card-state"
 import {
   TOOL_APPROVE_PREFIX,
   TOOL_DENY_PREFIX,
@@ -45,6 +45,7 @@ import {
 } from "@/lib/execution/run-approval-outbound"
 import { outboundRecipientId } from "@/lib/policy/action-review/outbound-targets"
 import { outboundGrantableForRequest } from "@/lib/policy/action-review/policy"
+import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
 import {
   DEFAULT_APPROVAL_TTL_MS,
   awaitApproval,
@@ -74,6 +75,81 @@ export {
 /** Decision encoded onto a `tool_approve` binding payload. */
 export type ToolApprovalDecision = "allow" | "deny" | "allow_session" | "allow_request"
 
+const SAFE_PREVIEW_KEYS = [
+  "owner",
+  "namespace",
+  "repo",
+  "repository",
+  "project_id",
+  "project",
+  "pull_number",
+  "pullNumber",
+  "prNumber",
+  "merge_request_iid",
+  "iid",
+  "issue_number",
+  "issueNumber",
+  "number",
+  "title",
+  "subject",
+  "head",
+  "source_branch",
+  "sourceBranch",
+  "branch",
+  "base",
+  "target_branch",
+  "targetBranch",
+  "sha",
+  "headSha",
+  "head_sha",
+  "body",
+  "comment",
+  "note",
+  "description",
+  "message",
+  "command",
+  "cmd",
+  "url",
+  "htmlUrl",
+  "html_url",
+  "web_url",
+] as const
+
+const SECRET_FLAG_RE =
+  /(?:--?(?:token|secret|password|passwd|bearer|api[_-]?key|header)|authorization\s*[:=])\s*(?:=\s*|\s+)?(?:"[^"]*"|'[^']*'|\S+)/gi
+
+/**
+ * Extract a tiny, PII-redacted, secret-scrubbed preview subset of `req.input`
+ * for card adapters so raw credentials or unrelated PII fields never enter
+ * outbound card `dataModel` payloads.
+ */
+function sanitizeToolInputPreview(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const key of SAFE_PREVIEW_KEYS) {
+    const val = rec[key]
+    if (typeof val === "number" && Number.isFinite(val)) {
+      out[key] = val
+      continue
+    }
+    if (typeof val !== "string" || !val.trim()) continue
+    if (key === "url" || key === "htmlUrl" || key === "html_url" || key === "web_url") {
+      if (/^https?:\/\//i.test(val.trim()) && hasNoLeakingPii(val.trim())) {
+        out[key] = val.trim().slice(0, 400)
+      }
+      continue
+    }
+    const scrubbed =
+      key === "command" || key === "cmd" ? val.replace(SECRET_FLAG_RE, "[REDACTED]") : val
+    const redacted = redactText(normalizeForRedaction(scrubbed.slice(0, 400))).redacted
+    if (hasNoLeakingPii(redacted)) {
+      out[key] = redacted
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 export interface ToolApprovalSurfaceInput {
   bindingId: string
   toolName: string
@@ -83,6 +159,8 @@ export interface ToolApprovalSurfaceInput {
   recipients?: readonly PendingOutboundTarget[]
   /** Offer "allow for this request" (every recipient can be named). */
   allowForRequest?: boolean
+  /** Optional vendor-neutral raw tool input snapshot for card adapters that render structured previews. */
+  toolInput?: Record<string, unknown>
 }
 
 /** One recipient line of an outbound card. Bilingual, like the rest of the card. */
@@ -140,6 +218,8 @@ export function buildToolApprovalSurface(input: ToolApprovalSurfaceInput): A2UIS
           short: "本次请求内允许",
         }
       : undefined
+  const hasContext = Boolean(input.recipients?.length || input.toolInput)
+
   return {
     components: {
       root: {
@@ -166,7 +246,16 @@ export function buildToolApprovalSurface(input: ToolApprovalSurfaceInput): A2UIS
           }
         : {}),
     },
-    dataModel: {},
+    dataModel: hasContext
+      ? {
+          kind: "tool_approval_context",
+          toolName: input.toolName,
+          ...(input.toolInput ? { toolInput: input.toolInput } : {}),
+          ...(input.recipients?.length ? { recipients: [...input.recipients] } : {}),
+          perCall: input.perCall === true,
+          allowForRequest: input.allowForRequest === true,
+        }
+      : {},
     rootId: "root",
     surfaceType: "inline",
     title,
@@ -297,12 +386,14 @@ export function makeImPermissionResponder(
     // the outbound policy only attaches them to an ask it enforces.
     const outbound = req.outbound?.enforced ? req.outbound : undefined
     const allowForRequest = perCall && outboundGrantableForRequest(outbound)
+    const toolInput = sanitizeToolInputPreview(req.input)
     const surface = buildToolApprovalSurface({
       bindingId,
       toolName: req.toolName,
       perCall,
       ...(outbound ? { recipients: outbound.targets } : {}),
       allowForRequest,
+      ...(toolInput ? { toolInput } : {}),
     })
 
     const buttons: Array<{

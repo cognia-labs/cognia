@@ -6,6 +6,7 @@
 import {
   buildLarkResultCard,
   buildLarkResultCardSegment,
+  buildLarkRetriedResultCard,
   withLarkResultCard,
   isLarkResultTemplatePayload,
   type LarkResultCardInput,
@@ -507,5 +508,79 @@ describe("buildLarkResultCard — Mermaid, pagination, feedback, forward interac
     expect(serialized).toContain("下一页")
     expect(serialized).toContain("thumbsup_outlined")
     expect(serialized).toContain("thumbdown_outlined")
+    const pager = (
+      card.body as {
+        elements: Array<{ element_id?: string; columns?: Array<{ elements: unknown[] }> }>
+      }
+    ).elements.find((el) => el.element_id === "answer_pagination")
+    expect(pager?.columns).toHaveLength(3)
+    expect(pager?.columns?.[0]?.elements).toHaveLength(0)
+    expect(pager?.columns?.[2]?.elements).toHaveLength(1)
+
+    const lastPage = buildLarkResultCard({
+      answer: "Tail page",
+      status: "done",
+      pagination: { page: 2, totalPages: 2, prevValue: { action: "page", page: 1 } },
+    })
+    const lastPager = (
+      lastPage.body as {
+        elements: Array<{ element_id?: string; columns?: Array<{ elements: unknown[] }> }>
+      }
+    ).elements.find((el) => el.element_id === "answer_pagination")
+    expect(lastPager?.columns).toHaveLength(3)
+    expect(lastPager?.columns?.[0]?.elements).toHaveLength(1)
+    expect(lastPager?.columns?.[2]?.elements).toHaveLength(0)
+  })
+
+  it("renders contextual recovery actions, PII-gated diagnostics, and compact post-retry settled card", () => {
+    const errCard = buildLarkResultCard({
+      answer: "Upstream timed out.",
+      status: "error",
+      locale: "zh-CN",
+      recovery: {
+        kind: "execution",
+        tag: "网络超时",
+        retryValue: { actionId: "result_retry:r1", action: "retry" },
+        newSessionValue: { actionId: "result_new:r1", action: "new_session" },
+        diagnostics: "run_id: r1\nerror_code: ETIMEDOUT",
+      },
+    })
+    const errJson = JSON.stringify(errCard)
+    expect(errJson).toContain("网络超时")
+    expect(errJson).toContain("重试")
+    expect(errJson).toContain("开启新会话")
+    expect(errJson).toContain("查看诊断信息")
+    expect(errJson).toContain("ETIMEDOUT")
+
+    // PII-bearing diagnostics must be withheld from the card body.
+    const leakyCard = buildLarkResultCard({
+      answer: "Execution failed.",
+      status: "error",
+      locale: "zh-CN",
+      recovery: {
+        kind: "execution",
+        diagnostics: "user_email: secret.person@company.com\nphone: 13800138000",
+      },
+    })
+    expect(JSON.stringify(leakyCard)).not.toContain("secret.person@company.com")
+    expect(JSON.stringify(leakyCard)).not.toContain("查看诊断信息")
+
+    const interruptedCard = buildLarkResultCard({
+      answer: "Partial output.",
+      status: "interrupted",
+      locale: "zh-CN",
+      recovery: {
+        kind: "interrupted",
+        retryValue: { actionId: "result_retry:r2", action: "retry" },
+        newSessionValue: { actionId: "result_new:r2", action: "new_session" },
+      },
+    })
+    expect(JSON.stringify(interruptedCard)).toContain("重新执行")
+    expect(JSON.stringify(interruptedCard)).toContain("开启新会话")
+
+    const retried = buildLarkRetriedResultCard("zh-CN")
+    expect((retried.config as { width_mode?: string }).width_mode).toBe("compact")
+    expect(JSON.stringify(retried)).toContain("已提交重试")
+    expect(JSON.stringify(retried)).not.toContain('"button"')
   })
 })

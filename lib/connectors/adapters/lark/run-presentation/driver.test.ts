@@ -364,7 +364,8 @@ describe("Lark run presentation driver", () => {
         expect(text).toContain(`<text_tag color='${color}'>`)
       }
       expect(text).not.toContain("<text_tag color='grey'>")
-      expect(card.body.elements.at(-1).element_id).toBe("run_actions")
+      expect(card.body.elements.at(-1).element_id).toBe("run_status")
+      expect(card.body.elements.at(-2).element_id).toBe("run_actions")
     }
   )
 
@@ -418,10 +419,11 @@ describe("Lark run presentation driver", () => {
     const replacement = request.mock.calls.find(
       ([, path]) => path === "/cardkit/v1/cards/count-card"
     )!
-    expect(
-      JSON.parse((replacement[2] as { card: { data: string } }).card.data).body.elements[1].header
-        .title.content
-    ).toBe("Activity · 5 steps")
+    const replacementCard = JSON.parse((replacement[2] as { card: { data: string } }).card.data)
+    const replacedPanel = replacementCard.body.elements.find(
+      (element: { element_id?: string }) => element.element_id === "run_progress"
+    )
+    expect(replacedPanel.header.title.content).toBe("Activity · 5 steps")
     request.mockClear()
     await driver.update(ref, {
       ...next,
@@ -618,7 +620,7 @@ describe("Lark run presentation driver", () => {
     await driver.update(ref, { ...snapshot(2), connectorQueueDepth: 5 })
     expect(JSON.stringify(request.mock.calls)).not.toContain("Elapsed")
   })
-  it("keeps status and approval guidance outside the collapsible process panel", () => {
+  it("keeps status at the bottom and approval guidance outside the collapsible process panel", () => {
     const card = buildLarkRunFallbackSegment({
       ...snapshot(2, "waiting"),
       locale: "zh-CN",
@@ -628,14 +630,49 @@ describe("Lark run presentation driver", () => {
     const payload = (
       card as { card: { payload: { body: { elements: Record<string, unknown>[] } } } }
     ).card.payload
-    expect(payload.body.elements[0]).toMatchObject({
+    expect(JSON.stringify(payload.body.elements[0])).toContain("需要你的操作")
+    expect(payload.body.elements.at(-1)).toMatchObject({
       tag: "markdown",
       element_id: "run_status",
+      text_size: "notation",
     })
-    expect(JSON.stringify(payload.body.elements[1])).toContain("需要你的操作")
     const panel = payload.body.elements.find((element) => element.element_id === "run_progress")
     expect(JSON.stringify(panel)).not.toContain("用时")
     expect(JSON.stringify(panel)).toContain("src/release.ts")
+  })
+
+  it("suppresses duplicate approve/deny buttons on the run card when a standalone HITL card owns the interrupt and replaces card across transitions", async () => {
+    const request = jest.fn(async (_method: string, _path: string, _body: unknown) => ({
+      data: { card_id: "dedicated-card", message_id: "message" },
+    }))
+    const driver = createLarkRunPresentationDriver(request, { cot: false })
+    const opened = await driver.open(topicTarget, {
+      ...snapshot(1, "running"),
+      locale: "zh-CN",
+      allowedActions: ["stop"],
+    })
+    request.mockClear()
+
+    const waitingRef = await driver.update(opened, {
+      ...snapshot(2, "waiting"),
+      locale: "zh-CN",
+      pendingInterrupt: { id: "tool-1", title: "mail_send", type: "tool_approval" },
+      allowedActions: ["approve", "deny", "stop"],
+    })
+    expect(request.mock.calls.map((c) => c[1])).toContain("/cardkit/v1/cards/dedicated-card")
+    const waitingBody = JSON.stringify(request.mock.calls[0]?.[2])
+    expect(waitingBody).toContain("等待下方审批确认")
+    expect(waitingBody).not.toContain('\\"action\\":\\"approve\\"')
+    expect(waitingBody).not.toContain('\\"action\\":\\"deny\\"')
+    expect(waitingBody).toContain('\\"action\\":\\"stop\\"')
+
+    request.mockClear()
+    await driver.update(waitingRef, {
+      ...snapshot(3, "running"),
+      locale: "zh-CN",
+      allowedActions: ["stop"],
+    })
+    expect(request.mock.calls.map((c) => c[1])).toContain("/cardkit/v1/cards/dedicated-card")
   })
 
   it("replaces an existing card once when saved appearance changes", async () => {
@@ -1010,9 +1047,13 @@ describe("Lark run presentation driver", () => {
     expect(JSON.stringify(calls[2].body)).not.toContain('\\"tag\\":\\"action\\"')
     const initialCard = JSON.parse((calls[2].body as { data: string }).data)
     expect(initialCard.body.elements[0]).toMatchObject({
-      tag: "interactive_container",
+      tag: "column_set",
       background_style: "grey-50",
-      elements: [expect.objectContaining({ tag: "markdown", element_id: "run_summary" })],
+      columns: [
+        expect.objectContaining({
+          elements: [expect.objectContaining({ tag: "markdown", element_id: "run_summary" })],
+        }),
+      ],
     })
     expect(JSON.stringify(initialCard)).not.toContain("collapsible_panel")
     const finalCard = JSON.parse((calls[8].body as { card: { data: string } }).card.data) as {
@@ -1771,9 +1812,11 @@ describe("Lark COT presentation", () => {
       card.body.elements.some((element: { tag: string }) => element.tag === "collapsible_panel")
     ).toBe(false)
     const summaryContainer = card.body.elements.find(
-      (element: { tag?: string; elements?: Array<{ element_id?: string }> }) =>
-        element.tag === "interactive_container" &&
-        element.elements?.some((child) => child.element_id === "run_summary")
+      (element: { tag?: string; columns?: Array<{ elements?: Array<{ element_id?: string }> }> }) =>
+        element.tag === "column_set" &&
+        element.columns?.some((col) =>
+          col.elements?.some((child) => child.element_id === "run_summary")
+        )
     )
     expect(summaryContainer).toBeDefined()
     expect(JSON.stringify(card.body)).toContain(
@@ -1827,9 +1870,13 @@ describe("Lark COT presentation", () => {
     const card = JSON.parse((calls[3].body as { data: string }).data)
     expect(card.header).toMatchObject({ template: "wathet" })
     expect(card.body.elements[0]).toMatchObject({
-      tag: "interactive_container",
+      tag: "column_set",
       background_style: "grey-50",
-      elements: [expect.objectContaining({ tag: "markdown", element_id: "run_summary" })],
+      columns: [
+        expect.objectContaining({
+          elements: [expect.objectContaining({ tag: "markdown", element_id: "run_summary" })],
+        }),
+      ],
     })
     expect(JSON.stringify(card)).not.toContain("collapsible_panel")
   })

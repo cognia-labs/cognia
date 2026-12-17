@@ -155,7 +155,7 @@ export interface LarkEventEnvelope {
 export interface LarkTransportEvent {
   envelope: LarkEventEnvelope
   callbackId?: string
-  /** Correlation id for ordinary-event durable-ingest ACK (F01). */
+  /** Correlation id for ordinary-event durable-ingest ACK. */
   ingestAckId?: string
 }
 
@@ -209,7 +209,7 @@ export function extractTenantKey(envelope: LarkEventEnvelope): string | undefine
  * Tenancy scope of a verified envelope, stamped onto produced events as
  * `channelData.identityScope` (inbound) / `identityScope` (callbacks) so the
  * principal registry can resolve `tenantKey + appId + openId` without
- * re-touching raw payloads (plan 2026-07-24 Phase 1).
+ * re-touching raw payloads.
  *
  * `senderUnionId` is the acting user's `union_id` from the same verified
  * envelope. It rides along only when there is a tenancy scope to file it
@@ -895,7 +895,7 @@ export function parseLarkEventEnvelope(
 }
 
 // ---------------------------------------------------------------------------
-// Bot-menu (快捷指令) parser — application.bot.menu_v6
+// Bot-menu quick-command parser — application.bot.menu_v6
 // ---------------------------------------------------------------------------
 
 export interface LarkBotMenuEvent {
@@ -946,7 +946,7 @@ export type LarkBotMenuOutcome =
     }
 
 /**
- * Project an `application.bot.menu_v6` envelope (a bot-menu / 快捷指令 click)
+ * Project an `application.bot.menu_v6` envelope (a bot-menu quick-command click)
  * into a `LarkBotMenuOutcome`.
  *
  * Prefer a supplied `chat_id`; when absent, replies target the operator's
@@ -1161,7 +1161,7 @@ export function parseLarkInteractiveCallback(
   }
   const bindingActionId =
     typeof rawActionId === "string" && rawActionId.length > 0 ? rawActionId : undefined
-  // A10: Repeatable interactive controls (multi-select ask_user toggles,
+  // Repeatable interactive controls (multi-select ask_user toggles,
   // checkboxes, selects, inputs, steer, re-clickable grant/help/issue controls)
   // reuse the same `actionId` across redraws. Use the per-click `event_id` as
   // `triggerId` for transport dedup while keeping `bindingActionId` for binding
@@ -1175,6 +1175,8 @@ export function parseLarkInteractiveCallback(
     action.value?.surfaceId?.startsWith("au_") === true ||
     action.value?.surfaceId?.startsWith("media_grant:") === true ||
     action.value?.surfaceId?.startsWith("help:") === true ||
+    action.value?.surfaceId?.startsWith("notification:") === true ||
+    action.value?.surfaceId?.startsWith("issue:") === true ||
     (bindingActionId?.startsWith("media_grant:") ?? false) ||
     action.tag === "checkbox" ||
     action.tag === "checker" ||
@@ -1184,6 +1186,7 @@ export function parseLarkInteractiveCallback(
     action.tag === "multi_select_static" ||
     action.tag === "multi_select_person" ||
     action.tag === "input" ||
+    action.tag === "date_picker" ||
     action.tag === "picker_date" ||
     action.tag === "picker_time" ||
     action.tag === "picker_datetime"
@@ -1266,6 +1269,7 @@ export function parseLarkInteractiveCallback(
     actionType = "select"
     value = action.option ?? ""
   } else if (
+    action.tag === "date_picker" ||
     action.tag === "picker_date" ||
     action.tag === "picker_time" ||
     action.tag === "picker_datetime"
@@ -1273,7 +1277,9 @@ export function parseLarkInteractiveCallback(
     actionType = "input"
     value =
       action.option ??
-      (action.tag === "picker_date" ? (action.selected_date ?? "") : (action.selected_time ?? ""))
+      (action.tag === "date_picker" || action.tag === "picker_date"
+        ? (action.selected_date ?? "")
+        : (action.selected_time ?? ""))
   } else if (action.tag === "input") {
     actionType = "input"
     value = action.input_value ?? ""

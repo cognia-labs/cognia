@@ -51,7 +51,8 @@ interface ScheduleCommandInput {
   renderScheduleCreated?: (
     task: ScheduledTask,
     usedCount: number,
-    quota: number
+    quota: number,
+    conversationKey?: string
   ) => Promise<MessageSegment>
 }
 
@@ -272,7 +273,14 @@ export async function handleScheduleCommand(input: ScheduleCommandInput): Promis
 
   if (input.renderScheduleCreated) {
     await input.reply(
-      [await input.renderScheduleCreated(task, visible.length + 1, MAX_SCHEDULES_PER_CONVERSATION)],
+      [
+        await input.renderScheduleCreated(
+          task,
+          visible.length + 1,
+          MAX_SCHEDULES_PER_CONVERSATION,
+          input.event.conversationKey
+        ),
+      ],
       "applied",
       { taskId: task.id }
     )

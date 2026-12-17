@@ -1,5 +1,3 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
-import { settleApprovalCard } from "./approval-card-state"
 /**
  * IM plan-approval card — the delegate behind `GateBehavior: "delegate"`.
  *
@@ -22,6 +20,8 @@ import { settleApprovalCard } from "./approval-card-state"
  * becomes the revision instruction.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
+import { settleApprovalCard } from "./approval-card-state"
 import {
   PLAN_APPROVE_PREFIX,
   PLAN_REJECT_PREFIX,
@@ -58,7 +58,7 @@ export interface PlanApprovalSurfaceInput {
   planText: string
   /** Present only when risk — not an operator switch — is what raised the gate. */
   riskReason?: string
-  /** True when Draft/suggest mode restricts plan approval to operators only (F4). */
+  /** True when Draft/suggest mode restricts plan approval to operators only. */
   operatorOnly?: boolean
   revision: number
 }
@@ -98,7 +98,15 @@ export function buildPlanApprovalSurface(input: PlanApprovalSurfaceInput): A2UIS
       approve: { component: "Button", text: "批准 / Approve", action: "approve", value: approve },
       reject: { component: "Button", text: "拒绝 / Reject", action: "cancel", value: reject },
     },
-    dataModel: {},
+    dataModel: {
+      kind: "squad_plan_approval",
+      objective,
+      revision: input.revision,
+      ...(input.riskReason ? { riskReason: input.riskReason } : {}),
+      ...(input.operatorOnly ? { operatorOnly: true } : {}),
+      truncated,
+      planText: input.planText.slice(0, PLAN_EXCERPT_LIMIT),
+    },
     rootId: "root",
     surfaceType: "inline",
     title,
@@ -123,7 +131,7 @@ export interface ImPlanApprovalContext {
    */
   runId: string
   teamId: string
-  /** Optional session owning this run so migrated private DMs receive future plan cards (F8). */
+  /** Optional session owning this run so migrated private DMs receive future plan cards. */
   sessionId?: string
   objective: string
   adapterId: string
@@ -158,7 +166,7 @@ export interface PlanApprovalRequest {
 }
 
 /**
- * In-memory live plan preview held only while a plan approval waits (A13),
+ * In-memory live plan preview held only while a plan approval waits,
  * letting cross-channel continuity re-emit the actual plan text, risk reason,
  * and revision without storing sensitive plan bodies in IndexedDB bindings.
  */
@@ -221,7 +229,7 @@ export function makeImPlanApprovalDelegate(
 
   return async (request: PlanApprovalRequest): Promise<ApprovalDecision> => {
     // If the session was resumed onto another private DM while the team planned,
-    // route the plan approval card to the active private DM binding (F8).
+    // route the plan approval card to the active private DM binding.
     let activeAdapterId = ctx.adapterId
     let activeConversationKey = ctx.conversationKey
     let activeConversationRef = ctx.conversationRef

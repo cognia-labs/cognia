@@ -1,3 +1,9 @@
+/**
+ * Lark (Feishu) run-presentation driver for execution runs.
+ * Renders run snapshots, activity timelines, workflow DAG images, interrupt
+ * controls, and chain-of-thought updates as interactive Lark cards while
+ * enforcing PII checks before outbound card delivery.
+ */
 import { LARK_RATE_LIMIT_CODES } from "@cognia/feishu-protocol"
 import {
   DEFAULT_LARK_CARD_PRESENTATION,
@@ -83,7 +89,7 @@ const CARD_CREATED_AT_KEY = "cardCreatedAt"
 const SUMMARY_ELEMENT_ID = "run_summary"
 const STATUS_ELEMENT_ID = "run_status"
 const ACTIONS_ELEMENT_ID = "run_actions"
-const CARD_LAYOUT_VERSION = 6
+const CARD_LAYOUT_VERSION = 7
 const MAX_MUTATION_ATTEMPTS = 3
 const MUTATION_SAFETY_VERSION = 1
 
@@ -667,7 +673,7 @@ function workflowElements(
         row_height: "low",
         header_style: {
           text_align: "left",
-          text_size: "notation",
+          text_size: "normal",
           background_style: "grey",
           text_color: "grey",
           bold: true,
@@ -793,14 +799,26 @@ function resolveDetailsUrl(
     : runUrl
 }
 
+/**
+ * Interrupt types that post their own standalone HITL card in the conversation.
+ * Suppress duplicate approve/deny buttons on the run card so the user sees one
+ * clear approval surface instead of two competing button bars.
+ */
+function hasDedicatedApprovalCard(snapshot: RunProjectionSnapshot): boolean {
+  const type = snapshot.pendingInterrupt?.type
+  return type === "tool_approval" || type === "plan_approval" || type === "ask_user"
+}
+
 function hasRenderedCardActions(snapshot: RunProjectionSnapshot, webBase?: string | null): boolean {
   const detailsUrl = resolveDetailsUrl(snapshot, webBase)
   const needsAppReview = requiresAppSquadReview(snapshot)
+  const dedicatedCard = hasDedicatedApprovalCard(snapshot)
   const remaining = snapshot.allowedActions.filter(
     (action) =>
       action !== "steer" &&
       (action !== "open_details" || Boolean(detailsUrl)) &&
-      !(needsAppReview && action === "approve")
+      !(needsAppReview && action === "approve") &&
+      !(dedicatedCard && (action === "approve" || action === "deny"))
   )
   return remaining.length > 0 || (needsAppReview && Boolean(detailsUrl))
 }
@@ -929,11 +947,13 @@ function cardJson(
     ? squadReviewKindForInterrupt(snapshot.pendingInterrupt.type as ExecutionRunInterrupt["type"])
     : undefined
   const needsAppReview = reviewKind === "budget_extension" || reviewKind === "team_recovery"
+  const dedicatedCard = hasDedicatedApprovalCard(snapshot)
   const rawActions = snapshot.allowedActions.filter(
     (action) =>
       action !== "steer" &&
       (action !== "open_details" || detailsUrl) &&
-      !(needsAppReview && action === "approve")
+      !(needsAppReview && action === "approve") &&
+      !(dedicatedCard && (action === "approve" || action === "deny"))
   )
   if (needsAppReview && detailsUrl && !rawActions.includes("open_details")) {
     rawActions.push("open_details")
@@ -967,7 +987,7 @@ function cardJson(
       )
       continue
     }
-    // A09: Attach required typed `reviewDecision` payloads for Squad review
+    // Attach required typed `reviewDecision` payloads for Squad review
     // interrupts that can be expressed on a card; omit bare `approve` above
     // when structured parameters (`extraTokens`, `choice`/`hostRef`) are required.
     if (action === "approve" && reviewKind === "teammate_repair") {
@@ -1195,13 +1215,19 @@ function cardJson(
         : ""
     calloutElements.push(
       larkCallout(
-        `**${escapeLarkCardText(i18n.actionNeeded)}**\n${larkGreyText(
-          requiresAppSquadReview(snapshot)
-            ? zh
-              ? "此审查需要补充参数或选择恢复主机，请在详情页中完成。"
-              : "This review requires structured parameters — open details in Cognia to complete it."
-            : i18n.approvalHint
-        )}${expiry}`,
+        dedicatedCard
+          ? `**${escapeLarkCardText(zh ? "等待下方审批确认" : "Waiting for approval below")}**\n${larkGreyText(
+              zh
+                ? "请在下方独立审批卡中操作，完成后将自动继续执行。"
+                : "Respond on the dedicated approval card below to continue."
+            )}${expiry}`
+          : `**${escapeLarkCardText(i18n.actionNeeded)}**\n${larkGreyText(
+              requiresAppSquadReview(snapshot)
+                ? zh
+                  ? "此审查需要补充参数或选择恢复主机，请在详情页中完成。"
+                  : "This review requires structured parameters — open details in Cognia to complete it."
+                : i18n.approvalHint
+            )}${expiry}`,
         "warning",
         LARK_ICON.approval
       )
@@ -1314,7 +1340,6 @@ function cardJson(
     body: {
       ...larkCardBodyStyle(presentation),
       elements: [
-        ...(!cotActive ? [statusElement(snapshot, presentation)] : []),
         ...calloutElements,
         ...workflowElements(snapshot, detailsUrl, workflowDisplay),
         // With a live COT message the process timeline renders above; keep the
@@ -1338,6 +1363,7 @@ function cardJson(
                 expanded:
                   presentation.history === "expanded" ||
                   (presentation.history === "auto" &&
+                    !dedicatedCard &&
                     !["completed", "failed", "cancelled"].includes(snapshot.status)),
                 elements: [summaryElement(snapshot, cotActive, presentation)],
               }),
@@ -1348,6 +1374,9 @@ function cardJson(
         ...(hasFooter ? [{ tag: "hr", margin: "4px 0 0 0" }] : []),
         ...(actionsBlock ? [actionsBlock] : []),
         ...(steerForm ? [steerForm] : []),
+        // Telemetry strip (`run_status`) lives at the very bottom so execution
+        // content takes top billing while preserving incremental CardKit updates.
+        ...(!cotActive ? [statusElement(snapshot, presentation)] : []),
       ],
     },
   }
@@ -1475,10 +1504,12 @@ function statusElement(
   snapshot: RunProjectionSnapshot,
   presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION
 ): Record<string, unknown> {
+  const customStyle = larkCardMarkdownStyle(presentation)
   return {
     tag: "markdown",
     element_id: STATUS_ELEMENT_ID,
-    ...larkCardMarkdownStyle(presentation),
+    ...(Object.keys(customStyle).length > 0 ? customStyle : { text_size: "notation" }),
+    margin: "-2px 0 -4px 0",
     content: statusContent(snapshot, false, presentation),
   }
 }
@@ -1769,7 +1800,7 @@ export function createLarkRunPresentationDriver(
   ): Promise<string | undefined> {
     const delivery = sendTarget(target)
     const content = JSON.stringify({ type: "card", data: { card_id: cardId } })
-    // A11: Scope send idempotency UUID by `cardId` so a replacement card never
+    // Scope send idempotency UUID by `cardId` so a replacement card never
     // collides with the original card's Feishu 1-hour deduplication key.
     const uuid = deterministicUuid(
       `card-send:${snapshot.runId}:${delivery.address.conversationKey}:${cardId}`
@@ -2195,6 +2226,7 @@ export function createLarkRunPresentationDriver(
           ? snapshot.revision
           : undefined,
         presentedStatus: snapshot.status,
+        presentedDedicatedApproval: hasDedicatedApprovalCard(snapshot),
         presentedGraph: graphSignature(snapshot),
         presentedWorkflowView: workflowDisplay.viewMode,
         presentedWorkflowDagKey: workflowDisplay.dagImageKey ?? "",
@@ -2233,7 +2265,7 @@ export function createLarkRunPresentationDriver(
 
   /**
    * Replace an expired/unrecoverable CardKit entity without stranding the live
-   * binding on an unsent `cardId` (A11). Keeps the previous `cardId` and
+   * binding on an unsent `cardId`. Keeps the previous `cardId` and
    * `platformMessageId` intact while staging the replacement in
    * `opaqueState.pendingReplacement`, and swaps both atomically only after
    * `sendCard` returns the new Feishu `message_id`.
@@ -2325,6 +2357,9 @@ export function createLarkRunPresentationDriver(
           ? { workflowView: previousRef.opaqueState.workflowView }
           : {}),
         presentedStatus: resumedExistingCard ? undefined : snapshot.status,
+        presentedDedicatedApproval: resumedExistingCard
+          ? undefined
+          : hasDedicatedApprovalCard(snapshot),
         presentedGraph: resumedExistingCard ? undefined : graphSignature(snapshot),
         presentedWorkflowView: resumedExistingCard ? undefined : workflowDisplay.viewMode,
         presentedWorkflowDagKey: resumedExistingCard
@@ -2593,6 +2628,9 @@ export function createLarkRunPresentationDriver(
         ...(pending.operation === "replace_card"
           ? {
               presentedStatus: matchesDesired ? snapshot.status : undefined,
+              presentedDedicatedApproval: matchesDesired
+                ? hasDedicatedApprovalCard(snapshot)
+                : undefined,
               presentedGraph: matchesDesired ? graphSignature(snapshot) : undefined,
               presentedWorkflowView: matchesDesired ? workflowDisplay.viewMode : undefined,
               presentedWorkflowDagKey: matchesDesired
@@ -2711,6 +2749,8 @@ export function createLarkRunPresentationDriver(
         (snapshot.allowedActions.includes("steer") &&
           ref.opaqueState?.presentedSteerRevision !== snapshot.revision) ||
         ref.opaqueState?.presentedStatus !== snapshot.status ||
+        (ref.opaqueState?.presentedDedicatedApproval === true) !==
+          hasDedicatedApprovalCard(snapshot) ||
         (ref.opaqueState?.presentedGraph ?? "") !== graphSignature(snapshot) ||
         (ref.opaqueState?.presentedWorkflowView ?? "") !== (wfDisplay.viewMode ?? "") ||
         (ref.opaqueState?.presentedWorkflowDagKey ?? "") !== (wfDisplay.dagImageKey ?? "") ||

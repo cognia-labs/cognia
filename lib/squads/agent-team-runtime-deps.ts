@@ -305,6 +305,7 @@ export function buildAgentTeamRuntimeDeps(
             groupKey: p.runId,
             sourceRef: { kind: "team-run", id: p.runId },
             directed: p.level === "critical",
+            ...(p.meta ? { meta: p.meta } : {}),
           },
           {
             personalContext: { executionRunId: agentTeamExecutionRunId(p.runId) },

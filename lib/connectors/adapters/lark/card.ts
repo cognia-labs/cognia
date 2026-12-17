@@ -20,13 +20,16 @@ import {
   bindingHintFields,
 } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { buildLarkCommandFrame, buildLarkCommandReply, chineseHalf } from "./command-cards"
+import { renderStructuredLarkA2UICard } from "./structured-cards"
 import {
   LARK_ICON,
+  disarmLarkCardTags,
   escapeLarkCardText,
   larkButtonRow,
   larkCallout,
   larkCard,
   larkCollapsiblePanel,
+  larkInlineCode,
   larkInteractiveContainer,
   larkNote,
   larkSidebarUrl,
@@ -300,6 +303,107 @@ interface LarkCardElement {
   [k: string]: unknown
 }
 
+const RECIPIENT_PREFIX_MAP: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^邮箱\s*\/\s*Email\s+/i, "邮箱"],
+  [/^会话\s*\/\s*Chat\s+/i, "群聊"],
+  [/^成员\s*\/\s*Person\s+/i, "成员"],
+  [/^仓库\s*\/\s*Repository\s+/i, "仓库"],
+  [/^网站\s*\/\s*Site\s+/i, "网站"],
+  [/^团队工作区\s*\/\s*Team workspace\s+/i, "工作区"],
+  [/^公开链接\s*\/\s*Public link\s*/i, "公开链接"],
+  [/^无法识别的收件人\s*\/\s*.*$/i, "未知目标"],
+]
+
+/**
+ * Format bilingual outbound-recipient copy from `buildToolApprovalSurface` into
+ * clean single-language Card 2.0 target rows + a quiet fence explanation note.
+ */
+function formatToolRecipientsElements(rawText: string): LarkCardElement[] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const targetLines: string[] = []
+  const noteLines: string[] = []
+  for (const line of lines) {
+    if (/^发送给\s*\/\s*Sends to[:：]?$/i.test(line)) continue
+    if (line.startsWith("- ")) {
+      const body = line.slice(2).trim()
+      let matched = false
+      for (const [pattern, badge] of RECIPIENT_PREFIX_MAP) {
+        if (pattern.test(body)) {
+          const rest = disarmLarkCardTags(
+            body
+              .replace(pattern, "")
+              .replace(/（lark）/i, "")
+              .replace(/\(lark\)/i, "")
+              .trim()
+          )
+          const tag = badge === "群聊" && /（lark）|\(lark\)/i.test(body) ? "飞书群" : badge
+          targetLines.push(
+            rest
+              ? `<text_tag color='neutral'>${escapeLarkMarkdown(tag)}</text_tag> ${larkInlineCode(rest)}`
+              : `<text_tag color='neutral'>${escapeLarkMarkdown(tag)}</text_tag>`
+          )
+          matched = true
+          break
+        }
+      }
+      if (!matched) targetLines.push(`• ${escapeLarkMarkdown(disarmLarkMentions(body))}`)
+      continue
+    }
+    noteLines.push(chineseHalf(line))
+  }
+  const elements: LarkCardElement[] = [
+    {
+      tag: "column_set",
+      background_style: "orange-50",
+      columns: [
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          padding: "10px 12px 10px 12px",
+          vertical_spacing: "4px",
+          elements: [
+            {
+              tag: "markdown",
+              content:
+                targetLines.length > 0
+                  ? `**发送目标（${targetLines.length} 项）**`
+                  : "**发送目标**",
+              text_size: "notation",
+              icon: { tag: "standard_icon", token: LARK_ICON.warning, color: "orange" },
+            },
+            ...(targetLines.length > 0
+              ? [
+                  {
+                    tag: "markdown",
+                    content: targetLines.join("\n"),
+                    text_size: "notation",
+                  },
+                ]
+              : []),
+          ],
+        },
+      ],
+    },
+  ]
+  if (noteLines.length > 0) {
+    elements.push(larkNote(escapeLarkMarkdown(noteLines.join(" "))) as LarkCardElement)
+  }
+  return elements
+}
+
+/** Extract the tool identifier from `工具授权 / Tool approval: <name>` or `工具授权：<name>` titles. */
+function extractToolApprovalName(rawTitle: string): string | undefined {
+  const trimmed = rawTitle.trim()
+  const enMatch = /Tool approval:\s*(.+)$/i.exec(trimmed)
+  if (enMatch?.[1]?.trim()) return enMatch[1].trim()
+  const zhMatch = /^工具授权\s*[:：]\s*(.+)$/.exec(trimmed)
+  return zhMatch?.[1]?.trim() || undefined
+}
+
 /** Project the resolved A2UI tree to Card 2.0 while preserving callback bindings. */
 export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<LarkMessageBody> {
   const nodes = new Map<string, A2UIWalkNode>()
@@ -310,6 +414,7 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
     (denyNode?.component === "Button" &&
       typeof denyNode.raw.value === "string" &&
       denyNode.raw.value.startsWith("tool_deny:"))
+  const hasToolRecipients = isToolApprovalCard && nodes.has("recipients")
   const isAskUserCard = input.surfaceId.startsWith("au_")
   const isApprovalCard = APPROVAL_SURFACE_PATTERN.test(input.surfaceId) || isToolApprovalCard
   const cleanApprovalCopy = (text: string) =>
@@ -360,6 +465,18 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
       },
     ]
   }
+  const structuredCard = await renderStructuredLarkA2UICard({
+    surfaceId: input.surfaceId,
+    surface: input.surface,
+    nodes,
+    callback,
+  })
+  if (structuredCard) {
+    return {
+      msg_type: "interactive",
+      content: JSON.stringify(boundGeneratedCard(structuredCard)),
+    }
+  }
   const render = async (id: string, inForm = false, depth = 0): Promise<LarkCardElement[]> => {
     if (visited.has(id)) return []
     visited.add(id)
@@ -382,8 +499,13 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
       case "Card": {
         const title = stringValue(raw.title)
         const result: LarkCardElement[] = []
-        if (title && !header) header = { title: plain(cleanApprovalCopy(title)) }
-        else if (title) result.push(markdown(`**${escapeLarkMarkdown(title)}**`))
+        if (title && !header) {
+          const toolName = isToolApprovalCard ? extractToolApprovalName(title) : undefined
+          const headerTitle = toolName
+            ? `${hasToolRecipients ? "外发授权" : "工具授权"} · ${toolName}`
+            : cleanApprovalCopy(title)
+          header = { title: plain(headerTitle) }
+        } else if (title) result.push(markdown(`**${escapeLarkMarkdown(title)}**`))
         if (raw.description) result.push(markdown(escapeLarkMarkdown(stringValue(raw.description))))
         return [...result, ...groupButtons(await children())]
       }
@@ -391,13 +513,17 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
         const rawText = stringValue(raw.text)
         if (!rawText) return []
         if (isApprovalCard && node.id === "recipients") {
-          return [
-            larkCallout(
-              escapeLarkMarkdown(rawText),
-              "warning",
-              LARK_ICON.warning
-            ) as LarkCardElement,
-          ]
+          return formatToolRecipientsElements(rawText)
+        }
+        // When an outbound tool approval already names the tool in the header
+        // and lists targets in the structured recipient box, drop the redundant
+        // generic "助手想运行工具 X。是否允许？" sentence to keep the card crisp.
+        if (
+          hasToolRecipients &&
+          node.id === "prompt" &&
+          /^助手想运行工具\s*[“"]/.test(rawText.trim())
+        ) {
+          return []
         }
         const cleaned = node.id === "prompt" ? cleanApprovalCopy(rawText) : rawText
         const text = escapeLarkMarkdown(cleaned)
@@ -664,9 +790,10 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
             ...(formAction === "reset"
               ? {}
               : {
-                  behaviors: href
-                    ? [{ type: "open_url", default_url: larkSidebarUrl(href) }]
-                    : await callback(node, inForm ? { formNames: true } : {}),
+                  behaviors:
+                    href && /^https?:\/\//i.test(href)
+                      ? [{ type: "open_url", default_url: larkSidebarUrl(href) }]
+                      : await callback(node, inForm ? { formNames: true } : {}),
                 }),
           },
         ]
@@ -831,7 +958,7 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
               : /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}$/.test(initial)
         return [
           {
-            tag: `picker_${kind}`,
+            tag: kind === "date" ? "date_picker" : `picker_${kind}`,
             ...common,
             placeholder: plain(label || "Select"),
             ...(valid ? { [`initial_${kind}`]: initial.replace("T", " ") } : {}),
@@ -869,6 +996,111 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
         // Tables and forms must remain at their legal root placement. Deep
         // layouts flatten before exceeding Feishu's five-container limit.
         if (depth >= 3 || containsTag(rendered, ["table", "form"])) return rendered
+        // Tool-approval actions use a symmetric 2-column Allow/Deny primary bar
+        // (`flex_mode: "none"` keeps both buttons side-by-side even on 375px
+        // mobile) plus full-width secondary scope buttons underneath, eliminating
+        // awkward 2+1 wrapping. When a wired `deny` binding is present at root
+        // level, wrap the optional reason input + single Allow/Deny bar inside
+        // ONE legal root-level Card 2.0 `form` (forms may never nest inside
+        // `collapsible_panel` or other containers).
+        if (
+          isToolApprovalCard &&
+          node.id === "actions" &&
+          rendered.length >= 2 &&
+          rendered.every((element) => element.tag === "button")
+        ) {
+          const allowIdx = node.childIds.indexOf("allow")
+          const denyIdx = node.childIds.indexOf("deny")
+          const hasExplicitPair =
+            allowIdx >= 0 &&
+            denyIdx >= 0 &&
+            allowIdx < rendered.length &&
+            denyIdx < rendered.length &&
+            allowIdx !== denyIdx
+          const primaryA = hasExplicitPair ? rendered[allowIdx]! : rendered[0]!
+          const primaryB = hasExplicitPair ? rendered[denyIdx]! : rendered[1]!
+          const secondary = hasExplicitPair
+            ? rendered.filter((_, i) => i !== allowIdx && i !== denyIdx)
+            : rendered.slice(2)
+          const hr =
+            nodes.has("prompt") || nodes.has("recipients")
+              ? [{ tag: "hr", margin: "2px 0 0 0" } as LarkCardElement]
+              : []
+          const secondaryButtons = secondary.map(
+            (button) => ({ ...button, size: "small", width: "fill" }) as LarkCardElement
+          )
+          const useUnifiedForm =
+            !inForm &&
+            depth === 0 &&
+            hasExplicitPair &&
+            Boolean(denyNode && typeof denyNode.raw.value === "string")
+          if (useUnifiedForm) {
+            return [
+              ...hr,
+              {
+                tag: "form",
+                name: "tool_approval_form",
+                elements: [
+                  {
+                    tag: "input",
+                    name: "denyReason",
+                    width: "fill",
+                    placeholder: plain("可选：填写拒绝原因或修改建议…"),
+                  },
+                  {
+                    tag: "column_set",
+                    flex_mode: "none",
+                    horizontal_spacing: "8px",
+                    columns: [
+                      {
+                        tag: "column",
+                        width: "weighted",
+                        weight: 1,
+                        elements: [
+                          {
+                            ...primaryA!,
+                            name: "tool_allow_submit",
+                            width: "fill",
+                            form_action_type: "submit",
+                          },
+                        ],
+                      },
+                      {
+                        tag: "column",
+                        width: "weighted",
+                        weight: 1,
+                        elements: [
+                          {
+                            ...primaryB!,
+                            name: "tool_deny_submit",
+                            width: "fill",
+                            form_action_type: "submit",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+              ...secondaryButtons,
+            ]
+          }
+          return [
+            ...hr,
+            {
+              tag: "column_set",
+              flex_mode: "none",
+              horizontal_spacing: "8px",
+              columns: [primaryA!, primaryB!].map((button) => ({
+                tag: "column",
+                width: "weighted",
+                weight: 1,
+                elements: [{ ...button, width: "fill" }],
+              })),
+            },
+            ...secondaryButtons,
+          ]
+        }
         // A row of buttons sits at the buttons' own width, left-aligned,
         // rather than stretched into equal columns with gaps between.
         if (rendered.length && rendered.every((element) => element.tag === "button"))
@@ -925,7 +1157,8 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
             }))
             .filter((c) => c.name)
           const tblRows = raw.rows.filter(isRecord).slice(0, 10)
-          if (cols.length > 0 && tblRows.length > 0) {
+          if (!inForm && tableCount < 5 && cols.length > 0 && tblRows.length > 0) {
+            tableCount++
             return [
               ...(tblTitle ? [larkNote(escapeLarkMarkdown(tblTitle)) as LarkCardElement] : []),
               {
@@ -934,7 +1167,7 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
                 row_height: "low",
                 header_style: {
                   text_align: "left",
-                  text_size: "notation",
+                  text_size: "normal",
                   background_style: "grey",
                   text_color: "grey",
                   bold: true,
@@ -1087,58 +1320,6 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
   const renderedElements = await render(input.surface.rootId)
   if (!renderedElements.length && !header)
     return { msg_type: "text", content: JSON.stringify({ text: "[empty]" }) }
-  if (isToolApprovalCard && denyNode && typeof denyNode.raw.value === "string") {
-    const denyBehaviors = await callback(denyNode)
-    renderedElements.push(
-      { tag: "hr", margin: "4px 0 0 0" } as LarkCardElement,
-      {
-        tag: "form",
-        name: "tool_deny_reason_form",
-        direction: "horizontal",
-        horizontal_spacing: "8px",
-        elements: [
-          {
-            tag: "column_set",
-            flex_mode: "none",
-            horizontal_spacing: "8px",
-            columns: [
-              {
-                tag: "column",
-                width: "weighted",
-                weight: 1,
-                vertical_align: "center",
-                elements: [
-                  {
-                    tag: "input",
-                    name: "denyReason",
-                    width: "fill",
-                    placeholder: plain("可选：填写拒绝原因或修改建议，告诉助手为何拒绝…"),
-                  },
-                ],
-              },
-              {
-                tag: "column",
-                width: "auto",
-                vertical_align: "center",
-                elements: [
-                  {
-                    tag: "button",
-                    name: "tool_deny_reason_submit",
-                    text: plain("带原因拒绝"),
-                    type: "danger",
-                    size: "small",
-                    icon: { tag: "standard_icon", token: LARK_ICON.close },
-                    form_action_type: "submit",
-                    behaviors: denyBehaviors,
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      } as LarkCardElement
-    )
-  }
   const elements = input.surfaceId.startsWith("personal_disclosure:")
     ? [
         larkCallout(
@@ -1151,7 +1332,15 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
     : renderedElements
   const baseStyle = surfaceHeaderStyle(input.surfaceId)
   const style =
-    isAskUserCard && auqTags.length > 0 ? { ...baseStyle, tags: auqTags.slice(0, 3) } : baseStyle
+    isAskUserCard && auqTags.length > 0
+      ? { ...baseStyle, tags: auqTags.slice(0, 3) }
+      : isToolApprovalCard
+        ? {
+            ...baseStyle,
+            icon: hasToolRecipients ? LARK_ICON.safe : LARK_ICON.approval,
+            tags: [{ text: hasToolRecipients ? "外发审查" : "需确认", tone: "warning" as const }],
+          }
+        : baseStyle
   const card = usesCommandFrame(input.surfaceId)
     ? buildLarkCommandFrame(
         header?.title.content ?? input.surface.title ?? "Cognia",

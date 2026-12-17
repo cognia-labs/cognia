@@ -1,8 +1,3 @@
-import {
-  assertPersonalSink,
-  explicitHostPersonalSinkContext,
-  unverifiedPersonalSinkContext,
-} from "@/lib/execution/personal-sink"
 /**
  * Bus-side dispatcher for `issue_action` callback bindings (ADR-0132 slice ③).
  *
@@ -30,6 +25,11 @@ import {
  * one-shot approval); only the create confirmation is consumed once.
  */
 
+import {
+  assertPersonalSink,
+  explicitHostPersonalSinkContext,
+  unverifiedPersonalSinkContext,
+} from "@/lib/execution/personal-sink"
 import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
 import type { PlatformIdentity } from "@/types/connectors/event"
 import type { Issue, IssueActor, IssueStatus } from "@/types/issues"
@@ -335,6 +335,9 @@ export async function handleIssueActionCallback(
         throw error
       }
       const issue = (await getIssue(payload.issueId))!
+      if (input.binding.surfaceId.startsWith("issue-run-choice:")) {
+        await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
+      }
       await audit("issue.card_action", { issueId: issue.id, adapterId: first.adapter.id })
       await reply(
         `▶ ${issue.identifier} dispatched to ${first.adapter.id}`,
@@ -357,7 +360,7 @@ export async function handleIssueActionCallback(
         await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
         return { kind: "ignored", reason: "no-workspace" }
       }
-      // A04: Atomically validate and claim the proposal source + sibling card
+      // Atomically validate and claim the proposal source + sibling card
       // bindings BEFORE creating the issue so concurrent clicks never file two issues.
       const sourceId = `${input.adapterId}:issue-source:${payload.draft.draftId}`
       const claimNow = deps.now()

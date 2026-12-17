@@ -339,14 +339,74 @@ export const larkContribution: ConnectorVendorContribution = {
       (await import("./command-cards")).buildLarkCommandReply(command, text, outcome),
     // Feishu draws the status view and scheduled tasks natively as Card 2.0.
     renderStatus: async (view) => (await import("./command-cards")).buildLarkStatusCard(view),
-    renderTasks: async (tasks, quota, conversationKey, options) =>
-      (await import("./command-cards")).buildLarkTasksCard(tasks, quota, {
+    renderTasks: async (tasks, quota, conversationKey, options) => {
+      const [{ buildLarkTasksCard, extractScheduleTaskCallbacks }, { recordCallbackBinding }] =
+        await Promise.all([
+          import("./command-cards"),
+          import("@/lib/connectors/adapters/_shared/a2ui-mapper"),
+        ])
+      const segment = buildLarkTasksCard(tasks, quota, {
         conversationKey,
         ...(options?.filter ? { filter: options.filter } : {}),
         ...(options?.step !== undefined ? { step: options.step } : {}),
-      }),
-    renderScheduleCreated: async (task, usedCount, quota) =>
-      (await import("./command-cards")).buildLarkScheduleCreatedCard(task, usedCount, quota),
+      })
+      if (conversationKey) {
+        const adapterId = conversationKey.split(":")[1]
+        if (adapterId) {
+          const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
+          await Promise.all(
+            extractScheduleTaskCallbacks(segment).map((cb) =>
+              recordCallbackBinding({
+                adapterId,
+                actionId: cb.actionId,
+                surfaceId: cb.surfaceId,
+                componentId: cb.componentId,
+                conversationKey,
+                kind: "callback_query",
+                payload: cb.payload,
+                actorScope:
+                  cb.taskAction === "filter" ? { mode: "conversation" } : { mode: "operators" },
+                expiresAt,
+              }).catch(() => undefined)
+            )
+          )
+        }
+      }
+      return segment
+    },
+    renderScheduleCreated: async (task, usedCount, quota, conversationKey) => {
+      const [
+        { buildLarkScheduleCreatedCard, extractScheduleTaskCallbacks },
+        { recordCallbackBinding },
+      ] = await Promise.all([
+        import("./command-cards"),
+        import("@/lib/connectors/adapters/_shared/a2ui-mapper"),
+      ])
+      const segment = buildLarkScheduleCreatedCard(task, usedCount, quota, conversationKey)
+      if (conversationKey) {
+        const adapterId = conversationKey.split(":")[1]
+        if (adapterId) {
+          const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
+          await Promise.all(
+            extractScheduleTaskCallbacks(segment).map((cb) =>
+              recordCallbackBinding({
+                adapterId,
+                actionId: cb.actionId,
+                surfaceId: cb.surfaceId,
+                componentId: cb.componentId,
+                conversationKey,
+                kind: "callback_query",
+                payload: cb.payload,
+                actorScope:
+                  cb.taskAction === "filter" ? { mode: "conversation" } : { mode: "operators" },
+                expiresAt,
+              }).catch(() => undefined)
+            )
+          )
+        }
+      }
+      return segment
+    },
   },
   closedApprovalSegment: async (state, detail, meta) =>
     (await import("./approval-card")).buildLarkClosedApprovalSegment(state, detail, meta),
@@ -393,6 +453,77 @@ export const larkContribution: ConnectorVendorContribution = {
         )
         if (dataUrl) mermaidImages[i] = dataUrl
       }
+      let recovery: import("./result-card").LarkResultCardRecovery | undefined
+      if (context.status !== "done" && context.conversationKey && context.runId) {
+        const { recordCallbackBinding } =
+          await import("@/lib/connectors/adapters/_shared/a2ui-mapper")
+        const adapterId = (context.presentationAdapter ?? context.receivingAdapter).id
+        const surfaceId = `result-recovery:${context.runId}`
+        const retryActionId = `result_retry:${context.runId}`
+        const newSessionActionId = `result_new_session:${context.runId}`
+        const actorScope = context.initiator
+          ? { mode: "initiator" as const, allowedUserIds: [context.initiator] }
+          : { mode: "operators" as const }
+        const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
+        const [retryBound, newSessionBound] = await Promise.all([
+          recordCallbackBinding({
+            adapterId,
+            actionId: retryActionId,
+            surfaceId,
+            componentId: "retry",
+            conversationKey: context.conversationKey,
+            kind: "callback_query",
+            payload: {
+              resultRecovery: "retry",
+              runId: context.runId,
+              ...(context.locale ? { locale: context.locale } : {}),
+            },
+            actorScope,
+            expiresAt,
+          })
+            .then(() => true)
+            .catch(() => false),
+          recordCallbackBinding({
+            adapterId,
+            actionId: newSessionActionId,
+            surfaceId,
+            componentId: "new_session",
+            conversationKey: context.conversationKey,
+            kind: "help_quick_command",
+            payload: { action: { type: "control", value: "/new" } },
+            actorScope,
+            expiresAt,
+          })
+            .then(() => true)
+            .catch(() => false),
+        ])
+        if (retryBound || newSessionBound) {
+          recovery = {
+            kind: context.status === "interrupted" ? "interrupted" : "execution",
+            ...(retryBound
+              ? {
+                  retryValue: {
+                    actionId: retryActionId,
+                    surfaceId,
+                    componentId: "retry",
+                    action: "retry",
+                  },
+                }
+              : {}),
+            ...(newSessionBound
+              ? {
+                  newSessionValue: {
+                    actionId: newSessionActionId,
+                    surfaceId,
+                    componentId: "new_session",
+                    action: "new_session",
+                  },
+                }
+              : {}),
+            diagnostics: `run_id: ${context.runId}\nstatus: ${context.status}`,
+          }
+        }
+      }
       const carded = withLarkResultCard(segments, {
         presentation: context.presentationAdapter?.settings?.cardPresentation,
         status: context.status,
@@ -410,11 +541,123 @@ export const larkContribution: ConnectorVendorContribution = {
           undefined,
         fallbackAnswer: context.fallbackAnswer,
         ...(Object.keys(mermaidImages).length > 0 ? { mermaidImages } : {}),
+        ...(recovery ? { recovery } : {}),
       })
       const groups = splitLarkCardSegments(carded)
       // An empty list keeps the default single enqueue.
       return groups.length > 0 ? groups : undefined
     },
+    failureCard: async (context) => {
+      const [
+        { buildLarkResultCardSegment },
+        { chineseHalf },
+        { escapeLarkCardText },
+        { recordCallbackBinding },
+        { getAdapterInstance },
+        { buildRunDetailsUrl, resolveWebEntryBase },
+      ] = await Promise.all([
+        import("./result-card"),
+        import("./command-cards"),
+        import("./card-kit"),
+        import("@/lib/connectors/adapters/_shared/a2ui-mapper"),
+        import("@/lib/db/adapter-instances"),
+        import("./entry/deep-links"),
+      ])
+      const adapter = await getAdapterInstance(context.adapterId).catch(() => undefined)
+      const surfaceId = `result-failure:${context.runId ?? crypto.randomUUID().slice(0, 8)}`
+      const actorScope = context.initiator
+        ? { mode: "initiator" as const, allowedUserIds: [context.initiator] }
+        : { mode: "operators" as const }
+      const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
+      const retryActionId = context.runId ? `result_retry:${context.runId}` : undefined
+      const newSessionActionId = `result_new_session:${surfaceId}`
+      const [retryBound, newSessionBound] = await Promise.all([
+        retryActionId && context.runId
+          ? recordCallbackBinding({
+              adapterId: context.adapterId,
+              actionId: retryActionId,
+              surfaceId,
+              componentId: "retry",
+              conversationKey: context.conversationKey,
+              kind: "callback_query",
+              payload: {
+                resultRecovery: "retry",
+                runId: context.runId,
+                ...(context.locale ? { locale: context.locale } : {}),
+              },
+              actorScope,
+              expiresAt,
+            })
+              .then(() => true)
+              .catch(() => false)
+          : Promise.resolve(false),
+        recordCallbackBinding({
+          adapterId: context.adapterId,
+          actionId: newSessionActionId,
+          surfaceId,
+          componentId: "new_session",
+          conversationKey: context.conversationKey,
+          kind: "help_quick_command",
+          payload: { action: { type: "control", value: "/new" } },
+          actorScope,
+          expiresAt,
+        })
+          .then(() => true)
+          .catch(() => false),
+      ])
+      const isEnglish = Boolean(context.locale && /^en\b/i.test(context.locale))
+      const rawBody = isEnglish ? context.body.trim() : chineseHalf(context.body)
+      const rawTitle = isEnglish ? context.title.trim() : chineseHalf(context.title)
+      return buildLarkResultCardSegment({
+        answer: escapeLarkCardText(rawBody || rawTitle),
+        status: "error",
+        presentation: adapter?.settings?.cardPresentation,
+        quote: context.quote,
+        initiatorOpenId:
+          !context.privateChat && /^ou_[A-Za-z0-9]+$/.test(context.initiator)
+            ? context.initiator
+            : undefined,
+        locale: context.locale,
+        ...(context.runId
+          ? {
+              detailsUrl:
+                buildRunDetailsUrl(context.runId, resolveWebEntryBase(adapter)) ?? undefined,
+            }
+          : {}),
+        ...(retryBound || newSessionBound
+          ? {
+              recovery: {
+                kind: "execution",
+                ...(retryBound && retryActionId
+                  ? {
+                      retryValue: {
+                        actionId: retryActionId,
+                        surfaceId,
+                        componentId: "retry",
+                        action: "retry",
+                      },
+                    }
+                  : {}),
+                ...(newSessionBound
+                  ? {
+                      newSessionValue: {
+                        actionId: newSessionActionId,
+                        surfaceId,
+                        componentId: "new_session",
+                        action: "new_session",
+                      },
+                    }
+                  : {}),
+                ...(context.runId
+                  ? { diagnostics: `run_id: ${context.runId}\nstatus: error` }
+                  : {}),
+              },
+            }
+          : {}),
+      })
+    },
+    retriedCard: async (locale) =>
+      (await import("./result-card")).buildLarkRetriedResultSegment(locale),
   },
   principals: {
     resolve: async (input) => (await import("./principal/resolve")).resolveLarkPrincipal(input),

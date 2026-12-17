@@ -31,6 +31,8 @@ export interface TeamNotifyPayload {
   detailHref?: string
   /** Same key within 5min window → suppressed. */
   dedupeKey?: string
+  /** Structured metadata forwarded to Notification Center & rich IM cards. */
+  meta?: Record<string, unknown>
 }
 
 export interface TeamNotifier {

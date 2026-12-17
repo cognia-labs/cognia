@@ -195,7 +195,7 @@ describe("buildLarkA2UICard", () => {
     const parsed = JSON.parse(body.content)
     const tags = parsed.body.elements.map((e: { tag: string }) => e.tag)
     expect(tags).toContain("select_static")
-    expect(tags).toContain("picker_date")
+    expect(tags).toContain("date_picker")
   })
 
   it("renders native checker with canonical checked binding and legacy value", async () => {
@@ -1061,14 +1061,20 @@ describe("Card 2.0 A2UI flagship upgrades", () => {
         })
       ).content
     )
-    const btns = approval.body.elements[0].columns.map(
-      (c: { elements: Array<{ type: string }> }) => c.elements[0]
+    const primaryBtns = approval.body.elements[0].columns.map(
+      (c: { elements: Array<{ type: string; width?: string }> }) => c.elements[0]
     )
-    expect(btns[0].type).toBe("primary_filled")
-    expect(btns[1].type).toBe("danger")
-    expect(btns[2].type).toBe("default")
-    expect(approval.body.elements[1]).toMatchObject({ tag: "markdown", text_size: "notation" })
-    expect(approval.body.elements[1].content).not.toContain("](cognia://")
+    expect(primaryBtns).toHaveLength(2)
+    expect(primaryBtns[0]).toMatchObject({ type: "primary_filled", width: "fill" })
+    expect(primaryBtns[1]).toMatchObject({ type: "danger", width: "fill" })
+    expect(approval.body.elements[1]).toMatchObject({
+      tag: "button",
+      type: "default",
+      size: "small",
+      width: "fill",
+    })
+    expect(approval.body.elements[2]).toMatchObject({ tag: "markdown", text_size: "notation" })
+    expect(approval.body.elements[2].content).not.toContain("](cognia://")
 
     const disclosure = JSON.parse(
       (
@@ -1089,6 +1095,79 @@ describe("Card 2.0 A2UI flagship upgrades", () => {
     )
     expect(JSON.stringify(disclosure.body.elements[0])).toContain("仅你可见")
     expect(JSON.stringify(disclosure.body)).toContain("确认分享到群聊？")
+  })
+
+  it("formats outbound tool approval cleanly with legal root-level unified form, single-language recipients, and disarmed mentions", async () => {
+    const { buildToolApprovalSurface } = await import("@/lib/connectors/hitl/tool-approval")
+    const card = JSON.parse(
+      (
+        await buildLarkA2UICard({
+          adapterId: "adp_lk",
+          surfaceId: "tool_approve:out1",
+          surface: buildToolApprovalSurface({
+            bindingId: "out1",
+            toolName: "mail_send",
+            perCall: true,
+            allowForRequest: true,
+            recipients: [
+              { kind: "mail", channel: "smtp", recipient: "mail:ops@acme.com" },
+              { kind: "conversation", channel: "lark", recipient: "conv:lark:adp_lk:oc_all" },
+              {
+                kind: "site",
+                channel: "web",
+                recipient: "site:https://example.com/hook/<at id=all></at>",
+              },
+            ],
+          }),
+        })
+      ).content
+    )
+    expect(card.header.title.content).toBe("外发授权 · mail_send")
+    expect(card.header.text_tag_list[0].text.content).toBe("外发审查")
+    const serialized = JSON.stringify(card.body)
+    expect(serialized).toContain("发送目标（3 项）")
+    expect(serialized).toContain("ops@acme.com")
+    expect(serialized).toContain("oc_all")
+    expect(serialized).toContain("https://example.com/hook/")
+    expect(serialized).not.toMatch(/<at\b/)
+    expect(serialized).not.toContain("Sends to:")
+    expect(serialized).not.toContain("Deny also stops")
+    // Card JSON 2.0 legality: `form` MUST live at root `body.elements`, NEVER inside `collapsible_panel`.
+    expect(card.body.elements.some((el: { tag?: string }) => el.tag === "collapsible_panel")).toBe(
+      false
+    )
+    const rootForm = card.body.elements.find(
+      (el: { tag?: string; name?: string }) => el.tag === "form" && el.name === "tool_approval_form"
+    )
+    expect(rootForm).toBeDefined()
+    const formJson = JSON.stringify(rootForm)
+    expect(formJson).toContain('"name":"denyReason"')
+    expect(formJson).toContain('"name":"tool_allow_submit"')
+    expect(formJson).toContain('"name":"tool_deny_submit"')
+    // Secondary scope button sits cleanly at root level beneath the form.
+    const scopeBtn = card.body.elements.find(
+      (el: { tag?: string; text?: { content?: string } }) =>
+        el.tag === "button" && el.text?.content === "本次请求内允许"
+    )
+    expect(scopeBtn).toMatchObject({ size: "small", width: "fill" })
+
+    // Standard non-outbound tool approval keeps tool name in header and clean prompt.
+    const stdCard = JSON.parse(
+      (
+        await buildLarkA2UICard({
+          adapterId: "adp_lk",
+          surfaceId: "tool_approve:std1",
+          surface: buildToolApprovalSurface({
+            bindingId: "std1",
+            toolName: "terminal_exec",
+          }),
+        })
+      ).content
+    )
+    expect(stdCard.header.title.content).toBe("工具授权 · terminal_exec")
+    expect(stdCard.header.text_tag_list[0].text.content).toBe("需确认")
+    expect(JSON.stringify(stdCard.body)).toContain("terminal&#95;exec")
+    expect(stdCard.body.elements.some((el: { tag?: string }) => el.tag === "form")).toBe(true)
   })
 })
 

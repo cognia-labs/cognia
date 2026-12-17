@@ -23,11 +23,17 @@ import type { OutboundWebhookEvent, WebhookHeader } from "@/types/webhooks"
 import { notify } from "@/lib/tauri/notification"
 import { notify as centerNotify } from "@/lib/notifications/runtime"
 import { COALESCE_UNTIL_ARCHIVED } from "@/lib/notifications/dedup"
+import { truncateInline } from "@/lib/error/serialize-error"
 import { toast } from "sonner"
 import { loggers } from "@cognia/logging"
 import { SchedulerError } from "./errors"
 import { formatDuration } from "./format-utils"
 import { isMaintenanceTask } from "./maintenance-tasks"
+import {
+  SCHEDULER_PAUSE_TASK_COMMAND,
+  SCHEDULER_RESUME_TASK_COMMAND,
+  SCHEDULER_RUN_NOW_COMMAND,
+} from "./notification-commands"
 
 // Logger
 const log = loggers.scheduler
@@ -186,6 +192,27 @@ export async function deliverTaskNotification(
   const wantsToast = channels.includes("toast")
   const wantsDesktop = channels.includes("desktop")
   const wantsIm = channels.includes("im")
+  const schedulerMeta: Record<string, unknown> = {
+    cardKind: "scheduler_event",
+    eventType,
+    taskId: task.id,
+    taskName: task.name,
+    triggerType: task.trigger.type,
+    ...(typeof execution.duration === "number" ? { durationMs: execution.duration } : {}),
+    runCount: task.runCount ?? 0,
+    successCount: task.successCount ?? 0,
+    failureCount: task.failureCount ?? 0,
+    consecutiveFailures: task.consecutiveFailures ?? 0,
+    ...(typeof task.config?.pauseAfterConsecutiveFailures === "number"
+      ? { maxFailures: task.config.pauseAfterConsecutiveFailures }
+      : {}),
+    ...(task.nextRunAt ? { nextRunAt: task.nextRunAt.getTime() } : {}),
+    ...(execution.error
+      ? { error: truncateInline(execution.error, MAX_NOTIFICATION_ERROR_CHARS) }
+      : {}),
+    ...(execution.triggerSource === "catch-up" ? { isLate: true } : {}),
+  }
+
   const imConversationKey = wantsIm ? await resolveImConversationKey(task) : undefined
   let imAllowed = Boolean(imConversationKey)
   let imError: string | undefined
@@ -195,7 +222,7 @@ export async function deliverTaskNotification(
       await assertPersonalSink(
         { executionRunId: execution.id },
         await resolveConnectorSinkAudience(adapterId, imConversationKey),
-        { title, body },
+        { title, body, meta: schedulerMeta },
         imConversationKey
       )
     } catch (error) {
@@ -226,13 +253,70 @@ export async function deliverTaskNotification(
     if (wantsDesktop) coreChannels.push("os")
     if (imAllowed) coreChannels.push("im")
     try {
+      const actions =
+        eventType === "auto-paused"
+          ? [
+              {
+                id: "resume",
+                label: "Resume schedule",
+                command: SCHEDULER_RESUME_TASK_COMMAND,
+                args: { taskId: task.id },
+                variant: "primary" as const,
+              },
+              {
+                id: "run_now",
+                label: "Run once",
+                command: SCHEDULER_RUN_NOW_COMMAND,
+                args: { taskId: task.id },
+                variant: "secondary" as const,
+              },
+            ]
+          : eventType === "error" || eventType === "needs-approval"
+            ? [
+                {
+                  id: "run_now",
+                  label: eventType === "needs-approval" ? "Run again" : "Retry now",
+                  command: SCHEDULER_RUN_NOW_COMMAND,
+                  args: { taskId: task.id },
+                  variant: "primary" as const,
+                },
+                {
+                  id: "pause",
+                  label: "Pause task",
+                  command: SCHEDULER_PAUSE_TASK_COMMAND,
+                  args: { taskId: task.id },
+                  variant: "secondary" as const,
+                },
+              ]
+            : eventType === "complete"
+              ? [
+                  {
+                    id: "run_now",
+                    label: "Run again",
+                    command: SCHEDULER_RUN_NOW_COMMAND,
+                    args: { taskId: task.id },
+                    variant: "secondary" as const,
+                  },
+                  {
+                    id: "pause",
+                    label: "Pause task",
+                    command: SCHEDULER_PAUSE_TASK_COMMAND,
+                    args: { taskId: task.id },
+                    variant: "secondary" as const,
+                  },
+                ]
+              : undefined
+
       await centerNotify(
         {
           source: "scheduler",
           level: centerLevelFor(eventType),
           title,
           body,
+          href: `/scheduler?taskId=${encodeURIComponent(task.id)}`,
           channels: coreChannels,
+          ...(actions ? { actions } : {}),
+          meta: schedulerMeta,
           // Recurring tasks: one updating row per task + event type, however
           // far apart the runs are (the default 45 s window added a row per
           // run). One-shot tasks: per-execution identity.
@@ -484,19 +568,27 @@ function getNotificationContent(
         icon: "✅",
       }
 
-    case "error":
+    case "error": {
+      const summary = execution.error
+        ? truncateInline(execution.error, MAX_NOTIFICATION_ERROR_CHARS)
+        : ""
       return {
         title: `Task Failed: ${task.name}`,
-        body: `The scheduled task "${task.name}" failed: ${execution.error || "Unknown error"}`,
+        body: `The scheduled task "${task.name}" failed: ${summary || "Unknown error"}`,
         icon: "❌",
       }
+    }
 
-    case "needs-approval":
+    case "needs-approval": {
+      const summary = execution.error
+        ? truncateInline(execution.error, MAX_NOTIFICATION_ERROR_CHARS)
+        : ""
       return {
         title: `Task Needs Approval: ${task.name}`,
-        body: `The scheduled task "${task.name}" stopped at a step nobody was there to approve (${execution.error || "needs approval"}). It was not retried: allow it, then run the task again.`,
+        body: `The scheduled task "${task.name}" stopped at a step nobody was there to approve (${summary || "needs approval"}). It was not retried: allow it, then run the task again.`,
         icon: "✋",
       }
+    }
 
     case "auto-paused":
       return {
@@ -513,6 +605,8 @@ function getNotificationContent(
       }
   }
 }
+
+const MAX_NOTIFICATION_ERROR_CHARS = 200
 
 /**
  * Send desktop notification

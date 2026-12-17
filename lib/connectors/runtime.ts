@@ -1,10 +1,6 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
-import {
-  preparePersonalHistory,
-  preparePersonalDerivedHistory,
-} from "@/lib/execution/personal-visibility"
 /**
- * Bus runtime — Task 37 + IM-completion §A (real ai-run capture).
+ * Bus runtime — bridges routed ConnectorBus events into the chat-send and
+ * assistant-reply capture pipeline.
  *
  * Wires the ConnectorBus route-handler callback into the chat-send pipeline.
  * Each routed inbound event:
@@ -27,6 +23,11 @@ import {
  * deferred suppression).
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
+import {
+  preparePersonalHistory,
+  preparePersonalDerivedHistory,
+} from "@/lib/execution/personal-visibility"
 import { isViewingConversation } from "@/stores/inbox/active-conversation-store"
 import { isNotifiableInboundEvent } from "@/lib/connectors/inbound-notifiability"
 import { isMediaSegment, resolveMediaModelPolicy } from "./media-model-gate"
@@ -464,16 +465,32 @@ function notifyImFailure(
 async function replyImFailure(
   event: NormalizedInboundEvent,
   notice: { title: string; body: string },
-  dedupeKey: string
+  dedupeKey: string,
+  runId?: string
 ): Promise<void> {
   try {
+    const failureCardBuilder = connectorVendor(event.platform)?.reply?.failureCard
+    const cardSegment = failureCardBuilder
+      ? await failureCardBuilder({
+          adapterId: event.adapterId,
+          conversationKey: event.conversationKey,
+          initiator: event.sender.remoteUserId,
+          privateChat: event.channel.kind === "private",
+          title: notice.title,
+          body: notice.body,
+          ...(event.channel.kind !== "private" && event.plainText?.trim()
+            ? { quote: event.plainText }
+            : {}),
+          ...(runId ? { runId } : {}),
+        }).catch(() => undefined)
+      : undefined
     await enqueueOutbound({
       adapterId: event.adapterId,
       conversationKey: event.conversationKey,
       request: {
         conversationRef: event.conversationRef,
         deliveryTarget: deliveryTargetFromEvent(event),
-        segments: [{ type: "text", text: `${notice.title}\n${notice.body}` }],
+        segments: [cardSegment ?? { type: "text", text: `${notice.title}\n${notice.body}` }],
         metadata: {
           idempotencyKey: `im-failure:${event.adapterId}:${event.conversationKey}:${event.messageId}`,
         },
@@ -621,7 +638,7 @@ export type RunAndCaptureFn = (
   /**
    * Optional capture controls. The runtime passes `onPartial` here when the
    * target adapter implements `streamReply`, so the assistant's incremental
-   * output can drive platform-side streaming (WeCom 智能机器人 stream frames)
+   * output can drive platform-side streaming (WeCom AI bot stream frames)
    * while the authoritative final message still flows through the durable
    * outbound queue. Production wires this to `runAndCaptureAssistantReply`,
    * whose 4th `RunAndCaptureOptions` arg is a structural superset.
@@ -906,8 +923,8 @@ function storedMessagePlainText(parts: StoredMessage["parts"]): string {
  *
  * Ambient group traffic is stored by `insertInboundMessage` for every
  * non-`drop` decision, but only `ai-run`/`draft-prepare` turns enter the
- * sidecar's session history — so "@bot 就按这个来" reaches the model with no
- * antecedent for "这个". The selector is the per-session watermark of the
+ * sidecar's session history — so "@bot go with that" reaches the model with no
+ * antecedent for "that". The selector is the per-session watermark of the
  * newest assistant reply: user messages after it are exactly the turns no
  * model call has consumed. Once this turn replies the watermark covers them,
  * which is what keeps the block from repeating on every turn.
@@ -1063,7 +1080,7 @@ export async function insertInboundMessage(
 
 /**
  * Post the confirmation card for each hand-off a member proposed in its step
- * (ADR-0177 batch 5). One the room's `auto` setting started, or refused, has
+ * (ADR-0177). One the room's `auto` setting started, or refused, has
  * nothing to confirm. A card that cannot be posted leaves the proposal on the
  * member's reply, where the desktop card still answers it.
  */
@@ -1138,7 +1155,7 @@ async function readImRoomMessages(sessionId: string): Promise<StoredMessage[]> {
 }
 
 /**
- * Write a member's reply into the room (ADR-0177 batch 4). A member runs
+ * Write a member's reply into the room (ADR-0177). A member runs
  * under a sub-session no chat controller persists, so the reply path writes
  * the row itself, authored by the member, after its product has been handed
  * to delivery: a crash in between runs the step again on replay rather than
@@ -1606,7 +1623,7 @@ async function resolveInboundSendOptions(params: {
 
   // Twin runtime injection (parity with the in-app chat path in
   // use-agent-chat): when the conversation's character is twin-bound, the
-  // inbound message is grounded in the twin's knowledge. The shared vector leg
+  // inbound message is grounded in the twin's knowledge. The shared vector search path
   // is handed over when one is configured (undefined otherwise: the twin is
   // then searched by keyword), and a twinId-less character skips the lookup.
   const twinHandshake =
@@ -1763,7 +1780,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
       ? await getDb().sessions.get(source.sessionId)
       : await findActiveSessionForConversation(event.conversationKey, override ?? undefined)
     if (source && !session) throw new Error("SESSION_NOT_FOUND")
-    // A turn the host owes the room (a Squad's result, ADR-0177 batch 5) is
+    // A turn the host owes the room (a Squad's result, ADR-0177) is
     // for the conversation it came from: it never starts one, and it is no
     // platform event to refresh the binding's delivery target from.
     const automatedTurn = automatedRoomTurnOf(event)
@@ -1779,8 +1796,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
         return
       }
       session = await createPlatformSession(event, resolved.characterId)
-      // Slice 1B: the bus could not stamp the bot-default SLA deadline for a
-      // first-ever inbound (no session → no override row); now that the
+      // The bus could not stamp the bot-default SLA deadline for a
+      // first-ever inbound (no session -> no override row); now that the
       // session exists, backfill it. Idempotent + best-effort.
       await stampSlaDeadline({
         inboundMessageId: event.messageId,
@@ -1953,7 +1970,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
         // `adapterRow` and `override` were already fetched by the bus and
         // threaded in — no re-read here.
         // ── Effective routing (override → dispatch rule → instance default) ──
-        // W3 inbound dispatch rules: the instance's declarative rule table is
+        // Inbound dispatch rules: the instance's declarative rule table is
         // evaluated once per turn, then composed with the conversation
         // override and the instance defaults. Computed here so the PII gate,
         // the dispatch branches, and the audits below all agree on the same
@@ -1972,7 +1989,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           scope: event.channel.kind,
         })
         // An archived workspace starts no new AI turn for its conversations
-        // (F02): the message is stored and the person can read it, and the
+        //: the message is stored and the person can read it, and the
         // next one after a restore is answered. A turn the Host owes the room
         // (a Squad's result) finishes work already started, so it goes on.
         const archivedWorkspace = automatedTurn
@@ -2061,7 +2078,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           break
         }
 
-        // ── Character team (ADR-0177 batch 4) ──
+        // ── Character team (ADR-0177) ──
         // A group whose conversation names a character team is a room the team
         // answers, member by member, through this conversation's own reply
         // path below: the run card, approvals in the group, drafts and
@@ -2575,7 +2592,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             delegationRunId = accepted.runId
             delegationParent = await getDb().executionRuns.get(delegationRunId)
           }
-          // D12-05: If the recovered parent already belonged to a delegation
+          // If the recovered parent already belonged to a delegation
           // (e.g. a crashed child replayed via `continueInboundJob`), keep the
           // replacement child under that same delegation and link explicit
           // `replacesRunId` + `obligationId` lineage so settlement ignores the
@@ -2809,7 +2826,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // sidecar's permission_request went unanswered and the turn hung until
           // the 5-min timeout — a latent IM auto-mode bug this also fixes.
           // `onPartial` is additionally wired when the target adapter supports
-          // incremental replies (WeCom 智能机器人) so the assistant's growing text
+          // incremental replies (WeCom AI bot) so the assistant's growing text
           // drives platform-side stream frames; the authoritative final message
           // still flows through `enqueueOutbound` below. Both are best-effort.
           //
@@ -2832,7 +2849,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // sibling posts the final — the user would otherwise see an orphaned
           // duplicate preview).
           // A member mapped to a bot of its own speaks through it, the same
-          // reroute and the same fallback (ADR-0252 P7).
+          // reroute and the same fallback (ADR-0252).
           const memberVoice = member
             ? memberVoiceAdapterId(override, member.step.character.id)
             : undefined
@@ -3032,7 +3049,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                         : `${currentConfig.target.effective.kind}:${currentConfig.target.effective.id}`
                     if (currentTargetKey !== initialTargetKey) return false
                     // Re-verify binary media authorization against the actual
-                    // provider of the live turn being steered (A02).
+                    // provider of the live turn being steered.
                     const activeProvider = sendOptions.provider ?? "anthropic"
                     const steerMediaPolicy = resolveMediaModelPolicy({
                       adapter: currentAdapter,
@@ -3113,8 +3130,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             approvalMode: override?.approvalMode,
           })
           // The `ask_user` tool call surfaces as an interactive card in THIS
-          // conversation while the capture runs (Phase 3 — connector-initiated
-          // runs have nobody watching the desktop dialog). The registration
+          // conversation while the capture runs (connector-initiated runs have
+          // nobody watching the desktop dialog). The registration
           // dies with the capture: `approvalController` aborts in the finally
           // below, which both hides the context from late `plugin_tool_exec`
           // events and settles any prompt still pending as aborted.
@@ -3151,9 +3168,9 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             timeoutMs: CONNECTOR_TURN_TIMEOUT_MS,
             idleTimeoutMs: CONNECTOR_TURN_IDLE_TIMEOUT_MS,
             pauseTimeoutWhileAwaitingPermission: true,
-            // ADR-0248: a person's own message is a person's start, so a
-            // sandbox its answer needs queues ahead of automation (ADR-0269
-            // §4). A turn the Host raised itself (an automated room turn) or
+            // ADR-0248: a user's own message is a user-initiated start, so a
+            // sandbox its answer needs queues ahead of automation (ADR-0269).
+            // A turn the Host raised itself (an automated room turn) or
             // a recovery replay is derived.
             ...(automatedRoomTurnOf(event) === null &&
             event.channelData?.recoveryIntent !== "continue_safely"
@@ -3258,7 +3275,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               : {}),
           }
 
-          // Authoritative pre-model media authorization check (A02): the bus
+          // Authoritative pre-model media authorization check: the bus
           // pre-check runs before session/model/router resolution, so re-check
           // the grant against the actual resolved provider and current time
           // right before turning inbound media into model content.
@@ -3369,7 +3386,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 ])
               : contextualPrompt
           // A member reads the room from its record, in its prompt where the
-          // PII gate walks it with the rest, not from the system prompt (F18).
+          // PII gate walks it with the rest, not from the system prompt.
           const prompt = member ? withRoomRecord(turnPrompt, member.record) : turnPrompt
           let captured: Awaited<ReturnType<RunAndCaptureFn>>
           try {
@@ -3562,7 +3579,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               await replyImFailure(
                 event,
                 IM_FAILURE_NOTICE.replyFailed,
-                `airun-error:${event.conversationKey}`
+                `airun-error:${event.conversationKey}`,
+                executionRunId
               )
             }
             // Close the agent-trace root span on a failed capture so it doesn't
@@ -3618,7 +3636,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               await replyImFailure(
                 event,
                 IM_FAILURE_NOTICE.replyFailed,
-                `airun-canonical:${event.conversationKey}`
+                `airun-canonical:${event.conversationKey}`,
+                executionRunId
               )
             }
             return { kind: "halted" }
@@ -3740,7 +3759,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             : undefined
           if (twinDisclosure) outboundSegments = twinDisclosure.segments
           const idempotencyKey = `airun:${captured.messageId}`
-          // ── Reply quoting (ADR-0009 §3A.3) ──
+          // ── Reply quoting (ADR-0009) ──
           // In group / thread scopes, quote the triggering message so a busy
           // channel can tell which message the bot is answering. Only when the
           // reply goes back through the RECEIVING conversation (a respond-via
@@ -3920,12 +3939,13 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               elapsedMs: Date.now() - turnStartedAt,
               privateChat: event.channel.kind === "private",
               initiator: event.sender.remoteUserId,
+              conversationKey: outboundTarget.conversationKey,
               locale: runLocale,
               fallbackAnswer: deliveredText,
             })
           }
 
-          // D12-05: Enqueue the final reply (atomically via `enqueueGovernedMany`
+          // Enqueue the final reply (atomically via `enqueueGovernedMany`
           // for multi-part vendor groups) BEFORE marking the run/delegation
           // `completed`. If enqueue fails, mark the run `failed` and rethrow so
           // the inbound job remains recoverable and no completed lie is persisted.
@@ -4135,10 +4155,10 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             step.character.id,
             `${storedMsg.id}.${step.stepKey}`
           )
-          // The member may hand work to a Squad while it speaks (ADR-0252
-          // §4): the conversation's own Squad stands in when it names none,
+          // The member may hand work to a Squad while it speaks (ADR-0252):
+          // the conversation's own Squad stands in when it names none,
           // and a conversation whose replies wait for sign-off waits for a
-          // person on the hand-off too.
+          // user on the hand-off too.
           const handoff = openImRoomHandoffStep({
             roomId: session.id,
             characterId: step.character.id,

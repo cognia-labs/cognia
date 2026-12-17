@@ -45,7 +45,8 @@ function buttonVariant(action: NotificationAction): "primary" | undefined {
 }
 
 export interface NotificationCardInput {
-  record: Pick<NotificationRecord, "id" | "title" | "body" | "actions" | "href">
+  record: Pick<NotificationRecord, "id" | "title" | "body" | "actions" | "href"> &
+    Partial<Pick<NotificationRecord, "level" | "source" | "sourceRef" | "meta">>
   labels?: Partial<NotificationCardLabels>
 }
 
@@ -73,6 +74,11 @@ export function buildNotificationCardSurface(input: NotificationCardInput): A2UI
     mirror.push(record.body.trim())
   }
 
+  const cardKind = typeof record.meta?.cardKind === "string" ? record.meta.cardKind : undefined
+  const operatorScoped =
+    cardKind === "agent_plan_approval" ||
+    cardKind === "stack_delivery_approval" ||
+    cardKind === "scheduler_event"
   const actionIds: string[] = []
   let numeric = 1
   for (const action of actions) {
@@ -87,6 +93,7 @@ export function buildNotificationCardSurface(input: NotificationCardInput): A2UI
       ...(buttonVariant(action) ? { variant: buttonVariant(action) } : {}),
       bindingKind: "notification_action",
       bindingPayload: { notificationId: record.id, actionId: action.id },
+      ...(operatorScoped ? { bindingActorScope: { mode: "operators" } } : {}),
     }
     actionIds.push(id)
     mirror.push(`${numeric++}. ${action.label}`)
@@ -109,9 +116,17 @@ export function buildNotificationCardSurface(input: NotificationCardInput): A2UI
 
   ;(components.root as { children: string[] }).children = children
 
+  const dataModel: Record<string, unknown> = {
+    notificationId: record.id,
+    ...(record.level ? { level: record.level } : {}),
+    ...(record.source ? { source: record.source } : {}),
+    ...(record.sourceRef ? { sourceRef: record.sourceRef } : {}),
+    ...(record.meta && typeof record.meta === "object" ? { ...record.meta } : {}),
+  }
+
   return {
     components,
-    dataModel: {},
+    dataModel,
     rootId: "root",
     surfaceType: "inline",
     title: record.title,

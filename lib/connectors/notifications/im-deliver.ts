@@ -67,8 +67,33 @@ function bodyText(rec: NotificationRecord): string {
  * product-authored text. Gating less than the card renders would let the
  * buttons carry out what the body was blocked for.
  */
-function gatedText(rec: NotificationRecord): string {
-  return [bodyText(rec), ...(rec.actions ?? []).map((a) => a.label), rec.href ?? ""]
+/** Walk `meta` up to depth 5; returns false (fail-closed) if deeper nesting is encountered. */
+function collectMetaStrings(value: unknown, out: string[], depth = 0): boolean {
+  if (value == null) return true
+  if (depth > 5) return false
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (trimmed) out.push(trimmed)
+    return true
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (!collectMetaStrings(item, out, depth + 1)) return false
+    }
+    return true
+  }
+  if (typeof value === "object") {
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      if (!collectMetaStrings(v, out, depth + 1)) return false
+    }
+  }
+  return true
+}
+
+function gatedText(rec: NotificationRecord): string | null {
+  const metaStrings: string[] = []
+  if (rec.meta && !collectMetaStrings(rec.meta, metaStrings)) return null
+  return [bodyText(rec), ...(rec.actions ?? []).map((a) => a.label), rec.href ?? "", ...metaStrings]
     .map((s) => s.trim())
     .filter(Boolean)
     .join("\n")
@@ -124,7 +149,8 @@ export async function deliverNotificationToConversation(
     }
 
     const text = bodyText(rec)
-    if (!isPiiSafe(gatedText(rec))) {
+    const gatePayload = gatedText(rec)
+    if (gatePayload === null || !isPiiSafe(gatePayload)) {
       await audit({
         adapterId: binding.adapterId,
         kind: "notify.im_pii_blocked",
@@ -136,11 +162,13 @@ export async function deliverNotificationToConversation(
       return { status: "skipped", reason: "pii-blocked", conversationKey }
     }
 
-    // A record with actions is a question, and a question needs its answers
-    // attached. One without is a statement, and the plain-text path renders
-    // it better on every platform, so the card is not forced on it.
+    // A record with actions or a structured `meta.cardKind` (Plan approval,
+    // GitHub/GitLab PR telemetry, Stacked PR delivery, Scheduler event) rides
+    // the rich A2UI card surface; plain ambient notices stay lightweight text.
+    const hasStructuredCard =
+      typeof rec.meta?.cardKind === "string" && rec.meta.cardKind.trim().length > 0
     const segment =
-      (rec.actions?.length ?? 0) > 0
+      (rec.actions?.length ?? 0) > 0 || hasStructuredCard
         ? buildA2UISegment(`notification:${rec.id}`, buildNotificationCardSurface({ record: rec }))
         : { type: "text" as const, text: text || rec.title }
 

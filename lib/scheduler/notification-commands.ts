@@ -20,6 +20,15 @@ export const SCHEDULER_OPEN_TASK_COMMAND = "scheduler.open-task"
 /** Mute the pet's due reminder for one task (the toast's "Mute" action). */
 export const SCHEDULED_DUE_MUTE_COMMAND = "scheduled-due.mute"
 
+/** Run one scheduled task immediately from a notification / IM card button. */
+export const SCHEDULER_RUN_NOW_COMMAND = "scheduler.run-now"
+
+/** Resume a paused / auto-paused task and clear consecutive failure counters. */
+export const SCHEDULER_RESUME_TASK_COMMAND = "scheduler.resume-task"
+
+/** Pause an active scheduled task from a notification / IM card button. */
+export const SCHEDULER_PAUSE_TASK_COMMAND = "scheduler.pause-task"
+
 export interface ScheduledNotificationCommandDeps {
   navigate: (path: string) => void
   /** Defaults to `schedulerDb.getTask`. */
@@ -88,8 +97,32 @@ export function installScheduledNotificationCommands(
     )
   })
 
+  const offRunNow = registerNotificationCommand(SCHEDULER_RUN_NOW_COMMAND, async (ctx) => {
+    const taskId = ctx.args?.taskId
+    if (typeof taskId !== "string" || taskId.length === 0) return
+    const { getTaskScheduler } = await import("./task-scheduler")
+    await getTaskScheduler().runTaskNow(taskId)
+  })
+
+  const offResume = registerNotificationCommand(SCHEDULER_RESUME_TASK_COMMAND, async (ctx) => {
+    const taskId = ctx.args?.taskId
+    if (typeof taskId !== "string" || taskId.length === 0) return
+    const { getTaskScheduler } = await import("./task-scheduler")
+    await getTaskScheduler().resumeTask(taskId)
+  })
+
+  const offPause = registerNotificationCommand(SCHEDULER_PAUSE_TASK_COMMAND, async (ctx) => {
+    const taskId = ctx.args?.taskId
+    if (typeof taskId !== "string" || taskId.length === 0) return
+    const { getTaskScheduler } = await import("./task-scheduler")
+    await getTaskScheduler().pauseTask(taskId)
+  })
+
   return () => {
     offOpen()
     offMute()
+    offRunNow()
+    offResume()
+    offPause()
   }
 }

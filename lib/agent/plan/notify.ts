@@ -94,9 +94,16 @@ async function centerNotify(
  * carries the two decisions inline, so the answer does not require finding the
  * originating chat session first.
  */
+const AGENT_PLAN_DOC_EXCERPT_LIMIT = 1_600
+
 export async function notifyPlanAwaitingApproval(plan: AgentPlan): Promise<void> {
   if (plan.status !== "awaiting_approval") return
   try {
+    const rawPlanText =
+      typeof plan.metadata?.planText === "string" && plan.metadata.planText.trim()
+        ? plan.metadata.planText.trim()
+        : undefined
+    const planTruncated = Boolean(rawPlanText && rawPlanText.length > AGENT_PLAN_DOC_EXCERPT_LIMIT)
     await centerNotify(
       {
         source: "session",
@@ -109,6 +116,28 @@ export async function notifyPlanAwaitingApproval(plan: AgentPlan): Promise<void>
         directed: true,
         icon: "ListChecks",
         sourceRef: { kind: "plan", id: plan.id },
+        meta: {
+          cardKind: "agent_plan_approval",
+          planId: plan.id,
+          title: plan.title,
+          ...(plan.description?.trim()
+            ? { description: plan.description.trim().slice(0, 400) }
+            : {}),
+          source: plan.source,
+          executionMode: plan.executionMode ?? "auto",
+          totalSteps: plan.totalSteps,
+          steps: (Array.isArray(plan.steps) ? plan.steps : []).slice(0, 12).map((step) => ({
+            id: step.id,
+            title: step.title,
+            kind: step.kind,
+          })),
+          ...(rawPlanText
+            ? {
+                planText: rawPlanText.slice(0, AGENT_PLAN_DOC_EXCERPT_LIMIT),
+                planTruncated,
+              }
+            : {}),
+        },
         actions: [
           {
             id: "approve",
@@ -116,6 +145,13 @@ export async function notifyPlanAwaitingApproval(plan: AgentPlan): Promise<void>
             command: PLAN_RESPOND_COMMAND,
             args: { planId: plan.id, decision: "approve" },
             variant: "primary",
+          },
+          {
+            id: "keep_planning",
+            label: "Keep planning",
+            command: PLAN_RESPOND_COMMAND,
+            args: { planId: plan.id, decision: "keep_planning" },
+            variant: "secondary",
           },
           {
             // A real rejection (terminal `rejected`), not a disguised cancel.
@@ -136,7 +172,7 @@ export async function notifyPlanAwaitingApproval(plan: AgentPlan): Promise<void>
 
 /**
  * An approval answered from outside the dock was refused: a `sub_workflow`
- * step's workflow is not published (WF-12). Directed, because the plan is still
+ * step's workflow is not published. Directed, because the plan is still
  * waiting for the person who just tried to approve it, and in the UI's locale,
  * because it tells them what to change. Replaces the awaiting-approval row's
  * slot (same dedupe key) only for that row's lifetime: the plan is still
@@ -255,12 +291,28 @@ export function installPlanNotificationActions(): () => void {
   return registerNotificationCommand(PLAN_RESPOND_COMMAND, async (ctx) => {
     const planId = ctx.args?.planId
     const decision = ctx.args?.decision
+    const feedback =
+      typeof ctx.args?.feedback === "string" && ctx.args.feedback.trim()
+        ? ctx.args.feedback.trim()
+        : undefined
+    const resumeMode =
+      ctx.args?.resumeMode === "acceptEdits" ||
+      ctx.args?.resumeMode === "default" ||
+      ctx.args?.resumeMode === "auto"
+        ? ctx.args.resumeMode
+        : undefined
     if (typeof planId !== "string") return
-    if (decision !== "approve" && decision !== "reject") return
+    if (decision !== "approve" && decision !== "reject" && decision !== "keep_planning") return
     const { getPlanRuntime } = await import("./runtime")
     const runtime = getPlanRuntime()
+    if (decision === "keep_planning") {
+      if (feedback) await runtime.keepPlanning(planId, feedback)
+      else await runtime.keepPlanning(planId)
+      return
+    }
     if (decision === "reject") {
-      await runtime.rejectPlan(planId)
+      if (feedback) await runtime.rejectPlan(planId, feedback)
+      else await runtime.rejectPlan(planId)
       return
     }
     let approved: AgentPlan | null
@@ -268,12 +320,22 @@ export function installPlanNotificationActions(): () => void {
       approved = await runtime.approvePlan(planId)
     } catch (error) {
       // The notification-center dispatcher only logs a throw, so a refused
-      // approval would vanish behind a button that did nothing (WF-12).
+      // approval would vanish behind a button that did nothing.
       const { PlanApprovalBlockedError } = await import("./sub-workflow-binding")
       if (!(error instanceof PlanApprovalBlockedError)) throw error
       const plan = await runtime.getPlan(planId)
       if (plan) await notifyPlanApprovalBlocked(plan, error)
-      return
+      // Return false so notification surfaces (incl. Feishu cards) know the
+      // approval did NOT succeed and must not settle as "approved".
+      return false
+    }
+    if (approved?.sessionId && resumeMode) {
+      try {
+        const { updateSession } = await import("@/lib/db/sessions")
+        await updateSession(approved.sessionId, { permissionMode: resumeMode })
+      } catch {
+        // Session persistence is best-effort when running in unit tests without Dexie.
+      }
     }
     // Orchestrated plans can start headlessly from here; an in-session plan is
     // handed to the chat surface that owns its visible turns (same split as

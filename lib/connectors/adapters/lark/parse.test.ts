@@ -1170,7 +1170,7 @@ describe("default reply threads", () => {
   })
 })
 
-it.each(["picker_date", "picker_time", "picker_datetime"])(
+it.each(["date_picker", "picker_date", "picker_time", "picker_datetime"])(
   "parses modern %s option while preserving timezone",
   (tag) => {
     const cb = parseLarkInteractiveCallback("adp_lk", "BOT", {

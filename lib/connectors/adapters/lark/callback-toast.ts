@@ -48,6 +48,9 @@ export function larkCallbackToast(
       )
     case "accepted":
       if (decision.kind === "run_control") {
+        if (decision.action === "retry") {
+          return toast("success", "已提交重试", "Retry submitted", locale)
+        }
         if (decision.action === "workflow_view") {
           return toast("success", "已切换视图", "View switched", locale)
         }

@@ -16,7 +16,8 @@ import {
   type TeamPrObservationRow,
 } from "@/lib/db/team-pr-observations"
 import { fetchPrObservation } from "@/lib/github/pr-observe/fetch"
-import type { OctokitLike } from "@/lib/github/pr-observe/types"
+import type { OctokitLike, PrObservation } from "@/lib/github/pr-observe/types"
+import { buildPrStatusCardMeta } from "@/lib/notifications/forge-card-meta"
 import type { AgentTeamConfig } from "@/types/agent/agent-team"
 import { bindingRef, teammateIdentity, type TeammatePrBinding } from "./binding"
 import {
@@ -41,6 +42,7 @@ export interface PrFeedbackNotifyInput {
   runId: string
   teamId: string
   dedupeKey: string
+  meta?: Record<string, unknown>
 }
 
 /** Narrow mailbox callback (maps to `TeamStoreWriter.addMessage` at the call site). */
@@ -109,8 +111,23 @@ export function buildTeamPrFeedback(params: BuildTeamPrFeedbackParams): TeamPrFe
 
   const nameOf = (memberId: string): string =>
     teammates.find((t) => t.id === memberId)?.name ?? memberId
+  const obsKey = (binding: TeammatePrBinding): string =>
+    `${binding.memberId}:${binding.taskId}:${binding.branch}`
+  const latestObs = new Map<string, PrObservation>()
 
   const deliver = (binding: TeammatePrBinding, nudge: PrNudge): boolean => {
+    const obs = latestObs.get(obsKey(binding))
+    const meta = obs
+      ? (buildPrStatusCardMeta({
+          observation: obs,
+          derivedStatus: "pr_open",
+          nudge: {
+            actorName: nameOf(binding.memberId),
+            category: nudge.category,
+            generation: nudge.generation,
+          },
+        }) as unknown as Record<string, unknown>)
+      : undefined
     notify({
       level: "info",
       title: "PR feedback routed",
@@ -118,6 +135,7 @@ export function buildTeamPrFeedback(params: BuildTeamPrFeedbackParams): TeamPrFe
       runId,
       teamId,
       dedupeKey: `prnudge:${runId}:${nudge.key}:${nudge.generation}`,
+      ...(meta ? { meta } : {}),
     })
     addMessage({
       teamId,
@@ -168,8 +186,11 @@ export function buildTeamPrFeedback(params: BuildTeamPrFeedbackParams): TeamPrFe
     identify: teammateIdentity,
     ...timers,
     pollIntervalMs: config.pollIntervalMs ?? 30_000,
-    fetch: (binding, prev) =>
-      fetchPrObservation(octokit, repo, bindingRef(binding), prev, timers.now()),
+    fetch: async (binding, prev) => {
+      const obs = await fetchPrObservation(octokit, repo, bindingRef(binding), prev, timers.now())
+      if (obs.fetched) latestObs.set(obsKey(binding), obs)
+      return obs
+    },
     persist,
     deliver,
     loadSignature,
@@ -219,6 +240,9 @@ export function buildTeamPrFeedback(params: BuildTeamPrFeedbackParams): TeamPrFe
     controller,
     trackAll,
     settle: (ms) => controller.settle(ms),
-    dispose: () => controller.dispose(),
+    dispose: () => {
+      latestObs.clear()
+      controller.dispose()
+    },
   }
 }

@@ -98,7 +98,8 @@ export interface IssueCardSurfaceInput {
   issue: Pick<
     Issue,
     "id" | "identifier" | "title" | "description" | "status" | "priority" | "assignee"
-  >
+  > &
+    Partial<Pick<Issue, "triage" | "githubRef" | "externalRefs">>
   project?: Pick<IssueProject, "name" | "key">
   /** Human-legal move targets, already filtered by the state machine. */
   moveTargets: readonly IssueStatus[]
@@ -109,6 +110,31 @@ export interface IssueCardSurfaceInput {
   /** Absolute or app-relative link to `/issues?id=…`. */
   openHref: string
   labels?: Partial<IssueCardLabels>
+}
+
+function extractLinkedPr(externalRefs: Issue["externalRefs"]):
+  | {
+      externalId: string
+      url?: string
+      label?: string
+      prState?: string
+      ciState?: string
+    }
+  | undefined {
+  if (!Array.isArray(externalRefs)) return undefined
+  const ref = externalRefs.find(
+    (item) => item.provider === "github-pr" && item.departedAt === undefined
+  )
+  if (!ref) return undefined
+  const prState = typeof ref.meta?.prState === "string" ? ref.meta.prState : undefined
+  const ciState = typeof ref.meta?.ciState === "string" ? ref.meta.ciState : undefined
+  return {
+    externalId: ref.externalId,
+    ...(ref.url ? { url: ref.url } : {}),
+    ...(ref.label ? { label: ref.label } : {}),
+    ...(prState ? { prState } : {}),
+    ...(ciState ? { ciState } : {}),
+  }
 }
 
 function issuePayloadHint(payload: IssueActionPayload) {
@@ -177,9 +203,53 @@ export function buildIssueCardSurface(input: IssueCardSurfaceInput): A2UISegment
   mirror.push(`${labels.open}: ${input.openHref}`)
   ;(components.root as { children: string[] }).children = children
 
+  const linkedPr = extractLinkedPr(issue.externalRefs)
+  if (issue.githubRef) {
+    mirror.push(`GitHub: ${issue.githubRef.repoFullName}#${issue.githubRef.number}`)
+  }
+  if (linkedPr) {
+    mirror.push(
+      `PR: ${linkedPr.label ?? linkedPr.externalId}${linkedPr.url ? ` ${linkedPr.url}` : ""}`
+    )
+  }
+
   return {
     components,
-    dataModel: {},
+    dataModel: {
+      kind: "issue_detail",
+      issue: {
+        id: issue.id,
+        identifier: issue.identifier,
+        title: issue.title,
+        ...(issue.description ? { description: issue.description.slice(0, 500) } : {}),
+        status: issue.status,
+        priority: issue.priority,
+        ...(issue.triage ? { triage: issue.triage } : {}),
+        ...(issue.assignee
+          ? {
+              assignee: {
+                kind: issue.assignee.kind,
+                label: actorDisplay(issue.assignee, labels),
+              },
+            }
+          : {}),
+        ...(issue.githubRef
+          ? {
+              githubRef: {
+                repoFullName: issue.githubRef.repoFullName,
+                number: issue.githubRef.number,
+                htmlUrl: issue.githubRef.htmlUrl,
+              },
+            }
+          : {}),
+        ...(linkedPr ? { prRef: linkedPr } : {}),
+      },
+      ...(input.project ? { project: { key: input.project.key, name: input.project.name } } : {}),
+      moveTargets: [...input.moveTargets],
+      canRun: input.canRun,
+      runActive: input.runActive === true,
+      openHref: input.openHref,
+    },
     rootId: "root",
     surfaceType: "inline",
     title,
@@ -261,7 +331,15 @@ export function buildIssueRunChoiceSurface(input: IssueRunChoiceSurfaceInput): A
 
   return {
     components,
-    dataModel: {},
+    dataModel: {
+      kind: "issue_run_choice",
+      issue: {
+        id: input.issue.id,
+        identifier: input.issue.identifier,
+        title: input.issue.title,
+      },
+      options: input.options.map((opt) => ({ id: opt.id, label: opt.label })),
+    },
     rootId: "root",
     surfaceType: "inline",
     title,
@@ -289,7 +367,7 @@ export interface CreateIssueConfirmSurfaceInput {
   surfaceId: string
   draft: IssueDraft
   /** Candidate containers, most recently used first; capped at five by the caller. */
-  projects: ReadonlyArray<Pick<IssueProject, "id" | "name" | "key">>
+  projects: ReadonlyArray<Pick<IssueProject, "id" | "name" | "key"> & { description?: string }>
   /** The conversation's remembered project — rendered first and highlighted. */
   defaultProjectId?: string
   labels?: Partial<CreateIssueConfirmLabels>
@@ -307,7 +385,7 @@ export function buildCreateIssueConfirmSurface(
   })
   const components: Record<string, unknown> = {
     root: { component: "Card", title: labels.title, children: [] as string[] },
-    draftTitle: { component: "Text", text: `**${input.draft.title}**` },
+    draftTitle: { component: "Text", text: input.draft.title, variant: "heading3" },
     summary: { component: "Text", text: labels.summary },
   }
   const children = ["draftTitle"]
@@ -331,7 +409,9 @@ export function buildCreateIssueConfirmSurface(
       ...issuePayloadHint({ action: "create", draft: input.draft, issueProjectId: project.id }),
     }
     buttonIds.push(id)
-    mirror.push(`${index + 1}. ${labels.createIn} ${project.key} · ${project.name}`)
+    mirror.push(
+      `${index + 1}. ${labels.createIn} ${project.key} · ${project.name}${project.description ? ` — ${project.description.slice(0, 120)}` : ""}`
+    )
   })
   components.cancel = {
     component: "Button",
@@ -347,7 +427,21 @@ export function buildCreateIssueConfirmSurface(
 
   return {
     components,
-    dataModel: {},
+    dataModel: {
+      kind: "issue_create_confirm",
+      draft: {
+        draftId: input.draft.draftId,
+        title: input.draft.title,
+        ...(input.draft.description ? { description: input.draft.description.slice(0, 500) } : {}),
+      },
+      projects: ordered.map((project) => ({
+        id: project.id,
+        key: project.key,
+        name: project.name,
+        ...(project.description ? { description: project.description } : {}),
+      })),
+      ...(input.defaultProjectId ? { defaultProjectId: input.defaultProjectId } : {}),
+    },
     rootId: "root",
     surfaceType: "inline",
     title: labels.title,

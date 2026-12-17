@@ -60,7 +60,7 @@ export interface DelegatedAuthorization {
 }
 
 /**
- * Per-person authorizations on one adapter (ADR-0243 phase 4, the delegated
+ * Per-person authorizations on one adapter (ADR-0243, the delegated
  * lane): a run uses its acting person's own credential, and each person
  * authorizes and revokes only their own.
  */
@@ -100,13 +100,15 @@ export interface ConnectorVendorFinalReplyContext {
   /** The row of the adapter that received the message. */
   receivingAdapter: AdapterInstanceRow
   runId: string
-  status: "done" | "interrupted"
+  status: "done" | "interrupted" | "error"
   /** The asker's message, when the answer must quote it (native reply-quoting is off). */
   quote?: string
   elapsedMs: number
   privateChat: boolean
   /** The asker's platform user id. */
   initiator: string
+  /** Outbound conversation key, used to anchor optional recovery callback bindings. */
+  conversationKey?: string
   locale?: string
   /** Recovered text to show when the run produced no answer segment. */
   fallbackAnswer?: string
@@ -311,12 +313,13 @@ export interface ConnectorVendorContribution {
       tasks: readonly ScheduledTask[],
       quota: number,
       conversationKey?: string,
-      options?: { filter?: "all" | "active" | "error"; step?: number }
+      options?: { filter?: "all" | "active" | "error" | "paused"; step?: number }
     ): Promise<MessageSegment>
     renderScheduleCreated?(
       task: ScheduledTask,
       usedCount: number,
-      quota: number
+      quota: number,
+      conversationKey?: string
     ): Promise<MessageSegment>
   }
   /**
@@ -345,6 +348,27 @@ export interface ConnectorVendorContribution {
       segments: MessageSegment[],
       context: ConnectorVendorFinalReplyContext
     ): Promise<MessageSegment[][] | undefined>
+    /**
+     * Draw an IM failure reply (`replyImFailure` in `runtime.ts`) as a native
+     * error card with platform-aligned recovery controls. Undefined falls back
+     * to plain text.
+     */
+    failureCard?(context: {
+      adapterId: string
+      conversationKey: string
+      initiator: string
+      privateChat: boolean
+      title: string
+      body: string
+      quote?: string
+      runId?: string
+      locale?: string
+    }): Promise<MessageSegment | undefined>
+    /**
+     * Compact in-place replacement card rendered after a failed result card's
+     * Retry button is accepted.
+     */
+    retriedCard?(locale?: string): Promise<MessageSegment>
   }
   /**
    * A principal registry that gates who may start a turn or click a card

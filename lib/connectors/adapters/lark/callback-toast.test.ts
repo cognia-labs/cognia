@@ -41,6 +41,12 @@ describe("larkCallbackToast", () => {
     ],
     [{ status: "accepted", kind: "run_control", action: "cancel" }, "success", "已发送", "Sent"],
     [
+      { status: "accepted", kind: "run_control", action: "retry" },
+      "success",
+      "已提交重试",
+      "Retry submitted",
+    ],
+    [
       { status: "accepted", kind: "generic" },
       "info",
       "已收到，正在处理…",

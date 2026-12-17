@@ -1,3 +1,20 @@
+/**
+ * ConnectorBus singleton — central inbound/outbound IM connector dispatcher.
+ *
+ * Manages active platform adapter registrations, inbound/outbound fan-in and
+ * fan-out, and the `dispatchInbound` pipeline:
+ *   1. Deduplication (inbound ledger)
+ *   2. Adapter instance lookup
+ *   3. Conversation override lookup
+ *   4. Character lookup (optional)
+ *   5. Three-layer binding resolution
+ *   6. Policy evaluation
+ *   7. Mode routing
+ *   8. Policy state bookkeeping
+ *   9. Audit logging
+ *  10. Route-handler callback (registered by the connector runtime bootstrap)
+ */
+
 import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { AdapterSendOptions } from "@/types/connectors/adapter"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
@@ -12,22 +29,6 @@ import {
 } from "./event-context"
 import { validateOutboundFeatures } from "./outbound-features"
 import { settleApprovalCard, type ApprovalCardState } from "./hitl/approval-card-state"
-/**
- * ConnectorBus singleton — Tasks 25 & 28.
- *
- * Task 25: registry + basic fan-in / fan-out.
- * Task 28: full dispatchInbound pipeline:
- *   1. Dedup (inbound ledger)
- *   2. Adapter instance lookup
- *   3. Conversation override lookup
- *   4. Character lookup (optional)
- *   5. Three-layer binding resolution
- *   6. Policy evaluation
- *   7. Mode routing
- *   8. Policy state bookkeeping
- *   9. Audit
- *   10. routeHandler callback (wired by Task 37 runtime)
- */
 
 import type {
   ConnectorCallbackEvent,
@@ -219,7 +220,7 @@ export interface LiveSteerResult {
 export type LiveSteerHandler = (event: NormalizedInboundEvent) => Promise<LiveSteerResult>
 
 /**
- * Called by the runtime (Task 37) to handle the final routing decision.
+ * Called by the runtime to handle the final routing decision.
  *
  * `override` and `adapterRow` are the rows the bus already fetched in
  * `dispatchInboundFull` (Steps 2 & 3). They are passed through so the
@@ -356,13 +357,13 @@ export class ConnectorBus {
   private callbackObservers = new Set<
     (event: ConnectorCallbackEvent, boundConversationKey: string | null) => void
   >()
-  /** Optional: set by Task 37 runtime. */
+  /** Optional: set by the connector runtime. */
   routeHandler: RouteHandler | null = null
   /** Optional safe live-injection bridge supplied by an active runtime. */
   liveSteerHandler: LiveSteerHandler | null = null
   /**
-   * Optional pluggable relevance judge for `groupAutoSpeak.selectiveAbstention`
-   * (QQ-08). When unset, selective abstention fails closed (abstains).
+   * Optional pluggable relevance judge for `groupAutoSpeak.selectiveAbstention`.
+   * When unset, selective abstention fails closed (abstains).
    */
   autoSpeakJudge: GroupAutoSpeakJudge | null = null
   /** Bounded per-conversation auto-speak rate/cooldown timestamps. */
@@ -391,7 +392,7 @@ export class ConnectorBus {
    */
   private turnQueues = new Map<string, { tail: Promise<void>; depth: number }>()
   /**
-   * Per-conversation FIFO preparation barrier (A05). Serializes post-ACK
+   * Per-conversation FIFO preparation barrier. Serializes post-ACK
    * enrichment (media download, OCR, voice transcription) and turn/fan-out
    * enqueueing so a fast text message cannot overtake an earlier image/file
    * message in the same conversation while transport ACK stays non-blocking.
@@ -403,7 +404,7 @@ export class ConnectorBus {
     string,
     Promise<{ conversations: number; executed: number; historyOnly: number }>
   >()
-  /** Debounced timer that reclaims stranded queued jobs after a claim/pipeline error (A04). */
+  /** Debounced timer that reclaims stranded queued jobs after a claim/pipeline error. */
   private strandedRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   /** Last overflow rejection notice timestamp per conversation (W07 coalescing). */
   private turnOverflowNotifiedAt = new Map<string, number>()
@@ -529,10 +530,10 @@ export class ConnectorBus {
   }
 
   /**
-   * Simple inbound dispatch — Task 25 interface.
+   * Direct inbound dispatch to the registered inbound handler.
    *
-   * After Task 28 the bus pipeline supersedes this for real events. Kept so
-   * Task 25 tests continue to pass without touching them.
+   * Real events flow through {@link dispatchInboundFull}; this minimal entry
+   * point is retained for direct-handler tests.
    */
   async dispatchInbound(event: NormalizedInboundEvent): Promise<void> {
     this.notifyInboundObservers(event)
@@ -543,7 +544,7 @@ export class ConnectorBus {
   /**
    * Register a best-effort inbound media enricher for an adapter so both live
    * post-ACK delivery and crash-recovered `connectorInboundJobs` replays
-   * download platform attachments without blocking the transport ACK (F01).
+   * download platform attachments without blocking the transport ACK.
    */
   registerInboundMediaEnricher(
     adapterId: string,
@@ -557,7 +558,7 @@ export class ConnectorBus {
   }
 
   /**
-   * Full inbound dispatch pipeline — Task 28.
+   * Full inbound dispatch pipeline.
    *
    * Runs dedup → adapter lookup → override lookup → character lookup →
    * resolve binding → evaluate policy → route → bookkeep → audit →
@@ -650,7 +651,7 @@ export class ConnectorBus {
 
   /**
    * Schedule a singleflight background sweep for any durable `queued`/`steering`
-   * jobs stranded by a transient claim or mid-pipeline DB failure (A04).
+   * jobs stranded by a transient claim or mid-pipeline DB failure.
    */
   private scheduleStrandedJobSweep(delayMs = 5_000): void {
     if (this.strandedRecoveryTimer) return
@@ -664,7 +665,7 @@ export class ConnectorBus {
     this.strandedRecoveryTimer = timer
   }
 
-  /** Reclaim durable queued jobs whose conversation is currently idle (A04). */
+  /** Reclaim durable queued jobs whose conversation is currently idle. */
   async resumeStrandedQueuedJobs(): Promise<number> {
     const jobs = await listRecoverableConnectorInboundJobs()
     let resumed = 0
@@ -700,7 +701,7 @@ export class ConnectorBus {
     return resumed
   }
 
-  /** Serialize post-ACK preparation per conversation so downloads/OCR preserve FIFO (A05). */
+  /** Serialize post-ACK preparation per conversation so downloads/OCR preserve FIFO. */
   private async withConversationPrepLock<T>(
     conversationKey: string,
     work: () => Promise<T>
@@ -1130,7 +1131,7 @@ export class ConnectorBus {
         ? await runPrepared()
         : await this.withConversationPrepLock(event.conversationKey, runPrepared)
     } catch (err) {
-      // A04: If preparation fails after durable job insert, schedule a
+      // If preparation fails after durable job insert, schedule a
       // stranded-job sweep so the queued job does not sit until host restart.
       this.scheduleStrandedJobSweep()
       throw err
@@ -1187,7 +1188,7 @@ export class ConnectorBus {
       return "skipped"
     }
 
-    // ── Step 2.5: principal resolution (Lark unified identity, plan 2026-07-24)
+    // ── Step 2.5: principal resolution (Lark unified identity)
     // Runs after the durable insert (a rejected event stays auditable) and
     // before ANY downstream work — admission, session, control commands,
     // route handler, workflow fan-out. Fail closed: with the registry flag on,
@@ -1264,10 +1265,9 @@ export class ConnectorBus {
     //
     // This MUST precede admission, not just `evaluatePolicy`. Admission's
     // mention gate treats a reply to us as a direct address, and it can only
-    // see that once the parent author is resolved — running the lookup after
-    // admission (where it used to live) meant every ledger-resolved reply was
-    // already dropped as `at_mention_required`, so the `reply-to-bot` trigger
-    // rule could never fire in a group. The stamp still lands before the
+    // see that once the parent author is resolved — otherwise a ledger-resolved
+    // reply is dropped as `at_mention_required` before the `reply-to-bot`
+    // trigger rule can fire in a group. The stamp still lands before the
     // payload update, so the persisted job stays self-describing and
     // `evaluatePolicy` remains pure.
     let replyParentResolvedBy: "ledger" | undefined
@@ -1289,7 +1289,7 @@ export class ConnectorBus {
     // ── Step 3.1: conversation-aware admission ──────────────────────────────
     // This runs after the durable insert so ignored messages remain auditable,
     // and after override resolution so a topic can override adapter defaults.
-    // ADV10: Bare/slash safety stop commands (`stop`, `/stop`, `停止`, etc.)
+    // Bare/slash safety stop commands (`stop`, `/stop`, `停止`, etc.)
     // must also bypass expired-topic admission refusal so they reach
     // `maybeHandleRunControlFollowUp` during offline catch-up.
     const parsedControl = parseControlCommand(event.plainText)
@@ -1318,7 +1318,7 @@ export class ConnectorBus {
       return "skipped"
     }
 
-    // A03: Notify work-triggering observers (waitReply, plugins, notifications)
+    // Notify work-triggering observers (waitReply, plugins, notifications)
     // ONLY after durable dedup, principal resolution, and conversation
     // admission have all succeeded, and never for crash-recovered replays.
     if (!recoveredJob) {
@@ -1756,7 +1756,7 @@ export class ConnectorBus {
     // blocked chat, or one whose trigger matched nothing, burned budget anyway.
     if (decision !== "drop" && !evalResult.blocked && (!event.kind || event.kind === "create")) {
       // A bot that is a room member's voice answers only as that member, so
-      // its own conversation in the same chat runs no turn (ADR-0252 P7).
+      // its own conversation in the same chat runs no turn (ADR-0252).
       const voiceRoom = await personaVoiceRoomOf(event, adapterRow, PERSONA_VOICE_DEPS).catch(
         () => undefined
       )
@@ -1875,7 +1875,7 @@ export class ConnectorBus {
         now,
       })
       const mediaDecision = applyMediaModelGate(event, mediaPolicy)
-      // A18: Persist the post-gate sanitized event so crash-recovered workflow
+      // Persist the post-gate sanitized event so crash-recovered workflow
       // fan-outs never read back PII-blocked local OCR/transcript text from
       // the earlier pre-gate job snapshot.
       await updateConnectorInboundJobPayload(inboundJob.id, event, dispatchMode, { now })
@@ -2144,7 +2144,7 @@ export class ConnectorBus {
       .catch(() => undefined)
       .then(async () => {
         if (event.kind === "system" && isConnectorSystemEventKind(event.systemKind)) {
-          // A12: Durable recovery replay for system-event workflow triggers.
+          // Durable recovery replay for system-event workflow triggers.
           const targetMessageId = event.replacesMessageId ?? event.replyTo?.messageId
           const targetDeliveredByUs =
             (event.systemKind === "reaction_added" ||
@@ -2162,7 +2162,7 @@ export class ConnectorBus {
           return
         }
         while (await waitForConversationAutomation(event.conversationKey, acceptedAt)) {
-          // A18: Re-apply the media model & PII gate under current policy on
+          // Re-apply the media model & PII gate under current policy on
           // every fan-out (including crash recovery of pre-gate snapshots).
           const fanOutEvent = structuredClone(event)
           const currentAdapter = await getAdapterInstance(fanOutEvent.adapterId)
@@ -2219,7 +2219,7 @@ export class ConnectorBus {
   }
 
   /**
-   * Start a turn this host owes an IM room (ADR-0249, ADR-0177 batch 5): a
+   * Start a turn this host owes an IM room (ADR-0249, ADR-0177): a
    * Squad's result for the member that handed it the work. It is queued
    * behind whatever the group sent before it, on the conversation's own turn
    * queue, and the route handler answers it as a room turn addressed to
@@ -2484,7 +2484,7 @@ export class ConnectorBus {
           .then(() =>
             this.runRouteHandlerTurn(inboundJobId, event, decision, resolved, override, adapterRow)
           )
-    // A04: Cleanup runs in `.finally` so a claim failure or unexpected error
+    // Cleanup runs in `.finally` so a claim failure or unexpected error
     // can never leave `queue.tail` rejected or leak `queue.depth` and stall
     // subsequent messages in the conversation.
     const step: Promise<void> = completion
@@ -2531,7 +2531,7 @@ export class ConnectorBus {
         leaseMs: INBOUND_JOB_LEASE_MS,
       })
     } catch (err) {
-      // A04: Never let a transient DB claim failure reject out of the queue
+      // Never let a transient DB claim failure reject out of the queue
       // chain and freeze subsequent messages; audit and schedule a stranded
       // job recovery sweep instead.
       await appendAudit({
@@ -3359,7 +3359,7 @@ export class ConnectorBus {
           })
         }
       }
-      // A12: Await durable system-trigger dispatch before returning so
+      // Await durable system-trigger dispatch before returning so
       // `notifyAccepted()` fires only after matched triggers are durably
       // recorded or dispatched.
       await this.fanOutSystemTriggers(event, sk, targetDeliveredByUs)
@@ -3411,7 +3411,7 @@ export class ConnectorBus {
 
   /**
    * Fan a gesture-class system event (reaction / poke / request / lifecycle)
-   * out to every matching `trigger.connector.system` workflow node (A12).
+   * out to every matching `trigger.connector.system` workflow node.
    *
    * When the event carries a provider `originEventId` (e.g. Lark
    * `header.event_id`), each matched trigger receives a deterministic
@@ -3449,7 +3449,7 @@ export class ConnectorBus {
     }
     if (matches.length === 0) return
 
-    // A12: Persist a durable observer receipt when a real provider event id is
+    // Persist a durable observer receipt when a real provider event id is
     // present so a crash or transient dispatch error after ACK recovers the
     // workflow trigger cleanly on restart.
     let durableJobId: string | undefined
@@ -3509,8 +3509,8 @@ export class ConnectorBus {
     const originAt = options.acceptedAt
     // When the platform supplies a unique provider event id (`originEventId`),
     // key the trigger occurrence on it so WS/webhook redeliveries and durable
-    // recovery replays never duplicate workflow runs (A12). Gestures without a
-    // provider event id remain unkeyed (ADR-0224 A9).
+    // recovery replays never duplicate workflow runs. Gestures without a
+    // provider event id remain unkeyed (ADR-0224).
     const occurrenceKey = event.originEventId
       ? `system:${event.platform}:${event.selfId}:${event.originEventId}`
       : undefined
@@ -3589,7 +3589,7 @@ export class ConnectorBus {
     const originAt = acceptedAt
     // Keyed on the platform's message, not on the second it arrived in: two
     // messages in one second are two runs, and a message replayed after a
-    // restart is still one (ADR-0224 A9).
+    // restart is still one (ADR-0224).
     const occurrenceKey = connectorOccurrenceKey(event)
     const dispatches = matches.map(async (m) => {
       try {
@@ -3937,7 +3937,7 @@ export class ConnectorBus {
   }
 
   /**
-   * Escalate a message to users via an urgent channel (加急) through an
+   * Escalate a message to users via an urgent channel through an
    * adapter that supports it (`PlatformAdapter.sendUrgent`). Mirrors
    * {@link deleteOutbound}; a missing platform scope surfaces as a throw the
    * caller maps to `platform_error`.
@@ -4181,7 +4181,7 @@ export class ConnectorBus {
     } finally {
       // Covers terminal no-handler branches and failures before a route is known.
       // Non-terminal `"retry"` outcomes intentionally skip the fallback error toast
-      // so adapters (e.g. Feishu) can return a transport-level retry signal (A07).
+      // so adapters (e.g. Feishu) can return a transport-level retry signal.
       if (terminal) decide({ status: "failed" })
     }
   }
@@ -4232,7 +4232,7 @@ export class ConnectorBus {
       runRevision >= 0 &&
       RUN_CONTROL_ACTIONS.has(runAction)
 
-    // A01: Resolve canonical `runId` from the Host-owned ExecutionRunBinding so
+    // Resolve canonical `runId` from the Host-owned ExecutionRunBinding so
     // display-hashed (`opaque-...`) run IDs on Feishu/generic cards still verify
     // provenance and dispatch cleanly against the real run.
     let runId = rawRunId
@@ -4296,7 +4296,7 @@ export class ConnectorBus {
       // kind-specific binding (tool_approve, wf_approve, …) down the generic
       // handler path AND permanently consume the triggerId — so instead we
       // bail WITHOUT committing the dedup record or emitting a terminal toast,
-      // letting the adapter return a transport-level retry signal (A07).
+      // letting the adapter return a transport-level retry signal.
       await appendAudit({
         adapterId: event.adapterId,
         kind: "adapter.error",
@@ -4376,7 +4376,7 @@ export class ConnectorBus {
       return true
     }
 
-    // ── Step 2.6: unified callback authorization (plan 2026-07-24 Phase 2)
+    // ── Step 2.6: unified callback authorization
     // One guard in front of EVERY consumer below — run controls, the
     // kind-specific short-circuits, and the generic bridge hand-off. Denied
     // callbacks never reach passive observers either (Step 3 comes after).
@@ -4481,6 +4481,38 @@ export class ConnectorBus {
         return false
       }
     }
+    // Pre-screen user-submitted form text on consume-once approval cards BEFORE
+    // `authDecision.consume()` so a content-safety refusal never permanently
+    // burns the card's bindings (letting the user revise and resubmit cleanly).
+    if (resolvedBinding?.kind === "tool_approve" || resolvedBinding?.kind === "plan_approve") {
+      const rawApprovalText =
+        resolvedBinding.kind === "tool_approve"
+          ? typeof event.payload?.denyReason === "string"
+            ? event.payload.denyReason.trim().slice(0, 500)
+            : ""
+          : typeof event.payload?.feedback === "string"
+            ? event.payload.feedback.trim().slice(0, 500)
+            : ""
+      if (rawApprovalText) {
+        const safety = inspectConnectorText(
+          rawApprovalText,
+          adapterRow?.promptInjectionProtection !== false
+        )
+        if (safety.action !== "allow") {
+          decide({ status: "denied", reason: "content_safety_blocked" })
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "inbound.policy_blocked",
+            at: Date.now(),
+            conversationKey: resolvedConversationKey ?? undefined,
+            reason: "content_safety_blocked",
+            fields: { triggerId: event.triggerId, kind: resolvedBinding.kind },
+          })
+          return false
+        }
+      }
+    }
+
     if (authDecision.allowed && authDecision.consume) {
       try {
         await authDecision.consume({
@@ -4495,14 +4527,37 @@ export class ConnectorBus {
       }
     }
 
-    // In-card /tasks interactive controls (filter, run_now, pause, resume, delete).
-    // Strictly scoped to tasks whose provenance matches the current conversationKey.
-    if (event.payload?.action === "schedule_task") {
+    // In-card /tasks and /schedule interactive controls (filter, run_now, pause, resume, delete).
+    // Prefer the Host-persisted binding payload (which already enforced `operators` actorScope
+    // and carries the verified topic-exact conversationKey) and fall back to sender policy
+    // on legacy already-sent cards without bindings.
+    const schedulePayload =
+      resolvedBinding?.payload?.action === "schedule_task"
+        ? resolvedBinding.payload
+        : event.payload?.action === "schedule_task"
+          ? event.payload
+          : undefined
+    if (schedulePayload) {
       const taskAction =
-        typeof event.payload.taskAction === "string" ? event.payload.taskAction : ""
+        typeof schedulePayload.taskAction === "string" ? schedulePayload.taskAction : ""
       const convKey = resolvedConversationKey
       if (!convKey || !["filter", "run_now", "pause", "resume", "delete"].includes(taskAction)) {
         decide({ status: "failed" })
+        return true
+      }
+      const refusal = adapterRow
+        ? await this.issueActionSenderRefusal(event, adapterRow, convKey)
+        : "policy-unavailable"
+      if (refusal) {
+        decide({ status: "denied", reason: refusal })
+        await appendAudit({
+          adapterId: event.adapterId,
+          kind: "inbound.policy_blocked",
+          at: Date.now(),
+          conversationKey: convKey,
+          reason: refusal,
+          fields: { triggerId: event.triggerId, action: `schedule_${taskAction}` },
+        })
         return true
       }
       const renderTasks = connectorVendor(event.platform)?.commands?.renderTasks
@@ -4523,7 +4578,7 @@ export class ConnectorBus {
           import("@/lib/connectors/delivery-gateway"),
         ])
         const scheduler = getTaskScheduler()
-        const taskId = typeof event.payload.taskId === "string" ? event.payload.taskId : ""
+        const taskId = typeof schedulePayload.taskId === "string" ? schedulePayload.taskId : ""
         if (taskAction !== "filter") {
           const all = await scheduler.getAllTasks()
           const targetTask = all.find(
@@ -4540,18 +4595,32 @@ export class ConnectorBus {
         }
         const refreshed = listVisibleScheduleTasks(await scheduler.getAllTasks(), convKey)
         const nextFilter =
-          event.payload.filter === "active" || event.payload.filter === "error"
-            ? event.payload.filter
+          schedulePayload.filter === "active" ||
+          schedulePayload.filter === "error" ||
+          schedulePayload.filter === "paused"
+            ? schedulePayload.filter
             : "all"
         const nextStep =
-          typeof event.payload.step === "number" && Number.isSafeInteger(event.payload.step)
-            ? event.payload.step + 1
+          typeof schedulePayload.step === "number" && Number.isSafeInteger(schedulePayload.step)
+            ? schedulePayload.step + 1
             : 1
         if (event.originatingMessageId) {
-          const card = await renderTasks(refreshed, MAX_SCHEDULES_PER_CONVERSATION, convKey, {
-            filter: nextFilter,
-            step: nextStep,
-          })
+          const isUndoCreated =
+            taskAction === "delete" && schedulePayload.source === "schedule_created"
+          const segment =
+            isUndoCreated && connectorVendor(event.platform)?.closedApprovalSegment
+              ? await connectorVendor(event.platform)!.closedApprovalSegment!(
+                  "denied",
+                  "定时任务已撤销并删除",
+                  {
+                    actorName: event.user.displayName ?? event.user.remoteUserId,
+                    closedAtMs: Date.now(),
+                  }
+                )
+              : await renderTasks(refreshed, MAX_SCHEDULES_PER_CONVERSATION, convKey, {
+                  filter: nextFilter,
+                  step: nextStep,
+                })
           await enqueueGoverned({
             personalContext: personalSinkHost.explicitHostPersonalSinkContext("background-service"),
             adapterId: event.adapterId,
@@ -4563,7 +4632,7 @@ export class ConnectorBus {
               },
               ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
               editTargetMessageId: event.originatingMessageId,
-              segments: [card],
+              segments: [segment],
               metadata: { idempotencyKey: `schedule-task-ui:${event.triggerId}` },
             },
             // Automated source enforces delivery-gateway hasNoLeakingPiiDeep (matching /tasks).
@@ -4666,7 +4735,7 @@ export class ConnectorBus {
           fields: { triggerId: event.triggerId, runId, action: runAction },
         }).catch(() => undefined)
         // Non-terminal so an accidental empty submit never bricks subsequent
-        // non-empty steer submissions on the same revision (F06).
+        // non-empty steer submissions on the same revision.
         return false
       }
       if (steerMessage) {
@@ -4694,7 +4763,7 @@ export class ConnectorBus {
       }
       // Fast local precondition check before emitting the synchronous toast so
       // stale cards, finished runs, and already-resolved interrupts return
-      // `{ status: "expired" }` instead of a misleading `"Sent"` toast (F06).
+      // `{ status: "expired" }` instead of a misleading `"Sent"` toast.
       const existingRun = await getDb()
         .executionRuns.get(runId)
         .catch(() => undefined)
@@ -4748,11 +4817,11 @@ export class ConnectorBus {
           return true
         }
       }
-      // A07: Await durable run-control command persistence BEFORE emitting the
+      // Await durable run-control command persistence BEFORE emitting the
       // `"accepted"` toast or committing callback dedup. If execution throws
       // transiently (e.g. Dexie failure), return `false` (`"retry"`) without
       // a false `"Sent"` receipt so Feishu can safely redeliver the click.
-      // A09: Forward typed `reviewDecision` payloads from Squad review cards.
+      // Forward typed `reviewDecision` payloads from Squad review cards.
       const rawReviewDecision = event.payload?.reviewDecision
       const reviewDecision =
         rawReviewDecision &&
@@ -4990,12 +5059,24 @@ export class ConnectorBus {
       decide({ status: "accepted", kind: resolvedBinding.kind, action: event.value })
       try {
         const { handleIssueActionCallback } = await import("@/lib/issues/im/callback-handler")
-        await handleIssueActionCallback({
+        const outcome = await handleIssueActionCallback({
           binding: resolvedBinding,
           adapterId: event.adapterId,
           conversationKey: resolvedConversationKey ?? undefined,
           user: event.user,
         })
+        if (event.originatingMessageId && outcome) {
+          if (outcome.kind === "created") {
+            await settleCallbackCard("approved")
+          } else if (outcome.kind === "create_cancelled") {
+            await settleCallbackCard("denied")
+          } else if (
+            outcome.kind === "run_started" &&
+            resolvedBinding.surfaceId.startsWith("issue-run-choice:")
+          ) {
+            await settleCallbackCard("answered")
+          }
+        }
       } catch (err) {
         decide({ status: "failed" })
         await appendAudit({
@@ -5018,6 +5099,32 @@ export class ConnectorBus {
     // registered command directly, with no model digest turn. See
     // `lib/connectors/notifications/action-callback.ts`.
     if (resolvedBinding?.kind === "notification_action") {
+      if (resolvedBinding.consumedAt !== undefined) {
+        decide({ status: "expired" })
+        return true
+      }
+      const rawNotifFeedback =
+        typeof event.payload?.feedback === "string"
+          ? event.payload.feedback.trim().slice(0, 500)
+          : ""
+      if (rawNotifFeedback) {
+        const safety = inspectConnectorText(
+          rawNotifFeedback,
+          adapterRow?.promptInjectionProtection !== false
+        )
+        if (safety.action !== "allow") {
+          decide({ status: "denied", reason: "content_safety_blocked" })
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "inbound.policy_blocked",
+            at: Date.now(),
+            conversationKey: resolvedConversationKey ?? undefined,
+            reason: "content_safety_blocked",
+            fields: { triggerId: event.triggerId, kind: resolvedBinding.kind },
+          })
+          return false
+        }
+      }
       decide({ status: "accepted", kind: resolvedBinding.kind, action: event.value })
       try {
         const { handleNotificationActionCallback } = await import("./notifications/action-callback")
@@ -5025,6 +5132,32 @@ export class ConnectorBus {
           binding: { bindingPayload: resolvedBinding.payload },
           adapterId: event.adapterId,
           conversationKey: resolvedConversationKey ?? undefined,
+          ...(event.payload
+            ? {
+                formPayload: {
+                  ...event.payload,
+                  ...(rawNotifFeedback ? { feedback: rawNotifFeedback } : {}),
+                },
+              }
+            : {}),
+          onSettled: async (outcome) => {
+            if (
+              outcome.cardKind === "agent_plan_approval" &&
+              (outcome.actionId === "approve" || outcome.actionId === "reject")
+            ) {
+              // Consume sibling approval buttons unconditionally (even when originatingMessageId
+              // is absent) so a second press from another client is refused.
+              await getDb()
+                .connectorCallbackBindings.where("adapterId")
+                .equals(event.adapterId)
+                .filter((row) => row.surfaceId === resolvedBinding.surfaceId)
+                .modify({ consumedAt: Date.now() })
+                .catch(() => undefined)
+              if (event.originatingMessageId) {
+                await settleCallbackCard(outcome.actionId === "approve" ? "approved" : "denied")
+              }
+            }
+          },
         })
       } catch (err) {
         decide({ status: "failed" })
@@ -5041,7 +5174,7 @@ export class ConnectorBus {
       return true
     }
 
-    // ── Step 4-pre-b4: room_handoff short-circuit (ADR-0177 batch 5) ──
+    // ── Step 4-pre-b4: room_handoff short-circuit (ADR-0177) ──
     //
     // A button on the card that confirms an IM room member's hand-off to a
     // Squad. The press decides the proposal through the `room-squad-handoff`
@@ -5367,7 +5500,28 @@ export class ConnectorBus {
       const requestId = String(resolvedBinding.payload?.["requestId"] ?? "")
       const decision = String(resolvedBinding.payload?.["decision"] ?? "reject") as
         "approve" | "reject"
-      const feedback = typeof event.payload?.feedback === "string" ? event.payload.feedback : ""
+      const feedback =
+        typeof event.payload?.feedback === "string"
+          ? event.payload.feedback.trim().slice(0, 500)
+          : ""
+      if (feedback) {
+        const safety = inspectConnectorText(
+          feedback,
+          adapterRow?.promptInjectionProtection !== false
+        )
+        if (safety.action !== "allow") {
+          decide({ status: "denied", reason: "content_safety_blocked" })
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "inbound.policy_blocked",
+            at: Date.now(),
+            conversationKey: resolvedConversationKey ?? undefined,
+            reason: "content_safety_blocked",
+            fields: { triggerId: event.triggerId, kind: resolvedBinding.kind, runId: planRunId },
+          })
+          return true
+        }
+      }
       try {
         const [{ applyPlanApprovalCallback }, { resolveApproval }] = await Promise.all([
           import("@/lib/connectors/hitl/plan-approval"),
@@ -5574,6 +5728,219 @@ export class ConnectorBus {
         })
       }
       return true
+    }
+
+    // ── Step 4a-recovery: result-card Retry short-circuit ──
+    //
+    // A failed or interrupted result card's Retry button carries a Host-owned
+    // callback binding (`payload.resultRecovery === "retry"`). Enforce
+    // single-use consumption + run-conversation ownership, dispatch through
+    // the same idempotent `executeRunControlCommand` retry path as the run
+    // card, and settle the clicked result card in-place.
+    if (
+      resolvedBinding?.kind === "callback_query" &&
+      (resolvedBinding.payload as { resultRecovery?: unknown } | undefined)?.resultRecovery ===
+        "retry"
+    ) {
+      const recoveryPayload = resolvedBinding.payload as {
+        runId?: unknown
+        locale?: unknown
+      }
+      const targetRunId =
+        typeof recoveryPayload.runId === "string" ? recoveryPayload.runId.trim() : ""
+      if (!targetRunId) {
+        decide({ status: "expired" })
+        return true
+      }
+      try {
+        const [{ executeRunControlCommand }, { getDb }] = await Promise.all([
+          import("@/lib/execution/run-control"),
+          import("@/lib/db/schema"),
+        ])
+        const db = getDb()
+        const existingRun = await db.executionRuns.get(targetRunId).catch(() => undefined)
+        const convKey = resolvedConversationKey ?? event.conversationKey
+        // Verify run-conversation ownership BEFORE consuming the retry binding.
+        if (existingRun && convKey) {
+          const runBindings = await db.executionRunBindings
+            .where("runId")
+            .equals(targetRunId)
+            .toArray()
+            .catch(() => [])
+          const ownsRun =
+            runBindings.length > 0 &&
+            runBindings.some(
+              (row) =>
+                row.adapterId === event.adapterId &&
+                (row.conversationKey === convKey || row.conversationKey.startsWith(`${convKey}:`))
+            )
+          if (runBindings.length > 0 && !ownsRun) {
+            decide({ status: "denied", reason: "run_conversation_mismatch" })
+            await appendAudit({
+              adapterId: event.adapterId,
+              kind: "callback.forbidden",
+              at: Date.now(),
+              conversationKey: convKey,
+              reason: "run_conversation_mismatch",
+              fields: { triggerId: event.triggerId, runId: targetRunId, action: "retry" },
+            }).catch(() => undefined)
+            return true
+          }
+        }
+
+        // Enforce atomic consume-once when the persisted binding row exists in Dexie.
+        let claimedStoredBinding = false
+        const storedBinding = await db.connectorCallbackBindings
+          .get(resolvedBinding.id)
+          .catch(() => undefined)
+        if (storedBinding) {
+          let alreadyConsumed = storedBinding.consumedAt !== undefined
+          if (!alreadyConsumed) {
+            await db.transaction("rw", db.connectorCallbackBindings, async () => {
+              const live = await db.connectorCallbackBindings.get(resolvedBinding.id)
+              if (!live || live.consumedAt !== undefined) {
+                alreadyConsumed = true
+                return
+              }
+              await db.connectorCallbackBindings.update(resolvedBinding.id, { consumedAt: now })
+              claimedStoredBinding = true
+            })
+          }
+          if (alreadyConsumed) {
+            decide({ status: "expired" })
+            return true
+          }
+        } else if (resolvedBinding.consumedAt !== undefined) {
+          decide({ status: "expired" })
+          return true
+        }
+
+        const releaseClaim = async () => {
+          if (!claimedStoredBinding) return
+          await db.connectorCallbackBindings
+            .update(resolvedBinding.id, { consumedAt: undefined })
+            .catch(() => undefined)
+          claimedStoredBinding = false
+        }
+
+        const expectedRevision =
+          typeof existingRun?.currentRevision === "number" ? existingRun.currentRevision : 0
+        const configuredOperators = adapterRow?.settings.runOperatorUserIds
+        const operatorIds = Array.isArray(configuredOperators)
+          ? configuredOperators.filter((value): value is string => typeof value === "string")
+          : []
+        let result: Awaited<ReturnType<typeof executeRunControlCommand>>
+        try {
+          result = await executeRunControlCommand(
+            {
+              runId: targetRunId,
+              action: "retry",
+              idempotencyKey: event.triggerId,
+              expectedRevision,
+              actor: {
+                platformIdentityId: event.user.id,
+                remoteUserId: event.user.remoteUserId,
+                displayName: event.user.displayName,
+              },
+            },
+            { operatorIds }
+          )
+        } catch (err) {
+          await releaseClaim()
+          decide({ status: "failed" })
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "callback.handler_failed",
+            at: Date.now(),
+            conversationKey: convKey,
+            reason: err instanceof Error ? err.name : "unknown",
+            message: err instanceof Error ? err.message : String(err),
+            fields: { triggerId: event.triggerId, runId: targetRunId, action: "retry" },
+          }).catch(() => undefined)
+          return false
+        }
+        if (result && !result.accepted) {
+          const rejectReason = result.reason ?? "run_control_rejected"
+          if (rejectReason === "forbidden") {
+            await releaseClaim()
+            decide({ status: "denied", reason: "actor_forbidden" })
+          } else if (
+            rejectReason === "revision_conflict" ||
+            rejectReason === "source_rejected" ||
+            rejectReason === "already_retried" ||
+            rejectReason === "run_not_found"
+          ) {
+            decide({ status: "expired" })
+          } else {
+            decide({ status: "failed" })
+          }
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "callback.handler_failed",
+            at: Date.now(),
+            conversationKey: convKey ?? undefined,
+            reason: rejectReason,
+            fields: {
+              triggerId: event.triggerId,
+              runId: targetRunId,
+              action: "retry",
+              currentRevision: result.currentRevision,
+              ...(result.degradedReason ? { degradedReason: result.degradedReason } : {}),
+            },
+          }).catch(() => undefined)
+          if (convKey) {
+            await notifyRunControlRejected(event, convKey, result.reason)
+          }
+          return true
+        }
+        const buildRetriedCard = connectorVendor(event.platform)?.reply?.retriedCard
+        if (buildRetriedCard && event.originatingMessageId && convKey) {
+          try {
+            const [{ enqueueGoverned }, retriedSegment] = await Promise.all([
+              import("./delivery-gateway"),
+              buildRetriedCard(
+                typeof recoveryPayload.locale === "string" ? recoveryPayload.locale : undefined
+              ),
+            ])
+            const parsed = parseConversationKey(convKey)
+            await enqueueGoverned({
+              personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+              adapterId: event.adapterId,
+              conversationKey: convKey,
+              request: {
+                conversationRef: event.deliveryTarget?.conversationRef ?? {
+                  platform: event.platform,
+                  adapterId: event.adapterId,
+                  channelId: parsed.remoteChatId,
+                  ...(parsed.threadId ? { threadTs: parsed.threadId } : {}),
+                },
+                ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
+                editTargetMessageId: event.originatingMessageId,
+                segments: [retriedSegment],
+                metadata: { idempotencyKey: `result-retried:${event.triggerId}` },
+              },
+              source: "ai-run",
+              authorization: { kind: "system-notice", inboundConversationKey: convKey },
+            })
+          } catch {
+            // Card settlement is best-effort; retry execution has already been accepted.
+          }
+        }
+        decide({ status: "accepted", kind: "run_control", action: "retry" })
+        return true
+      } catch (err) {
+        decide({ status: "failed" })
+        await appendAudit({
+          adapterId: event.adapterId,
+          kind: "callback.handler_failed",
+          at: Date.now(),
+          conversationKey: resolvedConversationKey ?? undefined,
+          reason: err instanceof Error ? err.name : "unknown",
+          message: err instanceof Error ? err.message : String(err),
+          fields: { triggerId: event.triggerId, runId: targetRunId, action: "retry" },
+        }).catch(() => undefined)
+        return true
+      }
     }
 
     // ── Step 4a-help: help_quick_command short-circuit (cross-provider) ──

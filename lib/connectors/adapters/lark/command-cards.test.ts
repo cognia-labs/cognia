@@ -6,6 +6,7 @@ import {
   chineseHalf,
   buildLarkScheduleCreatedCard,
   buildLarkTasksCard,
+  extractScheduleTaskCallbacks,
 } from "./command-cards"
 import type { ScheduledTask } from "@/types/scheduler"
 import * as R from "@/lib/connectors/commands/render"
@@ -76,12 +77,33 @@ describe("buildLarkCommandReply", () => {
     expect(text).not.toContain("active")
   })
 
-  it("draws a command list as code-styled usage beside a grey description", () => {
+  it("renders /commands as a root-level paginated Card 2.0 table with semantic categories", () => {
     const card = payload(buildLarkCommandReply("commands", R.renderHelp(), "applied"))
-    const rows = card.body.elements.find(
-      (element) => typeof element.content === "string" && element.content.includes("`/status`")
-    )
-    expect(rows?.content).toContain("`/status`　<font color='grey'>查看当前会话设置</font>")
+    const table = card.body.elements.find((element) => element.tag === "table") as
+      | {
+          tag: string
+          page_size: number
+          columns: Array<{ name: string; data_type: string }>
+          rows: Array<{ cat: Array<{ text: string; color: string }>; cmd: string; desc: string }>
+        }
+      | undefined
+    expect(table).toBeDefined()
+    expect(table!.page_size).toBe(7)
+    expect(table!.columns.map((c) => [c.name, c.data_type])).toEqual([
+      ["cat", "options"],
+      ["cmd", "markdown"],
+      ["desc", "text"],
+    ])
+    const statusRow = table!.rows.find((row) => row.cmd === "`/status`")
+    expect(statusRow).toEqual({
+      cat: [{ text: "会话", color: "blue" }],
+      cmd: "`/status`",
+      desc: "查看当前会话设置",
+    })
+    const modelRow = table!.rows.find((row) => row.cmd.startsWith("`/model` "))
+    expect(modelRow?.cat).toEqual([{ text: "配置", color: "purple" }])
+    expect(modelRow?.cmd).toContain("<font color='grey'>")
+    expect(JSON.stringify(card.header)).toContain(`${table!.rows.length} 条指令`)
     expect(JSON.stringify(card.body)).not.toContain("show current settings")
   })
 
@@ -231,13 +253,19 @@ describe("buildLarkTasksCard & buildLarkScheduleCreatedCard", () => {
     expect(JSON.stringify(table)).toContain("每 30 分钟")
   })
 
-  it("renders a green confirmation card with local_datetime when a task is created", () => {
-    const card = payload(buildLarkScheduleCreatedCard(sampleTask({ consecutiveFailures: 0 }), 2, 8))
+  it("renders a green confirmation card with local_datetime and interactive run/list/undo controls when a task is created", () => {
+    const card = payload(
+      buildLarkScheduleCreatedCard(sampleTask({ consecutiveFailures: 0 }), 2, 8, "lark:adp:oc_1")
+    )
     expect(card.header).toMatchObject({ title: { content: "已创建定时任务" }, template: "green" })
     const text = JSON.stringify(card.body)
     expect(text).toContain("每天 09:30")
     expect(text).toContain("2 / 8")
     expect(text).toContain("local_datetime millisecond=")
+    expect(text).toContain("立即试跑一次")
+    expect(text).toContain("查看全部任务")
+    expect(text).toContain("撤销删除")
+    expect(text).toContain('"source":"schedule_created"')
   })
 })
 
@@ -269,10 +297,56 @@ describe("buildLarkTasksCard interactive controls", () => {
     const json = JSON.stringify((seg as { card: { payload: unknown } }).card.payload)
     expect(json).toContain('"action":"schedule_task"')
     expect(json).toContain("全部 2")
-    expect(json).toContain("异常 1")
+    expect(json).toContain("异常/熔断 1")
     expect(json).toContain("立即重试")
     expect(json).toContain("确认删除该定时任务？")
     expect(json).not.toContain("每日汇总 CI")
+  })
+
+  it("renders localized auto-paused circuit breaker and expired one-shot actions cleanly", () => {
+    const autoPausedTask = {
+      id: "task-ap",
+      name: "IM: 依赖漏洞同步",
+      status: "paused" as const,
+      lastTerminalReason: "auto-paused" as const,
+      config: { pauseAfterConsecutiveFailures: 3 },
+      trigger: { type: "cron" as const, cronExpression: "30 10 * * 1" },
+      payload: { prompt: "audit" },
+      runCount: 5,
+      successCount: 2,
+      failureCount: 3,
+      consecutiveFailures: 3,
+      lastError: "Token expired",
+      createdAt: new Date(1765157400000),
+      updatedAt: new Date(1765157400000),
+    }
+    const expiredTask = {
+      id: "task-exp",
+      name: "IM: 发版一次性冒烟",
+      status: "expired" as const,
+      trigger: { type: "once" as const, runAt: new Date(1765157400000) },
+      payload: { prompt: "smoke" },
+      runCount: 1,
+      successCount: 1,
+      failureCount: 0,
+      consecutiveFailures: 0,
+      createdAt: new Date(1765157400000),
+      updatedAt: new Date(1765157400000),
+    }
+    const seg = buildLarkTasksCard([autoPausedTask as never, expiredTask as never], 10, {
+      conversationKey: "lark:adp:oc_1",
+    })
+    const json = JSON.stringify((seg as { card: { payload: unknown } }).card.payload)
+    expect(json).toContain("已自动熔断 3/3")
+    expect(json).toContain("恢复并重置计数")
+    expect(json).toContain("一次性已结束")
+    expect(json).toContain("再次运行")
+    expect(json).toContain("清理")
+    expect(json).not.toContain('"expired"')
+    const extracted = extractScheduleTaskCallbacks(seg)
+    expect(extracted.map((cb) => cb.taskAction)).toEqual(
+      expect.arrayContaining(["filter", "resume", "run_now", "delete"])
+    )
   })
 
   it("redacts leaking PII from task name and lastError before rendering the card", () => {

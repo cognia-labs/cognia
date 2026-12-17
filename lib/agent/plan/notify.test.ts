@@ -104,18 +104,27 @@ describe("notification center fan-out", () => {
   const runPlan = jest.fn()
   const buildPlanRepairClient = jest.fn()
   const getPlan = jest.fn()
+  const keepPlanning = jest.fn()
 
   beforeEach(() => {
     jest.resetModules()
     jest.clearAllMocks()
     notify.mockResolvedValue("n1")
     approvePlan.mockResolvedValue(plan())
+    keepPlanning.mockResolvedValue(plan({ status: "draft" }))
     buildPlanRepairClient.mockResolvedValue({ complete: jest.fn() })
     jest.doMock("./repair-client", () => ({ buildPlanRepairClient }))
     startPlan.mockResolvedValue({ strategy: "in_session", status: "executing" })
     jest.doMock("@/lib/notifications/runtime", () => ({ notify }))
     jest.doMock("./runtime", () => ({
-      getPlanRuntime: () => ({ approvePlan, rejectPlan, startPlan, runPlan, getPlan }),
+      getPlanRuntime: () => ({
+        approvePlan,
+        rejectPlan,
+        keepPlanning,
+        startPlan,
+        runPlan,
+        getPlan,
+      }),
     }))
     getPlan.mockResolvedValue(plan())
     // `next-intl` is ESM; the blocked-approval row reads its copy through this.
@@ -137,19 +146,29 @@ describe("notification center fan-out", () => {
       ...over,
     }) as never
 
-  it("posts a directed row with both decisions when a plan needs approval", async () => {
+  it("posts a directed row with Approve / Keep planning / Reject decisions and structured card meta", async () => {
     const { notifyPlanAwaitingApproval, PLAN_RESPOND_COMMAND } = await import("./notify")
     await notifyPlanAwaitingApproval(plan())
     expect(notify).toHaveBeenCalledTimes(1)
     const input = notify.mock.calls[0][0]
-    expect(input).toMatchObject({ directed: true, dedupeKey: "plan-approval:p1" })
+    expect(input).toMatchObject({
+      directed: true,
+      dedupeKey: "plan-approval:p1",
+      meta: expect.objectContaining({
+        cardKind: "agent_plan_approval",
+        planId: "p1",
+        title: "Ship v2",
+        totalSteps: 3,
+      }),
+    })
     expect(input.actions.map((a: { command: string }) => a.command)).toEqual([
       PLAN_RESPOND_COMMAND,
       PLAN_RESPOND_COMMAND,
+      PLAN_RESPOND_COMMAND,
     ])
-    // The second decision is a real rejection and says so.
     expect(input.actions.map((a: { id: string; label: string }) => [a.id, a.label])).toEqual([
       ["approve", "Approve"],
+      ["keep_planning", "Keep planning"],
       ["reject", "Reject"],
     ])
   })
@@ -223,8 +242,10 @@ describe("notification center fan-out", () => {
   // WF-12: the center dispatcher only logs a throw, so a refused approval
   // must leave a row saying why, not a button that silently did nothing.
   it("leaves a directed row naming the step when a notification approval is refused", async () => {
-    const registered: Record<string, (ctx: { args?: Record<string, unknown> }) => Promise<void>> =
-      {}
+    const registered: Record<
+      string,
+      (ctx: { args?: Record<string, unknown> }) => Promise<unknown>
+    > = {}
     jest.doMock("@/lib/notifications/action-registry", () => ({
       registerNotificationCommand: (id: string, fn: (typeof registered)[string]) => {
         registered[id] = fn
@@ -238,9 +259,11 @@ describe("notification center fan-out", () => {
     const { installPlanNotificationActions, PLAN_RESPOND_COMMAND } = await import("./notify")
     const dispose = installPlanNotificationActions()
 
+    // Returns false so IM notification surfaces (e.g. Feishu) do not falsely
+    // settle the approval card as "approved" when the sub-workflow gate refused it.
     await expect(
       registered[PLAN_RESPOND_COMMAND]({ args: { planId: "p1", decision: "approve" } })
-    ).resolves.toBeUndefined()
+    ).resolves.toBe(false)
     expect(startPlan).not.toHaveBeenCalled()
     expect(notify).toHaveBeenCalledTimes(1)
     expect(notify.mock.calls[0][0]).toMatchObject({
@@ -290,6 +313,16 @@ describe("notification center fan-out", () => {
 
     await registered[PLAN_RESPOND_COMMAND]({ args: { planId: "p1", decision: "reject" } })
     expect(rejectPlan).toHaveBeenCalledWith("p1")
+
+    await registered[PLAN_RESPOND_COMMAND]({
+      args: { planId: "p1", decision: "keep_planning", feedback: "先补充单元测试步骤" },
+    })
+    expect(keepPlanning).toHaveBeenCalledWith("p1", "先补充单元测试步骤")
+
+    await registered[PLAN_RESPOND_COMMAND]({
+      args: { planId: "p1", decision: "reject", feedback: "范围太大" },
+    })
+    expect(rejectPlan).toHaveBeenCalledWith("p1", "范围太大")
 
     // Malformed args must not reach the runtime.
     await registered[PLAN_RESPOND_COMMAND]({ args: { planId: 7, decision: "approve" } })

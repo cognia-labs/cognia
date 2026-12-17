@@ -84,3 +84,66 @@ it("returns false and audits notification_action_failed when the command handler
     expect.objectContaining({ reason: "notification_action_failed" })
   )
 })
+
+it("forwards safe formPayload fields (feedback, resumeMode) and invokes onSettled", async () => {
+  mockGetNotification.mockResolvedValueOnce({
+    ...record,
+    title: "Plan awaiting approval: Ship v2",
+    meta: { cardKind: "agent_plan_approval" },
+  })
+  const onSettled = jest.fn()
+  await expect(
+    handleNotificationActionCallback({
+      binding: { bindingPayload: { notificationId: "n1", actionId: "approve" } },
+      adapterId: "lark-1",
+      conversationKey: "lark:lark-1:oc_1",
+      formPayload: {
+        feedback: "  先跑单测  ",
+        resumeMode: "acceptEdits",
+        spoofedKey: "evil",
+      },
+      onSettled,
+    })
+  ).resolves.toBe(true)
+  expect(mockDispatch).toHaveBeenCalledWith({
+    notificationId: "n1",
+    command: "plan.approval.respond",
+    args: { planId: "p1", feedback: "先跑单测", resumeMode: "acceptEdits" },
+  })
+  expect(onSettled).toHaveBeenCalledWith(
+    expect.objectContaining({
+      applied: true,
+      cardKind: "agent_plan_approval",
+      actionId: "approve",
+      feedback: "先跑单测",
+    })
+  )
+})
+
+it("ignores resumeMode on non-plan cards and never lets formPayload clobber trusted action.args", async () => {
+  mockGetNotification.mockResolvedValueOnce({
+    id: "n2",
+    meta: { cardKind: "scheduler_event" },
+    actions: [
+      {
+        id: "run_now",
+        label: "Run",
+        command: "scheduler.run-now",
+        args: { taskId: "tsk_trusted", feedback: "trusted" },
+      },
+    ],
+  })
+  await expect(
+    handleNotificationActionCallback({
+      binding: { bindingPayload: { notificationId: "n2", actionId: "run_now" } },
+      adapterId: "lark-1",
+      conversationKey: "lark:lark-1:oc_1",
+      formPayload: { resumeMode: "auto", feedback: "untrusted", taskId: "tsk_evil" },
+    })
+  ).resolves.toBe(true)
+  expect(mockDispatch).toHaveBeenCalledWith({
+    notificationId: "n2",
+    command: "scheduler.run-now",
+    args: { taskId: "tsk_trusted", feedback: "trusted" },
+  })
+})

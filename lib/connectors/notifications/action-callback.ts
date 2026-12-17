@@ -24,6 +24,18 @@ export interface NotificationActionCallbackInput {
   binding: { bindingPayload?: unknown }
   adapterId: string
   conversationKey?: string
+  /** Optional form values submitted alongside a Card 2.0 form button (e.g. feedback, resumeMode). */
+  formPayload?: Record<string, unknown>
+  /** Optional hook notified when a structured notification card settles cleanly. */
+  onSettled?: (outcome: NotificationActionCallbackOutcome) => void | Promise<void>
+}
+
+export interface NotificationActionCallbackOutcome {
+  applied: boolean
+  cardKind?: string
+  actionId?: string
+  title?: string
+  feedback?: string
 }
 
 function readPayload(value: unknown): { notificationId: string; actionId: string } | undefined {
@@ -31,6 +43,26 @@ function readPayload(value: unknown): { notificationId: string; actionId: string
   const { notificationId, actionId } = value as Record<string, unknown>
   if (typeof notificationId !== "string" || typeof actionId !== "string") return undefined
   return { notificationId, actionId }
+}
+
+function extractSafeFormArgs(
+  formPayload?: Record<string, unknown>,
+  cardKind?: string
+): Record<string, unknown> {
+  if (!formPayload || typeof formPayload !== "object") return {}
+  const out: Record<string, unknown> = {}
+  if (typeof formPayload.feedback === "string" && formPayload.feedback.trim()) {
+    out.feedback = formPayload.feedback.trim().slice(0, 500)
+  }
+  if (
+    cardKind === "agent_plan_approval" &&
+    (formPayload.resumeMode === "acceptEdits" ||
+      formPayload.resumeMode === "default" ||
+      formPayload.resumeMode === "auto")
+  ) {
+    out.resumeMode = formPayload.resumeMode
+  }
+  return out
 }
 
 /**
@@ -41,8 +73,18 @@ function readPayload(value: unknown): { notificationId: string; actionId: string
 export async function handleNotificationActionCallback(
   input: NotificationActionCallbackInput
 ): Promise<boolean> {
+  const result = await applyNotificationActionCallback(input)
+  if (result.applied && input.onSettled) {
+    await input.onSettled(result)
+  }
+  return result.applied
+}
+
+export async function applyNotificationActionCallback(
+  input: NotificationActionCallbackInput
+): Promise<NotificationActionCallbackOutcome> {
   const payload = readPayload(input.binding.bindingPayload)
-  if (!payload) return false
+  if (!payload) return { applied: false }
 
   const record = await getNotification(payload.notificationId).catch(() => undefined)
   const action = record?.actions?.find((a) => a.id === payload.actionId)
@@ -55,13 +97,19 @@ export async function handleNotificationActionCallback(
       reason: record ? "notification_action_missing" : "notification_missing",
       fields: { notificationId: payload.notificationId, actionId: payload.actionId },
     }).catch(() => undefined)
-    return false
+    return { applied: false }
   }
+
+  const cardKind = typeof record?.meta?.cardKind === "string" ? record.meta.cardKind : undefined
+  const formArgs = extractSafeFormArgs(input.formPayload, cardKind)
+  // Trusted persisted `action.args` always take precedence over user-submitted form fields.
+  const mergedArgs =
+    Object.keys(formArgs).length > 0 ? { ...formArgs, ...(action.args ?? {}) } : action.args
 
   const outcome = await dispatchNotificationCommand({
     notificationId: payload.notificationId,
     command: action.command,
-    args: action.args,
+    args: mergedArgs,
   })
   if (outcome && outcome.ok === false) {
     await appendAudit({
@@ -76,7 +124,13 @@ export async function handleNotificationActionCallback(
         ...(outcome.error ? { error: outcome.error } : {}),
       },
     }).catch(() => undefined)
-    return false
+    return { applied: false }
   }
-  return true
+  return {
+    applied: true,
+    ...(cardKind ? { cardKind } : {}),
+    actionId: payload.actionId,
+    ...(record?.title ? { title: record.title } : {}),
+    ...(typeof formArgs.feedback === "string" ? { feedback: formArgs.feedback } : {}),
+  }
 }

@@ -8,14 +8,14 @@
  * command replies, run card, answer and notices looked like four products.
  * They draw from here instead.
  *
- * Every value is from the Card 2.0 reference (open.feishu.cn, "卡片 JSON 2.0
- * 结构", "标题", "分栏", "按钮", "富文本", icon and colour enumerations). An
+ * Every value is from the Card 2.0 reference (open.feishu.cn: Card JSON 2.0
+ * structure, header, columns, buttons, rich text, icon and colour enumerations). An
  * icon token Feishu does not know can get a whole card refused, so the tokens
  * used are the named constants in {@link LARK_ICON}, each taken from the
  * published icon list.
  */
 
-/** Header colour templates (标题主题样式). */
+/** Header colour templates. */
 export type LarkHeaderTemplate =
   | "blue"
   | "wathet"
@@ -102,13 +102,59 @@ export function escapeLarkCardText(text: string): string {
   return text.replace(/[&<>\\`*_~[\]()#$!|]/g, (char) => `&#${char.charCodeAt(0)};`)
 }
 
+/**
+ * Disarm Feishu Card JSON 2.0 HTML/XML tags (`<at>`, `<font>`, `<link>`,
+ * `<text_tag>`, `<local_datetime>`, `<number_tag>`, `<person>`, `<a>`,
+ * `<audio>`, `<raw>`) in untrusted markdown without mangling normal prose.
+ */
+export function disarmLarkCardTags(text: string): string {
+  return text.replace(
+    /<(\/?(?:at|font|link|text_tag|local_datetime|number_tag|person|a|audio|raw))\b/gi,
+    "<\u200B$1"
+  )
+}
+
+/**
+ * Safe single-line inline code span for Card JSON 2.0 `markdown`.
+ * CommonMark does NOT decode HTML entities inside backticks (`&#95;` would
+ * render verbatim), so this strips newlines, replaces backticks, and disarms
+ * Card 2.0 XML tags without HTML-entity escaping underscores or slashes.
+ */
+export function larkInlineCode(text: string): string {
+  const safe = disarmLarkCardTags(text.replace(/[\r\n]+/g, " ").trim()).replace(/`/g, "'")
+  return `\`${safe}\``
+}
+
+/**
+ * Validate or resolve a card deep link to an `http(s)://` URL. Rejects
+ * `javascript:`, `cognia:`, and non-HTTP schemes; resolves leading `/`
+ * app-relative paths against `NEXT_PUBLIC_APP_ORIGIN` when configured.
+ */
+export function resolveLarkWebUrl(url: string | undefined): string | undefined {
+  if (!url) return undefined
+  const trimmed = url.trim()
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    const origin = (process.env.NEXT_PUBLIC_APP_ORIGIN ?? "").trim().replace(/\/+$/, "")
+    if (/^https?:\/\/[^/\s]+$/i.test(origin)) {
+      return `${origin}${trimmed}`
+    }
+  }
+  return undefined
+}
+
+export interface LarkHeaderTag {
+  text: string
+  tone?: LarkCardTone
+}
+
 export interface LarkCardHeaderInput {
   title: string
   subtitle?: string
   icon?: LarkIcon
   tone?: LarkCardTone
   /** At most three; Feishu drops the rest. */
-  tags?: Array<{ text: string; tone?: LarkCardTone }>
+  tags?: LarkHeaderTag[]
 }
 
 /** A header: icon, a title (four lines at most), a one-line subtitle, tags. */
@@ -368,6 +414,8 @@ export interface LarkButtonInput {
   width?: "default" | "fill"
   hoverTips?: string
   confirm?: { title: string; text: string }
+  name?: string
+  formActionType?: "submit" | "reset"
   behaviors: Record<string, unknown>[]
   extra?: Record<string, unknown>
 }
@@ -375,6 +423,7 @@ export interface LarkButtonInput {
 export function larkButton(input: LarkButtonInput): Record<string, unknown> {
   return {
     tag: "button",
+    ...(input.name ? { name: input.name } : {}),
     text: { tag: "plain_text", content: input.text },
     type: input.type ?? "default",
     size: input.size ?? "small",
@@ -389,6 +438,7 @@ export function larkButton(input: LarkButtonInput): Record<string, unknown> {
           },
         }
       : {}),
+    ...(input.formActionType ? { form_action_type: input.formActionType } : {}),
     behaviors: input.behaviors,
     ...(input.extra ?? {}),
   }
@@ -445,7 +495,7 @@ export function larkLocalDatetime(
   return `<local_datetime millisecond='${ms}' format_type='${formatType}'></local_datetime>`
 }
 
-/** Compact local date + time pair, e.g. "12月9日 09:30" in the viewer's timezone. */
+/** Compact local date + time pair, e.g. "Dec 9 09:30" in the viewer's timezone. */
 export function larkLocalDateTimePair(timestampMs: number): string {
   return `${larkLocalDatetime(timestampMs, "date_short")} ${larkLocalDatetime(timestampMs, "time")}`
 }
@@ -487,12 +537,35 @@ export interface LarkInteractiveContainerInput {
 }
 
 /**
- * Native Card 2.0 `interactive_container`: bordered/tinted card tile or
- * clickable row with optional hover tips and callback/open_url behaviors.
+ * Native Card 2.0 `interactive_container`: bordered/tinted clickable card tile.
+ *
+ * Per Feishu Card JSON 2.0 (`containers.md`), `behaviors` is required on
+ * `interactive_container`. When called without `behaviors` (pure visual tile),
+ * this automatically degrades to a styled `column_set` so non-interactive
+ * cards never emit schema-invalid empty `interactive_container` elements.
  */
 export function larkInteractiveContainer(
   input: LarkInteractiveContainerInput
 ): Record<string, unknown> {
+  if (!input.behaviors || input.behaviors.length === 0) {
+    return {
+      tag: "column_set",
+      ...(input.elementId ? { element_id: input.elementId } : {}),
+      flex_mode: "none",
+      ...(input.backgroundStyle ? { background_style: input.backgroundStyle } : {}),
+      ...(input.margin ? { margin: input.margin } : {}),
+      columns: [
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          padding: input.padding ?? "8px 12px 8px 12px",
+          ...(input.verticalSpacing ? { vertical_spacing: input.verticalSpacing } : {}),
+          elements: input.elements,
+        },
+      ],
+    }
+  }
   return {
     tag: "interactive_container",
     ...(input.elementId ? { element_id: input.elementId } : {}),
@@ -507,7 +580,7 @@ export function larkInteractiveContainer(
     ...(input.verticalSpacing ? { vertical_spacing: input.verticalSpacing } : {}),
     ...(input.horizontalSpacing ? { horizontal_spacing: input.horizontalSpacing } : {}),
     ...(input.hoverTips ? { hover_tips: { tag: "plain_text", content: input.hoverTips } } : {}),
-    ...(input.behaviors?.length ? { behaviors: input.behaviors } : {}),
+    behaviors: input.behaviors,
     elements: input.elements,
   }
 }

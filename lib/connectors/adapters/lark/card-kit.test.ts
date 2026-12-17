@@ -255,6 +255,15 @@ describe("Card 2.0 editorial, person, chart, and interactive helpers", () => {
       has_border: true,
       border_color: "blue",
       hover_tips: { tag: "plain_text", content: "Upstream: #1" },
+      behaviors: [{ type: "open_url", default_url: "https://example.com" }],
+    })
+    const staticTile = larkInteractiveContainer({
+      backgroundStyle: "grey-50",
+      elements: [{ tag: "markdown", content: "Static summary" }],
+    })
+    expect(staticTile).toMatchObject({
+      tag: "column_set",
+      background_style: "grey-50",
     })
     const eyebrow = larkEyebrowRow("Cognia", "35s")
     expect(eyebrow).toMatchObject({ tag: "column_set", margin: "-4px 0 -2px 0" })

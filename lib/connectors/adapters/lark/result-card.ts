@@ -32,6 +32,7 @@
  */
 
 import type { MessageSegment } from "@/types/connectors/segment"
+import { hasNoLeakingPii, normalizeForRedaction } from "@cognia/redact"
 import {
   normalizeLarkCardPresentation,
   larkCardBodyStyle,
@@ -45,6 +46,8 @@ import {
   escapeLarkCardText,
   larkCardHeader,
   larkButton,
+  larkCollapsiblePanel,
+  larkNote,
   larkSidebarUrl,
   larkToneTemplate,
   type LarkCardTone,
@@ -52,6 +55,19 @@ import {
 } from "./card-kit"
 
 export type LarkResultCardStatus = "done" | "error" | "interrupted"
+
+export interface LarkResultCardRecovery {
+  /** Failure classification to pick contextual header tag and primary recovery action. */
+  kind?: "execution" | "interrupted"
+  /** Optional short badge rendered in the header (overrides the elapsed tag when present). */
+  tag?: string
+  /** Callback payload for retrying the failed/stopped run via Cognia's run_control retry engine. */
+  retryValue?: Record<string, unknown>
+  /** Callback payload for starting a clean session (`/new`). */
+  newSessionValue?: Record<string, unknown>
+  /** Technical diagnostics folded inside a collapsed disclosure (`run_id`, `status`, …); PII-gated. */
+  diagnostics?: string
+}
 
 export interface LarkResultCardInput {
   /** Final answer markdown (model-authored; rendered verbatim, not escaped). */
@@ -85,6 +101,8 @@ export interface LarkResultCardInput {
     positiveCount?: number
     negativeCount?: number
   }
+  /** Optional platform-aligned recovery actions & diagnostics for failed/interrupted replies. */
+  recovery?: LarkResultCardRecovery
 }
 
 /** Lark markdown elements silently truncate oversized content; stay well under. */
@@ -422,61 +440,184 @@ function paginationElement(
   locale?: string
 ): Record<string, unknown> {
   const zh = !locale || locale.toLowerCase().startsWith("zh")
-  const cols: Record<string, unknown>[] = []
-  if (pagination.page > 1 && pagination.prevValue) {
-    cols.push({
-      tag: "column",
-      width: "auto",
-      vertical_align: "center",
-      elements: [
-        larkButton({
-          text: zh ? "上一页" : "Prev",
-          type: "default",
-          size: "small",
-          icon: LARK_ICON.left,
-          behaviors: [{ type: "callback", value: pagination.prevValue }],
-        }),
-      ],
-    })
-  }
-  cols.push({
-    tag: "column",
-    width: "weighted",
-    weight: 1,
-    horizontal_align: "center",
-    vertical_align: "center",
-    elements: [
-      {
-        tag: "markdown",
-        content: `<font color='grey'>${zh ? `第 ${pagination.page} / ${pagination.totalPages} 页` : `Page ${pagination.page} / ${pagination.totalPages}`}</font>`,
-        text_size: "notation",
-        text_align: "center",
-      },
-    ],
-  })
-  if (pagination.page < pagination.totalPages && pagination.nextValue) {
-    cols.push({
-      tag: "column",
-      width: "auto",
-      horizontal_align: "right",
-      vertical_align: "center",
-      elements: [
-        larkButton({
-          text: zh ? "下一页" : "Next",
-          type: "default",
-          size: "small",
-          icon: LARK_ICON.right,
-          behaviors: [{ type: "callback", value: pagination.nextValue }],
-        }),
-      ],
-    })
-  }
+  // Always keep 3 symmetric columns (weight:1 left | auto center | weight:1 right)
+  // so the page counter stays dead-center on Page 1 and the last page.
+  const hasPrev = pagination.page > 1 && Boolean(pagination.prevValue)
+  const hasNext = pagination.page < pagination.totalPages && Boolean(pagination.nextValue)
   return {
     tag: "column_set",
     element_id: "answer_pagination",
     flex_mode: "none",
-    horizontal_spacing: "8px",
-    columns: cols,
+    horizontal_spacing: "4px",
+    columns: [
+      {
+        tag: "column",
+        width: "weighted",
+        weight: 1,
+        horizontal_align: "left",
+        vertical_align: "center",
+        elements: hasPrev
+          ? [
+              larkButton({
+                text: zh ? "上一页" : "Prev",
+                type: "text",
+                size: "small",
+                icon: LARK_ICON.left,
+                behaviors: [{ type: "callback", value: pagination.prevValue! }],
+              }),
+            ]
+          : [],
+      },
+      {
+        tag: "column",
+        width: "auto",
+        horizontal_align: "center",
+        vertical_align: "center",
+        elements: [
+          {
+            tag: "div",
+            text: {
+              tag: "plain_text",
+              content: zh
+                ? `第 ${pagination.page} / ${pagination.totalPages} 页`
+                : `Page ${pagination.page} / ${pagination.totalPages}`,
+              text_size: "notation",
+              text_color: "grey",
+            },
+          },
+        ],
+      },
+      {
+        tag: "column",
+        width: "weighted",
+        weight: 1,
+        horizontal_align: "right",
+        vertical_align: "center",
+        elements: hasNext
+          ? [
+              larkButton({
+                text: zh ? "下一页" : "Next",
+                type: "text",
+                size: "small",
+                icon: LARK_ICON.right,
+                behaviors: [{ type: "callback", value: pagination.nextValue! }],
+              }),
+            ]
+          : [],
+      },
+    ],
+  }
+}
+
+function recoveryElements(
+  status: Exclude<LarkResultCardStatus, "done">,
+  recovery: LarkResultCardRecovery,
+  locale?: string
+): Record<string, unknown>[] {
+  const zh = !locale || locale.toLowerCase().startsWith("zh")
+  const kind = recovery.kind ?? (status === "interrupted" ? "interrupted" : "execution")
+  const buttons: Record<string, unknown>[] = []
+
+  if (recovery.retryValue) {
+    buttons.push(
+      larkButton({
+        text: kind === "interrupted" ? (zh ? "重新执行" : "Run again") : zh ? "重试" : "Retry",
+        type: "primary_filled",
+        size: "small",
+        icon: LARK_ICON.refresh,
+        behaviors: [{ type: "callback", value: recovery.retryValue }],
+      })
+    )
+  }
+  if (recovery.newSessionValue) {
+    buttons.push(
+      larkButton({
+        text: zh ? "开启新会话" : "New session",
+        type: buttons.length === 0 ? "primary_filled" : "default",
+        size: "small",
+        icon: LARK_ICON.add,
+        behaviors: [{ type: "callback", value: recovery.newSessionValue }],
+      })
+    )
+  }
+
+  const out: Record<string, unknown>[] = []
+  if (buttons.length > 0) {
+    out.push({
+      tag: "column_set",
+      element_id: "recovery_actions",
+      flex_mode: "flow",
+      horizontal_spacing: "8px",
+      columns: buttons.map((btn) => ({
+        tag: "column",
+        width: "auto",
+        vertical_align: "center",
+        elements: [btn],
+      })),
+    })
+  }
+  const diag = recovery.diagnostics?.trim()
+  if (diag && hasNoLeakingPii(normalizeForRedaction(diag))) {
+    const safeDiag = diag
+      .slice(0, 1200)
+      .replace(/```/g, "'''")
+      .replace(MENTION_OPENER_PATTERN, `<${ZWSP}at`)
+    out.push(
+      larkCollapsiblePanel({
+        title: zh ? "查看诊断信息" : "Diagnostics",
+        expanded: false,
+        borderless: true,
+        backgroundColor: "grey-50",
+        elements: [
+          {
+            tag: "markdown",
+            content: `\`\`\`\n${safeDiag}\n\`\`\``,
+            text_size: "notation",
+          },
+        ],
+      })
+    )
+  }
+  return out
+}
+
+/**
+ * Compact in-place settled state after a user clicks Retry on a failed or
+ * stopped result card. Replaces the buttons immediately so duplicate clicks
+ * cannot accumulate while the replacement run streams below.
+ */
+export function buildLarkRetriedResultCard(locale?: string): Record<string, unknown> {
+  const zh = !locale || locale.toLowerCase().startsWith("zh")
+  return {
+    schema: "2.0",
+    config: {
+      update_multi: true,
+      width_mode: "compact",
+      summary: { content: zh ? "已提交重试" : "Retry submitted" },
+    },
+    body: {
+      padding: "12px 14px",
+      vertical_spacing: "4px",
+      elements: [
+        {
+          tag: "markdown",
+          content: zh ? "**已提交重试**" : "**Retry submitted**",
+          icon: { tag: "standard_icon", token: LARK_ICON.refresh, color: "blue" },
+        },
+        larkNote(
+          zh
+            ? "新的执行任务已入队，请查看下方最新进度卡。"
+            : "A replacement run has been queued — watch the new progress card below."
+        ),
+      ],
+    },
+  }
+}
+
+export function buildLarkRetriedResultSegment(locale?: string): MessageSegment {
+  return {
+    type: "card",
+    card: { kind: "lark", payload: buildLarkRetriedResultCard(locale) },
   }
 }
 
@@ -527,6 +668,10 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
   }
   if (mdCount === 0 && imgCount === 0) {
     elements.push({ tag: "markdown", element_id: "answer", content: "—" })
+  }
+
+  if (input.status !== "done" && input.recovery) {
+    elements.push(...recoveryElements(input.status, input.recovery, input.locale))
   }
 
   if (input.pagination && input.pagination.totalPages > 1) {
@@ -625,8 +770,11 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
   }
   if (input.status !== "done") {
     const header = HEADER_BY_STATUS[input.status]
-    const elapsedTag =
-      presentation.showElapsed && input.elapsedMs !== undefined && Number.isFinite(input.elapsedMs)
+    const headerTag = input.recovery?.tag?.trim()
+      ? [{ text: input.recovery.tag.trim(), tone: header.tone }]
+      : presentation.showElapsed &&
+          input.elapsedMs !== undefined &&
+          Number.isFinite(input.elapsedMs)
         ? [{ text: `${(Math.max(0, input.elapsedMs) / 1000).toFixed(1)}s`, tone: header.tone }]
         : undefined
     card["header"] = {
@@ -634,7 +782,7 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
         title: header.title(text),
         tone: header.tone,
         icon: header.icon,
-        tags: presentation.headerTags ? undefined : elapsedTag,
+        tags: presentation.headerTags ? undefined : headerTag,
       }),
       ...larkCardHeaderExtras(presentation),
       template: larkCardHeaderTheme(presentation, larkToneTemplate(header.tone)),
@@ -726,6 +874,7 @@ export interface WithLarkResultCardInput extends Omit<LarkResultCardInput, "answ
   scheduledTaskSource?: { label: string; url?: string }
   pagination?: LarkResultCardInput["pagination"]
   feedback?: LarkResultCardInput["feedback"]
+  recovery?: LarkResultCardInput["recovery"]
 }
 
 /**
