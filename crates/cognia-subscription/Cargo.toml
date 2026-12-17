@@ -36,10 +36,6 @@ uuid = { workspace = true, features = ["v4", "v7"] }
 parking_lot.workspace = true
 log.workspace = true
 dirs.workspace = true
-# Upstream-CLI credential discovery (~/.claude, ~/.codex keychain entries) —
-# deliberately raw keyring reads of OTHER apps' entries; our own storage goes
-# through cognia-secrets::secret_store.
-keyring = { version = "4", default-features = false }
 # Live re-discovery of upstream CLI credential files.
 notify.workspace = true
 # Independent SIWC envelope ownership and OIDC verification.
@@ -52,15 +48,6 @@ tempfile.workspace = true
 # Codex device-auth flow.
 reqwest = { workspace = true, features = ["json", "rustls-no-provider", "stream", "socks", "http2", "multipart", "form"] }
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "net", "io-util"] }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "4", features = ["windows-native-keyring-store"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "4", features = ["apple-native-keyring-store"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "4", features = ["zbus-secret-service-keyring-store"] }
 
 [dev-dependencies]
 # Keep this crate's tests off the real OS keyring / disk store.

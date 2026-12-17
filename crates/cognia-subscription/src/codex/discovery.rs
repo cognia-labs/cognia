@@ -26,7 +26,7 @@
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 #[cfg(not(test))]
-use cognia_secrets::keychain_access::{read_password, read_password_without_prompt};
+use cognia_secrets::keychain_access::{read_password, read_password_without_prompt, KeychainError};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -193,7 +193,7 @@ fn load_keyring(allow_keychain_prompt: bool) -> Result<Option<AuthDotJson>, Stri
         };
         match read(CODEX_KEYRING_SERVICE, CODEX_KEYRING_ACCOUNT) {
             Ok(blob) => parse_keyring_blob(Some(&blob)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(KeychainError::NoEntry) => Ok(None),
             Err(e) => Err(format!("keyring read failed: {e}")),
         }
     }

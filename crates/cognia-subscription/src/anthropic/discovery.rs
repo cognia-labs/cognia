@@ -24,7 +24,7 @@
 // remains the owner of refresh-token rotation.
 
 #[cfg(not(test))]
-use cognia_secrets::keychain_access::{read_password, read_password_without_prompt};
+use cognia_secrets::keychain_access::{read_password, read_password_without_prompt, KeychainError};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -223,7 +223,7 @@ fn load_keyring(allow_keychain_prompt: bool) -> Result<Option<CredentialsDotJson
         };
         match read(CLAUDE_KEYRING_SERVICE, &account) {
             Ok(blob) => parse_keyring_blob(Some(&blob)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(KeychainError::NoEntry) => Ok(None),
             Err(e) => Err(format!("keyring read failed: {e}")),
         }
     }

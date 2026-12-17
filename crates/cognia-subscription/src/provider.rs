@@ -5,6 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::anthropic::AnthropicProvider;
+use crate::codex::CodexProvider;
+use crate::commandcode::CommandCodeProvider;
+use crate::opencode::OpencodeProvider;
 use crate::preset::ProviderPreset;
 use crate::vault::{Account, ProviderCredential};
 
@@ -131,9 +135,29 @@ pub trait SubscriptionProvider: Send + Sync {
     }
 }
 
+/// Dispatch built-in and registered providers without keeping a global registry.
+pub fn for_provider<R>(id: ProviderId, f: impl FnOnce(&dyn SubscriptionProvider) -> R) -> R {
+    match id {
+        ProviderId::Anthropic => f(&AnthropicProvider),
+        ProviderId::Codex => f(&CodexProvider),
+        ProviderId::Opencode => f(&OpencodeProvider),
+        ProviderId::Commandcode => f(&CommandCodeProvider),
+        id @ ProviderId::Registered(_) => f(&crate::api_key::ApiKeyProvider(id)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_preserves_builtin_and_registered_ids() {
+        let mut ids = ProviderId::builtin_ids();
+        ids.push(ProviderId::parse("custom:example").unwrap());
+        for id in ids {
+            assert_eq!(for_provider(id.clone(), |provider| provider.id()), id);
+        }
+    }
 
     #[test]
     fn provider_ids_round_trip_through_parse() {

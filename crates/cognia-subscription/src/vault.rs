@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::preset::ProviderPreset;
 use crate::provider::ProviderId;
 
+pub mod mutations;
+
 pub const SERVICE: &str = "com.cognia.subscription/v2";
 pub const SCHEMA_VERSION: u32 = 4;
 /// Serializes every provider-vault read-modify-write across the app and the

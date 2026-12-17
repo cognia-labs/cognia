@@ -21,12 +21,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-use crate::anthropic::AnthropicProvider;
-use crate::codex::CodexProvider;
-use crate::commandcode::CommandCodeProvider;
-use crate::opencode::OpencodeProvider;
 use crate::preset::ProviderPreset;
-use crate::provider::{ProviderId, SubscriptionProvider};
+use crate::provider::{for_provider, ProviderId};
 use crate::vault::{self, Account, ProviderVault};
 
 /// Snapshot of the in-process active state for one provider.
@@ -171,21 +167,18 @@ fn migrate_legacy_config_dir(app_data_dir: &Path, account_id: &str, new_dir: &Pa
     }
 }
 
-/// Inline dispatch to the provider impl's `env_for_sidecar`. The same shape
-/// lives in `subscription/commands.rs::for_provider` but kept local here to
-/// avoid widening that helper's visibility.
+/// Only built-in providers project environment variables into a spawned CLI.
 fn dispatch_env_for_sidecar(
     provider: ProviderId,
     account: &Account,
     preset: Option<&ProviderPreset>,
 ) -> Vec<(String, String)> {
-    match provider {
-        ProviderId::Anthropic => AnthropicProvider.env_for_sidecar(account, preset),
-        ProviderId::Codex => CodexProvider.env_for_sidecar(account, preset),
-        ProviderId::Opencode => OpencodeProvider.env_for_sidecar(account, preset),
-        ProviderId::Commandcode => CommandCodeProvider.env_for_sidecar(account, preset),
-        ProviderId::Registered(_) => Vec::new(),
+    if matches!(provider, ProviderId::Registered(_)) {
+        return Vec::new();
     }
+    for_provider(provider, |implementation| {
+        implementation.env_for_sidecar(account, preset)
+    })
 }
 
 /// Read-only env builder used by `claude_env_for_account`. Returns `None`
@@ -312,6 +305,12 @@ mod tests {
             auth_metadata: None,
         };
         let state = ActiveAccountState::new();
+        assert!(dispatch_env_for_sidecar(
+            ProviderId::parse("custom:example").unwrap(),
+            &account,
+            None
+        )
+        .is_empty());
         let env = dispatch_env_for_sidecar(ProviderId::Commandcode, &account, None);
         assert!(env.contains(&("COMMAND_CODE_API_KEY".into(), "test-key".into())));
         state

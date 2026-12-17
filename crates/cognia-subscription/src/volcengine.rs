@@ -1,12 +1,12 @@
-// Volcengine (火山方舟) & BytePlus ModelArk Agent Plan / Coding Plan usage query.
-//
-// Unlike the Bearer data-plane balance APIs (Kimi/MiniMax), Volcengine's usage
-// endpoint is a CONTROL-plane OpenAPI on the unified gateway
-// `open.volcengineapi.com` (or `open.byteplusapi.com` for BytePlus ModelArk,
-// NOT the `ark.*.volces.com` inference host), and it MANDATES Volcengine
-// Signature V4 over an AccessKey ID + Secret — reusing the inference Bearer key
-// is rejected with `400 InvalidAuthorization` at the gateway. So the AK/SK are
-// a second credential distinct from the chat token.
+//! Volcengine Ark & BytePlus ModelArk Agent Plan / Coding Plan usage query.
+//!
+//! Unlike the Bearer data-plane balance APIs (Kimi/MiniMax), Volcengine's usage
+//! endpoint is a control-plane OpenAPI on the unified gateway
+//! `open.volcengineapi.com` (or `open.byteplusapi.com` for BytePlus ModelArk,
+//! NOT the `ark.*.volces.com` inference host), and it mandates Volcengine
+//! Signature V4 over an AccessKey ID + Secret — reusing the inference Bearer key
+//! is rejected with `400 InvalidAuthorization` at the gateway. So the AK/SK are
+//! a second credential distinct from the chat token.
 //
 // Supported SKUs:
 //   - `agent-plan`:       `GetAFPUsage`
