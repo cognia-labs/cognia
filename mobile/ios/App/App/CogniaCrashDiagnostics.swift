@@ -244,18 +244,46 @@ private final class CogniaCrashStore {
         "responsebody",
     ]
 
+    private static let maxRedactionDepth = 16
+
     private static let nonSecretMetaPrefixes: Set<String> = [
-        "include", "has", "is", "use", "allow", "require",
+        "include", "has", "is", "use", "allow", "require", "enable", "show", "hide",
     ]
     private static let nonSecretMetaSuffixes: Set<String> = [
-        "configured", "present", "enabled", "count", "counts", "limit", "limits",
-        "budget", "usage", "used", "strategy", "mode", "status", "state",
-        "source", "length", "hint", "name",
+        "configured", "present", "enabled", "disabled", "count", "counts",
+        "limit", "limits", "budget", "usage", "used", "rate", "price", "cost",
+        "strategy", "mode", "status", "state", "source", "length", "size",
+        "hint", "type", "name", "names", "title", "dir", "path", "window",
     ]
-    private static let secretKeySuffixRegex = try? NSRegularExpression(
-        pattern: "(apikey|token|secret|password|passwd|privatekey|cookie|authorization|bearer)$"
-    )
+    private static let secretKeyTargets: [[String]] = [
+        ["password"],
+        ["passwd"],
+        ["pwd"],
+        ["token"],
+        ["access", "token"],
+        ["refresh", "token"],
+        ["secret"],
+        ["api", "key"],
+        ["authorization"],
+        ["cookie"],
+        ["client", "secret"],
+        ["private", "key"],
+        ["bearer"],
+    ]
+    private static let exemptibleSecretCompacts: Set<String> = [
+        "token", "apikey", "secret", "clientsecret",
+    ]
+    private static let sessionNonSecretNeighbors: Set<String> = [
+        "id", "ids", "count", "counts", "mode", "state", "status", "name",
+        "type", "title", "dir", "path", "label", "index", "list", "active",
+        "parent", "child", "team", "sdk", "coordinator", "terminal", "browser",
+        "target", "source",
+    ]
+    private static let asciiAlnumInverted = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789"
+    ).inverted
     private static let camelBoundaryRegex = try? NSRegularExpression(pattern: "([a-z0-9])([A-Z])")
+    private static let acronymBoundaryRegex = try? NSRegularExpression(pattern: "([A-Z]+)([A-Z][a-z])")
     private static let compiledRedactionRules: [(NSRegularExpression, String)] = {
         let rawRules: [(String, String)] = [
             ("(?s)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?(?:-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|$)", "[REDACTED_CREDENTIAL]"),
@@ -263,8 +291,10 @@ private final class CogniaCrashStore {
             ("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b", "[REDACTED_CREDENTIAL]"),
             ("\\b(?:sk|rk)-[A-Za-z0-9_-]{24,}\\b", "[REDACTED_CREDENTIAL]"),
             ("(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/-]+=*", "[REDACTED_AUTHORIZATION]"),
+            ("(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|token|secret|key|password|sig|signature)=)[^&#\\s\"']+", "$1[REDACTED_CREDENTIAL]"),
+            ("(?i)(https?://)[^\\s/:@\"']+:[^\\s/@\"']+@", "$1[REDACTED_CREDENTIAL]@"),
+            ("(?i)(?<![A-Za-z0-9])(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token)[\"']?\\s*[:=]\\s*(?:\"[^\"\\r\\n\\[\\]]+\"|'[^'\\r\\n\\[\\]]+'|[^\\s,;\\\"'&#\\[\\]]+)", "$1=[REDACTED_CREDENTIAL]"),
             ("(?i)(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}(?![A-Z0-9._%+-])", "[REDACTED_EMAIL]"),
-            ("(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|password|passwd|secret|private[_-]?key)\\b\\s*[:=]\\s*[^\\s,;\\\"']+", "$1=[REDACTED_CREDENTIAL]"),
             ("/(Users|home)/[^/\\s]+/", "/$1/[REDACTED_USER]/"),
         ]
         return rawRules.compactMap { pattern, template in
@@ -278,54 +308,97 @@ private final class CogniaCrashStore {
     }
 
     private func splitKeyWords(_ key: String) -> [String] {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let split: String
+        var split = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if let regex = Self.camelBoundaryRegex {
-            let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-            split = regex.stringByReplacingMatches(in: trimmed, range: range, withTemplate: "$1_$2")
-        } else {
-            split = trimmed
+            let range = NSRange(split.startIndex..<split.endIndex, in: split)
+            split = regex.stringByReplacingMatches(in: split, range: range, withTemplate: "$1_$2")
         }
-        return split.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        if let regex = Self.acronymBoundaryRegex {
+            let range = NSRange(split.startIndex..<split.endIndex, in: split)
+            split = regex.stringByReplacingMatches(in: split, range: range, withTemplate: "$1_$2")
+        }
+        return split.lowercased().components(separatedBy: Self.asciiAlnumInverted).filter { !$0.isEmpty }
+    }
+
+    private func hasConsecutiveWords(_ haystack: [String], _ needle: [String]) -> Bool {
+        guard !needle.isEmpty, needle.count <= haystack.count else { return false }
+        for i in 0...(haystack.count - needle.count) {
+            if Array(haystack[i..<(i + needle.count)]) == needle {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func isMetaKey(_ first: String, _ last: String) -> Bool {
+        Self.nonSecretMetaPrefixes.contains(first) || Self.nonSecretMetaSuffixes.contains(last)
     }
 
     private func isCredentialKey(_ key: String) -> Bool {
         let words = splitKeyWords(key)
         guard let first = words.first, let last = words.last else { return false }
-        // Whole-word prefix/suffix checks ensure `userToken`, `userPassword`,
-        // `hashedPassword`, and `issuerToken` are always redacted.
-        if Self.nonSecretMetaPrefixes.contains(first) || Self.nonSecretMetaSuffixes.contains(last) {
-            return false
-        }
-        let normalized = normalizeKey(key)
-        if let regex = Self.secretKeySuffixRegex {
-            let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-            if regex.firstMatch(in: normalized, range: range) != nil {
+        let compact = words.joined()
+
+        for targetWords in Self.secretKeyTargets {
+            let targetCompact = targetWords.joined()
+            if compact == targetCompact {
                 return true
             }
+            if targetCompact == "token" {
+                guard words.contains("token") else { continue }
+                if isMetaKey(first, last) { continue }
+                return true
+            }
+
+            let matchesSequence =
+                hasConsecutiveWords(words, targetWords)
+                || (targetWords.count == 1 && words.contains(targetWords[0]))
+                || (targetCompact.count >= 6
+                    && (compact.hasSuffix(targetCompact) || compact.contains(targetCompact)))
+            guard matchesSequence else { continue }
+
+            // Metadata exemptions apply only to token/apiKey/secret/clientSecret,
+            // never to password/passwd/authorization/cookie/privateKey/bearer.
+            if Self.exemptibleSecretCompacts.contains(targetCompact) && isMetaKey(first, last) {
+                continue
+            }
+            if words.contains("session")
+                && words.allSatisfy({ $0 == "session" || Self.sessionNonSecretNeighbors.contains($0) })
+            {
+                continue
+            }
+            return true
         }
-        return words.contains { $0 == "password" || $0 == "passwd" || $0 == "secret" }
+        return false
     }
 
     private func redactJSONObject(_ payload: Any) throws -> Any {
         // Traverse decoded values so JSON escaping cannot hide a home path or
         // cause a replacement to consume part of an escaped quote.
-        func scrub(_ value: Any) -> Any {
+        func scrub(_ value: Any, depth: Int) -> Any {
             if let fields = value as? [String: Any] {
+                if depth >= Self.maxRedactionDepth {
+                    return "[REDACTED_CREDENTIAL]"
+                }
                 var result: [String: Any] = [:]
                 for (key, item) in fields {
                     if Self.blockedContentKeys.contains(normalizeKey(key)) {
                         continue
                     }
-                    result[redact(key)] = isCredentialKey(key) ? "[REDACTED_CREDENTIAL]" : scrub(item)
+                    result[redact(key)] = isCredentialKey(key) ? "[REDACTED_CREDENTIAL]" : scrub(item, depth: depth + 1)
                 }
                 return result
             }
-            if let items = value as? [Any] { return items.map(scrub) }
+            if let items = value as? [Any] {
+                if depth >= Self.maxRedactionDepth {
+                    return "[REDACTED_CREDENTIAL]"
+                }
+                return items.map { scrub($0, depth: depth + 1) }
+            }
             if let text = value as? String { return redact(text) }
             return value
         }
-        if JSONSerialization.isValidJSONObject(payload) { return scrub(payload) }
+        if JSONSerialization.isValidJSONObject(payload) { return scrub(payload, depth: 0) }
         return ["value": redact(String(describing: payload))]
     }
 

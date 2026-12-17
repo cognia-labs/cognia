@@ -6,6 +6,11 @@
         <exclude domain="root" path="app_ACRA-approved" />
         <exclude domain="root" path="app_ACRA-unapproved" />
         <exclude domain="root" path="no_backup/diagnostics" />
+        <!-- WebView IndexedDB depends on Keystore-bound secrets excluded above
+             and routinely exceeds the 25 MB cloud backup quota. -->
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="root" path="app_hws_webview" />
+        <exclude domain="root" path="app_chrome" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="cap_sec.xml" />
@@ -13,5 +18,10 @@
         <exclude domain="root" path="app_ACRA-approved" />
         <exclude domain="root" path="app_ACRA-unapproved" />
         <exclude domain="root" path="no_backup/diagnostics" />
+        <!-- Exclude WebView profiles from device transfer so restored accounts
+             never land without their device-bound cap_sec.xml keys (F24). -->
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="root" path="app_hws_webview" />
+        <exclude domain="root" path="app_chrome" />
     </device-transfer>
 </data-extraction-rules>

@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.util.Log;
 import androidx.core.app.NotificationManagerCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -137,8 +138,9 @@ public class CogniaHuaweiPushPlugin extends Plugin {
                     // Still reject the original registration instead of crashing
                     // the process if the SDK itself failed during initialization.
                 }
+                Log.w("CogniaHuaweiPush", "Huawei push registration failed", error);
                 emitError("Huawei push registration failed (" + error.getClass().getSimpleName() + ").");
-                call.reject("Huawei push registration failed.", "PUSH_REGISTRATION_FAILED");
+                call.reject("Huawei push registration failed.", "PUSH_REGISTRATION_FAILED", error);
             }
         });
     }
@@ -154,7 +156,8 @@ public class CogniaHuaweiPushPlugin extends Plugin {
                 if (!appId.isEmpty()) HmsInstanceId.getInstance(getContext()).deleteToken(appId, "HCM");
                 call.resolve();
             } catch (Exception error) {
-                call.reject("Huawei push token removal failed.", "PUSH_UNREGISTER_FAILED");
+                Log.w("CogniaHuaweiPush", "Huawei push token removal failed", error);
+                call.reject("Huawei push token removal failed.", "PUSH_UNREGISTER_FAILED", error);
             }
         });
     }

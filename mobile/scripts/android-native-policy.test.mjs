@@ -77,3 +77,15 @@ test("app handoff handles activity loss before dispatch",()=>{
  assert.match(source,/activity == null \|\| activity\.isFinishing\(\) \|\| activity\.isDestroyed\(\)/)
  assert.doesNotMatch(source,/getActivity\(\)\.startActivity/)
 })
+
+test("Android system chrome plugin paints DecorView background and is registered", () => {
+  const activity = read("app/src/main/java/com/cognia/mobile/MainActivity.java")
+  const plugin = read("app/src/main/java/com/cognia/mobile/CogniaSystemChromePlugin.java")
+  assert.match(activity, /registerPlugin\(CogniaSystemChromePlugin\.class\)/)
+  assert.match(plugin, /@CapacitorPlugin\(name = "CogniaSystemChrome"\)/)
+  assert.match(plugin, /decorView\.setBackgroundColor\(color\)/)
+  assert.match(plugin, /decorView\.setPadding\(padLeft, padTop, padRight, padBottom\)/)
+  assert.match(plugin, /decorView\.requestApplyInsets\(\)/)
+  assert.match(plugin, /window\.setBackgroundDrawable\(new ColorDrawable\(color\)\)/)
+  assert.doesNotMatch(plugin, /\.isBlank\(/)
+})

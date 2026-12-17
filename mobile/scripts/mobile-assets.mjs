@@ -35,12 +35,18 @@ export const MOBILE_ASSET_EXCLUSIONS = Object.freeze([
 ])
 
 // One scan per text file, even as the per-icon exclusion inventory grows.
+// Relocated repo-root authoring provenance paths (`assets/icons/...`) are not
+// served from `public/` and must not block pruning their replaced runtime paths.
 const RUNTIME_REFERENCE = new RegExp(
   [
-    ...MOBILE_ASSET_EXCLUSIONS.map((rule) =>
-      (rule.startsWith("sw.") ? `/${rule}` : rule).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    ),
-    "icons/cognia-mobile-spots/png/(?:[\"'`]|\\$\\{)",
+    ...MOBILE_ASSET_EXCLUSIONS.map((rule) => {
+      const escaped = (rule.startsWith("sw.") ? `/${rule}` : rule).replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      )
+      return rule.startsWith("icons/") ? `(?<!assets/)${escaped}` : escaped
+    }),
+    "(?<!assets/)icons/cognia-mobile-spots/png/(?:[\"'`]|\\$\\{)",
   ].join("|")
 )
 

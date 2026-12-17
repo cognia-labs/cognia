@@ -75,7 +75,7 @@ include ':capacitor-native-settings'
 project(':capacitor-native-settings').projectDir = new File('../../node_modules/.pnpm/capacitor-native-settings@8.2.0_@capacitor+core@8.6.0/node_modules/capacitor-native-settings/android')
 
 include ':capacitor-secure-storage-plugin'
-project(':capacitor-secure-storage-plugin').projectDir = new File('../../node_modules/.pnpm/capacitor-secure-storage-plugin@0.13.0_patch_hash=107761618a151e09b442053f6e7c72f39a0ab_6e23d6d41a67f1a895d520c66db2de08/node_modules/capacitor-secure-storage-plugin/android')
+project(':capacitor-secure-storage-plugin').projectDir = new File('../../node_modules/.pnpm/capacitor-secure-storage-plugin@0.13.0_patch_hash=dcd4a27beeced601e4d2ba0d191e67bb32cf9_4d2a32bb55d98c290a892fd072863461/node_modules/capacitor-secure-storage-plugin/android')
 
 include ':capacitor-voice-recorder'
 project(':capacitor-voice-recorder').projectDir = new File('../../node_modules/.pnpm/capacitor-voice-recorder@7.0.6_@capacitor+core@8.6.0_@capacitor+filesystem@8.1.5_@capacitor+core@8.6.0_/node_modules/capacitor-voice-recorder/android')

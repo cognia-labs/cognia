@@ -51,6 +51,28 @@ test("device-bound encrypted preferences are excluded from all Android backup mo
   }
 })
 
+test("WebView IndexedDB profiles are excluded from Android cloud backup and device transfer", () => {
+  const rules = readFileSync(
+    new URL("../android/app/src/main/res/xml/backup_rules.xml", import.meta.url),
+    "utf8"
+  )
+  const extraction = readFileSync(
+    new URL("../android/app/src/main/res/xml/data_extraction_rules.xml", import.meta.url),
+    "utf8"
+  )
+  for (const dir of ["app_webview", "app_hws_webview", "app_chrome"]) {
+    const exclusion = new RegExp(`<exclude domain="root" path="${dir}"\\s*\\/>`)
+    assert.match(rules, exclusion, `backup_rules.xml excludes ${dir}`)
+    for (const section of ["cloud-backup", "device-transfer"]) {
+      const contents = extraction.match(
+        new RegExp(`<${section}[^>]*>([\\s\\S]*?)<\\/${section}>`)
+      )?.[1]
+      assert.ok(contents, `${section} rules exist`)
+      assert.match(contents, exclusion, `${section} excludes ${dir}`)
+    }
+  }
+})
+
 test("retries unavailable storage and allows explicit preferences wipe without a working key",()=>{
  const plugin=source("SecureStoragePluginPlugin.java")
  const helper=source("PasswordStorageHelper.java")

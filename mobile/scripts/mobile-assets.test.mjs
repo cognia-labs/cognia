@@ -139,6 +139,11 @@ test("pruning is idempotent and the filtered export passes artifact integrity ve
       "icons/cognia-mobile-spots/icon-manifest.json",
       '{"source":"raw/concept.png"}'
     )
+    await put(
+      directory,
+      "icons/cognia-mobile-spots/expansion-prompts.json",
+      '{"reference":"assets/icons/cognia-mobile-spots/png/templates.png"}'
+    )
     await put(directory, "plugins/__next._tree.txt", "route")
     await put(directory, "sw.js", 'precache("/icons/cognia-mobile-spots/png/templates.png")')
     assert.deepEqual(await pruneMobileAssets(directory), {
@@ -149,7 +154,7 @@ test("pruning is idempotent and the filtered export passes artifact integrity ve
     assert.deepEqual(await pruneMobileAssets(directory), { removedFiles: 0, removedBytes: 0 })
     assert.equal(await readFile(path.join(directory, "plugins/__next._tree.txt"), "utf8"), "route")
     const artifact = await stampArtifact(directory, "inputs")
-    assert.equal(Object.keys(artifact.files).length, 6)
+    assert.equal(Object.keys(artifact.files).length, 7)
     await verifyArtifact(directory, "inputs")
     await assert.rejects(pruneMobileAssets(directory), /stamped/)
   } finally {

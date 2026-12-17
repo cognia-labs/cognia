@@ -6,4 +6,10 @@
     <exclude domain="root" path="app_ACRA-approved" />
     <exclude domain="root" path="app_ACRA-unapproved" />
     <exclude domain="root" path="no_backup/diagnostics" />
+    <!-- WebView IndexedDB holds device-bound vaults (whose Keystore wrapper in
+         cap_sec.xml is excluded above) and large local caches that exceed the
+         25 MB Auto Backup quota. Portable backups use Cognia's own export. -->
+    <exclude domain="root" path="app_webview" />
+    <exclude domain="root" path="app_hws_webview" />
+    <exclude domain="root" path="app_chrome" />
 </full-backup-content>
