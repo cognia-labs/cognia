@@ -14,7 +14,7 @@
 // - **Search.** Retrieval runs on one kernel (`lib/retrieval/search.ts`). A
 //   member hands it the searchable rows of a scope, already authorized; the
 //   kernel scores them by keyword (one BM25 index over every requested
-//   domain), adds the vector leg when an embedding is configured, reranks and
+//   domain), adds the vector search path when an embedding is configured, reranks and
 //   budgets them. A domain too large to hand over whole (the code index) hands
 //   over the candidates its own index finds for the query instead. A domain
 //   whose ranking is its own (memory: recency, source trust, belief, the
@@ -23,7 +23,7 @@
 // - **Turn injection.** A member that joins the turn's automatic retrieval
 //   (the `retrieval` prompt slot) says which scope the turn reads and how its
 //   hits are labelled in the prompt and reported for the UI.
-// - **Tools.** The retrieval module's `retrieval_*` tools (D12) ask each
+// - **Tools.** The retrieval module's `retrieval_*` tools ask each
 //   member which scope a run's tools may search, how a hit is named and cited
 //   in a tool result, and, for a domain whose sources can be read
 //   progressively, for a reader over that scope.
@@ -74,7 +74,7 @@ export interface RetrievalScopeMap {
   twin: { twinId: string }
   /**
    * A session's repository, through its Code Graph index: symbols and
-   * Markdown sections. Searched only when an agent calls a tool (D16).
+   * Markdown sections. Searched only when an agent calls a tool.
    */
   code: {
     /** The session's working directory; the index is its repository's. */
@@ -83,7 +83,7 @@ export interface RetrievalScopeMap {
     sandbox: CodeGraphSearchRequest["sandbox"] | null
   }
   /**
-   * One workflow run's read of long-term memory (D35): personal memories and
+   * One workflow run's read of long-term memory: personal memories and
    * the run workspace's project records, as far as the run may read them.
    * Only a workflow step selects it; the agent's `retrieval_*` tools never
    * search memory, which has its own prompt slot.
@@ -149,10 +149,10 @@ export interface RetrievalDomainRows {
   generationKey: string
   /**
    * The rows are the member's hits, best first, each with its `score`: the
-   * kernel keeps this order instead of scoring them (D33).
+   * kernel keeps this order instead of scoring them.
    */
   ranked?: true
-  /** Why the member's own ranking is worse than its corpus allows (a vector leg timed out). */
+  /** Why the member's own ranking is worse than its corpus allows (a vector search path timed out). */
   reasons?: readonly RetrievalDegradeCode[]
 }
 
@@ -342,7 +342,7 @@ export type RetrievalDomainPort =
   | RetrievalDomainPortBase<"code">
   | RetrievalDomainPortBase<"memory">
 
-// A workflow run's memory read (D35). Only the external selection the
+// A workflow run's memory read. Only the external selection the
 // `retrieval.search` node searches through sets it, so a conversation's
 // `retrieval_*` tools and the External Bridge never reach memory.
 declare module "@/lib/modules/manifest-types" {

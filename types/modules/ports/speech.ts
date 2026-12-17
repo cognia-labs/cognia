@@ -18,7 +18,7 @@ export type SpeechVoice = CharacterVoiceSource | null | undefined
 export interface SpeechReadAloud {
   /** What is playing now, and for which surface and id. */
   getState(): TTSOrchestratorState
-  /** Hear every state change. Returns the unsubscribe function. */
+  /** Subscribe to every state change. Returns the unsubscribe function. */
   subscribe(listener: (state: TTSOrchestratorState) => void): () => void
   /** Stop whatever is playing. */
   stop(): void

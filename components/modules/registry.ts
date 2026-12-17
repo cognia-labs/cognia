@@ -31,7 +31,7 @@ function partition(
   const dormant: UiModuleManifest[] = []
   for (const manifest of ui) {
     const owner = byId.get(manifest.id)
-    // The module gate refuses this (G1), so reaching it means the registry was
+    // The module gate refuses this, so reaching it means the registry was
     // generated from a tree the gate never saw.
     if (!owner)
       throw new Error(

@@ -9,7 +9,7 @@
 /**
  * Who decided. `auto`: the room's `squadHandoff` setting is `auto`. `im`: a
  * person in an IM group answered the confirmation card the connector posted
- * there (ADR-0177 batch 5), as the platform names them.
+ * there (ADR-0177), as the platform names them.
  */
 export type RoomSquadHandoffDecider =
   | { kind: "local" }

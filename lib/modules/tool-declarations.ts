@@ -73,7 +73,7 @@ export function moduleToolNamesWhere(
     .map((tool) => tool.name)
 }
 
-/** The permission classes a declaration puts its tool in (ADR-0224 A7). */
+/** The permission classes a declaration puts its tool in (ADR-0224). */
 export function permissionClassesOf(declaration: ModuleToolDeclaration): PermissionClass[] {
   const classes: PermissionClass[] = []
   if (declaration.effect === "outbound") classes.push("outbound")

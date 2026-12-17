@@ -1,4 +1,4 @@
-// The `docs-provider` capability port (ADR-0134, ADR-0250 §14 M3): a cloud
+// The `docs-provider` capability port (ADR-0134, ADR-0250): a cloud
 // document source the composer, the dock, kept copies and Twin read through.
 // It is a collection port: every vendor that implements it is its own module
 // (Google Docs in `lib/google-docs/`, Lark Docs in `lib/lark-docs/`), and each

@@ -1,4 +1,4 @@
-// The `ocr` capability port (ADR-0024, ADR-0250 §14 M3): reading text out of
+// The `ocr` capability port (ADR-0024, ADR-0250): reading text out of
 // an image or a PDF. The kernel declares it here; the OCR module
 // (`lib/ocr/module.ts`) provides it. Users ask `lib/modules/ports.ts` for
 // `"ocr"` and never import `lib/ocr/`.

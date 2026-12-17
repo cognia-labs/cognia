@@ -14,8 +14,8 @@
 // the implementation, so the dependency points at this file and at the
 // contract's types, and the implementation can be swapped or extracted
 // without touching its users. A manifest module that asks for a port names it
-// in `requires` (`"speech?"` when it copes without one); the module gate checks
-// both ends (G4, G5).
+// in `requires` (`"speech?"` when it works without one); the module gate checks
+// both ends.
 //
 // The implementation loads lazily on first use, once per JavaScript realm. A
 // port no active module provides resolves to `null`, which every user treats
@@ -213,7 +213,7 @@ export function readPortCollection<K extends PortCollectionId>(
     }))
 }
 
-/** Hear every port and collection member that finishes resolving. Returns the unsubscribe function. */
+/** Subscribe to every port and collection member that finishes resolving. Returns the unsubscribe function. */
 export function subscribePorts(listener: () => void): () => void {
   listeners.add(listener)
   return () => {

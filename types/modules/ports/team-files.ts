@@ -1,4 +1,4 @@
-// The `team-files` capability port (ADR-0262 S5, ADR-0250 §14): the team
+// The `team-files` capability port (ADR-0262, ADR-0250 §14): the team
 // files a workspace keeps on the collaboration server, as the surfaces that
 // show and save them. The team files module provides it
 // (`lib/team-files/ports/team-files.ts`).
@@ -6,7 +6,7 @@
 // Files draws the sidebar group and mounts the location through it, the
 // conversation Files panel and live-shared session files offer "Save to team
 // files" through it, and the composer's `+` menu opens its team file picker
-// (S6) through it, so none of them imports the module. With no provider (the
+// through it, so none of them imports the module. With no provider (the
 // module inactive) there is no team location, no save entry and no picker.
 
 import type { ComponentType, ReactNode } from "react"
@@ -26,7 +26,7 @@ export interface TeamFilesLocationProps {
   section: FilesTeamSection
   /** The lens the page shows; the location asks the server for that view. */
   lens: FilesLens
-  /** Active toolbar search query (F10a), passed from `files-library` across the port. */
+  /** Active toolbar search query, passed from `files-library` across the port. */
   search?: string
   /** Scope of server-side search in Team Files (`workspace` or `org`, F10a). */
   searchScope?: "workspace" | "org"
@@ -100,11 +100,11 @@ export interface TeamFilesPort {
   Location: ComponentType<TeamFilesLocationProps>
   /** Pick a workspace and folder, then upload `source` there. */
   SaveDialog: ComponentType<SaveToTeamFilesDialogProps>
-  /** Pick team files for a message (ADR-0262 S6). */
+  /** Pick team files for a message (ADR-0262). */
   PickInputsDialog: ComponentType<PickTeamFileInputsDialogProps>
-  /** Manage direct recipient grants, restricted folders, and access requests (F11b). */
+  /** Manage direct recipient grants, restricted folders, and access requests. */
   ShareAccessDialog?: ComponentType<TeamShareAccessDialogProps>
-  /** Inline restricted-folder banner with Request Access workflow (F11b). */
+  /** Inline restricted-folder banner with Request Access workflow. */
   RestrictedFolderBanner?: ComponentType<TeamRestrictedFolderBannerProps>
   /**
    * Why this device cannot save to team files (a phone reads them only), or

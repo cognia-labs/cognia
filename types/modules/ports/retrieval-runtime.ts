@@ -1,7 +1,7 @@
 // The `retrieval-runtime` capability port (ADR-0115 §12, ADR-0250 §14): how
 // the kernel reaches the retrieval module's shared adapters without importing
 // a module. The send paths (the agent executor, chat rooms, plugin context
-// providers) ask it for the vector leg a turn injects and embed queries
+// providers) ask it for the vector search path a turn injects and embed queries
 // through it. The `retrieval` module provides it.
 
 import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"

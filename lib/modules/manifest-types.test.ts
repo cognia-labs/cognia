@@ -8,6 +8,7 @@ import type {
   ModuleSettingsSection,
   ModuleSlashCommand,
   ModuleStage,
+  ToolSurfaceContext,
   UiModuleManifest,
 } from "./manifest-types"
 
@@ -15,6 +16,11 @@ import type {
 // runtime assertions keep the suite honest about what each case builds.
 
 describe("manifest-types", () => {
+  it("keeps interactive chat explicit for tool discovery", () => {
+    const turn: Pick<ToolSurfaceContext, "host" | "interactiveWindowTurn"> = { host: "desktop" }
+    expect(turn.interactiveWindowTurn).toBeUndefined()
+  })
+
   it("accepts a full host manifest", () => {
     const manifest: HostModuleManifest = {
       id: "pet",

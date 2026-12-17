@@ -1,4 +1,4 @@
-// The `pet-assets-backup` capability port (ADR-0058 D20, ADR-0001; ADR-0250
+// The `pet-assets-backup` capability port (ADR-0058, ADR-0001; ADR-0250
 // §14): the desktop pet's appearance files in a stream backup. The `pet`
 // module provides it; the backup writer and restorer (`lib/data/`, kernel)
 // ask through it because the files' shapes and validators are the pet's. With

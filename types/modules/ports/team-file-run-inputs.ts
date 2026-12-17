@@ -1,4 +1,4 @@
-// The `team-file-run-inputs` capability port (ADR-0262 S6, ADR-0250 §14): the
+// The `team-file-run-inputs` capability port (ADR-0262, ADR-0250 §14): the
 // Host side of a chat turn's team file inputs. The team files module provides
 // it (`lib/team-files/ports/run-inputs.ts`); the chat send path reaches it
 // through `lib/chat/team-file-inputs.ts`, on the Host that runs the turn (the

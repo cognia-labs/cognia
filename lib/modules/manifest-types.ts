@@ -327,6 +327,8 @@ export interface ToolSurfaceConditions {
 /** What a tool family reads to decide what to offer a run. Read-only, no `SendOptions`. */
 export interface ToolSurfaceContext extends CapabilityContributionContext {
   host: ToolSurfaceHost
+  /** Direct local chat has a user-selected window and an identified turn. */
+  interactiveWindowTurn?: boolean
   /** Aborted when the shared surface deadline expires. */
   signal?: AbortSignal
   /**

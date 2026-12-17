@@ -1,4 +1,4 @@
-// The `inbound-jobs` capability port (ADR-0090 Phase 8, ADR-0250 §14): the
+// The `inbound-jobs` capability port (ADR-0090, ADR-0250 §14): the
 // durable jobs an IM message becomes. The connectors provide it
 // (`lib/connectors/ports/inbound-jobs.ts`). Crash recovery finds the job a
 // crashed agent run belongs to and continues it with a recovery anchor, and
