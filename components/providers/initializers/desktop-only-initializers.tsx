@@ -172,7 +172,7 @@ const RouterFusionInitializer = dynamic(
   { ssr: false }
 )
 // Provider keys paired devices sealed on this desktop host fill providers it
-// has no key for, for work moved here from other devices (ADR-0224 A6).
+// has no key for, for work moved here from other devices (ADR-0224).
 const HostProviderKeysInitializer = dynamic(
   () => import("./host-provider-keys-initializer").then((m) => m.HostProviderKeysInitializer),
   { ssr: false }

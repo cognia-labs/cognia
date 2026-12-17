@@ -8,7 +8,7 @@
  *   conversations' page tabs — an agent's new tab, a popup, a page that closed
  *   itself — and lets an agent's first page fill the tab on screen;
  * - `subscribeDockPageLifecycle` closes a conversation's pages when the user
- *   leaves it, or when its run settles if it was still running (D10);
+ *   leaves it, or when its run settles if it was still running;
  * - `configureAgentPageOwnership` tells agent routing which conversation is on
  *   screen, so an External Bridge client's pages appear there;
  * - `primeLocalBrowserRouting` reads whether Chromium is installed before the

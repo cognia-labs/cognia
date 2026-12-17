@@ -27,7 +27,7 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { installCollabRefreshScheduler } from "@/lib/collab/refresh-scheduler"
 import { startCollabRuntime } from "@/lib/headless/runtimes/collab-runtime"
 
-// The boot body lives in `lib/issues/boot.ts` so the headless brain can run the
+// The boot body lives in `lib/issues/boot.ts` so the headless Node backend can run the
 // same code without pulling React and `next/*` into its bundle
 // (lib/headless/runtimes/issue-tracker.ts). Re-exported here because this was
 // the original home and callers/tests still import it from this path.
@@ -77,7 +77,7 @@ export function IssueTrackerInitializer() {
     return startCollabRuntime(unlockedAccountId)
   }, [unlockedAccountId])
 
-  // `MERC-12` in chat and plain text links to the issue (D16). The chat kernel
+  // `MERC-12` in chat and plain text links to the issue. The chat kernel
   // cannot import the tracker, so the tracker registers its syntax with the
   // chat's inline-link seam, following the workspace on screen.
   useEffect(() => {

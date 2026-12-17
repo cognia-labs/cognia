@@ -1,6 +1,6 @@
 "use client"
 
-// ADR-0020 W3 — bridge the Rust `automation:kill-switch` event to two
+// ADR-0020 — bridge the Rust `automation:kill-switch` event to two
 // renderer-side concerns the Rust path can't reach itself:
 //
 //   1. Drop every chat-side per-session computer-use grant

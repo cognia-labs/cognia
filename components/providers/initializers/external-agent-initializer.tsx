@@ -11,7 +11,7 @@ import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 /**
  * Binds external-agent rehydration to the desktop webview lifecycle. The
  * per-agent orchestration lives in `lib/ai/agent/external/session/rehydrate` so the
- * headless brain runs the identical logic (ADR-0059 T-A10); this component only
+ * headless Node backend runs the identical logic (ADR-0059); this component only
  * adds the React StrictMode-safe once-guard and the mount/unmount subscription.
  *
  * It also owns the connection-status projection for the whole session. The

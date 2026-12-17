@@ -16,7 +16,7 @@ type Capture = typeof captureProjectRepository
 /**
  * Every live workspace's primary folder, `""` for one with none. A workspace
  * whose last folder was removed is in the map too, so the change is seen and
- * the repository it no longer has is cleared (F26).
+ * the repository it no longer has is cleared.
  */
 function primaryPaths(projects: readonly Project[]): Map<string, string> {
   const paths = new Map<string, string>()
@@ -28,14 +28,14 @@ function primaryPaths(projects: readonly Project[]): Map<string, string> {
 }
 
 /**
- * Record each workspace's repository from its checkout (ADR-0224 A11), so an
+ * Record each workspace's repository from its checkout (ADR-0224), so an
  * always-on host that lacks the folder can clone it: once after boot for
  * every workspace, then whenever a workspace's primary folder changes.
  * Desktop only, the shell that has the folders and git.
  *
  * A reading lands only while it is still the newest one for its workspace and
  * the workspace's folder is still the one that was read: a slow read of the
- * old folder must not overwrite the repository a newer folder recorded (F26).
+ * old folder must not overwrite the repository a newer folder recorded.
  */
 export function ProjectRepositoryInitializer({
   capture = captureProjectRepository,

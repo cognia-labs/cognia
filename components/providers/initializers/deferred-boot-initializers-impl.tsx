@@ -80,21 +80,21 @@ export function DeferredBootInitializersImpl() {
       <RoutingRuntimeInitializer />
       <RemoteNotificationInitializer />
       {/*
-        Probes paired hosts this desktop is not driving (ADR-0224 A4), so the
+        Probes paired hosts this desktop is not driving (ADR-0224), so the
         device console and the timing authority see an always-on host as
         alive. Order-independent; desktop-gated inside.
       */}
       <RemoteHostLivenessInitializer />
       {/*
         Pushes this device's release channel to its always-on hosts when one
-        is paired and when the channel changes (ADR-0224 A10). Desktop-gated
+        is paired and when the channel changes (ADR-0224). Desktop-gated
         inside.
       */}
       <HostUpdateChannelInitializer />
       {/*
         Lists the providers the driven `/pair` Host holds a sealed key for, so
         the model picker offers them and a turn can name them without a key
-        (ADR-0224 A6). Every shell; reads nothing while no such Host is driven.
+        (ADR-0224). Every shell; reads nothing while no such Host is driven.
       */}
       <RemoteHostKeysInitializer />
       {/*
@@ -109,7 +109,7 @@ export function DeferredBootInitializersImpl() {
       <ManagedDesktopAlertsInitializer />
       {/*
         Records each workspace's repository from its checkout, so an
-        always-on host without the folder can clone it (ADR-0224 A11).
+        always-on host without the folder can clone it (ADR-0224).
         Desktop-gated inside.
       */}
       <ProjectRepositoryInitializer />

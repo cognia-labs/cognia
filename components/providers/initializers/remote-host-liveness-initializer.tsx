@@ -9,7 +9,7 @@ import { acquireExclusiveWebLock } from "@/lib/runtime/exclusive-web-lock"
 export const HOST_LIVENESS_LOCK = "cognia-remote-host-liveness"
 
 /**
- * Keep the paired remote hosts' liveness current (ADR-0224 A4).
+ * Keep the paired remote hosts' liveness current (ADR-0224).
  *
  * Desktop only: `always-on` is the shell that holds paired hosts it is not
  * driving and runs the ADR-0136 timing authority that reads their liveness. A

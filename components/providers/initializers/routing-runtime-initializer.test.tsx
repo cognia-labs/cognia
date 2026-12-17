@@ -1,6 +1,8 @@
 import { render, waitFor } from "@testing-library/react"
 
 const setAdaptersMock = jest.fn()
+const stopWatchingMock = jest.fn()
+const watchProviderMock = jest.fn(() => stopWatchingMock)
 const builtAdapters = { marker: "routing-deps" }
 const certificationStore = { marker: "certification-store" }
 const installDesktopCertificationRuntimeMock = jest.fn(async () => certificationStore)
@@ -21,6 +23,7 @@ jest.mock("@/lib/usage/pricing", () => ({
 }))
 jest.mock("@/lib/ai/routing/runtime-deps", () => ({
   buildRoutingRuntimeAdapters: () => builtAdapters,
+  watchSemanticRoutingProvider: () => watchProviderMock(),
 }))
 jest.mock("@/lib/ai/agent/execution/certification-store", () => ({
   installDesktopCertificationRuntime: () => installDesktopCertificationRuntimeMock(),
@@ -32,6 +35,8 @@ jest.mock("@/lib/db/agent-compatibility", () => ({
 import { RoutingRuntimeInitializer } from "./routing-runtime-initializer"
 
 beforeEach(() => {
+  watchProviderMock.mockClear()
+  stopWatchingMock.mockClear()
   setAdaptersMock.mockClear()
   setPricingResolverMock.mockClear()
   resolveModelPricingUsdMock.mockClear()
@@ -40,6 +45,13 @@ beforeEach(() => {
 })
 
 describe("RoutingRuntimeInitializer", () => {
+  it("stops watching the semantic provider when the runtime unmounts", () => {
+    const { unmount } = render(<RoutingRuntimeInitializer />)
+    expect(watchProviderMock).toHaveBeenCalledTimes(1)
+    unmount()
+    expect(stopWatchingMock).toHaveBeenCalledTimes(1)
+  })
+
   it("installs routing and hydrates the certification projection once", async () => {
     const { container } = render(<RoutingRuntimeInitializer />)
     expect(container).toBeEmptyDOMElement()

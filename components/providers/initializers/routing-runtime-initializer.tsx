@@ -27,11 +27,16 @@ import { useEffect, useRef } from "react"
 
 import { setProviderRoutingRuntimeAdapters } from "@cognia/provider-routing/runtime-adapters"
 import { setModelPricingResolver } from "@cognia/provider-core/providers/model-pricing"
-import { buildRoutingRuntimeAdapters } from "@/lib/ai/routing/runtime-deps"
+import {
+  buildRoutingRuntimeAdapters,
+  watchSemanticRoutingProvider,
+} from "@/lib/ai/routing/runtime-deps"
 import { resolveModelPricingUsd } from "@/lib/usage/pricing"
 
 export function RoutingRuntimeInitializer() {
   const hasInitialized = useRef(false)
+
+  useEffect(() => watchSemanticRoutingProvider(), [])
 
   useEffect(() => {
     if (hasInitialized.current) return

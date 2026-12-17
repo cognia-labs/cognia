@@ -4,7 +4,7 @@ import { useEffect } from "react"
 
 /**
  * Follow which providers the `/pair` Host this app drives holds a sealed key
- * for (ADR-0224 A6), so the model picker lists them and a turn can name them
+ * for (ADR-0224), so the model picker lists them and a turn can name them
  * without a key of its own. Every shell: a phone and a paired browser drive a
  * Host as their only runtime, and a desktop can be switched to one. Reads
  * nothing while no `/pair` Host is driven; the module is loaded lazily.

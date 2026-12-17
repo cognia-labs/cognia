@@ -44,7 +44,7 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
   // prevents an unpaired phone from ever satisfying the flow's pairing gate.
   const onPairRoute = /^\/pair(?:\/|\.html)?$/.test(pathname ?? "")
   // Let Feishu web entries (/lark/workbench, /lark/entry, /lark/shortcut)
-  // capture their SSO session and launch params before any first-run redirect (F02).
+  // capture their SSO session and launch params before any first-run redirect.
   // Entering the normal app afterwards still requires onboarding.
   const onLarkWorkbench = /^\/lark\/(?:workbench|entry|shortcut)(?:\/|\.html)?$/.test(
     pathname ?? ""

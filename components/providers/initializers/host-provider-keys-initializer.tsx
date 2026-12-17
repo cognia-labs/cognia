@@ -4,7 +4,7 @@ import { useEffect } from "react"
 
 /**
  * Load the provider keys paired devices sealed on this desktop host
- * (ADR-0224 A6) into the provider-settings overlay, and follow changes.
+ * (ADR-0224) into the provider-settings overlay, and follow changes.
  *
  * A desktop in always-on mode runs work moved to it from other devices, and
  * a provider key is a `desktop-only` setting that never syncs, so this

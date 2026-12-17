@@ -206,20 +206,35 @@ jest.mock("sonner", () => ({
     error: jest.fn(),
     info: jest.fn(),
     success: jest.fn(),
+    warning: jest.fn(),
   }),
 }))
 
+const shellInfoMock = jest.fn(async () => ({ kind: "unsupported" as const }))
+jest.mock("@/lib/capacitor/device", () => {
+  const actual = jest.requireActual("@/lib/capacitor/device")
+  return {
+    ...actual,
+    getDeviceInfo: () => shellInfoMock(),
+  }
+})
+
 const logInfo = jest.fn()
 const logWarn = jest.fn()
-jest.mock("@cognia/logging", () => ({
-  loggers: {
-    shell: {
-      info: (...args: unknown[]) => logInfo(...args),
-      warn: (...args: unknown[]) => logWarn(...args),
-      error: jest.fn(),
+jest.mock("@cognia/logging", () => {
+  const actual = jest.requireActual("@cognia/logging")
+  return {
+    ...actual,
+    loggers: {
+      ...actual.loggers,
+      shell: {
+        info: (...args: unknown[]) => logInfo(...args),
+        warn: (...args: unknown[]) => logWarn(...args),
+        error: jest.fn(),
+      },
     },
-  },
-}))
+  }
+})
 
 // Wave 1.4–1.7 native wrappers — stubbed so the dynamic import never tries
 // to resolve the real Capacitor proxies (which throw on .then() in jsdom).
@@ -2253,5 +2268,24 @@ describe("<CompanionBootProvider /> — a device that holds no Host capability (
     mount()
     await waitFor(() => expect(stages().sync).toBe("done:synced"))
     expect(installEventDrivenSyncMock).toHaveBeenCalled()
+  })
+
+  it("warns on mobile boot when Android System WebView is older than Chromium 111", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValue(pairedConfig)
+    shellInfoMock.mockResolvedValueOnce({
+      kind: "ok",
+      value: {
+        operatingSystem: "android",
+        webViewVersion: "108.0.5359.128",
+      },
+    } as never)
+    ;(toast.warning as jest.Mock).mockClear()
+    mount()
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1))
+    expect(logWarn).toHaveBeenCalledWith(
+      "companion: outdated Android WebView detected",
+      expect.objectContaining({ webViewVersion: "108.0.5359.128", minMajor: 111 })
+    )
   })
 })

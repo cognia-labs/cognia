@@ -1,7 +1,6 @@
 "use client"
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 
-// Router + Fusion boot wiring (ADR-0188 D38/D39), desktop window only.
+// Router + Fusion boot wiring (ADR-0188), desktop window only.
 //
 //  1. Breaker persistence: a surface that tripped stays on the original path
 //     across restarts, and the user is told when a surface trips. This only
@@ -18,6 +17,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
 // With every switch off nothing is loaded and the fusion database is never
 // opened — every step is behind the zero-import gate.
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { useEffect } from "react"
 import { useTranslations } from "next-intl"
 

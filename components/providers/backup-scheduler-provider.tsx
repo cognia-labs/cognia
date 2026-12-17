@@ -1,6 +1,6 @@
 "use client"
 
-/** React host for the shared scheduled-backup runtime (ADR-0059 T-A6). */
+/** React host for the shared scheduled-backup runtime (ADR-0059). */
 
 import { useEffect } from "react"
 import { useTranslations } from "next-intl"

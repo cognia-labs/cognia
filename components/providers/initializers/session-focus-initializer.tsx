@@ -14,7 +14,7 @@
  *   narrowing every conversation after it.
  * - `artifactDockLayoutStore.dockCollapsed` — one global flag for a dock the
  *   user experiences per task. Each conversation remembers how it left the dock
- *   (`dockTabsStore`, ADR-0214 D9) and gets it back on the way in; one that
+ *   (`dockTabsStore`, ADR-0214) and gets it back on the way in; one that
  *   never set it falls back to `parkIdleArtifactDock`, which folds a dock away
  *   when the incoming conversation has nothing to show in it.
  *

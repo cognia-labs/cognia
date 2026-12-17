@@ -435,6 +435,9 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         eventReady = health.events === "ready"
         if (health.rpc === "unauthenticated") {
           updateRuntimeSnapshot({ connectionState: "offline" })
+          if (!bindingsReady) {
+            notifyWebHostBindingsFailed(new Error("Host authentication is required."))
+          }
           return
         }
         if (!eventReady || health.rpc !== "ready") {

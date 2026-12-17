@@ -2,7 +2,7 @@
 
 // Top-level provider that subscribes to sidecar `usage_headers` events and
 // persists each one into the `subscriptionUsage` Dexie table. Mount once in
-// the app layout — without it, passive usage collection (Phase 4a) doesn't run.
+// the app layout — without it, passive usage collection doesn't run.
 //
 // Tauri-only. No-op on the web because `onClaudeMessage` requires the IPC
 // listener which only exists inside the desktop shell.

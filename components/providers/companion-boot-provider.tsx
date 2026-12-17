@@ -18,6 +18,11 @@ import {
 } from "@/lib/theme/theme-registry"
 import { minimizeApp, subscribeAppStateChange, subscribeBackButton } from "@/lib/capacitor/app"
 import {
+  getDeviceInfo,
+  isAndroidWebViewOutdated,
+  MIN_ANDROID_WEBVIEW_MAJOR,
+} from "@/lib/capacitor/device"
+import {
   getLaunchRoute,
   subscribe as subscribeDeeplink,
   type DeeplinkRoute,
@@ -997,6 +1002,27 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         toast.error(tRef.current("pushUnavailable"))
       })
       if (cancelled) return
+
+      // Warn once per launch when running on an Android System WebView older
+      // than Chromium 111 (the baseline for Tailwind v4 `oklch()` tokens).
+      void getDeviceInfo()
+        .then((outcome) => {
+          if (cancelled || outcome.kind !== "ok") return
+          if (!isAndroidWebViewOutdated(outcome.value) || !outcome.value.webViewVersion) return
+          log.warn("companion: outdated Android WebView detected", {
+            webViewVersion: outcome.value.webViewVersion,
+            minMajor: MIN_ANDROID_WEBVIEW_MAJOR,
+          })
+          toast.warning(
+            tRef.current("webviewOutdated", {
+              version: outcome.value.webViewVersion,
+              minMajor: MIN_ANDROID_WEBVIEW_MAJOR,
+            })
+          )
+        })
+        .catch(() => {
+          // Best-effort diagnostic check; never block boot.
+        })
 
       const dispatchedRaw = new Set<string>()
       // A recreated Android Activity replays the share it was launched with

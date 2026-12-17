@@ -23,7 +23,7 @@ const log = loggers.ui
  * A Rust-side grace timer (`lib.rs` setup) force-shows the window if this never
  * runs, so a renderer crash can't leave an alive-but-invisible process.
  *
- * A login launch in always-on host mode (ADR-0224 A3) stays hidden: Rust
+ * A login launch in always-on host mode (ADR-0224) stays hidden: Rust
  * reports it as `bootHidden` and has already disarmed the grace timer. The
  * user brings the window back from the tray or the Dock. A failed read shows
  * the window, since a hidden app nobody asked for is the worse mistake.

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Main-window half of the Capacity Dock (ADR-0165 Phase 2).
+ * Main-window half of the Capacity Dock (ADR-0165).
  *
  * The dock window owns no Dexie and no app stores, so this initializer is what
  * gives it something to paint: it runs the same `useUsageGlance` feed the tray

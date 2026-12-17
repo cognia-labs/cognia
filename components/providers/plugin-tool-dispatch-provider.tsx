@@ -94,7 +94,7 @@ export function PluginToolDispatchProvider({ children }: { children: React.React
     }
   }, [])
 
-  // P2-E: code-level protocol adapters round-trip through the renderer — the
+  // E: code-level protocol adapters round-trip through the renderer — the
   // plugin's executor runs HERE (never in the sidecar) and streams chunks back.
   useEffect(() => {
     let cancelled = false

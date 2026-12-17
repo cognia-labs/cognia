@@ -1,6 +1,6 @@
 "use client"
 
-// ADR-0020 W1 — fires once on app boot. Runs an initial audit-log prune
+// ADR-0020 — fires once on app boot. Runs an initial audit-log prune
 // (deleting rows older than `automationSettings.audit.retentionDays`)
 // and schedules a daily sweep so the table doesn't grow beyond the
 // operator-configured window. The 5000-row LRU cap inside `recordAuditRow`

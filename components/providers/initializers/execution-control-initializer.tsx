@@ -20,7 +20,7 @@ import { installExecutionControlPlane } from "@/lib/execution/install-execution-
  *
  * Mounted in the core-chat capability chunk because run control is a chat-level
  * concern, not a connector one. The installer is refcounted, so the connector
- * runtime may keep taking its own reference (the headless brain has no React
+ * runtime may keep taking its own reference (the headless Node backend has no React
  * tree and boots the control plane that way) without either owner being able to
  * tear the table out from under the other.
  */

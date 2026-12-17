@@ -41,7 +41,7 @@ export function DesktopMessageSourceProvider({ children }: { children: React.Rea
     install(() =>
       import("@/lib/companion/desktop-write-source").then((m) => m.installDesktopWriteSource())
     )
-    // R-11 (A6): reconcile persisted external-agent config revision leases
+    // Reconcile persisted external-agent config revision leases
     // orphaned by a previous Desktop Host hard exit / crash.
     void Promise.all([
       import("@/lib/ai/agent/external/policy/run-admission"),
