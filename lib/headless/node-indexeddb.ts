@@ -1,11 +1,11 @@
 /**
- * Node IndexedDB shim (ADR-0059 W2 / T-A1).
+ * Node IndexedDB shim (ADR-0059 / T-A1).
  *
  * Canonical home of the fake-indexeddb installer the CLI proved out
  * (`cli/src/db/bootstrap.ts` now delegates here): installs `fake-indexeddb`
  * plus a minimal `window` shim so the desktop `getDb()` (which refuses to run
  * when `window` is undefined) works in Node — the keystone that lets the
- * whole `lib/db/*` Dexie layer run inside the headless brain.
+ * whole `lib/db/*` Dexie layer run inside the headless Node backend.
  *
  * Never imported by browser code paths; `fake-indexeddb` loads lazily so the
  * dependency stays out of every web/mobile bundle.

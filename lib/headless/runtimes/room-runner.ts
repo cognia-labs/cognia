@@ -1,5 +1,5 @@
 /**
- * Team rooms on the headless brain (ADR-0177, batch 1).
+ * Team rooms on the headless Node backend (ADR-0177, batch 1).
  *
  * The brain has no React tree, so before this it could not run a team room
  * at all: a phone paired to a cloud host got `agent_send` for one member and
@@ -17,7 +17,7 @@
  *   what a companion's members panel renders while the round runs on the
  *   host. The whole set is diffed, and a member dropped from the map (turn
  *   over) is published as `idle`, so a client never sticks on `thinking`.
- *   The activity string (`Read · foo.ts`, ADR-0177 batch 2) rides the same
+ *   The activity string (`Read · foo.ts`, ADR-0177) rides the same
  *   frame, so a change of tool with no change of status is published too.
  */
 

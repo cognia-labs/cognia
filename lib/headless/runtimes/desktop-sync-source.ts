@@ -1,5 +1,5 @@
 /**
- * Headless registration of the desktop sync source (ADR-0059 T-A2).
+ * Headless registration of the desktop sync source (ADR-0059).
  *
  * `installDesktopSyncSource` was already bridge-injectable — the brain
  * reuses it VERBATIM with the socket-backed bridge from the runtime

@@ -203,7 +203,7 @@ registerHeadlessRuntime({
 
 // ── A9: agent team runtime (squad bootstrap) ────────────────────────────────
 // Declared by the `squads` module manifest (`lib/squads/module.ts`) since
-// ADR-0250 §14 M2, and registered from it by `./modules.ts`.
+// ADR-0250, and registered from it by `./modules.ts`.
 
 // ── A10: external-agent rehydrate (ACP clients route via the transport seam)
 

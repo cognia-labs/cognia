@@ -1,7 +1,5 @@
-import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
-import { hostStateRunId } from "@/lib/work-submission/host-adapter"
 /**
- * One sandboxed agent process per member conversation (P6e, plan §9b.5).
+ * One sandboxed agent process per member conversation.
  *
  * A turn in a member's agent conversation runs here, in their person brain:
  *
@@ -37,6 +35,8 @@ import { hostStateRunId } from "@/lib/work-submission/host-adapter"
  * text, because the previous process's native session went with its sandbox.
  */
 
+import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
+import { hostStateRunId } from "@/lib/work-submission/host-adapter"
 import type {
   ExternalAgentEvent,
   ExternalAgentImageContent,

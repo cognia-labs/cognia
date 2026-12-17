@@ -1,5 +1,5 @@
 /**
- * Headless runtime bootstrap (ADR-0059 W2 / T-A1).
+ * Headless runtime bootstrap (ADR-0059 / T-A1).
  *
  * Starts every registered runtime applicable to the host, with per-runtime
  * failure isolation (one broken runtime must not take the brain down — it is

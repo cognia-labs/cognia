@@ -1,5 +1,5 @@
 /**
- * Headless registration for the host provider-key overlay (ADR-0224 A6).
+ * Headless registration for the host provider-key overlay (ADR-0224).
  *
  * A brain runs scheduled tasks and Bots with nobody at it, and its settings
  * carry no provider keys (they are `desktop-only` and never sync). A paired

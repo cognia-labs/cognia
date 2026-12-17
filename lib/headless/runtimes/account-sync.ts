@@ -1,5 +1,5 @@
 /**
- * Account sync on the brain (ADR-0215 phase 3a): once the host is enrolled
+ * Account sync on the brain (ADR-0215): once the host is enrolled
  * from its terminal (`cognia-agent account-sync …`), run the data engine on
  * the brain's own database. Inert unless the serve process passed
  * `ctx.accountSync` (account sync on, `cli/src/serve/serve-command.ts`).

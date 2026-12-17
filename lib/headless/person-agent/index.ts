@@ -1,7 +1,5 @@
-import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
-import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 /**
- * Wiring for a member partition's sandboxed agents (P6e).
+ * Wiring for a member partition's sandboxed agents.
  *
  * The person brain installs this once at boot when the Host advertised
  * `COGNIA_PERSON_EXECUTION=sandboxed` (`lib/headless/runtimes/person-agent.ts`).
@@ -9,6 +7,8 @@ import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
  * brain spawns agent processes, and the operator brain never installs it.
  */
 
+import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
+import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import { renderTranscript } from "@/lib/chat/branch-session"
 import { installExternalAgentHost } from "@/lib/ai/agent/external/host/installed-host"
 import { findRuntimeById } from "@/lib/ai/agent/external/config/install-catalog"

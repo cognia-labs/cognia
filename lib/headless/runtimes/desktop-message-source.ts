@@ -1,6 +1,6 @@
 /**
  * Headless registration of the desktop message, write, and orchestration sources
- * (ADR-0059 T-A3).
+ * (ADR-0059).
  *
  * Reuses the same three plain-TS installers as Desktop: message/session RPCs,
  * the generic desktop-write channel, and the External Bridge orchestration
@@ -25,7 +25,7 @@ registerHeadlessRuntime({
       bridge: ctx.bridge,
       ...(ctx.host === "person-brain" ? { partition: true } : {}),
     })
-    // A person brain is data-only (plan §9a): it never proxies orchestration.
+    // A person brain is data-only: it never proxies orchestration.
     const unsubOrchestration =
       ctx.host === "person-brain"
         ? () => undefined

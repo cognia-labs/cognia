@@ -1,5 +1,5 @@
 /**
- * Brain half of Router + Fusion (ADR-0188 D9/D36/D38/D39, B2).
+ * Brain half of Router + Fusion (ADR-0188).
  *
  * The brain answers the gateway's Run API, `cognia/*` and passthrough commands
  * whenever it is the connected brain. Those commands arrive over the companion

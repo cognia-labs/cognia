@@ -1,5 +1,5 @@
 /**
- * Headless registration of the connector runtime (ADR-0059 T-A5).
+ * Headless registration of the connector runtime (ADR-0059).
  *
  * Runs the SAME `installConnectorRuntime` bootstrap the desktop
  * `ConnectorBusProvider` uses, with the two Tauri seams remapped onto the

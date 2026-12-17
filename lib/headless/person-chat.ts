@@ -8,8 +8,8 @@ let hostBootedAt: number | null = null
  *
  * Both flags come from the Host's person-brain supervisor only (it strips them
  * from the operator environment). `COGNIA_PERSON_EXECUTION=sandboxed` is
- * advertised only while the Host's sandbox pool conforms (P6d), and is what
- * lets this partition run the member's agent (P6e).
+ * advertised only while the Host's sandbox pool conforms, and is what
+ * lets this partition run the member's agent.
  */
 export function initializePersonChat(
   host: string,

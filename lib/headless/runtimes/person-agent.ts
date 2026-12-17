@@ -1,5 +1,5 @@
 /**
- * `person-agent` — a member partition's sandboxed agents (P6e, plan §9b.5).
+ * `person-agent` — a member partition's sandboxed agents.
  *
  * Person brains only, and only when the Host advertised
  * `COGNIA_PERSON_EXECUTION=sandboxed` (its sandbox pool conforms). It installs

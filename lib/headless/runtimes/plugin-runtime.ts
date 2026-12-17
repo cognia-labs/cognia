@@ -1,4 +1,4 @@
-/** Headless registration for the live Node PluginManager (ADR-0059 T-A7). */
+/** Headless registration for the live Node PluginManager (ADR-0059). */
 
 import { transport } from "@/lib/tauri"
 import type { HeadlessPluginChange } from "@/lib/headless/types"

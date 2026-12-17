@@ -1,7 +1,7 @@
 /**
- * Headless registration of the A2UI dispatch subscription (ADR-0059 T-A4).
+ * Headless registration of the A2UI dispatch subscription (ADR-0059).
  *
- * The sidecar's `a2ui_dispatch` lines reach the headless brain over
+ * The sidecar's `a2ui_dispatch` lines reach the headless Node backend over
  * `/ws/events`; the injected bridge feeds them into the same
  * `useA2UIStore.processMessage` pipeline the desktop uses, so connector
  * A2UI projections (`lib/connectors/a2ui-bridge`) work server-side.

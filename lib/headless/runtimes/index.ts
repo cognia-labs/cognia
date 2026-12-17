@@ -1,5 +1,5 @@
 /**
- * Headless runtime roster — THE wiring anchor (ADR-0059 W2 / T-A1).
+ * Headless runtime roster — THE wiring anchor (ADR-0059 / T-A1).
  *
  * `cli/src/serve` imports this module once at boot; importing it registers
  * every extracted runtime into the registry. The wiring auditor enforces the
@@ -13,13 +13,13 @@
  *   events, and keeps it installed until reverse teardown completes.
  * - `host-provider-keys` — loads the provider keys paired devices sealed on
  *   this host into the provider-settings overlay, before the scheduler's first
- *   run, and follows `host://secrets-changed` (ADR-0224 A6).
+ *   run, and follows `host://secrets-changed` (ADR-0224).
  * - `desktop-sync-source` — answers `companion://sync-pull-request` from the
- *   brain's Dexie (T-A2).
+ *   brain's Dexie.
  * - `desktop-message-source` — the five message/session RPCs plus the
- *   generic desktop-write command channel (T-A3).
+ *   generic desktop-write command channel.
  * - `a2ui-dispatch` — feeds sidecar `a2ui://dispatch` envelopes into the
- *   A2UI store (T-A4).
+ *   A2UI store.
  * - `scheduler`, `workflow-runtime`,
  *   `workflow-exit-lease-release`,
  *   `automation-policy`, `audit-retention`, `storage-retention`,
@@ -33,21 +33,21 @@
  * - `connector-runtime` — the shared connector bootstrap with the Tauri
  *   command/event seams mapped onto the R12 `connectors_*` RPC arms and
  *   `/ws/events`, including webhook, polling, reverse/forward WS, gateway,
- *   long-connection, and IMAP/SMTP transports (T-A5).
+ *   long-connection, and IMAP/SMTP transports.
  *
  * - `bot-delivery-runner` — drains the Bot delivery queue. The brain is
  *   awake when nobody is at a desktop, and integration ingress only exists
  *   there and here.
  * - `person-agent` — person brains only: a member's sandboxed agent, one
  *   process per conversation, on a Host that advertised conforming sandboxed
- *   execution (P6e). The Host places every process; inert otherwise.
+ *   execution. The Host places every process; inert otherwise.
  * - `account-sync` — runs the account sync engine on the brain's own database
- *   once the host is enrolled from its terminal (ADR-0215 phase 3a); inert
+ *   once the host is enrolled from its terminal (ADR-0215); inert
  *   unless the serve process turned account sync on.
  * - `router-fusion` — Router + Fusion boot recovery and daily retention for the
- *   runs the brain hosts (ADR-0188 B2); inert while every wired surface is off.
+ *   runs the brain hosts (ADR-0188); inert while every wired surface is off.
  * - `backup-scheduler` — the shared encrypted local/WebDAV scheduler with an
- *   injected host filesystem and the server secret-store auto-key (T-A6).
+ *   injected host filesystem and the server secret-store auto-key.
  * - `plugin-runtime` — boots the canonical Node PluginManager and serially
  *   reconciles native install/restore/uninstall events from cognia-server;
  *   installs the shared external-agent config and glance visibility hooks.
@@ -254,7 +254,7 @@ export const PERSON_BRAIN_RUNTIMES = [
   // Opt-in terminal write-back only in person brains; no replay runner, workers,
   // plugins or Host keys. The listener persists into the process's account DB.
   "work-submission-outbox",
-  // P6e: the member's own agent, only on a Host whose sandbox pool conforms;
+  // The member's own agent, only on a Host whose sandbox pool conforms;
   // the Host places every process in gVisor with only the personal workspace.
   "person-agent",
 ] as const

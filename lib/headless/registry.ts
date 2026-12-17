@@ -1,5 +1,5 @@
 /**
- * Headless runtime registry (ADR-0059 W2 / T-A1).
+ * Headless runtime registry (ADR-0059 / T-A1).
  *
  * Module-level registry the extracted runtimes register into (see
  * `lib/headless/runtimes/index.ts`, the single anchor the wiring auditor

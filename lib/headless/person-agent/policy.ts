@@ -1,5 +1,5 @@
 /**
- * Which agent a member's conversation runs as (P6e).
+ * Which agent a member's conversation runs as.
  *
  * The Host answers `person_agent_policy_get` from the org's live agent policy:
  * the agents the org allows, whether its model credentials cover each one, the
@@ -8,7 +8,7 @@
  * stops the next turn, not the next restart.
  *
  * Resolution is `resolvePersonTurn`, the one function the member's devices
- * run on the same facts (ADR-0253 D09), with its refusals as Host codes:
+ * run on the same facts (ADR-0253), with its refusals as Host codes:
  *
  * - an agent the org does not allow: `org_agent_not_allowed`;
  * - execution unavailable on this Host, or no agent and no tool-less chat:
@@ -34,7 +34,7 @@ export interface PersonAllowedAgent {
   providers: string[]
 }
 
-/** The member's own month (P6g). `monthlyTokens: null` means no cap. */
+/** The member's own month. `monthlyTokens: null` means no cap. */
 export interface PersonOwnUsage {
   month: string
   spentTokens: number
@@ -47,7 +47,7 @@ export interface PersonAgentPolicy {
   defaultAgent: string | null
   execution: "sandboxed" | "none"
   /**
-   * P6g: per provider an allowed agent can use, the models the Host's
+   * Per provider an allowed agent can use, the models the Host's
    * deployment serves; then every other provider the org holds a key for, so
    * a member's tool-less chat can start on one.
    */
@@ -62,7 +62,7 @@ export interface PersonAgentPolicy {
    * (ADR-0253 §10); absent when it prices none. Member usage is booked at it.
    */
   modelPricing?: PersonModelPricing
-  /** P6g: null when the Host keeps no usage ledger. */
+  /** Null when the Host keeps no usage ledger. */
   usage: PersonOwnUsage | null
   /**
    * ADR-0253 §7: retry a turn a Host restart interrupted, rather than end it

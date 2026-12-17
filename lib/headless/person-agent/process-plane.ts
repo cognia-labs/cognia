@@ -1,5 +1,5 @@
 /**
- * The external-agent host a person brain installs (P6e, plan §9b.5).
+ * The external-agent host a person brain installs.
  *
  * A member's agent runs in the Host's sandbox pool: gVisor, egress off, only
  * the member's personal workspace mounted at `/workspace`, and the org's model

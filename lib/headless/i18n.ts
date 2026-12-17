@@ -1,5 +1,5 @@
 /**
- * Headless message resolution (ADR-0059 W2 / T-A1).
+ * Headless message resolution (ADR-0059 / T-A1).
  *
  * Extracted runtimes that produce user-facing strings (backup-scheduler
  * toasts, connector error messages) call `resolveMessage(key, params)` from

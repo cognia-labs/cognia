@@ -1,5 +1,5 @@
 /**
- * Headless runtime registry — shared types (ADR-0059 W2 / T-A1).
+ * Headless runtime registry — shared types (ADR-0059 / T-A1).
  *
  * The desktop boots its long-running side-effects (sync sources, schedulers,
  * connector runtime, initializers) through React provider effects. A headless
@@ -98,7 +98,7 @@ export interface HeadlessRuntimeContext {
   /** Collaboration uses the CLI's own Logto session, never the desktop keyring. */
   collab?: import("./runtimes/collab-runtime").HeadlessCollabAdapter
   /**
-   * Account sync for this host (ADR-0215 phase 3a): its own sign-in and the
+   * Account sync for this host (ADR-0215): its own sign-in and the
    * key store the `cognia-agent account-sync` commands write. Absent when the
    * serve process has account sync off (`COGNIA_ACCOUNT_SYNC`); the
    * `account-sync` runtime then does nothing.
