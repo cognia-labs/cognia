@@ -1,6 +1,6 @@
 /**
  * Mint the session-scoped route ticket a gateway-routed execution spec needs
- * (ADR-0090 Phase 2).
+ * (ADR-0090).
  *
  * Everything around this existed already and did nothing: the Rust commands,
  * the `gatewayAgentRouteTickets` flag, `sendSpecFromResolved`'s `gateway`
@@ -181,7 +181,7 @@ export interface ExternalAgentGatewayRouteInput {
 }
 
 /**
- * The headless brain's route (ADR-0090, 2026-10-02): its providers live in the
+ * The headless Node backend's route (ADR-0090, 2026-10-02): its providers live in the
  * server's Provider Profile Store, so `cognia-server` mints the lease from the
  * snapshot its own gateway serves and no credential ever reaches this process.
  */

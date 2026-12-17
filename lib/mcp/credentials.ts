@@ -64,7 +64,7 @@ function createWebMcpCredentialStore(): KeyringStore {
 }
 
 /**
- * Remove every Web-persisted MCP credential belonging to `accountId` (F5).
+ * Remove every Web-persisted MCP credential belonging to `accountId`.
  * No-op on desktop/mobile/headless runtimes that store MCP secrets in OS
  * keyrings instead of the Web device-wrapped IndexedDB store.
  */
@@ -203,7 +203,7 @@ export async function externalizeMcpSecrets(
 ): Promise<McpSecretMigrationResult> {
   const writerStore = store ?? createMcpCredentialStore()
   // When using the default store, verify readback through an independent
-  // instance so a per-instance memory trap (F12) cannot pass verification.
+  // instance so a per-instance memory trap cannot pass verification.
   const verifyStore = store ?? createMcpCredentialStore()
   const config = structuredClone(server.config) as Record<string, unknown>
   const references: string[] = []

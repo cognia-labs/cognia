@@ -19,6 +19,8 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
+import { loggers } from "@cognia/logging"
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import type { Loop, LoopConfig, LoopDefaults, LoopStatus } from "@/types/loop"
 import { isTerminalLoopStatus } from "@/types/loop"
 import {
@@ -232,7 +234,13 @@ class LoopRuntime {
     await updateLoop(loopId, { status: "paused", generationId: crypto.randomUUID() })
     await appendLoopEvent({ loopId, kind: "user_paused", payload: { kind: "user_paused" } })
     if (current.scheduledTaskId) {
-      await (await loadTaskScheduler()).pauseTask(current.scheduledTaskId).catch(() => {})
+      await (await loadTaskScheduler()).pauseTask(current.scheduledTaskId).catch((err: unknown) => {
+        loggers.scheduler.warn("loop: failed to pause backing scheduled task", {
+          loopId,
+          scheduledTaskId: current.scheduledTaskId,
+          error: formatErrorValue(err),
+        })
+      })
     }
     return (await getLoop(loopId)) ?? null
   }
@@ -256,7 +264,17 @@ class LoopRuntime {
     if (current.status !== "paused") return current
     await appendLoopEvent({ loopId, kind: "user_resumed", payload: { kind: "user_resumed" } })
     if (current.scheduledTaskId) {
-      await (await loadTaskScheduler()).resumeTask(current.scheduledTaskId).catch(() => {})
+      await (
+        await loadTaskScheduler()
+      )
+        .resumeTask(current.scheduledTaskId)
+        .catch((err: unknown) => {
+          loggers.scheduler.warn("loop: failed to resume backing scheduled task", {
+            loopId,
+            scheduledTaskId: current.scheduledTaskId,
+            error: formatErrorValue(err),
+          })
+        })
     }
     const updated = (await getLoop(loopId)) ?? null
     if (updated && updated.mode === "self_paced") {
@@ -274,7 +292,17 @@ class LoopRuntime {
     await updateLoop(loopId, { status: "stopped", generationId: crypto.randomUUID() })
     await appendLoopEvent({ loopId, kind: "user_stopped", payload: { kind: "user_stopped" } })
     if (current.scheduledTaskId) {
-      await (await loadTaskScheduler()).deleteTask(current.scheduledTaskId).catch(() => {})
+      await (
+        await loadTaskScheduler()
+      )
+        .deleteTask(current.scheduledTaskId)
+        .catch((err: unknown) => {
+          loggers.scheduler.warn("loop: failed to delete backing scheduled task on stop", {
+            loopId,
+            scheduledTaskId: current.scheduledTaskId,
+            error: formatErrorValue(err),
+          })
+        })
     }
     return (await getLoop(loopId)) ?? null
   }
@@ -316,7 +344,17 @@ class LoopRuntime {
     const current = await getLoop(loopId)
     this.fireAbort(loopId)
     if (current?.scheduledTaskId) {
-      await (await loadTaskScheduler()).deleteTask(current.scheduledTaskId).catch(() => {})
+      await (
+        await loadTaskScheduler()
+      )
+        .deleteTask(current.scheduledTaskId)
+        .catch((err: unknown) => {
+          loggers.scheduler.warn("loop: failed to delete backing scheduled task on delete", {
+            loopId,
+            scheduledTaskId: current.scheduledTaskId,
+            error: formatErrorValue(err),
+          })
+        })
     }
     await deleteLoop(loopId)
   }

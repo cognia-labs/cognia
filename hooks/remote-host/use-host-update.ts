@@ -61,7 +61,7 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * A host's own update state (ADR-0224 A10). Read on mount and on focus, and
+ * A host's own update state (ADR-0224). Read on mount and on focus, and
  * every few seconds while the host is checking, waiting, swapping or proving
  * a new version, including while it is down restarting.
  */

@@ -1,10 +1,10 @@
 /**
- * Host-run Cognia gateway tasks on the headless brain (ADR-0090, 2026-10-02).
+ * Host-run Cognia gateway tasks on the headless Node backend (ADR-0090, 2026-10-02).
  *
  * A desktop Host prepares a gateway task from its renderer: it reads provider
  * settings and the vault, publishes a snapshot and mints a ticket carrying a
  * private provider override (`prepareExternalAgentGatewayRoute`'s local
- * branch). The headless brain has neither — its providers live in the Rust
+ * branch). The headless Node backend has neither — its providers live in the Rust
  * Provider Profile Store, whose credential references resolve only inside
  * `cognia-server` — so it asks the server for the same lease instead:
  * `agent_gateway_host_task_prepare` copies one provider out of the snapshot the

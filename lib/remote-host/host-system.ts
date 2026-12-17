@@ -4,7 +4,7 @@
  * device holds `performance.observe` for).
  *
  * Read over the Host's management channel, never the app's routing, like the
- * rest of a Host's device page (ADR-0224 A6, A10).
+ * rest of a Host's device page (ADR-0224).
  */
 
 import type { SystemDetails } from "@/lib/perf/backend/types"

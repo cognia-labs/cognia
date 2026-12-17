@@ -204,7 +204,7 @@ export function actionCandidates(ctx: GlobalSearchContext): ActionCandidate[] {
     // The desktop pet (ADR-0058). Hidden, not disabled, where it cannot run:
     // only the desktop main window hosts the pet, so a greyed "show desktop
     // pet" row anywhere else would advertise something the client cannot
-    // have. Summoning switches a disabled pet on (D9), so the pet's own
+    // have. Summoning switches a disabled pet on, so the pet's own
     // setting does not gate it.
     ...(ctx.host.petHostAvailable
       ? [

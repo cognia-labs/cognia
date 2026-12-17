@@ -35,14 +35,21 @@ export interface GuideShellProps {
  * window's entrance. Here only the keyed body and the keyed scene swap.
  *
  * ```
- * ┌──────────────────────────────────────────────┐
- * │ ← Cognia                             – □ ×   │  window bar
- * ├────────────────────┬─────────────────────────┤
+ * ┌────────────────────┬─────────────────────────┐
+ * │ ← Cognia           │                 – □ ×   │  floating window bar (overlay)
  * │ narrative panel    │  step body (scrolls)    │
- * │                    ├─────────────────────────┤
+ * │ (mesh bleeds y=0)  ├─────────────────────────┤
  * │                    │  actions (sticky)       │
  * └────────────────────┴─────────────────────────┘
  * ```
+ *
+ * **The window bar floats over the split.** `GuideWindowBar` is transparent
+ * and borderless by design; stacking it as an in-flow row above the split
+ * chopped the narrative panel's top-left radial mesh and vertical hairline off
+ * flat at `y = 40px` right under the macOS traffic lights. Positioning it as an
+ * overlay lets the mesh and divider run continuously to `y = 0`, while both
+ * columns reserve top inset (`2.5rem` + safe area) so content and scrollbars
+ * clear the drag region and window buttons.
  *
  * **It owns a definite height.** Guided routes suppress the desktop chrome, so
  * this element *is* the viewport there: `h-[100dvh]`, `overflow-hidden`, an
@@ -63,18 +70,23 @@ export function GuideShell({
   return (
     <div
       className={cn(
-        "flex h-[100dvh] min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-background text-foreground safe-area-pt",
+        "relative flex h-[100dvh] min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-background text-foreground",
         GUIDE_SHELL_ENTER
       )}
       data-testid={`${testIdPrefix}-shell`}
       {...dataAttributes}
     >
-      {windowBar}
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 safe-area-pt [&>*]:pointer-events-auto"
+        data-testid={`${testIdPrefix}-window-bar-layer`}
+      >
+        {windowBar}
+      </div>
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {panel}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col md:pt-[calc(env(safe-area-inset-top,0px)+2.5rem)]">
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <div
               key={bodyKey}

@@ -1,6 +1,6 @@
 /**
  * Materialization worker — turns accepted inbound drafts into live objects
- * (ADR-0008 Phase 4).
+ * (ADR-0008).
  *
  * Drains the `inboundMaterializations` outbox that `acceptInboundDraft` fills.
  * One draft kind → one target:

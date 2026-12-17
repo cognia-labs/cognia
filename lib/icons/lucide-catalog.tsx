@@ -57,9 +57,22 @@ interface CatalogEntry {
   iconNode: IconNode
 }
 
+// The dev catalog loader keeps the SVG nodes serialized until first use.
+type IndexedCatalog = {
+  entries: Record<string, [className: string, ...nodes: number[]]>
+  nodes: string[]
+}
+
 // JSON inference loses the generated SVG node tuples; catalog parity tests validate them.
-const entries = (catalog as unknown as { entries: Record<string, CatalogEntry> }).entries
+const source = catalog as unknown as { entries: Record<string, CatalogEntry> } | IndexedCatalog
 const componentCache = new Map<string, LucideIcon>()
+
+export function readLucideEntry(name: string): CatalogEntry | undefined {
+  if (!Object.hasOwn(source.entries, name)) return undefined
+  if (!("nodes" in source)) return source.entries[name]
+  const [className, ...ids] = source.entries[name]
+  return { className, iconNode: ids.map((id) => JSON.parse(source.nodes[id])) }
+}
 
 function hasAccessibilityProp(props: Record<string, unknown>): boolean {
   return Object.keys(props).some(
@@ -115,10 +128,10 @@ function createCatalogIcon(name: string, entry: CatalogEntry): LucideIcon {
 }
 
 export function getLucideIcon(name: string): LucideIcon | null {
-  const entry = entries[name]
-  if (!entry) return null
   const cached = componentCache.get(name)
   if (cached) return cached
+  const entry = readLucideEntry(name)
+  if (!entry) return null
   const component = createCatalogIcon(name, entry)
   componentCache.set(name, component)
   return component

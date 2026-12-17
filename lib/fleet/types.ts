@@ -242,7 +242,7 @@ export interface AgentRuntimeCapabilities {
   lastContactAt: number
   /**
    * The instance reached its command channel within the last minute. Only a
-   * live record proves the island's controls work now (F35).
+   * live record proves the island's controls work now.
    */
   live: boolean
 }

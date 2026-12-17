@@ -1,3 +1,10 @@
+/**
+ * Governance ledger producer for memory conflict resolution.
+ *
+ * Records hashed memory evidence, conflict sets, human resolution decisions,
+ * superseding lineage edges, and provenance without persisting raw memory text.
+ */
+
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
 import { redactText } from "@cognia/redact"
 import type { Memory } from "@/types/memory/memory"
@@ -18,6 +25,7 @@ type MemoryConflictSide = Pick<
   "id" | "text" | "version" | "createdAt" | "updatedAt" | "projectId" | "provenance"
 >
 
+/** Input payload for recording a human memory-conflict resolution in the governance ledger. */
 export interface MemoryConflictGovernanceInput {
   commandId: string
   keep: MemoryConflictSide
@@ -48,6 +56,7 @@ function authority(memory: MemoryConflictSide): GovernanceAssertion["authorityCl
   return "local-derived"
 }
 
+/** Record a resolved memory conflict, its evidence digests, lineage edges, and provenance. Returns the decision ID. */
 export async function recordMemoryConflictGovernance(
   input: MemoryConflictGovernanceInput
 ): Promise<string> {

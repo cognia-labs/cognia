@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Integrations management hub for connecting external service accounts,
+ * configuring webhook subscriptions and GitHub App installations, reviewing
+ * queued action jobs, and inspecting ingress dead-letter events.
+ */
+
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { NativeSelect } from "@/components/ui/native-select"
 import { FormEvent, useEffect, useMemo, useState, useSyncExternalStore } from "react"

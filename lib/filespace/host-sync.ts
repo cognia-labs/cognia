@@ -18,7 +18,7 @@
  *   and once a minute for every conversation with a grant.
  *
  * The same code runs in the desktop WebView (against this machine's host) and
- * in the headless brain (against its own server). In both cases the host
+ * in the headless Node backend (against its own server). In both cases the host
  * asking is the one the files live on, so a FileSpace is resolved here as
  * this host sees it.
  */

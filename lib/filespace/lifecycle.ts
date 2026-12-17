@@ -13,7 +13,7 @@
  * subscription:
  *
  * - `deleteSessionsWithTeardown` (local deletes, the Host applying a paired
- *   client's delete, emptying the archive, the headless brain);
+ *   client's delete, emptying the archive, the headless Node backend);
  * - `setSessionsArchived` for the conversations it writes locally (archive,
  *   restore, auto-archive);
  * - the Host-state service after it commits a paired client's archive.

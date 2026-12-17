@@ -1,32 +1,22 @@
 /**
- * The cloud identity of one LocalProfile, as one value the UI can switch on.
+ * Discriminated union representing the cloud sign-in state of a `LocalProfile`.
  *
- * # Why a union and not a nullable session
+ * Models each authentication state explicitly (rather than a nullable session)
+ * so expired tokens, missing local profile bindings, and offline conditions are
+ * never mistaken for an active login:
  *
- * "Is there a session" was the only question the old shape could answer, and
- * it answered it wrongly: an expired token came back as a session, so the
- * Account surface, the pairing flow and the collaboration refresh all treated
- * a dead login as a live one until something downstream returned 401. The
- * states below are the states a person is actually in, and each carries only
- * what that state can honestly show.
+ * - `signed-out`: no user is signed into this local profile.
+ * - `active`: valid token AND verified local profile binding (the only state
+ *   permitted to act as this cloud user).
+ * - `reauth-required`: sign-in must be renewed — either issuer-side (`expired`,
+ *   `revoked`) or local (`binding-missing` / `binding-mismatch`, e.g. after a
+ *   crash between token write and profile binding).
+ * - `offline`: identity issuer could not be reached; tokens are retained for
+ *   later refresh and local data remains usable, while cloud operations pause.
+ * - `error`: issuer returned an unexpected error payload, preserved for display.
  *
- * - `signed-out`: nobody has signed into this profile.
- * - `active`: a usable token AND a profile binding. The only state in which
- *   anything may act as this person.
- * - `reauth-required`: the login is over, and the reason says why. `expired`
- *   and `revoked` come from the issuer. `binding-missing` is local: the token
- *   is fine but the profile was never bound to the person it names (a crash
- *   between the two writes, or a registry wipe), so acting on it would be
- *   acting as an unbound identity.
- * - `offline`: the issuer could not be reached. The person is still who they
- *   were, the tokens are kept for a later refresh, and nothing that needs the
- *   cloud should run. Local data stays fully usable.
- * - `error`: the issuer answered, but not usefully. Named so an operator can
- *   read the reason instead of a generic failure.
- *
- * The person-level summary comes from the token's claims plus the binding, and
- * proves nothing: `lib/identity/logto-claims.ts` is unverified extraction, and
- * the collaboration server re-decides everything on its own tables.
+ * Note: `AccountIdentitySummary` is extracted from unverified token claims for
+ * UI display only; authorization is always re-verified server-side.
  */
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
@@ -63,9 +53,11 @@ export interface AccountIdentitySummary {
   orgRole?: OrgRole
 }
 
+/** Reason a cloud session requires interactive re-authentication. */
 export type CloudSessionReauthReason =
   "expired" | "revoked" | "binding-missing" | "binding-mismatch"
 
+/** Discriminated authentication state consumed by account, pairing, and collaboration UIs. */
 export type CloudSessionState =
   | { status: "signed-out" }
   | { status: "active"; session: LogtoSession; identity: AccountIdentitySummary }

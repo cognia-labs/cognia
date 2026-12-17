@@ -1,9 +1,3 @@
-import {
-  admitPersonalCredential,
-  LOCAL_PERSON,
-  PersonalCredentialRefusedError,
-  type PersonalCredentialContext,
-} from "@/lib/execution/personal-credential"
 /**
  * Repository webhooks for GitHub personal-access-token accounts.
  *
@@ -23,6 +17,12 @@ import {
  * the gate would (correctly, for plugin traffic) refuse as a secret.
  */
 
+import {
+  admitPersonalCredential,
+  LOCAL_PERSON,
+  PersonalCredentialRefusedError,
+  type PersonalCredentialContext,
+} from "@/lib/execution/personal-credential"
 import type { IntegrationAccount } from "@/types/plugin/plugin-integration"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { updateIntegrationAccount } from "@/lib/db/integrations"

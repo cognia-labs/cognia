@@ -43,7 +43,7 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * An always-on host's headless runtimes (ADR-0059 W2). Read on mount, on
+ * An always-on host's headless runtimes (ADR-0059). Read on mount, on
  * focus and when asked, and every few seconds while one is restarting.
  */
 export function useHostRuntimes(

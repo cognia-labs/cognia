@@ -7,8 +7,15 @@
 import { useCallback, useSyncExternalStore } from "react"
 import { readTopic, subscribeTopic, type TopicId, type TopicMap } from "@/lib/runtime/topics"
 
-export function useTopic<K extends TopicId>(id: K): TopicMap[K] | undefined {
+const NOOP_SUBSCRIBE = () => () => {}
+const READ_NONE = () => undefined
+
+export function useTopic<K extends TopicId>(id: K, enabled = true): TopicMap[K] | undefined {
   const subscribe = useCallback((onChange: () => void) => subscribeTopic(id, onChange), [id])
   const read = useCallback(() => readTopic(id), [id])
-  return useSyncExternalStore(subscribe, read, read)
+  return useSyncExternalStore(
+    enabled ? subscribe : NOOP_SUBSCRIBE,
+    enabled ? read : READ_NONE,
+    enabled ? read : READ_NONE
+  )
 }

@@ -4,13 +4,17 @@
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { IslandQuestionActions } from "./island-question-actions"
+import { IslandReply } from "./island-reply"
 import { FLEET_PERMISSION_WAIT_MS, type PendingQuestion } from "@/lib/fleet/types"
+import { islandSetReplyPending } from "@/lib/tauri/fleet"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
+jest.mock("@/lib/tauri/fleet", () => ({ islandSetReplyPending: jest.fn() }))
 
+const pendingMock = jest.mocked(islandSetReplyPending)
 const respondMock = jest.fn<Promise<boolean>, [string, number[][]]>()
 const rejectMock = jest.fn<Promise<boolean>, [string]>()
 
@@ -37,6 +41,7 @@ function props(requestedAt = Date.now()) {
 }
 
 beforeEach(() => {
+  pendingMock.mockReset().mockResolvedValue(true)
   respondMock.mockReset()
   respondMock.mockResolvedValue(true)
   rejectMock.mockReset()
@@ -44,6 +49,20 @@ beforeEach(() => {
 })
 
 describe("IslandQuestionActions", () => {
+  it("shares one pending flag with text replies until the last partial selection clears", () => {
+    const reply = render(<IslandReply send={jest.fn()} />)
+    render(<IslandQuestionActions {...props()} questions={[SINGLE, MULTI]} />)
+    expect(pendingMock).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "open" }))
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "draft" } })
+    const option = screen.getByRole("button", { name: "Intro" })
+    fireEvent.click(option)
+    reply.unmount()
+    expect(pendingMock.mock.calls).toEqual([[true]])
+    fireEvent.click(option)
+    expect(pendingMock.mock.calls).toEqual([[true], [false]])
+  })
+
   it("renders each question with header, options, countdown and submit", () => {
     render(<IslandQuestionActions {...props()} questions={[SINGLE, MULTI]} />)
     expect(screen.getByText("Which auth method?")).toBeInTheDocument()
@@ -62,6 +81,7 @@ describe("IslandQuestionActions", () => {
     fireEvent.click(screen.getByTestId("question-reject"))
     await waitFor(() => expect(rejectMock).toHaveBeenCalledWith("q-1"))
     expect(await screen.findByTestId("question-rejected")).toBeInTheDocument()
+    await waitFor(() => expect(pendingMock.mock.calls).toEqual([[true], [false]]))
   })
 
   it("keeps submit disabled until every question is answered", () => {
@@ -87,6 +107,7 @@ describe("IslandQuestionActions", () => {
     fireEvent.click(screen.getByTestId("question-submit"))
     await waitFor(() => expect(respondMock).toHaveBeenCalledWith("q-1", [[1]]))
     expect(screen.getByTestId("question-submitted")).toBeInTheDocument()
+    await waitFor(() => expect(pendingMock.mock.calls).toEqual([[true], [false]]))
   })
 
   it("multi-select accumulates and toggles off selections", async () => {
@@ -105,6 +126,8 @@ describe("IslandQuestionActions", () => {
     fireEvent.click(screen.getByTestId("question-submit"))
     await waitFor(() => expect(respondMock).toHaveBeenCalled())
     expect(screen.queryByTestId("question-submitted")).toBeNull()
+    await waitFor(() => expect(screen.getByTestId("question-submit")).toBeEnabled())
+    expect(pendingMock.mock.calls).toEqual([[true]])
   })
 
   it("shows the expired state past the answer window and disables options", () => {
@@ -117,10 +140,13 @@ describe("IslandQuestionActions", () => {
         />
       )
       expect(screen.getByTestId("question-countdown")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "OAuth" }))
+      expect(pendingMock.mock.calls).toEqual([[true]])
       act(() => {
         jest.advanceTimersByTime(3000)
       })
       expect(screen.getByTestId("question-expired")).toBeInTheDocument()
+      expect(pendingMock.mock.calls).toEqual([[true], [false]])
       expect(screen.getByTestId("question-option-0-0")).toBeDisabled()
       expect(screen.queryByTestId("question-submit")).toBeNull()
     } finally {

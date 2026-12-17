@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * `<PullToRefresh />` (Wave 2.3).
+ * `<PullToRefresh />`.
  *
  * Wraps a scrollable list and triggers `onRefresh()` when the user pulls
  * the top of the content downward by more than `triggerPx`. While the

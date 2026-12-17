@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Reactive network-status hook (Wave 3.5).
+ * Reactive network-status hook.
  *
  * Wraps `lib/capacitor/network.subscribe` so React components can render
  * the offline banner / queue indicator without re-implementing the

@@ -1,3 +1,10 @@
+/**
+ * Governance ledger producer for inbound connector routing decisions.
+ *
+ * Records policy evaluation digests, routing outcomes, and lineage edges
+ * without copying inbound message payloads or sender data.
+ */
+
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
 import { sha256Hex } from "@/lib/data/crypto"
 import type { PolicyEvalResult } from "@/lib/connectors/policy-eval"
@@ -11,6 +18,7 @@ import {
   recordProvenanceEnvelope,
 } from "@/lib/db/governance-ledger"
 
+/** Policy evaluation and routing metadata recorded for an inbound connector message. */
 export interface ConnectorRouteGovernanceInput {
   adapterId: string
   messageId: string

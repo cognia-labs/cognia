@@ -19,7 +19,7 @@ import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
   type ProviderSettingsSnapshotInput,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import type {
   GatewayAliasSnapshot,
   GatewayProviderSnapshot,

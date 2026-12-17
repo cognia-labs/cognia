@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Managed container card for rendering an interactive MCP App inside a chat tool result.
+ *
+ * Loads the app resource, collects user approval for requested CSP origins and
+ * browser permissions, mediates tool/link/download confirmations, and manages quarantined downloads.
+ */
+
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { PersonalCredentialRefusedError } from "@/lib/execution/personal-credential"
 
@@ -30,6 +37,7 @@ import { McpAppFrame } from "./mcp-app-frame"
 const CSP_KEYS = ["connectDomains", "resourceDomains", "frameDomains", "baseUriDomains"] as const
 const PERMISSION_KEYS = ["camera", "microphone", "geolocation", "clipboardWrite"] as const
 
+/** Props for `ManagedMcpAppCard`. */
 export interface ManagedMcpAppCardProps {
   part: ToolUIPart
   namespacedToolName: string
@@ -37,6 +45,7 @@ export interface ManagedMcpAppCardProps {
   blocks?: McpResultBlock[]
 }
 
+/** Load and render a sandboxed MCP App card with origin, permission, tool-call, and download approvals. */
 export function ManagedMcpAppCard({
   part,
   namespacedToolName,

@@ -23,11 +23,11 @@ import type {
 import type {
   ProviderSettingsSnapshot,
   ResolveFeatureProviderArgs,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import {
   isImageEditProvider,
   providerSupportsMaskEdit,
@@ -35,7 +35,6 @@ import {
   IMAGE_EDIT_PROVIDER_IDS,
   type ImageEditProviderId,
 } from "@/lib/ai/media/image-generation-sdk"
-import { getProviderOperationExecutor } from "@/lib/ai/operations"
 import { detectHostSurfaces } from "@/lib/ai/operations/host-surfaces"
 import { useSettingsStore } from "@/stores"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
@@ -333,7 +332,11 @@ export async function runImageEdit(
   }
 
   const execute =
-    deps.execute ?? ((request, options) => getProviderOperationExecutor().execute(request, options))
+    deps.execute ??
+    (async (request, options) => {
+      const { getProviderOperationExecutor } = await import("@/lib/ai/operations")
+      return getProviderOperationExecutor().execute(request, options)
+    })
   const surfaces = deps.surfaces ?? detectHostSurfaces()
 
   const request: ProviderOperationRequest<unknown> = {

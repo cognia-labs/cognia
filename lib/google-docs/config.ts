@@ -1,4 +1,3 @@
-import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 /**
  * Google Workspace document connection — settings + secret storage.
  *
@@ -6,6 +5,7 @@ import type { PersonalCredentialContext } from "@/lib/execution/personal-credent
  * Google lineages; this module consumes metadata without reading credentials.
  */
 
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type { GoogleDocsProviderSettings } from "@cognia/agent-config-types"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { googleState, subscribeGoogleStateChanged } from "@/lib/auth-providers/google/state"

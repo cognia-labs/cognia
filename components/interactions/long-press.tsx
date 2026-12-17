@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * `<LongPress />` (Wave 2.3).
+ * `<LongPress />`.
  *
  * Wraps a child node in a span that owns pointer handlers. Fires
  * `onLongPress` after the user holds a pointer for `delayMs` (default

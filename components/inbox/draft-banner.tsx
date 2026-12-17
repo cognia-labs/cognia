@@ -24,7 +24,7 @@ export interface DraftNoticeProps {
 
 export function DraftNotice({ draft, conversationKey }: DraftNoticeProps) {
   const t = useTranslations("inbox.draftBanner")
-  // F13: bind the review sheet's open state to the exact draft id the operator
+  // Bind the review sheet's open state to the exact draft id the operator
   // opened. If `firstDraft` in `InboxNoticeArea` advances to draft B while A's
   // sheet is open, `open` becomes false so B cannot be approved under A's edits.
   const [reviewingDraftId, setReviewingDraftId] = useState<string | null>(null)

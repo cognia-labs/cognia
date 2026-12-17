@@ -1,3 +1,11 @@
+/**
+ * Governance ledger producers for Harness Evolution adoptions, rollbacks, and restores.
+ *
+ * Records content-hash evidence, approval decisions, and provenance envelopes
+ * for controlled updates to agent instructions, skills, and tool rules without
+ * persisting the raw harness text.
+ */
+
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
 import { sha256Hex } from "@/lib/data/crypto"
 import {
@@ -7,20 +15,11 @@ import {
   recordProvenanceEnvelope,
 } from "@/lib/db/governance-ledger"
 
-/**
- * Governance records for Harness Evolution adoptions (ADR-0237).
- *
- * An adoption replaces an agent's instructions, skills and tool rules with an
- * evolved version, so it is recorded like any other controlled change: the
- * evidence (the run's selection and the two harness hashes, never their
- * text), the decision (who let it in: a person or the low-risk auto-adopt
- * rule), and the effect. A rollback revokes the decision.
- */
-
+/** Metadata describing an adopted evolved harness change for governance recording. */
 export interface HarnessAdoptionGovernanceInput {
   runId: string
   characterId: string
-  /** The agent row the harness was written to. */
+  /** Agent record ID that received the updated harness. */
   targetCharacterId: string
   scope: string
   baseContentHash: string
@@ -28,7 +27,7 @@ export interface HarnessAdoptionGovernanceInput {
   chosenSnapshotId: string
   risk: string
   approvedBy: "person" | "auto-low-risk"
-  /** The selection's reason, as shown to the person. */
+  /** Selection rationale presented to the user. */
   reason: string
   applyId?: string
   decidedAt: number
@@ -44,6 +43,7 @@ const privacy = {
 
 const ref = (type: string, id: string) => ({ namespace: "cognia", type, id })
 
+/** Build the canonical governance decision ID for a harness adoption run. */
 export function harnessAdoptionDecisionId(runId: string): string {
   return `harness-adoption:${runId}`
 }
@@ -170,10 +170,11 @@ export async function recordHarnessRollbackGovernance(input: {
   })
 }
 
+/** Metadata describing a user-initiated restore of an earlier harness snapshot. */
 export interface HarnessRestoreGovernanceInput {
-  /** The new `restored` snapshot. */
+  /** ID of the newly created restored snapshot. */
   restoredSnapshotId: string
-  /** The version a person chose to bring back. */
+  /** ID of the historical snapshot selected for restoration. */
   sourceSnapshotId: string
   characterId: string
   currentContentHash: string
@@ -183,14 +184,14 @@ export interface HarnessRestoreGovernanceInput {
   decidedAt: number
 }
 
+/** Build the canonical governance decision ID for a harness restore snapshot. */
 export function harnessRestoreDecisionId(restoredSnapshotId: string): string {
   return `harness-restore:${restoredSnapshotId}`
 }
 
 /**
- * Record that a person brought an earlier harness version back. Like an
- * adoption it is a controlled change of the agent, decided by a person, with
- * the two hashes as evidence and never the harness text.
+ * Record a user-initiated restore of an earlier harness snapshot using content
+ * hashes as evidence rather than raw harness text. Returns the decision ID.
  */
 export async function recordHarnessRestoreGovernance(
   input: HarnessRestoreGovernanceInput

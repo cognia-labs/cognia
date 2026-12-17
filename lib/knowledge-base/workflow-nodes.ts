@@ -4,7 +4,7 @@ import { createKnowledgeBaseSource, getKnowledgeBaseSourcesByIds } from "@/lib/d
 import { getDb } from "@/lib/db/schema"
 import { persistKnowledgeBaseChunks } from "@/lib/knowledge-base/ingest/persist"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
+import type { prepareChunks } from "@/lib/retrieval/ingest/chunk"
 import { buildRetrievalIngestDeps, ingestStoreOf } from "@/lib/retrieval/ingest/deps"
 import { EmbeddingPiiLeakError, embedGatedChunks } from "@/lib/retrieval/ingest/embed"
 import { generationProfileFingerprint } from "@/lib/retrieval/fingerprint"
@@ -286,6 +286,7 @@ export async function runKnowledgeChunk(ctx: StepExecutionContext): Promise<Step
     artifactId,
     expectedStage: "transformed",
   })
+  const { prepareChunks } = await import("@/lib/retrieval/ingest/chunk")
   const prepared = prepareChunks({
     redactedText: transformed.redactedText,
     originalText: transformed.originalText,

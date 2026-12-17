@@ -43,7 +43,7 @@ export interface CountMobileUnreadOptions {
   /**
    * Active workspace id on `/inbox`. Matches `filterConversationSessions`:
    * workspace-less sessions remain visible, while sessions pinned to a
-   * different workspace are excluded from the Inbox dot (F09).
+   * different workspace are excluded from the Inbox dot.
    */
   activeProjectId?: string | null
 }

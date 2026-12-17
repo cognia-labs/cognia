@@ -1,6 +1,6 @@
 /**
  * The providers the paired Host this app drives holds a sealed key for
- * (ADR-0224 A6), by id only.
+ * (ADR-0224), by id only.
  *
  * A phone keeps its provider keys to itself, and an owner device can seal a
  * key on its Host instead. A turn the phone sends to that Host can then name

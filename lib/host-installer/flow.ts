@@ -1,5 +1,5 @@
 /**
- * The installer UI's pure model (ADR-0235 P5): which stages a plan runs, how
+ * The installer UI's pure model (ADR-0235): which stages a plan runs, how
  * stage events move them, and how each failure reads and what it lets the
  * user do next.
  *
@@ -92,7 +92,7 @@ export function nextStepFor(failure: InstallerFailure): NextStep {
  * step that failed, so it is offered only when there is one to repeat: a fault
  * while reading the machine (connecting or inspecting) has none, and running
  * the inspection again over the same connection is what just failed, so the
- * way forward is a new connection (F21).
+ * way forward is a new connection.
  */
 export function nextStepAfter(failure: InstallerFailure, hasStepToRepeat: boolean): NextStep {
   const next = nextStepFor(failure)

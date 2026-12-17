@@ -48,10 +48,24 @@ describe("GuideNarrativePanel", () => {
     expect(screen.getByTestId("flow-scene-slot")).not.toBe(firstScene)
   })
 
-  it("caps its height below `md` as a band, dropping the supporting line first", () => {
+  it("caps its height below `md` as a band and clears the floating window bar", () => {
     renderPanel()
     const panel = screen.getByTestId("flow-narrative-panel")
-    expect(panel).toHaveClass("h-[30vh]", "overflow-hidden", "md:w-[26rem]", "md:border-r")
+    expect(panel).toHaveClass(
+      "pt-[calc(env(safe-area-inset-top,0px)+2.5rem)]",
+      "h-[calc(30vh+2.5rem+env(safe-area-inset-top,0px))]",
+      "max-h-[calc(15rem+2.5rem+env(safe-area-inset-top,0px))]",
+      "min-h-[calc(9.5rem+2.5rem+env(safe-area-inset-top,0px))]",
+      "overflow-hidden",
+      "md:min-h-0",
+      "md:w-[26rem]",
+      "md:border-r"
+    )
+    // Scroll lives inside the padded content wrapper rather than `<aside>`, so
+    // the full-bleed mesh stays pinned and scrolled content clears the top bar.
+    expect(panel).not.toHaveClass("md:overflow-y-auto")
+    const scrollWrap = screen.getByTestId("flow-scene-slot").parentElement!.parentElement!
+    expect(scrollWrap).toHaveClass("md:overflow-y-auto")
     expect(screen.getByTestId("flow-narrative-body")).toHaveClass("hidden", "sm:block")
   })
 

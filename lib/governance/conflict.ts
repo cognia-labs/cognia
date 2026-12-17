@@ -1,3 +1,10 @@
+/**
+ * Governance assertion classification and conflict-set construction.
+ *
+ * Compares normalized assertions by subject, predicate, scope, value digest,
+ * and valid time to distinguish duplicates, revisions, and true conflicts.
+ */
+
 import {
   GOVERNANCE_CONTRACT_VERSION,
   type ConflictAuthorityClassV1,
@@ -7,6 +14,7 @@ import {
   type ResourceRefV1,
 } from "@cognia/agent-config-types/governance"
 
+/** Normalized claim about a governed resource subject and predicate. */
 export interface GovernanceAssertion {
   assertionRef: ResourceRefV1
   subjectRef: ResourceRefV1
@@ -19,6 +27,7 @@ export interface GovernanceAssertion {
   authorityClass: ConflictAuthorityClassV1
 }
 
+/** Pairwise classification between two governance assertions. */
 export type AssertionRelationship = "duplicate" | "revision" | "conflict" | "unrelated"
 
 function sameRef(left: ResourceRefV1, right: ResourceRefV1): boolean {
@@ -47,8 +56,8 @@ function timesOverlap(
 
 /**
  * Classify two normalized assertions before any semantic merge occurs.
- * Identity, predicate, scope and valid time are load-bearing: two different
- * projects or two successive time intervals are not contradictions.
+ * Identity, predicate, scope, and valid time determine whether differing values
+ * represent a true conflict or non-overlapping revisions.
  */
 export function classifyAssertions(
   left: GovernanceAssertion,
@@ -67,10 +76,12 @@ export function classifyAssertions(
   return "conflict"
 }
 
+/** Suggested automated or manual resolution for a detected conflict pair. */
 export type ConflictResolutionRecommendation =
   | { kind: "supersede-left" | "supersede-right"; reasonCode: string }
   | { kind: "review"; reasonCode: string }
 
+/** Recommend whether one assertion should supersede the other or require human review. */
 export function recommendConflictResolution(
   left: GovernanceAssertion,
   right: GovernanceAssertion,
@@ -88,6 +99,7 @@ export function recommendConflictResolution(
   return { kind: "review", reasonCode: "authority-unresolved" }
 }
 
+/** Build an open ConflictSetV1 record from two contradictory assertions. */
 export function createConflictSet(input: {
   id: string
   left: GovernanceAssertion

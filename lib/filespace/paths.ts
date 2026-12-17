@@ -9,7 +9,7 @@
  * would turn `/workspace/../uploads/x` into a different mount than the one the
  * string started in.
  *
- * The Rust gateway (P2) mirrors these rules; `paths.test.ts` holds the vectors.
+ * The Rust gateway mirrors these rules; `paths.test.ts` holds the vectors.
  */
 
 import { normalizeFsPath, relativePathWithinRoot } from "@/lib/files/permissions"

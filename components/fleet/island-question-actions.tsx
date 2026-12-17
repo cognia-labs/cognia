@@ -19,6 +19,7 @@ import { answerWindow, formatRemaining, truncateLine } from "@/lib/fleet/format"
 import type { PendingQuestion, PendingQuestionRequest } from "@/lib/fleet/types"
 import type { IslandAnswerDeadline } from "@/lib/island/types"
 import { cn } from "@/lib/utils"
+import { useIslandReplyPending } from "./island-reply"
 
 export function IslandQuestionActions({
   request,
@@ -50,6 +51,7 @@ export function IslandQuestionActions({
   const expired = countdown?.expired ?? false
 
   const locked = submitting || submitted || rejected || expired
+  useIslandReplyPending(submitting || (!locked && selections.some((answer) => answer.length > 0)))
 
   // `selections` is keyed to the request (the row remounts on a new
   // requestId) and questions are stable within a request, so `selections[qi]`

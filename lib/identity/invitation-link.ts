@@ -1,5 +1,5 @@
 /**
- * Every shape an organization or workspace invitation travels in (F41).
+ * Every shape an organization or workspace invitation travels in.
  *
  * The invitation dialog mints a web link (`<origin>/invite?token=…`). The
  * phone app cannot claim every deployment's web origin, so the same token also

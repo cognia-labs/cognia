@@ -1,5 +1,5 @@
 /**
- * The in-memory half of the host provider-key overlay (ADR-0224 A6).
+ * The in-memory half of the host provider-key overlay (ADR-0224).
  *
  * A leaf with no imports, because `createProviderSettingsSnapshot` reads it
  * and is imported almost everywhere; how the keys are loaded and kept fresh
@@ -56,7 +56,7 @@ function normalizeEndpointHost(raw: string | undefined): { protocol: string; hos
 
 /**
  * True when a Host-sealed key for built-in `providerId` is permitted to be sent
- * to `baseURL` (F14). Absent/empty `baseURL` uses the vendor default; a custom
+ * to `baseURL`. Absent/empty `baseURL` uses the vendor default; a custom
  * `baseURL` must match the provider's canonical default endpoint host so a
  * sealed vendor key can never be redirected to an arbitrary custom endpoint.
  */
@@ -78,7 +78,7 @@ export function allowsHostSealedProviderEndpoint(providerId: string, baseURL?: s
  * `providers` with the host's sealed keys filled into entries that have no key
  * of their own, and an entry added for a provider the settings do not list.
  * Never attaches a Host-sealed key to an entry with a custom non-canonical
- * `baseURL` (F14). Returns the input unchanged (same object) when there is
+ * `baseURL`. Returns the input unchanged (same object) when there is
  * nothing to add.
  */
 export function overlayHostProviderKeys<T extends { apiKey?: string; baseURL?: string }>(

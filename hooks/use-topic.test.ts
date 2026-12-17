@@ -37,4 +37,29 @@ describe("useTopic", () => {
     act(() => publishTopic("test.hook", { n: 3 }))
     expect(result.current).toBeUndefined()
   })
+
+  it("stays unsubscribed without re-rendering when disabled, and picks up live values when re-enabled", () => {
+    publishTopic("test.hook", { n: 4 })
+    let renders = 0
+    const { result, rerender } = renderHook(
+      ({ enabled }) => {
+        renders += 1
+        return useTopic("test.hook", enabled)
+      },
+      { initialProps: { enabled: false } }
+    )
+    expect(result.current).toBeUndefined()
+    const rendersAfterMount = renders
+    act(() => publishTopic("test.hook", { n: 5 }))
+    expect(renders).toBe(rendersAfterMount)
+    expect(result.current).toBeUndefined()
+
+    rerender({ enabled: true })
+    expect(result.current).toEqual({ n: 5 })
+    act(() => publishTopic("test.hook", { n: 6 }))
+    expect(result.current).toEqual({ n: 6 })
+
+    rerender({ enabled: false })
+    expect(result.current).toBeUndefined()
+  })
 })

@@ -215,7 +215,7 @@ export async function runGitUserAction<T>(
  * active: any shell with a host runtime, which is every profile except a
  * standalone browser. Asked through `hasHostRuntime` rather than
  * `isTauri() || isCapacitor() || hasWebCompanionTarget()`, which answered
- * false on the headless brain, the one process that IS the git backend. This
+ * false on the headless Node backend, the one process that IS the git backend. This
  * is the *seam capability* gate — every command
  * wrapper below short-circuits on it. It is NOT the UI-availability gate:
  * whether the Source Control *panel* is offered is a separate, narrower
@@ -560,7 +560,7 @@ export async function gitWorktreeRemove(
  *
  * The Host that runs the git operation reports both events
  * (`git_worktree_add` / `git_worktree_remove` in
- * `crates/cognia-task-workspace-host/src/host_surface.rs`, ADR-0040 F33), so
+ * `crates/cognia-task-workspace-host/src/host_surface.rs`, ADR-0040), so
  * an operation a paired client asks for reports from the Host it ran on, with
  * the registry's payload: `worktree_path`, `workspace_root`, `branch`, `base`,
  * `owner_type`, `owner_ref`, `source`, and `force` and `reason` on removal.

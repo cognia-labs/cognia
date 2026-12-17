@@ -20,7 +20,30 @@ describe("GuideShell", () => {
   it("owns the viewport with an opaque surface and a definite height", () => {
     renderShell()
     const shell = screen.getByTestId("flow-shell")
-    expect(shell).toHaveClass("h-[100dvh]", "overflow-hidden", "bg-background", "flex-1", "min-h-0")
+    expect(shell).toHaveClass(
+      "relative",
+      "h-[100dvh]",
+      "overflow-hidden",
+      "bg-background",
+      "flex-1",
+      "min-h-0"
+    )
+  })
+
+  it("floats the window bar over the split and clears it in the step column", () => {
+    renderShell()
+    const layer = screen.getByTestId("flow-window-bar-layer")
+    expect(layer).toContainElement(screen.getByTestId("bar"))
+    expect(layer).toHaveClass(
+      "pointer-events-none",
+      "absolute",
+      "inset-x-0",
+      "top-0",
+      "z-10",
+      "safe-area-pt"
+    )
+    const stepColumn = screen.getByTestId("flow-step-body").parentElement!.parentElement!
+    expect(stepColumn).toHaveClass("md:pt-[calc(env(safe-area-inset-top,0px)+2.5rem)]")
   })
 
   it("enters once as a whole, and keeps every edge square", () => {

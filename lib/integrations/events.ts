@@ -287,7 +287,7 @@ async function projectStoredEvent(
     })
     // Keyed on the delivery, the same identity the event row is deduplicated
     // on, so a redelivered or recovered event never starts a second run and
-    // two events in the same second never share one (ADR-0224 A9).
+    // two events in the same second never share one (ADR-0224).
     const occurrenceKey = `${pluginId}:${event.integrationId}:${event.accountId}:${event.deliveryId}`
     await Promise.all(
       matches.map(async (match) => {

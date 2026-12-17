@@ -378,7 +378,7 @@ export function ConversationRoutingControls({
   const t = useTranslations("inbox.controls")
   return (
     <>
-      {/* A6 — per-channel provider/model override (ADR-0009 v41). */}
+      {/* Per-channel provider/model override (ADR-0009 v41). */}
       {desktop && (
         <ControlItem label={t("model")} layout={layout} testId="control-model">
           <ProviderModelSwitcher

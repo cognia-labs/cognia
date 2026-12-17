@@ -1,6 +1,6 @@
 /**
  * Keep `./remote-host-keys` current for the `/pair` Host this app drives
- * (ADR-0224 A6).
+ * (ADR-0224).
  *
  * The Host publishes no event a device can follow when a secret changes
  * (`host://secrets-changed` is service-only), so the list is read again when

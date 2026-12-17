@@ -1,5 +1,5 @@
 /**
- * Provider keys a paired device sealed on this host (ADR-0224 A6).
+ * Provider keys a paired device sealed on this host (ADR-0224).
  *
  * An always-on host runs scheduled tasks and Bots with nobody at it, and a
  * provider key is a `desktop-only` setting that never syncs, so the host's own
@@ -12,7 +12,7 @@
  * Loaded at start and again whenever the host publishes
  * `host://secrets-changed` (a key set, removed, or swept with a revoked
  * device). The keys never reach Dexie, settings, or any other device: the
- * load command is service-internal on a headless brain and a local Tauri
+ * load command is service-internal on a headless Node backend and a local Tauri
  * command on a desktop host.
  */
 
@@ -35,7 +35,7 @@ export {
 
 /** The event the host publishes after any host secret changes. */
 export const HOST_SECRETS_CHANGED_EVENT = "host://secrets-changed"
-/** Tauri renderer event emitted when a paired device lifecycle state changes (F29). */
+/** Tauri renderer event emitted when a paired device lifecycle state changes. */
 export const DEVICE_LIFECYCLE_RENDERER_EVENT = "companion://device-lifecycle"
 /** The host's own command returning the sealed provider keys. */
 export const HOST_PROVIDER_KEYS_LOAD = "host_provider_credentials_load"
@@ -54,7 +54,7 @@ export interface HostProviderKeyDeps {
   log?: (level: "warn" | "error", message: string) => void
   /**
    * Whether the overlay may fill keys for the current runtime target. Absent,
-   * it always may (a headless brain only ever runs its own turns).
+   * it always may (a headless Node backend only ever runs its own turns).
    */
   applies?: () => boolean
 }
@@ -77,7 +77,7 @@ export function defaultHostProviderKeyDeps(): HostProviderKeyDeps | null {
         const { transport } = await import("@/lib/tauri")
         // `security://device-lifecycle` is a control-plane socket-teardown topic
         // not delivered to subscribers; revocation reaches headless subscribers
-        // on `host://secrets-changed` with `{ action: "revoked" }` (F29).
+        // on `host://secrets-changed` with `{ action: "revoked" }`.
         return transport.subscribe<unknown>(HOST_SECRETS_CHANGED_EVENT, (payload) =>
           onChange(isRevocationPayload(payload) ? "revoked" : "changed")
         )
@@ -149,7 +149,7 @@ export function installHostProviderKeys(deps: HostProviderKeyDeps): InstalledHos
       try {
         await loadHostProviderKeys(deps)
       } catch (error) {
-        // On an explicit device revocation (F29), fail closed: clear cached
+        // On an explicit device revocation, fail closed: clear cached
         // keys rather than letting a revoked device's sealed key survive a
         // reload error. Transient errors on routine loads keep the prior set.
         if (reason === "revoked") replaceHostProviderKeys([])

@@ -1,5 +1,5 @@
 /**
- * Inbound LLM Gateway types (ADR-0043 M3).
+ * Inbound LLM Gateway types (ADR-0043).
  *
  * Mirror the Rust serde shapes in `src-tauri/src/gateway/{types,snapshot,api_keys}.rs`
  * (camelCase). The gateway is desktop-only (it needs an HTTP listener, which
@@ -236,7 +236,7 @@ export interface GatewayApiKey {
   name: string
   secret: string
   modelAllowlist: string[]
-  /** Run API scopes (ADR-0188 D8). A newly issued key carries none. */
+  /** Run API scopes (ADR-0188). A newly issued key carries none. */
   scopes: GatewayRunApiScope[]
   expiresAtMs: number | null
   enabled: boolean
@@ -266,7 +266,7 @@ export interface GatewayApiKeyRedacted {
   name: string
   modelAllowlist: string[]
   /**
-   * Run API scopes this key carries (ADR-0188 D8). Empty — which is what every
+   * Run API scopes this key carries (ADR-0188). Empty — which is what every
    * key issued before scopes existed has — means passthrough only: the chat
    * endpoints work exactly as before and `/v1/runs` refuses the key.
    */
@@ -384,7 +384,7 @@ export interface GatewayRoutingPolicySnapshotV2 {
 export type GatewayRotationStrategy = "round-robin" | "random" | "least-used"
 
 /** Wire/auth behavior projected from the Provider Profile Store's
- * TransportProfile (ADR-0090 Phase 2). Absent = legacy protocol defaults. */
+ * TransportProfile (ADR-0090). Absent = legacy protocol defaults. */
 export interface GatewayTransportSnapshot {
   authScheme: "x-api-key" | "bearer" | "custom-header"
   authHeaderName?: string
@@ -495,7 +495,7 @@ export interface GatewayRoutingSnapshot {
   /** Publisher identity; required alongside profileVersion. */
   authority?: "renderer" | "profile-store"
   /**
-   * The Router + Fusion surfaces this host has switched on (ADR-0188 D36).
+   * The Router + Fusion surfaces this host has switched on (ADR-0188).
    * Absent means both off, which is the default and leaves every gateway
    * endpoint exactly as it was.
    */
@@ -533,7 +533,7 @@ export interface GatewayTicketBudget {
   maxRequestsPerMin?: number | null
 }
 
-/** Route-ticket metadata (never the secret) — ADR-0090 Phase 2 §3.4. */
+/** Route-ticket metadata (never the secret) — ADR-0090 §3.4. */
 export interface GatewayRouteTicket {
   ticketId: string
   routePinId: string
@@ -610,7 +610,7 @@ export type GatewayStreamOutcome = "complete" | "error" | "cancelled"
 
 export interface GatewayRequestLogRow extends GatewayAccountScope {
   id: string
-  /** Ingress request id shared with all upstream `GatewayRequestOutcome` attempts (F14). */
+  /** Ingress request id shared with all upstream `GatewayRequestOutcome` attempts. */
   requestId?: string | null
   /** Trusted gateway-derived conversation identity; older rows may omit it. */
   sessionId?: string | null
@@ -632,7 +632,7 @@ export interface GatewayRequestLogRow extends GatewayAccountScope {
   outputTokens: number | null
   error: string | null
   stream: boolean
-  /** Business terminal status for streaming responses, independent of HTTP wire status (F02, F10). */
+  /** Business terminal status for streaming responses, independent of HTTP wire status. */
   streamOutcome?: GatewayStreamOutcome | null
   /** True when latency could not be measured (distinguished from real 0 ms measurements; F02). */
   latencyUnknown?: boolean
@@ -680,11 +680,11 @@ export interface GatewayRequestOutcome extends GatewayAccountScope {
   sessionId?: string | null
   /** The request this outcome answers: the key its usage row is booked under. */
   requestId?: string | null
-  /** Zero-based attempt index within the logical request (F14). */
+  /** Zero-based attempt index within the logical request. */
   attemptIndex?: number | null
-  /** Unique attempt correlation id (`<requestId>:attempt:<index>`) (F14). */
+  /** Unique attempt correlation id (`<requestId>:attempt:<index>`). */
   attemptId?: string | null
-  /** True when the client cancelled the request/download; never penalizes provider health or breaker (F10, F12). */
+  /** True when the client cancelled the request/download; never penalizes provider health or breaker. */
   cancelled?: boolean
   /**
    * The Passthrough Ledger books this request's usage itself (ADR-0188); the

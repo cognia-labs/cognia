@@ -371,7 +371,7 @@ export interface McpSidecarToolResult {
 
 /**
  * Invoke an MCP tool through the sidecar (`mcp-call-tool` feature call).
- * Used on desktop WebViews where direct Node/stdio MCP transports cannot run (A3).
+ * Used on desktop WebViews where direct Node/stdio MCP transports cannot run.
  */
 export async function callMcpToolViaSidecar(
   server: McpServer,

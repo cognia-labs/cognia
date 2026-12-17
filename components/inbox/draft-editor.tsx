@@ -83,7 +83,7 @@ export function DraftEditor({ draft, onClose }: DraftEditorProps) {
             )
           }
           if (seg.type === "a2ui") {
-            // G5: draft preview for A2UI surfaces — show the pre-baked
+            // Draft preview for A2UI surfaces — show the pre-baked
             // `plainTextMirror` so the operator can see what users on
             // text-only channels will receive, plus a badge with the
             // surface id. The full interactive renderer mounts in the

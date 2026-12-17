@@ -4,7 +4,7 @@
  *
  * Separate from `official-deployment.ts` so synchronous callers keep reading
  * static build configuration without network side effects, while sign-in and
- * account-management screens can reflect live server configuration (G7, F19)
+ * account-management screens can reflect live server configuration
  * with graceful fallback when offline or speaking to an older issuer.
  */
 

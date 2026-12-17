@@ -1,6 +1,15 @@
-/** Cross-context mutex for auth storage; async callbacks need more than an in-realm queue. */
+/**
+ * Cross-context named mutex for serializing asynchronous critical sections (such as
+ * auth token refreshes) across browser tabs, workers, and processes.
+ *
+ * Uses the Web Locks API (`navigator.locks`) when available, falls back to an
+ * IndexedDB transaction-backed lock with crash recovery on browsers without Web Locks,
+ * and supports an explicit in-process queue for headless Node runtimes and tests.
+ */
+
 const DEFAULT_WAIT_MS = 5_000
 
+/** Base error thrown when a named lock cannot be acquired or verified. */
 export class NamedLockError extends Error {
   constructor(message: string) {
     super(message)
@@ -8,6 +17,7 @@ export class NamedLockError extends Error {
   }
 }
 
+/** Thrown when `ifAvailable: true` is requested and another caller currently holds the lock. */
 export class NamedLockUnavailable extends NamedLockError {
   constructor() {
     super("The named lock is already held.")
@@ -15,6 +25,7 @@ export class NamedLockUnavailable extends NamedLockError {
   }
 }
 
+/** Configuration controlling lock transport, contention behavior, and wait timeout. */
 export interface NamedLockOptions {
   /** Try once without waiting behind an existing holder. */
   ifAvailable?: true
@@ -35,6 +46,10 @@ export interface NamedLockOptions {
   waitMs?: number
 }
 
+/**
+ * Acquire an exclusive lock identified by `name`, run `task`, and release the lock when done.
+ * The callback receives `assertHeld()` so long-running steps can verify the lock is still valid.
+ */
 export async function withNamedLock<T>(
   name: string,
   task: (assertHeld: () => void) => Promise<T>,

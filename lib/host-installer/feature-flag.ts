@@ -1,6 +1,6 @@
 /**
  * Whether this build offers installing a Cognia Host on a machine
- * (ADR-0235 P5 / D1.5): the "Install a Cognia Host" action on a saved SSH host
+ * (ADR-0235 / D1.5): the "Install a Cognia Host" action on a saved SSH host
  * and the "This machine" controls of a Host installed that way.
  *
  * Enabled by default so desktop builds expose one-click Host installation out

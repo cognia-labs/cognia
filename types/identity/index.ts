@@ -145,7 +145,7 @@ export interface WorkspaceMembership {
   /** The latest roster's answer. Null means an org member with undisclosed role. */
   rosterOrgRole?: OrgRole | null
   /**
-   * When the seat ends (F06), as the server last said; absent for a seat
+   * When the seat ends, as the server last said; absent for a seat
    * without an end. The server removes it once the end has passed.
    */
   expiresAt?: number
@@ -258,7 +258,7 @@ export function externalIdentityId(
 /**
  * Does this Org role clear the bar? Ranked like the capabilities: `owner`
  * clears `admin`. `null` (no membership) never does. The one Org-role check
- * (ADR-0253 D11): an admin manages members, only the owner hands ownership on.
+ * (ADR-0253): an admin manages members, only the owner hands ownership on.
  */
 export function allowsOrgRole(role: OrgRole | null | undefined, required: OrgRole): boolean {
   if (!role) return false

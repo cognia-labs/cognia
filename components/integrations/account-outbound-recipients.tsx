@@ -2,7 +2,7 @@
 
 /**
  * The repositories a GitHub integration account may write to with nobody
- * watching (ADR-0239 phase 2, `integration-account:<id>`).
+ * watching (ADR-0239, `integration-account:<id>`).
  *
  * The list covers every unattended GitHub write through this account,
  * whoever makes it: a workflow step, a plugin, a scheduled run's tool call,

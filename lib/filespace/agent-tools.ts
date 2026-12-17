@@ -1,3 +1,10 @@
+/**
+ * Conversation FileSpace agent tools for listing files and managing shares.
+ *
+ * Exposes `filespace_list`, `filespace_share`, `filespace_revoke_share`, and
+ * WebDAV toggle tools with per-call sharing consent and sensitive-path enforcement.
+ */
+
 import type { ChatSession, SessionRole } from "@cognia/agent-config-types"
 import type { WorkspaceEntry } from "@/lib/files/types"
 import type {

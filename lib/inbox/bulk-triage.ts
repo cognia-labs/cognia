@@ -36,7 +36,7 @@ export type TriageAction =
       snoozeUntil?: number
       expectedStatus?: ConversationStatus
       /**
-       * The operation this status write is (F10). {@link bulkTriage} mints one
+       * The operation this status write is. {@link bulkTriage} mints one
        * per run, so its Undo can tell its own Resolve from a newer one.
        */
       operationId?: string
@@ -242,7 +242,7 @@ export interface BulkTriageOptions {
 }
 
 /**
- * The action with an operation identity (F10): a status write without one gets
+ * The action with an operation identity: a status write without one gets
  * a fresh id, shared by every conversation the run writes, which each row
  * keeps as `statusOperationId` until any other status write replaces it.
  */
@@ -328,7 +328,7 @@ export function labelToggleAction(labelId: string, state: LabelCheckState): Tria
  * keystroke away from reversal. A snooze whose wake-up has passed in the
  * meantime comes back as open rather than as a snooze that already ended.
  *
- * A Resolve's undo is fenced twice (F10): the row must still be `resolved`,
+ * A Resolve's undo is fenced twice: the row must still be `resolved`,
  * and that Resolve must still be its latest status change. A reopen followed
  * by a second Resolve leaves the status equal but the operation different, so
  * the stale undo conflicts instead of restoring the old snooze.

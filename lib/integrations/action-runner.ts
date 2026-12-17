@@ -1,3 +1,10 @@
+/**
+ * Execution engine for plugin and third-party integration actions.
+ *
+ * Enforces outbound personal-egress and PII policies, resolves action
+ * availability and consumer grants, performs authenticated requests, and
+ * manages approval-gated integration jobs.
+ */
 import {
   assertPersonalEgress,
   runPersonalEgressOperation,
@@ -109,7 +116,7 @@ import { pushHeldIntegrationJob, withdrawHeldIntegrationJob } from "./outbound-h
 import { isIntegrationRuntimeOwner } from "./runtime-owner"
 
 /**
- * Who asks for an integration write, as the host knows it (ADR-0239 phase 2).
+ * Who asks for an integration write, as the host knows it (ADR-0239).
  * Host-only: never part of the plugin-facing `ExecuteIntegrationActionInput`,
  * so a plugin cannot claim to be a chat tool call or a workflow step. A Bot
  * binding is resolved by the host itself; anything else is the plugin's own
@@ -130,7 +137,7 @@ export type IntegrationActionCaller =
       localAuthorization?: import("@/lib/execution/acting-authority").LocalPersonRun
     }
 
-/** Who answers a held job: only a person releases it (ADR-0239 phase 2). */
+/** Who answers a held job: only a person releases it (ADR-0239). */
 export interface IntegrationJobAnswer {
   actor?: "person"
   /** A person allowed the recipients for the rest of the request. */
@@ -139,7 +146,7 @@ export interface IntegrationJobAnswer {
 
 const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"])
 
-/** Safe prompt payload for ADR-0246 phase 3b; never includes credentials or request bodies. */
+/** Safe prompt payload for ADR-0246; never includes credentials or request bodies. */
 export class ConsumerGrantRequired extends Error {
   constructor(
     readonly connectionRef: string,
@@ -964,7 +971,7 @@ async function defaultAuthenticatedRequest<T>(
     // Outside a run a connection consumer's live operation grant decides.
     if (connection && credentialContext === undefined) return
     // Only assertBotIntegrationAction produces this Host-private exception.
-    // Explicit operator credentialBindings migrate in ADR-0243 phase 5.
+    // Explicit operator credentialBindings migrate in ADR-0243
     if (
       !personal ||
       (init.verifiedBotAccount?.accountId === account.id &&
@@ -1332,7 +1339,7 @@ async function assertIntegrationJobReplay(
  * Execute an integration action through the broker.
  *
  * A GitHub write is planned by the outbound policy before it is queued
- * (ADR-0239 phase 2, `plan-integration.ts`), for `caller`, else as the Bot
+ * (ADR-0239, `plan-integration.ts`), for `caller`, else as the Bot
  * its binding names, else as the plugin's own code. A write the policy holds
  * is queued `awaiting_approval` with `outbound.held` set, whatever it would
  * otherwise have been (a capability grant's automatic approval, a Bot's
@@ -1909,7 +1916,7 @@ export async function runIntegrationActionJob(
         }
         // A write the job makes on its own (the Issue Loop's pull request):
         // covered when it goes to a repository the job was planned for, else
-        // planned in the job's origin (ADR-0239 phase 2).
+        // planned in the job's origin (ADR-0239).
         const method = (init?.method ?? "GET").toUpperCase()
         if (!READ_METHODS.has(method)) {
           await planAuthenticatedRequest(

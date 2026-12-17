@@ -219,7 +219,7 @@ export function ConversationFilesPanel({ sessionId }: ConversationFilesPanelProp
     ? (paths: FileSpacePath[]) =>
         setLiveRequest((previous) => ({ seq: (previous?.seq ?? 0) + 1, paths }))
     : undefined
-  // "Save to team files" (ADR-0262 S5): the upload's bytes, read when the save runs.
+  // "Save to team files" (ADR-0262): the upload's bytes, read when the save runs.
   const saveHeldBack = teamFiles ? teamFiles.saveHeldBack() : null
   const saveToTeam = teamFiles
     ? (entry: FileSpaceDexieEntry) =>
@@ -572,7 +572,7 @@ function EntryRow({
   /** Absent where the host does not offer live sharing for this row. */
   onShareLive?: () => void
   onCopyLink: () => void
-  /** "Save to team files" (ADR-0262 S5); absent without the team files module. */
+  /** "Save to team files" (ADR-0262); absent without the team files module. */
   saveToTeam?: { onSave?: () => void; heldBack?: string }
 }) {
   const t = useTranslations("filespace")

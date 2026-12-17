@@ -7,7 +7,7 @@
  * that identity. `listAccounts` projects connected Host user connections.
  *
  * Document bodies come straight from `fetchLarkDocAsRawSource`; only the two
- * grid-shaped kinds (电子表格 / 多维表格) needed new readers, and those run on
+ * grid-shaped kinds (Sheets / Bitable) needed new readers, and those run on
  * the shared `withLarkAuthedApi` harness that the doc fetcher itself now uses.
  */
 

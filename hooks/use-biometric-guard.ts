@@ -5,7 +5,7 @@ import { useCallback } from "react"
 import { isAvailable, verify, type VerifyOutcome } from "@/lib/capacitor/biometric"
 
 /**
- * Wrap a sensitive action behind a biometric prompt (Wave 1.9).
+ * Wrap a sensitive action behind a biometric prompt.
  *
  * - On platforms without biometrics enrolled (web, desktop, Android phones
  *   with no fingerprint registered), the gate is a no-op and the action
@@ -20,7 +20,7 @@ import { isAvailable, verify, type VerifyOutcome } from "@/lib/capacitor/biometr
  * ```tsx
  * const guardAndDelete = useBiometricGuard()
  * await guardAndDelete(
- *   { reason: "确认删除配对设备", title: "解除配对" },
+ *   { reason: "Confirm removing paired device", title: "Unpair device" },
  *   async () => deletePairedDevice(deviceId),
  * )
  * ```

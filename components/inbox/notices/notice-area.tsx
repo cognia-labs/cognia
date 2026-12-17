@@ -205,7 +205,7 @@ export function InboxNoticeArea({
       {/* Always mounted, height-animated. Unmounting the rows would tear down
           the Sheet portal the draft notice owns mid-review; `inert` +
           `aria-hidden` + `visibility: hidden` keep collapsed inline controls
-          out of keyboard Tab order and assistive navigation (F15). */}
+          out of keyboard Tab order and assistive navigation. */}
       <motion.div
         ref={listRef}
         initial={false}

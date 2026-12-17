@@ -17,6 +17,7 @@ describe("lucide catalog", () => {
     expect(hasLucideIcon("FileText")).toBe(true)
     expect(hasLucideIcon("NotARealIcon")).toBe(false)
     expect(getLucideIcon("NotARealIcon")).toBeNull()
+    expect(getLucideIcon("constructor")).toBeNull()
   })
 
   it("caches component identities", () => {

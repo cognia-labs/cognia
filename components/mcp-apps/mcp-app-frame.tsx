@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Sandboxed iframe host and `AppBridge` transport for rendering an MCP App document.
+ *
+ * Enforces approved CSP and iframe permissions, forwards tool inputs/results,
+ * and routes tool calls, external links, and file downloads through host callbacks.
+ */
+
 import type {
   AppBridge,
   McpUiResourceCsp,
@@ -27,6 +34,7 @@ interface McpAppServerProvenance {
   resourceUri: string
 }
 
+/** Props for `McpAppFrame`, including approved sandbox policies and host action callbacks. */
 export interface McpAppFrameProps {
   html: string
   csp?: McpUiResourceCsp
@@ -70,6 +78,7 @@ function safeExternalUrl(value: string): URL | undefined {
   }
 }
 
+/** Evaluate sandbox policy and mount a sandboxed iframe session for an MCP App HTML document. */
 export function McpAppFrame(props: McpAppFrameProps) {
   const policy = evaluateMcpAppSandbox(props.csp, props.permissions, props.approvals)
   // A new document needs a fresh iframe and proxy handshake. Parent renders

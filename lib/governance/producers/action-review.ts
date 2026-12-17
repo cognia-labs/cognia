@@ -1,3 +1,10 @@
+/**
+ * Governance ledger producer for action-review approvals and execution effects.
+ *
+ * Records redacted evidence digests, decisions, lineage edges, and provenance
+ * envelopes without persisting raw command or tool inputs.
+ */
+
 import {
   GOVERNANCE_CONTRACT_VERSION,
   type ActorRefV1,
@@ -65,7 +72,7 @@ function privacy() {
   }
 }
 
-/** Project a specialized ActionReviewReceipt into the shared governance ledger. */
+/** Record an ActionReviewReceipt decision, evidence digest, lineage, and provenance in the governance ledger. */
 export async function recordActionReviewGovernance(receipt: ActionReviewReceipt): Promise<void> {
   const safeReason = receipt.decision.reason
     ? redactText(receipt.decision.reason).redacted
@@ -213,6 +220,7 @@ export async function recordActionReviewGovernance(receipt: ActionReviewReceipt)
   })
 }
 
+/** Append the execution outcome event and lineage edge for a previously recorded action review. */
 export async function recordActionReviewEffectGovernance(
   requestId: string,
   effect: ActionReviewEffect

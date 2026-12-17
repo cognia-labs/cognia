@@ -19,7 +19,7 @@
  * configuration, `NEXT_PUBLIC_COGNIA_GITHUB_OAUTH_CLIENT_ID`; Cognia never
  * borrows another product's client id. With it unset,
  * {@link githubDeviceFlowAvailability} answers `no-client-id`, the Devices UI
- * (ADR-0235 P5) must show the option as unavailable in this build, and every
+ * (ADR-0235) must show the option as unavailable in this build, and every
  * call here refuses before any network request. `github-device-flow.test.ts`
  * pins all three.
  *

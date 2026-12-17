@@ -614,7 +614,7 @@ export async function signOutFromLogto(
     return current
   })
   // Immediately invalidate collaboration caches and live views as soon as local
-  // credentials are cleared, before issuer revocation round-trips finish (A01).
+  // credentials are cleared, before issuer revocation round-trips finish.
   notifyAccountScopeChanged()
   let refreshTokenRevocation: LogtoRevocationOutcome | null = null
   let accessTokenRevocation: LogtoRevocationOutcome | null = null

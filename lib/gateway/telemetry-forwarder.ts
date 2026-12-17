@@ -45,7 +45,7 @@ export function gatewayOutcomeToProviderOutcome(o: GatewayRequestOutcome): Provi
 /**
  * Ledger key for one gateway outcome: the request it answers. Two requests in
  * the same millisecond stay two rows, and a redelivered outcome lands on the
- * row it already wrote (F16). An outcome that names no request (none this
+ * row it already wrote. An outcome that names no request (none this
  * Host's gateway sends) falls back to its identity and arrival clock.
  */
 export function gatewayUsageOperationId(o: GatewayRequestOutcome, at: number): string {
@@ -64,18 +64,18 @@ export function gatewayUsageOperationId(o: GatewayRequestOutcome, at: number): s
  * that does not exist.
  *
  * A request the Passthrough Ledger booked is its row, not this one: writing
- * both counted the request twice, at two price tables (F20). A failed request
+ * both counted the request twice, at two price tables. A failed request
  * that still reports tokens (a stream that stalled after the provider started
  * answering) was billed for them, so it is booked like a success.
  *
  * A request an external agent made on a Cognia model is that conversation's
  * spend, and this row is the only record of it (the agent's own turn books no
  * row), so it is filed under the conversation and takes its workspace for
- * per-workspace limits (F02).
+ * per-workspace limits.
  */
 export function forwardGatewayOutcome(o: GatewayRequestOutcome, now: number = Date.now()): void {
   // Client-initiated cancellations still record RPM/TPM usage inside
-  // `recordProviderOutcome` while skipping health metrics and circuit breakers (F10, F12).
+  // `recordProviderOutcome` while skipping health metrics and circuit breakers.
   recordProviderOutcome(gatewayOutcomeToProviderOutcome(o))
   if (o.ledgered) return
   const inputTokens = o.inputTokens ?? 0

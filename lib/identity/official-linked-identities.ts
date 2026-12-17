@@ -1,5 +1,5 @@
 /**
- * Managing backup social sign-in methods on the official Cognia account (G1, G2).
+ * Managing backup social sign-in methods on the official Cognia account.
  *
  * Dedicated client module for `/api/account/identities` and
  * `/api/account/identities/link(/claim)`, kept separate from

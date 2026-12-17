@@ -6,7 +6,7 @@
  * grant, policy, path, sensitive floor) emits
  * `companion://filespace-asset-request` for one bounded slice, and this
  * module answers on the session-media channel with raw bytes. The desktop
- * WebView and the headless brain both install it through
+ * WebView and the headless Node backend both install it through
  * `installDesktopMessageSource`, which owns that channel.
  *
  * Every read is still scoped to the conversation it names: an upload is

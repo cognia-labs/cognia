@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Drive one bootstrap session against a saved SSH profile (ADR-0235 P5): dial,
+ * Drive one bootstrap session against a saved SSH profile (ADR-0235): dial,
  * inspect, run the plan the user chose, and file the Host it paired.
  *
  * The native session holds the connection and the inspection; this hook holds

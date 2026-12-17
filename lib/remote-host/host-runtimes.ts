@@ -1,11 +1,11 @@
 /**
  * An always-on host's headless runtimes, from a device that manages it
- * (ADR-0059 W2).
+ * (ADR-0059).
  *
  * The host's brain starts each runtime (connectors, sync sources, schedulers,
  * plugins…) on its own, and one that fails to start leaves the rest running.
  * This reads which ones are up and restarts one by name, over the host's
- * management channel like the rest of its device page (ADR-0224 A6).
+ * management channel like the rest of its device page (ADR-0224).
  */
 
 import {

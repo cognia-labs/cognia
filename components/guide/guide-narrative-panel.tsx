@@ -81,64 +81,73 @@ export function GuideNarrativePanel({
       data-testid={`${testIdPrefix}-narrative-panel`}
       className={cn(
         "relative flex w-full shrink-0 flex-col border-b border-border/60",
-        // Bounded so a short viewport still leaves the step body usable.
-        "h-[30vh] max-h-[15rem] min-h-[9.5rem] overflow-hidden",
-        // Wide: a full-height column with a hairline trailing edge and a
-        // scroll of its own.
-        "md:h-auto md:max-h-none md:w-[26rem] md:overflow-y-auto md:border-r md:border-b-0 lg:w-[30rem]"
+        // Top inset clears the floating `GuideWindowBar` (h-10) plus any mobile
+        // top safe-area notch. `GuideBrandMesh` (`absolute inset-0`) still fills
+        // the padding box up to y=0 so the mesh and `md:border-r` run cleanly
+        // behind the bar and macOS traffic lights without a horizontal seam.
+        "pt-[calc(env(safe-area-inset-top,0px)+2.5rem)]",
+        // Bounded below `md` so a short viewport still leaves the step body
+        // usable; adding the top inset preserves the 30vh (9.5rem..15rem)
+        // scene+copy budget underneath the floating bar.
+        "h-[calc(30vh+2.5rem+env(safe-area-inset-top,0px))] max-h-[calc(15rem+2.5rem+env(safe-area-inset-top,0px))] min-h-[calc(9.5rem+2.5rem+env(safe-area-inset-top,0px))] overflow-hidden",
+        // Wide: a full-height column with a hairline trailing edge reaching y=0.
+        "md:h-auto md:max-h-none md:min-h-0 md:w-[26rem] md:border-r md:border-b-0 lg:w-[30rem]"
       )}
     >
       <GuideBrandMesh />
 
-      {/* `justify-center-safe`: centred when it fits, top-aligned when the
-          panel overflows — plain centring would clip the top unreachably.
-          The capped band may squeeze this block (its scene shrinks to fit). */}
-      <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 px-6 py-4 md:min-h-auto md:gap-7 md:px-10 md:py-12">
-        <div
-          key={sceneKey}
-          data-testid={`${testIdPrefix}-scene-slot`}
-          className={cn(
-            // The band is height-capped, so the scene flexes down inside it.
-            "flex min-h-0 w-full max-w-[15rem] flex-1 items-center justify-center md:max-w-[20rem] md:flex-none",
-            GUIDE_SCENE_ENTER
-          )}
-        >
-          {scene}
-        </div>
-
-        <div
-          key={`${copyKey ?? headline}-copy`}
-          className={cn(
-            "flex w-full flex-col items-center gap-1.5 text-center md:gap-2",
-            GUIDE_COPY_ENTER
-          )}
-        >
-          <p
-            className="text-balance text-sm font-medium tracking-tight text-foreground md:text-base"
-            data-testid={`${testIdPrefix}-narrative-headline`}
+      {/* Scroll owner on `md+`: keeping overflow on this child instead of
+          `<aside>` holds `GuideBrandMesh` stationary and keeps scrolled content
+          strictly below the floating `GuideWindowBar`. */}
+      <div className="relative flex min-h-0 flex-1 flex-col md:overflow-y-auto">
+        {/* `justify-center-safe`: centred when it fits, top-aligned when the
+            panel overflows — plain centring would clip the top unreachably.
+            The capped band may squeeze this block (its scene shrinks to fit). */}
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 px-6 py-4 md:min-h-auto md:gap-7 md:px-10 md:py-12">
+          <div
+            key={sceneKey}
+            data-testid={`${testIdPrefix}-scene-slot`}
+            className={cn(
+              // The band is height-capped, so the scene flexes down inside it.
+              "flex min-h-0 w-full max-w-[15rem] flex-1 items-center justify-center md:max-w-[20rem] md:flex-none",
+              GUIDE_SCENE_ENTER
+            )}
           >
-            {headline}
-          </p>
-          {body && (
+            {scene}
+          </div>
+
+          <div
+            key={`${copyKey ?? headline}-copy`}
+            className={cn(
+              "flex w-full flex-col items-center gap-1.5 text-center md:gap-2",
+              GUIDE_COPY_ENTER
+            )}
+          >
             <p
-              // The supporting line is the first thing to go when the band is
-              // short — on a 375×667 phone it would push the scene out.
-              className="hidden max-w-[34ch] text-balance text-xs leading-relaxed text-muted-foreground sm:block md:text-sm"
-              data-testid={`${testIdPrefix}-narrative-body`}
+              className="text-balance text-sm font-medium tracking-tight text-foreground md:text-base"
+              data-testid={`${testIdPrefix}-narrative-headline`}
             >
-              {body}
+              {headline}
             </p>
-          )}
+            {body && (
+              <p
+                // The supporting line is the first thing to go when the band is
+                // short — on a 375×667 phone it would push the scene out.
+                className="hidden max-w-[34ch] text-balance text-xs leading-relaxed text-muted-foreground sm:block md:text-sm"
+                data-testid={`${testIdPrefix}-narrative-body`}
+              >
+                {body}
+              </p>
+            )}
+          </div>
+
+          {status && <div className="flex w-full justify-center">{status}</div>}
         </div>
 
-        {status && <div className="flex w-full justify-center">{status}</div>}
+        {stepper && (
+          <div className="flex shrink-0 justify-center px-6 pb-4 md:px-10 md:pb-10">{stepper}</div>
+        )}
       </div>
-
-      {stepper && (
-        <div className="relative flex shrink-0 justify-center px-6 pb-4 md:px-10 md:pb-10">
-          {stepper}
-        </div>
-      )}
     </aside>
   )
 }

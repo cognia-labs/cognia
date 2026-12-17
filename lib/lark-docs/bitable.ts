@@ -1,5 +1,5 @@
 /**
- * Feishu 多维表格 (Bitable) reader for the remote-document providers.
+ * Feishu Bitable reader for the remote-document providers.
  *
  * A Bitable "app" is a container of tables, so reading one is three calls:
  *   - `GET  /open-apis/bitable/v1/apps/{app}`                        → name

@@ -128,7 +128,7 @@ export async function resolveGithubAccountGitAccess(
   deps: Pick<GithubReadCredentialDeps, "hostForSession" | "resolveToken"> = DEFAULT_DEPS
 ): Promise<{ host: GithubHost; token: string }> {
   // Explicit operator-selected Bot credentialBindings remain unchanged until
-  // ADR-0243 phase 5 supplies bound-person consent, scope and needs_setup.
+  // ADR-0243 supplies bound-person consent, scope and needs_setup.
   if (!GITHUB_PROVIDER_IDS.has(account.providerId))
     throw new Error("The bound account is not a GitHub account")
   if (!account.enabled || account.health === "revoked")

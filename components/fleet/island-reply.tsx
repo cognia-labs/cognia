@@ -9,9 +9,26 @@
  * Enter sends; Escape/blur collapses.
  */
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { SendHorizontalIcon } from "lucide-react"
+import { islandSetReplyPending } from "@/lib/tauri/fleet"
+
+// All rows share one WebView. A reply or a question selection in any row
+// keeps the hidden window alive until the last draft or send is gone.
+let pendingReplies = 0
+
+export function useIslandReplyPending(pending: boolean) {
+  useEffect(() => {
+    if (!pending) return
+    pendingReplies += 1
+    if (pendingReplies === 1) void islandSetReplyPending(true)
+    return () => {
+      pendingReplies -= 1
+      if (pendingReplies === 0) void islandSetReplyPending(false)
+    }
+  }, [pending])
+}
 
 export function IslandReply({
   send: sendVia,
@@ -26,6 +43,7 @@ export function IslandReply({
   const [open, setOpen] = useState(false)
   const [text, setText] = useState("")
   const [sending, setSending] = useState(false)
+  useIslandReplyPending(sending || text.trim().length > 0)
 
   const send = async () => {
     const trimmed = text.trim()

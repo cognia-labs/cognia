@@ -34,24 +34,24 @@ export interface PersonalDataSourcePreset {
   mcpServerName?: string
   defaultCommand: string
   defaultArgs: readonly string[]
-  /** Interactive CLI sign-in / OAuth command required by the upstream server (F25). */
+  /** Interactive CLI sign-in / OAuth command required by the upstream server. */
   authCommandHint?: string
   /** Non-secret file path env var read by the upstream MCP server (e.g. OAuth keys JSON). */
   configEnvKey?: string
   /** Secret token env var externalized into OS keyring (`externalizeMcpSecrets`). */
   secretEnvKey?: string
   readCapabilities: readonly string[]
-  /** Minimum read-only tools/capabilities that must verify before reporting `ready` (F7). */
+  /** Minimum read-only tools/capabilities that must verify before reporting `ready`. */
   requiredReadCapabilities: readonly string[]
-  /** Acceptable alternative tool names for a required read capability (F25). */
+  /** Acceptable alternative tool names for a required read capability. */
   requiredReadCapabilityAlternatives?: Readonly<Record<string, readonly string[]>>
   outboundWriteTools: readonly string[]
   docsUrl: string
 }
 
 /**
- * Canonical tool-name normalization shared between health probing (F7) and
- * Radar signal collection (F6), unifying hyphen/underscore variants.
+ * Canonical tool-name normalization shared between health probing and
+ * Radar signal collection, unifying hyphen/underscore variants.
  */
 export function normalizePersonalToolName(name: string): string {
   const trimmed = name.trim().toLowerCase()

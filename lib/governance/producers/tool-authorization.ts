@@ -1,3 +1,10 @@
+/**
+ * Governance ledger producer for renderer-to-sidecar tool authorization responses.
+ *
+ * Records permission decisions and dispatch outcomes using metadata digests
+ * without storing tool arguments or outputs.
+ */
+
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
 import { sha256Hex } from "@/lib/data/crypto"
 import {
@@ -7,6 +14,7 @@ import {
   recordProvenanceEnvelope,
 } from "@/lib/db/governance-ledger"
 
+/** Metadata for a user tool-authorization response recorded in the governance ledger. */
 export interface ToolAuthorizationGovernanceInput {
   sessionId: string
   requestId: string

@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * The half of a stack that lives on GitHub: opening the pull requests, landing
  * them, and telling their reviewers when a restack moved the commits.
@@ -32,10 +30,11 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * # A person's write
  *
  * Publish and land are a person's buttons, so the outbound policy never holds
- * them (ADR-0239 phase 2); each records a human receipt for the repository
+ * them (ADR-0239); each records a human receipt for the repository
  * before it writes (`recordHumanGithubWrite`).
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useCallback, useRef, useState } from "react"
 
 import { openStackForge, type StackForge } from "@/lib/stack/forge-session"

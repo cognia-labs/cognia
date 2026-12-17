@@ -1,3 +1,10 @@
+/**
+ * Governance ledger producer for workflow branch routing decisions.
+ *
+ * Records hashed policy/evaluation snapshots, selected route keys, lineage
+ * edges, and provenance without persisting step inputs or outputs.
+ */
+
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
 import { sha256Hex } from "@/lib/data/crypto"
 import { redactText } from "@cognia/redact"
@@ -9,6 +16,7 @@ import {
   recordProvenanceEnvelope,
 } from "@/lib/db/governance-ledger"
 
+/** Metadata describing a workflow step's branch-selection decision. */
 export interface WorkflowBranchGovernanceInput {
   workflowId: string
   workflowVersionId?: string
@@ -36,6 +44,7 @@ const privacy = {
   removedFields: ["step.output", "step.input"],
 }
 
+/** Record a workflow branch routing decision, evaluation digest, lineage, and provenance. Returns the decision ID. */
 export async function recordWorkflowBranchGovernance(
   input: WorkflowBranchGovernanceInput
 ): Promise<string> {

@@ -11,7 +11,7 @@
  *    finalizer govern it. It caps the permission mode at `default` (so every
  *    mutating call reaches a decision instead of a mode shortcut), carries an
  *    unattended permission profile that denies outbound messages, secret use
- *    and host configuration in the sidecar itself (ADR-0224 A7), keeps only the
+ *    and host configuration in the sidecar itself (ADR-0224), keeps only the
  *    MCP servers the user declared safe to probe, and denies every tool that
  *    writes app state or acts outside the machine.
  * 2. The plugin-tool surface. First-party plugin tools are many and their rule

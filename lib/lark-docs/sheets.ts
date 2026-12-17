@@ -1,5 +1,5 @@
 /**
- * Feishu 电子表格 (spreadsheet) reader for the remote-document providers.
+ * Feishu Sheets (spreadsheet) reader for the remote-document providers.
  *
  * Two calls per workbook plus one per worksheet:
  *   - `GET /open-apis/sheets/v3/spreadsheets/{token}`               → title

@@ -32,14 +32,19 @@ import { useTranslations } from "next-intl"
 import { ShieldAlertIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionPill,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import {
   listPendingHostConsent,
   respondToHostConsent,
@@ -117,51 +122,69 @@ export function HostConsentPrompt() {
 
   return (
     <Dialog open onOpenChange={() => undefined}>
-      <DialogContent showCloseButton={false} className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ShieldAlertIcon className="size-4 text-amber-600 dark:text-amber-500" aria-hidden />
-            {t("title")}
-          </DialogTitle>
-          <DialogDescription>
+      <DialogContent
+        showCloseButton={false}
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+      >
+        <DecisionDialogHeader
+          tone="warning"
+          icon={<ShieldAlertIcon />}
+          badge={
+            requests.length > 1 ? (
+              <DecisionPill tone="warning">
+                {t("more", { count: requests.length - 1 })}
+              </DecisionPill>
+            ) : null
+          }
+        >
+          <DialogTitle className="text-[15px] leading-snug font-semibold">{t("title")}</DialogTitle>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
             {t("description", { device: label ?? current.deviceId })}
           </DialogDescription>
-        </DialogHeader>
+        </DecisionDialogHeader>
 
-        <div className="space-y-3 text-sm">
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-muted-foreground">{t("operationsLabel")}</p>
-            <ul className="space-y-1">
+        <DecisionDialogBody>
+          <DecisionSurfaceBox label={t("operationsLabel")}>
+            <ul className="flex flex-wrap gap-1.5 p-3">
               {current.operations.map((operation) => (
                 <li key={operation}>
-                  <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{operation}</code>
+                  <DecisionPill mono className="bg-popover text-foreground">
+                    {operation}
+                  </DecisionPill>
                 </li>
               ))}
             </ul>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {t("codeLabel")} <code className="font-mono">{current.code}</code>
-          </p>
-          {requests.length > 1 && (
-            <p className="text-xs text-muted-foreground">
-              {t("more", { count: requests.length - 1 })}
-            </p>
-          )}
-          {failed && (
-            <p role="alert" className="text-xs text-destructive">
-              {t("failed")}
-            </p>
-          )}
-        </div>
+          </DecisionSurfaceBox>
 
-        <DialogFooter className="gap-2 sm:justify-between">
-          <Button variant="outline" onClick={() => void answer(false)} disabled={busy}>
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              <DecisionKeyValueRow
+                label={t("codeLabel")}
+                value={<span className="font-semibold tracking-[0.12em]">{current.code}</span>}
+              />
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
+
+          {failed && (
+            <DecisionCallout tone="danger" role="alert">
+              {t("failed")}
+            </DecisionCallout>
+          )}
+        </DecisionDialogBody>
+
+        <DecisionDialogFooter>
+          <Button
+            variant="outline"
+            className="text-destructive hover:text-destructive"
+            onClick={() => void answer(false)}
+            disabled={busy}
+          >
             {t("deny")}
           </Button>
           <Button onClick={() => void answer(true)} disabled={busy}>
             {t("approve")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

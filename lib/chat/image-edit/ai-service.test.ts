@@ -9,7 +9,7 @@ const mockGetState = jest.fn(() => ({
 }))
 const mockExecute = jest.fn()
 
-jest.mock("@/lib/ai/provider-consumption", () => ({
+jest.mock("@/lib/ai/provider-resolution", () => ({
   resolveFeatureProvider: (...args: Parameters<typeof mockResolveFeatureProvider>) =>
     mockResolveFeatureProvider(...args),
   createProviderSettingsSnapshot: (...args: Parameters<typeof mockCreateSnapshot>) =>

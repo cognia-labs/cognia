@@ -361,7 +361,7 @@ async function probePersonalDataSourceRaw(
   }
 
   // Real MCP handshake & tool discovery (`initialize` + `tools/list`). Never
-  // report `ready` on a configured row alone (F7).
+  // report `ready` on a configured row alone.
   const discover = options.discoverMcpServer ?? discoverMcpServerViaSidecar
   let discovery: McpDiscoveryResult
   try {

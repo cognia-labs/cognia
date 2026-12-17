@@ -51,20 +51,20 @@ const KIND_LABEL_KEY: Partial<Record<AuditKind, string>> = {
   "notify.im_pii_blocked": "notifyImPiiBlocked",
   "workflow.dispatched": "workflowDispatched",
   "team.dispatched": "teamDispatched",
-  // SLA escalation chain (slice 1B) — one row per fired step / failed action.
+  // SLA escalation chain — one row per fired step / failed action.
   "sla.escalated": "slaEscalated",
   "sla.escalation_action_failed": "slaEscalationActionFailed",
   "dispatch.rule_matched": "dispatchRuleMatched",
-  // Chat management (W2 multi-bot).
+  // Multi-bot chat management.
   "conversation.created": "conversationCreated",
   "broadcast.enqueued": "broadcastEnqueued",
   "broadcast.partial_failure": "broadcastPartialFailure",
-  // Task dispatch (W4 任务派发).
+  // Task dispatch.
   "task.dispatched": "taskDispatched",
-  // Sibling-bot guard + multi-identity team posting (W5 multi-bot same-group).
+  // Sibling-bot guard + multi-identity team posting in shared groups.
   "inbound.sibling_bot_ignored": "siblingBotIgnored",
   "inbound.sibling_bot_budget_exhausted": "siblingBotBudgetExhausted",
-  // Member voices (ADR-0252 P7): a voice bot's own turns, and our own reply echoed back.
+  // Member voices (ADR-0252): a voice bot's own turns, and our own reply echoed back.
   "inbound.persona_voice_held": "personaVoiceHeld",
   "inbound.respond_via_echo": "respondViaEcho",
   "team.posted_as_bot": "teamPostedAsBot",
@@ -137,9 +137,9 @@ export function ConversationActivityNotice({
     ...assignmentEvents.map((e) => ({
       id: e.id,
       label: t(`assignment.${ASSIGNMENT_LABEL_KEY[e.kind]}`),
-      // Assignment ↔ routing sync (slice 1A): `setAssignee` stamps
-      // `fields.routing` when it also rewrote routing / mode, so the trail
-      // says "Assigned · routing synced" instead of hiding the side effect.
+      // Assignment <-> routing sync: `setAssignee` stamps `fields.routing`
+      // when it also rewrote routing / mode, so the trail says "Assigned ·
+      // routing synced" instead of hiding the side effect.
       reason: describeRoutingSync(e.fields?.routing, t("assignment.routingSynced")),
       at: e.at,
     })),

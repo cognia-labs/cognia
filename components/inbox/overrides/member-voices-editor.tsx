@@ -2,7 +2,7 @@
 
 /**
  * Which bot each member of a group's character team speaks through
- * (`ConversationOverrideRow.memberBotAdapterIds`, ADR-0252 P7).
+ * (`ConversationOverrideRow.memberBotAdapterIds`, ADR-0252).
  *
  * Drawn by the conversation override form under the character team picker.
  * Each member defaults to this conversation's own bot, which signs the reply

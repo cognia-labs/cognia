@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Unified personal-responsibility aggregation hook for Inbox `/inbox/needs-me` (F10).
+ * Unified personal-responsibility aggregation hook for Inbox `/inbox/needs-me`.
  *
  * Combines the five local responsibility queues into one prioritized feed:
  *  1. `outbound_draft`     — pending `connectorDrafts` awaiting send approval

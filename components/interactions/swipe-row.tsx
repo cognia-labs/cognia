@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * `<SwipeRow />` (Wave 2.3).
+ * `<SwipeRow />`.
  *
  * Horizontal swipe-to-reveal row. The user drags the row left to expose
  * `rightActions` (or right to expose `leftActions`). Releasing snaps the

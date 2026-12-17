@@ -236,7 +236,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
     )
     return workflows.filter((workflow) => activeProductionIds.has(workflow.id))
   }, [])
-  // Character teams, for the group room binding (ADR-0177 batch 4). Not the
+  // Character teams, for the group room binding (ADR-0177). Not the
   // Squads `TeamPicker` lists: a character team answers in the chat itself.
   const characterTeams = useLiveQuery(
     () => (typeof window === "undefined" ? Promise.resolve<Team[]>([]) : getDb().teams.toArray()),

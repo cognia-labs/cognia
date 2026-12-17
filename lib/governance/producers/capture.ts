@@ -1,3 +1,10 @@
+/**
+ * Governance ledger producer for persisted capture items.
+ *
+ * Records fingerprint-based evidence and provenance metadata without storing
+ * captured text, URLs, or enrichment payloads.
+ */
+
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
 import type { CapturedItem } from "@/types/capture"
 import { sha256Hex } from "@/lib/data/crypto"
@@ -13,7 +20,7 @@ const privacy = {
 
 const ref = (type: string, id: string) => ({ namespace: "cognia", type, id })
 
-/** Record a content-free evidence and provenance projection for one persisted capture. */
+/** Record content-free evidence and provenance metadata for a persisted capture item, returning the evidence ID. */
 export async function recordCaptureGovernance(item: CapturedItem): Promise<string> {
   const evidenceId = `capture-evidence:${item.id}`
   const digest = await sha256Hex(`${item.kind}:${item.fingerprint}`)

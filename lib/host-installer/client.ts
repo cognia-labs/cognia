@@ -1,5 +1,5 @@
 /**
- * The desktop's bootstrap sessions (ADR-0235 P5/P6): install, repair, re-pair
+ * The desktop's bootstrap sessions (ADR-0235): install, repair, re-pair
  * and uninstall a full Cognia Host on a machine this desktop reaches over SSH.
  *
  * Every call is a Tauri command in `crates/cognia-host-installer/src/

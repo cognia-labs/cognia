@@ -194,7 +194,7 @@ export function formatModelLabel(model: string | null | undefined): string | nul
   if (lower.includes("haiku")) return "Haiku"
   if (lower.includes("gemini")) return "Gemini"
   if (lower.includes("grok")) return "Grok"
-  // Any other model the one resolver can name (ADR-0253 D08) is shown by that
+  // Any other model the one resolver can name (ADR-0253) is shown by that
   // name. Generic fallback for the rest: drop a provider prefix (`openai/…`),
   // a trailing release date (`-20241022` / `-2024-10-22`), uppercase a
   // leading `gpt`, then cap.

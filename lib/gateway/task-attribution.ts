@@ -5,7 +5,7 @@
  * An external agent on a Cognia model spends through a task-private route
  * ticket. The gateway books each request under the ticket's session id, which
  * names the task and nothing else, so a workspace's spending limit never saw
- * that money (F02). The external-agent manager registers each task's
+ * that money. The external-agent manager registers each task's
  * conversation when it mints the lease, and the outcome forwarder reads it
  * back here.
  *

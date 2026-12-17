@@ -1,3 +1,11 @@
+/**
+ * Runtime gateway managing Model Context Protocol (MCP) server connections and invocations.
+ *
+ * Pools scoped MCP client connections, enforces policy grants, circuit-breaks
+ * failing servers, caches discovered tool/resource/prompt capabilities, and
+ * emits audit logs and latency metrics.
+ */
+
 import type {
   McpCachedToolEntry,
   McpCapabilityCacheRow,
@@ -57,6 +65,7 @@ class Semaphore {
   }
 }
 
+/** Configuration options for {@link McpRuntimeGateway} timeouts, retries, and concurrency. */
 export interface RuntimeGatewayOptions {
   open?: typeof openMcpClient
   now?: () => number
@@ -68,6 +77,7 @@ export interface RuntimeGatewayOptions {
   retryDelayMs?: number
 }
 
+/** Input payload for invoking an MCP tool through {@link McpRuntimeGateway}. */
 export interface RuntimeInvokeInput {
   credentialContext?: import("@/lib/execution/personal-egress").PersonalEgressContext
   scopeId: string
@@ -85,6 +95,7 @@ export interface RuntimeInvokeInput {
   clientInfo?: McpClientInfo
 }
 
+/** Input payload for reading an MCP resource URI through {@link McpRuntimeGateway}. */
 export interface RuntimeReadResourceInput extends Omit<
   RuntimeInvokeInput,
   "toolName" | "args" | "deadlineMs"
@@ -93,6 +104,7 @@ export interface RuntimeReadResourceInput extends Omit<
   deadlineMs?: number
 }
 
+/** Input payload for fetching an MCP prompt template through {@link McpRuntimeGateway}. */
 export interface RuntimeGetPromptInput extends Omit<
   RuntimeInvokeInput,
   "toolName" | "args" | "deadlineMs"
@@ -102,6 +114,7 @@ export interface RuntimeGetPromptInput extends Omit<
   deadlineMs?: number
 }
 
+/** Discovered tools, resources, and prompts returned by an MCP server probe. */
 export interface RuntimeDiscoveryResult {
   tools: McpCapabilityCacheRow["tools"]
   resources: McpCapabilityCacheRow["resources"]
@@ -111,6 +124,7 @@ export interface RuntimeDiscoveryResult {
 
 type StatusListener = (status: McpRuntimeStatusSnapshot) => void
 
+/** Snapshot of connection, invocation, and error counters for an MCP runtime gateway. */
 export interface McpRuntimeMetricsSnapshot {
   connectionAttempts: number
   successfulConnections: number
@@ -141,6 +155,7 @@ function emptyMetrics(): McpRuntimeMetricsSnapshot {
   }
 }
 
+/** Pooled MCP runtime gateway handling discovery, tool calls, resources, and prompts. */
 export class McpRuntimeGateway {
   private readonly discoveryWindows = new Map<string, number>()
   private readonly discoveryHealth: ProviderHealth
@@ -280,7 +295,7 @@ export class McpRuntimeGateway {
     try {
       // Desktop WebViews cannot spawn stdio MCP processes directly; route stdio
       // calls through the sidecar's guarded `mcp-call-tool` feature_call while
-      // keeping http/sse on the WebView transport so OAuth refreshAuth works (A3).
+      // keeping http/sse on the WebView transport so OAuth refreshAuth works.
       if (isTauri() && input.server.transport === "stdio" && this.open === openMcpClient) {
         await this.authorize(input, true)
         const { assertPersonalEgress, runPersonalEgressOperation } =
@@ -750,6 +765,7 @@ export class McpRuntimeGateway {
   }
 }
 
+/** Compute a stable configuration fingerprint used to detect MCP server definition changes. */
 export function runtimeFingerprint(server: McpServer): string {
   return `${server.revision ?? 1}:${server.credentialVersion ?? 0}:${fingerprintMcpDefinition(server)}`
 }
@@ -940,6 +956,7 @@ async function withTimeout<T>(
   }
 }
 
+/** Shared default {@link McpRuntimeGateway} instance used across the application. */
 export const defaultMcpRuntimeGateway = new McpRuntimeGateway()
 
 async function auditOutbound(

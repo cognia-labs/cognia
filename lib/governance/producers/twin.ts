@@ -1,3 +1,10 @@
+/**
+ * Governance ledger producer for observed decisions extracted into a user's Twin profile.
+ *
+ * Hashes decision contexts and choices to record observations, supporting chunk
+ * lineage, and conflict sets when contradictory choices share the same context.
+ */
+
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
 import type { DecisionRecord } from "@/types/twin"
 import { sha256Hex } from "@/lib/data/crypto"
@@ -10,6 +17,7 @@ import {
   recordLineageEdge,
 } from "@/lib/db/governance-ledger"
 
+/** Input payload for recording distilled Twin decision observations in the governance ledger. */
 export interface TwinDecisionsGovernanceInput {
   twinId: string
   decisions: DecisionRecord[]
@@ -30,6 +38,7 @@ function normalize(value: string): string {
   return value.trim().toLocaleLowerCase("en-US").replace(/\s+/g, " ")
 }
 
+/** Record observed Twin decisions, chunk evidence lineage, and any detected context conflicts. Returns recorded decision IDs. */
 export async function recordTwinDecisionsGovernance(
   input: TwinDecisionsGovernanceInput
 ): Promise<string[]> {

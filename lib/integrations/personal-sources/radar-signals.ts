@@ -192,7 +192,7 @@ function scrubExternalSummary(raw: string): string | null {
   const collapsed = raw.replace(/\s+/g, " ").trim()
   if (!collapsed) return null
   // Always run full redaction before `hasNoLeakingPii` so phone numbers and
-  // credential file paths (e.g. ~/.ssh/...) never short-circuit past redactText (A4).
+  // credential file paths (e.g. ~/.ssh/...) never short-circuit past redactText.
   const redacted = redactText(normalizeForRedaction(collapsed)).redacted
   if (!hasNoLeakingPii(redacted)) return null
   const scrubbed = redacted.replace(/\s+/g, " ").trim().slice(0, MAX_SUMMARY_CHARS)
@@ -398,7 +398,7 @@ function extractEmailItems(
   const rows = parsedRows.slice(0, MAX_ITEMS_PER_SIGNAL)
   const out: RadarDataItem[] = []
   rows.forEach((row, idx) => {
-    // Never fall back to raw message body `snippet` (A4).
+    // Never fall back to raw message body `snippet`.
     const subject = pickString(row, ["subject", "title", "name"])
     if (!subject) return
     const id = pickString(row, ["id", "threadId", "messageId"]) || `mail${idx}`

@@ -45,7 +45,7 @@ function ConversationInner() {
 
   // When a paired browser lands on a freshly created or newly opened group
   // session before the background sync pull has arrived locally, run one
-  // bounded sync pull before showing "Conversation unavailable" (F05).
+  // bounded sync pull before showing "Conversation unavailable".
   useEffect(() => {
     if (!conversationKey || session !== null || !isPairedWeb || settledLookupKey === lookupKey) {
       return
