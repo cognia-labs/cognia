@@ -147,7 +147,7 @@ export function AutoComposeDialog({
   const appSettings = useSettingsStore((s) => s.settings)
   // The team this dialog composes lands in the active workspace (the store
   // stamps it on creation), so its planning calls carry that workspace's data
-  // and its data-class rules apply to them (ADR-0188 D30).
+  // and its data-class rules apply to them (ADR-0188).
   const workspaceId = useProjectStore((s) => s.activeProjectId)
 
   const [phase, setPhase] = useState<Phase>("input")

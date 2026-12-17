@@ -130,7 +130,7 @@ export function resolveTeammateCapabilities(
 }
 
 /**
- * ADR-0090 Phase 7: clamp a resolved capability bundle to what the FROZEN
+ * ADR-0090: clamp a resolved capability bundle to what the FROZEN
  * execution spec's runtime can actually serve (intersection — compatibility
  * gating can only remove, never add). Id lists whose backing runtime
  * capability is absent from `effective` are emptied:

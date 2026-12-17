@@ -35,10 +35,15 @@ jest.mock("../durable/durable-runtime", () => ({
 
 const getStoredTeam = jest.fn()
 const getStoredTeammates = jest.fn()
+const getStoredTeamTasks = jest.fn()
 const resolveCharacterById = jest.fn()
 jest.mock("@/stores/squads/agent-team-store/store", () => ({
   useAgentTeamStore: {
-    getState: () => ({ getTeam: getStoredTeam, getTeammates: getStoredTeammates }),
+    getState: () => ({
+      getTeam: getStoredTeam,
+      getTeammates: getStoredTeammates,
+      getTeamTasks: getStoredTeamTasks,
+    }),
   },
 }))
 jest.mock("@/lib/db/characters", () => ({
@@ -87,6 +92,13 @@ jest.mock("@/lib/squads/ledger/review-evidence", () => ({
 const gitStatus = jest.fn()
 jest.mock("@/lib/git/commands", () => ({
   gitStatus: (...args: unknown[]) => gitStatus(...args),
+}))
+
+const createScmRuntime = jest.fn()
+const scmGitPortsFor = jest.fn()
+jest.mock("@/lib/scm/runtime", () => ({
+  createScmRuntime: (...args: unknown[]) => createScmRuntime(...args),
+  scmGitPortsFor: (...args: unknown[]) => scmGitPortsFor(...args),
 }))
 
 const listAgentTeamEvidence = jest.fn()
@@ -581,6 +593,29 @@ describe("reviewTeamTask", () => {
       await reviewTeamTask(ctx(params, upstream))
       expect(evidenceInput()).toEqual({ workingDir: "/managed/b1/app", taskId: "t1" })
     })
+
+    it("reads the base and diffs the member worktree on the host in an SSH workspace", async () => {
+      // The trust-gated channel the worktree was cut with, never this desktop's Git.
+      const remoteGit = jest.fn()
+      const status = jest.fn(async () => ({ branch: "trunk" }))
+      const teamCtx = reviewCtx({
+        workspaceController: controller("/srv/app"),
+        remoteWorkspace: {
+          binding: { kind: "ssh", profileId: "box", remoteRoot: "/srv/app" },
+          controller: { service: { status }, reviewGit: () => remoteGit },
+        },
+      })
+      teamCtx.runLeadReview.mockResolvedValue({ verdict: "approved", feedback: "" })
+      await reviewTeamTask(ctx(params, upstream))
+      expect(status).toHaveBeenCalledWith("/srv/app")
+      expect(gitStatus).not.toHaveBeenCalled()
+      expect(evidenceInput()).toEqual({
+        workingDir: "/managed/b1/app",
+        workingDirBase: "trunk",
+        taskId: "t1",
+        git: remoteGit,
+      })
+    })
   })
 
   it("approves with the task's durable evidence and completes the card", async () => {
@@ -721,4 +756,58 @@ it("runs reconciliation judging under the Squad Host run", async () => {
     title: "Squad reconcile judge",
   })
   expect(finishToolExecutionRun).toHaveBeenCalledWith("judge-child", false)
+})
+
+it("integrates a run in a lightweight SSH workspace in the repository on its host", async () => {
+  const remoteHost = { listChangesets: jest.fn() }
+  const remoteService = { status: jest.fn(), branches: jest.fn() }
+  const review = jest.fn(async () => ({ verdict: "approved" }))
+  const integrate = jest.fn(async () => ({ kind: "published" }))
+  createScmRuntime.mockReturnValue({ review, integrate })
+  scmGitPortsFor.mockReturnValue({ gitStatus: "remote-status-port" })
+  getStoredTeamTasks.mockReturnValue([{ id: "t2", dependencies: ["t1"] }])
+  let mergeAll: Record<string, unknown> | undefined
+  const reconcile = jest.fn(async (options: { mergeAll: Record<string, unknown> }) => {
+    mergeAll = options.mergeAll
+    return { integrated: ["t2"] }
+  })
+  getTeamRunContext.mockReturnValue({
+    runId: "run-1",
+    team: {
+      id: "team-1",
+      projectId: "project-1",
+      config: { workspaceIsolation: { integration: { target: "new-branch" } } },
+    },
+    workspaceController: { reconcile },
+    remoteWorkspace: {
+      binding: { kind: "ssh", profileId: "box", remoteRoot: "/srv/app" },
+      controller: { host: remoteHost, service: remoteService },
+    },
+  })
+  const stepCtx = ctx({ mode: "merge-all" })
+  await expect(reconcileTeamRun(stepCtx)).resolves.toEqual({
+    output: { reconciled: true, integrated: ["t2"] },
+  })
+  // One runtime, over the remote host and backend; no acceptance profile on
+  // this desktop can run against the host, so it carries no project.
+  expect(createScmRuntime).toHaveBeenCalledTimes(1)
+  expect(createScmRuntime).toHaveBeenCalledWith(
+    expect.objectContaining({ projectId: null, host: remoteHost, service: remoteService })
+  )
+  expect(scmGitPortsFor).toHaveBeenCalledWith(remoteService)
+  expect(mergeAll).toMatchObject({
+    config: { target: "new-branch", strategy: "merge", onConflict: "skip", requiredChecks: [] },
+    dependencies: { t2: ["t1"] },
+    deps: { host: remoteHost, gitStatus: "remote-status-port", signal: stepCtx.signal },
+  })
+  // Its one repository declares no cross-repository edges.
+  expect(mergeAll).not.toHaveProperty("repositoryDependencies")
+  const deps = mergeAll?.deps as {
+    review: (id: string) => Promise<unknown>
+    integrate: (input: unknown) => Promise<unknown>
+  }
+  await deps.review("cs-1")
+  expect(review).toHaveBeenCalledWith("cs-1", stepCtx.signal)
+  await deps.integrate({ changesetIds: ["cs-1"] })
+  expect(integrate).toHaveBeenCalledWith({ changesetIds: ["cs-1"] })
 })

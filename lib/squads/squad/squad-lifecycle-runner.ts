@@ -25,6 +25,7 @@ import type {
 import type { AgentTeamRunStatus } from "@/types/agent/agent-team-runtime"
 import { AGENT_TEAM_SECURITY_CONFIG_KEYS } from "@/types/agent/agent-team-runtime"
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { ExecutionOrigin } from "@/types/execution/origin"
@@ -152,8 +153,11 @@ const SQUAD_NOT_READY_REASON = "squad_not_ready"
 export interface GuardSquadResumeDeps {
   evaluate?: (
     team: AgentTeam,
-    teammates: readonly AgentTeammate[]
+    teammates: readonly AgentTeammate[],
+    remoteWorkspace?: SessionSshWorkspaceBinding
   ) => Promise<{ ready: boolean; blockers: Array<{ code: string }> }>
+  /** The SSH workspace the run froze at launch; read from its record by default. */
+  remoteWorkspace?: (runId: string) => Promise<SessionSshWorkspaceBinding | null | "invalid">
   park?: (runId: string, teamId: string) => Promise<void>
   now?: () => number
 }
@@ -176,16 +180,48 @@ export async function guardSquadResume(
   const team = store.teams[teamId]
   if (!team) return { blocked: false, blockers: [] }
   const teammates = Object.values(store.teammates).filter((m) => m.teamId === teamId)
+  // A run in a lightweight SSH workspace is judged as one: its host, folder
+  // trust and repository, not the Squad's repositories on this desktop.
+  const remote = await (deps.remoteWorkspace ?? defaultFrozenRemoteWorkspace)(runId)
+  if (remote === "invalid") {
+    await (deps.park ?? parkSquadRecovery)(runId, teamId)
+    return { blocked: true, blockers: [{ code: "missing_execution_constraints" }] }
+  }
   const evaluate =
     deps.evaluate ??
-    (async (t: AgentTeam, ms: readonly AgentTeammate[]) => {
+    (async (
+      t: AgentTeam,
+      ms: readonly AgentTeammate[],
+      remoteWorkspace?: SessionSshWorkspaceBinding
+    ) => {
       const { evaluateSquadReadiness } = await import("@/lib/squads/squad-readiness")
-      return evaluateSquadReadiness({ team: t, teammates: ms })
+      return evaluateSquadReadiness({
+        team: t,
+        teammates: ms,
+        ...(remoteWorkspace
+          ? { remoteWorkspace: { binding: remoteWorkspace, reentry: true } }
+          : {}),
+      })
     })
-  const readiness = await evaluate(team, teammates)
+  const readiness = remote
+    ? await evaluate(team, teammates, remote)
+    : await evaluate(team, teammates)
   if (readiness.ready) return { blocked: false, blockers: [] }
   await (deps.park ?? parkSquadRecovery)(runId, teamId)
   return { blocked: true, blockers: readiness.blockers }
+}
+
+async function defaultFrozenRemoteWorkspace(
+  runId: string
+): Promise<SessionSshWorkspaceBinding | null | "invalid"> {
+  const [{ getAgentTeamRun }, { readFrozenRemoteWorkspace }] = await Promise.all([
+    import("@/lib/db/agent-team-runtime"),
+    import("../workspace/ssh-workspace-controller"),
+  ])
+  // An unreadable record is judged as local here; the lifecycle reads it
+  // again and refuses to run without it.
+  const record = await getAgentTeamRun(runId).catch(() => undefined)
+  return readFrozenRemoteWorkspace(record?.executionConstraints)
 }
 
 export async function parkSquadRecovery(
@@ -279,6 +315,11 @@ export interface RunSquadLifecycleInput {
   triggerChainDepth?: number
   /** Every teammate stays on this Host (a delivery's run, ADR-0264 §5). */
   colocateTeammates?: true
+  /**
+   * The lightweight SSH workspace the run works in (ADR-0082, 2026-12-17
+   * amendment), frozen with the run's constraints at launch.
+   */
+  remoteWorkspace?: SessionSshWorkspaceBinding
   traceId?: string
   /**
    * `person` when a person named this launch (ADR-0248). Not part of the
@@ -291,16 +332,6 @@ export interface RunSquadLifecycleDeps {
   /** Overrides the configured deps, for tests and for a caller-bound persona. */
   runtimeDeps?: ConfiguredSquadRuntimeDeps
   run?: typeof runTeamLifecycle
-}
-
-/** Whether the conversation works in a remote folder, or cannot be read to tell. */
-async function conversationWorksRemotely(sessionId: string): Promise<boolean> {
-  const { readConversationRemoteWorkspace } =
-    await import("@/lib/workspace/remote-workspace-inheritance")
-  return readConversationRemoteWorkspace(sessionId).then(
-    (binding) => binding !== null,
-    () => true
-  )
 }
 
 /** Re-entry must use the original authority, never today's permissive defaults. */
@@ -346,6 +377,15 @@ export async function runSquadLifecycle(
   }
   if (persisted?.executionConstraints) {
     const frozen = persisted.executionConstraints
+    // The SSH workspace is part of the authority: a run re-enters in the
+    // folder it was launched in, never on this desktop, and a field that is
+    // not a binding parks the run rather than resuming it locally.
+    const { readFrozenRemoteWorkspace } = await import("../workspace/ssh-workspace-controller")
+    const remoteWorkspace = readFrozenRemoteWorkspace(frozen)
+    if (remoteWorkspace === "invalid") {
+      await parkSquadRecovery(input.runId, input.teamId, "missing_execution_constraints")
+      return { runId: input.runId, status: "failed", reason: "missing_execution_constraints" }
+    }
     input = {
       ...input,
       origin: frozen.origin,
@@ -359,15 +399,8 @@ export async function runSquadLifecycle(
       knowledgeAccess: frozen.knowledgeAccess,
       triggerChainDepth: frozen.triggerChainDepth,
       colocateTeammates: frozen.colocateTeammates,
+      remoteWorkspace: remoteWorkspace ?? undefined,
     }
-  }
-  // A Squad never works in a lightweight SSH workspace (`startSquadRun`
-  // refuses one): a run re-entered for a conversation that works in one now,
-  // or was started before that refusal, is parked rather than run locally. So
-  // is one whose conversation cannot be read to tell.
-  if (input.sessionId && (await conversationWorksRemotely(input.sessionId))) {
-    await parkSquadRecovery(input.runId, input.teamId, "remote_workspace")
-    return { runId: input.runId, status: "failed", reason: "remote_workspace" }
   }
   const { teamId, runId } = input
   let runtimeDeps = deps.runtimeDeps
@@ -449,6 +482,7 @@ export async function runSquadLifecycle(
       ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
       ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
       ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
+      ...(input.remoteWorkspace ? { remoteWorkspace: input.remoteWorkspace } : {}),
       ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
       traceId: input.traceId ?? rootSpan.traceId,
       // Manual "Run with ultracode" forces orchestration, an explicit normal run

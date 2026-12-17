@@ -81,6 +81,28 @@ describe("useSquadReadiness", () => {
     expect(evaluateSquadReadiness).not.toHaveBeenCalled()
   })
 
+  it("judges an SSH folder when given one, and again when the caller bumps refreshKey", async () => {
+    const binding = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+    evaluateSquadReadiness.mockResolvedValue({
+      ready: false,
+      blockers: [{ code: "remote_workspace_untrusted", action: "trust_remote_folder" }],
+      evaluatedAt: 7,
+    })
+    const { result, rerender } = renderHook(
+      ({ refreshKey }: { refreshKey: number }) =>
+        useSquadReadiness("t1", { remoteWorkspace: binding, refreshKey }),
+      { initialProps: { refreshKey: 0 } }
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.blockers[0]?.code).toBe("remote_workspace_untrusted")
+    expect(evaluateSquadReadiness).toHaveBeenLastCalledWith(
+      expect.objectContaining({ remoteWorkspace: { binding } })
+    )
+    const calls = evaluateSquadReadiness.mock.calls.length
+    rerender({ refreshKey: 1 })
+    await waitFor(() => expect(evaluateSquadReadiness.mock.calls.length).toBe(calls + 1))
+  })
+
   it("treats an evaluator failure as still loading rather than as ready", async () => {
     evaluateSquadReadiness.mockRejectedValue(new Error("db locked"))
     const { result } = renderHook(() => useSquadReadiness("t1"))

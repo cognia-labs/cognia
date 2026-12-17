@@ -53,6 +53,26 @@ export const ALL_RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = [
   "terminate",
 ]
 export const LEGACY_RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = ["restart_run", "terminate"]
+/**
+ * A run in a lightweight SSH workspace waits for its one host: retrying means
+ * the same host once it answers, never another worker host.
+ */
+export const SSH_WORKSPACE_RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = [
+  "retry_same_host",
+  "restart_run",
+  "terminate",
+]
+/**
+ * The reasons a run in a lightweight SSH workspace parks on
+ * (`sshSquadWaitReason` in `../workspace/ssh-workspace-controller.ts`): its
+ * host stopped answering, could not be vouched for, or its folder became
+ * restricted. Its member worktrees stay on the host for the resume.
+ */
+export const SSH_WORKSPACE_RECOVERY_REASONS: ReadonlySet<string> = new Set([
+  "ssh_host_unreachable",
+  "ssh_host_unverified",
+  "ssh_workspace_untrusted",
+])
 
 /** Reason codes under which a parked run needs a recovery decision. */
 export const SQUAD_NOT_READY = "squad_not_ready"
@@ -69,6 +89,7 @@ export const RECOVERY_REASONS: ReadonlySet<string> = new Set([
   "reentry_failed",
   "dispatch_initialization_failed",
   "evidence_incomplete",
+  ...SSH_WORKSPACE_RECOVERY_REASONS,
 ])
 
 export interface TeamRecoverySubject extends Record<string, unknown> {
@@ -248,7 +269,13 @@ export async function ensureTeamRecoveryInterrupt(
     choices:
       run.executionConstraints?.version !== 1 || !run.executionConstraints.teamConfig
         ? ["terminate"]
-        : [...(childless ? LEGACY_RECOVERY_CHOICES : ALL_RECOVERY_CHOICES)],
+        : [
+            ...(childless
+              ? LEGACY_RECOVERY_CHOICES
+              : SSH_WORKSPACE_RECOVERY_REASONS.has(run.recoveryReason ?? "")
+                ? SSH_WORKSPACE_RECOVERY_CHOICES
+                : ALL_RECOVERY_CHOICES),
+          ],
     uncertainChildIds: replay.uncertainChildIds,
     uncertainChildEpochs: Object.fromEntries(
       replay.uncertainChildIds.map((id) => [

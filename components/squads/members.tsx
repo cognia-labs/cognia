@@ -226,11 +226,9 @@ export function AgentTeamMembers({
     )
   }
 
-  // One list, lead first, rows split by hairlines. Each member used to be its
-  // own Card in a grid keyed to the WINDOW (`sm:grid-cols-2 xl:grid-cols-3`),
-  // so inside Settings' ~500px detail pane on a wide monitor the grid laid
-  // three cards into room for one and every runtime select was crushed. The
-  // row now reflows off the roster's own width (`@container/roster`).
+  // Render as a single hairline-separated list (lead first) that reflows using
+  // container queries (`@container/roster`) rather than viewport breakpoints so
+  // narrow settings panes do not crush runtime selectors.
   const ordered = lead ? [lead, ...workers] : workers
 
   return (

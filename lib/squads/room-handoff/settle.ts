@@ -121,7 +121,7 @@ export function watchRoomHandoffAttempt(
 ): void {
   void outcome
     .then((settled) => {
-      // A12: do not poison the first-write-wins outbox when the Squad report
+      // Do not poison the first-write-wins outbox when the Squad report
       // failed to read transiently — leave it absent so `runtime-reconcile`
       // retries once storage recovers.
       if (settled.reportUnavailable) return
@@ -199,7 +199,7 @@ export async function reconcileRoomHandoffsWithStatus(): Promise<ReconcileRoomHa
       try {
         report = await deps.runReport(attempt.sourceId)
       } catch (error) {
-        // A12: a transient storage read error must NOT be turned into an empty
+        // A transient storage read error must NOT be turned into an empty
         // report and persisted to the deduplicated outbox — defer for retry.
         console.warn("room hand-off report read failed", error)
         pendingRetry += 1

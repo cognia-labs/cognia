@@ -12,8 +12,14 @@
  *   - a missing environment binds an existing one or creates a default
  *   - a missing teammate goes to the roster
  *   - a host that cannot dispatch says which one can
+ *   - in a lightweight SSH workspace (ADR-0082, 2026-12-17 amendment): a
+ *     restricted folder offers the trust control, a folder that is not a
+ *     repository yet offers `git init` after a confirmation naming the host
+ *     and the folder (and only once the folder is trusted), and a host that
+ *     did not answer offers to check again
  *
- * Mounted by the Squad overview on `/squads` and the Settings detail panel.
+ * Mounted by the Squad overview on `/squads`, the Settings detail panel, and
+ * the footer of a Squad conversation in a lightweight SSH workspace.
  * It is the only place a Squad's two bindings are edited: there was no editor
  * for them at all before this, only a "migrate to durable-v2" preview on a tab
  * of the retired workspace.
@@ -25,15 +31,27 @@
  */
 
 import { Spinner } from "@/components/ui/spinner"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import Link from "next/link"
 import { AlertTriangleIcon, CheckCircle2Icon, ExternalLinkIcon } from "lucide-react"
 import { nanoid } from "nanoid"
 import { toast } from "sonner"
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { SshWorkspaceTrustControl } from "@/components/terminal/ssh-workspace/ssh-workspace-trust-control"
+import { useSshWorkspaceTrust } from "@/hooks/terminal/use-ssh-workspace-trust"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { SQUAD_ROSTER_SETTING_ID, squadPanelId } from "@/components/settings/squads/nav-config"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
@@ -48,10 +66,14 @@ import {
   versionMatchesEnvironment,
 } from "@/lib/db/project-environments"
 import { settingsHref } from "@/lib/settings/deep-link"
+import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
+import { useSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
+import { onRemoteTrustChange } from "@/lib/workspace/remote-trust"
 import { cn } from "@/lib/utils"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { ProjectEnvironment } from "@/types/project-environment"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 
 export interface SquadReadinessCardProps {
   squadId: string
@@ -68,6 +90,17 @@ export interface SquadReadinessCardProps {
    * query (and its environment lookups) twice for one answer.
    */
   readiness?: SquadReadinessState
+  /**
+   * The lightweight SSH workspace a run would work in: readiness is judged for
+   * that folder, and its blockers get the trust and `git init` actions.
+   */
+  remoteWorkspace?: SessionSshWorkspaceBinding | null
+  /**
+   * Render nothing while readiness is being read or once it is ready. A
+   * conversation's footer passes it: there the card only has something to say
+   * when something blocks the Squad.
+   */
+  quietWhenReady?: boolean
   className?: string
 }
 
@@ -79,22 +112,137 @@ function blockerValues(blocker: SquadReadinessBlocker): Record<string, string> {
     environmentId: detail.environmentId ?? "",
     repositoryIds: (detail.repositoryIds ?? []).join(", "),
     missingCapabilities: (detail.missingCapabilities ?? []).join(", "),
+    gitVersion: detail.gitVersion ?? "",
+    topLevel: detail.topLevel ?? "",
+    hasTopLevel: detail.topLevel ? "yes" : "no",
+    dirtyFiles: String(detail.dirtyFiles ?? 0),
   }
+}
+
+/** Blockers about the SSH host itself, which a person clears there and then checks again. */
+const REMOTE_RECHECK_CODES: ReadonlySet<string> = new Set([
+  "remote_profile_unavailable",
+  "remote_host_unreachable",
+  "remote_host_unverified",
+  "remote_git_missing",
+  "remote_git_too_old",
+  "remote_not_repository_root",
+  "remote_linked_checkout",
+  "remote_checkout_dirty",
+  "remote_checkout_detached",
+])
+
+/**
+ * `git init` and a first commit in the SSH folder, after a confirmation that
+ * names the host and the folder. Disabled until the folder is trusted: the
+ * command runs through the trust-gated agent channel, which refuses a
+ * restricted folder anyway, and the button must not promise what it cannot do.
+ */
+function RemoteRepositoryInit({
+  binding,
+  onDone,
+}: {
+  binding: SessionSshWorkspaceBinding
+  onDone: () => void
+}) {
+  const t = useTranslations("squads.readiness")
+  const view = useSshWorkspaceTrust(binding)
+  const hosts = useSavedSshHosts()
+  const [open, setOpen] = useState(false)
+  const [running, setRunning] = useState(false)
+  const trusted = view.trust?.state === "trusted"
+  const saved = view.profile ?? hosts.find((candidate) => candidate.id === binding.profileId)
+  const host = saved?.name.trim() || saved?.host.trim() || binding.profileId
+  const run = async () => {
+    setRunning(true)
+    try {
+      const { createSshWorkspaceGit, initSshWorkspaceRepository } =
+        await import("@/lib/terminal/ssh-workspace-git")
+      await initSshWorkspaceRepository(createSshWorkspaceGit(binding), {
+        exclude: isSensitiveResourcePath,
+      })
+      toast.success(t("initDialog.done", { folder: binding.remoteRoot }))
+      setOpen(false)
+    } catch (error) {
+      toast.error(
+        t("initDialog.failed", {
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      )
+    } finally {
+      setRunning(false)
+      onDone()
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={!trusted || running}
+        onClick={() => setOpen(true)}
+        data-testid="squad-readiness-init-repository"
+      >
+        {t("actions.initRemoteRepository")}
+      </Button>
+      {!trusted ? (
+        <span className="text-muted-foreground">{t("initDialog.trustFirst")}</span>
+      ) : null}
+      <AlertDialog open={open} onOpenChange={(next) => !running && setOpen(next)}>
+        <AlertDialogContent data-testid="squad-readiness-init-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("initDialog.title")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("initDialog.description", { folder: binding.remoteRoot, host })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={running}>{t("initDialog.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={running || !trusted}
+              onClick={(event) => {
+                event.preventDefault()
+                void run()
+              }}
+              data-testid="squad-readiness-init-confirm"
+            >
+              {running ? <Spinner aria-hidden className="size-3" /> : null}
+              {t("initDialog.confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
 }
 
 export function SquadReadinessCard({
   squadId,
   onAddTeammate,
   readiness: provided,
+  remoteWorkspace = null,
+  quietWhenReady = false,
   className,
 }: SquadReadinessCardProps) {
   const t = useTranslations("squads.readiness")
+  // The SSH folder changes without any table here changing: trusting it,
+  // initializing it, or the host coming back is re-read on demand.
+  const [refreshKey, setRefreshKey] = useState(0)
+  const recheck = useCallback(() => setRefreshKey((key) => key + 1), [])
+  useEffect(
+    () => (remoteWorkspace ? onRemoteTrustChange(recheck) : undefined),
+    [remoteWorkspace, recheck]
+  )
   // Passing `undefined` skips the read: the hook answers "pending" for no id
   // without querying anything.
-  const own = useSquadReadiness(provided ? undefined : squadId)
+  const own = useSquadReadiness(provided ? undefined : squadId, { remoteWorkspace, refreshKey })
   const readiness = provided ?? own
   const team = useAgentTeamStore((s) => s.teams[squadId])
   const updateTeam = useAgentTeamStore((s) => s.updateTeam)
+  const savedHosts = useSavedSshHosts()
+  const remoteHost = remoteWorkspace
+    ? savedHosts.find((candidate) => candidate.id === remoteWorkspace.profileId)
+    : undefined
   const project = useProjectStore((state) =>
     state.projects.find((candidate) => candidate.id === (team?.projectId ?? state.activeProjectId))
   )
@@ -207,6 +355,7 @@ export function SquadReadinessCard({
   }, [team, projectId, bindEnvironment, t])
 
   if (!team) return null
+  if (quietWhenReady && (readiness.loading || readiness.ready)) return null
 
   return (
     <div
@@ -238,9 +387,18 @@ export function SquadReadinessCard({
         )}
       </div>
 
+      {remoteWorkspace ? (
+        <p className="text-muted-foreground" data-testid="squad-readiness-remote-folder">
+          {t("remoteFolder", {
+            folder: remoteWorkspace.remoteRoot,
+            host: remoteHost?.name.trim() || remoteHost?.host.trim() || remoteWorkspace.profileId,
+          })}
+        </p>
+      ) : null}
+
       {!readiness.loading && readiness.ready ? (
         <ul className="space-y-0.5 text-muted-foreground">
-          {team.config.repositories?.find((r) => r.role === "primary") ? (
+          {!remoteWorkspace && team.config.repositories?.find((r) => r.role === "primary") ? (
             <li>
               {t("bound.repository", {
                 path: team.config.repositories.find((r) => r.role === "primary")!.path,
@@ -322,6 +480,40 @@ export function SquadReadinessCard({
                     <ExternalLinkIcon aria-hidden className="size-3" />
                   </Link>
                 </div>
+              ) : null}
+              {blocker.action === "trust_remote_folder" && remoteWorkspace ? (
+                <SshWorkspaceTrustControl binding={remoteWorkspace} />
+              ) : null}
+              {blocker.action === "init_remote_repository" && remoteWorkspace ? (
+                <RemoteRepositoryInit binding={remoteWorkspace} onDone={recheck} />
+              ) : null}
+              {REMOTE_RECHECK_CODES.has(blocker.code) ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={recheck}
+                  data-testid="squad-readiness-check-again"
+                >
+                  {t("actions.checkAgain")}
+                </Button>
+              ) : null}
+              {blocker.action === "configure_teammates" ||
+              blocker.action === "configure_delivery" ? (
+                <Link
+                  href={settingsHref("squads", {
+                    ...(blocker.action === "configure_teammates"
+                      ? { focus: SQUAD_ROSTER_SETTING_ID }
+                      : {}),
+                    params: { squadTab: squadPanelId(team.id) },
+                  })}
+                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                  data-testid={`squad-readiness-${blocker.action}`}
+                >
+                  {blocker.action === "configure_teammates"
+                    ? t("actions.configureTeammates")
+                    : t("actions.configureDelivery")}
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                </Link>
               ) : null}
               {blocker.action === "add_teammate" && onAddTeammate ? (
                 <Button

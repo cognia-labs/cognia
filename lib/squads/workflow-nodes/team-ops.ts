@@ -42,7 +42,7 @@ async function visibleTeamNodeOutput(
     : { withheld: history.messages[0].content }
 }
 
-// Each node's params come from its `PARAMS_SCHEMAS` entry (ADR-0252 P2).
+// Each node's params come from its `PARAMS_SCHEMAS` entry (ADR-0252).
 type TeamComposeParams = TeamNodeParams<"action.team.compose">
 type TeamStatusParams = TeamNodeParams<"action.team.status">
 type TeamDelegateParams = TeamNodeParams<"action.team.delegate">
@@ -63,8 +63,8 @@ export async function runTeamCompose(ctx: StepExecutionContext): Promise<StepExe
     session: null,
     appSettings: useSettingsStore.getState().settings,
     featureId: "workflow.team.compose",
-    // A workflow step composing a team: agentsWorkflows (ADR-0188 D27), in the
-    // workflow's own workspace (D30).
+    // A workflow step composing a team: agentsWorkflows (ADR-0188), in the
+    // workflow's own workspace.
     ledgerSurface: "agentsWorkflows",
     workspaceId: ctx.projectId ?? null,
   })

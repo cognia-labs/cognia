@@ -18,6 +18,11 @@
  *   3. Fail-closed, transactional creation. The durable run record and the
  *      canonical `ExecutionRun` are written in one transaction BEFORE any
  *      dispatch. If that write fails, nothing executes and the caller is told.
+ *   4. Where it works. A conversation in a lightweight SSH workspace (ADR-0082,
+ *      2026-12-17 amendment) runs its Squad in that folder on the SSH host: the binding is read from the conversation's row, judged by
+ *      readiness (folder trust first, then the host and its repository), and
+ *      frozen with the run's constraints, so a resume or a restart works in the
+ *      same folder.
  *
  * The heavy Agent-Team graph is dynamically imported so it never enters a
  * caller's bundle eagerly, which matters for the static-export mobile build.
@@ -160,12 +165,11 @@ export type StartSquadRunRefusal =
    */
   | "delivery_unsupported"
   /**
-   * The conversation works in a lightweight SSH workspace (ADR-0082 D1.2), or
-   * its row could not be read to tell. A Squad runs every member in a durable
-   * environment prepared from a local repository (ADR-0169), so its members
-   * cannot work in that remote folder; none is started on this desktop.
+   * The conversation's row could not be read to tell whether it works in a
+   * lightweight SSH workspace. Nothing is started: run here, the Squad might
+   * work on this desktop for a conversation whose folder is on another machine.
    */
-  | "remote_workspace"
+  | "workspace_unreadable"
 
 export interface StartSquadRunResult {
   started: boolean
@@ -222,7 +226,8 @@ export interface StartSquadRunDeps {
   /** Readiness gate. Defaults to `evaluateSquadReadiness` with live readers. */
   evaluateReadiness?: (
     team: AgentTeam,
-    teammates: readonly AgentTeammate[]
+    teammates: readonly AgentTeammate[],
+    remoteWorkspace?: SessionSshWorkspaceBinding
   ) => Promise<SquadReadiness>
   /** The team's open run, if any. */
   findLiveRun?: (teamId: string) => Promise<{ id: string } | undefined>
@@ -254,6 +259,7 @@ export interface StartSquadRunDeps {
     knowledgeAccess?: KnowledgeReadingAccess
     triggerChainDepth?: number
     colocateTeammates?: true
+    remoteWorkspace?: SessionSshWorkspaceBinding
     executionOrigin?: ExecutionOrigin
   }) => Promise<unknown>
   loadCharacter?: (
@@ -278,10 +284,15 @@ async function defaultLoadStore(): Promise<SquadStoreLike> {
 
 async function defaultEvaluateReadiness(
   team: AgentTeam,
-  teammates: readonly AgentTeammate[]
+  teammates: readonly AgentTeammate[],
+  remoteWorkspace?: SessionSshWorkspaceBinding
 ): Promise<SquadReadiness> {
   const { evaluateSquadReadiness } = await import("@/lib/squads/squad-readiness")
-  return evaluateSquadReadiness({ team, teammates })
+  return evaluateSquadReadiness({
+    team,
+    teammates,
+    ...(remoteWorkspace ? { remoteWorkspace: { binding: remoteWorkspace } } : {}),
+  })
 }
 
 async function defaultFindLiveRun(teamId: string) {
@@ -336,6 +347,7 @@ async function defaultRunLifecycle(
     ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
     ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
     ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
+    ...(input.remoteWorkspace ? { remoteWorkspace: input.remoteWorkspace } : {}),
     ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
   })
 }
@@ -426,11 +438,36 @@ export async function startSquadRun(
     }
   }
 
+  // Where the run works. A run that carries its frozen constraints (a
+  // restart) keeps the folder it froze; a new one reads the conversation's
+  // row, because a retry or a child launch carries only the id. A row that
+  // cannot be read refuses: the run must not work on this desktop for a
+  // conversation whose folder may be on another machine.
+  let remoteWorkspace: SessionSshWorkspaceBinding | null = null
+  if (input.executionConstraints) {
+    const { readFrozenRemoteWorkspace } =
+      await import("@/lib/squads/workspace/ssh-workspace-controller")
+    const frozen = readFrozenRemoteWorkspace(input.executionConstraints)
+    if (frozen === "invalid") return { started: false, reason: "dispatch_error", ...named }
+    remoteWorkspace = frozen
+  } else if (input.session) {
+    try {
+      remoteWorkspace = await (deps.resolveRemoteWorkspace ?? defaultResolveRemoteWorkspace)(
+        input.session.id
+      )
+    } catch {
+      return { started: false, reason: "workspace_unreadable", ...named }
+    }
+  }
+
   // 1. Readiness. Blocked Squads stay visible and editable. They do not run.
   const teammates = (store.getTeammates(squadId) as AgentTeammate[] | undefined) ?? []
   let readiness: SquadReadiness
   try {
-    readiness = await (deps.evaluateReadiness ?? defaultEvaluateReadiness)(squad, teammates)
+    const evaluate = deps.evaluateReadiness ?? defaultEvaluateReadiness
+    readiness = remoteWorkspace
+      ? await evaluate(squad, teammates, remoteWorkspace)
+      : await evaluate(squad, teammates)
   } catch {
     return { started: false, reason: "dispatch_error", ...named }
   }
@@ -466,26 +503,14 @@ export async function startSquadRun(
     }
   }
 
-  // A conversation in a lightweight SSH workspace (ADR-0082 D1.2) works in a
-  // folder on another machine, and a Squad cannot follow it there: every run
-  // executes in a durable environment prepared from a local repository, each
-  // member in a leased worktree of it (ADR-0169). Refuse rather than run its
-  // members on this desktop. Read from the row, because a retry or a child
-  // launch carries only the id, and a row that cannot be read refuses too.
-  if (input.session) {
-    const remote = await (deps.resolveRemoteWorkspace ?? defaultResolveRemoteWorkspace)(
-      input.session.id
-    ).catch(() => "unreadable" as const)
-    if (remote) return { started: false, reason: "remote_workspace", ...named }
-  }
-
   // Where the conversation says work happens. The Squad's own `workingDir`
   // knows nothing about the workspace the conversation is in, and the
   // lifecycle prefers this only when the Squad has not named its own
-  // repositories.
-  const sessionWorkingDir = input.session
-    ? await (deps.resolveSessionCwd ?? defaultResolveSessionCwd)(input.session).catch(() => null)
-    : null
+  // repositories. A conversation in an SSH workspace has no local directory.
+  const sessionWorkingDir =
+    input.session && !remoteWorkspace
+      ? await (deps.resolveSessionCwd ?? defaultResolveSessionCwd)(input.session).catch(() => null)
+      : null
 
   // 3. Records first, in one transaction. Failure means nothing executes.
   let executionRunId: string
@@ -525,6 +550,8 @@ export async function startSquadRun(
         teamConfig: delivery?.ok ? delivery.teamConfig : ownTeamConfig,
         ...(input.session ? { sessionId: input.session.id } : {}),
         ...(sessionWorkingDir ? { sessionWorkingDir } : {}),
+        // The app-side `SshSquadFrozenConstraints` field (validated on read).
+        ...(remoteWorkspace ? { remoteWorkspace } : {}),
         ...(entryPersona ? { entryPersona } : {}),
         ...(delivery
           ? { ultracode: false, colocateTeammates: true }
@@ -628,6 +655,7 @@ export async function startSquadRun(
         teamId: squadId,
         runId,
         ...executionConstraints,
+        ...(remoteWorkspace ? { remoteWorkspace } : {}),
         ...(input.planApprovalDelegate ? { planApprovalDelegate: input.planApprovalDelegate } : {}),
         ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
       })

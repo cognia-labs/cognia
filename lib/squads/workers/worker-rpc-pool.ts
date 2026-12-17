@@ -59,7 +59,7 @@ export interface WorkerRpcPoolOptions {
 /**
  * Agent RPC stays the runtime protocol; the host only multiplexes frames.
  *
- * One pool serves both brains. The headless brain pushes frames over the bridge
+ * One pool serves both brains. The headless Node backend pushes frames over the bridge
  * socket and the desktop brain pushes them over a Tauri IPC channel, but
  * everything above the wire — session lifecycle, event replay, steering,
  * capacity accounting — is identical, so it lives here exactly once. The

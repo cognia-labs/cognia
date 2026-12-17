@@ -6,6 +6,12 @@ jest.mock("./room-handoff/room-handoff-card-effect", () => ({
     return null
   },
 }))
+jest.mock("./ssh-squad-footer", () => ({
+  __esModule: true,
+  default: function SshSquadFooter() {
+    return null
+  },
+}))
 jest.mock("@/components/settings/squads/squads-section", () => ({
   __esModule: true,
   default: function SquadsSection() {
@@ -36,6 +42,12 @@ describe("squads UI manifest", () => {
   it("contributes the room hand-off card as an effect", async () => {
     expect(squadsUi.effects.map((effect) => effect.name)).toEqual(["room-handoff-card"])
     const loaded = await squadsUi.effects[0].load()
+    expect(typeof loaded.default).toBe("function")
+  })
+
+  it("draws the SSH workspace Squad footer in the chat footer, loaded lazily", async () => {
+    expect(Object.keys(squadsUi.slots ?? {})).toEqual(["chat.footer"])
+    const loaded = await squadsUi.slots!["chat.footer"]!()
     expect(typeof loaded.default).toBe("function")
   })
 })

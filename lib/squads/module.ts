@@ -1,7 +1,7 @@
 import { defineHostModule } from "@/lib/modules/define"
 
 // Squads (ADR-0140): agent teams a conversation can be handed to. The first
-// module on the generated registries (ADR-0250 §14, phase M1): its settings
+// module on the generated registries (ADR-0250 §14): its settings
 // section, search provider and slash command reach their shells from these
 // manifests, not from a hand-written list.
 export default defineHostModule({
@@ -12,7 +12,7 @@ export default defineHostModule({
   // The settings section stays where the plugin contract's `agent.team.panel`
   // slot names it (`components/settings/squads/squad-detail-panel.tsx`), owned
   // from here, with the Squad templates panel only that section embeds, and
-  // the `/agent-teams` redirect to `/squads` until its removal (ADR-0252 P9).
+  // the `/agent-teams` redirect to `/squads` until its removal (ADR-0252).
   owns: [
     "app/(app)/agent-teams/",
     "components/settings/agent/agent-team-templates-section",
@@ -30,6 +30,7 @@ export default defineHostModule({
     "chat",
     "context-workbench",
     "data",
+    "device",
     "fleet",
     "git",
     "github",
@@ -44,6 +45,7 @@ export default defineHostModule({
     "routing",
     "scm",
     "share",
+    "source-control",
     "stack",
     "templates",
     "terminal",
@@ -205,6 +207,22 @@ export default defineHostModule({
       absent: {
         mobile:
           "A phone never orchestrates a room: its Host runs the room's Squad hand-offs and reports them.",
+      },
+    },
+    // A run in a lightweight SSH workspace that parked waiting for its host
+    // resumes once the host answers and the folder is still trusted
+    // (ADR-0082, 2026-12-17 amendment).
+    {
+      name: "ssh-squad-host-watch",
+      criticality: "optional",
+      adapters: {
+        desktop: "./runtime/ssh-host-watch",
+      },
+      absent: {
+        brain:
+          "A lightweight SSH workspace runs over this desktop's own SSH connections and host keys; a brain has neither, and never runs a Squad in one.",
+        mobile:
+          "A phone opens no SSH workspace: the desktop that ran the Squad resumes it when its host answers.",
       },
     },
   ],

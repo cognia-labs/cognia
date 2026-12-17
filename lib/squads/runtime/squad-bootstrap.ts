@@ -1,6 +1,6 @@
 /**
  * The Squad bootstrap as a module runtime, on every host (ADR-0169,
- * ADR-0250 §14 M2): store hydration, runtime adapters, legacy history import,
+ * ADR-0250): store hydration, runtime adapters, legacy history import,
  * interrupt and durable-run recovery, recovery arming.
  *
  * One adapter serves the brain, the desktop and the phone, because the

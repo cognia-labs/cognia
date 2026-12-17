@@ -3,7 +3,7 @@
 /**
  * Names the capability ids a Squad (or one of its teammates) still references
  * but that no longer resolve, usually because the plugin that contributed them
- * was disabled or uninstalled (ADR-0252 P2). Renders nothing while every id
+ * was disabled or uninstalled (ADR-0252). Renders nothing while every id
  * resolves. It audits whenever the Squad's capability ids change, so removing a
  * stale id clears its row without "Audit now".
  */

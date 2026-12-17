@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string, values?: Record<string, unknown>) =>
@@ -22,8 +22,54 @@ let readiness: {
   blockers: Array<{ code: string; action?: string; detail?: Record<string, unknown> }>
   evaluatedAt: number
 } = { ready: true, loading: false, blockers: [], evaluatedAt: 1 }
+let readinessOptions: Array<{ remoteWorkspace?: unknown; refreshKey?: number } | undefined> = []
 jest.mock("@/hooks/squads/use-squad-readiness", () => ({
-  useSquadReadiness: () => readiness,
+  useSquadReadiness: (
+    _id: string,
+    options?: { remoteWorkspace?: unknown; refreshKey?: number }
+  ) => {
+    readinessOptions.push(options)
+    return readiness
+  },
+}))
+
+// The SSH workspace seams (ADR-0082, 2026-12-17 amendment).
+let trustState = "trusted"
+jest.mock("@/hooks/terminal/use-ssh-workspace-trust", () => ({
+  useSshWorkspaceTrust: () => ({
+    trust: { state: trustState },
+    profile: { id: "box", name: "Build box", host: "box.example" },
+  }),
+}))
+jest.mock("@/components/terminal/ssh-workspace/ssh-workspace-trust-control", () => ({
+  SshWorkspaceTrustControl: ({ binding }: { binding: { remoteRoot: string } }) => (
+    <span data-testid="ssh-trust-control-stub">{binding.remoteRoot}</span>
+  ),
+}))
+const mockCreateSshWorkspaceGit = jest.fn((binding: unknown) => ({ channelFor: binding }))
+const mockInitSshWorkspaceRepository = jest.fn(async (..._args: unknown[]) => ({
+  initialized: true,
+}))
+jest.mock("@/lib/terminal/ssh-workspace-git", () => ({
+  createSshWorkspaceGit: (binding: unknown) => mockCreateSshWorkspaceGit(binding),
+  initSshWorkspaceRepository: (...args: unknown[]) => mockInitSshWorkspaceRepository(...args),
+}))
+let trustListeners: Array<() => void> = []
+jest.mock("@/lib/workspace/remote-trust", () => ({
+  onRemoteTrustChange: (listener: () => void) => {
+    trustListeners.push(listener)
+    return () => {
+      trustListeners = trustListeners.filter((other) => other !== listener)
+    }
+  },
+}))
+const mockToastSuccess = jest.fn()
+const mockToastError = jest.fn()
+jest.mock("sonner", () => ({
+  toast: {
+    success: (message: string) => mockToastSuccess(message),
+    error: (message: string) => mockToastError(message),
+  },
 }))
 
 let environments: Array<{ id: string; name: string; isEnabled: boolean; policy?: unknown }> = []
@@ -92,6 +138,9 @@ beforeEach(() => {
     projects: [{ id: "ws-1", name: "Work", roots: [{ path: "/repo", isPrimary: true }] }],
   } as never)
   environments = []
+  readinessOptions = []
+  trustState = "trusted"
+  trustListeners = []
   jest.clearAllMocks()
 })
 
@@ -308,6 +357,156 @@ describe("SquadReadinessCard", () => {
       expect(button.tagName).toBe("BUTTON")
       fireEvent.click(button)
       expect(onAddTeammate).toHaveBeenCalled()
+    })
+  })
+
+  describe("in a lightweight SSH workspace", () => {
+    const BINDING = { kind: "ssh" as const, profileId: "box", remoteRoot: "/srv/app" }
+    const lastRefreshKey = () => readinessOptions[readinessOptions.length - 1]?.refreshKey
+
+    it("judges the folder, names it, and offers the trust control for a restricted one", () => {
+      readiness = {
+        ready: false,
+        loading: false,
+        blockers: [
+          {
+            code: "remote_workspace_untrusted",
+            action: "trust_remote_folder",
+            detail: { trustState: "restricted" },
+          },
+        ],
+        evaluatedAt: 1,
+      }
+      render(<SquadReadinessCard squadId="t1" remoteWorkspace={BINDING} />)
+      expect(readinessOptions[0]).toMatchObject({ remoteWorkspace: BINDING, refreshKey: 0 })
+      expect(screen.getByTestId("squad-readiness-remote-folder")).toHaveTextContent(
+        '"folder":"/srv/app"'
+      )
+      expect(screen.getByTestId("ssh-trust-control-stub")).toHaveTextContent("/srv/app")
+      expect(screen.queryByTestId("squad-readiness-init-repository")).toBeNull()
+      // Trusting the folder (here or anywhere) re-reads readiness.
+      act(() => trustListeners.forEach((listener) => listener()))
+      expect(lastRefreshKey()).toBe(1)
+    })
+
+    it("initializes a folder that is not a repository only after a confirmation, once trusted", async () => {
+      readiness = {
+        ready: false,
+        loading: false,
+        blockers: [{ code: "remote_not_git_repository", action: "init_remote_repository" }],
+        evaluatedAt: 1,
+      }
+      trustState = "restricted"
+      const { rerender } = render(<SquadReadinessCard squadId="t1" remoteWorkspace={BINDING} />)
+      expect(screen.getByTestId("squad-readiness-init-repository")).toBeDisabled()
+      expect(screen.getByText("squads.readiness.initDialog.trustFirst")).toBeInTheDocument()
+
+      trustState = "trusted"
+      rerender(<SquadReadinessCard squadId="t1" remoteWorkspace={{ ...BINDING }} />)
+      const open = screen.getByTestId("squad-readiness-init-repository")
+      expect(open).toBeEnabled()
+      fireEvent.click(open)
+      // The confirmation names the host and the folder; nothing ran yet.
+      expect(screen.getByTestId("squad-readiness-init-dialog")).toHaveTextContent(
+        'squads.readiness.initDialog.description:{"folder":"/srv/app","host":"Build box"}'
+      )
+      expect(mockInitSshWorkspaceRepository).not.toHaveBeenCalled()
+      const before = lastRefreshKey() ?? 0
+      fireEvent.click(screen.getByTestId("squad-readiness-init-confirm"))
+      await waitFor(() => expect(mockInitSshWorkspaceRepository).toHaveBeenCalledTimes(1))
+      const { isSensitiveResourcePath } = await import("@/lib/task-workspace/run-changes")
+      expect(mockCreateSshWorkspaceGit).toHaveBeenCalledWith(BINDING)
+      expect(mockInitSshWorkspaceRepository).toHaveBeenCalledWith(
+        { channelFor: BINDING },
+        { exclude: isSensitiveResourcePath }
+      )
+      await waitFor(() =>
+        expect(mockToastSuccess).toHaveBeenCalledWith(
+          'squads.readiness.initDialog.done:{"folder":"/srv/app"}'
+        )
+      )
+      expect(lastRefreshKey()).toBe(before + 1)
+    })
+
+    it("reports an initialization that failed and checks the folder again", async () => {
+      readiness = {
+        ready: false,
+        loading: false,
+        blockers: [{ code: "remote_repository_no_commit", action: "init_remote_repository" }],
+        evaluatedAt: 1,
+      }
+      mockInitSshWorkspaceRepository.mockRejectedValueOnce(new Error("disk full"))
+      render(<SquadReadinessCard squadId="t1" remoteWorkspace={BINDING} />)
+      fireEvent.click(screen.getByTestId("squad-readiness-init-repository"))
+      fireEvent.click(screen.getByTestId("squad-readiness-init-confirm"))
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith(
+          'squads.readiness.initDialog.failed:{"reason":"disk full"}'
+        )
+      )
+    })
+
+    it("offers to check again for what is cleared on the host, and never init for a nested folder", () => {
+      readiness = {
+        ready: false,
+        loading: false,
+        blockers: [
+          {
+            code: "remote_not_repository_root",
+            detail: { topLevel: "/srv" },
+          },
+        ],
+        evaluatedAt: 1,
+      }
+      render(<SquadReadinessCard squadId="t1" remoteWorkspace={BINDING} />)
+      expect(
+        screen.getByText(
+          /blockers.remote_not_repository_root:.*"topLevel":"\/srv".*"hasTopLevel":"yes"/
+        )
+      ).toBeInTheDocument()
+      expect(screen.queryByTestId("squad-readiness-init-repository")).toBeNull()
+      fireEvent.click(screen.getByTestId("squad-readiness-check-again"))
+      expect(lastRefreshKey()).toBe(1)
+    })
+
+    it("sends members and delivery a folder cannot carry to the Squad's settings", () => {
+      readiness = {
+        ready: false,
+        loading: false,
+        blockers: [
+          { code: "remote_external_member", action: "configure_teammates" },
+          { code: "remote_github_delivery", action: "configure_delivery" },
+        ],
+        evaluatedAt: 1,
+      }
+      render(<SquadReadinessCard squadId="t1" remoteWorkspace={BINDING} />)
+      expect(screen.getByTestId("squad-readiness-configure_teammates")).toHaveAttribute(
+        "href",
+        expect.stringContaining("focus=squad-roster")
+      )
+      expect(screen.getByTestId("squad-readiness-configure_delivery")).toHaveAttribute(
+        "href",
+        expect.stringContaining("squadTab=squad%3At1")
+      )
+    })
+
+    it("stays quiet while loading or ready when its host asks, and speaks up when blocked", () => {
+      readiness = { ready: true, loading: false, blockers: [], evaluatedAt: 1 }
+      const { container, rerender } = render(
+        <SquadReadinessCard squadId="t1" remoteWorkspace={BINDING} quietWhenReady />
+      )
+      expect(container).toBeEmptyDOMElement()
+      readiness = { ready: false, loading: true, blockers: [], evaluatedAt: 1 }
+      rerender(<SquadReadinessCard squadId="t1" remoteWorkspace={BINDING} quietWhenReady />)
+      expect(container).toBeEmptyDOMElement()
+      readiness = {
+        ready: false,
+        loading: false,
+        blockers: [{ code: "remote_host_unreachable" }],
+        evaluatedAt: 1,
+      }
+      rerender(<SquadReadinessCard squadId="t1" remoteWorkspace={BINDING} quietWhenReady />)
+      expect(screen.getByTestId("squad-readiness-blocked")).toBeInTheDocument()
     })
   })
 })

@@ -17,6 +17,7 @@ import { useMemo } from "react"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { evaluateSquadReadiness, type SquadReadiness } from "@/lib/squads/squad-readiness"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 
 const PENDING: SquadReadiness = { ready: false, blockers: [], evaluatedAt: 0 }
 
@@ -25,7 +26,24 @@ export interface SquadReadinessState extends SquadReadiness {
   loading: boolean
 }
 
-export function useSquadReadiness(squadId: string | undefined): SquadReadinessState {
+export interface UseSquadReadinessOptions {
+  /**
+   * The lightweight SSH workspace a run would work in (ADR-0082 D1.2): judged
+   * as `startSquadRun` judges a conversation bound to it, folder trust first.
+   */
+  remoteWorkspace?: SessionSshWorkspaceBinding | null
+  /**
+   * Bump to evaluate again. The folder on the host changes without any table
+   * here changing (it was trusted, initialized, or the host came back).
+   */
+  refreshKey?: number
+}
+
+export function useSquadReadiness(
+  squadId: string | undefined,
+  options: UseSquadReadinessOptions = {}
+): SquadReadinessState {
+  const remoteWorkspace = options.remoteWorkspace ?? null
   const team = useAgentTeamStore((s) => (squadId ? s.teams[squadId] : undefined))
   const teammates = useAgentTeamStore((s) => s.teammates)
   const roster = useMemo(
@@ -39,18 +57,33 @@ export function useSquadReadiness(squadId: string | undefined): SquadReadinessSt
   const bindingKey = JSON.stringify([
     team?.config.repositories ?? null,
     team?.config.environmentRef ?? null,
+    // A run in an SSH folder also reads what the remote rules read.
+    remoteWorkspace
+      ? [
+          remoteWorkspace.profileId,
+          remoteWorkspace.remoteRoot,
+          team?.config.workspaceIsolation ?? null,
+          team?.config.githubDeliveryPolicy ?? null,
+          team?.config.prFeedback?.enabled ?? null,
+          roster.map((member) => [member.config?.runtime, member.config?.fusionAction]),
+        ]
+      : null,
   ])
 
   const readiness = useClientLiveQuery(
     async () => {
       if (!team) return PENDING
       try {
-        return await evaluateSquadReadiness({ team, teammates: roster })
+        return await evaluateSquadReadiness({
+          team,
+          teammates: roster,
+          ...(remoteWorkspace ? { remoteWorkspace: { binding: remoteWorkspace } } : {}),
+        })
       } catch {
         return PENDING
       }
     },
-    [squadId, bindingKey, workerCount],
+    [squadId, bindingKey, workerCount, options.refreshKey ?? 0],
     undefined
   )
 

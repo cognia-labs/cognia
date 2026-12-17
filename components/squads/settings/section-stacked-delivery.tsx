@@ -12,7 +12,7 @@
  * which the caveat says rather than the card pretending otherwise.
  *
  * Turning it on is also a person's consent to publish the team's stacks to
- * the repositories bound now with nobody watching (ADR-0239 phase 2,
+ * the repositories bound now with nobody watching (ADR-0239,
  * `consentToStackedDelivery`). A repository bound later, or a team a plugin or
  * template turned on, waits for a person to approve each publish; the card
  * says which repositories the consent covers.

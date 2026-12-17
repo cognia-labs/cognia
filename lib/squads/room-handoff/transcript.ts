@@ -4,7 +4,7 @@
  *
  * A character-team room this host runs has one writer of its transcript, its
  * `RoomRunner`, so a decision goes through the runner. An IM room bound to a
- * character team (ADR-0177 batch 5) has no runner: the connector runtime
+ * character team (ADR-0177) has no runner: the connector runtime
  * writes each member's reply row itself, so a decision is a metadata patch on
  * that row. Every decision for one IM room is applied in order here, read
  * fresh before each patch, so two proposals in one reply never overwrite

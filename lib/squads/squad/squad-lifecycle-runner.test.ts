@@ -1,13 +1,5 @@
 import { contractChild } from "@cognia/agent-orchestration/store-contract"
 import type { AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
-const mockSessionRows = new Map<string, unknown>()
-let mockSessionReadFails = false
-jest.mock("@/lib/db/sessions", () => ({
-  getSession: async (id: string) => {
-    if (mockSessionReadFails) throw new Error("database closed")
-    return mockSessionRows.get(id)
-  },
-}))
 const recoveryChildren = jest.fn(async () => [] as AgentTeamChildRun[])
 const getAgentTeamRun = jest.fn(async (_runId: string) => undefined as unknown)
 const updateAgentTeamRun = jest.fn(async (_runId: string, _patch: unknown) => true)
@@ -919,53 +911,123 @@ describe("prepareSquadResume", () => {
   })
 })
 
-describe("runSquadLifecycle: a conversation in an SSH workspace (ADR-0082 D1.2)", () => {
-  afterEach(() => {
-    mockSessionRows.clear()
-    mockSessionReadFails = false
-  })
+describe("runSquadLifecycle: a run in a lightweight SSH workspace (ADR-0082, 2026-12-17)", () => {
+  const BINDING = { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" } as const
 
-  it("parks a run re-entered for a conversation that works in a remote folder", async () => {
+  it("re-enters a run in the folder it froze at launch", async () => {
     useAgentTeamStore.getState().upsertTeam(makeTeam())
-    mockSessionRows.set("s-remote", {
-      id: "s-remote",
-      executionContext: {
-        location: "local",
-        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
-        projectId: "",
-        projectRoot: "",
-        taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
-      },
-    })
-    // The conversation is the one the run was frozen with at admission.
     getAgentTeamRun.mockResolvedValue({
       id: "run-remote",
       teamId: "t1",
       status: "running",
-      executionConstraints: { version: 1, teamConfig: {}, sessionId: "s-remote" },
+      executionConstraints: { version: 1, teamConfig: {}, remoteWorkspace: BINDING },
     })
-    const run = jest.fn()
-    const result = await runSquadLifecycle(
-      { teamId: "t1", runId: "run-remote", sessionId: "s-remote" },
-      { run }
-    )
-    expect(result).toEqual({ runId: "run-remote", status: "failed", reason: "remote_workspace" })
-    expect(run).not.toHaveBeenCalled()
+    const run = jest.fn(async (_teamId: string, _lifecycleDeps: RunTeamLifecycleDeps) => ({
+      runId: "run-remote",
+      status: "completed" as const,
+    }))
+    // The caller names no folder: the frozen record is the authority.
+    await runSquadLifecycle({ teamId: "t1", runId: "run-remote" }, { run })
+    expect(run).toHaveBeenCalledWith("t1", expect.objectContaining({ remoteWorkspace: BINDING }))
   })
 
-  it("parks it too when the conversation cannot be read to tell", async () => {
+  it("never adds a folder to a run frozen without one", async () => {
     useAgentTeamStore.getState().upsertTeam(makeTeam())
-    mockSessionReadFails = true
+    const run = jest.fn(async (_teamId: string, _lifecycleDeps: RunTeamLifecycleDeps) => ({
+      runId: "run-1",
+      status: "completed" as const,
+    }))
+    await runSquadLifecycle({ teamId: "t1", runId: "run-1", remoteWorkspace: BINDING }, { run })
+    expect(run.mock.calls[0]![1]).not.toHaveProperty("remoteWorkspace")
+  })
+
+  it.each([
+    ["a non-binding", { kind: "local", profileId: "ssh-1", remoteRoot: "/srv/app" }],
+    ["an unnormalized root", { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app/" }],
+    ["an empty profile", { kind: "ssh", profileId: " ", remoteRoot: "/srv/app" }],
+    ["null", null],
+  ])("parks a run whose frozen folder is %s instead of running it here", async (_label, value) => {
+    useAgentTeamStore.getState().upsertTeam(makeTeam())
     getAgentTeamRun.mockResolvedValue({
-      id: "run-unread",
+      id: "run-bad",
       teamId: "t1",
       status: "running",
-      executionConstraints: { version: 1, teamConfig: {}, sessionId: "s1" },
+      executionConstraints: { version: 1, teamConfig: {}, remoteWorkspace: value },
     })
     const run = jest.fn()
-    await expect(
-      runSquadLifecycle({ teamId: "t1", runId: "run-unread", sessionId: "s1" }, { run })
-    ).resolves.toMatchObject({ status: "failed", reason: "remote_workspace" })
+    await expect(runSquadLifecycle({ teamId: "t1", runId: "run-bad" }, { run })).resolves.toEqual({
+      runId: "run-bad",
+      status: "failed",
+      reason: "missing_execution_constraints",
+    })
     expect(run).not.toHaveBeenCalled()
+    expect(updateAgentTeamRun).toHaveBeenCalledWith(
+      "run-bad",
+      expect.objectContaining({
+        status: "needs_input",
+        recoveryReason: "missing_execution_constraints",
+      })
+    )
+  })
+})
+
+describe("guardSquadResume: a run in a lightweight SSH workspace", () => {
+  const BINDING = { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" } as const
+
+  beforeEach(() => {
+    useAgentTeamStore.setState({
+      teams: { t1: { id: "t1", name: "S", config: {} } as never },
+      teammates: {},
+    } as never)
+  })
+
+  it("judges readiness for the frozen folder", async () => {
+    const { guardSquadResume } = await import("./squad-lifecycle-runner")
+    const evaluate = jest.fn(async () => ({ ready: true, blockers: [] }))
+    const park = jest.fn(async () => undefined)
+    const result = await guardSquadResume("t1", "run-1", {
+      evaluate,
+      park,
+      remoteWorkspace: async () => BINDING,
+    })
+    expect(result).toEqual({ blocked: false, blockers: [] })
+    expect(evaluate).toHaveBeenCalledWith(expect.anything(), [], BINDING)
+    expect(park).not.toHaveBeenCalled()
+  })
+
+  it("parks a run whose frozen folder is not a binding, without judging it as local", async () => {
+    const { guardSquadResume } = await import("./squad-lifecycle-runner")
+    const evaluate = jest.fn()
+    const park = jest.fn(async () => undefined)
+    const result = await guardSquadResume("t1", "run-1", {
+      evaluate,
+      park,
+      remoteWorkspace: async () => "invalid",
+    })
+    expect(result).toEqual({
+      blocked: true,
+      blockers: [{ code: "missing_execution_constraints" }],
+    })
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(park).toHaveBeenCalledWith("run-1", "t1")
+  })
+
+  it("reads the frozen folder from the run record by default", async () => {
+    const { guardSquadResume } = await import("./squad-lifecycle-runner")
+    getAgentTeamRun.mockResolvedValue({
+      id: "run-1",
+      teamId: "t1",
+      status: "recovering",
+      executionConstraints: { version: 1, teamConfig: {}, remoteWorkspace: BINDING },
+    })
+    const evaluate = jest.fn(async () => ({
+      ready: false,
+      blockers: [{ code: "remote_host_unreachable" }],
+    }))
+    const park = jest.fn(async () => undefined)
+    const result = await guardSquadResume("t1", "run-1", { evaluate, park })
+    expect(evaluate).toHaveBeenCalledWith(expect.anything(), [], BINDING)
+    expect(result).toEqual({ blocked: true, blockers: [{ code: "remote_host_unreachable" }] })
+    expect(park).toHaveBeenCalledWith("run-1", "t1")
   })
 })

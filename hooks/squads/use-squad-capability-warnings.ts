@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Live stale-capability warnings for one Squad (ADR-0252 P2).
+ * Live stale-capability warnings for one Squad (ADR-0252).
  *
  * The audit's sidecar map (`lib/squads/capability-audit.ts`) is derived and
  * never persisted. Plugin unregister, a run's pre-run gate and "Audit now"

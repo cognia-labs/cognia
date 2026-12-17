@@ -57,7 +57,28 @@ describe("squads module manifest", () => {
             "A phone never orchestrates a room: its Host runs the room's Squad hand-offs and reports them.",
         },
       },
+      {
+        name: "ssh-squad-host-watch",
+        criticality: "optional",
+        adapters: { desktop: "./runtime/ssh-host-watch" },
+        absent: {
+          brain:
+            "A lightweight SSH workspace runs over this desktop's own SSH connections and host keys; a brain has neither, and never runs a Squad in one.",
+          mobile:
+            "A phone opens no SSH workspace: the desktop that ran the Squad resumes it when its host answers.",
+        },
+      },
     ])
+  })
+
+  it("resumes a run parked on its SSH host only on the desktop that holds the connection", async () => {
+    // ADR-0082, 2026-12-17 amendment: the watch probes the folder through
+    // this desktop's SSH profile and host keys, so no other host runs it.
+    expect(squads.dependsOn).toEqual(expect.arrayContaining(["device", "scm", "terminal"]))
+    const watch = squads.runtimes!.find((runtime) => runtime.name === "ssh-squad-host-watch")
+    expect(Object.keys(watch!.adapters)).toEqual(["desktop"])
+    const adapter = await import("./runtime/ssh-host-watch")
+    expect(typeof adapter.start).toBe("function")
   })
 
   it("declares the collaboration tools without a tier, and the Squad template tools allowed", async () => {

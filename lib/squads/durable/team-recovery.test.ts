@@ -6,6 +6,7 @@ import type { ExecutionRunInterrupt } from "@/types/execution/run"
 import {
   ALL_RECOVERY_CHOICES,
   LEGACY_RECOVERY_CHOICES,
+  SSH_WORKSPACE_RECOVERY_CHOICES,
   applyTeamRecoveryDecision,
   applyTeamRecoveryFromControl,
   armPendingTeamRecoveries,
@@ -175,6 +176,21 @@ describe("team recovery", () => {
       })
     })
 
+    it.each(["ssh_host_unreachable", "ssh_host_unverified", "ssh_workspace_untrusted"])(
+      "offers a run waiting for its SSH host (%s) the same host, a restart or a stop",
+      async (reason) => {
+        await seedParkedRun(reason)
+        const h = harness()
+        await ensureTeamRecoveryInterrupt(RUN, h.deps)
+        expect(h.armed[0]?.subject).toMatchObject({
+          reason,
+          choices: ["retry_same_host", "restart_run", "terminate"],
+          uncertainChildIds: ["c1", "c2"],
+        })
+        expect(SSH_WORKSPACE_RECOVERY_CHOICES).not.toContain("retry_host")
+      }
+    )
+
     it("returns the pending recovery instead of raising a second", async () => {
       await seedParkedRun()
       await seedInterrupt("int-open", "pending")
@@ -244,6 +260,16 @@ describe("team recovery", () => {
       expect(h.armed.map((a) => a.instance)).toEqual(["r1"])
     })
 
+    it("re-arms a run that parked waiting for its SSH host", async () => {
+      await seedParkedRun("ssh_host_unreachable")
+      const h = harness()
+      expect(await armPendingTeamRecoveries(h.deps)).toEqual({ armed: 1, alreadyPending: 0 })
+      expect(h.armed[0]?.subject).toMatchObject({
+        reason: "ssh_host_unreachable",
+        choices: [...SSH_WORKSPACE_RECOVERY_CHOICES],
+      })
+    })
+
     it("ignores runs parked for a deliberate operator reason", async () => {
       await seedParkedRun("operator_pause")
       const h = harness()
@@ -252,6 +278,36 @@ describe("team recovery", () => {
   })
 
   describe("applyTeamRecoveryDecision", () => {
+    it("never moves a run in an SSH folder to another host, and resumes it on the same one", async () => {
+      await seedParkedRun("ssh_host_unreachable")
+      const h = harness({
+        listChildren: async () => [],
+        assessReplay: async () => ({ safe: true, uncertainChildIds: [] }),
+      })
+      await ensureTeamRecoveryInterrupt(RUN, h.deps)
+      const subject = h.armed[0]!.subject
+      await expect(
+        applyTeamRecoveryDecision(
+          RUN,
+          { subject },
+          "approve",
+          { kind: "team_recovery", choice: "retry_host", hostRef: "host-b" },
+          h.deps
+        )
+      ).resolves.toMatchObject({ applied: false, reason: "choice_not_offered" })
+      expect(h.controlled).toEqual([])
+      await expect(
+        applyTeamRecoveryDecision(
+          RUN,
+          { subject },
+          "approve",
+          { kind: "team_recovery", choice: "retry_same_host" },
+          h.deps
+        )
+      ).resolves.toMatchObject({ applied: true, choice: "retry_same_host" })
+      expect(h.controlled).toEqual([[RUN, "resume"]])
+    })
+
     it.each([false, true])(
       "restarts a stopped local child without replaying its checkpoint (unsafe=%s)",
       async (unsafe) => {

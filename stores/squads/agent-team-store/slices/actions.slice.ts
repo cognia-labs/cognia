@@ -1,3 +1,10 @@
+/**
+ * Zustand actions slice (`createAgentTeamActionsSlice`) for the Squads / agent
+ * team store.
+ *
+ * Implements state mutations and persistence calls for teams, teammates,
+ * tasks, task comments, team messages, and run lifecycle operations.
+ */
 import type { StoreApi } from "zustand"
 import { nanoid } from "nanoid"
 import {
@@ -143,7 +150,7 @@ function cleanUpTeam(
 const LEAD_LOCKED_STATUSES: ReadonlySet<string> = new Set(["planning", "executing", "paused"])
 
 /**
- * A team's config as a write leaves it (ADR-0239 phase 2): the stacked
+ * A team's config as a write leaves it (ADR-0239): the stacked
  * delivery consent the stored team held, never one the write carries. Only
  * `consentToStackedDelivery`, a person's switch, records consent; a plugin,
  * a template or an automatic team writes config through the other actions.

@@ -54,7 +54,7 @@ export const port: SquadLaunchPort = {
       try {
         report = await readSquadRunReport(runId)
       } catch {
-        // A12: mark transient storage failure so Room handoff outbox defers
+        // Mark transient storage failure so Room handoff outbox defers
         // reconciliation instead of permanently recording an empty report.
         reportUnavailable = true
       }

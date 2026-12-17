@@ -1,16 +1,3 @@
-import { isStoredChildStopped } from "@cognia/agent-orchestration/coordinator"
-import {
-  isTerminalTeamStatus,
-  matchesControlState,
-  teamRunOutcome,
-} from "@cognia/agent-orchestration/rules"
-import {
-  recordedRunMetadata,
-  requestersFromRunOrigin,
-  runTriggerFromOrigin,
-  LOCAL_PERSON_RUN,
-  type LocalPersonRun,
-} from "@/lib/execution/acting-authority"
 /**
  * The two rows a Squad run is made of, created together or not at all.
  *
@@ -26,6 +13,19 @@ import {
  * live runs.
  */
 
+import { isStoredChildStopped } from "@cognia/agent-orchestration/coordinator"
+import {
+  isTerminalTeamStatus,
+  matchesControlState,
+  teamRunOutcome,
+} from "@cognia/agent-orchestration/rules"
+import {
+  recordedRunMetadata,
+  requestersFromRunOrigin,
+  runTriggerFromOrigin,
+  LOCAL_PERSON_RUN,
+  type LocalPersonRun,
+} from "@/lib/execution/acting-authority"
 import { appendRunEventInsideTransaction, appendRunObservation } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
 import { dexieTeamRunStore } from "@/lib/db/agent-team-runtime"

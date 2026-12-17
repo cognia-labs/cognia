@@ -9,6 +9,7 @@ import {
   createDurableTeamCoordinator,
   durableTeamSpec,
   getDurableTeamCoordinator,
+  registerRemoteTeamRoot,
 } from "./durable-runtime"
 import * as runtimeDb from "@/lib/db/agent-team-runtime"
 import {
@@ -53,6 +54,30 @@ describe("appTeamPathPolicy canonical workspace roots", () => {
     mockIsTauri.mockReturnValue(true)
     mockCanonicalRoot.mockRejectedValue(new Error("canonical Host root unavailable"))
     await expect(appTeamPathPolicy.canonicalize!("/missing")).rejects.toThrow("canonical Host root")
+  })
+
+  it("takes a remote team root and its member worktrees as spelled while a run holds it", async () => {
+    mockIsTauri.mockReturnValue(true)
+    mockCanonicalRoot.mockResolvedValue("/physical/repo")
+    const releaseOne = registerRemoteTeamRoot("/srv/app")
+    const releaseTwo = registerRemoteTeamRoot("/srv/app/")
+    await expect(appTeamPathPolicy.canonicalize!("/srv/app")).resolves.toBe("/srv/app")
+    await expect(
+      appTeamPathPolicy.canonicalize!("/srv/app/.git/cognia-worktrees/run/tm/task")
+    ).resolves.toBe("/srv/app/.git/cognia-worktrees/run/tm/task")
+    // A sibling is not inside the root.
+    await expect(appTeamPathPolicy.canonicalize!("/srv/application")).resolves.toBe(
+      "/physical/repo"
+    )
+    releaseOne()
+    releaseOne()
+    // Still held by the second run.
+    await expect(appTeamPathPolicy.canonicalize!("/srv/app")).resolves.toBe("/srv/app")
+    releaseTwo()
+    await expect(appTeamPathPolicy.canonicalize!("/srv/app")).resolves.toBe("/physical/repo")
+    expect(mockCanonicalRoot).toHaveBeenCalledWith("task_workspace_canonical_root", {
+      path: "/srv/app",
+    })
   })
 
   it("retains lexical browser-only paths when no Host filesystem exists", async () => {

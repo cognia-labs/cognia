@@ -11,6 +11,7 @@ import {
 import type {
   AcquireWorkspaceBundle,
   BeginTaskWorkspaceTurn,
+  ResourceChange,
   WorkspaceBaseSpec,
   WorkspaceBundle,
 } from "@/lib/task-workspace/types"
@@ -42,6 +43,49 @@ export interface OpenAgentTeamWorkspaceDispatch {
   workspaceKey?: string
   traceId?: string
   traceSpanId?: string
+  /**
+   * The durable child this dispatch belongs to, so its outcome can be
+   * recorded by child (`recordChildResult`) where the environment session
+   * hides the turn id.
+   */
+  childRunId?: string
+}
+
+/**
+ * What a dispatch works in: the Registry Bundle Turn of a local run, or a
+ * member worktree on the SSH host of a run in a lightweight SSH workspace
+ * (`./ssh-workspace-controller.ts`).
+ */
+export interface AgentTeamDispatchLease {
+  bundleTurnId: string
+  primaryAlias: string
+  additionalAliases: readonly string[]
+  /** The branch the dispatch works on, when the controller names one. */
+  branch?: string
+  run: { runId: string }
+  settle(finalState?: "ready" | "failed" | "cancelled"): Promise<ResourceChange[]>
+  abort(): Promise<ResourceChange[]>
+}
+
+export interface AgentTeamWorkspaceReconcileOptions {
+  mode: AgentTeamWorkspaceReconcileMode
+  selectStrategy?: AgentTeamWorkspaceSelectStrategy
+  judge?: (
+    candidates: Array<{ key: string; ok: boolean; output?: string }>
+  ) => Promise<string | null>
+  /** Required for `merge-all`; without it the mode fails closed. */
+  mergeAll?: AgentTeamMergeAllOptions
+}
+
+/** The run-scoped workspace controller every dispatch and the reconcile node use. */
+export interface AgentTeamWorkspaceController {
+  openDispatch(input: OpenAgentTeamWorkspaceDispatch): Promise<AgentTeamDispatchLease>
+  recordDispatchResult(bundleTurnId: string, result: { ok: boolean; output?: string }): void
+  recordChildResult(childRunId: string, result: { ok: boolean; output?: string }): void
+  /** The checkout a task's latest dispatch forked from (its review base lives there). */
+  getDispatchSourceRoot(taskId: string): string | undefined
+  getDispatchExecutionRoot(taskId: string): string | undefined
+  reconcile(options: AgentTeamWorkspaceReconcileOptions): Promise<AgentTeamWorkspaceReconcileResult>
 }
 
 type AcquireBundle = (
@@ -111,6 +155,7 @@ type DeleteBranch = (workspaceId: string, branch: string) => Promise<void>
 
 interface DispatchCandidate {
   bundleTurnId: string
+  childRunId?: string
   bundleId: string
   workspaces: Array<{ workspaceId: string; logicalRootId: string }>
   key: string
@@ -131,7 +176,7 @@ interface DispatchCandidate {
  * lifecycle and ownership authority; this controller only caches acquisition
  * within one live team run and opens a tracked Bundle Turn for each stage.
  */
-export class AgentTeamRegistryWorkspaceController {
+export class AgentTeamRegistryWorkspaceController implements AgentTeamWorkspaceController {
   private readonly runId: string
   private readonly base: WorkspaceBaseSpec
   private readonly roots: AgentTeamWorkspaceRoot[]
@@ -263,6 +308,7 @@ export class AgentTeamRegistryWorkspaceController {
     }))
     this.candidates.set(lease.bundleTurnId, {
       bundleTurnId: lease.bundleTurnId,
+      ...(input.childRunId ? { childRunId: input.childRunId } : {}),
       bundleId: lease.bundleId,
       workspaces,
       key: allocationKey,
@@ -281,6 +327,15 @@ export class AgentTeamRegistryWorkspaceController {
     candidate.output = result.output
   }
 
+  /** Record the outcome of the dispatch a durable child opened. */
+  recordChildResult(childRunId: string, result: { ok: boolean; output?: string }): void {
+    for (const candidate of this.candidates.values()) {
+      if (candidate.childRunId !== childRunId) continue
+      candidate.ok = result.ok
+      candidate.output = result.output
+    }
+  }
+
   /** The source checkout a task's latest dispatch forked from (its review base lives there). */
   getDispatchSourceRoot(taskId: string): string | undefined {
     return [...this.candidates.values()].reverse().find((candidate) => candidate.taskId === taskId)
@@ -292,15 +347,9 @@ export class AgentTeamRegistryWorkspaceController {
       ?.executionRoot
   }
 
-  async reconcile(options: {
-    mode: AgentTeamWorkspaceReconcileMode
-    selectStrategy?: AgentTeamWorkspaceSelectStrategy
-    judge?: (
-      candidates: Array<{ key: string; ok: boolean; output?: string }>
-    ) => Promise<string | null>
-    /** Required for `merge-all`; without it the mode fails closed. */
-    mergeAll?: AgentTeamMergeAllOptions
-  }): Promise<AgentTeamWorkspaceReconcileResult> {
+  async reconcile(
+    options: AgentTeamWorkspaceReconcileOptions
+  ): Promise<AgentTeamWorkspaceReconcileResult> {
     if (options.mode === "merge-all") {
       if (!options.mergeAll) {
         throw new Error(

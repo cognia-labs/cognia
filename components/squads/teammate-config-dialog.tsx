@@ -260,7 +260,7 @@ export function TeammateConfigDialog({
                         </SelectContent>
                       </Select>
                     </div>
-                    {/* Router + Fusion action (ADR-0188 D3/D21). Auto — the
+                    {/* Router + Fusion action (ADR-0188). Auto — the
                         default — keeps the member's ordinary channel; the
                         other modes run the member turn as a session-less
                         child fusion run of the team run. */}
@@ -395,7 +395,7 @@ export function TeammateConfigDialog({
                       {t("rosterSection.twinHint")}
                     </p>
                   </div>
-                  {/* ADR-0090 Phase 7: inherit | pinned | pool execution binding. */}
+                  {/* ADR-0090: inherit | pinned | pool execution binding. */}
                   <TeammateExecutionBindingField
                     value={teammate.config.execution}
                     teamDefault={team.config.defaultExecution}

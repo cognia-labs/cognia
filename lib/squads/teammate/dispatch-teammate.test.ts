@@ -279,6 +279,11 @@ jest.mock("../durable/durable-dispatch", () => ({
   },
 }))
 
+const parkSquadRecoveryMock = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("../squad/squad-lifecycle-runner", () => ({
+  parkSquadRecovery: (...args: unknown[]) => parkSquadRecoveryMock(...args),
+}))
+
 jest.mock("../durable/durable-runtime", () => ({
   getDurableTeamCoordinator: () => ({ durable: true }),
 }))
@@ -3995,5 +4000,186 @@ describe("dispatchTeammate — whose run it is", () => {
     const { ctx: derived } = makeCtx(makeTeammate())
     await dispatchTeammate(derived, { taskId: "t1", prompt: "edit" })
     expect(runAndCaptureMock.mock.calls.at(-1)?.[3]).not.toHaveProperty("executionOrigin")
+  })
+})
+
+describe("dispatchTeammate — a run in a lightweight SSH workspace (ADR-0082, 2026-12-17)", () => {
+  const BINDING = { kind: "ssh" as const, profileId: "box", remoteRoot: "/srv/app" }
+  const WORKTREE = "/srv/app/.git/cognia-worktrees/run1/w1/task-1"
+
+  function sshCtx(teammate = makeTeammate()) {
+    const recordChildResult = jest.fn()
+    const settle = jest.fn(async (_state?: string) => [])
+    const openChild = jest.fn(async () => ({
+      childRunId: "child-1",
+      executionRoot: WORKTREE,
+      branch: "cognia/squad/run1/w1/task-1",
+      state: "running" as const,
+      openedAt: 1,
+      settle,
+    }))
+    const { ctx, pool, storeWriter } = makeCtx(teammate, {
+      repositories: [{ id: "primary", role: "primary", path: "/srv/app", writable: true }],
+    })
+    Object.assign(ctx, {
+      remoteWorkspace: { binding: BINDING },
+      workspaceController: { recordChildResult },
+      durableEnvironment: {
+        adapter: {
+          openChild,
+          collectEvidence: jest.fn(async () => []),
+          dispose: jest.fn(async () => undefined),
+        },
+        profile: { id: "env-v1" },
+        preparedByRepository: new Map([["primary", { executionRoot: "/srv/app" }]]),
+      },
+    })
+    return { ctx, pool, storeWriter, recordChildResult, settle, openChild }
+  }
+
+  function durable(over: Record<string, unknown> = {}) {
+    const wait = jest.fn(async (..._args: unknown[]) => undefined)
+    const fail = jest.fn(async (..._args: unknown[]) => undefined)
+    beginDurableDispatchMock.mockResolvedValue({
+      childRunId: "child-1",
+      startLocalExecution: jest.fn(async () => {}),
+      claimRemoteLease: (...args: unknown[]) => claimDispatchLeaseMock(...args),
+      capture: jest.fn(),
+      attachControl: jest.fn(),
+      trackLocalStop: jest.fn(),
+      bindLocalSidecarSession: jest.fn(async () => {}),
+      attachEnvironment: jest.fn(),
+      prepareTurnContext: jest.fn(async () => ""),
+      setWorkspace: jest.fn(async () => undefined),
+      run: (operation: () => Promise<unknown>) => operation(),
+      complete: jest.fn(async () => undefined),
+      fail,
+      wait,
+      ...over,
+    })
+    return { wait, fail }
+  }
+
+  it("binds the member's session to its worktree on the host, with no local directory", async () => {
+    isTauriMock.mockReturnValue(true)
+    durable()
+    createSessionMock.mockImplementation(async (input: unknown) => ({
+      id: "member-session",
+      ...(input as object),
+    }))
+    getSessionMock.mockResolvedValue({ id: "member-session", kind: "team" })
+    runAndCaptureMock.mockResolvedValue({ text: "done on the host" })
+    const { ctx, recordChildResult, settle } = sshCtx()
+    const result = await dispatchTeammate(ctx, {
+      taskId: "task-1",
+      prompt: "work",
+      repositoryId: "primary",
+    })
+    expect(result.text).toBe("done on the host")
+    const created = createSessionMock.mock.calls[0]![0] as Record<string, unknown>
+    expect(created).not.toHaveProperty("workingDir")
+    expect(created.executionContext).toMatchObject({
+      location: "local",
+      workspaceBinding: { kind: "ssh", profileId: "box", remoteRoot: WORKTREE },
+      projectRoot: "",
+    })
+    expect(settle).toHaveBeenCalledWith("ready")
+    // The reconcile integrates only what succeeded.
+    expect(recordChildResult).toHaveBeenCalledWith("child-1", {
+      ok: true,
+      output: "done on the host",
+    })
+  })
+
+  it("refuses a session that does not carry the worktree's binding", async () => {
+    isTauriMock.mockReturnValue(true)
+    durable()
+    createSessionMock.mockResolvedValue({ id: "member-session" })
+    const { ctx } = sshCtx()
+    await expect(
+      dispatchTeammate(ctx, { taskId: "task-1", prompt: "work", repositoryId: "primary" })
+    ).rejects.toMatchObject({ code: "remote_workspace_inheritance_failed" })
+    expect(runAndCaptureMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["an external CLI agent", { runtime: "codex" }, "external_agent"],
+    ["a Router + Fusion member", { fusionAction: "fuse" }, "member_fusion"],
+  ])("refuses %s, which cannot follow the run to the host", async (_label, config, capability) => {
+    isTauriMock.mockReturnValue(true)
+    durable()
+    if ("runtime" in config) resolveExternalMock.mockResolvedValue("agent-1")
+    const { ctx, openChild } = sshCtx(makeTeammate({ config: config as never }))
+    await expect(
+      dispatchTeammate(ctx, { taskId: "task-1", prompt: "work", repositoryId: "primary" })
+    ).rejects.toMatchObject({ code: "ssh_squad_member_unsupported", capability })
+    // Refused before any attempt starts: no worktree is cut, nothing runs.
+    expect(beginDurableDispatchMock).not.toHaveBeenCalled()
+    expect(openChild).not.toHaveBeenCalled()
+    expect(externalExecuteMock).not.toHaveBeenCalled()
+    expect(runAgentsWorkflowsFusionMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["ssh_workspace_unreachable", "ssh_host_unreachable"],
+    ["ssh_workspace_host_unverified", "ssh_host_unverified"],
+    ["lightweight_ssh_workspace_untrusted", "ssh_workspace_untrusted"],
+  ])(
+    "parks the run when the host fails with %s, keeping the child for the resume",
+    async (code, reason) => {
+      isTauriMock.mockReturnValue(true)
+      const { wait, fail } = durable()
+      createSessionMock.mockImplementation(async (input: unknown) => ({
+        id: "member-session",
+        ...(input as object),
+      }))
+      getSessionMock.mockResolvedValue({ id: "member-session", kind: "team" })
+      runAndCaptureMock.mockRejectedValue(
+        new Error("turn failed", { cause: Object.assign(new Error("host"), { code }) })
+      )
+      const { ctx, pool, storeWriter, recordChildResult, settle } = sshCtx()
+      await expect(
+        dispatchTeammate(ctx, {
+          taskId: "task-1",
+          prompt: "work",
+          repositoryId: "primary",
+          recordToStore: true,
+        })
+      ).rejects.toThrow("turn failed")
+      expect(wait).toHaveBeenCalledWith(reason)
+      expect(fail).not.toHaveBeenCalled()
+      expect(parkSquadRecoveryMock).toHaveBeenCalledWith("run1", "team1", reason)
+      // Waiting is not the member's failure.
+      expect(pool.recordFailure).not.toHaveBeenCalled()
+      expect(recordChildResult).not.toHaveBeenCalled()
+      expect(storeWriter.setTaskStatus).not.toHaveBeenCalledWith(
+        "team1",
+        "task-1",
+        "failed",
+        expect.anything()
+      )
+      // The worktree keeps the turn's edits uncommitted.
+      expect(settle).toHaveBeenCalledWith("failed")
+    }
+  )
+
+  it("fails an ordinary error of the member's own as before", async () => {
+    isTauriMock.mockReturnValue(true)
+    const { wait, fail } = durable()
+    createSessionMock.mockImplementation(async (input: unknown) => ({
+      id: "member-session",
+      ...(input as object),
+    }))
+    getSessionMock.mockResolvedValue({ id: "member-session", kind: "team" })
+    runAndCaptureMock.mockRejectedValue(new Error("model refused"))
+    const { ctx, pool, recordChildResult } = sshCtx()
+    await expect(
+      dispatchTeammate(ctx, { taskId: "task-1", prompt: "work", repositoryId: "primary" })
+    ).rejects.toThrow("model refused")
+    expect(fail).toHaveBeenCalled()
+    expect(wait).not.toHaveBeenCalled()
+    expect(parkSquadRecoveryMock).not.toHaveBeenCalled()
+    expect(pool.recordFailure).toHaveBeenCalled()
+    expect(recordChildResult).toHaveBeenCalledWith("child-1", { ok: false })
   })
 })

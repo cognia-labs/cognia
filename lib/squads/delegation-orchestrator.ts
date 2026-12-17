@@ -432,7 +432,7 @@ async function runDelegation(
     const outcome = await launched.outcome
     if (cancelled()) return current()
     if (outcome.status === "waiting") {
-      // External agent paused for input/auth (F10): child run stays `waiting`
+      // External agent paused for input/auth: child run stays `waiting`
       // with its durable interrupt — do not mark the delegation completed.
       return current()
     }
@@ -497,7 +497,7 @@ export interface DelegateToExternalInput {
   parentRunId?: string
 }
 
-/** Default team delegation depth cap (ADR-0090 Phase 7) — depths 0/1/2 may
+/** Default team delegation depth cap (ADR-0090) — depths 0/1/2 may
  * delegate; a depth-2 child delegating again is refused. Distinct from the
  * native subagent `dispatchContext.maxDepth` budget. */
 export const DEFAULT_MAX_TEAM_DELEGATION_DEPTH = 2

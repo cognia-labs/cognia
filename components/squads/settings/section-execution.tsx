@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Workspace settings → Execution section (ADR-0090 Phase 7).
+ * Workspace settings → Execution section (ADR-0090).
  *
  * The TEAM-level writers for the two execution-authority knobs that
  * previously had readers only:

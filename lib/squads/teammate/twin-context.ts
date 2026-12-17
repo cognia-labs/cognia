@@ -29,7 +29,6 @@ import type { TwinRerankerGuard } from "@/lib/twin/runtime/apply-twin-context"
 import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
 import type { TwinSettings } from "@/types/twin"
 import type { TeamTwinSummary } from "../team-run-context"
-import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import {
   preparePersonalHistory,
   withPersonalRerankerVisibility,
@@ -266,6 +265,7 @@ export async function applyTeammateTwinContext(
         ...(result.degradedReason ? { degradedReason: result.degradedReason } : {}),
       }
     }
+    const { estimateFallbackTokens } = await import("@/lib/ai/tokens/fallback-estimator")
     const systemPrompt = result.applied.systemPrompt
     await recordTwinInject({
       ts,

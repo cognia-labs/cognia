@@ -4,7 +4,7 @@
  *
  * Offered to the members of a character-team room this host orchestrates,
  * and to a member speaking in an IM group bound to a character team while
- * the connector holds its step open (`./im-room.ts`, ADR-0177 batch 5);
+ * the connector holds its step open (`./im-room.ts`, ADR-0177);
  * never to a Squad's teammate (whose dispatch session is a team session
  * without a room) and never in a shared room. The call proposes: in a room
  * whose `squadHandoff` setting is `confirm` it leaves a card a person answers;

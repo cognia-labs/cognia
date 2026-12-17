@@ -71,6 +71,17 @@ jest.mock("@/lib/integrations/outbound-hold", () => ({
   withdrawHeldIntegrationJob: jest.fn(),
 }))
 const executeEnvironmentMock = jest.fn(async () => ({ success: true }))
+jest.mock("@/lib/terminal/ssh-workspace-git", () => ({
+  ...jest.requireActual("@/lib/terminal/ssh-workspace-git"),
+  createSshWorkspaceGit: () => ({
+    remoteRoot: "/srv/link",
+    realRoot: async () => "/srv/physical",
+    git: async ([command]: string[]) => {
+      if (command === "for-each-ref") return { stdout: "", stderr: "", exitCode: 0 }
+      throw new Error("member checkout failed")
+    },
+  }),
+}))
 const getProjectEnvironmentVersionMock = jest.fn()
 jest.mock("@/lib/db/project-environments", () => ({
   ...jest.requireActual("@/lib/db/project-environments"),
@@ -165,6 +176,7 @@ type FakeControllerSurface = Pick<
   AgentTeamRegistryWorkspaceController,
   | "openDispatch"
   | "recordDispatchResult"
+  | "recordChildResult"
   | "getDispatchSourceRoot"
   | "getDispatchExecutionRoot"
   | "reconcile"
@@ -180,6 +192,7 @@ jest.mock("./workspace/registry-controller", () => ({
       return buildTypedWorkspaceLeaseFixture(this.options, input)
     }
     recordDispatchResult(): void {}
+    recordChildResult(): void {}
     getDispatchSourceRoot(taskId: string): string | undefined {
       void taskId
       return this.options.roots[0]?.sourceRoot
@@ -980,6 +993,41 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     const result = await runTeamLifecycle("team-1", deps)
     expect(result.status).toBe("failed")
     expect(result.reason).toMatch(/No tasks/)
+  })
+
+  it("settles a remote run even if SSH cleanup fails after a member checkout error", async () => {
+    const runId = "run_ssh_cleanup"
+    const { AgentTeamSshWorkspaceController } = await import("./workspace/ssh-workspace-controller")
+    const { loggers } = await import("@cognia/logging")
+    const warn = jest.spyOn(loggers.agent, "warn").mockImplementation(() => {})
+    const cleanup = jest
+      .spyOn(AgentTeamSshWorkspaceController.prototype, "cleanup")
+      .mockRejectedValue(new Error("host disconnected during cleanup"))
+    try {
+      await createSquadRunRecords({
+        runId,
+        teamId: baseTeam.id,
+        objective: "SSH work",
+        origin: "interactive",
+        startedAt: Date.now(),
+        localAuthorization: LOCAL_PERSON_RUN,
+      })
+      const result = await runTeamLifecycle(baseTeam.id, {
+        ...buildDeps(baseTeam, [task("t1")], [lead, worker("w1")]),
+        runId,
+        remoteWorkspace: { kind: "ssh", profileId: "box", remoteRoot: "/srv/link" },
+      })
+      expect(cleanup).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("clean up"), {
+        runId,
+        error: "host disconnected during cleanup",
+      })
+      expect(result.status).toBe("failed")
+      expect(await getDb().agentTeamRuns.get(runId)).toMatchObject({ status: "failed" })
+    } finally {
+      cleanup.mockRestore()
+      warn.mockRestore()
+    }
   })
 
   it("happy path: independent tasks complete via workflow", async () => {

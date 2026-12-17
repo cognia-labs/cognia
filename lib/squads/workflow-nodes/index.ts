@@ -331,7 +331,7 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
       taskKind,
       tokenUsage: result.usage,
       attempt: 1,
-      // ADR-0090 Phase 6: surface a degraded dispatch (lesser rail than the
+      // ADR-0090: surface a degraded dispatch (lesser rail than the
       // teammate's configuration asked for) on the workflow event stream.
       ...(result.degradedReason ? { degradedReason: result.degradedReason } : {}),
     },
@@ -457,10 +457,14 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
   for (let revision = 0; revision <= maxRevisions; revision++) {
     const executionRoot = teamCtx.workspaceController?.getDispatchExecutionRoot(taskId)
     const workingDirBase = executionRoot ? await reviewBaseFor(teamCtx, taskId) : null
+    // A run in a lightweight SSH workspace diffs its member worktree on the
+    // host, through the same trust-gated channel the worktree was cut with.
+    const remoteController = teamCtx.remoteWorkspace?.controller
     const evidence = await buildReviewEvidence({
       ...(executionRoot ? { workingDir: executionRoot } : {}),
       ...(workingDirBase ? { workingDirBase } : {}),
       taskId,
+      ...(remoteController ? { git: remoteController.reviewGit() } : {}),
     })
     const durableEvidence = await (
       await import("@/lib/db/agent-team-runtime")
@@ -594,6 +598,8 @@ async function reviewBaseFor(
   const sourceRoot = teamCtx.workspaceController?.getDispatchSourceRoot(taskId)
   if (!sourceRoot) return null
   try {
+    const remote = teamCtx.remoteWorkspace?.controller
+    if (remote) return (await remote.service.status(sourceRoot)).branch
     const { gitStatus } = await import("@/lib/git/commands")
     return (await gitStatus(sourceRoot)).branch
   } catch {
@@ -610,7 +616,8 @@ async function reviewBaseFor(
  */
 async function mergeAllOptions(
   ctx: StepExecutionContext,
-  team: import("@/types/agent/agent-team").AgentTeam
+  team: import("@/types/agent/agent-team").AgentTeam,
+  remote?: import("@/lib/squads/workspace/ssh-workspace-controller").AgentTeamSshWorkspaceController
 ): Promise<import("@/lib/squads/workspace/registry-controller").AgentTeamMergeAllOptions> {
   const [
     { createScmRuntime, scmGitPortsFor },
@@ -628,14 +635,45 @@ async function mergeAllOptions(
     import("@/lib/squads/workspace/declared-dependencies"),
   ])
   const configured = team.config.workspaceIsolation?.integration ?? {}
-  const runtime = createScmRuntime({
-    projectId: ctx.projectId ?? team.projectId ?? null,
-    appSettings: useSettingsStore.getState().settings,
-  })
+  const config = {
+    target: configured.target ?? DEFAULT_AGENT_TEAM_INTEGRATION.target,
+    strategy: configured.strategy ?? DEFAULT_AGENT_TEAM_INTEGRATION.strategy,
+    onConflict: configured.onConflict ?? DEFAULT_AGENT_TEAM_INTEGRATION.onConflict,
+    requiredChecks: configured.requiredChecks ?? [],
+  }
   const dependencies: Record<string, string[]> = {}
   for (const task of useAgentTeamStore.getState().getTeamTasks(team.id)) {
     dependencies[task.id] = [...task.dependencies]
   }
+  if (remote) {
+    // A run in a lightweight SSH workspace integrates in the repository on
+    // the host, through the same pipeline (ADR-0082, 2026-12-17 amendment).
+    // Its one repository declares no cross-repository edges, and no
+    // acceptance profile on this desktop can run against it (`projectId:
+    // null`: a required check stays unmet, and readiness refuses a Squad that
+    // configures one).
+    const remoteRuntime = createScmRuntime({
+      projectId: null,
+      appSettings: useSettingsStore.getState().settings,
+      host: remote.host,
+      service: remote.service,
+    })
+    return {
+      config,
+      dependencies,
+      deps: {
+        host: remote.host,
+        review: (changesetId) => remoteRuntime.review(changesetId, ctx.signal),
+        integrate: (input) => remoteRuntime.integrate(input),
+        ...scmGitPortsFor(remote.service),
+        signal: ctx.signal,
+      },
+    }
+  }
+  const runtime = createScmRuntime({
+    projectId: ctx.projectId ?? team.projectId ?? null,
+    appSettings: useSettingsStore.getState().settings,
+  })
   // Repository ids are the logical root ids the controller acquired.
   const bindingDependencies: Record<string, string[]> = {}
   for (const repository of team.config.repositories ?? []) {
@@ -656,12 +694,7 @@ async function mergeAllOptions(
   )
   const repositoryDependencies = unionRepositoryEdges(bindingDependencies, declared.edges)
   return {
-    config: {
-      target: configured.target ?? DEFAULT_AGENT_TEAM_INTEGRATION.target,
-      strategy: configured.strategy ?? DEFAULT_AGENT_TEAM_INTEGRATION.strategy,
-      onConflict: configured.onConflict ?? DEFAULT_AGENT_TEAM_INTEGRATION.onConflict,
-      requiredChecks: configured.requiredChecks ?? [],
-    },
+    config,
     dependencies,
     repositoryDependencies,
     unresolvedDependencies: declared.unresolved,
@@ -697,7 +730,7 @@ export async function reconcileTeamRun(ctx: StepExecutionContext): Promise<StepE
   if (mode === "merge-all") {
     const result = await teamCtx.workspaceController.reconcile({
       mode,
-      mergeAll: await mergeAllOptions(ctx, teamCtx.team),
+      mergeAll: await mergeAllOptions(ctx, teamCtx.team, teamCtx.remoteWorkspace?.controller),
     })
     return { output: { reconciled: true, ...result } }
   }

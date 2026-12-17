@@ -1,4 +1,4 @@
-// Teammate execution-binding resolver (ADR-0090 Phase 7).
+// Teammate execution-binding resolver (ADR-0090).
 //
 // One fixed precedence chain decides which execution binding a teammate
 // dispatch feeds the unified resolver:
@@ -125,7 +125,7 @@ export function resolveTeammateExecutionBinding(
 /**
  * The member binding a teammate config asks for: its `execution` binding, or
  * a pinned `deploymentRef: provider` when it only names a provider. The
- * provider id IS the deployment id in the ADR-0090 P1 profile store
+ * provider id IS the deployment id in the ADR-0090 profile store
  * (`deriveProfiles` keeps provider ids as deployment identity), so its
  * credential resolves through the store's `legacy-provider-settings` reference.
  */

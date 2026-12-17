@@ -1,22 +1,17 @@
-import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 /**
- * `dispatchTeammate` — the reusable teammate-dispatch primitive (ADR-0022
- * addendum). This is the ultracode `agent()` equivalent: claim a teammate from
- * the pool, run one turn (tool-enabled via the sidecar on desktop, text-only
- * fallback elsewhere), validate, record success/failure on the breaker + budget,
- * and fire the agent/teammate lifecycle hooks.
+ * Shared teammate-dispatch runner for Squad workflows and multi-agent patterns (ADR-0022).
  *
- * Extracted from the `action.team.task.dispatch` node executor
- * (`lib/workflow/nodes/built-ins.ts`) so both that executor AND the higher-order
- * `pattern.*` nodes share one dispatch path. The pool's `claim()` is
- * non-exclusive round-robin, so pattern fan-out can reuse teammates across many
- * concurrent dispatches.
+ * Claims a teammate from the pool (using non-exclusive round-robin so concurrent
+ * fan-out steps can reuse teammates), executes one turn (tool-enabled through the
+ * sidecar on desktop, text-only fallback elsewhere), validates the output, updates
+ * circuit-breaker and budget counters, and emits lifecycle hooks.
  *
- * Hook note: this executor is the SINGLE source of the `onTeammateClaim` /
- * `onTeammateRelease` plugin hooks (fired below, interleaved with the agent
- * lifecycle hooks + system-bus events). The pool no longer dispatches them —
- * doing so double-counted every claim/release for plugin consumers.
+ * Invariant: this function is the single emitter of `onTeammateClaim` and
+ * `onTeammateRelease` plugin hooks (interleaved with agent lifecycle hooks and
+ * system-bus events); the pool itself does not emit them to avoid double-counting.
  */
+
+import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message-bus"
@@ -30,6 +25,7 @@ import { priceTokensForModel } from "@/lib/usage/pricing"
 import type { SpanUsage } from "@/types/agent-trace/span"
 import type { AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-team"
 import type { Character } from "@cognia/agent-config-types"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import {
   deriveExternalSessionPermission,
   teamPermissionCeiling,
@@ -62,7 +58,7 @@ import { capturedTurnUnfinished } from "@/lib/ai/agent/execution/capture-types"
 import type { AgentChildEnvironmentSession } from "@/lib/ai/agent/execution/local-tauri-environment"
 import { createTeammateProgressReporter } from "./teammate-progress-coalescer"
 import { agendaFingerprint, parseRateLimitCooldown } from "../gates/nudge-guard"
-import type { WorkspaceBundleTurnLease } from "@/lib/task-workspace/run-lease"
+import type { AgentTeamDispatchLease } from "../workspace/registry-controller"
 import type { ResourceChange } from "@/lib/task-workspace/types"
 import { workspaceEvidenceRevision } from "../ledger/evidence-bundle"
 import { useSettingsStore } from "@/stores/settings"
@@ -265,9 +261,13 @@ async function runToolEnabled(
   onExecutorStarted?: (stopped: Promise<void>) => void,
   onExecutorAccepted?: (sessionId: string) => void,
   processOrigin?: { childRunId: string; dispatchEpoch: number },
-  additionalRoots: readonly string[] = []
+  additionalRoots: readonly string[] = [],
+  remoteWorkspace?: SessionSshWorkspaceBinding
 ): Promise<{ text: string; usage?: TokenUsage }> {
-  const cwd = cwdOverride ?? teamCtx.team.config?.workingDir
+  // A member of a run in a lightweight SSH workspace works in its worktree on
+  // the host: the session carries that binding and no local directory, so it
+  // gets the `ssh_workspace_*` tools and none of the local ones.
+  const cwd = remoteWorkspace ? undefined : (cwdOverride ?? teamCtx.team.config?.workingDir)
   const character = teammateToCharacter({
     team: teamCtx.team,
     teammate,
@@ -289,13 +289,20 @@ async function runToolEnabled(
   // A fresh session per dispatch — the sidecar tracks one in-flight query per
   // session id, so concurrent pattern fan-out needs distinct sessions.
   // `kind: "team"` makes resolveSendOptions union the team-context subagents.
+  const { remoteWorkspaceExecutionContext, assertSessionRemoteWorkspace } =
+    await import("@/lib/workspace/remote-workspace-inheritance")
   const session = await sessionsDb.createSession({
     title: `Ultracode — ${teammate.name}`,
     programmaticCreator: "team-teammate",
     kind: "team",
     characterId: character.id,
-    ...(cwd ? { workingDir: cwd } : {}),
+    ...(remoteWorkspace
+      ? { executionContext: remoteWorkspaceExecutionContext(remoteWorkspace) }
+      : cwd
+        ? { workingDir: cwd }
+        : {}),
   })
+  if (remoteWorkspace) assertSessionRemoteWorkspace(session, remoteWorkspace)
   // Team ceiling: the teammate character already carries its own `allowedTools`
   // (= teammate.config.tools); clamp that resolved surface against the team's
   // ceiling so a teammate can never widen beyond what the team permits.
@@ -867,7 +874,8 @@ async function runTextOnly(
   signal: AbortSignal,
   maxSteps?: number,
   knowledgeAccess?: TeamRunContext["knowledgeAccess"],
-  onExecutorStopped?: () => void
+  onExecutorStopped?: () => void,
+  remoteWorkspace?: SessionSshWorkspaceBinding
 ): Promise<{ text: string; usage?: TokenUsage }> {
   const { executeAgent } = await import("@/lib/ai/agent/agent-executor")
   signal.throwIfAborted()
@@ -879,6 +887,9 @@ async function runTextOnly(
     ...(typeof maxSteps === "number" && maxSteps > 0 ? { maxSteps } : {}),
     abortSignal: signal,
     ...(knowledgeAccess ? { knowledgeAccess } : {}),
+    // Should the host pick a tool rail, it works in the member's remote
+    // worktree, never on this desktop.
+    ...(remoteWorkspace ? { remoteWorkspace } : {}),
   })
   // Only the completion rail drains its text stream and finishReason here.
   // A Host/environment change can select a tool rail instead; its capture
@@ -1030,7 +1041,7 @@ export async function dispatchTeammate(
   let reporter: ReturnType<typeof createTeammateProgressReporter> | null = null
   let span: ReturnType<typeof startSpan> | undefined
   let budgetAccount: ReturnType<NonNullable<TeamRunContext["governor"]>["allocate"]> | undefined
-  let taskWorkspaceLease: WorkspaceBundleTurnLease | undefined
+  let taskWorkspaceLease: AgentTeamDispatchLease | undefined
   let durableEnvironmentSession: AgentChildEnvironmentSession | undefined
   let taskWorkspaceExecutionRoot: string | undefined
   // The task copies of the team's other repositories, beside the execution
@@ -1295,6 +1306,19 @@ export async function dispatchTeammate(
           })
         )
         .catch(() => undefined)
+    }
+
+    // A run in a lightweight SSH workspace works only through the member's
+    // remote worktree. An external CLI agent runs on this desktop in a local
+    // directory, and a Router + Fusion member answers with a fusion run that
+    // has no remote workspace: neither can follow it there, so both refuse
+    // (readiness names them before a run starts).
+    if (teamCtx.remoteWorkspace) {
+      const { SshSquadMemberUnsupportedError } =
+        await import("../workspace/ssh-workspace-controller")
+      if (channel === "external") throw new SshSquadMemberUnsupportedError("external_agent")
+      const fusion = teammate.config?.fusionAction
+      if (fusion && fusion !== "auto") throw new SshSquadMemberUnsupportedError("member_fusion")
     }
 
     // Degradation is a first-class, machine-readable outcome (ADR-0090 Phase 6):
@@ -2068,6 +2092,18 @@ export async function dispatchTeammate(
         })
       }
       const executionRoot = taskWorkspaceExecutionRoot ?? dispatchWorkingDir
+      // A member of a run in a lightweight SSH workspace is bound to its own
+      // worktree on the host, which the run's folder trust covers; a plan's
+      // teammate, which has no worktree, to the conversation's folder.
+      const memberRemoteWorkspace: SessionSshWorkspaceBinding | undefined = teamCtx.remoteWorkspace
+        ? taskWorkspaceExecutionRoot
+          ? {
+              kind: "ssh",
+              profileId: teamCtx.remoteWorkspace.binding.profileId,
+              remoteRoot: taskWorkspaceExecutionRoot,
+            }
+          : teamCtx.remoteWorkspace.binding
+        : undefined
       // A member configured with a Router + Fusion action answers with a
       // fusion run instead of a model turn on any channel (ADR-0188 D3/D21).
       // `runMemberFusionTurn` returns null after one property read for every
@@ -2278,7 +2314,8 @@ export async function dispatchTeammate(
           activeDispatch
             ? { childRunId: activeDispatch.childRunId, dispatchEpoch: activeDispatch.dispatchEpoch }
             : undefined,
-          taskWorkspaceAdditionalRoots
+          taskWorkspaceAdditionalRoots,
+          memberRemoteWorkspace
         )
       }
 
@@ -2308,7 +2345,8 @@ export async function dispatchTeammate(
         combinedSignal,
         maxSteps,
         teamCtx.knowledgeAccess,
-        activeDispatch ? () => activeDispatch.trackLocalStop?.(Promise.resolve()) : undefined
+        activeDispatch ? () => activeDispatch.trackLocalStop?.(Promise.resolve()) : undefined,
+        memberRemoteWorkspace
       )
     }
     const turn = durableDispatch
@@ -2337,6 +2375,11 @@ export async function dispatchTeammate(
     }
     if (durableEnvironmentSession && teamCtx.durableEnvironment) {
       taskWorkspaceChanges = await settleDurableEnvironment("ready", true)
+      // The run's reconcile integrates or promotes only what succeeded.
+      teamCtx.workspaceController?.recordChildResult(activeDispatch.childRunId, {
+        ok: true,
+        output: text,
+      })
     }
     const pricedUsage = turn.usage
       ? priceTokensForModel(accountingProvider, accountingModel, {
@@ -2429,10 +2472,19 @@ export async function dispatchTeammate(
       ...(degradedReason ? { degradedReason } : {}),
     }
   } catch (err) {
+    // A run in a lightweight SSH workspace whose host went away, can no longer
+    // be vouched for, or whose folder became restricted waits for it: the
+    // child goes back to the queue and the run parks with the reason.
+    const sshWait = teamCtx.remoteWorkspace
+      ? (await import("../workspace/ssh-workspace-controller")).sshSquadWaitReason(err)
+      : null
+    const waiting = err instanceof RemoteWorkerWaitingError || sshWait !== null
     const cleanup = await Promise.allSettled([
       err instanceof RemoteWorkerWaitingError
         ? durableDispatch?.wait(err.reason, err.hostRef)
-        : durableDispatch?.fail(err),
+        : sshWait
+          ? durableDispatch?.wait(sshWait)
+          : durableDispatch?.fail(err),
       settleRemoteDispatch(),
       settleDurableEnvironment(
         err instanceof Error && err.name === "AbortError" ? "cancelled" : "failed"
@@ -2449,17 +2501,26 @@ export async function dispatchTeammate(
         ok: false,
       })
     }
-    if (!(err instanceof RemoteWorkerWaitingError)) reporter?.finalize("failed")
+    if (durableDispatch && !waiting) {
+      teamCtx.workspaceController?.recordChildResult(durableDispatch.childRunId, { ok: false })
+    }
+    if (sshWait) {
+      // The recovery review offers to retry on the same host once it answers
+      // (`ssh_host_*` / `ssh_workspace_untrusted` in `team-recovery.ts`).
+      const { parkSquadRecovery } = await import("../squad/squad-lifecycle-runner")
+      await parkSquadRecovery(teamCtx.runId, teamCtx.teamId, sshWait).catch(() => undefined)
+    }
+    if (!waiting) reporter?.finalize("failed")
     if (span)
       endSpan(span.spanId, {
         errorType: err instanceof Error ? err.name : "Error",
         errorMessage: err instanceof Error ? err.message : String(err),
       })
-    if (!(err instanceof RemoteWorkerWaitingError)) {
+    if (!waiting) {
       teamCtx.pool.recordFailure(teammate.id, err)
       budgetAccount?.recordFailure()
     }
-    if (args.recordToStore && !(err instanceof RemoteWorkerWaitingError)) {
+    if (args.recordToStore && !waiting) {
       const projectFailure = () => {
         if (teamCtx.storeWriter.getTaskStatus?.(teamCtx.teamId, args.taskId) === "cancelled") return
         teamCtx.storeWriter.setTaskStatus(
@@ -2479,8 +2540,7 @@ export async function dispatchTeammate(
     // known cooldown, schedule a single guarded "continue" nudge (additive — the
     // wave's existing error handling still runs). No-op when nudges are disabled
     // (controller absent) or the error isn't a rate limit.
-    const cooldown =
-      err instanceof RemoteWorkerWaitingError ? undefined : parseRateLimitCooldown(error.message)
+    const cooldown = waiting ? undefined : parseRateLimitCooldown(error.message)
     if (cooldown && teamCtx.rateLimitResume) {
       teamCtx.rateLimitResume.onRateLimit({
         memberId: teammate.id,

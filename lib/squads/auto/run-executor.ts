@@ -41,7 +41,7 @@ export interface ExecutorRunResult {
 }
 
 /**
- * A routed prompt booked as Agent work (ADR-0188 D27): every attempt, the
+ * A routed prompt booked as Agent work (ADR-0188): every attempt, the
  * fallbacks included, is its own reservation on the ledger's surface.
  */
 export async function routedAgentPrompt(ledger: RoutedPromptLedger): Promise<RoutedPromptRunner> {

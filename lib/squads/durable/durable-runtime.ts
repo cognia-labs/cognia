@@ -95,14 +95,46 @@ export const executionRunTeamJournal: TeamRunJournal = {
   },
 }
 
+/**
+ * Repository roots on an SSH host that a live Squad run works in (a
+ * lightweight SSH workspace, ADR-0082, 2026-12-17 amendment), with how many
+ * runs hold each.
+ * Their member worktrees are paths on that host, not on this disk, so the
+ * writer lease takes them as spelled instead of resolving them here.
+ */
+const remoteTeamRoots = new Map<string, number>()
+
+/** Hold `root` as a remote repository root for the life of a run; call the result to release. */
+export function registerRemoteTeamRoot(root: string): () => void {
+  const key = normalizeFsPath(root)
+  remoteTeamRoots.set(key, (remoteTeamRoots.get(key) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const held = (remoteTeamRoots.get(key) ?? 1) - 1
+    if (held > 0) remoteTeamRoots.set(key, held)
+    else remoteTeamRoots.delete(key)
+  }
+}
+
+function isRemoteTeamPath(path: string): boolean {
+  const normalized = normalizeFsPath(path)
+  for (const root of remoteTeamRoots.keys()) {
+    if (isPathWithinRoot(normalized, root)) return true
+  }
+  return false
+}
+
 /** @internal Test seam: exported for its unit tests, not for production callers. */
 export const appTeamPathPolicy: TeamPathPolicy = {
   normalize: normalizeFsPath,
   isWithinRoot: isPathWithinRoot,
   async canonicalize(path) {
-    // Browser-only runs have no Host filesystem. On desktop, resolve aliases
-    // on disk without requiring a Git checkout or allocating a port block.
-    if (!isTauri()) return normalizeFsPath(path)
+    // Browser-only runs have no Host filesystem, and a remote root is not on
+    // it either. On desktop, resolve aliases on disk without requiring a Git
+    // checkout or allocating a port block.
+    if (!isTauri() || isRemoteTeamPath(path)) return normalizeFsPath(path)
     const { approvalAwareTransport } = await import("@/lib/task-workspace/user-action")
     return approvalAwareTransport.call<string>("task_workspace_canonical_root", { path })
   },

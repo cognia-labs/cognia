@@ -659,39 +659,110 @@ describe("mintSquadRunId", () => {
   })
 })
 
-describe("startSquadRun: a conversation in an SSH workspace (ADR-0082 D1.2)", () => {
-  it("refuses the run, whose members would work in local worktrees, writing nothing", async () => {
+describe("startSquadRun: a conversation in an SSH workspace (ADR-0082, 2026-12-17)", () => {
+  const BINDING = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+
+  it("judges readiness for the folder, freezes it with the run, and runs there", async () => {
     const h = harness()
-    const read = jest.fn(async () => ({
-      kind: "ssh" as const,
-      profileId: "ssh-1",
-      remoteRoot: "/srv/app",
-    }))
+    const read = jest.fn(async () => BINDING)
+    const evaluate = jest.fn(async () => READY)
+    const cwd = jest.fn(async () => "/work")
     h.deps.resolveRemoteWorkspace = read
+    h.deps.evaluateReadiness = evaluate
+    h.deps.resolveSessionCwd = cwd
     // A child launch or a retry carries only the id: the row is read for it.
     expect(await start(h, { session: { id: "s1" } as ChatSession })).toMatchObject({
-      started: false,
-      reason: "remote_workspace",
+      started: true,
     })
     expect(read).toHaveBeenCalledWith("s1")
+    expect(evaluate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "squad-1" }),
+      expect.any(Array),
+      BINDING
+    )
+    expect(h.seeds[0].executionConstraints).toMatchObject({ remoteWorkspace: BINDING })
+    // The conversation has no local directory to fall back on.
+    expect(h.seeds[0].executionConstraints).not.toHaveProperty("sessionWorkingDir")
+    expect(cwd).not.toHaveBeenCalled()
+    expect(h.runCalls[0]).toMatchObject({ remoteWorkspace: BINDING })
+  })
+
+  it("refuses with the folder's blockers, writing nothing", async () => {
+    const blockers = [
+      { code: "remote_workspace_untrusted" as const, action: "trust_remote_folder" as const },
+    ]
+    const h = harness({ readiness: { ready: false, blockers, evaluatedAt: 1 } })
+    h.deps.resolveRemoteWorkspace = async () => BINDING
+    expect(await start(h, { session: session() })).toMatchObject({
+      started: false,
+      reason: "not_ready",
+      blockers,
+    })
     expect(h.seeds).toEqual([])
     expect(h.runCalls).toEqual([])
   })
 
-  it("refuses when the conversation cannot be read to tell", async () => {
+  it("refuses when the conversation cannot be read to tell, before judging anything", async () => {
     const h = harness()
+    const evaluate = jest.fn(async () => READY)
+    h.deps.evaluateReadiness = evaluate
     h.deps.resolveRemoteWorkspace = async () => {
       throw new Error("database closed")
     }
     expect(await start(h, { session: session() })).toMatchObject({
       started: false,
-      reason: "remote_workspace",
+      reason: "workspace_unreadable",
     })
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(h.seeds).toEqual([])
     expect(h.runCalls).toEqual([])
   })
 
-  it("starts a local conversation's run as before", async () => {
+  it("restarts a run in the folder it froze, without reading the conversation again", async () => {
+    const h = harness()
+    const read = jest.fn(async () => null)
+    const evaluate = jest.fn(async () => READY)
+    h.deps.resolveRemoteWorkspace = read
+    h.deps.evaluateReadiness = evaluate
+    const executionConstraints = {
+      version: 1 as const,
+      origin: "chat",
+      triggeredFrom: chatTrigger,
+      requirePlanApprovalFloor: false,
+      teamConfig: {},
+      sessionId: "s1",
+      remoteWorkspace: BINDING,
+    }
+    await start(h, { session: session(), executionConstraints })
+    expect(read).not.toHaveBeenCalled()
+    expect(evaluate).toHaveBeenCalledWith(expect.anything(), expect.any(Array), BINDING)
+    expect(h.seeds[0].executionConstraints).toEqual(executionConstraints)
+    expect(h.runCalls[0]).toMatchObject({ remoteWorkspace: BINDING })
+  })
+
+  it("refuses a restart whose frozen folder is not a binding", async () => {
+    const h = harness()
+    const executionConstraints = {
+      version: 1 as const,
+      origin: "chat",
+      triggeredFrom: chatTrigger,
+      requirePlanApprovalFloor: false,
+      teamConfig: {},
+      remoteWorkspace: { kind: "ssh", profileId: "ssh-1", remoteRoot: "relative/app" },
+    }
+    expect(await start(h, { executionConstraints })).toMatchObject({
+      started: false,
+      reason: "dispatch_error",
+    })
+    expect(h.seeds).toEqual([])
+    expect(h.runCalls).toEqual([])
+  })
+
+  it("starts a local conversation's run as before, with no folder", async () => {
     const h = harness()
     expect(await start(h, { session: session() })).toMatchObject({ started: true })
+    expect(h.seeds[0].executionConstraints).not.toHaveProperty("remoteWorkspace")
+    expect(h.seeds[0].executionConstraints).toMatchObject({ sessionWorkingDir: "/work" })
+    expect(h.runCalls[0]).not.toHaveProperty("remoteWorkspace")
   })
 })

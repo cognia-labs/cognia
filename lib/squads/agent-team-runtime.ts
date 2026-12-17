@@ -12,6 +12,7 @@
  */
 
 import { nanoid } from "nanoid"
+import { loggers } from "@cognia/logging"
 import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
 import type { AgentTeamRunStatus } from "@/types/agent/agent-team-runtime"
 import type { SubAgentTokenUsage } from "@/types/agent/sub-agent"
@@ -189,6 +190,15 @@ export interface RunTeamLifecycleDeps {
    */
   sessionWorkingDir?: string
   /**
+   * The lightweight SSH workspace the run works in, frozen at launch
+   * (ADR-0082 D1.2, 2026-12-15 amendment). The run's one repository is that
+   * folder on the SSH host: every member works in its own Git worktree there,
+   * through the trust-gated agent channel, and `merge-all` integrates into the
+   * remote repository. Outranks `sessionWorkingDir` and the Squad's own
+   * repositories, which name folders on this desktop.
+   */
+  remoteWorkspace?: import("@/types/execution-context").SessionSshWorkspaceBinding
+  /**
    * Depth of the team-completion → workflow → team chain that produced this
    * run (0 = root). Threaded by the `action.team.run` executor from the
    * outer run's `trigger.payload.chainDepth`; the terminal `trigger.team`
@@ -343,6 +353,16 @@ export async function buildRunPrFeedback(opts: {
   }
 }
 
+/**
+ * Only the exact run recorded in the remote owner marker can prove completion.
+ * Distinct ids can map to the same Git-safe directory name.
+ */
+async function sshSquadRunIsFinished(runId: string): Promise<boolean> {
+  const { getAgentTeamRun } = await import("@/lib/db/agent-team-runtime")
+  const run = await getAgentTeamRun(runId)
+  return !!run && isTerminalTeamStatus(run.status)
+}
+
 export async function runTeamLifecycle(
   teamId: string,
   deps: RunTeamLifecycleDeps,
@@ -357,6 +377,8 @@ export async function runTeamLifecycle(
   const ac = new AbortController()
   const runId = deps.runId ?? `run_team_${nanoid(12)}`
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+  // Held while the run works in a lightweight SSH workspace's repository.
+  let releaseRemoteRoot: (() => void) | undefined
   const onExternalAbort = () => ac.abort(externalSignal?.reason)
   if (externalSignal) {
     if (externalSignal.aborted) ac.abort(externalSignal.reason)
@@ -426,9 +448,13 @@ export async function runTeamLifecycle(
     // primary-repository path, and both dispatch paths). A local clone: the
     // store still holds what the Squad was configured with, because the
     // conversation's directory belongs to this run, not to the Squad.
-    const team: AgentTeam =
-      deps.sessionWorkingDir &&
-      !(storedTeam.config.repositories && storedTeam.config.repositories.length > 0)
+    const team: AgentTeam = deps.remoteWorkspace
+      ? (await import("./workspace/ssh-workspace-controller")).sshSquadTeamView(
+          storedTeam,
+          deps.remoteWorkspace
+        )
+      : deps.sessionWorkingDir &&
+          !(storedTeam.config.repositories && storedTeam.config.repositories.length > 0)
         ? {
             ...storedTeam,
             config: { ...storedTeam.config, workingDir: deps.sessionWorkingDir },
@@ -513,8 +539,40 @@ export async function runTeamLifecycle(
           ? [{ logicalRootId: "primary", sourceRoot: team.config.workingDir }]
           : []
     let workspaceController:
-      import("./workspace/registry-controller").AgentTeamRegistryWorkspaceController | undefined
-    if (configuredRoots.length > 0) {
+      import("./workspace/registry-controller").AgentTeamWorkspaceController | undefined
+    let sshController:
+      import("./workspace/ssh-workspace-controller").AgentTeamSshWorkspaceController | undefined
+    if (deps.remoteWorkspace) {
+      const [
+        { AgentTeamSshWorkspaceController, sshSquadOwnerId },
+        { createSshWorkspaceGit },
+        durableRuntime,
+      ] = await Promise.all([
+        import("./workspace/ssh-workspace-controller"),
+        import("@/lib/terminal/ssh-workspace-git"),
+        import("./durable/durable-runtime"),
+      ])
+      const channel = createSshWorkspaceGit(deps.remoteWorkspace)
+      // Both spellings of the folder (as bound, and as the host resolves
+      // it) are this profile's remote root for the life of the run.
+      const realRoot = await channel.realRoot().catch(() => channel.remoteRoot)
+      const releases = [...new Set([channel.remoteRoot, realRoot])].map((root) =>
+        durableRuntime.registerRemoteTeamRoot(root)
+      )
+      releaseRemoteRoot = () => {
+        for (const release of releases) release()
+      }
+      sshController = new AgentTeamSshWorkspaceController({
+        runId,
+        channel,
+        ...(isoCfg?.baseRef ? { baseRef: isoCfg.baseRef } : {}),
+        // Stopping the run cancels the command in flight on the host.
+        signal: ac.signal,
+        ownerId: await sshSquadOwnerId(),
+        isRunFinished: sshSquadRunIsFinished,
+      })
+      workspaceController = sshController
+    } else if (configuredRoots.length > 0) {
       const [{ AgentTeamRegistryWorkspaceController }, { deleteWorkspaceBranch }] =
         await Promise.all([
           import("./workspace/registry-controller"),
@@ -571,7 +629,13 @@ export async function runTeamLifecycle(
           throw new Error("workspace_controller_unavailable")
         }
         const setupAdapter = createLocalTauriExecutionEnvironment()
+        const controller = workspaceController
+        const remote = sshController
         const adapter = createLocalTauriExecutionEnvironment({
+          // A member worktree on an SSH host has no OS sandbox or network
+          // policy this desktop can enforce: a profile that requires either
+          // fails admission (`environment_unenforceable`).
+          ...(remote ? { sandboxSupported: false, networkPolicySupported: false } : {}),
           // Admission validates and freezes the profile; setup itself runs only
           // after the Registry alias exists, never against the live checkout.
           executeSetup: async () => ({ success: true }),
@@ -581,15 +645,18 @@ export async function runTeamLifecycle(
                 ?.logicalRootId ??
               primary?.id ??
               "primary"
-            const lease = await workspaceController.openDispatch({
+            const lease = await controller.openDispatch({
               taskId: input.taskId,
               teammateId: input.teammateId,
               repositoryId,
+              childRunId: input.childRunId,
             })
             try {
-              await setupAdapter.prepare(input.profile.profile, lease.primaryAlias, {
-                executionRunId: `execution:team:${input.runId}`,
-              })
+              if (remote) await remote.runSetup(input.profile.profile, lease.primaryAlias)
+              else
+                await setupAdapter.prepare(input.profile.profile, lease.primaryAlias, {
+                  executionRunId: `execution:team:${input.runId}`,
+                })
             } catch (error) {
               try {
                 await lease.abort()
@@ -606,6 +673,7 @@ export async function runTeamLifecycle(
               executionRoot: lease.primaryAlias,
               additionalAliases: [...lease.additionalAliases],
               workspaceRunId: lease.run.runId,
+              ...(lease.branch ? { branch: lease.branch } : {}),
               settle: lease.settle,
             }
           },
@@ -616,7 +684,32 @@ export async function runTeamLifecycle(
           profile: Object.freeze(structuredClone(profile)),
           preparedByRepository: new Map([[primary?.id ?? "primary", prepared]]),
         }
+        if (remote) {
+          // Recovery on the host: worktrees of runs that ended without their
+          // cleanup go, the remote queue finishes what a drop interrupted, and
+          // the tasks this run already completed come back as candidates.
+          // Hygiene, not admission: only a host that went away stops the run.
+          const { sshSquadWaitReason } = await import("./workspace/ssh-workspace-controller")
+          await remote.prune().catch((error: unknown) => {
+            if (sshSquadWaitReason(error)) throw error
+          })
+          const { listAgentTeamChildRuns } = await import("@/lib/db/agent-team-runtime")
+          await remote.recover(
+            await listAgentTeamChildRuns(runId),
+            (teammateId) => allMembers.find((member) => member.id === teammateId)?.name
+          )
+        }
       } catch (error) {
+        // A host that does not answer, cannot be vouched for, or a folder that
+        // is restricted now parks the run to wait for it instead of failing.
+        const sshWait = sshController
+          ? (await import("./workspace/ssh-workspace-controller")).sshSquadWaitReason(error)
+          : null
+        if (sshWait) {
+          const { parkSquadRecovery } = await import("./squad/squad-lifecycle-runner")
+          await parkSquadRecovery(runId, teamId, sshWait)
+          return { runId, status: "failed", reason: sshWait }
+        }
         const reason = error instanceof Error ? error.message : String(error)
         const durableStatus = await settleDurableRunStatus(runId, "failed", reason)
         const status =
@@ -1277,6 +1370,14 @@ export async function runTeamLifecycle(
       // teammates — see `lib/squads/resolve-external-backing.ts`.
       externalAgentInstances: new Map(),
       ...(workspaceController ? { workspaceController } : {}),
+      // Every member of a run in a lightweight SSH workspace runs on this
+      // desktop, bound to its worktree on the host: no worker host can reach it.
+      ...(sshController && deps.remoteWorkspace
+        ? {
+            remoteWorkspace: { binding: deps.remoteWorkspace, controller: sshController },
+            colocateTeammates: true as const,
+          }
+        : {}),
       cancelledTaskIds,
       blockedByCancelledTaskIds,
     })
@@ -1567,6 +1668,23 @@ export async function runTeamLifecycle(
         }
       )
       suppressCompletionFanout = !teamRunStatus || !isTerminalTeamStatus(teamRunStatus)
+      // A run that ended gives back its member worktrees and branches on the
+      // SSH host; a parked one keeps them for its resume. The cleanup has its
+      // own bounded signal: a stop, the deadline or the budget already
+      // aborted the run's. One that fails (the host went away) is logged and
+      // left to a later `prune` from this desktop.
+      if (sshController && teamRunStatus && isTerminalTeamStatus(teamRunStatus)) {
+        const { SSH_SQUAD_CLEANUP_TIMEOUT_MS } =
+          await import("./workspace/ssh-workspace-controller")
+        await sshController
+          .cleanup({ signal: AbortSignal.timeout(SSH_SQUAD_CLEANUP_TIMEOUT_MS) })
+          .catch((error: unknown) => {
+            loggers.agent.warn("Could not clean up a Squad run's worktrees on its SSH host", {
+              runId,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          })
+      }
       if (teamRunStatus && isTerminalTeamStatus(teamRunStatus)) {
         finalStatus = teamRunOutcome(teamRunStatus)
         if (lifecycleResult) lifecycleResult.status = finalStatus
@@ -1650,6 +1768,7 @@ export async function runTeamLifecycle(
     }
   } finally {
     clearTimeout(deadlineTimer)
+    releaseRemoteRoot?.()
     externalSignal?.removeEventListener("abort", onExternalAbort)
     if (inflightControllers.get(teamId)?.controller === ac) inflightControllers.delete(teamId)
     resolveSettled()

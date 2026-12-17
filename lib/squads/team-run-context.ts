@@ -24,7 +24,7 @@ import type { ModelPreferenceController } from "@/lib/workflow/runtime/model-pre
 import type { TeammatePool } from "./teammate/teammate-pool"
 import type { BudgetGuard } from "./gates/budget-guard"
 import type { TeamNotifier } from "./team-notifier"
-import type { AgentTeamRegistryWorkspaceController } from "./workspace/registry-controller"
+import type { AgentTeamWorkspaceController } from "./workspace/registry-controller"
 
 /**
  * Minimal store-write surface the team.task.dispatch executor needs.
@@ -220,12 +220,27 @@ export interface TeamRunContext {
    */
   readonly availableTwins?: TeamTwinSummary[]
   /**
-   * The run's only writable local workspace controller. It acquires detached,
-   * Registry-owned Bundles and opens a tracked Bundle Turn per dispatch. When
-   * a tool-capable dispatch has a repository but this controller is absent,
-   * dispatch fails closed instead of writing to the live checkout.
+   * The run's only writable workspace controller. A local run's acquires
+   * detached, Registry-owned Bundles and opens a tracked Bundle Turn per
+   * dispatch; a run in a lightweight SSH workspace's cuts a member worktree on
+   * the SSH host (`remoteWorkspace`). When a tool-capable dispatch has a
+   * repository but this controller is absent, dispatch fails closed instead
+   * of writing to the live checkout.
    */
-  readonly workspaceController?: AgentTeamRegistryWorkspaceController
+  readonly workspaceController?: AgentTeamWorkspaceController
+  /**
+   * The lightweight SSH workspace the run works in (ADR-0082, 2026-12-17
+   * amendment), frozen at launch. A Squad run carries the controller of its
+   * member worktrees (the same object as `workspaceController`), and each
+   * member's session is bound to its own worktree on the host. A plan's
+   * one-shot teammate dispatch carries none: its teammate works in the
+   * conversation's folder itself, as the plan's other steps do. Either way the
+   * session has the `ssh_workspace_*` tools and no local ones.
+   */
+  readonly remoteWorkspace?: {
+    binding: import("@/types/execution-context").SessionSshWorkspaceBinding
+    controller?: import("./workspace/ssh-workspace-controller").AgentTeamSshWorkspaceController
+  }
   /** Task IDs observed cancelled before or during this run (never dispatched). */
   readonly cancelledTaskIds?: Set<string>
   /** Task IDs blocked because a required upstream dependency was cancelled. */

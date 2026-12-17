@@ -1,3 +1,9 @@
+/**
+ * Durable child-run dispatcher for agent teams (squads).
+ * Plans replay-safe dispatch attempts, tracks verification evidence and
+ * decision ledgers, enforces epoch and lease ownership, and redacts PII before
+ * persisting trajectory events or side effects.
+ */
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import {

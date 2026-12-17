@@ -534,6 +534,50 @@ describe("AgentTeamRegistryWorkspaceController", () => {
     expect(result.winnerKey).toBe("app:second")
   })
 
+  it("records a durable child's outcome on the dispatch it opened", async () => {
+    let sequence = 0
+    const createBranch = jest.fn(async (workspaceId: string, branch: string) =>
+      managedRecord(workspaceId, branch)
+    )
+    const controller = new AgentTeamRegistryWorkspaceController({
+      runId: "run-1",
+      base: { kind: "localHead" },
+      roots: [{ logicalRootId: "app", sourceRoot: "/repo/app" }],
+      acquireBundle: jest.fn(async () => bundle(`bundle-${++sequence}`, "app")),
+      openTurn: jest.fn(async (workspaceBundle, rootId) => ({
+        ...turnLease(workspaceBundle.bundleId, rootId),
+        run: turnLease(workspaceBundle.bundleId, rootId).runs[0].run,
+        settle: jest.fn(async () => []),
+        abort: jest.fn(async () => []),
+      })),
+      createBranch,
+    })
+    // The environment session hides the turn id: the dispatch knows its child.
+    await controller.openDispatch({
+      taskId: "first",
+      teammateId: "alice",
+      repositoryId: "app",
+      childRunId: "child-a",
+    })
+    await controller.openDispatch({
+      taskId: "second",
+      teammateId: "bob",
+      repositoryId: "app",
+      childRunId: "child-b",
+    })
+    controller.recordChildResult("child-a", { ok: false })
+    controller.recordChildResult("child-b", { ok: true, output: "done" })
+    controller.recordChildResult("unknown-child", { ok: true })
+
+    const result = await controller.reconcile({
+      mode: "select",
+      selectStrategy: "first-success",
+    })
+
+    expect(createBranch).toHaveBeenCalledTimes(1)
+    expect(result.winnerKey).toBe("app:second")
+  })
+
   it("select delegates a choice among successful candidates to the judge", async () => {
     let sequence = 0
     const controller = new AgentTeamRegistryWorkspaceController({

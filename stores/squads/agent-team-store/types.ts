@@ -81,7 +81,7 @@ export interface AgentTeamState {
   updateTeamConfig: (teamId: string, config: AgentTeamConfig) => void
   /**
    * Record that a person turned stacked delivery on, for the repositories
-   * bound now (ADR-0239 phase 2): the team's completed runs may publish their
+   * bound now (ADR-0239): the team's completed runs may publish their
    * stack to them unattended. Only a person's switch calls this; every other
    * config write keeps the stored consent and never takes one it carries.
    */

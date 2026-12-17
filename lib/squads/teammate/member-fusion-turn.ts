@@ -1,5 +1,5 @@
 /**
- * A Squad member's turn, run as Router + Fusion work (ADR-0188 B5, D21).
+ * A Squad member's turn, run as Router + Fusion work (ADR-0188).
  *
  * A teammate normally answers with one model turn — through the sidecar, the
  * AI-SDK fallback or an external CLI agent. A member configured with a fusion
@@ -79,7 +79,7 @@ export type MemberFusionTurn = { text: string; usage?: TokenUsage }
  * Run the member's turn as a fusion run, or answer `null` so the caller runs
  * the ordinary channel. A refusal is thrown with the router's own code: the
  * member was configured to work this way, so a turn that silently became an
- * ordinary one would be the wrong answer, not a lenient one (D38).
+ * ordinary one would be the wrong answer, not a lenient one.
  */
 export async function runMemberFusionTurn(
   input: MemberFusionTurnInput
@@ -100,7 +100,7 @@ export async function runMemberFusionTurn(
     settings,
     hasWorkspace: action === "delegate" ? projectRoot !== null : true,
   })
-  // D37: a switched-off surface is the member's ordinary channel, unchanged.
+  // A switched-off surface is the member's ordinary channel, unchanged.
   if (issue === "routerFusionOff") return null
   if (issue) {
     throw new RouterFusionRefusalError(

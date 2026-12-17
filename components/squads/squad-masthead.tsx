@@ -1,33 +1,22 @@
 "use client"
 
 /**
- * One Squad's masthead: who it is, what state it is in, and the verbs that act
- * on it, pinned above whichever of its tabs is showing.
+ * Pinned masthead for a single Squad: identity, current state, and primary
+ * actions mounted above the active tab so controls stay visible without
+ * claiming a dedicated side column beside run detail.
  *
- * This replaces the fleet inspector, a fourth column on the wide pane. With a
- * Squad selected the page used to be rail | runs list | run detail | inspector,
- * and the inspector held the one control a reader came for (Start) in a column
- * a fifth of the width, while the run detail beside it was squeezed to make
- * room. The controls now sit at the top of the Squad's own view, where they
- * never scroll away and never compete with a run for width.
+ * When Start is disabled, the blocking reason is rendered visibly in the
+ * layout (not only in a `title` tooltip) so touch devices also explain why
+ * the button is inactive.
  *
- * Start is never disabled without saying why where everyone can see it. The
- * reason used to be the button's `title`, which no touch screen shows, so on a
- * phone a disabled Start simply looked broken.
+ * "Configure" opens `SquadEditSheet` in place over this page rather than
+ * navigating away to Settings. An "Open run" link is intentionally omitted
+ * here because Overview's Latest run card and the Runs tab already provide it.
  *
- * "Configure" opens the Squad's edit drawer over this page (`SquadEditSheet`)
- * rather than sending the reader to Settings, away from the run they are
- * watching.
- *
- * There is no "Open run" link here. The Overview's Latest run carries it beside
- * the run it opens, and the Runs tab is one click from any tab; a second copy
- * up here pointed at the same address and made two identical links on one
- * screen.
- *
- * The `squad-fleet-inspector` test id is the inspector's, kept on purpose: the
- * e2e suites (`tests/e2e/agent-runs/squad-run-controls.spec.ts`,
- * `tests/e2e/mobile/squad-remote-start.spec.ts`) address the control surface by
- * it, and this is that surface.
+ * Keeps the `squad-fleet-inspector` test id intentionally because the E2E
+ * suites (`tests/e2e/agent-runs/squad-run-controls.spec.ts`,
+ * `tests/e2e/mobile/squad-remote-start.spec.ts`) target this control surface
+ * by that id.
  */
 
 import { useTranslations } from "next-intl"

@@ -1,4 +1,3 @@
-import { personalSinkContextForRun, type PersonalSinkContext } from "@/lib/execution/personal-sink"
 /**
  * The Squad collaboration tools (the squads module's tool family, ADR-0250
  * §14 amendment; composed with the Squad template tools in `./agent-tools.ts`).
@@ -24,6 +23,7 @@ import { personalSinkContextForRun, type PersonalSinkContext } from "@/lib/execu
  * PII gate on shared-memory writes lives in the orchestrator and is preserved.
  */
 
+import { personalSinkContextForRun, type PersonalSinkContext } from "@/lib/execution/personal-sink"
 import type {
   CastVoteInput,
   ConsensusRequest,
@@ -499,7 +499,7 @@ export interface BuildTeamToolEntriesOptions {
   includeTwinKnowledgeSearch?: boolean
   /**
    * Append `task_list` and atomic `task_claim` when the Squad operator enabled
-   * `config.allowTaskSelfClaim === true` (Q3 / F09).
+   * `config.allowTaskSelfClaim === true`.
    */
   includeTaskSelfClaim?: boolean
 }
@@ -1006,7 +1006,7 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
         }
       }
       if (!target) target = [...allowed][0]
-      // The shared vector leg when one is configured; keyword search otherwise.
+      // The shared vector search path when one is configured; keyword search otherwise.
       const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
       const twinDeps = await tryBuildRetrievalVectorDeps()
       const { searchTwinKnowledge: runSearch } = await import("@/lib/squads/teammate/twin-context")
