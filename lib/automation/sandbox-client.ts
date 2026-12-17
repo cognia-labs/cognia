@@ -22,7 +22,7 @@ export interface SandboxDesktopStatus {
   leaseExpiresAt: number | null
   fence: number
   canAcquire: boolean
-  /** Task/agent delegation is dormant until ADR-0233 phase 3. */
+  /** Task/agent delegation is dormant until ADR-0233 */
   agentControlDormant: true
 }
 export interface SandboxDesktopSession {
@@ -44,7 +44,7 @@ export interface SandboxDesktopSession {
 export type OpenSandboxDesktop = () => Promise<SandboxDesktopSession>
 
 /**
- * A Selkies stream grant (ADR-0234 Phase 4): the loopback page of the
+ * A Selkies stream grant (ADR-0234): the loopback page of the
  * desktop's stream with a session token. `viewer` grants can only watch; the
  * Host hands out `controller` only to the viewer holding the control lease.
  */

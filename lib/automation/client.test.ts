@@ -105,6 +105,7 @@ describe("desktop client", () => {
     expect(supports("list_apps")).toBe(false)
     expect(supports("find_text")).toBe(true)
     expect(supports("click_text")).toBe(false)
+    expect(supports("desktop_window_act")).toBe(false)
     expect(supports("wait")).toBe(true)
     expect(await localComputerUseToolSupport()).toBe(supports)
     expect(mockCall).toHaveBeenCalledTimes(2)

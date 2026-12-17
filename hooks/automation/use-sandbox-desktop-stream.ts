@@ -24,7 +24,7 @@ export interface SandboxDesktopStreamDeps {
 }
 
 /**
- * One viewer grant on a sandbox's Selkies stream (ADR-0234 Phase 4).
+ * One viewer grant on a sandbox's Selkies stream (ADR-0234).
  *
  * It opens a view-only grant while enabled and closes it when disabled or
  * unmounted. After the desktop hook acquires the control lease, `claim` swaps

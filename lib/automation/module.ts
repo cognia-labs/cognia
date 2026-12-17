@@ -16,6 +16,7 @@ export default defineHostModule({
   // pages and acceptance card read, the screen OCR the workflow node uses,
   // and the agent's tools.
   api: [
+    "components/automation/background-window-picker.tsx",
     "hooks/automation/use-computer-use-pip-host.ts",
     "hooks/automation/use-sandbox-connections.ts",
     "hooks/automation/use-sandbox-desktop-stream.ts",
@@ -37,20 +38,24 @@ export default defineHostModule({
     "lib/automation/picture-in-picture-layout.ts",
     "lib/automation/sandbox-target.ts",
     "lib/automation/types.ts",
+    "lib/automation/window-chat.ts",
   ],
   // Managed desktop acceptance (ADR-0233 A6). The evidence tools act only for
   // the child session the Host run was attached to (the Host rechecks the
   // delegation and session key), and are allowed: recording a checkpoint or
   // a verdict is what that session exists for, and completing never
   // approves, merges or completes the source task. The proposal reads
-  // deliveries and a price and cannot spend, so it never asks. None of the
-  // runners takes a cancel signal.
+  // deliveries and a price and cannot spend, so it never asks. A local
+  // window binding requires a separate approval for each read, action and wait.
   tools: {
     when: { hosts: ["desktop"] },
     declare: {
       acceptance_checkpoint: { consent: "allow", effect: "write", cancellable: false },
       acceptance_complete: { consent: "allow", effect: "write", cancellable: false },
       propose_acceptance: { consent: "allow", effect: "read", cancellable: false },
+      desktop_window_read: { consent: "per-call", effect: "read" },
+      desktop_window_act: { consent: "per-call", effect: "write" },
+      desktop_window_wait: { consent: "per-call", effect: "read" },
     },
     load: () => import("./agent-tools"),
   },

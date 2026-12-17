@@ -1,4 +1,4 @@
-/** Human-started acceptance and its metadata-only handoff preparation (ADR-0233 A6). */
+/** Human-started acceptance and its metadata-only handoff preparation (ADR-0233). */
 import {
   callManagedDesktop as callHost,
   watchHostTopic,

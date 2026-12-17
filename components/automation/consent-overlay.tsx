@@ -40,8 +40,14 @@ import { useTranslations } from "next-intl"
 import { ShieldAlertIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Card } from "@/components/ui/card"
+import {
+  DecisionIconBadge,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionPill,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/tauri"
 import {
@@ -74,104 +80,115 @@ export function ConsentOverlay() {
     : current.command
   const surfaceLabel = t(`surfaces.${current.surface}` as Parameters<typeof t>[0])
 
+  const totalSeconds = Math.max(1, Math.ceil((current.timeoutMs || 60_000) / 1000))
+  const progressPct = Math.min(100, Math.max(0, (secondsLeft / totalSeconds) * 100))
+
   return (
     <div
       role="dialog"
       aria-label={t("ariaLabel")}
-      className={cn("pointer-events-none fixed bottom-6 right-6 z-[100]", "max-w-sm")}
+      className={cn("pointer-events-none fixed right-6 bottom-6 z-[100] w-full max-w-sm")}
     >
-      <Card className="pointer-events-auto shadow-xl border-amber-500/30">
-        <CardHeader className="pb-2">
-          <div className="flex items-start justify-between gap-2">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <ShieldAlertIcon className="size-4 text-amber-500" />
-              {t("title")}
-            </CardTitle>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-6"
-              onClick={() => respond(current, false, false)}
-              aria-label={t("actions.close")}
-            >
-              <XIcon className="size-3" />
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3 pt-0">
-          <div className="space-y-1.5 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">{t("fields.action")}</span>
-              <span className="font-medium">{commandLabel}</span>
+      <Card className="pointer-events-auto gap-0 overflow-hidden border-warning/35 p-0 shadow-(--overlay-shadow)">
+        <div className="h-[3px] w-full bg-muted" aria-hidden="true">
+          <div
+            className="h-full bg-warning transition-[width] duration-300 ease-linear"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <div className="flex items-start gap-2.5 px-4 pt-3.5 pb-2.5">
+          <DecisionIconBadge tone="warning" size="sm">
+            <ShieldAlertIcon />
+          </DecisionIconBadge>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm leading-snug font-semibold">{t("title")}</h3>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="-mt-1 -mr-1 size-6 shrink-0"
+                onClick={() => respond(current, false, false)}
+                aria-label={t("actions.close")}
+              >
+                <XIcon className="size-3.5" />
+              </Button>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">{t("fields.surface")}</span>
-              <Badge variant="secondary" className="text-[10px]">
-                {surfaceLabel}
-              </Badge>
-            </div>
-            {current.pluginId && (
-              <div className="flex items-center gap-2">
-                <span className="text-muted-foreground">{t("fields.plugin")}</span>
-                <code className="font-mono text-[11px]">{current.pluginId}</code>
-              </div>
-            )}
-            {current.windowTitle && (
-              <div className="flex items-center gap-2">
-                <span className="text-muted-foreground">{t("fields.window")}</span>
-                <span className="truncate text-[11px]">{current.windowTitle}</span>
-              </div>
-            )}
-            {current.processName && (
-              <div className="flex items-center gap-2">
-                <span className="text-muted-foreground">{t("fields.process")}</span>
-                <code className="font-mono text-[11px]">{current.processName}</code>
-              </div>
-            )}
-            {current.commandDetail && (
-              <div className="space-y-1">
-                <span className="text-muted-foreground">{t("fields.command")}</span>
-                <pre className="max-h-32 overflow-auto rounded bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
-                  {current.commandDetail}
-                </pre>
-              </div>
-            )}
-            <div className="pt-1 text-[10px] text-muted-foreground">
-              {t("fields.autoReject", { seconds: secondsLeft })}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <DecisionPill>{surfaceLabel}</DecisionPill>
+              <DecisionPill tone="warning" mono>
+                {t("fields.autoReject", { seconds: secondsLeft })}
+              </DecisionPill>
               {remaining > 0 && (
-                <span className="ml-2">{t("fields.morePending", { count: remaining })}</span>
+                <DecisionPill>{t("fields.morePending", { count: remaining })}</DecisionPill>
               )}
             </div>
           </div>
+        </div>
 
-          <div className="flex flex-col gap-2">
-            <Button size="sm" onClick={() => respond(current, true, false)}>
-              {t("actions.allowOnce")}
-            </Button>
+        <div className="space-y-2.5 px-4 pb-3">
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              <DecisionKeyValueRow label={t("fields.action")} value={commandLabel} mono={false} />
+              {current.pluginId && (
+                <DecisionKeyValueRow label={t("fields.plugin")} value={current.pluginId} />
+              )}
+              {current.windowTitle && (
+                <DecisionKeyValueRow
+                  label={t("fields.window")}
+                  value={current.windowTitle}
+                  mono={false}
+                />
+              )}
+              {current.processName && (
+                <DecisionKeyValueRow label={t("fields.process")} value={current.processName} />
+              )}
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
+
+          {current.commandDetail && (
             <div className="space-y-1">
-              <span className="text-[10px] text-muted-foreground">
-                {t("actions.allowForLabel")}
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {t("fields.command")}
               </span>
-              <div className="flex gap-1">
-                {CONSENT_GRANT_DURATIONS_MS.map((ms) => (
-                  <Button
-                    key={ms}
-                    size="sm"
-                    variant="outline"
-                    className="flex-1 text-[11px]"
-                    onClick={() => respond(current, true, true, ms)}
-                    data-testid={`consent-allow-for-${grantDurationMinutes(ms)}`}
-                  >
-                    {t("actions.allowForMinutes", { minutes: grantDurationMinutes(ms) })}
-                  </Button>
-                ))}
-              </div>
+              <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-(--terminal-surface) p-2.5 font-mono text-[11px] text-(--terminal-foreground)">
+                {current.commandDetail}
+              </pre>
             </div>
-            <Button size="sm" variant="ghost" onClick={() => respond(current, false, false)}>
-              {t("actions.reject")}
-            </Button>
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="shrink-0 text-[11px] text-muted-foreground">
+              {t("actions.allowForLabel")}
+            </span>
+            <div className="flex gap-1">
+              {CONSENT_GRANT_DURATIONS_MS.map((ms) => (
+                <Button
+                  key={ms}
+                  size="xs"
+                  variant="outline"
+                  onClick={() => respond(current, true, true, ms)}
+                  data-testid={`consent-allow-for-${grantDurationMinutes(ms)}`}
+                >
+                  {t("actions.allowForMinutes", { minutes: grantDurationMinutes(ms) })}
+                </Button>
+              ))}
+            </div>
           </div>
-        </CardContent>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 bg-muted/65 px-4 py-2.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            onClick={() => respond(current, false, false)}
+          >
+            {t("actions.reject")}
+          </Button>
+          <Button size="sm" onClick={() => respond(current, true, false)}>
+            {t("actions.allowOnce")}
+          </Button>
+        </div>
       </Card>
     </div>
   )

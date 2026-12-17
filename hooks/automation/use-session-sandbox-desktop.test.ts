@@ -1,6 +1,6 @@
 import { renderHook } from "@testing-library/react"
 
-import { useSessionSandboxDesktop } from "./use-session-sandbox-desktop"
+import { useSessionSandboxDesktop, useSessionSandboxSettings } from "./use-session-sandbox-desktop"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { getSandboxConnection } from "@/lib/db/sandbox-connections"
 import { getSession } from "@/lib/db/sessions"
@@ -25,9 +25,16 @@ jest.mock("@/lib/sandbox/runtime-availability", () => ({
 }))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
 let appSandboxTier: string | undefined
+let appSandboxDefaultEnabled: boolean | undefined
 jest.mock("@/stores/settings/settings-store", () => ({
-  useSettingsStore: (select: (state: { settings: { sandboxTier?: string } }) => unknown) =>
-    select({ settings: { sandboxTier: appSandboxTier } }),
+  useSettingsStore: (
+    select: (state: {
+      settings: { sandboxTier?: string; sandboxDefaultEnabled?: boolean }
+    }) => unknown
+  ) =>
+    select({
+      settings: { sandboxTier: appSandboxTier, sandboxDefaultEnabled: appSandboxDefaultEnabled },
+    }),
 }))
 
 const session = jest.mocked(getSession)
@@ -53,6 +60,7 @@ beforeEach(() => {
   querier = undefined
   deps = undefined
   appSandboxTier = undefined
+  appSandboxDefaultEnabled = undefined
   capabilities.mockReturnValue({ gui: true } as ReturnType<
     typeof projectSandboxConnectionCapabilities
   >)
@@ -179,4 +187,18 @@ test("projects a managed desktop using its Host id and generation from the bound
     allowStreaming: false,
     managed: { target: { kind: "local" }, ref, operationsQualified: true },
   })
+})
+
+test("local window eligibility follows changing sandbox settings without provisioning a desktop", () => {
+  const { result, rerender } = renderHook(() => useSessionSandboxSettings())
+  expect(result.current).toStrictEqual({ sandboxTier: undefined, sandboxDefaultEnabled: undefined })
+  appSandboxTier = "cua-desktop"
+  appSandboxDefaultEnabled = true
+  rerender()
+  expect(result.current).toStrictEqual({ sandboxTier: "cua-desktop", sandboxDefaultEnabled: true })
+  appSandboxDefaultEnabled = false
+  rerender()
+  expect(result.current.sandboxDefaultEnabled).toBe(false)
+  expect(querier).toBeUndefined()
+  expect(connection).not.toHaveBeenCalled()
 })

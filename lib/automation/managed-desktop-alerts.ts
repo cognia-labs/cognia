@@ -1,4 +1,3 @@
-import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 /**
  * Turn a Host's managed desktop monitor into notification-centre entries
  * (ADR-0233 §5, amendment A7): a billed desktop past its hard deadline, and
@@ -8,6 +7,8 @@ import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
  * `/pair` Host it drives. The Host event carries no data, so an alert is
  * always read back through the caller-scoped `managed_desktop_monitor`.
  */
+
+import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import { isTauri } from "@/lib/platform/detect"
 import {
   getActiveRuntimeTargetContext,

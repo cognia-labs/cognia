@@ -1,6 +1,6 @@
 /**
  * Which native receipts each managed desktop switch and qualification run
- * needs (ADR-0233 A3/A4, Q25 split). The Host enforces the same mapping; the
+ * needs (ADR-0233 split). The Host enforces the same mapping; the
  * renderer only uses it to explain what is missing.
  */
 import type {

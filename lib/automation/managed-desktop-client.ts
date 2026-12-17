@@ -36,7 +36,7 @@ import type { E2bSandboxConfig, ManagedDesktopQualificationProjection } from "@/
 export type ManagedDesktopTarget = E2bSandboxConfig["target"]
 export type ManagedDesktopTemplateState =
   "registering" | "registered" | "building" | "ready" | "unknown" | "failed" | "deleting"
-/** One provider template; deletion is explicit and waits for confirmed absence (A7). */
+/** One provider template; deletion is explicit and waits for confirmed absence. */
 export interface ManagedDesktopTemplateSummary {
   id: string
   providerConfigId: string
@@ -77,10 +77,10 @@ export const MANAGED_DESKTOP_MONITOR_CHANGED = "managed-desktop://monitor-change
 /** Host event raised when any qualification run changed; it carries no data. */
 export const MANAGED_DESKTOP_QUALIFICATION_CHANGED = "managed-desktop://qualification-changed"
 
-/** One native qualification category (ADR-0233 A3). Each produces its own receipt. */
+/** One native qualification category (ADR-0233). Each produces its own receipt. */
 export type ManagedDesktopQualificationCategory =
   "lifecycle" | "control" | "authority" | "workload" | "commit" | "bundle"
-/** Per-configuration switches (A4). The Host reports the effective value: a stale receipt reads off. */
+/** Per-configuration switches. The Host reports the effective value: a stale receipt reads off. */
 export interface ManagedDesktopEnablement {
   manualGui: boolean
   agentControl: boolean
@@ -130,7 +130,7 @@ export interface ManagedDesktopQualificationRun {
 /** Host event raised when any delegation was created, revoked or ended; it carries no data. */
 export const MANAGED_DESKTOP_DELEGATION_CHANGED = "managed-desktop://delegation-changed"
 
-/** Who may drive the desktop (ADR-0233 A5): one chat session, every session of a character, or one acceptance run. */
+/** Who may drive the desktop (ADR-0233): one chat session, every session of a character, or one acceptance run. */
 export type ManagedDesktopDelegationGrantee =
   | { kind: "session"; sessionKey: string }
   | { kind: "character"; characterId: string }
@@ -249,7 +249,7 @@ export interface ManagedDesktopConfigDraft {
 export type ManagedDesktopCredentialSource =
   { kind: "key"; key: string } | { kind: "remoteSandbox"; providerId: string }
 
-/** Which trusted release manifest the Host loaded (ADR-0233 A2). Never a path. */
+/** Which trusted release manifest the Host loaded (ADR-0233). Never a path. */
 export interface ManagedDesktopReleaseStatus {
   state: "installed" | "absent" | "invalid"
   source: "data-directory" | "bundled" | null

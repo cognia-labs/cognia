@@ -10,12 +10,19 @@ import { projectSandboxConnectionCapabilities } from "@/lib/sandbox/runtime-avai
 import { isTauri } from "@/lib/tauri"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
+/** Shared reactive defaults for desktop routing and local window eligibility. */
+export function useSessionSandboxSettings() {
+  const sandboxTier = useSettingsStore((state) => state.settings?.sandboxTier)
+  const sandboxDefaultEnabled = useSettingsStore((state) => state.settings?.sandboxDefaultEnabled)
+  return { sandboxTier, sandboxDefaultEnabled }
+}
+
 /** Reuse execution's settings ladder; this never provisions or starts a connection. */
 export function useSessionSandboxDesktop(
   sessionId: string | null,
   targetConnectionId?: string | null
 ) {
-  const sandboxTier = useSettingsStore((state) => state.settings?.sandboxTier)
+  const { sandboxTier } = useSessionSandboxSettings()
   return useLiveQuery(async () => {
     if (!sessionId || targetConnectionId === null) return null
     const session = targetConnectionId ? undefined : await getSession(sessionId)

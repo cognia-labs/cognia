@@ -16,6 +16,7 @@ jest.mock("@/lib/automation/managed-desktop-results-client", () => ({
   createManagedDesktopResultsScope: jest.fn(),
 }))
 import { getSession } from "@/lib/db/sessions"
+import { backgroundWindow } from "./background-window"
 import { managedDesktopClient } from "@/lib/automation/managed-desktop-client"
 import { managedDesktopHandoffClient } from "@/lib/automation/managed-desktop-handoff-client"
 import { createManagedDesktopResultsScope } from "@/lib/automation/managed-desktop-results-client"
@@ -225,6 +226,58 @@ describe("toolFamily", () => {
       await names(ctx({ session: session({ platformBinding: { adapterId: "lark" } }) }))
     ).toBeNull()
     expect(await names(ctx({ session: session({ managedAcceptance: {} }) }))).toBeNull()
+  })
+
+  it("adds window tools only for the interactive desktop turn, preserving the acceptance child scope", async () => {
+    const first = { windowRef: "private", appName: "hidden" }
+    const third = { windowRef: "other-private", appName: "other-hidden" }
+    const selected = jest
+      .spyOn(backgroundWindow, "selected")
+      .mockImplementation(({ slot = 1 }) => (slot === 1 ? first : slot === 3 ? third : undefined))
+    const canFind = jest.spyOn(backgroundWindow, "canFind").mockResolvedValue(true)
+    const supported = jest.spyOn(backgroundWindow, "supported").mockResolvedValue(true)
+    const active = ctx({
+      session: session({ kind: "direct" }),
+      agent: { enableComputerUse: true } as ToolSurfaceContext["agent"],
+      interactiveWindowTurn: true,
+    })
+    try {
+      const surfaced = (await toolFamily.surface(active))!.tools
+      expect(surfaced.map((tool) => tool.name)).toEqual([
+        "propose_acceptance",
+        "desktop_window_read",
+        "desktop_window_act",
+        "desktop_window_wait",
+      ])
+      expect(surfaced[1].jsonSchema).toMatchObject({ properties: { findText: { type: "string" } } })
+      expect(surfaced[2].jsonSchema).not.toHaveProperty("properties.findText")
+      for (const tool of surfaced.slice(1)) {
+        expect(tool.description).toContain("W1, W3")
+        expect(JSON.stringify(tool)).not.toMatch(/private|hidden/)
+        expect(tool.jsonSchema).toMatchObject({
+          properties: { slot: { type: "integer", enum: [1, 3] } },
+          required: expect.arrayContaining(["slot"]),
+        })
+      }
+      expect(await names({ ...active, interactiveWindowTurn: false })).toEqual([
+        "propose_acceptance",
+      ])
+      expect(
+        await names({
+          ...active,
+          session: session({ managedAcceptance: { acceptanceId: "child" } }),
+        })
+      ).toEqual(["acceptance_checkpoint", "acceptance_complete"])
+      expect(
+        await names({ ...active, session: session({ platformBinding: { adapterId: "lark" } }) })
+      ).toBeNull()
+      expect(await names({ ...active, host: "web" })).toBeNull()
+      expect(supported).toHaveBeenCalledTimes(1)
+    } finally {
+      selected.mockRestore()
+      canFind.mockRestore()
+      supported.mockRestore()
+    }
   })
 
   it("runs the proposal and the evidence tools for the calling session", async () => {

@@ -1,5 +1,5 @@
 /**
- * ADR-0020 W1 — audit retention sweeper.
+ * ADR-0020 — audit retention sweeper.
  *
  * `lib/automation/audit.ts` enforces the 5000-row LRU cap inside Dexie,
  * but the operator-configurable `automationSettings.audit.retentionDays`

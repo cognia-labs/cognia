@@ -109,7 +109,7 @@ export function useAutomationHostStatus(): AutomationHostStatus {
         if (!cancelled) setCaps(null)
       })
     const initial = window.setTimeout(() => void refreshPermissions(), 0)
-    // Two paths converge (ADR-0020 W1): a failure stashed before this window
+    // Two paths converge (ADR-0020): a failure stashed before this window
     // attached a listener (the usual case, during boot) is drained; a later one
     // (a worker restart that re-initialised) arrives on the event.
     transport

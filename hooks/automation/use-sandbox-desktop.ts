@@ -20,7 +20,7 @@ export const STREAM_POLL_MS = 5_000
 const MAX_FRAME_AGE_MS = 5_000
 
 export interface SandboxDesktopOptions {
-  /** A Selkies stream is on screen (ADR-0234 Phase 4); poll snapshots slowly. */
+  /** A Selkies stream is on screen (ADR-0234); poll snapshots slowly. */
   streaming?: boolean
   /** Media liveness is verified. Only unmanaged, view-only sessions may idle. */
   streamHealthy?: boolean

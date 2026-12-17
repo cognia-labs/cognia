@@ -29,10 +29,61 @@ export interface ComputerUsePipPresentation {
   label?: string
 }
 
+const WINDOW_PRESENTATION_PREFIX = "strict-window:"
+// Null means an unsourced frame. Zero can never own a frame, even after unbinding.
+const SUPPRESSED_ACTIVITY_ID = 0
+const WINDOW_OPERATIONS = [
+  "read",
+  "find",
+  "setValue",
+  "click",
+  "insertText",
+  "zoomIn",
+  "zoomOut",
+  "sortByName",
+  "wait",
+] as const
+const WINDOW_RESULTS = [
+  "observed",
+  "contentMatched",
+  "noMatch",
+  "inconclusive",
+  "fieldUpdated",
+  "documentChanged",
+  "pageEnlarged",
+  "pageReduced",
+  "orderChanged",
+  "windowUnavailable",
+  "notDelivered",
+  "deliveryUncertain",
+  "deliveredUnverified",
+  "verified",
+  "unverified",
+  "cancelled",
+  "timedOut",
+  "unavailable",
+] as const
+type WindowOperation = (typeof WINDOW_OPERATIONS)[number]
+type WindowResult = (typeof WINDOW_RESULTS)[number]
+const COMPLETED_WINDOW_RESULTS: readonly WindowResult[] = [
+  "observed",
+  "contentMatched",
+  "noMatch",
+  "fieldUpdated",
+  "documentChanged",
+  "pageEnlarged",
+  "pageReduced",
+  "orderChanged",
+  "verified",
+  "deliveredUnverified",
+]
+
 export interface ComputerUsePipSnapshot {
   presentationId?: string
   label?: string
   frameUnavailable?: boolean
+  /** Local AX progress carries no app name, window title, handles, input or pixels. */
+  windowActivity?: { slot: number; operation: WindowOperation; result?: WindowResult }
   /** Authoritative desktop target from the tool context; null means this host. */
   targetConnectionId?: string | null
   runId: number | null
@@ -384,6 +435,110 @@ export function subscribeComputerUsePip(
   return () => listeners.delete(listener)
 }
 
+// Binding precedes the first tool call and survives run changes. Keep this
+// guard independent of card visibility and snapshot cache eviction.
+const boundWindowSlots = new Map<string, Set<number>>()
+
+function hasWindowActivity(sessionId: string) {
+  return (
+    boundWindowSlots.has(sessionId) ||
+    presentationIds.get(sessionId)?.some((id) => id.startsWith(WINDOW_PRESENTATION_PREFIX))
+  )
+}
+
+function prepareWindowPresentation(sessionId: string, slot: number) {
+  const key = keyFor(sessionId, undefined, { id: WINDOW_PRESENTATION_PREFIX + slot })
+  if (!hasWindowActivity(sessionId)) {
+    // A late screenshot completion must not resurrect an old app beside a strict target.
+    const desktop = snapshots.get(presentationKey(sessionId, "desktop"))
+    for (const [other, owner] of owners) {
+      if (other !== key && owner.sessionId === sessionId) removeKey(other, true)
+    }
+    // Keep the run boundary and any in-flight capture lock until its matching release.
+    if (sessionRuns.has(sessionId) || desktop?.captureSuppressed) {
+      const placeholder = keyFor(sessionId)
+      if (desktop?.captureSuppressed) {
+        writeSnapshot(placeholder, {
+          ...snapshots.get(placeholder)!,
+          captureSuppressed: true,
+          captureSuppressionCount: desktop.captureSuppressionCount,
+          runStartActivityId: desktop.runStartActivityId,
+        })
+        emitChange(placeholder)
+      }
+    }
+  }
+  return key
+}
+
+/** Remove desktop frames on selection, without showing a card until work starts. */
+export function bindBackgroundWindowPresentation(sessionId: string, slot: number): void {
+  prepareWindowPresentation(sessionId, slot)
+  const slots = boundWindowSlots.get(sessionId) ?? new Set<number>()
+  slots.add(slot)
+  boundWindowSlots.set(sessionId, slots)
+}
+
+/** Keep the gallery, visibility preferences and chat run, but discard every media source. */
+export function beginBackgroundWindowActivity(
+  sessionId: string,
+  slot: number,
+  operation: WindowOperation
+): (result: WindowResult) => void {
+  if (
+    !sessionId ||
+    !Number.isInteger(slot) ||
+    slot < 1 ||
+    slot > 4 ||
+    !WINDOW_OPERATIONS.includes(operation)
+  )
+    return () => {}
+  const key = prepareWindowPresentation(sessionId, slot)
+  const current = snapshots.get(key)!
+  // A new observation cannot establish whether a prior action was delivered.
+  const uncertain =
+    operation === "wait" && !current.ended && current.windowActivity?.result === "deliveryUncertain"
+  const windowActivity = {
+    slot,
+    operation,
+    ...(uncertain && { result: "deliveryUncertain" as const }),
+  }
+  latestKeys.set(sessionId, key)
+  writeSnapshot(key, {
+    ...EMPTY_SNAPSHOT,
+    runId: current.runId,
+    hidden: !current.ended && current.hidden,
+    dismissed: !current.ended && current.dismissed,
+    targetConnectionId: null,
+    captureSuppressionCount: 0,
+    latestActivityId: nextActivityId++,
+    action: "backgroundWindow",
+    phase: "running",
+    windowActivity,
+  })
+  emitChange(key)
+  return (result) => {
+    const latest = snapshots.get(key)
+    // Visibility changes preserve object identity. A new operation, unbind, reset,
+    // run boundary or the first completion invalidates this closure.
+    if (latest?.windowActivity !== windowActivity || latest.ended) return
+    if (uncertain) result = "deliveryUncertain"
+    else if (!WINDOW_RESULTS.includes(result)) result = "unavailable"
+    writeSnapshot(key, {
+      ...latest,
+      phase: COMPLETED_WINDOW_RESULTS.includes(result) ? "complete" : "error",
+      windowActivity: { ...windowActivity, result },
+    })
+    emitChange(key)
+  }
+}
+
+export function clearBackgroundWindowPresentation(sessionId: string, slot: number): void {
+  const slots = boundWindowSlots.get(sessionId)
+  if (slots?.delete(slot) && !slots.size) boundWindowSlots.delete(sessionId)
+  removeKey(presentationKey(sessionId, WINDOW_PRESENTATION_PREFIX + slot), true)
+}
+
 export function publishComputerUseActivity(
   sessionId: string | undefined,
   action: string,
@@ -393,6 +548,8 @@ export function publishComputerUseActivity(
   presentation?: ComputerUsePipPresentation
 ): number | null {
   if (!sessionId) return null
+  if (hasWindowActivity(sessionId) || presentation?.id.startsWith(WINDOW_PRESENTATION_PREFIX))
+    return SUPPRESSED_ACTIVITY_ID
   if (sourceActivityId != null && activityOwners.get(sourceActivityId)?.sessionId !== sessionId)
     return sourceActivityId
   const chatSessionId = sessionId
@@ -518,6 +675,7 @@ export function publishComputerUsePipFrame(
 ): void {
   if (
     !sessionId ||
+    hasWindowActivity(sessionId) ||
     !frame.output ||
     !Number.isFinite(frame.width) ||
     !Number.isFinite(frame.height) ||
@@ -583,7 +741,10 @@ export function beginComputerUsePipRun(sessionId: string, runId: number): void {
   for (const key of keys) {
     const current = snapshots.get(key)
     if (current?.runId === runId) continue
-    if (current?.runId != null && owners.get(key)?.id !== "desktop") {
+    if (
+      (current?.runId != null || (current?.windowActivity && current.ended)) &&
+      owners.get(key)?.id !== "desktop"
+    ) {
       removeKey(key, true)
       continue
     }
@@ -782,7 +943,24 @@ export function setComputerUsePipRunEnded(sessionId: string, ended = true): void
     if (owner.sessionId !== sessionId) continue
     const current = snapshots.get(key)
     if (!current || current.ended === ended) continue
-    writeSnapshot(key, { ...current, ended })
+    const activity = current.windowActivity
+    if (ended && activity && current.phase === "running") {
+      const result =
+        activity.result ??
+        (activity.operation === "read" || activity.operation === "find"
+          ? "unavailable"
+          : activity.operation === "wait"
+            ? "unverified"
+            : "deliveryUncertain")
+      writeSnapshot(key, {
+        ...current,
+        ended,
+        phase: "error",
+        windowActivity: { ...activity, result },
+      })
+    } else {
+      writeSnapshot(key, { ...current, ended })
+    }
     emitChange(key)
   }
 }
@@ -797,13 +975,22 @@ export function clearComputerUsePipSession(sessionId: string, invalidateActiviti
 export function getComputerUsePipCaptureSuppressed(): boolean {
   return globalCaptureCount > 0
 }
-export function useComputerUsePipCaptureSuppressed(): boolean {
+export function useComputerUsePipCaptureSuppressed(sessionId?: string): boolean {
   return useSyncExternalStore(
-    (listener) => {
-      captureListeners.add(listener)
-      return () => captureListeners.delete(listener)
-    },
-    getComputerUsePipCaptureSuppressed,
+    useCallback(
+      (listener) => {
+        captureListeners.add(listener)
+        const unsubscribe = sessionId && subscribeComputerUsePip(listener, sessionId, "desktop")
+        return () => {
+          captureListeners.delete(listener)
+          if (unsubscribe) unsubscribe()
+        }
+      },
+      [sessionId]
+    ),
+    () =>
+      getComputerUsePipCaptureSuppressed() ||
+      Boolean(sessionId && getComputerUsePipSnapshot(sessionId, "desktop").captureSuppressed),
     () => false
   )
 }
@@ -856,6 +1043,7 @@ export function clearComputerUsePipState(): void {
   retainedSessions.clear()
   retainedPresentations.clear()
   sessionRuns.clear()
+  boundWindowSlots.clear()
   if (retirementTimer) clearTimeout(retirementTimer)
   retirementTimer = null
   globalCaptureCount = 0

@@ -15,6 +15,8 @@
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { transport } from "@/lib/tauri"
 import { DEFAULT_CONSENT_TIMEOUT_MS } from "./consent-durations"
+import { supportsBackgroundWindow } from "./background-window"
+export * from "./background-window"
 
 import type {
   ActionRequest,
@@ -163,9 +165,11 @@ let localToolSupport: Promise<(name: string) => boolean> | undefined
 
 export function localComputerUseToolSupport(): Promise<(name: string) => boolean> {
   return (localToolSupport ??= desktop.capabilities().then(
-    ({ operations, hasUia, hasA11yTree, hasScreenshot, hasInputSim }) => {
+    (caps) => {
+      const { operations, hasUia, hasA11yTree, hasScreenshot, hasInputSim } = caps
       const sessions = operations?.appSessions ?? (hasUia || hasA11yTree)
       return (name: string) => {
+        if (name.startsWith("desktop_window_")) return supportsBackgroundWindow(caps)
         if (appSessionTools.has(name)) return sessions
         if (name === "find_text") return hasScreenshot
         if (name === "click_text") return hasScreenshot && hasInputSim

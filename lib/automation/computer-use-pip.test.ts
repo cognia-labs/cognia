@@ -5,6 +5,8 @@ import {
   clearComputerUsePipSession,
   clearComputerUsePipState,
   beginComputerUsePipRun,
+  beginBackgroundWindowActivity,
+  clearBackgroundWindowPresentation,
   getComputerUsePipAlwaysHidden,
   getComputerUsePipLayoutPreference,
   getComputerUsePipSnapshot,
@@ -30,6 +32,194 @@ afterEach(() => {
   window.localStorage.removeItem(COMPUTER_USE_PIP_LAYOUT_STORAGE_KEY)
   clearComputerUsePipState()
   jest.restoreAllMocks()
+})
+
+describe("background window activity", () => {
+  it.each(["insertText", "zoomIn", "zoomOut", "sortByName"] as const)(
+    "treats interrupted %s as a possibly delivered write",
+    (operation) => {
+      const finish = beginBackgroundWindowActivity("chat", 2, operation)
+      setComputerUsePipRunEnded("chat")
+      finish("verified")
+      expect(getComputerUsePipSnapshot("chat")).toMatchObject({
+        phase: "error",
+        ended: true,
+        frame: null,
+        windowActivity: { slot: 2, operation, result: "deliveryUncertain" },
+      })
+    }
+  )
+
+  it.each([
+    ["find", "contentMatched", "complete"],
+    ["find", "noMatch", "complete"],
+    ["find", "inconclusive", "error"],
+    ["find", "windowUnavailable", "error"],
+    ["wait", "fieldUpdated", "complete"],
+  ] as const)(
+    "publishes only slot, operation and outcome for %s / %s",
+    (operation, result, phase) => {
+      beginBackgroundWindowActivity("chat", 3, operation)(result)
+      const snapshot = getComputerUsePipSnapshot("chat")
+      expect(snapshot.windowActivity).toEqual({ slot: 3, operation, result })
+      expect(snapshot.phase).toBe(phase)
+      expect(snapshot.frame).toBeNull()
+      expect(snapshot.label).toBeUndefined()
+      expect(snapshot.error).toBeNull()
+    }
+  )
+
+  it("retains delivery uncertainty while checking an action, even if the turn ends first", () => {
+    beginComputerUsePipRun("chat", 4)
+    beginBackgroundWindowActivity("chat", 3, "setValue")("deliveryUncertain")
+    const finish = beginBackgroundWindowActivity("chat", 3, "wait")
+    expect(getComputerUsePipSnapshot("chat")).toMatchObject({
+      phase: "running",
+      windowActivity: { operation: "wait", result: "deliveryUncertain" },
+    })
+    setComputerUsePipRunEnded("chat")
+    finish("fieldUpdated")
+    expect(getComputerUsePipSnapshot("chat")).toMatchObject({
+      ended: true,
+      phase: "error",
+      windowActivity: { operation: "wait", result: "deliveryUncertain" },
+    })
+    beginComputerUsePipRun("chat", 5)
+    beginBackgroundWindowActivity("chat", 3, "wait")("fieldUpdated")
+    expect(getComputerUsePipSnapshot("chat").windowActivity?.result).toBe("fieldUpdated")
+  })
+
+  it("cannot infer delivery from observing a match after an uncertain click", () => {
+    beginBackgroundWindowActivity("chat", 1, "click")("deliveryUncertain")
+    beginBackgroundWindowActivity("chat", 1, "wait")("verified")
+    expect(getComputerUsePipSnapshot("chat").windowActivity?.result).toBe("deliveryUncertain")
+  })
+
+  it("keeps slot identities stable and respects dismissal until the next run", () => {
+    beginComputerUsePipRun("chat", 1)
+    const first = beginBackgroundWindowActivity("chat", 1, "read")
+    const second = beginBackgroundWindowActivity("chat", 4, "click")
+    const [a, b] = getComputerUsePipPresentationIds("chat")
+    expect(a).not.toEqual(b)
+    setComputerUsePipHidden("chat", true, a)
+    setComputerUsePipDismissed("chat", true, b)
+    first("observed")
+    second("deliveredUnverified")
+    const last = beginBackgroundWindowActivity("chat", 4, "wait")
+    expect(getComputerUsePipSnapshot("chat", a)).toMatchObject({
+      hidden: true,
+      windowActivity: { slot: 1, operation: "read", result: "observed" },
+    })
+    expect(getComputerUsePipSnapshot("chat", b)).toMatchObject({
+      dismissed: true,
+      phase: "running",
+      windowActivity: { slot: 4, operation: "wait" },
+    })
+    clearBackgroundWindowPresentation("chat", 1)
+    expect(getComputerUsePipPresentationIds("chat")).toEqual([b])
+    last("verified")
+    expect(getComputerUsePipSnapshot("chat")).toMatchObject({
+      phase: "complete",
+      frame: null,
+      windowActivity: { slot: 4, result: "verified" },
+    })
+    beginComputerUsePipRun("chat", 2)
+    expect(getComputerUsePipPresentationIds("chat")).toEqual([])
+    beginBackgroundWindowActivity("chat", 4, "read")
+    expect(getComputerUsePipSnapshot("chat", b)).toMatchObject({ dismissed: false, runId: 2 })
+  })
+
+  it("drops stale activity across a newer request, unbind, rebind, end and reset", () => {
+    const first = beginBackgroundWindowActivity("chat", 2, "read")
+    const second = beginBackgroundWindowActivity("chat", 2, "setValue")
+    first("unavailable")
+    expect(getComputerUsePipSnapshot("chat").phase).toBe("running")
+    clearBackgroundWindowPresentation("chat", 2)
+    const third = beginBackgroundWindowActivity("chat", 2, "click")
+    second("verified")
+    expect(getComputerUsePipSnapshot("chat").phase).toBe("running")
+    setComputerUsePipRunEnded("chat")
+    third("verified")
+    expect(getComputerUsePipSnapshot("chat")).toMatchObject({
+      ended: true,
+      windowActivity: { result: "deliveryUncertain" },
+    })
+    beginComputerUsePipRun("chat", 1)
+    expect(getComputerUsePipPresentationIds("chat")).toEqual([])
+    clearComputerUsePipState()
+    const before = beginBackgroundWindowActivity("chat", 2, "wait")
+    clearComputerUsePipState()
+    const after = beginBackgroundWindowActivity("chat", 2, "wait")
+    before("verified")
+    expect(getComputerUsePipSnapshot("chat").phase).toBe("running")
+    after("timedOut")
+    after("verified")
+    expect(getComputerUsePipSnapshot("chat").windowActivity?.result).toBe("timedOut")
+  })
+
+  it("keeps the run boundary when the last slot is removed and later rebound", () => {
+    beginComputerUsePipRun("chat", 4)
+    beginBackgroundWindowActivity("chat", 1, "read")
+    clearBackgroundWindowPresentation("chat", 1)
+    const stale = beginBackgroundWindowActivity("chat", 1, "setValue")
+    expect(getComputerUsePipSnapshot("chat").runId).toBe(4)
+    beginComputerUsePipRun("chat", 5)
+    stale("verified")
+    expect(getComputerUsePipPresentationIds("chat")).toEqual([])
+  })
+
+  it("rejects unknown slot, action and result values without retaining their contents", () => {
+    for (const slot of [0, 5, 1.5, NaN]) beginBackgroundWindowActivity("chat", slot, "read")
+    beginBackgroundWindowActivity("chat", 2, "private action" as never)
+    expect(getComputerUsePipPresentationIds("chat")).toEqual([])
+    beginBackgroundWindowActivity("chat", 1, "click")("private result" as never)
+    expect(getComputerUsePipSnapshot("chat").windowActivity?.result).toBe("unavailable")
+    expect(JSON.stringify(getComputerUsePipSnapshot("chat"))).not.toContain("private")
+  })
+
+  it("retires old media and blocks legacy activity without affecting other chats", () => {
+    const old = publishComputerUseActivity("chat", "screenshot", undefined, undefined, "remote", {
+      id: "app-a",
+      label: "private app",
+    })
+    const frame = { output: "private frame", width: 50, height: 50 }
+    publishComputerUsePipFrame("chat", frame, old)
+    publishComputerUsePipFrame("chat", frame)
+    publishComputerUseActivity("other", "get_app_state")
+    const finish = beginBackgroundWindowActivity("chat", 3, "wait")
+    expect(getComputerUsePipPresentationIds("chat")).toHaveLength(1)
+    const [id] = getComputerUsePipPresentationIds("chat")
+    publishComputerUsePipFrame("chat", frame, old)
+    publishComputerUsePipFrame("chat", frame)
+    publishComputerUseActivity("chat", "screenshot", { ok: false, error: "private text" }, old)
+    const suppressed = publishComputerUseActivity(
+      "chat",
+      "screenshot",
+      undefined,
+      undefined,
+      "remote",
+      { id }
+    )
+    publishComputerUsePipFrame("other", frame)
+    finish("unverified")
+    expect(getComputerUsePipPresentationIds("chat")).toEqual([id])
+    expect(getComputerUsePipSnapshot("chat")).toMatchObject({
+      frame: null,
+      targetConnectionId: null,
+      error: null,
+      windowActivity: { slot: 3, operation: "wait", result: "unverified" },
+    })
+    expect(JSON.stringify(getComputerUsePipSnapshot("chat"))).not.toMatch(/private|remote/)
+    expect(getComputerUsePipSnapshot("other").frame?.src).toContain("private frame")
+    clearBackgroundWindowPresentation("chat", 3)
+    publishComputerUsePipFrame("chat", frame, old)
+    publishComputerUsePipFrame("chat", frame, suppressed)
+    publishComputerUseActivity("chat", "screenshot", { ok: true }, suppressed)
+    expect(getComputerUsePipPresentationIds("chat")).toEqual([])
+    expect(getComputerUsePipSnapshot("chat").frame).toBeNull()
+    publishComputerUseActivity("chat", "get_app_state")
+    expect(getComputerUsePipPresentationIds("chat")).toEqual(["desktop"])
+  })
 })
 
 describe("computer-use PiP state", () => {

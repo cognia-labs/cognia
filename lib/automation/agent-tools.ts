@@ -21,6 +21,9 @@ import {
   type ManagedDesktopDeliverySummary,
 } from "./managed-desktop-handoff-client"
 import { createManagedDesktopResultsScope } from "./managed-desktop-results-client"
+import { isWindowTool, runWindowTool, windowToolSurface } from "./window-tools"
+
+export { captureWindowTurn } from "./window-tools"
 
 type AcceptanceSession = ChatSession & { managedAcceptance?: { acceptanceId: string } }
 const PREFIX = "mcp__cognia-plugin-tools__"
@@ -278,14 +281,16 @@ export async function runAcceptanceProposalTool(
  * the proposal, which reads deliveries and a price and cannot spend.
  */
 export const toolFamily: ModuleToolFamily = {
-  surface(ctx: ToolSurfaceContext) {
+  async surface(ctx: ToolSurfaceContext) {
     if (ctx.host !== "desktop") return null
     const session = ctx.session as AcceptanceSession | null
     if (session?.managedAcceptance?.acceptanceId) return { tools: buildAcceptanceManifestEntries() }
     if (session?.managedAcceptance || session?.platformBinding?.adapterId) return null
-    return { tools: buildAcceptanceProposalManifestEntries() }
+    const tools = buildAcceptanceProposalManifestEntries()
+    return { tools: [...tools, ...(await windowToolSurface(ctx))] }
   },
   async run(name, args, call) {
+    if (isWindowTool(name)) return runWindowTool(name, args, call)
     return name === PROPOSE_ACCEPTANCE_TOOL_NAME
       ? runAcceptanceProposalTool(args, { sessionId: call.sessionId })
       : runAcceptanceBuiltinTool(name, args, { sessionId: call.sessionId })
