@@ -25,7 +25,7 @@
  * been fired.
  *
  * Publishing is a person's button (the review sheet), so each leg records a
- * human receipt for its repository before it sends (ADR-0239 phase 2,
+ * human receipt for its repository before it sends (ADR-0239,
  * `recordHumanGithubWrite`); the outbound policy never holds it.
  */
 

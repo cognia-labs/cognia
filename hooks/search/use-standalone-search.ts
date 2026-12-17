@@ -1,11 +1,11 @@
 "use client"
 
 // State machine for the standalone (BYOK) web-search surface. Owns the query
-// text, the in-flight `AbortController`, and the result/error. The actual work
-// lives in `runStandaloneSearchAnswer` (search + cited synthesis) — this hook is
-// just the React-facing wrapper so the panel stays presentational.
+// text, explicit vertical/recency filters, the in-flight `AbortController`,
+// and the result/error. The actual work lives in `runStandaloneSearchAnswer`.
 
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import type { SearchRecency, SearchType } from "@cognia/web-search/types"
 
 import {
   runStandaloneSearchAnswer,
@@ -15,10 +15,15 @@ import {
 } from "@/lib/search/standalone-answer"
 
 export type StandaloneSearchStatus = "idle" | "loading" | "done" | "error"
+export type StandaloneSearchVertical = Extract<SearchType, "general" | "news" | "academic">
 
 export interface UseStandaloneSearch {
   query: string
   setQuery: (q: string) => void
+  searchType: StandaloneSearchVertical
+  setSearchType: (type: StandaloneSearchVertical) => void
+  recency: SearchRecency
+  setRecency: (recency: SearchRecency) => void
   status: StandaloneSearchStatus
   result?: StandaloneSearchAnswer
   errorCode?: StandaloneSearchErrorCode
@@ -35,11 +40,20 @@ export interface UseStandaloneSearchOptions {
 export function useStandaloneSearch(options: UseStandaloneSearchOptions = {}): UseStandaloneSearch {
   const runImpl = options.runImpl ?? runStandaloneSearchAnswer
   const [query, setQuery] = useState("")
+  const [searchType, setSearchType] = useState<StandaloneSearchVertical>("general")
+  const [recency, setRecency] = useState<SearchRecency>("any")
   const [status, setStatus] = useState<StandaloneSearchStatus>("idle")
   const [result, setResult] = useState<StandaloneSearchAnswer | undefined>(undefined)
   const [errorCode, setErrorCode] = useState<StandaloneSearchErrorCode | undefined>(undefined)
   const [errorMessage, setErrorMessage] = useState<string | undefined>(undefined)
   const controllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      controllerRef.current?.abort()
+      controllerRef.current = null
+    }
+  }, [])
 
   const cancel = useCallback(() => {
     controllerRef.current?.abort()
@@ -59,15 +73,24 @@ export function useStandaloneSearch(options: UseStandaloneSearchOptions = {}): U
     setErrorMessage(undefined)
 
     try {
-      const answer = await runImpl({ query, signal: controller.signal })
-      if (controller.signal.aborted) return
+      // Pass explicit vertical & recency so the UI's visible selection always
+      // governs the search instead of being silently overridden by stored defaults.
+      const answer = await runImpl({
+        query,
+        signal: controller.signal,
+        searchType,
+        recency,
+      })
+      if (controller.signal.aborted || controllerRef.current !== controller) return
       setResult(answer)
       setStatus("done")
     } catch (err) {
       if (controller.signal.aborted) {
-        setStatus("idle")
+        // Only reset to idle if a newer run has not already superseded this one.
+        if (controllerRef.current === controller) setStatus("idle")
         return
       }
+      if (controllerRef.current !== controller) return
       if (err instanceof StandaloneSearchError) {
         setErrorCode(err.code)
         setErrorMessage(err.message)
@@ -79,7 +102,20 @@ export function useStandaloneSearch(options: UseStandaloneSearchOptions = {}): U
     } finally {
       if (controllerRef.current === controller) controllerRef.current = null
     }
-  }, [query, runImpl])
+  }, [query, searchType, recency, runImpl])
 
-  return { query, setQuery, status, result, errorCode, errorMessage, run, cancel }
+  return {
+    query,
+    setQuery,
+    searchType,
+    setSearchType,
+    recency,
+    setRecency,
+    status,
+    result,
+    errorCode,
+    errorMessage,
+    run,
+    cancel,
+  }
 }

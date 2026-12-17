@@ -1,8 +1,18 @@
+/**
+ * Shared types, safety guards, and draft constructors for importing external agent settings.
+ *
+ * Defines normalized draft records and enforces safety rules that prevent
+ * automatic import of permission bypasses, sandbox opt-outs, or allow rules.
+ */
+
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { Ruleset } from "@cognia/plugin-contract/lib/claude/permissions/ruleset"
 
+/** Supported external coding agent sources for settings import. */
 export type SettingsSourceId = "claude-code" | "codex" | "opencode" | "pi"
+/** Logical category grouping imported settings in the preview UI. */
 export type SettingsGroup = "model" | "permissions" | "sandbox" | "env" | "hooks" | "ui"
+/** Destination Cognia setting key mapped from an imported source field. */
 export type SettingsImportTarget =
   | "defaultModel"
   | "defaultEffort"
@@ -14,6 +24,7 @@ export type SettingsImportTarget =
   | "claudeHooks"
   | "unsupported"
 
+/** Single candidate setting change produced by a vendor adapter for preview and apply. */
 export interface SettingsImportDraft {
   id: string
   source: SettingsSourceId
@@ -28,12 +39,15 @@ export interface SettingsImportDraft {
   shared: boolean
 }
 
+/** Conflict resolution strategy when a destination setting already has a value. */
 export type SettingsImportMergeStrategy = "skip" | "overwrite" | "duplicate"
+/** Partial snapshot of current Cognia application settings used for diffing. */
 export type SettingsSnapshot = Partial<AppSettings>
 
 const SOURCES = new Set<SettingsSourceId>(["claude-code", "codex", "opencode", "pi"])
 const GROUPS = new Set<SettingsGroup>(["model", "permissions", "sandbox", "env", "hooks", "ui"])
 
+/** Runtime type guard verifying whether an unknown value is a {@link SettingsImportDraft}. */
 export function isSettingsImportDraft(value: unknown): value is SettingsImportDraft {
   if (!value || typeof value !== "object") return false
   const draft = value as Partial<SettingsImportDraft>
@@ -100,6 +114,7 @@ export function sanitizeImportedToolRules(incoming: unknown): {
   }
 }
 
+/** Build a normalized {@link SettingsImportDraft} with safety warnings and rule sanitization applied. */
 export function settingsDraft(
   source: SettingsSourceId,
   group: SettingsGroup,

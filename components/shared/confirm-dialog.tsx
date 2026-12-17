@@ -38,6 +38,7 @@ import {
   type ReactNode,
 } from "react"
 import { useTranslations } from "next-intl"
+import { AlertTriangleIcon, HelpCircleIcon } from "lucide-react"
 
 import {
   AlertDialog,
@@ -45,19 +46,10 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -66,6 +58,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 
 interface BaseDialogOptions {
   title: ReactNode
@@ -210,20 +209,30 @@ export function useConfirmDialog(): {
       }}
     >
       <AlertDialogContent
-        className="sm:max-w-md"
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+        {...(!options?.description ? { "aria-describedby": undefined } : {})}
         onCloseAutoFocus={onCloseAutoFocus}
         data-testid={testid}
       >
-        <AlertDialogHeader>
-          <AlertDialogTitle>{options?.title}</AlertDialogTitle>
+        <DecisionDialogHeader
+          tone={options?.destructive ? "danger" : "info"}
+          icon={options?.destructive ? <AlertTriangleIcon /> : <HelpCircleIcon />}
+        >
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {options?.title}
+          </AlertDialogTitle>
           {options?.description ? (
-            <AlertDialogDescription className="break-words whitespace-pre-line">
+            <AlertDialogDescription className="break-words whitespace-pre-line text-[12.5px] leading-relaxed">
               {options.description}
             </AlertDialogDescription>
           ) : null}
-        </AlertDialogHeader>
-        {options?.details ? <div className="text-sm">{options.details}</div> : null}
-        <AlertDialogFooter>
+        </DecisionDialogHeader>
+        {options?.details ? (
+          <DecisionDialogBody>
+            <div className="text-sm">{options.details}</div>
+          </DecisionDialogBody>
+        ) : null}
+        <DecisionDialogFooter>
           <AlertDialogCancel onClick={answer(false)} data-testid={`${testid}-cancel`}>
             {options?.cancelLabel ?? tCommon("cancel")}
           </AlertDialogCancel>
@@ -234,7 +243,7 @@ export function useConfirmDialog(): {
           >
             {options?.confirmLabel ?? tCommon("confirm")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )
@@ -265,8 +274,9 @@ export function useChoiceDialog(): {
       }}
     >
       <DialogContent
-        className="sm:max-w-md"
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
         showCloseButton={false}
+        {...(!shown?.options.description ? { "aria-describedby": undefined } : {})}
         onCloseAutoFocus={onCloseAutoFocus}
         data-testid={shown?.options.testid ?? "choice-dialog"}
       >
@@ -300,22 +310,27 @@ function ChoiceDialogBody({
   const testid = options.testid ?? "choice-dialog"
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{options.title}</DialogTitle>
+    <form
+      className="flex min-h-0 flex-1 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (valid.includes(value)) onAnswer(value)
+      }}
+    >
+      <DecisionDialogHeader
+        tone={options.destructive ? "danger" : "info"}
+        icon={options.destructive ? <AlertTriangleIcon /> : <HelpCircleIcon />}
+      >
+        <DialogTitle className="text-[15px] leading-snug font-semibold">
+          {options.title}
+        </DialogTitle>
         {options.description ? (
-          <DialogDescription className="break-words whitespace-pre-line">
+          <DialogDescription className="break-words whitespace-pre-line text-[12.5px] leading-relaxed">
             {options.description}
           </DialogDescription>
         ) : null}
-      </DialogHeader>
-      <form
-        className="grid gap-4"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (valid.includes(value)) onAnswer(value)
-        }}
-      >
+      </DecisionDialogHeader>
+      <DecisionDialogBody>
         <div className="grid gap-2">
           <Label htmlFor={fieldId}>{options.fieldLabel}</Label>
           <Select value={value} onValueChange={setValue}>
@@ -342,26 +357,26 @@ function ChoiceDialogBody({
           ) : null}
         </div>
         {options.details ? <div className="text-sm">{options.details}</div> : null}
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => onAnswer(null)}
-            data-testid={`${testid}-cancel`}
-          >
-            {options.cancelLabel ?? tCommon("cancel")}
-          </Button>
-          <Button
-            type="submit"
-            variant={options.destructive ? "destructive" : "default"}
-            disabled={!valid.includes(value)}
-            data-testid={`${testid}-confirm`}
-          >
-            {options.confirmLabel ?? tCommon("confirm")}
-          </Button>
-        </DialogFooter>
-      </form>
-    </>
+      </DecisionDialogBody>
+      <DecisionDialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => onAnswer(null)}
+          data-testid={`${testid}-cancel`}
+        >
+          {options.cancelLabel ?? tCommon("cancel")}
+        </Button>
+        <Button
+          type="submit"
+          variant={options.destructive ? "destructive" : "default"}
+          disabled={!valid.includes(value)}
+          data-testid={`${testid}-confirm`}
+        >
+          {options.confirmLabel ?? tCommon("confirm")}
+        </Button>
+      </DecisionDialogFooter>
+    </form>
   )
 }
 

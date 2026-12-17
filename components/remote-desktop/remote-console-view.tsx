@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * A web console binding in the desktop app (ADR-0234 Phase 5): the user's
+ * A web console binding in the desktop app (ADR-0234): the user's
  * own Guacamole or MeshCentral page in the native `remote-console` webview,
  * pinned over this component's stage.
  *

@@ -7,11 +7,16 @@
  * this side would be one more untrusted string reaching the OS opener.
  */
 
+/** Settings key storing the user's preferred selection toolbar search engine. */
 export const SELECTION_SEARCH_ENGINE_PREF = "selectionToolbar.searchEngine"
 
+/** Supported search engine identifiers accepted by the selection toolbar. */
 export const SEARCH_ENGINES = ["google", "bing", "duckduckgo", "baidu"] as const
+
+/** Union of valid selection toolbar search engine identifiers. */
 export type SearchEngineId = (typeof SEARCH_ENGINES)[number]
 
+/** Type guard checking whether an unknown value is a supported `SearchEngineId`. */
 export function isSearchEngineId(value: unknown): value is SearchEngineId {
   return typeof value === "string" && (SEARCH_ENGINES as readonly string[]).includes(value)
 }

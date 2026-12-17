@@ -1,3 +1,11 @@
+/**
+ * Browser-side cryptographic vault backed by IndexedDB (Dexie) and Web Crypto.
+ *
+ * Derives key-encryption keys with Argon2id (with legacy PBKDF2 v1 unlock
+ * support), wraps an account master key for password, recovery key, and
+ * device-peppered quick-unlock flows, and encrypts per-account secrets at rest.
+ */
+
 import Dexie, { type Table } from "dexie"
 import { argon2idAsync } from "@noble/hashes/argon2.js"
 
@@ -28,6 +36,7 @@ interface WrappedVaultKey {
   ciphertext: string
 }
 
+/** Persisted per-account vault metadata and wrapped master key entries. */
 export interface BrowserVaultRecord {
   accountId: string
   version: 1 | 2
@@ -69,6 +78,7 @@ export interface BrowserVaultRecord {
 /** AAD domains. Each wrap is bound to its own, so one cannot open another. */
 type WrapKind = "password" | "recovery" | QuickUnlockMethod
 
+/** Quick-unlock key wrap entry parameterized with Argon2id KDF settings. */
 export interface QuickUnlockWrap {
   /** Argon2id salt for the secret half of the KEK. */
   salt: string
@@ -79,12 +89,14 @@ export interface QuickUnlockWrap {
   createdAt: number
 }
 
+/** AES-GCM encrypted secret payload stored inside the browser vault. */
 export interface EncryptedVaultSecret {
   version: 1
   iv: string
   ciphertext: string
 }
 
+/** IndexedDB row associating an account and secret name with its ciphertext. */
 export interface BrowserVaultSecretRecord {
   accountId: string
   name: string
@@ -106,6 +118,7 @@ class BrowserVaultDB extends Dexie {
   }
 }
 
+/** IndexedDB repository for reading and updating vault records and encrypted secrets. */
 export class BrowserVaultRepository {
   constructor(private readonly db: BrowserVaultDB = new BrowserVaultDB()) {}
 
@@ -210,6 +223,7 @@ export class BrowserVaultRepository {
   }
 }
 
+/** In-memory unlocked vault session holding the decrypted AES-GCM master key. */
 export class BrowserVaultSession {
   private masterKey: CryptoKey | null
 
@@ -426,6 +440,7 @@ function activateVaultSession(session: BrowserVaultSession, generation: number):
 
 const PENDING_RECOVERY_KEY_SECRET = "pending-recovery-key"
 
+/** Create a new account vault, persist it, and return the generated recovery key. */
 export async function provisionBrowserVault(
   localAccountId: string,
   password: string,
@@ -450,6 +465,7 @@ export async function provisionBrowserVault(
   return created.recoveryKey
 }
 
+/** Read the unacknowledged recovery key for the active unlocked account, if any. */
 export async function readPendingVaultRecoveryKey(localAccountId: string): Promise<string | null> {
   if (
     activeBrowserVaultSession?.localAccountId !== localAccountId ||
@@ -460,10 +476,12 @@ export async function readPendingVaultRecoveryKey(localAccountId: string): Promi
   return activeBrowserVaultSession.loadSecret(PENDING_RECOVERY_KEY_SECRET)
 }
 
+/** Remove the stored pending recovery key after the user has backed it up. */
 export async function clearPendingVaultRecoveryKey(localAccountId: string): Promise<void> {
   await repository().deleteSecret(localAccountId, PENDING_RECOVERY_KEY_SECRET)
 }
 
+/** Return true if a vault record exists in IndexedDB for the given account. */
 export async function browserVaultExists(localAccountId: string): Promise<boolean> {
   return (await repository().get(localAccountId)) !== undefined
 }
@@ -639,6 +657,7 @@ export async function listBrowserVaultQuickUnlockMethods(
   return Object.keys(record.quickWraps) as QuickUnlockMethod[]
 }
 
+/** Unlock the account vault with the user password and set it as the active session. */
 export async function unlockBrowserVault(localAccountId: string, password: string): Promise<void> {
   const generation = vaultActivationGeneration
   const record = await repository().get(localAccountId)
@@ -647,6 +666,7 @@ export async function unlockBrowserVault(localAccountId: string, password: strin
   activateVaultSession(session, generation)
 }
 
+/** Verify whether the supplied password can unwrap the account vault master key. */
 export async function verifyBrowserVaultPassword(
   localAccountId: string,
   password: string
@@ -662,6 +682,7 @@ export async function verifyBrowserVaultPassword(
   }
 }
 
+/** Re-wrap the existing vault master key under a new Argon2id-derived password key. */
 export async function changeBrowserVaultPassword(
   localAccountId: string,
   currentPassword: string,
@@ -860,16 +881,19 @@ export async function resetBrowserVaultPasswordWithRecoveryKey(
   else recovered.lock()
 }
 
+/** Return the currently unlocked browser vault session, or null when locked. */
 export function getActiveBrowserVault(): BrowserVaultSession | null {
   return activeBrowserVaultSession
 }
 
+/** Lock the active vault session, clearing its in-memory master key reference. */
 export function lockBrowserVault(): void {
   vaultActivationGeneration += 1
   activeBrowserVaultSession?.lock()
   activeBrowserVaultSession = null
 }
 
+/** Delete the vault record and all encrypted secrets for the given account. */
 export async function deleteBrowserVault(localAccountId: string): Promise<void> {
   if (activeBrowserVaultSession?.localAccountId === localAccountId) lockBrowserVault()
   await repository().delete(localAccountId)
@@ -878,7 +902,7 @@ export async function deleteBrowserVault(localAccountId: string): Promise<void> 
 /**
  * Delete every Browser Vault secret for `localAccountId` whose name starts
  * with `prefix`. Safe to call while the vault is locked because IndexedDB
- * indexes `(accountId, name)` without decrypting ciphertext (F5).
+ * indexes `(accountId, name)` without decrypting ciphertext.
  */
 export async function deleteBrowserVaultSecretsByPrefix(
   localAccountId: string,

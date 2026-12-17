@@ -5,9 +5,9 @@
  * Three things have to agree about these actions: the capsule (icon, label,
  * order), the state machine (does clicking this leave the toolbar on screen?),
  * and the global shortcut registry (which chord fires which button). Keeping
- * them in one table is what stops those three from drifting; the Rust
- * `SelectionToolbarAction` enum and `SELECTION_ACTION_SHORTCUTS` are the
- * matching half in `src-tauri/src/selection_toolbar.rs`.
+ * them in one table keeps all three in sync. The Rust enum lives in
+ * `crates/cognia-automation/src/automation/selection/actions.rs` and the
+ * shortcut table lives in `src-tauri/src/selection_toolbar/mod.rs`.
  */
 
 import {

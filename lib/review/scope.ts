@@ -170,7 +170,7 @@ export interface ReviewScopeListing {
   /**
    * Paths whose pre-conversation baseline blob was missing or evicted in a
    * `sessionNet` listing, surfaced so the UI never disguises incomplete net
-   * results as "No changes" (F03).
+   * results as "No changes".
    */
   missingBaselinePaths?: string[]
 }

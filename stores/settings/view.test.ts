@@ -13,7 +13,12 @@ jest.mock("./settings-store", () => {
 })
 
 import { useSettingsStore } from "./settings-store"
-import { defineSettingsView, getSettingsLanguage, useSettingsLanguage } from "./view"
+import {
+  defineSettingsView,
+  getSettingsLanguage,
+  saveInstallUuid,
+  useSettingsLanguage,
+} from "./view"
 
 const settings = (extra: Partial<AppSettings> = {}) =>
   ({ id: "singleton", ttsRate: 1, ttsEnabled: false, theme: "dark", ...extra }) as AppSettings
@@ -21,7 +26,12 @@ const settings = (extra: Partial<AppSettings> = {}) =>
 const view = defineSettingsView(["ttsRate", "ttsEnabled"])
 
 beforeEach(() => {
-  useSettingsStore.setState({ settings: settings(), loaded: true, save: jest.fn(async () => {}) })
+  useSettingsStore.setState({
+    settings: settings(),
+    loaded: true,
+    loadFailed: false,
+    save: jest.fn(async () => {}),
+  })
 })
 
 it("shares the active language between imperative and reactive readers before settings load", () => {
@@ -31,6 +41,31 @@ it("shares the active language between imperative and reactive readers before se
   act(() => useSettingsStore.setState({ language: "zh-CN" }))
   expect(result.current).toBe("zh-CN")
   expect(getSettingsLanguage()).toBe(result.current)
+})
+
+it("persists only the installation identity without granting the preference view access", async () => {
+  const patch = { installUuid: "local-id", theme: "dark" }
+  await expect(view.update(patch as never)).rejects.toThrow("installUuid")
+  await saveInstallUuid(patch)
+  expect(useSettingsStore.getState().save).toHaveBeenCalledTimes(1)
+  expect(useSettingsStore.getState().save).toHaveBeenCalledWith({ installUuid: "local-id" })
+})
+
+it.each([
+  { loaded: false },
+  { loadFailed: true },
+  { settings: null },
+  { settings: settings({ installUuid: "already-saved" }) },
+])("refuses to seed over an unknown or existing identity (%o)", async (state) => {
+  useSettingsStore.setState(state)
+  await expect(saveInstallUuid({ installUuid: "new-id" })).rejects.toThrow(/installation/i)
+  expect(useSettingsStore.getState().save).not.toHaveBeenCalled()
+})
+
+it("does not rewrite an installation identity already persisted by this mount", async () => {
+  useSettingsStore.setState({ settings: settings({ installUuid: "same-id" }) })
+  await saveInstallUuid({ installUuid: "same-id" })
+  expect(useSettingsStore.getState().save).not.toHaveBeenCalled()
 })
 
 describe("defineSettingsView", () => {

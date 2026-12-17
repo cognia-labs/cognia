@@ -89,7 +89,7 @@ export function readTopic<K extends TopicId>(id: K): TopicMap[K] | undefined {
 }
 
 /**
- * Hear every later value of a topic (not the current one: read it with
+ * Subscribe to every later value of a topic (not the current one: read it with
  * `readTopic`). Returns the unsubscribe function.
  */
 export function subscribeTopic<K extends TopicId>(

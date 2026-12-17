@@ -42,7 +42,7 @@ export function canLaunch(binding: RemoteDesktopBinding): boolean {
 }
 
 /**
- * Open web console and external-app bindings (ADR-0234 Phase 5). On the
+ * Open web console and external-app bindings (ADR-0234). On the
  * desktop app a console goes to the viewer page, which embeds it; everywhere
  * else the Host is asked where to go and the console or app opens directly.
  * Refusals are thrown as `RemoteDesktopError`s for the caller to show.

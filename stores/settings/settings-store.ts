@@ -1,4 +1,11 @@
 "use client"
+
+/**
+ * Zustand store managing persistent application settings, appearance preferences,
+ * provider configurations, onboarding progress, and locale state.
+ * Synchronizes updates with Dexie storage and broadcasts settings changes across
+ * application windows.
+ */
 import { loggers } from "@cognia/logging"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 
@@ -101,6 +108,7 @@ import {
   DEFAULT_SEARCH_PROVIDER_SETTINGS,
   createDefaultSearchUsageEntry,
   createDefaultSearchUsageStats,
+  isProviderConfigured,
   normalizeSearchProviderHealthSettings,
 } from "@cognia/web-search/types"
 import { getProviderHealth } from "@cognia/web-search/provider-health"
@@ -241,7 +249,7 @@ interface SettingsState {
   setWebToolsPreferCognia: (preferCognia: boolean) => Promise<void>
   setWebToolsPreferCogniaSearch: (preferCogniaSearch: boolean) => Promise<void>
   setWebToolsPreferCogniaFetch: (preferCogniaFetch: boolean) => Promise<void>
-  setWebReader: (next: WebReaderSettingsV1) => Promise<void>
+  setWebReader: (next: Partial<WebReaderSettingsV1>) => Promise<void>
   setWebReaderEntry: (id: WebReaderId, patch: Partial<WebReaderEntry>) => Promise<void>
   setWebReaderDistillation: (mode: WebReaderDistillation) => Promise<void>
   setWebReaderExternalFallback: (mode: WebReaderSettingsV1["externalFallback"]) => Promise<void>
@@ -304,7 +312,10 @@ interface SettingsState {
   setSearchFallbackEnabled: (v: boolean) => Promise<void>
   setSearchMaxRetries: (n: number) => Promise<void>
   setDefaultSearchProvider: (p: SearchProviderType) => Promise<void>
-  setSearchProviderEnabled: (id: SearchProviderType, enabled: boolean) => Promise<void>
+  setSearchProviderEnabled: (
+    id: SearchProviderType | readonly SearchProviderType[],
+    enabled: boolean
+  ) => Promise<void>
   setSearchProviderApiKey: (id: SearchProviderType, key: string) => Promise<void>
   setSearchProviderPriority: (id: SearchProviderType, p: number) => Promise<void>
   setSearchProviderSettings: (
@@ -1178,79 +1189,101 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     },
 
     setWebToolsEnabled: async (enabled) => {
-      const current = get().settings?.webTools
-      const next = await saveSettings({ webTools: { ...current, enabled } })
+      const next = await saveSettings((cur) => ({
+        webTools: { ...cur.webTools, enabled },
+      }))
       set({ settings: next })
     },
 
     setCliBridgeAutoSync: async (enabled) => {
-      const current = get().settings?.cliBridge
-      const next = await saveSettings({ cliBridge: { ...current, autoSync: enabled } })
+      const next = await saveSettings((cur) => ({
+        cliBridge: { ...cur.cliBridge, autoSync: enabled },
+      }))
       set({ settings: next })
     },
 
     setWebToolsPreferCognia: async (preferCognia) => {
-      const current = get().settings?.webTools
-      const next = await saveSettings({
-        webTools: { ...current, enabled: current?.enabled ?? true, preferCognia },
-      })
+      const next = await saveSettings((cur) => ({
+        webTools: { ...cur.webTools, enabled: cur.webTools?.enabled ?? true, preferCognia },
+      }))
       set({ settings: next })
     },
 
     setWebToolsPreferCogniaSearch: async (preferCogniaSearch) => {
-      const current = get().settings?.webTools
-      const next = await saveSettings({
-        webTools: { ...current, enabled: current?.enabled ?? true, preferCogniaSearch },
-      })
+      const next = await saveSettings((cur) => ({
+        webTools: { ...cur.webTools, enabled: cur.webTools?.enabled ?? true, preferCogniaSearch },
+      }))
       set({ settings: next })
     },
 
     setWebToolsPreferCogniaFetch: async (preferCogniaFetch) => {
-      const current = get().settings?.webTools
-      const next = await saveSettings({
-        webTools: { ...current, enabled: current?.enabled ?? true, preferCogniaFetch },
-      })
+      const next = await saveSettings((cur) => ({
+        webTools: { ...cur.webTools, enabled: cur.webTools?.enabled ?? true, preferCogniaFetch },
+      }))
       set({ settings: next })
     },
 
     setWebReader: async (profile) => {
-      const current = get().settings ?? (await getSettings())
-      const webReader = normalizeWebReaderSettings({
-        ...effectiveWebReader(current),
-        ...profile,
-      }).effective
-      const next = await saveSettings({ webReader })
+      const next = await saveSettings((cur) => ({
+        webReader: normalizeWebReaderSettings({
+          ...effectiveWebReader(cur),
+          ...profile,
+        }).effective,
+      }))
       set({ settings: next })
     },
 
     setWebReaderEntry: async (id, patch) => {
-      const current = effectiveWebReader(get().settings ?? (await getSettings()))
-      await get().setWebReader({
-        ...current,
-        readers: { ...current.readers, [id]: { ...current.readers[id]!, ...patch } },
+      const next = await saveSettings((cur) => {
+        const current = effectiveWebReader(cur)
+        return {
+          webReader: normalizeWebReaderSettings({
+            ...current,
+            readers: { ...current.readers, [id]: { ...current.readers[id]!, ...patch } },
+          }).effective,
+        }
       })
+      set({ settings: next })
     },
 
     setWebReaderDistillation: async (distillation) => {
-      const current = effectiveWebReader(get().settings ?? (await getSettings()))
-      await get().setWebReader({ ...current, distillation })
+      const next = await saveSettings((cur) => ({
+        webReader: normalizeWebReaderSettings({
+          ...effectiveWebReader(cur),
+          distillation,
+        }).effective,
+      }))
+      set({ settings: next })
     },
 
     setWebReaderExternalFallback: async (externalFallback) => {
-      const current = effectiveWebReader(get().settings ?? (await getSettings()))
-      await get().setWebReader({ ...current, externalFallback })
+      const next = await saveSettings((cur) => ({
+        webReader: normalizeWebReaderSettings({
+          ...effectiveWebReader(cur),
+          externalFallback,
+        }).effective,
+      }))
+      set({ settings: next })
     },
 
     setWebReaderDefault: async (defaultReader) => {
-      const current = effectiveWebReader(get().settings ?? (await getSettings()))
-      await get().setWebReader({ ...current, defaultReader })
+      const next = await saveSettings((cur) => ({
+        webReader: normalizeWebReaderSettings({
+          ...effectiveWebReader(cur),
+          defaultReader,
+        }).effective,
+      }))
+      set({ settings: next })
     },
 
     setWebToolsAllowPrivateHosts: async (allowPrivateHosts) => {
-      const current = get().settings?.webTools
-      const next = await saveSettings({
-        webTools: { enabled: current?.enabled ?? true, ...current, allowPrivateHosts },
-      })
+      const next = await saveSettings((cur) => ({
+        webTools: {
+          enabled: cur.webTools?.enabled ?? true,
+          ...cur.webTools,
+          allowPrivateHosts,
+        },
+      }))
       set({ settings: next })
     },
 
@@ -1259,17 +1292,21 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       // reads follow `webReader.distillation`, so the switch writes it too
       // (on ⇒ required; off ⇒ off only when it was required, leaving a chosen
       // best-effort alone).
-      const settings = get().settings ?? (await getSettings())
-      const current = settings.webTools
-      const reader = effectiveWebReader(settings)
-      const distillation = alwaysDistill
-        ? "required"
-        : reader.distillation === "required"
-          ? "off"
-          : reader.distillation
-      const next = await saveSettings({
-        webTools: { enabled: current?.enabled ?? true, ...current, alwaysDistill },
-        webReader: { ...reader, distillation },
+      const next = await saveSettings((cur) => {
+        const reader = effectiveWebReader(cur)
+        const distillation = alwaysDistill
+          ? "required"
+          : reader.distillation === "required"
+            ? "off"
+            : reader.distillation
+        return {
+          webTools: {
+            enabled: cur.webTools?.enabled ?? true,
+            ...cur.webTools,
+            alwaysDistill,
+          },
+          webReader: normalizeWebReaderSettings({ ...reader, distillation }).effective,
+        }
       })
       set({ settings: next })
     },
@@ -1393,39 +1430,61 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       set({ settings: next })
     },
 
-    setSearchProviderEnabled: async (id, enabled) => {
-      const cur = get().settings
-      const providers = getProvidersMap(cur)
-      const existing = providers[id] ?? { ...DEFAULT_SEARCH_PROVIDER_SETTINGS[id] }
-      const updated = { ...providers, [id]: { ...existing, enabled } }
-      const next = await saveSettings({ searchProviders: updated })
+    setSearchProviderEnabled: async (idOrIds, enabled) => {
+      const ids: readonly SearchProviderType[] = Array.isArray(idOrIds)
+        ? idOrIds
+        : [idOrIds as SearchProviderType]
+      if (ids.length === 0) return
+      const next = await saveSettings((cur) => {
+        const providers = getProvidersMap(cur)
+        const updated = { ...providers }
+        for (const id of ids) {
+          const existing = updated[id] ?? { ...DEFAULT_SEARCH_PROVIDER_SETTINGS[id] }
+          updated[id] = { ...existing, enabled }
+        }
+        const currentDefault = cur.defaultSearchProvider
+        const defaultUsable =
+          currentDefault &&
+          updated[currentDefault]?.enabled &&
+          isProviderConfigured(currentDefault, updated[currentDefault])
+        const promoted =
+          enabled && !defaultUsable
+            ? [...ids]
+                .filter((id) => updated[id]?.enabled && isProviderConfigured(id, updated[id]))
+                .sort((a, b) => (updated[a]?.priority ?? 999) - (updated[b]?.priority ?? 999))[0]
+            : undefined
+        return {
+          searchProviders: updated,
+          ...(promoted ? { defaultSearchProvider: promoted } : {}),
+        }
+      })
       set({ settings: next })
     },
 
     setSearchProviderApiKey: async (id, apiKey) => {
-      const cur = get().settings
-      const providers = getProvidersMap(cur)
-      const existing = providers[id] ?? { ...DEFAULT_SEARCH_PROVIDER_SETTINGS[id] }
-      const updated = { ...providers, [id]: { ...existing, apiKey } }
-      const next = await saveSettings({ searchProviders: updated })
+      const next = await saveSettings((cur) => {
+        const providers = getProvidersMap(cur)
+        const existing = providers[id] ?? { ...DEFAULT_SEARCH_PROVIDER_SETTINGS[id] }
+        return { searchProviders: { ...providers, [id]: { ...existing, apiKey } } }
+      })
       set({ settings: next })
     },
 
     setSearchProviderPriority: async (id, priority) => {
-      const cur = get().settings
-      const providers = getProvidersMap(cur)
-      const existing = providers[id] ?? { ...DEFAULT_SEARCH_PROVIDER_SETTINGS[id] }
-      const updated = { ...providers, [id]: { ...existing, priority } }
-      const next = await saveSettings({ searchProviders: updated })
+      const next = await saveSettings((cur) => {
+        const providers = getProvidersMap(cur)
+        const existing = providers[id] ?? { ...DEFAULT_SEARCH_PROVIDER_SETTINGS[id] }
+        return { searchProviders: { ...providers, [id]: { ...existing, priority } } }
+      })
       set({ settings: next })
     },
 
     setSearchProviderSettings: async (id, patch) => {
-      const cur = get().settings
-      const providers = getProvidersMap(cur)
-      const existing = providers[id] ?? { ...DEFAULT_SEARCH_PROVIDER_SETTINGS[id] }
-      const updated = { ...providers, [id]: { ...existing, ...patch } }
-      const next = await saveSettings({ searchProviders: updated })
+      const next = await saveSettings((cur) => {
+        const providers = getProvidersMap(cur)
+        const existing = providers[id] ?? { ...DEFAULT_SEARCH_PROVIDER_SETTINGS[id] }
+        return { searchProviders: { ...providers, [id]: { ...existing, ...patch } } }
+      })
       set({ settings: next })
     },
 
@@ -1509,7 +1568,12 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
 
     // Source verification
     setSourceVerificationSettings: async (sourceVerificationSettings) => {
-      const next = await saveSettings({ sourceVerificationSettings })
+      const next = await saveSettings((cur) => ({
+        sourceVerificationSettings: {
+          ...cur.sourceVerificationSettings,
+          ...sourceVerificationSettings,
+        },
+      }))
       set({ settings: next })
     },
 

@@ -363,7 +363,7 @@ export function useModelOptions(probeAvailability = false): {
   const settings = useSettingsStore((s) => s.settings)
   const providerSettings = settings?.providerSettings
   const customProviders = settings?.customProviders
-  // Providers the driven Host keys for this device (ADR-0224 A6).
+  // Providers the driven Host keys for this device (ADR-0224).
   const hostKeyed = useRemoteHostKeyedProviders()
   const catalogSnapshot = useSyncExternalStore(
     subscribeModelsDevCatalog,

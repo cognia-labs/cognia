@@ -16,11 +16,14 @@ import { ledgeredGenerationSeam } from "@/lib/ai/ledgered-generation-seam"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { getProviderHealth } from "@cognia/web-search/provider-health"
 import {
+  generateSearchCacheKey,
   getSearchCache,
   opaqueDigest,
   type SearchCacheKeyOptions,
 } from "@cognia/web-search/search-cache"
 import {
+  domainWithin,
+  extractNormalizedHost,
   normalizeCustomSearchSource,
   normalizeSearchDomain,
   SEARCH_SOURCES,
@@ -30,7 +33,6 @@ import {
   applyEnforcedPolicy,
   filterResponseByDomainPolicy,
   search,
-  SearchDomainPolicyError,
   stripUndefined,
   type EnforcedSearchPolicy,
   type UnifiedSearchOptions,
@@ -40,9 +42,11 @@ import { isSafeSearchMandatory } from "@cognia/web-search/search-type-router"
 import { isAbortLike } from "@cognia/web-search/operation-policy"
 import {
   getEnabledProviders,
+  isProviderConfigured,
   normalizeSearchProviderHealthSettings,
   SEARCH_PROVIDERS,
   type SearchOptions,
+  type SearchProviderSettings,
   type SearchProviderType,
   type SearchResponse,
 } from "@cognia/web-search/types"
@@ -88,11 +92,23 @@ export class SearchScopeChangedError extends Error {
   }
 }
 
-function selectedProviderIds(settings: AppSettings | undefined): SearchProviderType[] {
-  const providerIds = new Set(Object.keys(SEARCH_PROVIDERS) as SearchProviderType[])
-  return (settings?.defaultSearchSources ?? []).filter((id): id is SearchProviderType =>
-    providerIds.has(id as SearchProviderType)
+function selectedProviderIds(
+  settings: AppSettings | undefined,
+  providerSettings: Partial<Record<SearchProviderType, SearchProviderSettings>> | undefined
+): SearchProviderType[] {
+  const enabledIds = new Set(getEnabledProviders(providerSettings ?? {}).map((p) => p.providerId))
+  return (settings?.defaultSearchSources ?? []).filter(
+    (id): id is SearchProviderType =>
+      id in SEARCH_PROVIDERS && enabledIds.has(id as SearchProviderType)
   )
+}
+
+function activeBlockedDomains(settings: AppSettings | undefined): string[] {
+  const policy = settings?.sourceVerificationSettings
+  if (!policy?.enabled || policy.mode === "disabled") return []
+  return (policy.blockedDomains ?? [])
+    .map(normalizeSearchDomain)
+    .filter((d): d is string => d !== null)
 }
 
 function defaultSearchOptions(settings: AppSettings | undefined): SearchOptions {
@@ -104,18 +120,26 @@ function defaultSearchOptions(settings: AppSettings | undefined): SearchOptions 
     .filter((source): source is NonNullable<typeof source> => source !== null)
     .map((source) => source.domain)
   const selectedDomains = [
-    ...selectedBuiltIns.filter((source) => source.kind === "domain").map((source) => source.domain),
+    ...selectedBuiltIns.map((source) => source.domain),
     ...selectedCustomDomains,
   ]
+  const includeDomains = [
+    ...new Set([...(settings?.defaultIncludeDomains ?? []), ...selectedDomains]),
+  ]
+  const excludeDomains = [
+    ...new Set([...(settings?.defaultExcludeDomains ?? []), ...activeBlockedDomains(settings)]),
+  ]
+  const language = settings?.defaultSearchLanguage?.trim() || undefined
+  const country = settings?.defaultSearchCountry?.trim() || undefined
   return {
     maxResults: settings?.searchMaxResults ?? 5,
     searchType: settings?.defaultSearchType,
     searchDepth: settings?.defaultSearchDepth,
     recency: settings?.defaultSearchRecency,
-    country: settings?.defaultSearchCountry,
-    language: settings?.defaultSearchLanguage,
-    includeDomains: selectedDomains.length > 0 ? selectedDomains : settings?.defaultIncludeDomains,
-    excludeDomains: settings?.defaultExcludeDomains,
+    ...(country ? { country } : {}),
+    ...(language ? { language } : {}),
+    ...(includeDomains.length > 0 ? { includeDomains } : {}),
+    ...(excludeDomains.length > 0 ? { excludeDomains } : {}),
     includeAnswer: settings?.defaultIncludeAnswer,
     includeRawContent: settings?.defaultIncludeRawContent,
     safeSearch:
@@ -125,40 +149,32 @@ function defaultSearchOptions(settings: AppSettings | undefined): SearchOptions 
   }
 }
 
-function domainWithin(domain: string, allowed: string[]): boolean {
-  return allowed.some((base) => domain === base || domain.endsWith(`.${base}`))
-}
-
 /**
- * Callers may narrow host policy, never relax it:
- * - host `strict` safe search (mandatory) cannot be lowered by a caller;
- * - caller include domains are intersected with the host's selected sources;
- * - caller exclude domains are added to the host's, not substituted.
+ * Shared opaque digest of every search provider's authority-bearing fields
+ * (enablement, endpoint, private-host grant, engine, model, and digested
+ * credentials — never raw secrets). Consumed by both cache policy revision
+ * here and `webAuthorityRevision` in `lib/web/web-scope.ts`.
  */
-function constrainCallerOptions(
-  overrides: UnifiedSearchOptions,
-  host: SearchOptions
-): UnifiedSearchOptions {
-  const constrained: UnifiedSearchOptions = { ...overrides }
-  if (host.safeSearch === "strict" && overrides.safeSearch && overrides.safeSearch !== "strict") {
-    constrained.safeSearch = "strict"
-  }
-  const hostInclude = (host.includeDomains ?? [])
-    .map(normalizeSearchDomain)
-    .filter((d): d is string => d !== null)
-  if (overrides.includeDomains && hostInclude.length > 0) {
-    const narrowed = overrides.includeDomains
-      .map(normalizeSearchDomain)
-      .filter((d): d is string => d !== null && domainWithin(d, hostInclude))
-    // Nothing the caller named is inside the host's sources: the request
-    // cannot be served without widening one side, so it fails before I/O.
-    if (narrowed.length === 0) throw new SearchDomainPolicyError()
-    constrained.includeDomains = narrowed
-  }
-  if (overrides.excludeDomains && host.excludeDomains?.length) {
-    constrained.excludeDomains = [...new Set([...host.excludeDomains, ...overrides.excludeDomains])]
-  }
-  return constrained
+export function searchProvidersAuthorityDigest(
+  providers: Partial<Record<SearchProviderType, SearchProviderSettings>> | undefined
+): string {
+  return Object.values(providers ?? {})
+    .filter((p): p is SearchProviderSettings => Boolean(p))
+    .map((p) =>
+      [
+        p.providerId,
+        p.enabled ? 1 : 0,
+        p.priority,
+        p.engine ?? "",
+        p.baseUrl ?? "",
+        p.allowPrivateEndpoint ? "grant" : "",
+        p.model ?? "",
+        p.cx ? opaqueDigest(p.cx) : "",
+        opaqueDigest([p.apiKey ?? "", ...(p.apiKeys ?? [])].join("\u0000")),
+      ].join(":")
+    )
+    .sort()
+    .join(";")
 }
 
 /**
@@ -166,54 +182,45 @@ function constrainCallerOptions(
  * how, without any raw secret: eligible ids, engines, endpoints, models,
  * credential digests, and the policy-contract version.
  */
-function searchPolicyRevision(settings: AppSettings | undefined): string {
-  const providers = getEnabledProviders(settings?.searchProviders ?? {})
-    .map((p) =>
-      [
-        p.providerId,
-        p.engine ?? "",
-        p.baseUrl ?? "",
-        p.allowPrivateEndpoint ? "grant" : "",
-        p.model ?? "",
-        p.cx ? opaqueDigest(p.cx) : "",
-        opaqueDigest([p.apiKey, ...(p.apiKeys ?? [])].join("\u0000")),
-      ].join(":")
-    )
-    .join(";")
-  return `v${SEARCH_POLICY_CONTRACT_VERSION}|${providers}`
+function searchPolicyRevision(
+  providers: Partial<Record<SearchProviderType, SearchProviderSettings>> | undefined,
+  base: SearchOptions,
+  overrides: SearchOptions
+): string {
+  // Pinned defaults may hide a change to either input, but a fallback can
+  // still see it. Use the cache's own field selection and canonicalization.
+  return [
+    `v${SEARCH_POLICY_CONTRACT_VERSION}`,
+    searchProvidersAuthorityDigest(providers),
+    generateSearchCacheKey("", undefined, base),
+    generateSearchCacheKey("", undefined, overrides),
+  ].join("|")
 }
 
 /**
  * Hard result policy, applied to every response INCLUDING cache hits: the
- * user's blocklist / credibility filter (source verification) and the
- * request's include/exclude domains, over results and images. When any
- * grounding result is removed the provider's synthesized `answer` is cleared —
- * it may cite a removed page, and re-deriving one would be a separate model
- * call the user did not ask to pay for.
+ * user's blocklist / credibility filter (source verification) and, on cache
+ * hits, the request's include/exclude domains, over results and images. When
+ * any grounding result is removed the provider's synthesized `answer` is
+ * cleared — it may cite a removed page, and re-deriving one would be a
+ * separate model call the user did not ask to pay for.
  */
 function applyResultPolicy(
   response: SearchResponse,
   settings: AppSettings | undefined,
-  effective: SearchOptions
+  effective: SearchOptions,
+  { fromCache = false }: { fromCache?: boolean } = {}
 ): SearchResponse {
-  const domainFiltered = filterResponseByDomainPolicy(
-    response,
-    effective.includeDomains,
-    effective.excludeDomains
-  )
+  const domainFiltered = fromCache
+    ? filterResponseByDomainPolicy(response, effective.includeDomains, effective.excludeDomains)
+    : response
   const policy = settings?.sourceVerificationSettings
   const verified = applySourceVerificationPolicy(domainFiltered.results, policy)
-  const blocked = policy?.enabled
-    ? (policy.blockedDomains ?? []).map(normalizeSearchDomain).filter((d): d is string => !!d)
-    : []
+  const blocked = activeBlockedDomains(settings)
   const images = blocked.length
     ? domainFiltered.images?.filter((image) => {
-        try {
-          const host = new URL(image.url).hostname.toLowerCase().replace(/^www\./, "")
-          return !domainWithin(host, blocked)
-        } catch {
-          return false
-        }
+        const host = extractNormalizedHost(image.url)
+        return host !== null && !domainWithin(host, blocked)
       })
     : domainFiltered.images
   const removedResults = domainFiltered.results.length - verified.length
@@ -271,7 +278,6 @@ export async function searchWithSettings(
     }
   }
   const baseOptions = defaultSearchOptions(settings)
-  const overrides = constrainCallerOptions(request.options ?? {}, baseOptions)
   // The same host policy is re-applied inside `search()` after each
   // provider's own defaults merge, so no lower rung can weaken it.
   const enforced: EnforcedSearchPolicy = {
@@ -279,10 +285,41 @@ export async function searchWithSettings(
     ...(baseOptions.includeDomains?.length ? { includeDomains: baseOptions.includeDomains } : {}),
     ...(baseOptions.excludeDomains?.length ? { excludeDomains: baseOptions.excludeDomains } : {}),
   }
-  const preferredProviders = overrides.preferredProviders ?? selectedProviderIds(settings)
+  const rawOverrides = request.options ?? {}
+  // Validate/clamp only the policy fields the caller explicitly passed, via the
+  // single canonical `applyEnforcedPolicy`, so host policy never leaks onto the
+  // caller rung and shadows narrower per-provider `defaultOptions`.
+  const clampedPolicy = applyEnforcedPolicy(rawOverrides, enforced, {
+    callerIncludeDomains: Boolean(rawOverrides.includeDomains?.length),
+  })
+  const overrides: UnifiedSearchOptions = {
+    ...rawOverrides,
+    ...(rawOverrides.safeSearch !== undefined ? { safeSearch: clampedPolicy.safeSearch } : {}),
+    ...(rawOverrides.includeDomains?.length
+      ? { includeDomains: clampedPolicy.includeDomains }
+      : rawOverrides.includeDomains !== undefined
+        ? { includeDomains: undefined }
+        : {}),
+    ...(rawOverrides.excludeDomains?.length
+      ? { excludeDomains: clampedPolicy.excludeDomains }
+      : rawOverrides.excludeDomains !== undefined
+        ? { excludeDomains: undefined }
+        : {}),
+  }
+  const effectiveProviderSettings = overrides.providerSettings ?? settings?.searchProviders
+  const preferredProviders =
+    overrides.preferredProviders ?? selectedProviderIds(settings, effectiveProviderSettings)
+  const configuredDefault =
+    settings?.defaultSearchProvider &&
+    effectiveProviderSettings?.[settings.defaultSearchProvider]?.enabled &&
+    isProviderConfigured(
+      settings.defaultSearchProvider,
+      effectiveProviderSettings[settings.defaultSearchProvider]
+    )
+      ? settings.defaultSearchProvider
+      : undefined
   const provider =
-    overrides.provider ??
-    (preferredProviders.length === 0 ? settings?.defaultSearchProvider : undefined)
+    overrides.provider ?? (preferredProviders.length === 0 ? configuredDefault : undefined)
   // Undefined unless `utilityLedger` is on: then nothing is added below.
   const generate = ledgeredGenerationSeam({
     binding: {
@@ -297,7 +334,7 @@ export async function searchWithSettings(
   const searchOptions: UnifiedSearchOptions = {
     ...overrides,
     provider,
-    providerSettings: overrides.providerSettings ?? settings?.searchProviders,
+    providerSettings: effectiveProviderSettings,
     fallbackEnabled: overrides.fallbackEnabled ?? settings?.searchFallbackEnabled ?? true,
     maxRetries: overrides.maxRetries ?? settings?.searchMaxRetries,
     preferredProviders,
@@ -332,9 +369,6 @@ export async function searchWithSettings(
   // additionally carries a canonical digest of every candidate provider's
   // defaults: editing any of them busts the entries they shaped.
   const providerSettings = searchOptions.providerSettings
-  const pinnedDefaults = provider
-    ? stripUndefined(providerSettings?.[provider]?.defaultOptions ?? {})
-    : {}
   const enabledIds = getEnabledProviders(providerSettings ?? {}).map((p) => p.providerId)
   // A pinned provider still falls back to the enabled pool while fallback is
   // on, so every provider that could shape the response feeds the digest.
@@ -352,15 +386,17 @@ export async function searchWithSettings(
     enforced: _enforced,
     ...keyableOptions
   } = searchOptions
-  const effective: SearchOptions = applyEnforcedPolicy(
-    {
-      ...baseOptions,
-      ...pinnedDefaults,
-      ...stripUndefined(keyableOptions),
-    },
-    enforced,
-    { callerIncludeDomains: Boolean(overrides.includeDomains?.length) }
-  )
+  const effectiveFor = (id?: SearchProviderType): SearchOptions =>
+    applyEnforcedPolicy(
+      {
+        ...baseOptions,
+        ...(id ? stripUndefined(providerSettings?.[id]?.defaultOptions ?? {}) : {}),
+        ...stripUndefined(keyableOptions),
+      },
+      enforced,
+      { callerIncludeDomains: Boolean(overrides.includeDomains?.length) }
+    )
+  const effective = effectiveFor(provider)
   const cacheKeyOptions: SearchCacheKeyOptions = {
     ...effective,
     providerDefaults,
@@ -372,14 +408,7 @@ export async function searchWithSettings(
         ? false
         : undefined,
     scope: request.scope,
-    policyRevision: searchPolicyRevision(
-      settings && overrides.providerSettings
-        ? {
-            ...settings,
-            searchProviders: overrides.providerSettings as AppSettings["searchProviders"],
-          }
-        : settings
-    ),
+    policyRevision: searchPolicyRevision(effectiveProviderSettings, baseOptions, keyableOptions),
   }
   if (cacheable) {
     cache.setConfig({
@@ -390,15 +419,20 @@ export async function searchWithSettings(
     assertStillCurrent()
     const cached = cache.get(query, provider, cacheKeyOptions)
     if (cached) {
-      const hit = applyResultPolicy(cached, settings, effective)
+      // Fallback can serve a different provider than the one in the cache key.
+      const hit = applyResultPolicy(cached, settings, effectiveFor(cached.provider), {
+        fromCache: true,
+      })
       return { ...hit, diagnostics: { ...(hit.diagnostics ?? {}), cacheHit: true } }
     }
   }
 
+  // Ensure an already-aborted or out-of-scope call stops cleanly even when cache is off.
+  assertStillCurrent()
   const response = await search(query, searchOptions)
   // Final authority check: a cancelled request publishes nothing and writes
   // nothing, and a request that outlived its scope is discarded.
   assertStillCurrent()
   if (cacheable) cache.set(query, response, provider, cacheKeyOptions)
-  return applyResultPolicy(response, settings, effective)
+  return applyResultPolicy(response, settings, effective, { fromCache: false })
 }

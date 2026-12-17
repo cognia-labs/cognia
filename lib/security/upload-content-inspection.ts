@@ -449,7 +449,7 @@ export function inspectUploadContent(input: {
     throw new UploadContentInspectionError("type_mismatch")
   }
 
-  // Tar, plain or gzipped (ADR-0224 A11b): checked like a zip, entry by entry.
+  // Tar, plain or gzipped (ADR-0224): checked like a zip, entry by entry.
   if (isGzippedTarName(input.name)) {
     if (!startsWith(input.bytes, [0x1f, 0x8b])) {
       throw new UploadContentInspectionError("type_mismatch")

@@ -70,4 +70,19 @@ describe("ConfirmActionDialog", () => {
     fireEvent.click(confirm)
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
+
+  it("distinguishes destructive and warning tones on its header icon badge", () => {
+    const { container, rerender } = render(
+      <ConfirmActionDialog {...base} tone="warning" onConfirm={jest.fn()} />
+    )
+    expect(container.querySelector('[data-slot="decision-icon-badge"]')).toHaveAttribute(
+      "data-tone",
+      "warning"
+    )
+    rerender(<ConfirmActionDialog {...base} tone="destructive" onConfirm={jest.fn()} />)
+    expect(container.querySelector('[data-slot="decision-icon-badge"]')).toHaveAttribute(
+      "data-tone",
+      "danger"
+    )
+  })
 })

@@ -320,9 +320,9 @@ export type OpenBranchPullRequestResult =
 
 /**
  * Open (or find) the pull request for a branch a person just pushed, into the
- * repository's trunk (ADR-0268 P2: the source-control commit box's "commit and
+ * repository's trunk (ADR-0268: the source-control commit box's "commit and
  * open pull request"). A person's labelled button, so it proceeds with a human
- * receipt (ADR-0239 phase 2), and it is safe to repeat: the one
+ * receipt (ADR-0239), and it is safe to repeat: the one
  * lookup-before-create door returns the open pull request a retry finds. With
  * a conversation, the pull request is recorded on it, so its CI and review
  * feedback comes back to that conversation.

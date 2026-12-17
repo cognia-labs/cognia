@@ -17,7 +17,14 @@ jest.mock("@/lib/native/local-runtime", () => ({
 jest.mock("@/lib/db/adapter-instances", () => ({ listAdapterInstances: jest.fn() }))
 jest.mock("@/lib/db/workflows", () => ({ listWorkflows: jest.fn() }))
 jest.mock("@/lib/native/external-agent", () => ({ listExternalAgents: jest.fn() }))
-jest.mock("@/lib/plugin/core/validation", () => ({ validatePluginManifest: jest.fn() }))
+const validatePluginManifest = jest.fn()
+const mockLoadValidation = jest.fn(() => validatePluginManifest)
+jest.mock("@/lib/plugin/core/validation", () => ({
+  __esModule: true,
+  get validatePluginManifest() {
+    return mockLoadValidation()
+  },
+}))
 jest.mock("@/lib/connectors/adapter-metadata", () => ({ listConnectorMetadata: jest.fn() }))
 jest.mock("@/lib/plugin/core/browser-builtin-registry", () => ({
   getBrowserBuiltinRegistry: jest.fn(),
@@ -30,7 +37,6 @@ const { getSidecarStatus } = jest.requireMock("@/lib/native/local-runtime")
 const { listAdapterInstances } = jest.requireMock("@/lib/db/adapter-instances")
 const { listWorkflows } = jest.requireMock("@/lib/db/workflows")
 const { listExternalAgents } = jest.requireMock("@/lib/native/external-agent")
-const { validatePluginManifest } = jest.requireMock("@/lib/plugin/core/validation")
 const { listConnectorMetadata } = jest.requireMock("@/lib/connectors/adapter-metadata")
 const { getBrowserBuiltinRegistry } = jest.requireMock("@/lib/plugin/core/browser-builtin-registry")
 const { getStartupStatus } = jest.requireMock("@/lib/tauri/recovery")
@@ -59,6 +65,39 @@ describe("default recovery probe wiring", () => {
     const deps = createDefaultRecoveryProbeDeps()
     await expect(deps.countPluginRows()).resolves.toBe(2)
     expect(pluginsTable.count).toHaveBeenCalled()
+  })
+
+  it("loads validation only for actual rows, even when the table changes between probes", async () => {
+    pluginsTable.toArray.mockResolvedValueOnce([])
+    const probes = await createDefaultRecoveryProbes()
+    await expect(probes.database()).resolves.toEqual({ ok: true })
+    await expect(probes.plugins()).resolves.toEqual({ ok: true })
+    expect(mockLoadValidation).not.toHaveBeenCalled()
+
+    pluginsTable.count.mockResolvedValue(0)
+    validatePluginManifest.mockReturnValue({ valid: false })
+    await expect(probes.database()).resolves.toEqual({ ok: true })
+    await expect(probes.plugins()).resolves.toEqual({
+      ok: false,
+      reasonCode: "plugins.manifest_invalid",
+    })
+    expect(mockLoadValidation).toHaveBeenCalledTimes(1)
+    expect(validatePluginManifest).toHaveBeenCalledWith({ id: "web-tools" })
+  })
+
+  it("retries a failed validator load when reading the next set of manifests", async () => {
+    mockLoadValidation.mockImplementationOnce(() => {
+      throw new Error("chunk unavailable")
+    })
+    validatePluginManifest.mockReturnValue({ valid: false })
+    const probes = await createDefaultRecoveryProbes()
+    await expect(probes.plugins()).resolves.toEqual({ ok: true })
+    expect(validatePluginManifest).not.toHaveBeenCalled()
+    await expect(probes.plugins()).resolves.toEqual({
+      ok: false,
+      reasonCode: "plugins.manifest_invalid",
+    })
+    expect(mockLoadValidation).toHaveBeenCalledTimes(2)
   })
 
   it("reads plugin manifests without activating any plugin", async () => {

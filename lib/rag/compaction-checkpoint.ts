@@ -1,3 +1,12 @@
+/**
+ * Encrypted storage and deterministic rendering for conversation compaction checkpoints.
+ *
+ * When a long chat context is compacted, this module validates the checkpoint snapshot,
+ * encrypts it with AES-GCM (bound via AAD to profile, session, and checkpoint IDs) in
+ * IndexedDB, orders its versioned reinjection references deterministically, and renders
+ * a recovery prompt block.
+ */
+
 import { getDb } from "@/lib/db/schema"
 import {
   decryptContentEnvelope,
@@ -14,6 +23,7 @@ const REINJECTION_ORDER = [
   "rag",
 ] as const
 
+/** Encryption key and scope identifiers used to bind a checkpoint's AEAD additional data. */
 export interface CheckpointCrypto {
   profileId: string
   sessionId: string
@@ -25,6 +35,7 @@ function aad(input: Pick<CheckpointCrypto, "profileId" | "sessionId">, checkpoin
   return `compaction-checkpoint-v1:${input.profileId}:${input.sessionId}:${checkpointId}`
 }
 
+/** Sort checkpoint reinjection references into the fixed priority order used during recovery. */
 export function orderCheckpointReinjection(
   checkpoint: CompactionCheckpointV1
 ): CompactionCheckpointV1["reinjection"] {
@@ -60,6 +71,7 @@ function validateCheckpoint(checkpoint: CompactionCheckpointV1): void {
   }
 }
 
+/** Validate, encrypt, and persist a compaction checkpoint to IndexedDB. */
 export async function storeCompactionCheckpoint(
   checkpoint: CompactionCheckpointV1,
   cryptoInput: CheckpointCrypto
@@ -82,6 +94,7 @@ export async function storeCompactionCheckpoint(
   })
 }
 
+/** Load, decrypt, and validate a previously stored compaction checkpoint, or return undefined if absent. */
 export async function loadCompactionCheckpoint(
   checkpointId: string,
   cryptoInput: CheckpointCrypto

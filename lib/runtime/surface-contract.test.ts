@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { navCatalog, navCatalogEntry } from "@/lib/shell/nav-catalog"
+import { WINDOW_ROUTE_PREFIXES } from "@/lib/platform/window-routes"
 import { SIDEBAR_NAV_META } from "@/types/shell/sidebar"
 import type { RuntimeSnapshot } from "./operation-availability"
 import { resolveRuntimeRecovery } from "./recovery-resolver"
@@ -31,6 +32,12 @@ it("classifies the Feishu workbench as an entry that owns its authentication", (
   expect(isInternalRouteExempt("/lark/workbench?adapter_id=lk-1")).toBe(true)
   expect(isInternalRouteExempt("/lark/workbench-admin")).toBe(false)
   expect(isInternalRouteExempt("/lark/workbench/settings")).toBe(false)
+})
+
+it("exempts the secondary windows and only the known child route of the toolbar", () => {
+  for (const route of WINDOW_ROUTE_PREFIXES) expect(isInternalRouteExempt(route)).toBe(true)
+  expect(isInternalRouteExempt("/selection-toolbar/region-picker")).toBe(true)
+  expect(isInternalRouteExempt("/selection-toolbar/region-picker/settings")).toBe(false)
 })
 
 it("classifies every public sidebar destination exactly once", () => {

@@ -32,7 +32,7 @@ jest.mock("@cognia/web-search/search-service", () => ({
 }))
 
 jest.mock("@cognia/web-search/search-cache", () => ({
-  opaqueDigest: jest.requireActual("@cognia/web-search/search-cache").opaqueDigest,
+  ...jest.requireActual("@cognia/web-search/search-cache"),
   getSearchCache: () => ({
     get: cacheGetMock,
     set: cacheSetMock,
@@ -161,6 +161,64 @@ describe("searchWithSettings", () => {
     expect(cacheSetMock.mock.calls[0][3]).toEqual(getKeyOptions)
   })
 
+  it("replays fallback results with the serving provider's domain policy", async () => {
+    const request = {
+      settings: settings({
+        searchSafeSearchLevel: "moderate",
+        searchProviders: {
+          tavily: {
+            providerId: "tavily",
+            apiKey: "a",
+            enabled: true,
+            priority: 1,
+            defaultOptions: {
+              includeDomains: ["primary.example"],
+              maxResults: 1,
+              safeSearch: "strict",
+            },
+          },
+          serper: {
+            providerId: "serper",
+            apiKey: "b",
+            enabled: true,
+            priority: 2,
+            defaultOptions: {
+              includeDomains: ["fallback.example"],
+              maxResults: 2,
+              safeSearch: "off",
+            },
+          },
+        } as AppSettings["searchProviders"],
+      }),
+    }
+    const fallback = {
+      ...response,
+      provider: "serper",
+      results: [{ title: "Fallback", url: "https://fallback.example/", content: "ok", score: 1 }],
+    }
+    searchMock.mockResolvedValueOnce(fallback)
+    const fresh = await searchWithSettings("fallback", request)
+    cacheGetMock.mockReturnValueOnce(cacheSetMock.mock.calls[0][1])
+    const cached = await searchWithSettings("fallback", request)
+    expect(fresh.results).toHaveLength(1)
+    expect(cached.results).toEqual(fresh.results)
+    expect(cached.diagnostics?.cacheHit).toBe(true)
+    expect(searchMock).toHaveBeenCalledTimes(1)
+    // Explicit caller options override the fallback's defaults even when
+    // they look identical to the pinned provider's defaults in the key.
+    const { generateSearchCacheKey } = jest.requireActual("@cognia/web-search/search-cache")
+    for (const options of [
+      { includeDomains: ["primary.example"] },
+      { maxResults: 1 },
+      { safeSearch: "strict" as const },
+    ]) {
+      await searchWithSettings("fallback", { ...request, options })
+      expect(generateSearchCacheKey(...cacheGetMock.mock.calls[0])).not.toBe(
+        generateSearchCacheKey(...cacheGetMock.mock.calls.at(-1))
+      )
+    }
+  })
+
   it("applies the current verification policy to a raw cache hit", async () => {
     cacheGetMock.mockReturnValue({
       ...response,
@@ -251,14 +309,18 @@ describe("searchWithSettings", () => {
     )
   })
 
-  it("prioritizes any selected provider and keeps selected domains hard", async () => {
+  it("prioritizes configured selected providers and merges selected domains with defaultIncludeDomains", async () => {
     await searchWithSettings("research", {
       settings: settings({
+        searchProviders: {
+          tavily: { providerId: "tavily", apiKey: "key", enabled: true, priority: 1 },
+          exa: { providerId: "exa", apiKey: "exa-key", enabled: true, priority: 2 },
+        } as AppSettings["searchProviders"],
         defaultSearchSources: ["exa", "tavily", "wikipedia", "custom-docs"],
         customSearchSources: [
           { id: "custom-docs", name: "Docs", domain: "https://docs.example.com/path" },
         ],
-        defaultIncludeDomains: ["ignored.example"],
+        defaultIncludeDomains: ["rust-lang.org"],
       }),
     })
 
@@ -268,12 +330,97 @@ describe("searchWithSettings", () => {
         provider: undefined,
         preferredProviders: ["exa", "tavily"],
         baseOptions: expect.objectContaining({
-          includeDomains: ["wikipedia.org", "docs.example.com"],
+          includeDomains: ["rust-lang.org", "wikipedia.org", "docs.example.com"],
         }),
       })
     )
-    // The selected domains moved into baseOptions — they are no longer a
-    // call-time field, so a provider's own defaultOptions can still beat them.
+  })
+
+  it("ignores unconfigured/retired defaultSearchProvider and falls back to enabled providers", async () => {
+    await searchWithSettings("brave-only", {
+      settings: settings({
+        defaultSearchProvider: "tavily",
+        searchProviders: {
+          tavily: { providerId: "tavily", apiKey: "", enabled: false, priority: 1 },
+          brave: { providerId: "brave", apiKey: "BSA-valid", enabled: true, priority: 2 },
+        } as AppSettings["searchProviders"],
+      }),
+    })
+    expect(searchMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ provider: undefined })
+    )
+
+    searchMock.mockClear()
+    await searchWithSettings("bing-retired", {
+      settings: settings({
+        defaultSearchProvider: "bing",
+        searchProviders: {
+          bing: { providerId: "bing", apiKey: "old", enabled: true, priority: 1 },
+          brave: { providerId: "brave", apiKey: "BSA-valid", enabled: true, priority: 2 },
+        } as AppSettings["searchProviders"],
+      }),
+    })
+    expect(searchMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ provider: undefined })
+    )
+  })
+
+  it("treats empty caller includeDomains: [] as inheriting host domains instead of throwing", async () => {
+    await searchWithSettings("docs", {
+      settings: settings({ defaultIncludeDomains: ["wikipedia.org"] }),
+      options: { includeDomains: [] },
+    })
+    expect(searchMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        baseOptions: expect.objectContaining({ includeDomains: ["wikipedia.org"] }),
+        enforced: expect.objectContaining({ includeDomains: ["wikipedia.org"] }),
+      })
+    )
+  })
+
+  it("merges sourceVerification blockedDomains into wire excludeDomains and isolates policyRevision without settings", async () => {
+    await searchWithSettings("blocked", {
+      settings: settings({
+        sourceVerificationSettings: {
+          enabled: true,
+          minimumCredibilityScore: 0.3,
+          autoFilterLowCredibility: false,
+          showVerificationBadges: true,
+          trustedDomains: ["custom.test"],
+          blockedDomains: ["spam.example"],
+        },
+      }),
+    })
+    expect(searchMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        baseOptions: expect.objectContaining({ excludeDomains: ["spam.example"] }),
+      })
+    )
+
+    cacheGetMock.mockClear()
+    await searchWithSettings("no-settings-a", {
+      options: {
+        providerSettings: {
+          tavily: { providerId: "tavily", apiKey: "key-a", enabled: true, priority: 1 },
+        },
+      },
+    })
+    const revA = (cacheGetMock.mock.calls[0][2] as { policyRevision?: string }).policyRevision
+    cacheGetMock.mockClear()
+    await searchWithSettings("no-settings-b", {
+      options: {
+        providerSettings: {
+          tavily: { providerId: "tavily", apiKey: "key-b", enabled: true, priority: 1 },
+        },
+      },
+    })
+    const revB = (cacheGetMock.mock.calls[0][2] as { policyRevision?: string }).policyRevision
+    expect(revA).not.toBe("v2|")
+    expect(revA).not.toBe(revB)
   })
 })
 
@@ -385,7 +532,11 @@ describe("searchWithSettings — the generating search provider's ledger seam", 
   })
 
   it("[ACC:OFF-02] adds no seam option at all while the switch is off", async () => {
-    await searchWithSettings("query", { settings: settings() })
+    await searchWithSettings("query", {
+      settings: settings({
+        routerFusion: { enabled: true, surfaces: { utilityLedger: false } },
+      } as Partial<AppSettings>),
+    })
     const options = searchMock.mock.calls[0][1] as Record<string, unknown>
     expect(options).not.toHaveProperty("generate")
     expect(loadHostMock).not.toHaveBeenCalled()

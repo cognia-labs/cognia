@@ -12,7 +12,7 @@
  *   - `chat-html`     → `sandbox=""`            (no scripts)
  *   - `chat-animated` → `sandbox="allow-scripts"` (animations need JS)
  *
- * A2UI apps render for real (ADR-0037 Phase 4) via the app's own renderer in
+ * A2UI apps render for real (ADR-0037) via the app's own renderer in
  * read-only mode — user actions are inert, so a public viewer can't be driven
  * to navigate or exfiltrate.
  */

@@ -1,4 +1,3 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 // Bridges the existing single-export renderer to a share payload: fetch the
 // session's messages, render in the chosen format, wrap as a SharePayload.
 // Reuses `renderSingleExport` verbatim so shared output matches downloaded output.
@@ -8,6 +7,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
 // the share's encrypted files (ADR-0222). A downloaded export keeps them as
 // they are — it stays on this device, where they resolve.
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { loadExportLabels } from "@/lib/export/labels"
 import { renderSingleExport, type SingleExportFormat } from "@/lib/export/single"
 import { getDb } from "@/lib/db/schema"
@@ -420,7 +420,7 @@ function extractProjectedMessageText(message: StoredMessage | undefined): string
 
 /**
  * Build an authorized, privacy-projected single-message quote card share
- * payload with Host projection proof (S02).
+ * payload with Host projection proof.
  */
 export async function buildQuoteCardShare(args: BuildQuoteCardShareArgs): Promise<ShareBuild> {
   const db = getDb()
@@ -458,7 +458,7 @@ export async function buildQuoteCardShare(args: BuildQuoteCardShareArgs): Promis
 
   // Keep footer title aligned with QuoteCardDialog's preview: only emit a
   // footer title when explicitly supplied, redacting it if the conversation
-  // title is tainted so an unpreviewed title is never injected silently (S02).
+  // title is tainted so an unpreviewed title is never injected silently.
   const safeSessionTitle = args.sessionTitle
     ? snapshot.titleRedacted
       ? snapshot.session.title

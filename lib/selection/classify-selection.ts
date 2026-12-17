@@ -127,7 +127,7 @@ function scriptForLocale(locale: string): string {
  *
  * The scheme allowlist is the first of two gates that keep `file:`,
  * `javascript:` and `data:` away from the OS opener. The second is in Rust,
- * which re-parses rather than trusting this — see `selection_toolbar.rs`.
+ * which re-parses the URL in `SelectionToolbarAction::open_target`.
  */
 function detectUrl(text: string): string | undefined {
   if (/\s/.test(text)) return undefined

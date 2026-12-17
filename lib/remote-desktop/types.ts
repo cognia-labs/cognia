@@ -28,7 +28,7 @@ export type RemoteDesktopHostRef = { kind: "local" } | { kind: "remote"; hostRef
 export const LOCAL_REMOTE_DESKTOP_HOST: RemoteDesktopHostRef = { kind: "local" }
 
 /**
- * How a client reaches the machine (ADR-0234 Phase 5): the Host bridges it
+ * How a client reaches the machine (ADR-0234): the Host bridges it
  * (VNC), the client opens the user's own web console, or the client hands an
  * ID to a local app. Only `bridge` has sessions, a lease or credentials; the
  * others are "permissions managed by the provider".

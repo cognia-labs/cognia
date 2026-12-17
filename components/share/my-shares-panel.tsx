@@ -43,7 +43,7 @@ export function MySharesPanel() {
   const rows = useLiveQuery(() => listSharedLinks(), [])
   // The conversations links came from (ADR-0222), looked up by id so a
   // renamed conversation reads as it is now and a deleted one says so.
-  // Includes both single-session (`sessionId`) and batch (`sessionIds`) links (S04).
+  // Includes both single-session (`sessionId`) and batch (`sessionIds`) links.
   const sourceKey = [
     ...new Set(
       rows?.flatMap((row) => [...(row.sessionId ? [row.sessionId] : []), ...(row.sessionIds ?? [])])

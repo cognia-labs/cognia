@@ -1,3 +1,11 @@
+/**
+ * Settings import adapter for OpenAI Codex configuration files.
+ *
+ * Maps Codex model, reasoning effort, approval policy, and sandbox mode
+ * settings into normalized {@link SettingsImportDraft} entries and flags
+ * unsupported fields with warnings.
+ */
+
 import { settingsDraft, type SettingsImportDraft, type SettingsSnapshot } from "../types"
 
 function record(value: unknown): Record<string, unknown> {
@@ -13,6 +21,7 @@ function approvalMode(value: unknown): string | undefined {
   return undefined
 }
 
+/** Convert parsed Codex settings into previewable Cognia import drafts. */
 export function settingsFromCodex(
   current: SettingsSnapshot,
   input: unknown

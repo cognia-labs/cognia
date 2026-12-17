@@ -1,19 +1,12 @@
 "use client"
 
 /**
- * Issue an enrollment token and walk the operator through connecting a deploy
- * agent to it.
+ * Dialog that issues an enrollment token (`POST /v1/agents/enrollment-tokens`)
+ * and guides the operator through connecting a deploy agent to a managed server
+ * target over mTLS with signed operations (ADR-0059).
  *
- * This is the step the Servers workspace was missing entirely. The controller
- * and the agent have spoken mTLS + signed operations to each other since
- * ADR-0059, but nothing in the app ever called
- * `POST /v1/agents/enrollment-tokens`, so a target could be registered and
- * deployed to and still have no agent — leaving every operation queued forever
- * against a host that was never listening.
- *
- * The dialog stays open and watches the target come online rather than
- * declaring success on "token issued": issuing a token proves nothing about the
- * host, and the operator's real question is whether the agent connected.
+ * Stays open and polls until the target comes online rather than closing when
+ * the token is issued, confirming end-to-end agent connectivity.
  */
 
 import { useCallback, useEffect, useState } from "react"

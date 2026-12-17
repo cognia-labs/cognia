@@ -1,7 +1,3 @@
-import {
-  runPersonalEgressOperation,
-  type PersonalEgressContext,
-} from "@/lib/execution/personal-egress"
 // Owner-side share service: create / revoke / inspect public links.
 //
 // Every request goes through `proxyFetch`: the worker URL is whatever the user
@@ -11,7 +7,7 @@ import {
 // Create flow: generate a random key → encrypt the payload (key never uploaded)
 // → POST the opaque envelope to the worker with the bearer secret → mint the
 // shareable URL `${base}/share/view?c=<code>#k=<key>` → mirror it into Dexie.
-// The viewer is the app's own `/share/view` route (ADR-0037 Phase 4); reads are
+// The viewer is the app's own `/share/view` route (ADR-0037); reads are
 // public and handled there, not by this module.
 //
 // A share may carry files (ADR-0222). Their manifest rides inside the
@@ -19,6 +15,10 @@ import {
 // minted the code. If any file fails, the share is revoked so no half-share
 // stays live.
 
+import {
+  runPersonalEgressOperation,
+  type PersonalEgressContext,
+} from "@/lib/execution/personal-egress"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { abortError } from "@/lib/network/http-retry"
 
@@ -136,7 +136,7 @@ export class ShareFilesUploadError extends Error {
 /**
  * Recording a newly published share link locally failed after the remote share
  * was created. `revoked` says whether the remote link was withdrawn to avoid
- * leaving an unmanageable orphan live on the server (S05).
+ * leaving an unmanageable orphan live on the server.
  */
 export class ShareLocalRecordError extends Error {
   constructor(
@@ -438,9 +438,9 @@ export async function createShareLink(
   }
 
   // Honor a cancellation that landed right after remote creation / last blob upload
-  // before committing the local mirror (S05). When remote withdrawal fails and the
+  // before committing the local mirror. When remote withdrawal fails and the
   // original account scope is still active, persist the local mirror (including
-  // ownerToken) so the user can retry revocation from My Shares (F06).
+  // ownerToken) so the user can retry revocation from My Shares.
   if (input.signal?.aborted) {
     const revoked = await withdrawShare(
       ep.baseUrl,

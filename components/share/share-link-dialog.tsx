@@ -468,7 +468,7 @@ export function ShareLinkDialog({
     const dbScope = captureDatabaseScope()
     // `activePreview` already validates `selectionKey` and `sourceKey`, so
     // retrying after a transient failure keeps publishing the previewed
-    // snapshot rather than silently rebuilding unpreviewed content (S01).
+    // snapshot rather than silently rebuilding unpreviewed content.
     const canReusePreview = activePreview !== null
     // Supersede any in-flight preview so it cannot overwrite state mid-publish.
     previewRequestRef.current += 1

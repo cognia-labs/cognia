@@ -51,7 +51,7 @@ export interface ShareFileCandidate {
   size: number
   /** Refused by the sensitive floor; shared only after an explicit opt-in. */
   sensitive: boolean
-  /** Files library identity when this candidate maps to a Files item (G08). */
+  /** Files library identity when this candidate maps to a Files item. */
   librarySource?: LibraryItemSource
   /** Open the bytes. Rejects when they are gone. */
   open: () => Promise<ShareBlobSource>

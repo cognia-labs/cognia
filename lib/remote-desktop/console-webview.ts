@@ -1,5 +1,5 @@
 /**
- * The desktop app's `remote-console` child webview (ADR-0234 Phase 5,
+ * The desktop app's `remote-console` child webview (ADR-0234,
  * `src-tauri/src/browser/remote_console.rs`): one native webview pinned over
  * the viewer page's reserved box, holding the user's own web console.
  *

@@ -1,0 +1,318 @@
+.page {
+  background-image:
+    radial-gradient(ellipse at 15% 32%, #539bff22, transparent 60%),
+    radial-gradient(ellipse at 90% 78%, #956eff1f, transparent 65%);
+}
+
+.page > header {
+  border-bottom: 1px solid var(--border);
+}
+
+.gate {
+  width: min(100%, 59rem);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: var(--card);
+  border-radius: 1.5rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: 0 24px 80px -30px #041d5240;
+}
+
+.scene {
+  position: relative;
+  overflow: hidden;
+  background-color: #030f28;
+}
+
+.scene::before {
+  content: "";
+  display: block;
+  aspect-ratio: 1;
+}
+
+/* Keep the light attached to the envelope even when the scene is cropped. */
+.scene > div {
+  position: absolute;
+  height: 100%;
+  aspect-ratio: 1;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: url("./letter.webp") center / cover;
+}
+
+.scene > div::before,
+.scene > div::after {
+  content: "";
+  position: absolute;
+  left: 70%;
+  top: 53.4%;
+  width: 6%;
+  aspect-ratio: 1;
+  border: 1px solid #9efbff;
+  box-shadow:
+    0 0 8px #31cfff,
+    inset 0 0 8px #41bbff;
+  opacity: 0;
+}
+
+.message {
+  padding: clamp(2rem, 4vw, 4rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5rem;
+  text-wrap: pretty;
+}
+
+.message h1 {
+  font-size: clamp(1.375rem, 2.3vw, 1.875rem);
+  line-height: 1.22;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.message p {
+  line-height: 1.65;
+}
+.message form {
+  gap: 0.75rem;
+}
+.message form,
+.message button {
+  margin-top: 0.5rem;
+}
+.message button,
+.message input {
+  min-height: 2.75rem;
+}
+.message form button {
+  margin-top: 0;
+}
+
+.badge {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 3.5rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  color: var(--primary);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.page[data-share-state="loading"] .badge::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border: 2px solid transparent;
+  border-top-color: currentColor;
+  border-bottom-color: #53beff;
+  border-radius: inherit;
+}
+
+@media (max-width: 48rem) {
+  .gate {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 26rem;
+  }
+  .scene {
+    aspect-ratio: 1.62;
+  }
+  .scene::before {
+    display: none;
+  }
+  .scene > div {
+    width: 100%;
+    height: auto;
+    transform: translate(-50%, -42%);
+  }
+  .message {
+    padding: 1.75rem 1.25rem;
+    gap: 1rem;
+  }
+  .badge {
+    width: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gate {
+    animation: arrive 520ms cubic-bezier(0.17, 0.85, 0.27, 1);
+  }
+  .badge::after {
+    animation: turn 1.25s linear infinite;
+  }
+  .scene > div::before,
+  .scene > div::after {
+    animation: unlock 1.9s cubic-bezier(0.18, 0.8, 0.37, 1) 2;
+  }
+  .scene > div::after {
+    animation-delay: 0.32s;
+  }
+  .message > :last-child {
+    animation: arrive 330ms ease-out;
+  }
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@keyframes unlock {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(45deg) scale(0.3);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(135deg) scale(3);
+  }
+}
+
+/* The public reader owns the cover. Rich embeds and the import view keep
+   their original sizing and scrolling containers. */
+.opened:has(.reader) {
+  background: radial-gradient(ellipse at 20% 0%, #588cff18, transparent 38rem), var(--background);
+}
+
+.opened:has(.reader) > header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+}
+
+.reader {
+  width: min(100%, 52rem);
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 1.35rem;
+  box-shadow: 0 18px 60px -32px #0b235345;
+}
+
+.cover {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  padding: clamp(1.75rem, 5vw, 3.25rem) 32% clamp(2rem, 5vw, 3.25rem) clamp(1.25rem, 5vw, 3rem);
+  border-radius: 1.3rem 1.3rem 0 0;
+  color: #f6fbff;
+  background:
+    radial-gradient(ellipse at 86% 50%, #1b69ae 0%, transparent 40%),
+    radial-gradient(ellipse at 60% 120%, #263d89, transparent 56%), #061735;
+}
+.cover h1 {
+  margin-top: 0.875rem;
+  font-size: clamp(1.55rem, 3.6vw, 2.5rem);
+  letter-spacing: -0.035em;
+  line-height: 1.18;
+  font-weight: 600;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.seal {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  color: #adf0ff;
+}
+.flight {
+  position: absolute;
+  z-index: -1;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 39%;
+  color: #9edcff;
+}
+.sheet {
+  padding: clamp(1.1rem, 5vw, 3rem);
+}
+.sheet .paper {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sheet .paper > pre,
+.sheet .paper[data-body-font] > :first-child {
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+.sheet[data-format="chat-text"] .paper > pre {
+  font-family: inherit;
+  font-size: 1rem;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+}
+.sheet > [role="status"] {
+  text-align: center;
+  color: var(--muted-foreground);
+}
+@media (max-width: 36rem) {
+  .cover {
+    padding-right: 1.25rem;
+  }
+  .cover h1 {
+    margin-top: 1.75rem;
+  }
+  .flight {
+    width: 9rem;
+    right: -1rem;
+    top: 2.25rem;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reader {
+    animation: arrive 420ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .plane {
+    animation: glide 950ms cubic-bezier(0.22, 0.8, 0.25, 1);
+  }
+  @supports (animation-timeline: scroll(root block)) {
+    .opened:has(.reader) > header::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 -1px;
+      height: 2px;
+      background: linear-gradient(to right, #3882fc, #30cfdf);
+      transform-origin: left;
+      transform: scaleX(0);
+      animation: read linear both;
+      animation-timeline: scroll(root block);
+    }
+  }
+}
+@keyframes read {
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes glide {
+  from {
+    opacity: 0;
+    transform: translate(-80px, 42px);
+  }
+  70% {
+    opacity: 1;
+    transform: translate(3px, -3px);
+  }
+  to {
+    transform: translate(0);
+  }
+}

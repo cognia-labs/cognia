@@ -1,4 +1,3 @@
-import { isDecisionCopilotValidated } from "@/lib/decisions/presets"
 /**
  * The reply copilot's orchestration (ADR-0194), in Jarvis's order:
  *
@@ -21,6 +20,7 @@ import { isDecisionCopilotValidated } from "@/lib/decisions/presets"
  * `{ kind: "unavailable", reason: "not_validated" }` and drafts stay unranked.
  */
 
+import { isDecisionCopilotValidated } from "@/lib/decisions/presets"
 import { runDecision, type RunDecisionOptions } from "@/lib/decisions/run-decision"
 import { getDecisionRegistry } from "@/lib/decisions/host-registry"
 import { loadDecisionSettings } from "@/lib/decisions/config"

@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Self-contained Safe Mode diagnostics shell rendered when startup fails or is held.
+ *
+ * Renders solely from `RecoveryStateV1` and startup policy without loading
+ * plugins, connectors, or workflows. Provides subsystem health probes,
+ * PII-free summary export, local diagnostic folder shortcuts, and retry actions.
+ */
+
 import { useTranslations } from "next-intl"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import {
@@ -36,27 +44,6 @@ import { KEEP_OFF_EFFECT } from "@/lib/recovery/keep-off"
 import { formatRecoverySummary, parseRecoveryReasonCode } from "@/lib/recovery/probes"
 import type { RecoveryRetryAction } from "@/lib/tauri/recovery"
 
-/**
- * The diagnostics shell (ADR-0102 §4, ADR-0260 §4).
- *
- * Deliberately self-contained: it renders solely from `RecoveryStateV1` and the
- * startup policy, and it embeds no other page. The gate renders it for every
- * route while the app is held, so navigation links cannot leave it; it offers
- * local diagnostic folders, a PII-free summary copy action, startup policy
- * choices, and per-subsystem health checks. No plugin surface, no connector,
- * no workflow.
- *
- * Responsive layout:
- * - Standard & wide desktop (`lg+`, height ≥ 660px): full-viewport two-column
- *   split (`GuideWindowBar` + tinted left recovery rail with pinned bottom
- *   tools + right independently scrollable workspace).
- * - Short landscape desktop (`lg+`, height < 660px): preserves the two-column
- *   split while scrolling naturally as one page so neither pane gets squeezed.
- * - Tablet & mobile (`< lg`, down to 320px): natural single-column flow
- *   (header & recovery CTA → notices & health pipeline → local tools) via CSS
- *   Grid placement so every interactive control renders once in the DOM.
- */
-
 const STATUS_ICON = {
   passed: CheckCircle2,
   failed: XCircle,
@@ -82,6 +69,7 @@ const PANEL_SURFACE =
 const SUBTLE_BORDER = "border-foreground/10"
 const RAIL_BG = "bg-foreground/[0.025]"
 
+/** Props for {@link SafeModeShell}. */
 export interface SafeModeShellProps {
   state: RecoveryStateV1 | null
   probing: boolean
@@ -101,6 +89,7 @@ export interface SafeModeShellProps {
   awaitingChoice?: boolean
 }
 
+/** Render the Safe Mode recovery workspace with subsystem probes and retry controls. */
 export function SafeModeShell({
   state,
   probing,

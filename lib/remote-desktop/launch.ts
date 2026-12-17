@@ -1,5 +1,5 @@
 /**
- * Opening a binding the Host does not bridge (ADR-0234 Phase 5): the
+ * Opening a binding the Host does not bridge (ADR-0234): the
  * user's own web console, or a local app (RustDesk) handed an ID.
  *
  * The Host decides where to go (`remote_desktop_binding_launch`, which needs

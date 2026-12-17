@@ -19,12 +19,15 @@ export default defineHostModule({
   // What other modules may import: the Host door and its records, the review
   // and integration runtime, the publish and merge, the source-control
   // service the harness verifies through, the review policy and check helpers
-  // it reads, and the hook the Source Control panel uses.
+  // it reads, the hook the Source Control panel uses, and the remote host and
+  // source-control backend a repository on an SSH host runs through.
   api: [
     "hooks/scm/use-agent-changesets.ts",
     "lib/scm/host.ts",
     "lib/scm/integration/orchestrator.ts",
     "lib/scm/pull-request.ts",
+    "lib/scm/remote/remote-git-host.ts",
+    "lib/scm/remote/remote-source-control.ts",
     "lib/scm/review/review-changeset.ts",
     "lib/scm/review/review-policy.ts",
     "lib/scm/runtime.ts",

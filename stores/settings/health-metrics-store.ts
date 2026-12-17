@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Provider health-metrics store (ADR-0043 Phase 4).
+ * Provider health-metrics store (ADR-0043).
  *
  * Real sliding-window reliability metrics, bucketed per DEPLOYMENT
  * (`providerId::modelId[::keyId]` — see `types/provider/deployment.ts`) and

@@ -32,7 +32,9 @@
  */
 
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import Image from "next/image"
 import Link from "next/link"
+import { Link2Off, LockKeyhole, MailOpen, Orbit, ShieldCheck } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -50,6 +52,7 @@ import type { SharePayload } from "@/lib/share/types"
 import { shareImportHref, shareViewerRunsInApp } from "@/lib/share/viewer-context"
 import { detectPlatform } from "@/lib/platform/detect"
 import { WEBSITE_URL } from "@/lib/constants/external-urls"
+import styles from "./share-view.module.css"
 
 /** The payload dispatcher loads rich renderers by kind. */
 const loadPayloadView = () => import("@/components/share/payload-view")
@@ -154,26 +157,55 @@ export function ShareView({ source }: { source: ShareViewSource }) {
     }
   }, [state])
 
+  const gated = source.mode === "public" && state.status !== "ready"
+  const StateIcon =
+    state.status === "loading"
+      ? Orbit
+      : state.status === "confirm"
+        ? MailOpen
+        : state.status === "error" || state.status === "unavailable"
+          ? Link2Off
+          : LockKeyhole
+  const body = (
+    <Body
+      state={state}
+      onState={setState}
+      canImport={canImport}
+      fullCatalog={source.mode === "public"}
+    />
+  )
+
   return (
     // `w-full`: inside the app shell this page is a flex item of a row, where
     // it would otherwise shrink to its content.
     <div
-      className="flex min-h-[100dvh] w-full min-w-0 flex-col bg-background text-foreground"
+      className={cn(
+        "flex min-h-[100dvh] w-full min-w-0 flex-col bg-background text-foreground",
+        gated && styles.page,
+        source.mode === "public" && state.status === "ready" && styles.opened
+      )}
+      data-share-state={state.status}
       data-testid="share-view-root"
       data-share-view-mode={source.mode}
     >
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-gradient-to-b from-primary/10 to-transparent"
-      />
+      {!gated && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-gradient-to-b from-primary/10 to-transparent"
+        />
+      )}
       <header className="relative flex items-center justify-between gap-3 px-4 py-3 sm:px-8">
         <HomeLink
           publicHost={publicHost}
           className="flex items-center gap-2 font-semibold tracking-tight"
         >
-          <span className="grid size-6 place-items-center rounded-md bg-primary text-xs text-primary-foreground">
-            C
-          </span>
+          <Image
+            src="/apple-icon.png"
+            width={32}
+            height={32}
+            alt=""
+            className="shrink-0 rounded-[23%]"
+          />
           {t("brand")}
         </HomeLink>
         {importHref ? (
@@ -190,16 +222,28 @@ export function ShareView({ source }: { source: ShareViewSource }) {
           state.status === "ready" ? "items-start" : "items-center"
         )}
       >
-        <Body
-          state={state}
-          onState={setState}
-          canImport={canImport}
-          fullCatalog={source.mode === "public"}
-        />
+        {gated ? (
+          <div className={styles.gate}>
+            <div className={styles.scene} aria-hidden>
+              <div />
+            </div>
+            <div className={styles.message}>
+              <div className={styles.badge} aria-hidden>
+                <StateIcon />
+              </div>
+              {body}
+            </div>
+          </div>
+        ) : (
+          body
+        )}
       </main>
       <footer className="relative flex flex-col items-center gap-1 border-t border-border px-4 py-3 text-center text-xs text-muted-foreground">
         <span>{t("footer")}</span>
-        <HomeLink publicHost={publicHost} className="font-medium text-primary hover:underline">
+        <HomeLink
+          publicHost={publicHost}
+          className="inline-flex min-h-7 items-center font-medium text-primary hover:underline"
+        >
           {t("createYourOwn")}
         </HomeLink>
       </footer>
@@ -296,7 +340,11 @@ function Body({
   fullCatalog: boolean
 }) {
   const t = useTranslations("share.view")
-  const loading = <p className="text-sm text-muted-foreground">{t("loading")}</p>
+  const loading = (
+    <p role="status" className="text-sm text-muted-foreground">
+      {t("loading")}
+    </p>
+  )
 
   switch (state.status) {
     case "loading":
@@ -352,22 +400,70 @@ function Body({
         />
       )
     case "ready": {
+      const { kind, title } = state.payload
+      const reading =
+        fullCatalog && (kind === "chat-text" || kind === "chat-md" || kind === "chat-json")
       const payload = (
         <Suspense fallback={loading}>
           <PayloadView
-            payload={state.payload}
+            // Text renderers normally print the title above the content. The public
+            // reader places it on the cover, keeping attachments and disclosures intact.
+            payload={reading ? { ...state.payload, title: undefined } : state.payload}
             files={state.files}
-            className="w-full"
+            className={reading ? styles.paper : "w-full"}
             canImport={canImport}
           />
         </Suspense>
       )
-      return fullCatalog && needsCatalog(state.payload.kind) ? (
-        <FullMessagesGate fullCatalog fallback={loading}>
-          {payload}
-        </FullMessagesGate>
-      ) : (
-        payload
+      const content =
+        fullCatalog && needsCatalog(kind) ? (
+          <FullMessagesGate fullCatalog fallback={loading}>
+            {payload}
+          </FullMessagesGate>
+        ) : (
+          payload
+        )
+      if (!reading) return content
+      const heading = title || t("conversationTitle")
+      return (
+        <section className={styles.reader} aria-label={heading}>
+          <header className={styles.cover}>
+            <svg className={styles.flight} viewBox="0 0 300 170" aria-hidden="true" fill="none">
+              <g stroke="currentColor">
+                <circle cx="218" cy="84" r="120" opacity=".16" />
+                <circle cx="218" cy="84" r="98" strokeDasharray="1 6" opacity=".5" />
+                <circle cx="218" cy="84" r="65" opacity=".22" />
+                <path d="M25 151 Q120 106 297 118 M33 169 Q160 95 310 91" opacity=".16" />
+                <path
+                  d="M2 117C104 181 183 111 136 91S90 155 194 106"
+                  strokeDasharray="4 5"
+                  strokeLinecap="round"
+                  opacity=".8"
+                />
+              </g>
+              <g fill="#d3f8ff">
+                <circle cx="99" cy="68" r="2.5" />
+                <circle cx="192" cy="21" r="1.5" />
+                <circle cx="273" cy="119" r="2" />
+                <path d="M153 29l2 7 7 2-7 2-2 7-2-7-7-2 7-2zM276 49l1.5 5 5 1.5-5 1.5-1.5 5-1.5-5-5-1.5 5-1.5z" />
+              </g>
+              <g className={styles.plane} strokeLinejoin="round" stroke="#e0faff">
+                <path d="M171 77 256 44 228 122 207 97 194 112 195 89Z" fill="#95cdff" />
+                <path d="M195 89 256 44 207 97 194 112Z" fill="#3588df" />
+                <path d="M171 77 256 44 195 89Z" fill="#f1fcff" />
+                <path d="M207 97 256 44 228 122Z" fill="#bcecff" />
+              </g>
+            </svg>
+            <div className={styles.seal}>
+              <ShieldCheck size={16} aria-hidden />
+              {t("files.encrypted")}
+            </div>
+            <h1>{heading}</h1>
+          </header>
+          <div className={styles.sheet} data-format={kind}>
+            {content}
+          </div>
+        </section>
       )
     }
   }

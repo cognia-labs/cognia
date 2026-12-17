@@ -249,7 +249,7 @@ export async function collectRadarItems(opts: CollectRadarOptions = {}): Promise
       kind: m.type,
     }))
 
-  // Captured items (Phase 4) — the enrichment markdown/title carries the most
+  // Captured items — the enrichment markdown/title carries the most
   // signal; fall back to the raw text/URL.
   const captures = await listCapturedItemsSince(cutoff)
   throwIfAborted(opts.signal)

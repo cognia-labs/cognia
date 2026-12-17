@@ -8,6 +8,7 @@ import {
 const routeSearchMock = jest.fn()
 
 jest.mock("@cognia/web-search/search-type-router", () => ({
+  ...jest.requireActual("@cognia/web-search/search-type-router"),
   routeSearch: (...args: unknown[]) => routeSearchMock(...args),
 }))
 
@@ -59,7 +60,10 @@ describe("configured search round trip", () => {
     const second = await searchWithSettings("Cognia", { settings, optimizeQuery: false })
     await Promise.resolve()
 
-    expect(second).toEqual(first)
+    expect(second).toEqual({
+      ...first,
+      diagnostics: { ...(first.diagnostics ?? {}), cacheHit: true },
+    })
     expect(routeSearchMock).toHaveBeenCalledTimes(1)
     expect(usageReporter).toHaveBeenCalledTimes(1)
 

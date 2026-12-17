@@ -355,7 +355,7 @@ export function createWebProviderSecretStore(
 /**
  * Delete every device-wrapped IndexedDB secret whose key starts with `prefix`,
  * and purge any matching entries in the active Browser Vault (or leave locked
- * deletion tombstones when the vault is locked for that account) (F5).
+ * deletion tombstones when the vault is locked for that account).
  */
 export async function deleteWebSecretsByPrefix(
   prefix: string,
@@ -375,7 +375,7 @@ export async function deleteWebSecretsByPrefix(
   // Purge secrets stored directly in the Browser Vault (which deletes its
   // device-wrapped copy on save/promotion). When the vault is locked or belongs
   // to another account, delete matching rows directly by (accountId, name)
-  // prefix in IndexedDB so locked MCP secrets never survive clear-all (F5).
+  // prefix in IndexedDB so locked MCP secrets never survive clear-all.
   if (
     vaultMatches &&
     vault &&

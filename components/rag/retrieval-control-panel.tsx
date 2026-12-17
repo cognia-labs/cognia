@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Retrieval index control panel UI.
+ *
+ * Displays live retrieval index generations, active or failed indexing jobs,
+ * Browser Vault / platform keychain lock status, and a confirmed kill switch
+ * to pause or resume local retrieval indexing.
+ */
+
 import { useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
@@ -29,9 +37,13 @@ import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import { getActiveBrowserVault } from "@/lib/runtime/browser-vault"
 import { useAccountStore } from "@/stores/account/account-store"
 
+/** Props for filtering and sizing the retrieval control panel. */
 export interface RetrievalControlPanelProps {
+  /** Exact corpus IDs to include; empty shows all corpora. */
   corpusIds?: readonly string[]
+  /** Corpus ID prefixes to include alongside `corpusIds`. */
   corpusPrefixes?: readonly string[]
+  /** When true, renders only summary metrics and hides the generation/job lists. */
   compact?: boolean
 }
 
@@ -41,6 +53,7 @@ function createManualJobId(): string {
   return `retrieval-job:${crypto.randomUUID()}`
 }
 
+/** Live status and manual control card for local retrieval index generations and jobs. */
 export function RetrievalControlPanel({
   corpusIds = [],
   corpusPrefixes = [],

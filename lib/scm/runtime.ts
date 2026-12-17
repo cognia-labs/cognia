@@ -56,6 +56,19 @@ import { getSourceControlService, type SourceControlService } from "./service"
 import { composedItems, type IntegrationRun } from "./types"
 import { readReviewPolicyAtRef } from "./review/review-policy"
 
+/**
+ * What the runtime reads from a source-control backend: the Git backend, or
+ * the remote one of a lightweight SSH workspace
+ * (`./remote/remote-source-control.ts`), which offers exactly these.
+ */
+export type ScmRuntimeService = Pick<
+  SourceControlService,
+  "readFileAt" | "diffRevisionFile" | "resetVerificationCheckout" | "changesets"
+>
+
+/** What `scmGitPortsFor` reads: a checkout's branch and state, its branches, and a new branch. */
+export type ScmGitPortsService = Pick<SourceControlService, "status" | "branches" | "createBranch">
+
 export interface ScmRuntimeInput {
   /** The project whose approved acceptance profiles verify the change. Null: no checks can run. */
   projectId: string | null
@@ -63,7 +76,7 @@ export interface ScmRuntimeInput {
   configRoot?: string | null
   appSettings: AppSettings | null | undefined
   /** The source-control backend (Git unless a caller passes another). */
-  service?: SourceControlService
+  service?: ScmRuntimeService
   host?: ScmHost
 }
 
@@ -121,7 +134,7 @@ export const VERIFICATION_STOP_GRACE_MS = 60_000
  * file reads) is refused once the selected Host is no longer that one, so a
  * check never runs against another Host's tree.
  */
-function operationScope(input: ScmRuntimeInput, scm: SourceControlService, host: ScmHost) {
+function operationScope(input: ScmRuntimeInput, scm: ScmRuntimeService, host: ScmHost) {
   const origin = captureTaskWorkspaceOrigin()
   const via: GitCallTarget = {
     call: (command, args) =>
@@ -132,7 +145,7 @@ function operationScope(input: ScmRuntimeInput, scm: SourceControlService, host:
         getCommandDescriptor(command)?.approval === "interactive"
       ),
   }
-  const bound: SourceControlService = input.service
+  const bound: ScmRuntimeService = input.service
     ? scm
     : {
         ...scm,
@@ -158,7 +171,7 @@ function operationScope(input: ScmRuntimeInput, scm: SourceControlService, host:
 /** The existing acceptance runner still owns execution/report collection.
  * This boundary resets only its disposable checkout and clears stale reports. */
 function verificationSandbox(
-  scm: SourceControlService,
+  scm: ScmRuntimeService,
   revision: string,
   assertCurrent: () => void = () => {}
 ) {
@@ -197,7 +210,7 @@ function verificationSandbox(
 }
 
 export function createScmRuntime(input: ScmRuntimeInput): ScmRuntime {
-  const scm = input.service ?? getSourceControlService()
+  const scm: ScmRuntimeService = input.service ?? getSourceControlService()
   const host = input.host ?? scm.changesets
   const customInstructions = input.appSettings?.gitSettings?.reviewAI?.customInstructions
   return {
@@ -358,7 +371,7 @@ export interface CheckoutState {
 }
 
 /** Git helpers `integrateTeamRun` needs, over the source-control port. */
-export function scmGitPortsFor(scm: SourceControlService = getSourceControlService()) {
+export function scmGitPortsFor(scm: ScmGitPortsService = getSourceControlService()) {
   return {
     currentBranch: async (sourceRoot: string): Promise<string | null> =>
       (await scm.status(sourceRoot)).branch,

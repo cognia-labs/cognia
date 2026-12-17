@@ -135,6 +135,38 @@ it("wires runtime actions to the project, settings, host and abort signal", asyn
   unmount()
 })
 
+it("reviews and integrates through a given source-control backend, such as one on an SSH host", async () => {
+  const host = makeHost()
+  const service = { branches: jest.fn(), status: jest.fn() }
+  const review = jest.fn().mockResolvedValue({ changeset: makeChangeset() })
+  const integrate = jest.fn().mockResolvedValue({ kind: "published" })
+  jest.mocked(createScmRuntime).mockReturnValue({ host, review, integrate })
+  const { result } = renderHook(() =>
+    useAgentChangesets({
+      rootDir: "/srv/app",
+      projectId: null,
+      appSettings: null,
+      host,
+      service: service as never,
+    })
+  )
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  await act(() => result.current.review("cs-1"))
+  await act(() =>
+    result.current.integrate({
+      changesetIds: ["cs-1"],
+      targetRef: "refs/heads/main",
+      strategy: "merge",
+      onConflict: "skip",
+      requiredChecks: [],
+    })
+  )
+  expect(createScmRuntime).toHaveBeenCalledTimes(2)
+  for (const [input] of jest.mocked(createScmRuntime).mock.calls) {
+    expect(input).toEqual({ projectId: null, appSettings: null, host, service })
+  }
+})
+
 it("reports load failures and recovers on retry; mutation failures still refresh", async () => {
   const host = makeHost()
   host.listChangesets.mockRejectedValueOnce(new Error("offline"))

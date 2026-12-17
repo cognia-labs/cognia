@@ -1,3 +1,12 @@
+/**
+ * Answer grounding adapter for chat and automated runs.
+ *
+ * Extracts retrieved evidence snippets (from digital twin chunks, memory recall,
+ * workspace knowledge, and agent knowledge bases) and runs `@cognia/rag`'s
+ * `groundAnswer` to compute claim-level citation support ratios and attach
+ * a `grounding` message part for the UI.
+ */
+
 import type { UIMessage } from "ai"
 import { groundAnswer, type GroundingResult, type RetrievalHit } from "@cognia/rag"
 

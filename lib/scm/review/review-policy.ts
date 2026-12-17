@@ -10,7 +10,7 @@
  *     "largeChangeLines": 800
  *   }
  *
- * Read the way `acceptanceProfiles` is read (ADR-0188 D15) and for the same
+ * Read the way `acceptanceProfiles` is read (ADR-0188) and for the same
  * reasons: strict and closed-world, every problem addressed by an RFC 6901
  * pointer, duplicate keys refused because `JSON.parse` silently keeps the last
  * one, and the block stays out of `WorkspaceRepositoryConfigV1` so the ADR-0147

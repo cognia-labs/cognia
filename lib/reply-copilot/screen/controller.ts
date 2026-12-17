@@ -83,6 +83,10 @@ function isAbort(error: unknown, signal: AbortSignal): boolean {
   return signal.aborted || (error instanceof DOMException && error.name === "AbortError")
 }
 
+// The native label survives a main-window initializer remount. Only the
+// latest requester may retire a panel whose open finished after teardown.
+let latestOverlayRequest = 0
+
 export function createScreenCopilotController(
   deps: ScreenCopilotControllerDeps
 ): ScreenCopilotController {
@@ -92,6 +96,7 @@ export function createScreenCopilotController(
   let run: AbortController | null = null
   let pendingConsent: ConsentRequestEvent | null = null
   let overlayOpen = false
+  let disposed = false
   let releaseClaim: (() => void) | null = null
 
   function publish(next: ChatCopilotView): void {
@@ -109,15 +114,21 @@ export function createScreenCopilotController(
   /** Open once, even when a prompt and a finished capture race to open it. */
   async function ensureOverlay(anchor: ScreenAnchor | null): Promise<boolean> {
     if (!overlayOpen && opening) {
-      if (!(await opening)) return false
+      const id = runId
+      if (!(await opening) || id !== runId) return false
     }
     if (overlayOpen) {
       if (anchor) await deps.overlay.place(anchor)
       return true
     }
-    opening = deps.overlay
+    const request = ++latestOverlayRequest
+    const pending: Promise<boolean> = deps.overlay
       .open(anchor)
-      .then((open) => {
+      .then(async (open) => {
+        if (opening !== pending) {
+          if (open && request === latestOverlayRequest) await deps.overlay.close()
+          return false
+        }
         if (open) {
           overlayOpen = true
         } else {
@@ -128,9 +139,10 @@ export function createScreenCopilotController(
         return open
       })
       .finally(() => {
-        opening = null
+        if (opening === pending) opening = null
       })
-    return opening
+    opening = pending
+    return pending
   }
 
   /** Reject a prompt nobody will answer now, rather than let it time out. */
@@ -146,6 +158,21 @@ export function createScreenCopilotController(
     run?.abort()
     run = null
     await dropPendingConsent()
+  }
+
+  async function close(): Promise<void> {
+    // Invalidate callbacks and release ownership synchronously. Consent
+    // rejection can finish after the next shortcut has already started.
+    runId += 1
+    read = null
+    view = null
+    opening = null
+    const wasOpen = overlayOpen
+    overlayOpen = false
+    const cancelled = cancelRun()
+    release()
+    if (wasOpen) await deps.overlay.close()
+    await cancelled
   }
 
   const unsubscribeConsent = deps.consent.subscribe((event) => {
@@ -202,8 +229,10 @@ export function createScreenCopilotController(
   }
 
   async function start(): Promise<void> {
-    await cancelRun()
+    if (disposed) return
     const id = ++runId
+    await cancelRun()
+    if (id !== runId) return
     read = null
     view = { phase: "capturing", runId: id }
     if (overlayOpen) publish(view)
@@ -236,7 +265,9 @@ export function createScreenCopilotController(
       pendingConsent = null
       const kind: ChatCopilotViewError =
         error instanceof ScreenCopilotError ? error.kind : "capture_failed"
-      if (await ensureOverlay(null)) publish({ phase: "error", runId: id, error: kind })
+      if ((await ensureOverlay(null)) && id === runId) {
+        publish({ phase: "error", runId: id, error: kind })
+      }
       return
     } finally {
       if (run === controller) run = null
@@ -244,15 +275,18 @@ export function createScreenCopilotController(
     if (id !== runId) return
     read = current
     await ensureOverlay(current.anchor)
+    if (id !== runId) return
     await draft(id, current, "")
   }
 
   async function handleIntent(intent: ChatCopilotIntent): Promise<void> {
+    if (disposed) return
     switch (intent.kind) {
       case "ready":
         if (view) await deps.overlay.send(view)
         return
       case "consent": {
+        const id = runId
         const pending = pendingConsent
         if (!pending || pending.id !== intent.id) return
         pendingConsent = null
@@ -269,7 +303,7 @@ export function createScreenCopilotController(
               }
             : {}),
         })
-        if (intent.allow) publish({ phase: "capturing", runId })
+        if (intent.allow && id === runId) publish({ phase: "capturing", runId })
         return
       }
       case "redraft":
@@ -282,16 +316,7 @@ export function createScreenCopilotController(
         await deps.openScreenRecordingSettings()
         return
       case "close":
-        await cancelRun()
-        runId += 1
-        read = null
-        view = null
-        release()
-        if (overlayOpen) {
-          overlayOpen = false
-          await deps.overlay.close()
-        }
-        return
+        return close()
     }
   }
 
@@ -299,9 +324,10 @@ export function createScreenCopilotController(
     start,
     handleIntent,
     dispose: () => {
+      if (disposed) return
+      disposed = true
       unsubscribeConsent()
-      void cancelRun()
-      release()
+      void close()
     },
   }
 }

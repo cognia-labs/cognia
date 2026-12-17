@@ -1,3 +1,8 @@
+/**
+ * Execution, permission gating, and result validation for plugin quick actions
+ * invoked from the desktop selection surface.
+ */
+
 import type { SelectionClassification } from "./classify-selection"
 import type {
   PluginQuickActionInvocation,
@@ -23,9 +28,11 @@ const MAX_VARIANTS = 8
 const grantScopes = new WeakMap<object, string>()
 let nextGrantScope = 0
 
+/** Machine-readable failure reason for a plugin selection quick action. */
 export type SelectionQuickActionErrorCode =
   "notSelectionAction" | "ineligible" | "permissionDenied" | "invalidResult"
 
+/** Typed error raised when a plugin selection action is invalid, denied, or returns malformed output. */
 export class SelectionQuickActionError extends Error {
   constructor(
     public readonly code: SelectionQuickActionErrorCode,
@@ -36,6 +43,7 @@ export class SelectionQuickActionError extends Error {
   }
 }
 
+/** Captured desktop selection metadata and text passed into plugin action execution. */
 export interface PluginSelectionCandidate {
   id: string
   text: string
@@ -162,6 +170,10 @@ function normalizeResult(
   return invalidResult("Selection action returned an unknown result kind")
 }
 
+/**
+ * Validates eligibility and `selection:read` consent, dispatches a plugin quick action
+ * with sanitized selection metadata, and normalizes its returned result.
+ */
 export async function executePluginSelectionQuickAction(
   entry: QuickActionEntry,
   candidate: PluginSelectionCandidate,

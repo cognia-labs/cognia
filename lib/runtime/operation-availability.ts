@@ -15,7 +15,7 @@ export interface HostRuntimeSnapshot {
   /**
    * Command-manifest capability grants currently held by this device, as the
    * Host's manifest names them. Absent when the Host did not say: unknown,
-   * and the Host's refusal decides (ADR-0253 D05).
+   * and the Host's refusal decides (ADR-0253).
    */
   grants?: readonly string[]
   /**
@@ -39,9 +39,9 @@ export interface HostRuntimeSnapshot {
    * old to declare one.
    */
   hostStateScope?: { accountId: string; runtimeTargetId: string }
-  /** The Host is the caller's own person brain (P5d); see the manifest field. */
+  /** The Host is the caller's own person brain; see the manifest field. */
   personPartition?: true
-  /** P6g: the agents this member may start; see the manifest field. */
+  /** The agents this member may start; see the manifest field. */
   personAgents?: PersonAgentsManifest
 }
 

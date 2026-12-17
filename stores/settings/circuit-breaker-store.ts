@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Provider circuit-breaker store (ADR-0043 Phase 4).
+ * Provider circuit-breaker store (ADR-0043).
  *
  * Per-DEPLOYMENT fault tolerance (`providerId::modelId[::keyId]` keys — see
  * `types/provider/deployment.ts`). `record{Success,Failure}` (from

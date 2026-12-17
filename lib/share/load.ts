@@ -4,7 +4,7 @@
 // `#fragment`. Errors are returned as stable reason codes (not English
 // strings) so the viewer can translate them via next-intl.
 //
-// URL shape (unified across all kinds, schema v54 / ADR-0037 Phase 4):
+// URL shape (unified across all kinds, schema v54 / ADR-0037):
 //   ${base}/share/view?c=<code>#k=<key>
 // The `code` is a public lookup id (query param); the `key` is the secret
 // decryption key and stays in the `#fragment`, which browsers never transmit.

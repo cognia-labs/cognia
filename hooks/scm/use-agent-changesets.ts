@@ -6,6 +6,7 @@ import { normalizeFsPath } from "@/lib/files/permissions"
 import { isRemoteGitTarget } from "@/lib/git/target"
 import { createScmHost, scmErrorCode, type ScmHost } from "@/lib/scm/host"
 import type { IntegrateChangesetsInput } from "@/lib/scm/integration/orchestrator"
+import type { ScmRuntimeService } from "@/lib/scm/runtime"
 import { approveChangeset, requestChangesetChanges } from "@/lib/scm/review/review-changeset"
 import type { AgentChangeset, IntegrationRun } from "@/lib/scm/types"
 
@@ -14,6 +15,11 @@ interface Options {
   projectId: string | null
   appSettings: AppSettings | null | undefined
   host?: ScmHost
+  /**
+   * The source-control backend reviews and integrations read through, with
+   * `host` (`createScmRuntime`'s `service`); this desktop's Git when omitted.
+   */
+  service?: ScmRuntimeService
 }
 
 /** Host records are authoritative; stale reads and departed repositories cannot replace them. */
@@ -22,6 +28,7 @@ export function useAgentChangesets({
   projectId,
   appSettings,
   host: injectedHost,
+  service,
 }: Options) {
   const host = useMemo(() => injectedHost ?? createScmHost(), [injectedHost])
   const scope = useMemo(() => ({ rootDir, host }), [rootDir, host])
@@ -141,18 +148,28 @@ export function useAgentChangesets({
       mutate(async (signal) => {
         const { createScmRuntime } = await import("@/lib/scm/runtime")
         if (signal.aborted) return null
-        return createScmRuntime({ projectId, appSettings, host }).review(id, signal)
+        return createScmRuntime({
+          projectId,
+          appSettings,
+          host,
+          ...(service ? { service } : {}),
+        }).review(id, signal)
       }),
-    [appSettings, host, mutate, projectId]
+    [appSettings, host, mutate, projectId, service]
   )
   const integrate = useCallback(
     (input: Omit<IntegrateChangesetsInput, "signal">) =>
       mutate(async (signal) => {
         const { createScmRuntime } = await import("@/lib/scm/runtime")
         if (signal.aborted) return null
-        return createScmRuntime({ projectId, appSettings, host }).integrate({ ...input, signal })
+        return createScmRuntime({
+          projectId,
+          appSettings,
+          host,
+          ...(service ? { service } : {}),
+        }).integrate({ ...input, signal })
       }),
-    [appSettings, host, mutate, projectId]
+    [appSettings, host, mutate, projectId, service]
   )
 
   return {

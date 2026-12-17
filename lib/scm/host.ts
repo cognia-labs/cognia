@@ -231,6 +231,23 @@ export type ScmHostErrorCode =
   | "invalid_input"
   /** The Host's closed input contract refused an argument it predates. */
   | "contract_input_violation"
+  | "illegal_transition"
+  | "invalid_target"
+  | "target_required"
+  | "invalid_workspace"
+  /** The agent's own commits touched a credential-shaped path. */
+  | "sensitive_history"
+  | "git"
+  /**
+   * The repository is on the SSH host of a lightweight SSH workspace, whose
+   * remote host does not offer this operation (`lib/scm/remote/remote-git-host.ts`).
+   */
+  | "unsupported_on_remote"
+  /**
+   * The target branch is checked out outside the SSH workspace folder, where
+   * the remote host does not move it.
+   */
+  | "target_outside_workspace"
 
 /**
  * The typed code of a host error, or null. The host serializes

@@ -279,7 +279,7 @@ export function encryptedRuntimeTargetDatabaseName(
  * Every physical database a runtime target owns, in deletion order: the
  * plaintext name (only ever a migration source in this build), the encrypted
  * database a window actually runs against, and the Router + Fusion ledger
- * beside that encrypted one (ADR-0188 D39). Removing a target deletes all of
+ * beside that encrypted one (ADR-0188). Removing a target deletes all of
  * them, so neither the data nor the ledger rows describing it outlive it.
  */
 export function runtimeTargetDatabaseNames(localAccountId: string, targetId: string): string[] {

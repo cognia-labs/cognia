@@ -922,26 +922,46 @@ describe("setWebToolsEnabled", () => {
     await act(async () => {
       await useSettingsStore.getState().setWebToolsEnabled(false)
     })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({ webTools: { enabled: false } })
+    const updater = dbSettings.saveSettings.mock.calls[0]?.[0] as (
+      cur: AppSettings
+    ) => Partial<AppSettings>
+    expect(updater(baseSettings())).toEqual({ webTools: { enabled: false } })
     expect(useSettingsStore.getState().settings?.webTools?.enabled).toBe(false)
   })
 
   it("preserves preferCognia when toggling enabled", async () => {
-    useSettingsStore.setState({
-      settings: baseSettings({ webTools: { enabled: true, preferCognia: true } }),
-      loaded: true,
+    const initial = baseSettings({ webTools: { enabled: true, preferCognia: true } })
+    useSettingsStore.setState({ settings: initial, loaded: true })
+    dbSettings.saveSettings.mockImplementation(async (patchOrUpdater: unknown) => {
+      const cur = useSettingsStore.getState().settings ?? initial
+      const patch =
+        typeof patchOrUpdater === "function"
+          ? (patchOrUpdater as (c: AppSettings) => Partial<AppSettings>)(cur)
+          : (patchOrUpdater as Partial<AppSettings>)
+      return baseSettings({ ...cur, ...patch })
     })
-    dbSettings.saveSettings.mockImplementation(async (patch) => baseSettings(patch))
     await act(async () => {
       await useSettingsStore.getState().setWebToolsEnabled(false)
     })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
-      webTools: { enabled: false, preferCognia: true },
+    expect(useSettingsStore.getState().settings?.webTools).toEqual({
+      enabled: false,
+      preferCognia: true,
     })
   })
 })
 
 describe("independent reader policy actions", () => {
+  function applySaveMock(fallback: () => AppSettings) {
+    dbSettings.saveSettings.mockImplementation(async (patchOrUpdater: unknown) => {
+      const cur = useSettingsStore.getState().settings ?? fallback()
+      const patch =
+        typeof patchOrUpdater === "function"
+          ? (patchOrUpdater as (c: AppSettings) => Partial<AppSettings>)(cur)
+          : (patchOrUpdater as Partial<AppSettings>)
+      return baseSettings({ ...cur, ...patch })
+    })
+  }
+
   beforeEach(() => {
     useSettingsStore.setState({
       settings: baseSettings({
@@ -949,16 +969,14 @@ describe("independent reader policy actions", () => {
         searchProviders: DEFAULT_SEARCH_PROVIDER_SETTINGS,
       }),
     })
-    dbSettings.saveSettings.mockImplementation(async (patch) =>
-      baseSettings({ ...useSettingsStore.getState().settings, ...patch })
-    )
+    applySaveMock(() => baseSettings())
   })
 
   it("materializes the effective fresh profile without writing provider credentials", async () => {
     await useSettingsStore.getState().setWebReaderEntry("tavily", { enabled: true })
     const expected = freshInstallWebReader()
     expected.readers.tavily!.enabled = true
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({ webReader: expected })
+    expect(useSettingsStore.getState().settings?.webReader).toEqual(expected)
     expect(useSettingsStore.getState().settings?.searchProviders).toBe(
       DEFAULT_SEARCH_PROVIDER_SETTINGS
     )
@@ -972,11 +990,9 @@ describe("independent reader policy actions", () => {
       }),
     })
     await useSettingsStore.getState().setWebReaderDefault("jina")
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
-      webReader: {
-        ...freshInstallWebReader(),
-        defaultReader: "jina",
-      },
+    expect(useSettingsStore.getState().settings?.webReader).toEqual({
+      ...freshInstallWebReader(),
+      defaultReader: "jina",
     })
   })
 
@@ -991,16 +1007,22 @@ describe("independent reader policy actions", () => {
       externalFallback: "configured",
       defaultReader: "direct",
     })
-    for (const [patch] of dbSettings.saveSettings.mock.calls)
+    for (const [patchOrUpdater] of dbSettings.saveSettings.mock.calls) {
+      const patch =
+        typeof patchOrUpdater === "function"
+          ? (patchOrUpdater as (c: AppSettings) => Partial<AppSettings>)(baseSettings())
+          : (patchOrUpdater as Partial<AppSettings>)
       expect(Object.keys(patch)).toEqual(["webReader"])
+    }
   })
 
   it("loads the persisted profile if the store has not loaded", async () => {
     useSettingsStore.setState({ settings: null })
-    dbSettings.getSettings.mockResolvedValue(baseSettings({ webReader: freshInstallWebReader() }))
+    applySaveMock(() => baseSettings({ webReader: freshInstallWebReader() }))
     await useSettingsStore.getState().setWebReaderDistillation("best-effort")
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
-      webReader: { ...freshInstallWebReader(), distillation: "best-effort" },
+    expect(useSettingsStore.getState().settings?.webReader).toEqual({
+      ...freshInstallWebReader(),
+      distillation: "best-effort",
     })
   })
 
@@ -1045,7 +1067,11 @@ describe("independent reader policy actions", () => {
       model: "chosen-model",
     }
     await useSettingsStore.getState().setSearchProviderSettings("searxng", patch)
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
+    const updater = dbSettings.saveSettings.mock.calls[0]?.[0] as (
+      cur: AppSettings
+    ) => Partial<AppSettings>
+    expect(typeof updater).toBe("function")
+    expect(updater(baseSettings())).toEqual({
       searchProviders: {
         ...DEFAULT_SEARCH_PROVIDER_SETTINGS,
         searxng: { ...DEFAULT_SEARCH_PROVIDER_SETTINGS.searxng, ...patch },
@@ -1062,28 +1088,39 @@ describe("setWebToolsAllowPrivateHosts / setWebToolsAlwaysDistill", () => {
       settings: baseSettings({ webTools: { enabled: true, preferCognia: true } }),
       loaded: true,
     })
-    dbSettings.saveSettings.mockImplementation(async (patch) => baseSettings(patch))
+    dbSettings.saveSettings.mockImplementation(async (patchOrUpdater: unknown) => {
+      const cur = useSettingsStore.getState().settings ?? baseSettings()
+      const patch =
+        typeof patchOrUpdater === "function"
+          ? (patchOrUpdater as (c: AppSettings) => Partial<AppSettings>)(cur)
+          : (patchOrUpdater as Partial<AppSettings>)
+      return baseSettings({ ...cur, ...patch })
+    })
   })
 
   it("persists allowPrivateHosts while preserving other web-tools flags", async () => {
     await act(async () => {
       await useSettingsStore.getState().setWebToolsAllowPrivateHosts(true)
     })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
-      webTools: { enabled: true, preferCognia: true, allowPrivateHosts: true },
+    expect(useSettingsStore.getState().settings?.webTools).toEqual({
+      enabled: true,
+      preferCognia: true,
+      allowPrivateHosts: true,
     })
-    expect(useSettingsStore.getState().settings?.webTools?.allowPrivateHosts).toBe(true)
   })
 
   it("persists alwaysDistill while preserving other web-tools flags", async () => {
     await act(async () => {
       await useSettingsStore.getState().setWebToolsAlwaysDistill(true)
     })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
-      webTools: { enabled: true, preferCognia: true, alwaysDistill: true },
-      webReader: expect.objectContaining({ distillation: "required" }),
+    expect(useSettingsStore.getState().settings?.webTools).toEqual({
+      enabled: true,
+      preferCognia: true,
+      alwaysDistill: true,
     })
-    expect(useSettingsStore.getState().settings?.webTools?.alwaysDistill).toBe(true)
+    expect(useSettingsStore.getState().settings?.webReader).toMatchObject({
+      distillation: "required",
+    })
   })
 })
 
@@ -1792,7 +1829,6 @@ describe("simple search setters delegating to saveSettings", () => {
     ["setSearchCacheMaxEntries", 200, "searchCacheMaxEntries"],
     ["setSearchSafeSearchEnabled", true, "searchSafeSearchEnabled"],
     ["setSearchSafeSearchLevel", "strict", "searchSafeSearchLevel"],
-    ["setSourceVerificationSettings", { enabled: true }, "sourceVerificationSettings"],
     ["setDefaultSearchSources", ["src-1"], "defaultSearchSources"],
     ["setRoutingFallbackEnabled", false, "routingFallbackEnabled"],
   ]
@@ -1805,6 +1841,30 @@ describe("simple search setters delegating to saveSettings", () => {
       await fn(value)
     })
     expect(dbSettings.saveSettings).toHaveBeenCalledWith({ [fieldName]: value })
+  })
+
+  it("setSourceVerificationSettings merges atomically via functional saveSettings updater", async () => {
+    dbSettings.saveSettings.mockResolvedValue(baseSettings())
+    await act(async () => {
+      await useSettingsStore.getState().setSourceVerificationSettings({
+        enabled: true,
+        minimumCredibilityScore: 0.5,
+        autoFilterLowCredibility: true,
+        showVerificationBadges: true,
+        trustedDomains: ["example.com"],
+        blockedDomains: [],
+      })
+    })
+    const updater = dbSettings.saveSettings.mock.calls[0]?.[0]
+    expect(typeof updater).toBe("function")
+    expect(
+      (updater as (cur: AppSettings) => Partial<AppSettings>)(baseSettings())
+        .sourceVerificationSettings
+    ).toMatchObject({
+      enabled: true,
+      minimumCredibilityScore: 0.5,
+      trustedDomains: ["example.com"],
+    })
   })
 })
 
@@ -1925,13 +1985,22 @@ describe("resolveSkillPanelPrefs (re-export)", () => {
 
 // ---- Per-provider mutators ----
 
+function resolveSaveArg(
+  callArg: unknown,
+  current: AppSettings = baseSettings()
+): Partial<AppSettings> {
+  return typeof callArg === "function"
+    ? (callArg as (cur: AppSettings) => Partial<AppSettings>)(current)
+    : (callArg as Partial<AppSettings>)
+}
+
 describe("setSearchProviderEnabled / ApiKey / Priority / Settings", () => {
   it("falls back to default providers when settings is null", async () => {
     dbSettings.saveSettings.mockResolvedValue(baseSettings())
     await act(async () => {
       await useSettingsStore.getState().setSearchProviderEnabled("tavily", true)
     })
-    const calledWith = dbSettings.saveSettings.mock.calls[0]?.[0] as {
+    const calledWith = resolveSaveArg(dbSettings.saveSettings.mock.calls[0]?.[0]) as {
       searchProviders: typeof DEFAULT_SEARCH_PROVIDER_SETTINGS
     }
     expect(calledWith.searchProviders.tavily.enabled).toBe(true)
@@ -1942,19 +2011,18 @@ describe("setSearchProviderEnabled / ApiKey / Priority / Settings", () => {
   })
 
   it("merges into the existing providers map", async () => {
-    useSettingsStore.setState({
-      settings: baseSettings({
-        searchProviders: {
-          ...DEFAULT_SEARCH_PROVIDER_SETTINGS,
-          tavily: { providerId: "tavily", apiKey: "old", enabled: false, priority: 1 },
-        },
-      }),
+    const cur = baseSettings({
+      searchProviders: {
+        ...DEFAULT_SEARCH_PROVIDER_SETTINGS,
+        tavily: { providerId: "tavily", apiKey: "old", enabled: false, priority: 1 },
+      },
     })
-    dbSettings.saveSettings.mockResolvedValue(baseSettings())
+    useSettingsStore.setState({ settings: cur })
+    dbSettings.saveSettings.mockResolvedValue(cur)
     await act(async () => {
       await useSettingsStore.getState().setSearchProviderApiKey("tavily", "new-key")
     })
-    const arg = dbSettings.saveSettings.mock.calls[0]?.[0] as {
+    const arg = resolveSaveArg(dbSettings.saveSettings.mock.calls[0]?.[0], cur) as {
       searchProviders: { tavily: { apiKey: string; enabled: boolean } }
     }
     expect(arg.searchProviders.tavily.apiKey).toBe("new-key")
@@ -1967,7 +2035,7 @@ describe("setSearchProviderEnabled / ApiKey / Priority / Settings", () => {
     await act(async () => {
       await useSettingsStore.getState().setSearchProviderPriority("tavily", 9)
     })
-    const arg = dbSettings.saveSettings.mock.calls[0]?.[0] as {
+    const arg = resolveSaveArg(dbSettings.saveSettings.mock.calls[0]?.[0]) as {
       searchProviders: { tavily: { priority: number } }
     }
     expect(arg.searchProviders.tavily.priority).toBe(9)
@@ -1980,7 +2048,7 @@ describe("setSearchProviderEnabled / ApiKey / Priority / Settings", () => {
         .getState()
         .setSearchProviderSettings("tavily", { enabled: true, priority: 4 })
     })
-    const arg = dbSettings.saveSettings.mock.calls[0]?.[0] as {
+    const arg = resolveSaveArg(dbSettings.saveSettings.mock.calls[0]?.[0]) as {
       searchProviders: {
         tavily: { providerId: string; apiKey: string; enabled: boolean; priority: number }
       }
@@ -1991,6 +2059,25 @@ describe("setSearchProviderEnabled / ApiKey / Priority / Settings", () => {
       enabled: true,
       priority: 4,
     })
+  })
+
+  it("setSearchProviderEnabled accepts a batch of ids atomically and promotes default when needed", async () => {
+    const cur = baseSettings({
+      defaultSearchProvider: "tavily",
+      searchProviders: {
+        ...DEFAULT_SEARCH_PROVIDER_SETTINGS,
+        brave: { providerId: "brave", apiKey: "BSA-key", enabled: false, priority: 2 },
+        exa: { providerId: "exa", apiKey: "exa-key", enabled: false, priority: 3 },
+      },
+    })
+    dbSettings.saveSettings.mockResolvedValue(cur)
+    await act(async () => {
+      await useSettingsStore.getState().setSearchProviderEnabled(["brave", "exa"], true)
+    })
+    const patch = resolveSaveArg(dbSettings.saveSettings.mock.calls[0]?.[0], cur)
+    expect(patch.searchProviders?.brave?.enabled).toBe(true)
+    expect(patch.searchProviders?.exa?.enabled).toBe(true)
+    expect(patch.defaultSearchProvider).toBe("brave")
   })
 })
 
@@ -2200,16 +2287,15 @@ describe("custom search sources", () => {
 describe("fallback branches (existing-map-missing-id and friends)", () => {
   it("setSearchProviderEnabled falls back to DEFAULT entry when providers map lacks the id", async () => {
     // providers map exists but is empty — forces `providers[id] ?? defaults[id]` fallback
-    useSettingsStore.setState({
-      settings: baseSettings({
-        searchProviders: {} as Record<string, never>,
-      }),
+    const cur = baseSettings({
+      searchProviders: {} as Record<string, never>,
     })
-    dbSettings.saveSettings.mockResolvedValue(baseSettings())
+    useSettingsStore.setState({ settings: cur })
+    dbSettings.saveSettings.mockResolvedValue(cur)
     await act(async () => {
       await useSettingsStore.getState().setSearchProviderEnabled("tavily", true)
     })
-    const arg = dbSettings.saveSettings.mock.calls[0]?.[0] as {
+    const arg = resolveSaveArg(dbSettings.saveSettings.mock.calls[0]?.[0], cur) as {
       searchProviders: { tavily: { providerId: string; enabled: boolean } }
     }
     expect(arg.searchProviders.tavily.enabled).toBe(true)
@@ -3222,5 +3308,36 @@ describe("setProviderConfig — discovered model identity", () => {
       discoveredModelsLastFetched: 9,
     })
     expect(savedOllama()?.discoveredModels).toEqual([{ id: "qwen" }])
+  })
+})
+
+describe("webReader and webTools atomic functional updates", () => {
+  it("uses functional saveSettings updaters so concurrent toggles never clobber each other", async () => {
+    let persisted = baseSettings()
+    dbSettings.saveSettings.mockImplementation(async (patchOrUpdater: unknown) => {
+      const patch =
+        typeof patchOrUpdater === "function"
+          ? (patchOrUpdater as (cur: AppSettings) => Partial<AppSettings>)(persisted)
+          : (patchOrUpdater as Partial<AppSettings>)
+      persisted = { ...persisted, ...patch }
+      return persisted
+    })
+    useSettingsStore.setState({ settings: persisted })
+
+    await Promise.all([
+      useSettingsStore.getState().setWebReaderEntry("jina", { enabled: true }),
+      useSettingsStore.getState().setWebReaderDistillation("best-effort"),
+      useSettingsStore.getState().setWebToolsPreferCogniaSearch(true),
+      useSettingsStore.getState().setWebToolsAllowPrivateHosts(true),
+    ])
+
+    expect(persisted.webReader).toMatchObject({
+      distillation: "best-effort",
+      readers: expect.objectContaining({ jina: expect.objectContaining({ enabled: true }) }),
+    })
+    expect(persisted.webTools).toMatchObject({
+      preferCogniaSearch: true,
+      allowPrivateHosts: true,
+    })
   })
 })

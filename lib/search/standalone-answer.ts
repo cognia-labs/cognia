@@ -32,8 +32,9 @@ import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
 import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { searchWithAppSettings } from "./configured-search"
-import { redactText } from "@cognia/redact"
+import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { wrapUntrustedContent } from "@/lib/web/untrusted-content"
+import { currentWebScope } from "@/lib/web/web-scope"
 import { useSettingsStore } from "@/stores/settings"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { STANDALONE_SEARCH_ANSWER_PROMPT } from "./standalone-answer-prompt"
@@ -64,19 +65,43 @@ export async function runStandaloneSearchAnswer(
   // The provider `resolveModel` resolved for this call, so the ledger prices the
   // very deployment the synthesis runs on. Scoped to this one call.
   let resolvedProviderId: string | null = null
+  const scope = currentWebScope()
   return runStandaloneSearchAnswerCore(
     {
       ...params,
       searchImpl:
-        params.searchImpl ?? ((query, options) => searchWithAppSettings(query, { options })),
+        params.searchImpl ??
+        ((query, options) => {
+          // Strip host-default maxResults / includeAnswer from the caller rung
+          // unless explicitly requested on `params.maxResults`, so per-provider
+          // `defaultOptions` inside `searchWithAppSettings` still outrank them.
+          const {
+            maxResults: _defaultMax,
+            includeAnswer: _defaultIncludeAnswer,
+            ...restOptions
+          } = options ?? {}
+          return searchWithAppSettings(query, {
+            options: {
+              ...restOptions,
+              ...(params.maxResults !== undefined ? { maxResults: params.maxResults } : {}),
+            },
+            ...(params.signal ? { signal: params.signal } : {}),
+            scope,
+            activeScope: currentWebScope,
+          })
+        }),
     },
     {
       getConfig: () => {
         const settings = useSettingsStore.getState().settings
         return {
           providerSettings: settings?.searchProviders,
+          webToolsEnabled: settings?.webTools?.enabled !== false,
           maxResults: settings?.searchMaxResults,
+          fallbackEnabled: settings?.searchFallbackEnabled,
+          includeAnswer: settings?.defaultIncludeAnswer,
           maxRetries: settings?.searchMaxRetries,
+          sourceVerification: settings?.sourceVerificationSettings,
         }
       },
       resolveModel: () => {
@@ -103,6 +128,7 @@ export async function runStandaloneSearchAnswer(
               settings: useSettingsStore.getState().settings,
             }),
       sanitizeText: (text) => redactText(text).redacted,
+      assertNoLeakingPii: hasNoLeakingPii,
       wrapUntrustedContent,
       systemPrompt,
     }

@@ -1,12 +1,10 @@
 /**
- * Generic approval bus — scope+id-keyed pub/sub for "wait until human (or
- * another async actor) decides approve/reject" workflows.
+ * Generic approval bus — scope+id-keyed in-memory pub/sub for "wait until a
+ * human (or another async actor) decides approve/reject" workflows, powering
+ * Squad plan approvals and GitHub Delivery's HITL guard.
  *
- * Extracted from a Squad-only plan-approval bus so the same primitive powers
- * Squad plan approvals AND GitHub Delivery's HITL guard. The `teamId`-keyed
- * wrapper it was extracted from is gone: it existed to keep legacy call sites
- * unchanged, and outlived the last of them. Pure in-memory. The durable side of
- * any approval (draft row, Dexie state) lives in the caller's domain.
+ * Purely in-memory: durable approval state (draft rows, Dexie records) is
+ * owned by the caller's domain.
  */
 
 export interface ApprovalKey {

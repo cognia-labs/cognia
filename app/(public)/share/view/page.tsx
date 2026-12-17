@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * `/share/view`: the public share document (ADR-0037 Phase 4). Anyone holding
+ * `/share/view`: the public share document (ADR-0037). Anyone holding
  * a link reads it here, with no account; see `components/share/share-view.tsx`.
  */
 

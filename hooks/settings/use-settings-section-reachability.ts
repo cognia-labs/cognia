@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Which settings sections this client can reach (ADR-0059 D7 / F5).
+ * Which settings sections this client can reach (ADR-0059).
  *
  * Replaces the old `useDesktopAvailable() || !item.desktopOnly` cut with the
  * capability vocabulary: a section declares what it administers

@@ -86,18 +86,26 @@ beforeEach(() => {
 })
 
 describe("lib/search/standalone-answer binding", () => {
-  it("injects the configured app search executor into the standalone pipeline", async () => {
-    await runStandaloneSearchAnswer({ query: "hello", maxResults: 3 })
+  it("injects the configured app search executor with signal and scope into the standalone pipeline", async () => {
+    const controller = new AbortController()
+    await runStandaloneSearchAnswer({ query: "hello", maxResults: 3, signal: controller.signal })
     const params = runCoreMock.mock.calls[0][0] as {
       query: string
       maxResults: number
+      signal: AbortSignal
       searchImpl: (query: string, options: unknown) => Promise<unknown>
     }
-    expect(params).toMatchObject({ query: "hello", maxResults: 3 })
-    await params.searchImpl("hello", { maxResults: 3 })
-    expect(configuredSearchMock).toHaveBeenCalledWith("hello", {
-      options: { maxResults: 3 },
-    })
+    expect(params).toMatchObject({ query: "hello", maxResults: 3, signal: controller.signal })
+    await params.searchImpl("hello", { maxResults: 3, searchType: "news", recency: "day" })
+    expect(configuredSearchMock).toHaveBeenCalledWith(
+      "hello",
+      expect.objectContaining({
+        options: { maxResults: 3, searchType: "news", recency: "day" },
+        signal: controller.signal,
+        scope: expect.any(String),
+        activeScope: expect.any(Function),
+      })
+    )
   })
 
   it("preserves an explicit test search implementation", async () => {
@@ -106,20 +114,26 @@ describe("lib/search/standalone-answer binding", () => {
     expect(runCoreMock.mock.calls[0][0]).toEqual({ query: "hello", searchImpl })
   })
 
-  it("getConfig reads providerSettings + maxResults from the settings store", async () => {
+  it("getConfig reads providerSettings, maxResults, webToolsEnabled, fallback, and PII gate from the settings store", async () => {
     await runStandaloneSearchAnswer({ query: "hello" })
     const deps = capturedDeps()
-    expect(deps.getConfig()).toEqual({
+    expect(deps.getConfig()).toMatchObject({
       providerSettings: { exa: { providerId: "exa", enabled: true } },
+      webToolsEnabled: true,
       maxResults: 7,
     })
+    expect(typeof (deps as { assertNoLeakingPii?: unknown }).assertNoLeakingPii).toBe("function")
   })
 
   it("getConfig tolerates an unhydrated store", async () => {
     settingsRef.current = undefined
     await runStandaloneSearchAnswer({ query: "hello" })
     const deps = capturedDeps()
-    expect(deps.getConfig()).toEqual({ providerSettings: undefined, maxResults: undefined })
+    expect(deps.getConfig()).toMatchObject({
+      providerSettings: undefined,
+      webToolsEnabled: true,
+      maxResults: undefined,
+    })
   })
 
   it("resolveModel builds the model through the standalone transport seam", async () => {

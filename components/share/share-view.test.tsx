@@ -43,6 +43,7 @@ jest.mock("@/components/share/payload-view", () => ({
   }) => (
     <div
       data-testid="payload"
+      data-title={payload.title}
       data-can-import={String(canImport)}
       data-files={files ? `${files.code}:${files.readTicket}` : ""}
     >
@@ -81,6 +82,47 @@ beforeEach(() => {
 })
 
 describe("ShareView", () => {
+  it.each(["chat-text", "chat-json", "chat-md"] as const)(
+    "gives a public %s a reading surface after decryption",
+    async (kind) => {
+      mockLoadShare.mockResolvedValue({
+        status: "ready",
+        payload: { ...PAYLOAD, kind, title: "Signal log" },
+      })
+      render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+      const reader = await screen.findByRole("region", { name: "Signal log" })
+      expect(reader).toContainElement(await screen.findByTestId("payload"))
+      expect(reader).toHaveTextContent("End-to-end encrypted")
+      expect(screen.getByRole("heading", { name: "Signal log" })).toBeVisible()
+      expect(screen.getByTestId("payload")).not.toHaveAttribute("data-title")
+      expect(mockLoadShare).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("uses a localized fallback only for the public reader", async () => {
+    mockLoadShare.mockResolvedValue({ status: "ready", payload: PAYLOAD })
+    const { unmount } = render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+    expect(await screen.findByRole("heading", { name: "Shared conversation" })).toBeInTheDocument()
+    unmount()
+    mockLoadShare.mockResolvedValue({
+      status: "ready",
+      payload: { ...PAYLOAD, title: "Import preview" },
+    })
+    render(<ShareView source={appSource()} />)
+    expect(await screen.findByTestId("payload")).toHaveAttribute("data-title", "Import preview")
+    expect(screen.queryByRole("region")).toBeNull()
+  })
+
+  it("keeps embedded content outside the reading surface", async () => {
+    mockLoadShare.mockResolvedValue({
+      status: "ready",
+      payload: { ...PAYLOAD, kind: "chat-html", title: "Signal log" },
+    })
+    render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+    await screen.findByTestId("payload")
+    expect(screen.queryByRole("region", { name: "Signal log" })).toBeNull()
+  })
+
   it("renders the payload once loaded, from the source's endpoint", async () => {
     mockLoadShare.mockResolvedValue({ status: "ready", payload: PAYLOAD })
     const source = appSource()
@@ -328,6 +370,9 @@ describe("ShareView", () => {
       const { renderToStaticMarkup } = await import("react-dom/server")
       const html = renderToStaticMarkup(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
       expect(html).toContain(`href="${WEBSITE_URL}"`)
+      expect(html).toContain('src="/apple-icon.png"')
+      expect(html).toContain('role="status"')
+      expect(html).toContain('data-share-state="loading"')
       expect(html).not.toContain('href="/"')
     })
 
@@ -337,10 +382,17 @@ describe("ShareView", () => {
       mockDecrypt.mockResolvedValue({ status: "ready", payload: PAYLOAD })
       render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
       await waitFor(() => expect(screen.getByText("Passphrase required")).toBeInTheDocument())
+      expect(screen.getByTestId("share-view-root")).toHaveAttribute(
+        "data-share-state",
+        "passphrase"
+      )
+      expect(screen.getByLabelText("Passphrase")).toHaveFocus()
       fireEvent.change(screen.getByLabelText("Passphrase"), { target: { value: "hunter2" } })
       fireEvent.click(screen.getByText("Unlock"))
       await waitFor(() => expect(screen.getByTestId("payload")).toBeInTheDocument())
       expect(mockDecrypt).toHaveBeenCalledWith(envelope, "k", "hunter2", undefined)
+      expect(screen.getByTestId("share-view-root")).toHaveAttribute("data-share-state", "ready")
+      expect(screen.queryByRole("status")).toBeNull()
     })
   })
 
@@ -385,15 +437,22 @@ describe("non-consuming gates", () => {
     expect(mockOpen).toHaveBeenCalledTimes(1)
   })
 
-  it("opens a limited-view share only on explicit confirmation", async () => {
-    const request = { baseUrl: "https://x", code: "burn", key: "key" }
-    mockLoadShare.mockResolvedValue({ status: "confirm", request })
-    mockOpen.mockResolvedValue({ status: "ready", payload: PAYLOAD })
-    render(<ShareView source={appSource()} />)
-    await screen.findByRole("button", { name: "Open share" })
-    expect(mockOpen).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole("button", { name: "Open share" }))
-    await waitFor(() => expect(mockOpen).toHaveBeenCalledWith(request))
-    expect(mockOpen).toHaveBeenCalledTimes(1)
-  })
+  it.each([PUBLIC_SHARE_VIEW_SOURCE, appSource()])(
+    "opens a $mode limited-view share only on explicit confirmation",
+    async (source) => {
+      const request = { baseUrl: "https://x", code: "burn", key: "key" }
+      mockLoadShare.mockResolvedValue({ status: "confirm", request })
+      mockOpen.mockResolvedValue({ status: "ready", payload: PAYLOAD })
+      render(<ShareView source={source} />)
+      await screen.findByRole("button", { name: "Open share" })
+      expect(screen.getByTestId("share-view-root")).toHaveAttribute("data-share-state", "confirm")
+      expect(mockOpen).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole("button", { name: "Open share" }))
+      await waitFor(() => expect(mockOpen).toHaveBeenCalledWith(request))
+      expect(mockOpen).toHaveBeenCalledTimes(1)
+      await screen.findByTestId("payload")
+      expect(screen.getByTestId("share-view-root")).toHaveAttribute("data-share-state", "ready")
+      expect(screen.queryByRole("button", { name: "Open share" })).toBeNull()
+    }
+  )
 })

@@ -13,7 +13,7 @@
  * server closing, or the network dropping all end the session with a stated
  * reason. The note at the bottom says what the Host cannot govern.
  *
- * A web console binding (Phase 5) opens in the desktop app's console webview
+ * A web console binding opens in the desktop app's console webview
  * instead (`RemoteConsoleView`), and elsewhere, like an external app, from a
  * button that asks the Host where to go: neither has a session.
  */

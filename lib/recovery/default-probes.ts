@@ -24,6 +24,9 @@ export function createDefaultRecoveryProbeDeps(): RecoveryProbeDeps {
     listPluginManifests: async () => {
       const { getDb } = await import("@/lib/db/schema")
       const rows = await getDb().plugins.toArray()
+      // The validator includes the generated IDE schema. Use this snapshot,
+      // since the database checkpoint's earlier count can already be stale.
+      if (rows.length && !manifestValidator) await preloadManifestValidator()
       return rows.map((row) => ({ id: row.id, manifest: row.manifest, path: row.path }))
     },
 
@@ -37,11 +40,7 @@ export function createDefaultRecoveryProbeDeps(): RecoveryProbeDeps {
       )
     },
 
-    validateManifest: (manifest) => {
-      // Loaded eagerly-but-lazily by the caller below; kept synchronous here so
-      // the probe stays a pure predicate over already-read rows.
-      return manifestValidator?.(manifest) ?? { valid: true }
-    },
+    validateManifest: (manifest) => manifestValidator?.(manifest) ?? { valid: true },
 
     getPluginStartupHolds: async () => {
       const { getStartupStatus } = await import("@/lib/tauri/recovery")
@@ -83,27 +82,25 @@ export function createDefaultRecoveryProbeDeps(): RecoveryProbeDeps {
   }
 }
 
-/**
- * Synchronous slots the async preload below fills. The probe contract is
- * synchronous for these two because they are pure lookups over data the probe
- * already has; making them async would only hide that.
- */
+// The probe predicates stay synchronous once their inputs have been read.
 let manifestValidator: ((manifest: unknown) => { valid: boolean }) | undefined
 let connectorAdapterIds: readonly string[] = []
 
-/**
- * Load the two pure registries the probes need. Safe to call more than once.
- * A failure here leaves the defaults in place — permissive for the manifest
- * validator and empty for connector ids — because a probe that cannot load its
- * own reference data must not condemn a subsystem that is probably fine.
- */
-export async function preloadRecoveryProbeRegistries(): Promise<void> {
+async function preloadManifestValidator(): Promise<void> {
   try {
     const { validatePluginManifest } = await import("@/lib/plugin/core/validation")
     manifestValidator = (manifest) => validatePluginManifest(manifest)
   } catch {
+    // Missing probe data alone must not condemn a plugin. Retry on the next read.
     manifestValidator = undefined
   }
+}
+
+/** Explicit preload still prepares both lookups. Boot can wait for the plugin rows. */
+export async function preloadRecoveryProbeRegistries({
+  deferManifest = false,
+}: { deferManifest?: boolean } = {}): Promise<void> {
+  if (!deferManifest) await preloadManifestValidator()
   try {
     const { listConnectorMetadata } = await import("@/lib/connectors/adapter-metadata")
     connectorAdapterIds = listConnectorMetadata().map((meta) => meta.type)
@@ -120,6 +117,6 @@ export function resetRecoveryProbeRegistries(): void {
 
 /** The probe set the boot gate runs. */
 export async function createDefaultRecoveryProbes(): Promise<RecoveryProbeSet> {
-  await preloadRecoveryProbeRegistries()
+  await preloadRecoveryProbeRegistries({ deferManifest: true })
   return createRecoveryProbes(createDefaultRecoveryProbeDeps())
 }

@@ -1,3 +1,11 @@
+/**
+ * Settings import adapter for OpenCode configuration files.
+ *
+ * Normalizes OpenCode model and permission rulesets into Cognia
+ * {@link SettingsImportDraft} entries and marks untranslatable fields as
+ * unsupported with explanatory warnings.
+ */
+
 import type {
   PermissionVerdict,
   Ruleset,
@@ -35,6 +43,7 @@ function normalizeRuleset(value: unknown): Ruleset {
   return out
 }
 
+/** Convert parsed OpenCode settings into previewable Cognia import drafts. */
 export function settingsFromOpencode(
   current: SettingsSnapshot,
   input: unknown

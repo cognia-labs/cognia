@@ -1,4 +1,4 @@
-// Settings → Provider Profile Store dual-write (ADR-0090 Phase 1).
+// Settings → Provider Profile Store dual-write (ADR-0090).
 //
 // After every settings save that touches provider configuration, re-derive
 // the profile documents and write them ONLY when the derivation changed

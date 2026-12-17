@@ -2,14 +2,14 @@
 
 import { Suspense } from "react"
 import dynamic from "next/dynamic"
-import { ThemeProvider } from "next-themes"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { LocaleGate, FullLocaleGate } from "@/components/providers/locale-gate"
-import { FullMessagesGate } from "@/components/providers/full-messages-gate"
-import { LightweightLocaleGate } from "@/components/providers/lightweight-locale-gate"
+import { LightweightProviders } from "@/components/providers/lightweight-providers"
 import { SettingsHydrator } from "@/components/providers/settings-hydrator"
 import { SettingsSyncProvider } from "@/components/providers/settings-sync-provider"
+import { MobileSystemChromeSync } from "@/components/providers/mobile-system-chrome-sync"
+import { AutoModeInitializer } from "@/components/providers/initializers/auto-mode-initializer"
 import { TauriProvider } from "@/components/providers/tauri-provider"
 import { LoggerProvider } from "@/components/providers/logger-provider"
 import { RecoveryBootGate } from "@/components/providers/recovery-boot-gate"
@@ -92,7 +92,14 @@ import { AgentChatRuntimeProvider } from "@/hooks/chat/use-agent-chat"
 import { dexieAdapter } from "@/lib/data-hooks/dexie-adapter"
 import { ExposeTestGlobals } from "@/lib/dev/expose-test-globals"
 import { ModuleEffectsHost } from "@/components/providers/initializers/module-effects-host"
-import { LightweightRouteShell } from "@/components/runtime/lightweight-route-shell"
+import {
+  LightweightRouteShell,
+  RuntimeThemeProvider,
+} from "@/components/runtime/lightweight-route-shell"
+import {
+  GlobalErrorCaptureInitializer,
+  RuntimeInitializerBoundary,
+} from "@/components/runtime/runtime-initializer-boundary"
 
 // Defer heavy post-boot background hosts and idle-null modals out of the root
 // layout chunk so initial shell paint and secondary Tauri overlays stay lean.
@@ -183,7 +190,7 @@ const SkillRecorderRoot = dynamic(
 
 import { installVectorRuntimeAdapters } from "@/lib/vector/runtime-adapters"
 
-// Vector capabilities are registered when this module loads: every route's
+// Vector capabilities are registered when this module loads: the application
 // layout imports it, so it runs on web, Tauri and Capacitor before any
 // provider, initializer or page can reach the vector store. Not in
 // `instrumentation-client.ts`: the adapters lazily import the chat and plugin
@@ -220,37 +227,13 @@ export function AppRuntime({
   pendingDialogs: React.ReactNode
 }) {
   return (
-    <ThemeProvider
-      attribute="class"
-      defaultTheme="system"
-      enableSystem
-      disableTransitionOnChange
-      scriptProps={{ suppressHydrationWarning: true }}
-    >
-      {/* Lightweight routes (the secondary Tauri windows) render only a
-          mirrored locale, the settings store, the outer theme, and tooltip
-          providers. This keeps transparent overlay windows paint-through and
-          bypasses account gating, plugin boot, schedulers, companion bridges
-          and the desktop/mobile chrome. `SettingsHydrator` is the ONLY caller
-          of `useSettingsStore.load()`, and the pet overlay / popup routes read
-          `settings` directly. Without it they render defaults forever and
-          every `save()` runs against a store that never loaded. Route-keyed
-          so static-export HTML and hydration agree. See
-          lightweight-route-shell.tsx. Public documents (the share viewer,
-          /status, the OAuth returns) are not here at all: they live in the
-          `app/(public)` route group, which never loads this runtime. */}
+    <RuntimeThemeProvider>
+      {/* The window layout mounts these providers directly. Keep the path
+          switch for prototypes, E2E fixtures and native 404 fallbacks. */}
       <LightweightRouteShell
-        lightweightShell={
-          <LightweightLocaleGate>
-            <SettingsHydrator />
-            <SettingsSyncProvider>
-              <FullMessagesGate fallback={null}>
-                <TooltipProvider>{children}</TooltipProvider>
-              </FullMessagesGate>
-            </SettingsSyncProvider>
-          </LightweightLocaleGate>
-        }
+        lightweightShell={<LightweightProviders>{children}</LightweightProviders>}
       >
+        <GlobalErrorCaptureInitializer />
         <AccountStoreInitializer />
         <LocaleGate>
           {/* Reveals the hidden Tauri main window on first paint and starts
@@ -295,6 +278,24 @@ export function AppRuntime({
                        * synchronously on web/mobile, where there is no safe
                        * mode to enter. */}
                       <RecoveryBootGate>
+                        {/* Appearance and system chrome appliers sit ABOVE
+                         * CloudSignInGate and OnboardingGate so the login and
+                         * first-run screens render with the user's live
+                         * auto-mode phase, color/custom/plugin theme, style
+                         * pack, and native mobile status/nav bars instead of
+                         * falling back to an unstyled default theme. */}
+                        <AutoModeInitializer />
+                        <StylePackApplier />
+                        <TypographyApplier />
+                        <DensityApplier />
+                        <RadiusApplier />
+                        <MotionApplier />
+                        <CursorApplier />
+                        <BackgroundApplier />
+                        <ComponentStyleApplier />
+                        <CustomThemeApplier />
+                        <PluginThemeApplier />
+                        <MobileSystemChromeSync />
                         {/* Cloud identity (ADR-0149). BELOW recovery, so a
                          * broken app is repaired before anyone is asked to
                          * sign in, and ABOVE onboarding, because on a shared
@@ -313,85 +314,104 @@ export function AppRuntime({
                            * always on `/onboarding` itself so the Settings
                            * "run setup again" entry point works. */}
                           <OnboardingGate>
-                            {/* Boots the plugin platform (manager + built-in plugin
-                             * discovery + onStartup activation). Must run before any
-                             * surface that reads plugin registries or calls
-                             * getPluginManager(). */}
-                            <PluginRuntimeInitializer />
-                            {/* Cogsets (ADR-0209): after the runtime, which it
-                             * waits for; reconciles through the plugin manager. */}
-                            <PluginCogsetInitializer />
-                            <DeveloperModeInitializer />
-                            {/* Behavior telemetry's app-session floor: one
-                             * `app.launched` per session plus a screen view per
-                             * route. Gated by the same opt-in as every other
-                             * `trackEvent` call site (ADR-0074). */}
-                            <TelemetrySessionInitializer />
-                            <ChatMiddlewareFlagInitializer />
-                            <ApprovalJournalInitializer />
-                            <SubscriptionInitializer />
-                            {/* Desktop-only boot initializers (Tauri). Consolidated +
-                             * runtime-gated + dynamically imported so the browser dev
-                             * server never compiles their subsystem graphs; the Tauri
-                             * build loads them at runtime. See the component for the
-                             * full rationale. The Capacitor build resolves the
-                             * `.mobile` variant, which renders nothing at all. */}
-                            <PlatformDesktopInitializers />
-                            <AuditRetentionInitializer />
-                            <StorageRetentionInitializer />
-                            {/* Module runtimes of the main boot cluster: every
-                             * module manifest's desktop (or, on Capacitor,
-                             * mobile) adapter that waits for no deferred
-                             * group, such as eval's online drain
-                             * (ADR-0250 §14). */}
-                            <ModuleRuntimeHost />
-                            <StoragePersistenceInitializer />
-                            {/* Badges the installed PWA icon with the unread
-                              chat count. Needs the post-unlock Dexie, so it
-                              lives in this cluster — not with its sibling
-                              PwaLifecycleInitializer above the gate. */}
-                            <PwaBadgeInitializer />
-                            <ProjectStoreInitializer />
-                            {/* Customized built-in prompts (ADR-0236): keeps the
-                              override snapshot loaded for keystroke-path
-                              consumers that resolve synchronously. */}
-                            <PromptOverridesInitializer />
-                            <IssueTrackerInitializer />
-                            {/* Handler for the Approve / Discard buttons on a
-                             * plan-awaiting-approval notification (ADR-0045). */}
-                            <PlanNotificationInitializer />
-                            {/* Armed sessions ping their bound IM conversation
-                              on settle — armed by the context-bar bell on
-                              the welcome composer. */}
-                            <ImNotifyInitializer />
-                            {/* Capability-scoped dynamic boundaries keep optional
-                             * subsystem graphs out of the main profile's initial
-                             * compile. Production/eager requests every group;
-                             * ordering constraints stay within each group. */}
-                            <Suspense fallback={null}>
-                              <BootCapabilityRouteActivator />
-                            </Suspense>
-                            <BootProfileStartupProbe />
-                            <DeferredBootInitializers />
-                            <ContextKeysInitializer />
-                            {/* Drops the right rail's conversation-shaped leftovers
-                             * (reveal intents, workspace target, artifact-list
-                             * filters) whenever the focused conversation changes. */}
-                            <SessionFocusInitializer />
-                            {/* The chat dock's page tabs: a conversation's pages
-                             * follow it into the background and back (ADR-0214). */}
-                            <DockPagesLifecycleInitializer />
-                            <BrowserCompanionAgentInitializer />
-                            {/* Single keydown listener for all rebindable in-app
-                             * (renderer-scope) shortcuts. Reads the context-key
-                             * store, so it mounts after ContextKeysInitializer. */}
-                            <AppShortcutDispatcher />
-                            <WindowTitleInitializer />
-                            <BackupSchedulerProvider>{null}</BackupSchedulerProvider>
-                            <WebDavStartupPromptProvider>{null}</WebDavStartupPromptProvider>
-                            <CompanionEventBridgeProvider>{null}</CompanionEventBridgeProvider>
-                            <CanvasBridgeProvider>{null}</CanvasBridgeProvider>
-                            {companionBoot}
+                            <RuntimeInitializerBoundary name="plugin-runtime">
+                              <PluginRuntimeInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plugin-cogset">
+                              <PluginCogsetInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="developer-mode">
+                              <DeveloperModeInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="telemetry-session">
+                              <TelemetrySessionInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="chat-middleware-flag">
+                              <ChatMiddlewareFlagInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="approval-journal">
+                              <ApprovalJournalInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="subscription">
+                              <SubscriptionInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="platform-desktop-initializers">
+                              <PlatformDesktopInitializers />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="audit-retention">
+                              <AuditRetentionInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="storage-retention">
+                              <StorageRetentionInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="module-runtime-host">
+                              <ModuleRuntimeHost />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="storage-persistence">
+                              <StoragePersistenceInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="pwa-badge">
+                              <PwaBadgeInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="project-store">
+                              <ProjectStoreInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="prompt-overrides">
+                              <PromptOverridesInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="issue-tracker">
+                              <IssueTrackerInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plan-notification">
+                              <PlanNotificationInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="im-notify">
+                              <ImNotifyInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="boot-capability-route-activator">
+                              <Suspense fallback={null}>
+                                <BootCapabilityRouteActivator />
+                              </Suspense>
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="boot-profile-startup-probe">
+                              <BootProfileStartupProbe />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="deferred-boot">
+                              <DeferredBootInitializers />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="context-keys">
+                              <ContextKeysInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="session-focus">
+                              <SessionFocusInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="dock-pages-lifecycle">
+                              <DockPagesLifecycleInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="browser-companion-agent">
+                              <BrowserCompanionAgentInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="app-shortcut-dispatcher">
+                              <AppShortcutDispatcher />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="window-title">
+                              <WindowTitleInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="backup-scheduler">
+                              <BackupSchedulerProvider>{null}</BackupSchedulerProvider>
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="webdav-startup-prompt">
+                              <WebDavStartupPromptProvider>{null}</WebDavStartupPromptProvider>
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="companion-event-bridge">
+                              <CompanionEventBridgeProvider>{null}</CompanionEventBridgeProvider>
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="canvas-bridge">
+                              <CanvasBridgeProvider>{null}</CanvasBridgeProvider>
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="companion-boot">
+                              {companionBoot}
+                            </RuntimeInitializerBoundary>
                             <AllowedRootsSyncProvider>
                               <A2UIDispatchProvider>
                                 {/* Global, single-instance built-in A2UI action handling
@@ -400,40 +420,6 @@ export function AppRuntime({
                                 <A2UIBuiltInActionsProvider />
                                 <PluginToolDispatchProvider>
                                   <DataAdapterProvider adapter={dexieAdapter}>
-                                    {/* Appearance v47 — Typography / density / radius
-                              / motion run before color appliers so the
-                              colorblind & high-contrast transforms in
-                              CustomThemeApplier see stable base values. */}
-                                    {/* ADR-0148 — the style pack writes the
-                              shape attributes (border tone, elevation
-                              ceiling, micro-labels, pill radius). It runs
-                              first because Density/Radius each read the
-                              pack as their base value; it deliberately
-                              does NOT write --radius or data-density
-                              itself, so no two appliers race for the same
-                              property. */}
-                                    <StylePackApplier />
-                                    <TypographyApplier />
-                                    <DensityApplier />
-                                    <RadiusApplier />
-                                    <MotionApplier />
-                                    {/* Pointer art. After MotionApplier so
-                              the reduce-motion class is already settled
-                              when the effect layer reads it, and before
-                              the color appliers because the "follow the
-                              accent" mode resolves the palette from the
-                              store rather than from the DOM. */}
-                                    <CursorApplier />
-                                    {/* Keeps body[data-bg-*] + the cognia user-css */}
-                                    {/* style tag in sync with the appearance store. */}
-                                    <BackgroundApplier />
-                                    <ComponentStyleApplier />
-                                    <CustomThemeApplier />
-                                    {/* Applies a directly-activated plugin theme as a
-                              <style data-plugin-theme> block. Mutually
-                              exclusive with CustomThemeApplier's inline
-                              vars (see plugin-theme-applier.tsx). */}
-                                    <PluginThemeApplier />
                                     <SubscriptionUsageProvider>
                                       <McpLogProvider>
                                         <SidecarSpanProvider>
@@ -463,129 +449,88 @@ export function AppRuntime({
                                 </PluginToolDispatchProvider>
                               </A2UIDispatchProvider>
                             </AllowedRootsSyncProvider>
-                            {/* Renders any modal a plugin opens via ctx.modal.openModal(). */}
-                            {/* See ADR-0026 §3 §A. */}
-                            <PluginModalRoot />
-                            {/* Per-call consent overlay for tier-"confirm" plugin permissions. */}
-                            {/* Listens for `plugin:consent-request` CustomEvents from the broker. */}
-                            <PluginConsentOverlay />
-                            {/* The prompt for `ctx.permissions.requestPermission()`.
-                             * The queue behind it always worked; nothing ever
-                             * subscribed to it, so the plugin's promise could
-                             * not settle and the call hung for the session. A
-                             * plugin can ask from any page, so this belongs at
-                             * the root rather than on /plugins. */}
-                            <PluginPermissionRequestHost />
-                            {/* A plugin data migration whose snapshot will not
-                             * fit waits for the user here: migrate without
-                             * one, or cancel the upgrade (ADR-0258). Upgrades
-                             * and activations migrate from any page. */}
-                            <PluginDataSnapshotSpaceHost />
-                            {/* Right after a Python plugin is installed, or
-                             * its enable failed for want of dependencies, the
-                             * consent to prepare its environment (ADR-0258).
-                             * Installs and enables run from any page. */}
-                            <PythonPreparePromptHost />
-                            <PluginConnectionPromptHost />
-                            {/* "Notify only" auto-update dispatched an event
-                             * nothing listened for, so the cadence the Policy
-                             * tab presents as the default told the user
-                             * nothing. */}
-                            <PluginUpdateToaster />
-                            {/* Toast surface for plugin enable failures fired by
-                             * `manager.enablePlugin` rollback path. Translates +
-                             * renders so `lib/plugin/core/manager.ts` can stay
-                             * decoupled from next-intl. */}
-                            <PluginEnableFailureToaster />
-                            {/* Generic toast surface for `plugin:error` CustomEvents
-                             * dispatched by the rest of the plugin pipeline (install,
-                             * config, WASM preload, hot-reload, etc.) via
-                             * `lib/plugin/error-bus.ts`. Coexists with the narrower
-                             * enable-failure toaster above. */}
-                            <PluginErrorToaster />
-                            {/* Sink for diagnostics raised outside React (storage,
-                             * Tauri transport, health probes). Resolves the code to
-                             * localized text and files it through the notification
-                             * center. Additive — it does not intercept the paths
-                             * that already surface their own errors. */}
-                            <DiagnosticNotifier />
-                            {pendingDialogs}
-                            {/* ADR-0239 phase 2b — what an agent is about to
-                             * send that the person at this computer decides
-                             * (a browser submission to an unlisted site).
-                             * Mounted at the root so a question raised during
-                             * any chat is seen wherever the person is. */}
-                            <OutboundAskDialog />
-                            {/* ADR-0215 phase 2 — the account sync poller,
-                             * the "new device wants to sync" notification action
-                             * and the approval dialog. Renders null unless the
-                             * build has account sync. */}
-                            <AccountSyncHost />
-                            {/* ⌘K (and anything else out of a composer's tree)
-                            staging a reference onto the FOCUSED composer.
-                            Renders nothing. */}
-                            <ComposerReferenceHost />
-                            {/* ADR-0153 — a paired device asking for an admin
-                             * lease is refused until a human answers here.
-                             * Mounted for every shell, not behind
-                             * DesktopOnlyInitializers: a headless host has no
-                             * screen, so another paired device is the only
-                             * interactive approver it has. Renders null unless
-                             * the host says this device may answer. */}
-                            <HostConsentPrompt />
-                            {/* A paired device asking to open this desktop's
-                             * Pro IDE workbench, which runs with full
-                             * terminals. Desktop-only (renders null
-                             * elsewhere): the owner answers at this machine. */}
-                            <CodeServerRelayGrantPrompt />
-                            <ThreadHandoffInboundPromptProvider />
-                            {/* Global live progress for workflow runs started outside
-                             * the editor (library Run button, /workflow chat command,
-                             * IM/API). Editor/run-list runs keep their own inline
-                             * toasts. */}
-                            <WorkflowRunToaster />
-                            {/* Thread D4 — bounces sidecar/external-agent orchestration
-                             *  calls (agent_dispatch / team_run / plugin_tool_invoke)
-                             *  to the renderer entry points. No-op in web. */}
-                            <OrchestrationDispatchProvider />
-                            <RendererPerfInitializer />
-                            {/* Dev-only perf HUD. In production it returns null
-                             * unless `localStorage.cogniaPerfHud === "1"`, and it
-                             * never mounts on a touch-only device, where its
-                             * bottom-right box would cover the tab bar. */}
-                            <PerfHudMount />
-                            {/* Feature modules' `effects` (ADR-0250 §14), the pet's
-                             * controller and speech's "now playing" bar among them:
-                             * each gates itself (the pet on its setting and the
-                             * window role, the bar on something playing). */}
-                            <ModuleEffectsHost />
-                            {/* Pointer particle/trail overlay — renders null unless
-                             * an effect is selected, and stands down under reduced
-                             * motion or on a coarse (touch) pointer. */}
-                            <CursorEffectLayer />
-                            {/* Content-capture confirm bubble + clipboard watcher —
-                             * self-gates on the capture setting (disabled by default). */}
-                            <CaptureMount />
-                            {/* ADR-0106 — mounted at the root, not in the Skills panel:
-                        the command palette, the `skills.record` shortcut and
-                        `/record-skill` all fire on any route. Renders null
-                        unless a recording flow is open. */}
-                            <SkillRecorderRoot />
-                            {/* Persistent notice when `settings.load()` fell back to
-                             * DEFAULTS. Self-hides unless the store's `loadFailed`
-                             * flag is set, so it costs one selector in the normal
-                             * case. Above <Toaster /> so a transient toast never
-                             * paints over a condition that lasts the whole session. */}
-                            <SettingsLoadFailedBanner />
+                            <RuntimeInitializerBoundary name="plugin-modal-root">
+                              <PluginModalRoot />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plugin-consent-overlay">
+                              <PluginConsentOverlay />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plugin-permission-request-host">
+                              <PluginPermissionRequestHost />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plugin-data-snapshot-space-host">
+                              <PluginDataSnapshotSpaceHost />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="python-prepare-prompt-host">
+                              <PythonPreparePromptHost />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plugin-connection-prompt-host">
+                              <PluginConnectionPromptHost />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plugin-update-toaster">
+                              <PluginUpdateToaster />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plugin-enable-failure-toaster">
+                              <PluginEnableFailureToaster />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="plugin-error-toaster">
+                              <PluginErrorToaster />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="diagnostic-notifier">
+                              <DiagnosticNotifier />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="pending-dialogs">
+                              {pendingDialogs}
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="outbound-ask-dialog">
+                              <OutboundAskDialog />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="account-sync-host">
+                              <AccountSyncHost />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="composer-reference-host">
+                              <ComposerReferenceHost />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="host-consent-prompt">
+                              <HostConsentPrompt />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="code-server-relay-grant-prompt">
+                              <CodeServerRelayGrantPrompt />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="thread-handoff-inbound-prompt">
+                              <ThreadHandoffInboundPromptProvider />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="workflow-run-toaster">
+                              <WorkflowRunToaster />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="orchestration-dispatch">
+                              <OrchestrationDispatchProvider />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="renderer-perf">
+                              <RendererPerfInitializer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="perf-hud">
+                              <PerfHudMount />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="module-effects-host">
+                              <ModuleEffectsHost />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="cursor-effect-layer">
+                              <CursorEffectLayer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="capture-mount">
+                              <CaptureMount />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="skill-recorder-root">
+                              <SkillRecorderRoot />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="settings-load-failed-banner">
+                              <SettingsLoadFailedBanner />
+                            </RuntimeInitializerBoundary>
                             <Toaster />
-                            {/* Capacitor-only boot surfaces (splash). Consolidated +
-                             * runtime-gated + dynamically imported; the browser/Tauri
-                             * dev server never compiles them, the mobile build loads
-                             * them at runtime. Mounted here rather than beside the
-                             * desktop initializers above: this position is the one
-                             * the splash has always had, and it is a sibling of the
-                             * surfaces it covers. */}
-                            <MobileOnlyInitializers />
+                            <RuntimeInitializerBoundary name="mobile-only-initializers">
+                              <MobileOnlyInitializers />
+                            </RuntimeInitializerBoundary>
                           </OnboardingGate>
                         </CloudSignInGate>
                       </RecoveryBootGate>
@@ -597,6 +542,6 @@ export function AppRuntime({
           </AccountGate>
         </LocaleGate>
       </LightweightRouteShell>
-    </ThemeProvider>
+    </RuntimeThemeProvider>
   )
 }

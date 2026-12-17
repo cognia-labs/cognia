@@ -1,3 +1,11 @@
+/**
+ * Applies selected external settings import drafts to Cognia's settings store.
+ *
+ * Re-validates safety constraints at the write boundary, respects the chosen
+ * merge strategy, patches shared Claude hook settings event-by-event, and
+ * persists the resulting application settings patch.
+ */
+
 import type { AppSettings } from "@cognia/agent-config-types"
 import {
   hookEventPatches,
@@ -13,6 +21,7 @@ import {
   type SettingsSnapshot,
 } from "./types"
 
+/** Injectable settings store and Claude settings patch dependencies for {@link applySettingsImport}. */
 export interface ApplySettingsImportDeps {
   currentSettings: () => SettingsSnapshot
   save: (patch: Partial<Omit<AppSettings, "id">>) => Promise<void>
@@ -23,6 +32,7 @@ export interface ApplySettingsImportDeps {
   }) => Promise<unknown>
 }
 
+/** Summary counts and accumulated warnings produced by {@link applySettingsImport}. */
 export interface ApplySettingsImportResult {
   applied: number
   skipped: number
@@ -42,6 +52,7 @@ async function defaultDeps(): Promise<ApplySettingsImportDeps> {
   }
 }
 
+/** Apply the selected settings import drafts according to `strategy` and return a summary. */
 export async function applySettingsImport(
   drafts: SettingsImportDraft[],
   selectedIds: readonly string[],

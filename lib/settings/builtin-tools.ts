@@ -36,7 +36,7 @@ export interface BuiltinToolMeta {
   alwaysLoad: boolean
   /**
    * Eligible to be exposed through the Code presentation's typed SDK
-   * (ADR-0117, Phase 4).
+   * (ADR-0117).
    *
    * This is a **first-party allowlist**, deliberately declared per tool rather
    * than derived from `requiresApproval`. The two mean different things:

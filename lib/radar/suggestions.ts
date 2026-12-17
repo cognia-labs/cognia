@@ -26,7 +26,7 @@ export interface PendingRadarSuggestionItem {
 
 /**
  * List undecided (`pending`) Radar action suggestions across recent reports,
- * newest report first, for unified personal-responsibility surfaces (F10).
+ * newest report first, for unified personal-responsibility surfaces.
  */
 export async function listPendingRadarSuggestions(
   limit = 25

@@ -1,26 +1,17 @@
 "use client"
 
+import { ThemeProvider } from "next-themes"
 import { usePathname } from "next/navigation"
+import { WINDOW_ROUTE_PREFIXES } from "@/lib/platform/window-routes"
 
 /**
  * Application routes that must not boot the authenticated application runtime.
  *
- * They run in small secondary Tauri windows: they need locale/theme providers
- * and the settings store, but must bypass account gating, plugin boot,
- * schedulers, companion bridges, and desktop/mobile chrome. Public documents
- * (the share viewer, `/status`, the OAuth returns) are a route group of their
- * own (`app/(public)`) and never reach this runtime.
+ * Secondary windows mount their own providers under app/(window). Also
+ * recognize their URLs when the native 404 fallback loads the app frame.
  */
 const LIGHTWEIGHT_ROUTE_PREFIXES = [
-  "/pet-overlay",
-  "/pet-popup",
-  "/island",
-  "/selection-toolbar",
-  "/tray-panel",
-  // The skill recorder's always-on-top strip (`src-tauri/src/recorder_window`).
-  // It drives the recorder over IPC and reads no account data, and as a gated
-  // route it painted its own lock screen into a 420x56 window.
-  "/recorder-controller",
+  ...WINDOW_ROUTE_PREFIXES,
   // Throwaway UI prototypes must boot without the account/runtime stack.
   "/prototype",
 ] as const
@@ -53,6 +44,21 @@ function matchesPrefix(pathname: string, prefix: string): boolean {
 export function isLightweightRoute(pathname: string | null | undefined): boolean {
   if (!pathname) return false
   return lightweightRoutePrefixes().some((prefix) => matchesPrefix(pathname, prefix))
+}
+
+/** Keep the same theme script on the main and secondary window entries. */
+export function RuntimeThemeProvider({ children }: { children: React.ReactNode }) {
+  return (
+    <ThemeProvider
+      attribute="class"
+      defaultTheme="system"
+      enableSystem
+      disableTransitionOnChange
+      scriptProps={{ suppressHydrationWarning: true }}
+    >
+      {children}
+    </ThemeProvider>
+  )
 }
 
 export function LightweightRouteShell({

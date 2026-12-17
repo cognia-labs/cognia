@@ -17,7 +17,18 @@ describe("isLightweightRoute", () => {
     expect(isLightweightRoute("/pet-popup")).toBe(true)
     expect(isLightweightRoute("/island")).toBe(true)
     expect(isLightweightRoute("/selection-toolbar")).toBe(true)
+    expect(isLightweightRoute("/selection-toolbar/region-picker.html")).toBe(true)
   })
+
+  it.each(["/usage-dock", "/chat-copilot", "/prototype"])(
+    "keeps %s lightweight in development and static exports",
+    (route) => {
+      expect(isLightweightRoute(route)).toBe(true)
+      expect(isLightweightRoute(`${route}.html`)).toBe(true)
+      expect(isLightweightRoute(`${route}/`)).toBe(true)
+      expect(isLightweightRoute(`${route}-settings`)).toBe(false)
+    }
+  )
 
   // They are public documents now, a route group of their own
   // (`app/(public)`) that never mounts this runtime.

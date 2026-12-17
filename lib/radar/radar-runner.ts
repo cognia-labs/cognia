@@ -22,7 +22,7 @@ import {
 import { DEFAULT_RADAR_SETTINGS, RADAR_MIN_ITEMS, type RadarReport } from "@/types/radar"
 
 const DAY_MS = 86_400_000
-/** Short duplicate-fire guard for cron-scheduled briefings (F26). */
+/** Short duplicate-fire guard for cron-scheduled briefings. */
 const SCHEDULED_DEDUPE_WINDOW_MS = 5 * 60 * 1_000
 
 /** Thrown when no renderer-side LLM key resolves for the radar. */
@@ -39,7 +39,7 @@ export interface RunRadarOptions {
   /**
    * True when triggered by the cron scheduler (`daily` / `weekly` / `custom`).
    * Scheduled fires honor their own cron cadence rather than `intervalDays` so
-   * daily briefings are not silently skipped under default `intervalDays: 3` (F26).
+   * daily briefings are not silently skipped under default `intervalDays: 3`.
    */
   scheduled?: boolean
   /**

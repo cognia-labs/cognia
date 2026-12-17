@@ -2,6 +2,16 @@
  * @jest-environment jsdom
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type React from "react"
+
+jest.mock("@/components/ui/native-select", () => ({
+  NativeSelect: ({ children, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) => (
+    <select {...props}>{children}</select>
+  ),
+  NativeSelectOption: ({ children, ...props }: React.OptionHTMLAttributes<HTMLOptionElement>) => (
+    <option {...props}>{children}</option>
+  ),
+}))
 
 import { StandaloneSearchError } from "@/lib/search/standalone-answer"
 
@@ -88,16 +98,26 @@ describe("StandaloneSearchPanel", () => {
     expect(screen.getByTestId("standalone-search-input")).toHaveFocus()
   })
 
-  it("renders an error with a configure link for key-setup failures", async () => {
+  it("routes model-key setup errors to /me/providers and search-key errors to /me/web-search", async () => {
     const runImpl = jest
       .fn()
       .mockRejectedValue(new StandaloneSearchError("no-model-provider", "missing key"))
-    renderPanel(runImpl)
+    const { unmount } = renderPanel(runImpl)
     fireEvent.change(screen.getByTestId("standalone-search-input"), { target: { value: "hi" } })
     fireEvent.click(screen.getByTestId("standalone-search-run"))
 
     await waitFor(() => expect(screen.getByTestId("standalone-search-error")).toBeInTheDocument())
     expect(screen.getByText("missing key")).toBeInTheDocument()
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/me/providers")
+
+    unmount()
+    const runSearchErr = jest
+      .fn()
+      .mockRejectedValue(new StandaloneSearchError("no-search-provider", "no search key"))
+    renderPanel(runSearchErr)
+    fireEvent.change(screen.getByTestId("standalone-search-input"), { target: { value: "hi" } })
+    fireEvent.click(screen.getByTestId("standalone-search-run"))
+    await waitFor(() => expect(screen.getByTestId("standalone-search-error")).toBeInTheDocument())
     expect(screen.getByRole("link")).toHaveAttribute("href", "/me/web-search")
   })
 
@@ -154,5 +174,76 @@ describe("StandaloneSearchPanel", () => {
     fireEvent.click(screen.getByTestId("standalone-search-run"))
     await waitFor(() => expect(screen.getByTestId("standalone-search-result")).toBeInTheDocument())
     expect(screen.queryByTestId("standalone-search-sources")).not.toBeInTheDocument()
+  })
+
+  it("forwards vertical/recency filters and renders clickable [n] citations, metadata, snippets, and credibility badges", async () => {
+    const runImpl = jest.fn().mockResolvedValue({
+      query: "rust news",
+      answer: "Rust 1.90 shipped today [1].",
+      provider: "tavily",
+      responseTime: 142,
+      degradedControls: ["country"],
+      sourceCredibility: ["high"],
+      sources: [
+        {
+          title: "Rust Blog",
+          url: "https://blog.rust-lang.org/1.90",
+          content: "Release notes snippet",
+          publishedDate: "2026-06-01",
+          score: 1,
+        },
+      ],
+    })
+    renderPanel(runImpl)
+    fireEvent.change(screen.getByTestId("standalone-search-input"), {
+      target: { value: "rust news" },
+    })
+    fireEvent.change(screen.getByTestId("standalone-search-type"), { target: { value: "news" } })
+    fireEvent.change(screen.getByTestId("standalone-search-recency"), { target: { value: "week" } })
+    fireEvent.click(screen.getByTestId("standalone-search-run"))
+
+    await waitFor(() => expect(screen.getByTestId("standalone-search-result")).toBeInTheDocument())
+    expect(runImpl).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "rust news", searchType: "news", recency: "week" })
+    )
+    expect(screen.getByTestId("standalone-citation-1")).toHaveAttribute(
+      "href",
+      "https://blog.rust-lang.org/1.90"
+    )
+    expect(screen.getByTestId("standalone-search-meta")).toHaveTextContent("142ms")
+    expect(screen.getByTestId("standalone-search-degraded")).toHaveTextContent("country")
+    expect(screen.getByTestId("standalone-source-credibility-0")).toBeInTheDocument()
+    expect(screen.getByText("Release notes snippet")).toBeInTheDocument()
+  })
+
+  it("refuses unsafe javascript:/data: URLs in citations and sources, handles adjacent/out-of-range markers, and surfaces answerCleared", async () => {
+    const runImpl = jest.fn().mockResolvedValue({
+      query: "security",
+      answer: "Claims [1][2] and bogus [0][99].",
+      provider: "tavily",
+      answerCleared: "policy-filtered",
+      sources: [
+        { title: "Safe", url: "https://safe.example/doc", content: "", score: 1 },
+        { title: "XSS", url: "javascript:alert(1)", content: "", score: 0.9 },
+      ],
+    })
+    renderPanel(runImpl)
+    fireEvent.change(screen.getByTestId("standalone-search-input"), {
+      target: { value: "security" },
+    })
+    fireEvent.click(screen.getByTestId("standalone-search-run"))
+
+    await waitFor(() => expect(screen.getByTestId("standalone-search-result")).toBeInTheDocument())
+    expect(screen.getByTestId("standalone-citation-1")).toHaveAttribute(
+      "href",
+      "https://safe.example/doc"
+    )
+    // Unsafe URL and out-of-range markers must NOT render as clickable links.
+    expect(screen.queryByTestId("standalone-citation-2")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("standalone-citation-0")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("standalone-citation-99")).not.toBeInTheDocument()
+    for (const anchor of screen.getAllByRole("link")) {
+      expect(anchor.getAttribute("href")).not.toMatch(/^javascript:/i)
+    }
   })
 })

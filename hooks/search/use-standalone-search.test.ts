@@ -134,4 +134,65 @@ describe("useStandaloneSearch", () => {
     expect(result.current.status).toBe("idle")
     expect(result.current.errorCode).toBeUndefined()
   })
+
+  it("forwards non-default searchType and recency filters to runImpl", async () => {
+    const runImpl = jest.fn().mockResolvedValue({ query: "q", sources: [], provider: "tavily" })
+    const { result } = renderHook(() => useStandaloneSearch({ runImpl: runImpl as never }))
+    act(() => {
+      result.current.setQuery("ai news")
+      result.current.setSearchType("news")
+      result.current.setRecency("week")
+    })
+    await act(async () => {
+      await result.current.run()
+    })
+    expect(runImpl).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "ai news", searchType: "news", recency: "week" })
+    )
+  })
+
+  it("does not let a superseded aborted run clobber a newer active run and aborts on unmount", async () => {
+    let rejectFirst: (e: unknown) => void = () => {}
+    let resolveSecond: (v: unknown) => void = () => {}
+    const signals: AbortSignal[] = []
+    const runImpl = jest
+      .fn()
+      .mockImplementationOnce(
+        (params: { signal: AbortSignal }) =>
+          new Promise((_res, rej) => {
+            signals.push(params.signal)
+            rejectFirst = rej
+          })
+      )
+      .mockImplementationOnce(
+        (params: { signal: AbortSignal }) =>
+          new Promise((res) => {
+            signals.push(params.signal)
+            resolveSecond = res
+          })
+      )
+    const { result, unmount } = renderHook(() => useStandaloneSearch({ runImpl: runImpl as never }))
+    act(() => result.current.setQuery("first"))
+    let p1!: Promise<void>
+    act(() => {
+      p1 = result.current.run()
+    })
+    act(() => result.current.setQuery("second"))
+    let p2!: Promise<void>
+    act(() => {
+      p2 = result.current.run()
+    })
+    // First run rejects after being aborted by second run — second run MUST stay "loading".
+    await act(async () => {
+      rejectFirst(new DOMException("Aborted", "AbortError"))
+      await p1
+    })
+    expect(result.current.status).toBe("loading")
+
+    // Unmounting aborts the still-active second run's signal.
+    unmount()
+    expect(signals[1]?.aborted).toBe(true)
+    resolveSecond({ query: "second", sources: [], provider: "tavily" })
+    await p2
+  })
 })

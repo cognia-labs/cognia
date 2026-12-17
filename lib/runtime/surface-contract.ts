@@ -574,6 +574,8 @@ export const INTERNAL_ROUTE_EXEMPTIONS = [
   // shell that ever opens this window.
   "/recorder-controller",
   "/selection-toolbar",
+  // The full-display capture overlay runs in its own Tauri window.
+  "/selection-toolbar/region-picker",
   "/share-target",
   // A public, read-only document served by the lightweight route shell — it
   // deliberately boots no account, no target and no transport.

@@ -1,3 +1,11 @@
+/**
+ * Runtime orchestrator for capturing and restoring conversation compaction checkpoints.
+ *
+ * At each context-compaction boundary, collects the session's working set, active goal,
+ * policy versions, and retrieved context references, encrypts them with the shared chat
+ * Data Encryption Key, and attaches capture status metadata to the boundary message part.
+ */
+
 import type { ChatSession, SendOptions } from "@cognia/agent-config-types"
 import type { CompactionCheckpointV1 } from "@cognia/rag"
 import type { UIMessage } from "ai"
@@ -9,11 +17,13 @@ import { storeCompactionCheckpoint } from "@/lib/rag/compaction-checkpoint"
 import type { Goal } from "@/types/goal"
 import { contextSourcesOf } from "@/lib/ai/agent/execution/contributions/context-sources"
 
+/** Token counts recorded immediately before and after a context compaction step. */
 export interface CompactionBoundaryMetadata {
   pre_tokens?: number
   post_tokens?: number
 }
 
+/** Outcome of attempting to encrypt and persist a compaction checkpoint. */
 export interface CompactionCheckpointCaptureResult {
   checkpointId: string
   state: "stored" | "locked" | "failed"
@@ -134,6 +144,10 @@ function buildCheckpoint(input: {
   }
 }
 
+/**
+ * Snapshot the session's active goal, working set, and retrieval context at a compaction
+ * boundary and persist it encrypted under the shared chat DEK.
+ */
 export async function captureCompactionCheckpoint(
   input: {
     boundaryId: string
@@ -174,6 +188,7 @@ export async function captureCompactionCheckpoint(
   }
 }
 
+/** Annotate the matching `compact-boundary` message part with its checkpoint ID and persistence state. */
 export function attachCheckpointCapture(
   messages: UIMessage[],
   result: CompactionCheckpointCaptureResult
@@ -197,6 +212,7 @@ export function attachCheckpointCapture(
   return next
 }
 
+/** Load and decrypt a captured compaction checkpoint using the key ID recorded on its stored envelope. */
 export async function loadCapturedCompactionCheckpoint(
   checkpointId: string,
   sessionId: string

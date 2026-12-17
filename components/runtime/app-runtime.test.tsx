@@ -14,7 +14,17 @@ jest.mock("@/components/providers/full-messages-gate", () => ({
     ),
 }))
 jest.mock("@/components/account/cloud-sign-in-gate", () => ({
-  CloudSignInGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  CloudSignInGate: ({ children }: { children: React.ReactNode }) =>
+    mockCloudBlocked ? <div data-testid="cloud-sign-in-blocked" /> : <>{children}</>,
+}))
+jest.mock("@/components/providers/initializers/auto-mode-initializer", () => ({
+  AutoModeInitializer: () => <span data-testid="auto-mode-initializer" />,
+}))
+jest.mock("@/components/providers/mobile-system-chrome-sync", () => ({
+  MobileSystemChromeSync: () => <span data-testid="mobile-system-chrome-sync" />,
+}))
+jest.mock("@/lib/appearance/custom-theme-applier", () => ({
+  CustomThemeApplier: () => <span data-testid="custom-theme-applier" />,
 }))
 jest.mock("@/components/providers/onboarding-gate", () => ({
   OnboardingGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -22,6 +32,7 @@ jest.mock("@/components/providers/onboarding-gate", () => ({
 let mockPathname = "/"
 let mockAccount = "open"
 let mockRecovery = false
+let mockCloudBlocked = false
 let mockMessagesPending = false
 jest.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
@@ -134,6 +145,7 @@ describe("AppRuntime boot boundaries", () => {
     mockPathname = "/"
     mockAccount = "open"
     mockRecovery = false
+    mockCloudBlocked = false
     mockMessagesPending = false
   })
 
@@ -160,17 +172,20 @@ describe("AppRuntime boot boundaries", () => {
     expectNoPluginHosts(markup)
   })
 
-  it("lets lightweight routes render without account gating or app initializers", () => {
-    mockPathname = "/tray-panel"
-    mockAccount = "locked"
-    const markup = renderRuntime()
-    expect(markup).toContain("<main>page content</main>")
-    expect(markup).not.toContain('data-testid="platform-shell"')
-    expect(markup).not.toContain('data-testid="window-liveness"')
-    expect(markup).not.toContain('data-testid="account-locked"')
-    expect(markup).not.toContain('data-testid="plugin-runtime"')
-    expectNoPluginHosts(markup)
-  })
+  it.each(["/tray-panel", "/usage-dock.html", "/chat-copilot", "/prototype/demo"])(
+    "keeps the app frame fallback for %s free of account gating and app initializers",
+    (pathname) => {
+      mockPathname = pathname
+      mockAccount = "locked"
+      const markup = renderRuntime()
+      expect(markup).toContain("<main>page content</main>")
+      expect(markup).not.toContain('data-testid="platform-shell"')
+      expect(markup).not.toContain('data-testid="window-liveness"')
+      expect(markup).not.toContain('data-testid="account-locked"')
+      expect(markup).not.toContain('data-testid="plugin-runtime"')
+      expectNoPluginHosts(markup)
+    }
+  )
 
   it.each(["/pet-overlay", "/pet-popup", "/pet-overlay.html", "/pet-popup/"])(
     "does not paint the workspace startup animation while %s loads its messages",
@@ -251,5 +266,15 @@ describe("AppRuntime boot boundaries", () => {
     expect(renderRuntime().split('data-testid="account-sync-host"')).toHaveLength(2)
     mockAccount = "locked"
     expect(renderRuntime()).not.toContain('data-testid="account-sync-host"')
+  })
+
+  it("applies auto-mode, custom themes, and mobile system chrome while CloudSignInGate is showing", () => {
+    mockCloudBlocked = true
+    const markup = renderRuntime()
+    expect(markup).toContain('data-testid="cloud-sign-in-blocked"')
+    expect(markup).toContain('data-testid="auto-mode-initializer"')
+    expect(markup).toContain('data-testid="custom-theme-applier"')
+    expect(markup).toContain('data-testid="mobile-system-chrome-sync"')
+    expect(markup).not.toContain("page content")
   })
 })

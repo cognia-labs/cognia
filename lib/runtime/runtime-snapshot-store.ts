@@ -24,7 +24,7 @@ export function getRuntimeSnapshot(): RuntimeSnapshot {
 
 /**
  * Whether this device is an org member paired to their own person partition
- * (ADR-0253 D04): every member-only path asks the snapshot this one way. Not
+ * (ADR-0253): every member-only path asks the snapshot this one way. Not
  * `personChatCapability`, which asks whether this process is a person brain.
  */
 export function isMemberOnPartition(snapshot: RuntimeSnapshot = currentSnapshot): boolean {
@@ -57,7 +57,7 @@ export function updateRuntimeSnapshot(patch: Partial<RuntimeSnapshot>): void {
  * operation availability. V2 trusts only explicitly healthy operations and
  * explicit device grants. A manifest that names no grants (V1 has no such
  * field) leaves them unknown: an advertised operation is not a grant, and the
- * host remains the final authorization boundary for every RPC (ADR-0253 D05).
+ * host remains the final authorization boundary for every RPC (ADR-0253).
  */
 export function runtimeHostSnapshotFromManifest(
   value: unknown,

@@ -10,11 +10,11 @@
  * point. The first-party VNC provider is `plugins/remote-desktop-vnc`.
  *
  * Integration modes:
- * - `embedded`: an in-app viewer over the Host bridge (Phase 2).
+ * - `embedded`: an in-app viewer over the Host bridge.
  * - `web-console`: the user's own console page, opened by the client; the
- *   provider names a console profile from the Host's closed list (Phase 5).
+ *   provider names a console profile from the Host's closed list.
  * - `external-app`: a local app the client hands an ID to; the provider names
- *   a launcher from the Host's closed list and never builds a URI (Phase 5).
+ *   a launcher from the Host's closed list and never builds a URI.
  * - `native` is typed so a plugin can declare it and is refused here by
  *   name: native viewers are the sandboxes and managed desktops themselves,
  *   never a plugin (dormant on all three axes, CLAUDE.md rule 7).

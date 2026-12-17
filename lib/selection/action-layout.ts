@@ -1,3 +1,7 @@
+/**
+ * Selection toolbar action ordering, slot partitioning, and plugin eligibility checks.
+ */
+
 import type {
   PluginSelectionContentType,
   PluginSelectionOrigin,
@@ -5,6 +9,7 @@ import type {
 } from "@/types/plugin"
 import type { SelectionActionLayout } from "./preferences"
 
+/** Host-level descriptor for a built-in or plugin action shown in the selection toolbar. */
 export interface SelectionHostActionDescriptor extends PluginSelectionActionSpec {
   /** Built-ins use their stable id; plugin actions use the registry full id. */
   id: string
@@ -21,6 +26,7 @@ export interface SelectionHostActionDescriptor extends PluginSelectionActionSpec
   origins?: PluginSelectionOrigin[]
 }
 
+/** Action IDs partitioned into primary toolbar buttons and the overflow menu. */
 export interface SelectionActionSlots {
   primaryIds: string[]
   overflowIds: string[]
@@ -28,6 +34,10 @@ export interface SelectionActionSlots {
 
 const MAX_PRIMARY_ACTIONS = 6
 
+/**
+ * Resolves primary and overflow action slots from built-in actions, plugin actions,
+ * and user layout preferences while keeping "copy" fixed at the front.
+ */
 export function resolveSelectionActionSlots(input: {
   builtInIds: readonly string[]
   pluginActions: readonly SelectionHostActionDescriptor[]
@@ -74,6 +84,7 @@ export function resolveSelectionActionSlots(input: {
   }
 }
 
+/** Checks whether a plugin selection action matches the current selection origin, types, and length. */
 export function pluginActionIsEligible(
   action: SelectionHostActionDescriptor,
   input: {

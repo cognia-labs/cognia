@@ -225,6 +225,81 @@ describe("screen copilot controller", () => {
     capture.reject(new DOMException("aborted", "AbortError"))
   })
 
+  it("disposes the open panel once, releases its claim and ignores late actions", async () => {
+    const { controller, deps, release } = harness()
+    await controller.start()
+    controller.dispose()
+    controller.dispose()
+    await controller.handleIntent({ kind: "retry" })
+    await controller.handleIntent({ kind: "redraft", instructions: "late" })
+    await controller.start()
+
+    expect(deps.overlay.close).toHaveBeenCalledTimes(1)
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(deps.read).toHaveBeenCalledTimes(1)
+    expect(deps.draft).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["close", "dispose"])("retires a late open after %s without drafting", async (action) => {
+    const opening = deferred<boolean>()
+    const { controller, deps, release, views } = harness()
+    deps.overlay.open = jest.fn(() => opening.promise)
+    const started = controller.start()
+    await flush()
+    expect(deps.overlay.open).toHaveBeenCalledTimes(1)
+
+    if (action === "close") await controller.handleIntent({ kind: "close" })
+    else controller.dispose()
+    opening.resolve(true)
+    await started
+
+    expect(deps.overlay.close).toHaveBeenCalledTimes(1)
+    expect(deps.overlay.place).not.toHaveBeenCalled()
+    expect(deps.draft).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(views).toEqual([])
+  })
+
+  it("leaves a remounted controller's panel alone when an old open finishes late", async () => {
+    const opening = deferred<boolean>()
+    const first = harness()
+    first.deps.overlay.open = jest.fn(() => opening.promise)
+    const started = first.controller.start()
+    await flush()
+    first.controller.dispose()
+    const second = harness()
+    await second.controller.start()
+    opening.resolve(true)
+    await started
+
+    expect(first.deps.overlay.close).not.toHaveBeenCalled()
+    expect(first.deps.draft).not.toHaveBeenCalled()
+    expect(second.views.at(-1)?.phase).toBe("done")
+  })
+
+  it("does not let a delayed consent rejection tear down a replacement run", async () => {
+    const capture = deferred<ScreenRead>()
+    const rejected = deferred<void>()
+    const { controller, deps, emitConsent, views } = harness({
+      read: jest.fn().mockReturnValueOnce(capture.promise).mockResolvedValue(read),
+    })
+    deps.consent.respond = jest.fn(() => rejected.promise)
+    const first = controller.start()
+    await flush()
+    emitConsent(consentEvent)
+    await flush()
+    const closing = controller.handleIntent({ kind: "close" })
+    await controller.start()
+    rejected.resolve()
+    capture.resolve(read)
+    await Promise.all([closing, first])
+    const sent = views.length
+    await controller.handleIntent({ kind: "ready" })
+    expect(views).toHaveLength(sent + 1)
+    expect(views.at(-1)?.phase).toBe("done")
+    expect(deps.draft).toHaveBeenCalledTimes(1)
+  })
+
   it("re-drafts from the same read with the user's instructions", async () => {
     const { controller, deps, views } = harness()
     await controller.start()

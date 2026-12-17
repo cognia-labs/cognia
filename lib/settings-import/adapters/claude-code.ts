@@ -1,3 +1,10 @@
+/**
+ * Settings import adapter for Claude Code configuration files.
+ *
+ * Translates model, effort, output style, permission rules, and shared hook
+ * entries from `ClaudeSettings` into normalized {@link SettingsImportDraft} rows.
+ */
+
 import type { ClaudeSettings } from "@/lib/ai/agent/execution/claude-settings"
 import type { Ruleset } from "@cognia/plugin-contract/lib/claude/permissions/ruleset"
 import { settingsDraft, type SettingsImportDraft, type SettingsSnapshot } from "../types"
@@ -18,6 +25,7 @@ function permissionRules(value: unknown): Ruleset {
   return out
 }
 
+/** Convert merged Claude Code settings into previewable Cognia import drafts. */
 export function settingsFromClaudeCode(
   current: SettingsSnapshot,
   source: ClaudeSettings

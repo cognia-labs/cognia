@@ -3,7 +3,7 @@
  * may hold up to eight bindings; the console edits one at a time and passes
  * the others back unchanged, so an edit never drops a binding it did not show.
  *
- * A binding reaches its machine one of three ways (ADR-0234 Phase 5): the
+ * A binding reaches its machine one of three ways (ADR-0234): the
  * Host bridges a host and port, the client opens a web console link (whose
  * host the Host pins like any other endpoint), or the client hands an ID to
  * an app. The form carries the fields of all three and the draft only those

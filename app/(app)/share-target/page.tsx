@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Share-target receiver (Wave 3.4).
+ * Share-target receiver.
  *
  * Two paths reach this route:
  *   1. Android `<intent-filter ACTION_SEND>` (`mobile/android/.../AndroidManifest.xml`)
@@ -132,7 +132,7 @@ function buildLocalShareMessage(
     createdAt,
     message: {
       // Key by BOTH sessionId and shareId so replaying the same share into a
-      // different conversation can never overwrite the global `db.messages` PK (P01).
+      // different conversation can never overwrite the global `db.messages` PK.
       id: shareId ? `share-msg-${sessionId}-${shareId}` : `share-msg-${nanoid()}`,
       role: "user",
       parts: [{ type: "text", text: body }],
@@ -225,7 +225,7 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
   // threw away the one line that says what the user actually shared.
   const paramTitle = params?.get("title") ?? ""
   const shareId = parseShareId(params?.get("shareId"))
-  // Files ride under the shell's share id, never on the link (F6).
+  // Files ride under the shell's share id, never on the link.
   const nativeIntake = params?.get("files") === "1" && shareId !== undefined
 
   const [intake, setIntake] = useState<FileIntake>(() =>
@@ -265,7 +265,7 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
   const withFiles = nativeIntake && (intake.kind !== "ready" || sharedFiles.length > 0)
   const copiedFiles = sharedFiles.filter((file) => file.path && !file.skipped)
   const leftOutFiles = sharedFiles.filter((file) => file.skipped)
-  // P02: Recover accompanying title/text/url persisted in Android's intake
+  // Recover accompanying title/text/url persisted in Android's intake
   // manifest when cold-starting from the launcher icon without the original Intent.
   const title = paramTitle || (intake.kind === "ready" ? (intake.title ?? "") : "")
   const text = paramText || (intake.kind === "ready" ? (intake.text ?? "") : "")
@@ -334,7 +334,7 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
   /**
    * Persist the shared body directly into `session.id` as a local user message
    * when running in standalone mode (Android standalone or installed PWA with
-   * no paired Host runner). Idempotent per `shareId` + `session.id` (P01).
+   * no paired Host runner). Idempotent per `shareId` + `session.id`.
    */
   const persistLocalShareMessage = async (scope: OutboundQueueScope, session: ChatSession) => {
     const dbScope = captureDatabaseScope()
@@ -356,7 +356,7 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
 
   /**
    * Deliver text share to `session`: queue to Host when a Host runner exists,
-   * or persist locally into the session when standalone (P01).
+   * or persist locally into the session when standalone.
    */
   const deliverTextShare = async (
     scope: OutboundQueueScope,

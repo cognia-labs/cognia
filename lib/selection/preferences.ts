@@ -1,5 +1,11 @@
+/**
+ * Validation and normalization helpers for selection toolbar user preferences.
+ */
+
+/** Activation mode for the desktop selection toolbar. */
 export type SelectionToolbarMode = "off" | "automatic" | "manual"
 
+/** Persisted ordering, visibility, and pinning state for selection toolbar actions. */
 export interface SelectionActionLayout {
   ordered: string[]
   hidden: string[]
@@ -29,6 +35,7 @@ function normalizeHostnameRule(value: string): string | undefined {
   }
 }
 
+/** Normalizes and deduplicates hostname allow/deny rules, preserving optional leading `*.` wildcards. */
 export function normalizeHostnameRules(values: readonly string[]): string[] {
   const rules = new Set<string>()
   for (const value of values) {
@@ -43,6 +50,7 @@ function normalizeActionIds(value: unknown): string[] {
   return [...new Set(value.filter((id): id is string => typeof id === "string" && id.length > 0))]
 }
 
+/** Coerces untrusted persisted data into a deduplicated `SelectionActionLayout`. */
 export function normalizeSelectionActionLayout(value: unknown): SelectionActionLayout {
   const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {}
   return {

@@ -1,5 +1,14 @@
 "use client"
 
+/**
+ * Per-profile Data Encryption Key (DEK) store for encrypted retrieval content.
+ *
+ * Manages 256-bit AES-GCM keys in the platform keyring (OS keychain on desktop/mobile,
+ * unlocked Browser Vault on web), supports key rotation without losing access to older
+ * versions, authenticated device-pairing transfer, and passphrase-encrypted portable
+ * backup envelopes with transactional rollback on batch import failure.
+ */
+
 import { createKeyringStore, type KeyringStore } from "@/lib/credentials/keyring-store"
 import { isCapacitor, isTauri } from "@/lib/tauri"
 import { isHeadlessHost } from "@/lib/platform/detect"
@@ -13,18 +22,21 @@ const ACTIVE_KEY_PREFIX = "active:"
 const MATERIAL_KEY_PREFIX = "material:"
 const PROFILE_REGISTRY_KEY = "profiles"
 
+/** Loaded 256-bit AES-GCM key handle for one retrieval profile and key version. */
 export interface ProfileDekHandle {
   profileId: string
   keyId: string
   key: CryptoKey
 }
 
+/** Raw key payload exported over an authenticated v1 device-pairing transport. */
 export interface ProfileDekPairingExportV1 {
   profileId: string
   keyId: string
   rawKey: Uint8Array
 }
 
+/** Thrown when retrieval encryption keys cannot be accessed because the Browser Vault is locked. */
 export class RetrievalVaultLockedError extends Error {
   readonly code = "retrieval_vault_locked"
 
@@ -34,6 +46,7 @@ export class RetrievalVaultLockedError extends Error {
   }
 }
 
+/** Thrown when a pairing transport or portable envelope uses an unsupported protocol version. */
 export class ProfileDekProtocolError extends Error {
   readonly code = "upgrade_required"
 
@@ -43,12 +56,14 @@ export class ProfileDekProtocolError extends Error {
   }
 }
 
+/** Injectable dependencies for testing or overriding the default platform keyring store. */
 export interface ProfileDekStoreDependencies {
   secretStore?: KeyringStore
   requireUnlocked?: () => boolean
   now?: () => number
 }
 
+/** Controls whether an imported portable DEK immediately becomes the profile's active key. */
 export interface PortableProfileDekImportOptions {
   activate: "always" | "if-missing"
 }
@@ -92,6 +107,10 @@ function defaultRequireUnlocked(): boolean {
   return getActiveBrowserVault() !== null
 }
 
+/**
+ * Create a store that provisions, rotates, imports, exports, and deletes per-profile
+ * retrieval Data Encryption Keys (DEKs).
+ */
 export function createProfileDekStore(dependencies: ProfileDekStoreDependencies = {}) {
   const secretStore = dependencies.secretStore ?? createKeyringStore(PROFILE_DEK_NAMESPACE)
   const requireUnlocked = dependencies.requireUnlocked ?? defaultRequireUnlocked
