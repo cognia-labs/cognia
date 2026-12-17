@@ -2,4 +2,4 @@
 "cognia-next": patch
 ---
 
-Browser and standalone mobile: a new conversation now starts on the Cognia Agent engine instead of Claude Code, so a first message to a non-Anthropic provider reaches that provider instead of failing with "tauri-only command from web mode: gateway_get_status".
+Browser and standalone mobile: conversations (both new threads and existing, synced, or project-remembered threads) now run on the Cognia Agent engine instead of routing through Claude Code's desktop gateway, so messages to a non-Anthropic provider reach that provider instead of failing with "tauri-only command from web mode: gateway_get_status".
