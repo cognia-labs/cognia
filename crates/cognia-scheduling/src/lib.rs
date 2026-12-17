@@ -1,5 +1,5 @@
 //! System scheduler + visual workflow engine + timing/cron triggers
-//! (ADR-0002 / ADR-0011), extracted from `app_lib` per ADR-0067 Phase 6.
+//! (ADR-0002 / ADR-0011), extracted from `app_lib` per ADR-0067
 //!
 //! Three tightly-coupled modules forming one cyclic cluster
 //! (`scheduler ↔ workflow ↔ timing`), so they share a crate. `app_lib`

@@ -870,7 +870,7 @@ impl SystemScheduler for MacOSScheduler {
         Ok(task)
     }
 
-    /// Update a task without ever losing it (F11).
+    /// Update a task without ever losing it.
     ///
     /// Deleting first and then creating lost the original whenever the create
     /// failed: a rename onto an occupied label, a definition launchd refused
@@ -1623,7 +1623,7 @@ mod tests {
 
     #[tokio::test]
     async fn rename_onto_an_occupied_task_keeps_the_original() {
-        // F11: update used to delete the original before the create failed
+        // Update used to delete the original before the create failed
         // (the audit's full-source harness reproduced exactly this).
         let dir = tempfile::tempdir().unwrap();
         let (scheduler, _log) = stub_scheduler(dir.path(), "");

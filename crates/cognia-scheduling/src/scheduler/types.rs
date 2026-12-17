@@ -28,7 +28,7 @@ pub struct TaskDueEvent {
     pub fired_at_ms: i64,
     /// The instant the task was armed for. This is the occurrence: a host
     /// that slept through it fires late but reports the same slot
-    /// (ADR-0224 A9).
+    /// (ADR-0224).
     pub scheduled_for_ms: i64,
 }
 

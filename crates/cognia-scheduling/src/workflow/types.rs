@@ -177,7 +177,7 @@ pub struct TriggerEvent {
     /// The source's own identity for this occurrence: a provider delivery id
     /// for a webhook. Two hosts that see the same occurrence report the same
     /// key; two different occurrences never share one. Absent when the source
-    /// gives none, so the run is keyed as a one-off (ADR-0224 A9).
+    /// gives none, so the run is keyed as a one-off (ADR-0224).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

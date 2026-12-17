@@ -830,7 +830,7 @@ impl SystemScheduler for LinuxScheduler {
         Ok(task)
     }
 
-    /// Update a task without ever losing it (F11).
+    /// Update a task without ever losing it.
     ///
     /// Deleting first and then creating lost the original whenever the create
     /// failed: a rename onto an occupied name, a definition systemd refused.
@@ -1373,7 +1373,7 @@ WorkingDirectory=/tmp
 
     #[test]
     fn once_calendar_keeps_the_absolute_instant() {
-        // F9: the input's wall clock used to be written without its offset,
+        // The input's wall clock used to be written without its offset,
         // which systemd then reads in the host timezone.
         assert_eq!(
             LinuxScheduler::once_on_calendar("2026-11-18T09:00:00+08:00").unwrap(),
@@ -1450,7 +1450,7 @@ WorkingDirectory=/tmp
 
     #[tokio::test]
     async fn rename_onto_an_occupied_task_keeps_the_original() {
-        // F11: update used to delete the original before the create failed.
+        // Update used to delete the original before the create failed.
         let dir = tempfile::tempdir().unwrap();
         let (scheduler, _log) = stub_scheduler(dir.path(), "");
         let original = scheduler

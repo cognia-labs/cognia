@@ -32,7 +32,7 @@ pub async fn workflow_register_trigger(
 }
 
 /// The body behind [`workflow_register_trigger`], shared with the service-plane
-/// arm (`cognia-companion-rpc/src/rpc/service_plane.rs`) so the headless brain registers
+/// arm (`cognia-companion-rpc/src/rpc/service_plane.rs`) so the headless Node backend registers
 /// its triggers with the same daemons the desktop renderer does. Every
 /// `workflow_*_for_state` below exists for the same reason: the Tauri command
 /// is one face of the body, the internal-plane RPC is the other, and neither
@@ -367,7 +367,7 @@ pub fn integration_ingress_nack_for_state(
         .map_err(|error| error.to_string())
 }
 
-/// One page of dead letters (ADR-0175 B3). The spool answers its newest 500
+/// One page of dead letters (ADR-0175). The spool answers its newest 500
 /// at most and the page walks them.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]

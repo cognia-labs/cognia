@@ -241,7 +241,7 @@ impl DueEmitter<CronEntry> for CronDueAdapter {
         // The occurrence is the slot the schedule named, not the moment this
         // loop got to it. A host that slept through the slot and fires it on
         // wake must report the same instant as one that fired on time, or the
-        // two runs get two keys (ADR-0224 A9).
+        // two runs get two keys (ADR-0224).
         let slot = entry.next_fire_at.unwrap_or(fired_at);
         let missed_slots_count =
             count_intermediate_slots(&entry.schedule, entry.timezone, slot, fired_at);

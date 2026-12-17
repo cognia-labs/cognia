@@ -175,7 +175,7 @@ mod tests {
     }
 }
 
-// ADR-0067 Phase 6 — moved here from command_error.rs so the `cognia-core`
+// ADR-0067 — moved here from command_error.rs so the `cognia-core`
 // foundation crate has no upward edge into the scheduler. Orphan-rule OK:
 // `SchedulerError` is local to this crate. Uses the `CommandError` constructors
 // (which truncate the message) instead of the crate-private `truncate_message`.

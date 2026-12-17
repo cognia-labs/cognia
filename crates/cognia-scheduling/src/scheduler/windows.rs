@@ -1111,7 +1111,7 @@ impl SystemScheduler for WindowsScheduler {
         Ok(Self::task_from_input(&full_name, input))
     }
 
-    /// Update a task without ever losing it (F11).
+    /// Update a task without ever losing it.
     ///
     /// Deleting first and then creating lost the original whenever the create
     /// failed: a rename onto an occupied name, a definition schtasks refused.
