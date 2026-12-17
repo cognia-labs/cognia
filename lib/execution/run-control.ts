@@ -1,3 +1,12 @@
+/**
+ * Execution run control gate (`executeRunControlCommand`), subtree stopping
+ * (`stopRunTree`), interrupt lease recovery, and child-retry coordination.
+ *
+ * Serializes and validates run control commands against persisted
+ * `executionRuns` and `runEvents` state before dispatching to registered
+ * per-kind handlers.
+ */
+
 import type { ActionReviewReceipt } from "@cognia/agent-config-types/action-review"
 import { isTerminalTeamStatus } from "@cognia/agent-orchestration/rules"
 import { getDb } from "@/lib/db/schema"
@@ -857,7 +866,7 @@ export async function executeRunControlCommandUnlocked(
     }
   }
 
-  // D12-04: While a delegation is parked on a `human_handoff`, admit the bound
+  // While a delegation is parked on a `human_handoff`, admit the bound
   // human assignee (as well as the initiator and operators) to resume/hand back
   // or stop the run.
   let isHandoffAssignee = false
@@ -899,7 +908,7 @@ export async function executeRunControlCommandUnlocked(
   if (command.action === "approve" || command.action === "deny") {
     if (!command.interruptId) return reject(command, "interrupt_not_found", run.currentRevision)
     interrupt = await getDb().executionRunInterrupts.get(command.interruptId)
-    // A01: Feishu/generic cards may hash long interrupt IDs with
+    // Feishu/generic cards may hash long interrupt IDs with
     // `safeStableActivityId`. Resolve unambiguously among pending interrupts
     // for this run when the exact primary key misses.
     if (!interrupt) {
@@ -957,7 +966,7 @@ export async function executeRunControlCommandUnlocked(
 
   // A Router + Fusion approval is answered by the fusion handler whatever
   // run carries it: an `agentsWorkflows` delegate parks its question on the
-  // workflow or team run that owns the step (ADR-0188 B4), and that kind's
+  // workflow or team run that owns the step (ADR-0188), and that kind's
   // own handler knows nothing about fusion digests.
   const handler = handlers.get(interrupt?.type === "fusion_approval" ? "fusion" : run.kind)
   if (interrupt) {

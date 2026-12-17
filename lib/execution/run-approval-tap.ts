@@ -1,5 +1,5 @@
 /**
- * Where a tapped run-approval push opens on the phone (ADR-0224 A7).
+ * Where a tapped run-approval push opens on the phone (ADR-0224).
  *
  * The push (`run://approval-pending`, allowlisted host-side to ids, the kind,
  * the class and a deep link) carries the page whose approvals card answers

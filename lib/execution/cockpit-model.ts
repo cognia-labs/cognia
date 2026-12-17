@@ -285,7 +285,7 @@ export interface CockpitFilter {
    */
   botInstallationId?: string
   /**
-   * Keep only the runs asked for from one place (ADR-0188 D24). A row with no
+   * Keep only the runs asked for from one place (ADR-0188). A row with no
    * origin is `"local"`: it predates the Run API, so it came from this device.
    */
   origin?: ExecutionRunOrigin

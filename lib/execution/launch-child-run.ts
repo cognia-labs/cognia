@@ -1,4 +1,3 @@
-import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 /**
  * `launchChildRun`: the one way to start a child run (ADR-0252 §3).
  *
@@ -14,7 +13,7 @@ import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
  *              itself (`dispatch_agent`'s retrying dispatch), a `job` row
  *              written here either way.
  *   external   `ExternalAgentManager.execute` (kernel), placed on an always-on
- *              Host first (ADR-0224 A8), a `job` row written here.
+ *              Host first (ADR-0224), a `job` row written here.
  *   twin       the `twin-answer` port, a `job` row written here.
  *   squad      the `squad-launch` port. A Squad run writes its own `team` row
  *              in the transaction that writes its durable record, so the
@@ -43,6 +42,7 @@ import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
  * The text and the error are handed back to the caller in the outcome.
  */
 
+import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
 import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
 import type { SpanSurface } from "@/types/agent-trace/span"
@@ -326,7 +326,7 @@ function startExternalEngine(
         import("@/lib/sandbox/host-agent-placement"),
       ])
       // An always-on Host starts the agent in its project's runtime
-      // environment (ADR-0224 A8); a refusal fails the child.
+      // environment (ADR-0224); a refusal fails the child.
       await placeDispatchedAgent(target.agentId, target.workingDirectory, getExternalAgentManager())
       if (stopped()) return { status: "cancelled", error: "Cancelled." }
       const result = await getExternalAgentManager().execute(

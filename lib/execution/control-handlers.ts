@@ -1,3 +1,11 @@
+/**
+ * Execution run control handlers and per-run abort-controller registries.
+ *
+ * Installs run-kind handlers (`installExecutionRunControlHandlers`) for stop,
+ * steer, retry, and interrupt resolution commands, and defines typed handler
+ * errors (`UnsupportedForKindError`, `SteerDegradedError`).
+ */
+
 import {
   finishExecutionRunInterrupt,
   getExecutionRun,
@@ -217,7 +225,7 @@ export interface ExecutionRunControlHandlerDeps {
   cancelRouterFusionRun?: (runId: string, surface: ControlledRunSurface) => Promise<boolean>
   /**
    * Answer the approval a parked Router + Fusion delegate run is waiting on
-   * (ADR-0188 B4). The interrupt id IS the approval's, derived from the
+   * (ADR-0188). The interrupt id IS the approval's, derived from the
    * request digest, so answering names exactly what is being approved.
    */
   decideRouterFusionApproval?: (
@@ -589,7 +597,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
           },
         }
       }
-      // D12-04: `human_handoff` must NEVER be consumed by generic approve/deny
+      // `human_handoff` must NEVER be consumed by generic approve/deny
       // — that would close the interrupt while leaving conversation assignment
       // stranded. Callers must use `resume` (or `/handoff back`).
       if (interrupt.type === "human_handoff") {
@@ -675,7 +683,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       throw new UnsupportedForKindError(command.action, "delegation")
     }
     if (command.action === "stop") {
-      // ADV03: Stopping a delegation parked on a human handoff (or any pending
+      // Stopping a delegation parked on a human handoff (or any pending
       // interrupt) must release conversation assignment and close the pending
       // interrupts so the delegation actually transitions out of `waiting` and
       // settles as `cancelled`.

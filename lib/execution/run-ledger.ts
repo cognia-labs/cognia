@@ -81,7 +81,7 @@ const WAIT_MS = 250
  * reservation that names its model) with this prefix. Another spending
  * execution of the same run is its sibling, not its borrower: two parallel
  * calls of one run lending from each other were each granted the whole
- * allowance (F25). A hold without the tag is a pool (a declared budget) that
+ * allowance. A hold without the tag is a pool (a declared budget) that
  * its run's executions borrow from.
  */
 const SPENDING_HOLD_PREFIX = "call:"
@@ -398,7 +398,7 @@ function finiteCaps(caps: RunBudgetCaps): RunBudgetCaps {
 
 export interface DeclareRunBudgetOptions {
   /**
-   * A person's explicit re-run (ADR-0243 D5): `runId` gets a ledger of its own
+   * A person's explicit re-run (ADR-0243): `runId` gets a ledger of its own
    * with a fresh deadline even inside another tree, so it draws on nothing the
    * original run had left. Without caps the ledger has no limits, which still
    * keeps its subtree off the original tree's.

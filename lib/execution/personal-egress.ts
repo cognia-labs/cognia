@@ -83,8 +83,28 @@ const unavailableDatabase = {}
 let currentDatabase: object | undefined
 let currentDatabaseName: string | undefined
 
-function emptyRequesterList(value: unknown): boolean {
-  return Array.isArray(value) && value.length === 0 && Object.keys(value).length === 0
+function unchangedLocalRequesters(before: unknown, after: unknown): boolean {
+  if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length)
+    return false
+  if (Object.keys(before).length !== before.length || Object.keys(after).length !== after.length)
+    return false
+  if (before.length === 0) return true
+  if (before.length !== 1 || !Object.hasOwn(before, 0) || !Object.hasOwn(after, 0)) return false
+  const [a] = before
+  const [b] = after
+  if (a?.kind !== "local-person" || b?.kind !== "local-person" || !Object.hasOwn(a, "kind"))
+    return false
+  const keys = Object.keys(a)
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) =>
+        (key === "kind" || key === "accountId" || key === "userId") &&
+        Object.hasOwn(b, key) &&
+        typeof a[key] === "string" &&
+        a[key] === b[key]
+    )
+  )
 }
 
 /** Clear cached run taint when a test fixture restores rows into the same DB object. */
@@ -126,13 +146,10 @@ function databaseCache(): { scope: object; cache: TaintCache } {
       db.executionRuns.hook("updating", (changes, id, previous) => {
         if (
           Object.entries(changes).some(([key, value]) => {
-            // Dexie reports a freshly cloned [] on full-row progress writes.
-            // Treat only an unchanged empty requester list as a no-op.
+            // Dexie clones requester arrays even when recording only progress.
+            // A local chat approval can overlap the next tool's authority read.
             if (key === "actingIdentity.requesters")
-              return (
-                !emptyRequesterList(previous.actingIdentity?.requesters) ||
-                !emptyRequesterList(value)
-              )
+              return !unchangedLocalRequesters(previous.actingIdentity?.requesters, value)
             return /^(?:personalMarks|parentRunId|actingIdentity)(?:\.|$)/.test(key)
           })
         )

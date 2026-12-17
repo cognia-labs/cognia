@@ -18,7 +18,7 @@
  * having no handler at all.
  *
  * Deliberately refcounted rather than "install once and never release": the
- * renderer initializer and the connector runtime (which the headless brain
+ * renderer initializer and the connector runtime (which the headless Node backend
  * boots, and which has no React tree to mount an initializer in) both hold a
  * reference. The table survives until the last owner lets go, so a connector
  * lease loss no longer takes the control plane with it.

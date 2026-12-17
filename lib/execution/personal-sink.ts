@@ -166,7 +166,7 @@ export async function readRunPersonalTaint(
   return read(context, 0)
 }
 
-/** Explicit session marks only: legacy read-time attribution does not taint (D1). */
+/** Explicit session marks only: legacy read-time attribution does not taint. */
 export async function readSessionPersonalTaint(sessionId: string): Promise<RunPersonalTaint> {
   const marks: PersonalMarkV1[] = []
   try {

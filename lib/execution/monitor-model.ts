@@ -101,7 +101,7 @@ export interface UnifiedExecutionRow {
   /** The Squad behind a `team` journal row, when its opening event named one. */
   teamId?: string
   /**
-   * Where the run was asked for (ADR-0188 D24). Journal rows only, and absent
+   * Where the run was asked for (ADR-0188). Journal rows only, and absent
    * on every run written before the external Run API — a reader treats that as
    * `"local"`, which is what it was.
    */

@@ -1,6 +1,6 @@
 /**
  * The run status vocabulary shared by the execution ledger and the runs it
- * projects (ADR-0252 P3).
+ * projects (ADR-0252).
  *
  * Three questions used to be answered in place, each with its own list: is
  * this execution run over, is it still live, and which journal event does a

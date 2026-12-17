@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Execution Monitor — single "what is running right now" surface ("围观").
+ * Execution Monitor — single "what is running right now" view.
  *
  * Renders the unified row list from {@link useExecutionMonitor} (broker legs +
  * active workflow runs + active scheduler executions) and lets the user cancel
@@ -10,7 +10,7 @@
  * observability but are governed by their own subsystems, so they have no
  * cancel affordance here.
  *
- * The header exposes the view settings ("围观设置", {@link useExecutionMonitorPrefs}):
+ * The header exposes the view settings ({@link useExecutionMonitorPrefs}):
  * per-kind filtering, row sort, group-by-kind, and a live elapsed timer. Those
  * knobs are persisted on the settings singleton so the chosen view follows the
  * user across devices.
@@ -67,7 +67,7 @@ const KIND_KEYS: Record<string, string> = {
   delegation: "kind.delegation",
   job: "kind.job",
   "security-scan": "kind.securityScan",
-  // A run the Router + Fusion Run API asked for (ADR-0188 B2).
+  // A run the Router + Fusion Run API asked for (ADR-0188).
   fusion: "kind.fusion",
 }
 

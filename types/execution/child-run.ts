@@ -40,9 +40,9 @@ export interface ChildRunOutcome {
   error?: string
   /** The engine's own deadline ended it, not a person or the parent. */
   timedOut?: boolean
-  /** Structured remote pause metadata when `status === "waiting"` (F10). */
+  /** Structured remote pause metadata when `status === "waiting"`. */
   waiting?: ChildRunWaitingState
-  /** True when the run finished but its report could not be read due to transient storage error (A12). */
+  /** True when the run finished but its report could not be read due to transient storage error. */
   reportUnavailable?: boolean
   /** Immutable files produced by the child run for parent inspection / relay. */
   deliverables?: import("@/types/execution/file-handoff").FileHandoffItem[]

@@ -1,6 +1,6 @@
 /**
  * The recipients of a parked outbound tool request, for the phone that answers
- * it (ADR-0239, ADR-0224 A7).
+ * it (ADR-0239, ADR-0224).
  *
  * A parked request's interrupt row (`executionRunInterrupts`) is metadata-only
  * and never holds a recipient. The recipients live here, in the memory of the

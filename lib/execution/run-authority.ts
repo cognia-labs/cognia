@@ -1,4 +1,4 @@
-/** Host-owned run-tree authority resolution (ADR-0243 phase 3A). */
+/** Host-owned run-tree authority resolution (ADR-0243). */
 import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import {
   meetRunAuthority,

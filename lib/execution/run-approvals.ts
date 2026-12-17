@@ -1,5 +1,5 @@
 /**
- * The approvals an unattended run is waiting on, for a paired phone (ADR-0224 A7).
+ * The approvals an unattended run is waiting on, for a paired phone (ADR-0224).
  *
  * `execution_run_approval_list` and `execution_run_approval_respond` are the phone's side of a
  * parked run: the pending `tool_approval` interrupts unattended turns raised
@@ -41,7 +41,7 @@ import {
 /** Largest Bot approval detail a phone gets inline; a bigger one is opened on the host. */
 export const RUN_APPROVAL_DETAIL_MAX_CHARS = 4_000
 
-/** Page sizes for `execution_run_approval_list` (ADR-0175 B3 page-token). */
+/** Page sizes for `execution_run_approval_list` (ADR-0175 page-token). */
 export const RUN_APPROVAL_PAGE_SIZE_DEFAULT = 50
 export const RUN_APPROVAL_PAGE_SIZE_MAX = 200
 

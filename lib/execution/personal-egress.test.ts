@@ -348,6 +348,45 @@ it("H3: an independent descendant stream still blocks a marking operation", asyn
   })
 })
 
+it("keeps a local window action eligible across progress writes but rejects changed authority", async () => {
+  const sink = await import("./personal-sink")
+  const { assertPersonalToolEgress } = await import("./personal-egress")
+  const run = await startToolExecutionRun("window-progress", {
+    localAuthorization: LOCAL_PERSON_RUN,
+  })
+  const context = { sessionId: run.sessionId, executionRunId: run.id }
+  const table = getDb().executionRuns
+  const requester = { kind: "local-person" as const, accountId: "window-owner" }
+  await table.update(run.id, { "actingIdentity.requesters": [requester] })
+  const original =
+    jest.requireActual<typeof import("./personal-sink")>("./personal-sink").readRunPersonalTaint
+  const dispatchDuring = (write: () => Promise<unknown>) => {
+    jest.mocked(sink.readRunPersonalTaint).mockImplementationOnce(async (source) => {
+      const taint = await original(source)
+      await write()
+      return taint
+    })
+    return assertPersonalToolEgress("desktop_window_act", context, false, { kind: "host" })
+  }
+  await expect(
+    dispatchDuring(() => table.update(run.id, { updatedAt: run.updatedAt + 1 }))
+  ).resolves.toBeUndefined()
+  await expect(
+    dispatchDuring(() =>
+      table.update(run.id, { "actingIdentity.requesters": [{ ...requester, userId: "changed" }] })
+    )
+  ).rejects.toMatchObject({ code: "personal-egress-denied" })
+  await table.update(run.id, { "actingIdentity.requesters": [requester] })
+  await expect(
+    dispatchDuring(() =>
+      table.update(run.id, { "actingIdentity.requesters": [{ ...requester, accountId: "other" }] })
+    )
+  ).rejects.toMatchObject({ code: "personal-egress-denied" })
+  await expect(
+    dispatchDuring(() => table.update(run.id, { personalMarks: [mark] }))
+  ).rejects.toMatchObject({ code: "personal-egress-denied" })
+})
+
 it("H4: unrelated writes during the canonical read do not fence a clear run", async () => {
   const sink = await import("./personal-sink")
   const { personalEgressFenced } = await import("./personal-egress")

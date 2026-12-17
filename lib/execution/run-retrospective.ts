@@ -323,7 +323,7 @@ export async function generateConfiguredRunRetrospective(
   return createRunRetrospectiveService({
     runModel: async (prompt, run) => {
       // Built per run: the analysis carries that run's projections, so its
-      // workspace's data-class rules apply to the call (ADR-0188 D30).
+      // workspace's data-class rules apply to the call (ADR-0188).
       const client = buildUtilityLlmClient({
         session: null,
         appSettings: useSettingsStore.getState().settings,

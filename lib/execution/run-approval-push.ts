@@ -1,6 +1,6 @@
 /**
  * Telling paired devices that an unattended run is waiting on a person
- * (ADR-0224 A7).
+ * (ADR-0224).
  *
  * Two kinds of question park a run with nobody watching it: a tool call an
  * unattended turn may only make with approval (`tool_approval`, raised by

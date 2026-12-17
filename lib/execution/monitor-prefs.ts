@@ -1,5 +1,5 @@
 /**
- * Execution Monitor view preferences ("围观设置") — the knobs that shape how the
+ * Execution Monitor view preferences — the knobs that shape how the
  * live "what is running right now" list is presented, plus the pure functions
  * that apply them to a row list.
  *

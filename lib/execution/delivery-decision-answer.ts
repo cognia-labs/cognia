@@ -2,7 +2,7 @@
  * Check a person's answer to a delivery decision (ADR-0264 §4).
  *
  * The control gate (`run-control.ts`) calls `validateDeliveryAnswer` before
- * any handler sees the command, and the companion arm calls
+ * any handler sees the command, and the companion RPC handler calls
  * `isWellFormedDeliveryAnswer` on a remote payload, so the cockpit, the
  * decision dialog and a paired device are refused for the same reasons.
  * Pure: the interrupt row is passed in.

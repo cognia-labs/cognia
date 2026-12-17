@@ -134,7 +134,7 @@ function allowedActions(
       if (kind === "agent-turn") return ["resume", "stop", "open_details"]
       return ["stop", "open_details"]
     case "waiting":
-      // D12-04: A `human_handoff` interrupt is handed back via `resume` (or
+      // A `human_handoff` interrupt is handed back via `resume` (or
       // `/handoff back`), never consumed via generic `approve` / `deny`.
       if (pendingInterruptType === "human_handoff") {
         return ["resume", "stop", "open_details"]

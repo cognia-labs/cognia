@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Read + mutate the Execution Monitor view preferences ("围观设置"), persisted on
+ * Read + mutate the Execution Monitor view preferences, persisted on
  * `AppSettings.executionMonitorPrefs` via `useSettingsStore.save()`. Same
  * settings-singleton pattern as `useDiscoverPreferences`, so the chosen view
  * syncs cross-device with no Dexie migration.

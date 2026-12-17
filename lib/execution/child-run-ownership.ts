@@ -21,7 +21,7 @@
  *
  * The claim is a Web Lock (`navigator.locks`), which every same-origin webview
  * of the app shares and the browser releases when a process dies. A host
- * without Web Locks and without a browser window (the headless brain, a Node
+ * without Web Locks and without a browser window (the headless Node backend, a Node
  * test) is one process, so an in-process set is the truth there. A browser
  * without Web Locks cannot tell another window's runs from orphans and skips
  * the reconciliation rather than guess.
@@ -56,7 +56,7 @@ function lockManager(): LockManagerLike | undefined {
   return nav?.locks && typeof nav.locks.request === "function" ? nav.locks : undefined
 }
 
-/** A real browser window, not the headless brain's bare `window` shim. */
+/** A real browser window, not the headless Node backend's bare `window` shim. */
 function hasBrowserWindow(): boolean {
   const win = (globalThis as { window?: { addEventListener?: unknown } }).window
   return (

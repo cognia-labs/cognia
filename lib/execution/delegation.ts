@@ -291,7 +291,7 @@ export interface PromoteRunToDelegationResult {
 }
 
 /**
- * D12-01: Atomically promote an existing live run into a `delegation` parent
+ * Atomically promote an existing live run into a `delegation` parent
  * BEFORE creating bindings or publishing a card.
  *
  * The delegation inherits the candidate's fixed acting identity and authority

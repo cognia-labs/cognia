@@ -1,5 +1,5 @@
 /**
- * Unified run-level authorization for explicit session media and attachment reads (A06).
+ * Unified run-level authorization for explicit session media and attachment reads.
  *
  * Kept separate from `personal-visibility.ts` so existing suites that partially
  * mock `preparePersonalHistory` keep working while every explicit media lookup
@@ -19,7 +19,7 @@ export type SessionMediaReadTarget =
 
 /**
  * Collect every session-asset / video-job id authoritatively owned or produced
- * by a message's parts (A06).
+ * by a message's parts.
  *
  * Intentionally inspects ONLY top-level attachment parts (`file` parts'
  * `extractedContent.attachmentId` / `videoAttachment.groupId`) and completed
