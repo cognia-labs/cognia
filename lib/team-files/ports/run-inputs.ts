@@ -1,5 +1,5 @@
 // The team files module's `team-file-run-inputs` port
-// (`types/modules/ports/team-file-run-inputs.ts`, ADR-0262 S6): a chat run's
+// (`types/modules/ports/team-file-run-inputs.ts`, ADR-0262): a chat run's
 // team file inputs, made ready on the Host that runs it. The chat send path
 // reaches it through `lib/chat/team-file-inputs.ts`.
 

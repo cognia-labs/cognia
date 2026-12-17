@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The workspaces whose team files this person can open (ADR-0262 S5), live:
+ * The workspaces whose team files this person can open (ADR-0262), live:
  * every workspace of their org they belong to, with the `team-files` rollout's
  * state there and their role, minus those where the feature is off.
  *

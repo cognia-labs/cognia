@@ -149,7 +149,7 @@ export interface UploadTeamFileInput {
   /** The source's digest, when the caller already has it; skips hashing. */
   sha256?: string
   /**
-   * An earlier attempt's upload id for this same task (A06): checked first so
+   * An earlier attempt's upload id for this same task: checked first so
    * a retry after a lost completion receipt recovers the committed version
    * instead of creating a new version over someone else's update.
    */
@@ -157,12 +157,12 @@ export interface UploadTeamFileInput {
   /**
    * When true, if the server answers an idempotent reserve with an already-
    * committed upload, recover that committed version instead of bumping the
-   * attempt number (A06).
+   * attempt number.
    */
   reuseCommitted?: boolean
   /**
    * When true, cancelling via `signal` issues a best-effort `abortUpload` so
-   * server quota and open-upload slots are released promptly (A09).
+   * server quota and open-upload slots are released promptly.
    */
   abortOnCancel?: boolean
   /** Where the upload came from (an agent tool, a run). */
@@ -194,7 +194,7 @@ export async function uploadTeamFile(input: UploadTeamFileInput): Promise<Upload
     }),
     orgId: input.client.orgId,
   })
-  // Non-aborted client for cleanup / post-cancel server-state resolution (A09).
+  // Non-aborted client for cleanup / post-cancel server-state resolution.
   const settleClient = new TeamFilesClient({
     transport: retryingTransport(input.client.transport, {
       ...(input.retryDelayMs !== undefined ? { retryDelayMs: input.retryDelayMs } : {}),
@@ -211,7 +211,7 @@ export async function uploadTeamFile(input: UploadTeamFileInput): Promise<Upload
   let view: TeamFileUploadView | undefined
   let key = ""
 
-  // A06: if retrying a tracked task with a known uploadId, inspect it first so
+  // If retrying a tracked task with a known uploadId, inspect it first so
   // an already-committed upload is recovered idempotently rather than creating
   // a new version on top of a teammate's later write.
   if (input.existingUploadId) {
@@ -374,7 +374,7 @@ export async function uploadTeamFile(input: UploadTeamFileInput): Promise<Upload
     throw abortError()
   }
 
-  // F06 / A09: surface the server assembly/commit phase and reconcile cancellation
+  // Surface the server assembly/commit phase and reconcile cancellation
   // with server state so a committed version is never reported as "cancelled".
   input.onProgress?.({ phase: "committing", done: source.size, total: source.size, uploadId })
   try {

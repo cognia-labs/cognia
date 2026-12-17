@@ -1,5 +1,5 @@
 /**
- * "Save to team files" (ADR-0262 S5): put bytes from somewhere else in the app
+ * "Save to team files" (ADR-0262): put bytes from somewhere else in the app
  * (a Files item, a conversation's file, a live-shared session file) at a path
  * of a workspace, as a new version of what is there or as a new file.
  *
@@ -22,7 +22,7 @@ export const TEAM_FILES_SAVE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 /** What happens at a path that holds a file: a new version of it, or a new file beside it. */
 export type TeamSaveChoice = "new-version" | "new-file"
 
-/** Task-scoped retry state kept across retries of one save (A06 / F06). */
+/** Task-scoped retry state kept across retries of one save. */
 export interface TeamSaveAttemptState {
   precondition?: import("@/types/team-files").TeamFilePrecondition
   newVersion?: boolean
@@ -40,7 +40,7 @@ export interface SaveToTeamFilesInput {
   choice: TeamSaveChoice
   /** Base version observed when the conflict dialog was shown (F08 TOCTOU fix). */
   expectedBaseVersionId?: string
-  /** Shared across retries of the same transfer task (A06 / F06). */
+  /** Shared across retries of the same transfer task. */
   attemptState?: TeamSaveAttemptState
   signal: AbortSignal
   onProgress?: (progress: { loadedBytes: number; totalBytes: number }) => void
@@ -99,7 +99,7 @@ export async function saveToTeamFiles(input: SaveToTeamFilesInput): Promise<Save
   if (!state.precondition) {
     if (input.choice === "new-version") {
       if (input.expectedBaseVersionId) {
-        // F08: pin to the exact version the user confirmed in the conflict dialog.
+        // Pin to the exact version the user confirmed in the conflict dialog.
         state.precondition = { kind: "baseVersion", versionId: input.expectedBaseVersionId }
         state.newVersion = true
       } else {

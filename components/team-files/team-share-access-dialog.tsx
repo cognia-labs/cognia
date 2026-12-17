@@ -2,7 +2,7 @@
 
 /**
  * Direct recipient sharing, restricted folder toggle, and access request review
- * dialog for Team Files entries and persistent folders (F11b).
+ * dialog for Team Files entries and persistent folders.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"

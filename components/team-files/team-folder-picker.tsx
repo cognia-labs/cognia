@@ -1,14 +1,14 @@
 "use client"
 
 /**
- * Pick a folder in a team files workspace (ADR-0262 S5), for "Save to team
+ * Pick a folder in a team files workspace (ADR-0262), for "Save to team
  * files": the path from the workspace root, the subfolders of the folder in
  * view, and a new folder. A folder is a path prefix, so a new one is kept
  * only by what is saved into it; the picker lists it under its parent until
  * then and says so.
  *
  * Given `files`, it also lists the files of the folder in view and toggles
- * them, for picking a message's team files (S6); a new folder is offered
+ * them, for picking a message's team files; a new folder is offered
  * only with `onCreate`.
  */
 
@@ -34,7 +34,7 @@ import { teamSavePath } from "@/lib/team-files/save"
 import { cn } from "@/lib/utils"
 import type { TeamFileEntry, TeamFileListPage } from "@/types/team-files"
 
-/** Items fetched per page in the picker (A15). */
+/** Items fetched per page in the picker. */
 const PICKER_PAGE_LIMIT = 200
 
 interface Listed {
@@ -85,7 +85,7 @@ export interface TeamFolderPickerProps {
   created?: readonly string[]
   /** Offer a new folder; absent hides it. */
   onCreate?: (path: string) => void
-  /** List the folder's files too, and toggle them (S6). */
+  /** List the folder's files too, and toggle them. */
   files?: {
     /** Entry ids picked so far, in any folder. */
     selected: ReadonlySet<string>

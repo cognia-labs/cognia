@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * A team files place's backend around the Files page body (ADR-0262 S5): the
+ * A team files place's backend around the Files page body (ADR-0262): the
  * folder in view (or the workspace's Trash) and the `team` operations, through
  * the page's backend provider, so the page draws it like any library.
  */

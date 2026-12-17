@@ -1,7 +1,7 @@
 /**
  * A team-files request the server refused, in the terms a caller acts on
  * (ADR-0262). The CLI maps each kind to its own exit code; the Files
- * location (S5) to its own message.
+ * location to its own message.
  */
 
 import type {
@@ -49,13 +49,13 @@ export interface TeamFilesErrorDetail {
   folder?: TeamFileFolder
   /** For `access_request_exists`: the already-pending request. */
   request?: TeamFileAccessRequest
-  /** For `token_already_issued`: the token already minted for this idempotency key (A19). */
+  /** For `token_already_issued`: the token already minted for this idempotency key. */
   token?: TeamFileToken
   /** For `too_large`: the largest file accepted. */
   maxBytes?: number
   /** For `feature_unavailable`: the rollout's state and reason. */
   feature?: { state?: string; reason?: string }
-  /** For `restricted_folder` / `access_denied`: resource details so the UI can offer Request access (F11b). */
+  /** For `restricted_folder` / `access_denied`: resource details so the UI can offer Request access. */
   resourceKind?: TeamFileResourceKind
   resourceId?: string
   canRequestAccess?: boolean

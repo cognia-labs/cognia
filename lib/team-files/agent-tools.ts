@@ -1,5 +1,5 @@
 /**
- * The agent's team files tools (ADR-0262 S6).
+ * The agent's team files tools (ADR-0262).
  *
  * They run on the Host as the run's person, through that person's
  * collaboration session (the same grant exchange Files and the CLI use); no

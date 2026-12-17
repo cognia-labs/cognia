@@ -218,9 +218,9 @@ export interface ListOptions {
   prefix?: string
   /** Every file below the prefix instead of one level of files and folders. */
   recursive?: boolean
-  /** Return only folder items, skipping file rows (A15). */
+  /** Return only folder items, skipping file rows. */
   foldersOnly?: boolean
-  /** Short-circuit with `unchanged: true` when workspace seq matches (F04/A13). */
+  /** Short-circuit with `unchanged: true` when workspace seq matches. */
   sinceSeq?: number
   view?: TeamFileView
   cursor?: string
@@ -260,7 +260,7 @@ export interface IssueTokenInput {
   scope: TeamFileTokenScope
   /** Epoch milliseconds; at most a year away. Absent: the server's default (90 days). */
   expiresAt?: number
-  /** Stable per issuance attempt so retries never mint duplicate tokens (A19). */
+  /** Stable per issuance attempt so retries never mint duplicate tokens. */
   idempotencyKey?: string
 }
 
@@ -677,7 +677,7 @@ export class TeamFilesClient {
     )
   }
 
-  // ── Persistent Folders (F09) ─────────────────────────────────────────────
+  // ── Persistent Folders ─────────────────────────────────────────────
 
   createFolder(
     workspaceId: string,
@@ -765,7 +765,7 @@ export class TeamFilesClient {
     )
   }
 
-  // ── Grants & Direct Recipient Sharing (F11b) ─────────────────────────────
+  // ── Grants & Direct Recipient Sharing ─────────────────────────────
 
   listGrants(
     workspaceId: string,
@@ -809,7 +809,7 @@ export class TeamFilesClient {
     })
   }
 
-  // ── Access Requests (F11b) ───────────────────────────────────────────────
+  // ── Access Requests ───────────────────────────────────────────────
 
   listAccessRequests(
     workspaceId: string,
@@ -863,7 +863,7 @@ export class TeamFilesClient {
     )
   }
 
-  // ── Cross-Folder & Org Search (F10a) + Shared-with-me (F10b) ────────────
+  // ── Cross-Folder & Org Search + Shared-with-me ────────────
 
   searchWorkspace(
     workspaceId: string,

@@ -1,5 +1,5 @@
 /**
- * A chat run's team file inputs, on the Host that runs it (ADR-0262 S6).
+ * A chat run's team file inputs, on the Host that runs it (ADR-0262).
  *
  * {@link prepareRunInputs} makes every input ready before the agent starts:
  *
@@ -50,7 +50,7 @@ export const RUN_INPUT_RENEW_EVERY_MS = 6 * 60 * 60 * 1000
 /** How often a run with inputs is checked for having ended. */
 export const RUN_INPUT_CHECK_EVERY_MS = 30 * 1000
 
-/** Bounded parallel downloads when preparing a run's team file inputs (F07). */
+/** Bounded parallel downloads when preparing a run's team file inputs. */
 export const RUN_INPUT_PREPARE_CONCURRENCY = 4
 
 /** The `.gitignore` written beside the inputs. */
@@ -296,7 +296,7 @@ async function placeOne(
       input.path
     )
     try {
-      // F07: pass rawClient (not already retry-wrapped) because downloadTeamFile
+      // Pass rawClient (not already retry-wrapped) because downloadTeamFile
       // applies its own retryingTransport; double-wrapping multiplied retries 16x.
       await downloadTeamFile({
         client: rawClient,
@@ -401,7 +401,7 @@ export async function prepareRunInputs(
     versionsPromises: new Map(),
   }
   try {
-    // F07: prepare placements with bounded concurrency and fail-fast cancellation.
+    // Prepare placements with bounded concurrency and fail-fast cancellation.
     const queue = [...request.placements]
     let firstError: unknown = null
     const workerCount = Math.min(RUN_INPUT_PREPARE_CONCURRENCY, queue.length)

@@ -645,7 +645,7 @@ export class FakeTeamFilesServer {
     if (token && token.token.workspaceId !== workspaceId)
       return json({ error: "unauthorized" }, 401)
     const rest = match[2] ?? ""
-    // A pin changes no bytes: reading is enough (ADR-0262 S6).
+    // A pin changes no bytes: reading is enough (ADR-0262).
     const writes = method !== "GET" && !/^\/versions\/[^/]+\/pins(\/|$)/.test(rest)
     if (token && writes && token.token.scope === "read") {
       return json({ error: "forbidden", reason: "token_scope" }, 403)
@@ -744,7 +744,7 @@ export class FakeTeamFilesServer {
       if (typeof fields.baseSeq === "number" && maxSeq > fields.baseSeq) {
         return conflict("folder_changed")
       }
-      // Canonicalize nested folder spelling from staying entries first (A20).
+      // Canonicalize nested folder spelling from staying entries first.
       const folderSpellings = new Map<string, string>()
       for (const record of this.entries.values()) {
         if (record.entry.workspaceId !== workspaceId || record.entry.trashedAt !== null) continue

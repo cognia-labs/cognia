@@ -2,7 +2,7 @@ import { defineHostModule } from "@/lib/modules/define"
 
 // Team files (ADR-0262): a workspace's files kept by the collaboration
 // server, with immutable versions. This module is the shared client the
-// CLI's `files` command, the Files location (S5) and the agent tools (S6)
+// CLI's `files` command, the Files location and the agent tools
 // build on: the route client and its transports, `team:` locations, and
 // resumable, verified uploads and downloads, plus the person's session
 // (`./session`). A person's requests go through

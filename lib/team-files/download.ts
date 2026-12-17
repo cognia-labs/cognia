@@ -174,7 +174,7 @@ export async function downloadTeamFile(input: DownloadTeamFileInput): Promise<Do
         try {
           await sink.append(value)
         } catch (appendError) {
-          // A12: isolate local sink write errors so they never double-hash
+          // Isolate local sink write errors so they never double-hash
           // bytes, trigger network-resume retries, or falsely reset the sink.
           sinkError = appendError
           throw appendError

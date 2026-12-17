@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The "Team files" group of the Files sidebar (ADR-0262 S5): one place per
+ * The "Team files" group of the Files sidebar (ADR-0262): one place per
  * workspace this person belongs to where team files are on, and under the
  * selected one its Trash. The group never disappears without a word: with no
  * collaboration session it says how to sign in, a failed read offers Retry,

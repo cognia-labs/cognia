@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Pick team files for the next message (ADR-0262 S6): choose a workspace,
+ * Pick team files for the next message (ADR-0262): choose a workspace,
  * walk its folders and toggle files, across folders and workspaces, then add
  * them. Each pick is a file's current version; the Host that runs the turn
  * fetches exactly that version into the working folder before the agent

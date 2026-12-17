@@ -1,5 +1,5 @@
 /**
- * Team file bytes and a Host workspace (ADR-0262 S6): where a run input or an
+ * Team file bytes and a Host workspace (ADR-0262): where a run input or an
  * agent's download lands, and where an agent's upload is read from.
  *
  * - **Into the workspace** ({@link workspaceFileSink}): a verified, chunked

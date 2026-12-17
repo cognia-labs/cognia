@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The person's team files session, live (ADR-0262 S5): `teamFilesSessionFor`
+ * The person's team files session, live (ADR-0262): `teamFilesSessionFor`
  * over their collaboration context, resolved again after a collaboration
  * scope change. `undefined` while resolving; `null` means there is no
  * collaboration session to use.
@@ -45,7 +45,7 @@ export function useTeamFilesSession(
     () =>
       subscribeCollabScopeChanged(() => {
         // Clear immediately so downstream consumers stop accepting late answers
-        // from the departing scope while the new session resolves (A01).
+        // from the departing scope while the new session resolves.
         setSession(undefined)
         setGeneration((value) => value + 1)
       }),

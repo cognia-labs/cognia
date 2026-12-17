@@ -1,5 +1,5 @@
 /**
- * Team files as the Files page draws them (ADR-0262 S5): a listing's files
+ * Team files as the Files page draws them (ADR-0262): a listing's files
  * become `FilesEntry` cards marked `team`, its folders become `LibraryFolder`
  * rows with team folder ids, and the server's refusals become `files.errors.*`
  * codes. Pure; the location's backend (`hooks/team-files/`) feeds it.
@@ -176,7 +176,7 @@ export async function inFilesTerms<T>(call: () => Promise<T>): Promise<T> {
 }
 
 /**
- * What a team place holds back (CLAUDE.md rule 7, ADR-0262 S5). Each is
+ * What a team place holds back (CLAUDE.md rule 7, ADR-0262). Each is
  * labeled where its entry point is drawn (`files.heldBack.<reason>`) and
  * pinned by a test.
  */

@@ -35,7 +35,7 @@ export interface TeamFileVersion {
 export interface TeamFileEntry {
   id: string
   workspaceId: string
-  /** Immediate persistent parent folder id, when not at workspace root (F09). */
+  /** Immediate persistent parent folder id, when not at workspace root. */
   folderId?: string
   /** NFC, in the case it was first given (folders keep theirs). */
   path: string
@@ -79,7 +79,7 @@ export interface TeamFilePin {
   createdByUserId: string | null
   createdAt: number
   /**
-   * When the lease lapses unless renewed (ADR-0262 S6). The Host running the
+   * When the lease lapses unless renewed (ADR-0262). The Host running the
    * run renews it while the run goes on and removes it when the run ends; a
    * lapsed pin is removed by the server's sweeper.
    */
@@ -111,7 +111,7 @@ export interface TeamFileListPage {
   nextCursor?: string
   /** Workspace-wide monotonic change sequence observed when reading this page. */
   snapshotSeq?: number
-  /** Entries changed since `cursor`'s snapshot that now sort at or before `cursor` (A14). */
+  /** Entries changed since `cursor`'s snapshot that now sort at or before `cursor`. */
   changedBeforeCursor?: TeamFileListItem[]
   /** True when `sinceSeq` matched the workspace's current sequence and no rows were returned. */
   unchanged?: boolean
@@ -274,7 +274,7 @@ export interface TeamFileUploadSource {
 }
 
 /**
- * A team file version a person picked for a chat turn (ADR-0262 S6): a run
+ * A team file version a person picked for a chat turn (ADR-0262): a run
  * input. The Host that runs the turn pins the version for the run, fetches it
  * into the run's working directory under `.cognia/team-inputs/` before the
  * agent starts, and unpins it when the run ends.
@@ -298,7 +298,7 @@ export interface TeamFileRunInput {
   mediaType: string
 }
 
-// ── Grants, Access Requests, Search & Shared-with-me (F10/F11b) ─────────────
+// ── Grants, Access Requests, Search & Shared-with-me ─────────────
 
 export type TeamFileResourceKind = "folder" | "entry"
 

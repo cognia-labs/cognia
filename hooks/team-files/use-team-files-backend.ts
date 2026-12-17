@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * One team files place as a Files backend (ADR-0262 S5): the folder in view
+ * One team files place as a Files backend (ADR-0262): the folder in view
  * (or the workspace's Trash) read from the collaboration server under the
  * lens's view, and the `team` operations over it.
  *
@@ -82,7 +82,7 @@ const EMPTY_TRASHED_FOLDERS: FilesTrashedFolder[] = []
 
 /**
  * Authoritative access/scope refusals: stale directory metadata MUST be cleared
- * immediately rather than left visible alongside the error banner (F01).
+ * immediately rather than left visible alongside the error banner.
  */
 const AUTHORITATIVE_DENIAL_CODES = new Set([
   "team_files_forbidden",
@@ -111,7 +111,7 @@ export interface TeamFilesBackendDeps extends TeamFilesSessionDeps, TeamWorkspac
   refreshIntervalMs?: number
   /** Override items per server page (tests). */
   pageLimit?: number
-  /** Active toolbar search query (F10a). */
+  /** Active toolbar search query. */
   search?: string
   /** Scope of server-side search in Team Files (`workspace` or `org`, F10a). */
   searchScope?: "workspace" | "org"
@@ -251,7 +251,7 @@ export function teamPlaceCapabilities(
     share: TEAM_FILES_HELD_BACK.share,
     // A team file has no surface of its own: Open previews it here.
     open: "preview",
-    // F03: Tauri desktop & File System Access browsers stream to disk without a 2 GiB Blob cap.
+    // Tauri desktop & File System Access browsers stream to disk without a 2 GiB Blob cap.
     ...(streaming ? { saveAs: true } : { maxTransferBytes: TEAM_FILES_PAGE_MAX_BYTES }),
     maxPreviewBytes: TEAM_FILES_PREVIEW_MAX_BYTES,
     workspaceFiles: true,
@@ -259,7 +259,7 @@ export function teamPlaceCapabilities(
     deleteForever: write ?? (maintainer ? true : TEAM_FILES_HELD_BACK.maintainer),
     organize: TEAM_FILES_HELD_BACK.organize,
     duplicate: TEAM_FILES_HELD_BACK.duplicate,
-    // Stages the current version for the next message (S6); reading is enough.
+    // Stages the current version for the next message; reading is enough.
     useInChat: true,
   }
 }
@@ -403,7 +403,7 @@ export function useTeamFilesBackend(
       const force = options.force === true
       if (!session || typeof view !== "string") {
         // Bump generation and abort any departing read even when session is
-        // resolving or signed out so late responses cannot paint into the page (A01).
+        // resolving or signed out so late responses cannot paint into the page.
         generation.current += 1
         abortRef.current?.abort()
         abortRef.current = null
@@ -512,7 +512,7 @@ export function useTeamFilesBackend(
               ...(restrictedFolder ? { restrictedFolder } : {}),
             })
             if (AUTHORITATIVE_DENIAL_CODES.has(code)) {
-              // F01: never keep stale file metadata on screen after 403/401/404.
+              // Never keep stale file metadata on screen after 403/401/404.
               setListing((prev) => (prev?.for === readKey ? null : prev))
               setPending(new Set())
             }
@@ -638,7 +638,7 @@ export function useTeamFilesBackend(
   useEffect(() => {
     void read()
     return () => {
-      // Abort in-flight page reads when leaving the folder, switching scope, or unmounting (A01/A13).
+      // Abort in-flight page reads when leaving the folder, switching scope, or unmounting.
       generation.current += 1
       abortRef.current?.abort()
       abortRef.current = null

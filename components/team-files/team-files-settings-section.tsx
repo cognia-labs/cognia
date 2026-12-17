@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Settings → Workspace → Team Files (F11a): unified management entry point for
+ * Settings → Workspace → Team Files: unified management entry point for
  * each team workspace's storage quota, version retention policy, access tokens,
  * and file activity audit log, plus a deep link to the organization's file
  * sharing policy.

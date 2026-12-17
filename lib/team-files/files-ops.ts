@@ -1,5 +1,5 @@
 /**
- * The Files page's operations on one team files workspace (ADR-0262 S5): the
+ * The Files page's operations on one team files workspace (ADR-0262): the
  * `team` implementation of `FilesOps`, over the route client and the
  * resumable, verified transfers of `upload.ts` and `download.ts`.
  *
@@ -14,7 +14,7 @@
  *   folder colors, duplicate, share links) is held back in `capabilities`
  *   and refused here with the same reason.
  * - "Use in chat" stages the file's current version as a team file of the
- *   conversation's next message (S6): the Host that runs the turn fetches
+ *   conversation's next message: the Host that runs the turn fetches
  *   that version into the working folder before the agent starts.
  */
 
@@ -55,7 +55,7 @@ export interface TeamPendingFolders {
   has(folderId: string): boolean
   add(folderId: string): void
   remove(folderId: string): void
-  /** Cascade rename/move to nested pending subfolders (F09). */
+  /** Cascade rename/move to nested pending subfolders. */
   renamePrefix?(fromPath: string, toPath: string): void
   /** A file landed at or under this path: its pending folders are real now. */
   settle(path: string): void
@@ -69,9 +69,9 @@ export interface TeamFilesOpsDeps {
   workspaceName: string
   capabilities: FilesCapabilities
   pending: TeamPendingFolders
-  /** Workspace sequence observed when listing the current view, used as `baseSeq` for folder ops (F09). */
+  /** Workspace sequence observed when listing the current view, used as `baseSeq` for folder ops. */
   getFolderSnapshotSeq?: () => number | undefined
-  /** Persistent folder metadata for a team folder id, enabling ID + revision operations (F09). */
+  /** Persistent folder metadata for a team folder id, enabling ID + revision operations. */
   getFolderMeta?: (folderId: string) => FilesFolderMeta | undefined
   /** Read the place again after a change. */
   onChanged: () => void
@@ -170,7 +170,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       onProgress?: (progress: { loadedBytes: number; totalBytes: number }) => void
     } = {}
   ) => {
-    // F03: enforce the page transfer ceiling for both current and historical
+    // Enforce the page transfer ceiling for both current and historical
     // versions before issuing any network request.
     if (
       capabilities.maxTransferBytes !== undefined &&
@@ -209,7 +209,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
 
   /**
    * Run a multi-item operation over every entry so one failure does not leave
-   * earlier successes hidden or skip the remaining items (F02). Always triggers
+   * earlier successes hidden or skip the remaining items. Always triggers
    * `deps.onChanged()` when anything ran, and surfaces partial results via
    * `FilesBatchError`.
    */
@@ -311,7 +311,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       }
       await runBatch(entries, (entry) => {
         const team = teamOf(entry)
-        // A04: bind permanent deletion to the revision observed in the Trash view.
+        // Bind permanent deletion to the revision observed in the Trash view.
         return inFilesTerms(() =>
           api().purge(workspaceId, team.entryId, { baseRevision: team.revision })
         )
@@ -344,11 +344,11 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       }
       if (!state.precondition) {
         if (options.onConflict) {
-          // F08: reserve with mustNotExist so any collision pauses and prompts the
+          // Reserve with mustNotExist so any collision pauses and prompts the
           // user consistently with SaveToTeamFilesDialog before publishing.
           state.precondition = { kind: "mustNotExist" }
         } else {
-          // A06: resolve the base version once per upload task so retries never
+          // Resolve the base version once per upload task so retries never
           // adopt a teammate's newer version as their new base.
           const current = await inFilesTerms(() =>
             client.lookup(

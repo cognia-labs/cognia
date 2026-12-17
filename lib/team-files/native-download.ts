@@ -1,5 +1,5 @@
 /**
- * Streaming downloads for Team Files (F03):
+ * Streaming downloads for Team Files:
  *
  * - **Tauri desktop**: streams directly into the user's Downloads directory
  *   (or a Save-As path) via private `.part` staging + streaming Rust SHA-256

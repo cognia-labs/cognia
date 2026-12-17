@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Inline restricted-folder banner (F11b): shown when opening a restricted team
+ * Inline restricted-folder banner: shown when opening a restricted team
  * folder returns 403 `restricted_folder`, allowing the person to submit an
  * access request directly to workspace maintainers.
  */

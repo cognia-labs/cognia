@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * "Save to team files" (ADR-0262 S5): choose a workspace you may write to and
+ * "Save to team files" (ADR-0262): choose a workspace you may write to and
  * a folder in it, name the file, and save. When the path already holds a file
  * the dialog asks first: save as a new version of it, or keep both under a
  * numbered name. The save then runs as a transfer (`runTeamSave`).
@@ -71,7 +71,7 @@ interface Draft {
   path: string
   created: string[]
   name: string
-  /** The path holds a file: ask how to save, preserving the observed version id (F08). */
+  /** The path holds a file: ask how to save, preserving the observed version id. */
   conflict: { path: string; baseVersionId: string } | null
 }
 

@@ -1,5 +1,5 @@
 /**
- * Global search (⌘K) provider for Team Files (F10a): queries the collaboration
+ * Global search (⌘K) provider for Team Files: queries the collaboration
  * server's ACL-filtered org-wide search (`GET /v1/orgs/{org}/team-files/search`)
  * so files and folders across all accessible team workspaces appear directly in
  * the command palette. Selecting a result deep-links to `/files` at that folder

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Run a "Save to team files" as a transfer (ADR-0262 S5): a `team-upload`
+ * Run a "Save to team files" as a transfer (ADR-0262): a `team-upload`
  * task in the Files transfer center (cancellable, retryable) and a toast, so
  * it is followed wherever it started — the Files page, a conversation's Files
  * panel, a live-shared session. A retry reads the bytes again and builds on
@@ -43,7 +43,7 @@ export interface RunTeamSaveInput {
 export async function runTeamSave(input: RunTeamSaveInput): Promise<boolean> {
   const { t } = input
   const name = input.path.split("/").at(-1) ?? input.source.name
-  // Task-scoped retry state keeps the original base/uploadId/sha256 across retries (A06/F06).
+  // Task-scoped retry state keeps the original base/uploadId/sha256 across retries.
   const attemptState: TeamSaveAttemptState = {}
 
   const attempt = async (existingTaskId?: string): Promise<boolean> => {

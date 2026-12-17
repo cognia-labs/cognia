@@ -1,5 +1,5 @@
 /**
- * A person's team files session outside React (ADR-0262 S5, S6): their
+ * A person's team files session outside React (ADR-0262): their
  * collaboration context (`resolveCurrentCollabContext`) as a
  * `TeamFilesClient` over the grant exchange, and the workspaces whose team
  * files they can open. The Files location's hooks, the agent tools and the
@@ -88,7 +88,7 @@ interface Loaded {
 
 const cache = new Map<string, Loaded>()
 const inflight = new Map<string, Promise<TeamWorkspace[]>>()
-/** Bumped on every invalidation so late responses never repopulate stale data (A02). */
+/** Bumped on every invalidation so late responses never repopulate stale data. */
 let cacheEpoch = 0
 
 /** Forget every cached list (a scope change; tests). */
@@ -98,7 +98,7 @@ export function forgetTeamWorkspaces(): void {
   inflight.clear()
 }
 
-// Keep memory cache in lockstep with any scope transition outside React (A01/A02).
+// Keep memory cache in lockstep with any scope transition outside React.
 subscribeCollabScopeChanged(forgetTeamWorkspaces)
 
 function scopeKey(context: CurrentCollabContext): string {
@@ -158,7 +158,7 @@ export async function loadTeamWorkspaces(
   const customFetchCapabilities = deps.fetchCapabilities
   const fetchCapabilities = customFetchCapabilities ?? fetchOrgCapabilities
   const promise = (async () => {
-    // Request workspace roles & team-files rollout state in one round-trip (F05),
+    // Request workspace roles & team-files rollout state in one round-trip,
     // falling back to per-workspace /capabilities on older servers or custom test stubs.
     const workspaces = await context.client.listWorkspaces(context.orgId, {
       includeTeamFiles: true,
@@ -190,7 +190,7 @@ export async function loadTeamWorkspaces(
       .map((entry) => entry.workspace)
       .filter((workspace): workspace is TeamWorkspace => workspace !== null)
       .sort((a, b) => a.name.localeCompare(b.name))
-    // Only commit to cache if no invalidation occurred while in flight (A02).
+    // Only commit to cache if no invalidation occurred while in flight.
     if (myEpoch === cacheEpoch) {
       cache.set(key, { at: (deps.now ?? Date.now)(), workspaces: listed })
     }
