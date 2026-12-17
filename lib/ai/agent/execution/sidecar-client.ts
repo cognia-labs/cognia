@@ -1,11 +1,13 @@
+/**
+ * Renderer-side client wrapper around the Claude sidecar IPC transport.
+ * Routes session lifecycle, streaming events, tool approvals, and safety checks
+ * through `@/lib/tauri` so UI code does not call `@tauri-apps/api` directly.
+ */
 import { isPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import {
   personalOperationToolIds,
   personalOperationScope,
 } from "@/lib/execution/personal-operation"
-// Thin wrapper around the Claude sidecar IPC. Components should use this
-// module rather than touching @tauri-apps/api directly — every boundary
-// goes through `transport` from `@/lib/tauri`.
 
 import type { Page, PageRequest } from "@/lib/tauri/companion-paging"
 import type { UnlistenFn } from "@tauri-apps/api/event"
@@ -84,7 +86,7 @@ import {
 } from "@/lib/claude/plugin-tool-dispatch-bridge"
 
 const SIDECAR_EVENT = "claude://message"
-/** Canonical agent-event channel (ADR-0090 Phase 3). */
+/** Canonical agent-event channel (ADR-0090). */
 const AGENT_EVENT = "agent://message"
 const remoteApprovalContexts = new Map<string, RemoteExecutionContext>()
 const personalEgressSessions = new Set<{
@@ -726,7 +728,7 @@ async function dispatchPrompt(
       ...(messageId ? { messageId } : {}),
     }
     // The turn's own trace context, so a remote Host's RPC span nests under
-    // the turn root instead of opening a trace of its own (F06). A local
+    // the turn root instead of opening a trace of its own. A local
     // transport has no hop and ignores it.
     if (wireOptions?.traceparent) {
       await pinned.transport.call("agent_send", sendArgs, {
@@ -828,7 +830,7 @@ async function reserveTurnBudget(
 }
 
 /**
- * Subscribe to canonical `AgentEventEnvelope` frames (ADR-0090 Phase 3).
+ * Subscribe to canonical `AgentEventEnvelope` frames (ADR-0090).
  * Emitted only for sessions that carry a frozen execution spec — legacy
  * sessions produce nothing here.
  */
@@ -1256,7 +1258,7 @@ export type SessionListRow = Pick<
 >
 
 /**
- * Page of sessions returned by `session_list` (ADR-0175 B3): `items` sorted
+ * Page of sessions returned by `session_list` (ADR-0175): `items` sorted
  * desktop-side by `updatedAt` descending, `nextPageToken` while more remain.
  * Direct and degraded stores may additionally answer `total`.
  */
@@ -1563,7 +1565,7 @@ export function turnsRunOnPairedHost(): boolean {
  * The ledger is this window's fusion database either way. On the desktop the
  * answer goes to its own sidecar (`claude_call_reserve_decision`, a local-only
  * command); a window whose turn runs on a paired host's sidecar answers through
- * that host (`claude_call_reserve_respond`, ADR-0188 D25), which relays it
+ * that host (`claude_call_reserve_respond`, ADR-0188), which relays it
  * while its companion switch is on.
  */
 export async function callReserveDecision(

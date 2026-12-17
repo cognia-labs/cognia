@@ -100,7 +100,7 @@ async function resolveDeps(deps?: Partial<RunAdmissionDeps>): Promise<RunAdmissi
  * terminal state, or the revision is pinned forever and never collected.
  */
 /**
- * In-process ownership table for leases admitted in this Host process (补充 2, R-10).
+ * In-process ownership table for leases admitted in this Host process.
  * Maps `runId -> ownerDeviceId` (`null` for Host-local runs, `string` for a
  * paired device) so a paired device can neither release another device's lease
  * nor a Host-local lease.
@@ -108,7 +108,7 @@ async function resolveDeps(deps?: Partial<RunAdmissionDeps>): Promise<RunAdmissi
 const admittedLeaseOwners = new Map<string, string | null>()
 const leaseReleaseListeners = new Map<string, Set<() => void>>()
 
-/** Subscribe to lease-release notifications for `configId` (used while awaiting cancel drain, A40). */
+/** Subscribe to lease-release notifications for `configId` (used while awaiting cancel drain). */
 export function subscribeExternalAgentConfigLeaseRelease(
   configId: string,
   listener: () => void
@@ -137,7 +137,7 @@ function notifyLeaseReleased(configId: string): void {
   }
 }
 
-/** Standalone admitted run IDs still held in this Host process (A6). */
+/** Standalone admitted run IDs still held in this Host process. */
 export function listAdmittedExternalAgentLeaseRunIds(): string[] {
   return [...admittedLeaseOwners.keys()]
 }
@@ -191,7 +191,7 @@ export async function admitExternalAgentRun(
  *
  * When invoked via an external RPC, callers pass `callerDeviceId` and
  * `isActiveRun` so an explicit release cannot drop the revision pin of a still-
- * running Host turn, a Host-local run, or another paired device's lease (补充 2, R-10).
+ * running Host turn, a Host-local run, or another paired device's lease.
  */
 export async function releaseExternalAgentRun(
   runId: string,
@@ -218,7 +218,7 @@ export async function releaseExternalAgentRun(
     notifyLeaseReleased(configId)
   }
   // If any released lease belonged to a tombstoned configuration waiting for
-  // draining runs to exit, finish its deferred credential/state cleanup now (A40).
+  // draining runs to exit, finish its deferred credential/state cleanup now.
   if (touchedConfigIds.length > 0) {
     try {
       const { cleanupDeferredHostConfigAfterLeaseExit } =

@@ -1,5 +1,5 @@
 /**
- * The executor's cache writes (ADR-0163, Batch 13): the model listing of
+ * The executor's cache writes (ADR-0163): the model listing of
  * one deployment × account, and the operation cells computed for it. Both
  * are rebuildable Dexie rows, so a write that fails (no IndexedDB on a
  * headless host, a locked vault, a closed database) must never fail the

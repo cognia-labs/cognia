@@ -1,5 +1,5 @@
 /**
- * `realtime.connect` (ADR-0163, Batch 16), in the contract shape: a
+ * `realtime.connect` (ADR-0163), in the contract shape: a
  * session handle, the transport, the socket URL and an ephemeral credential
  * for the media leg. The media stream itself is never proxied here, the
  * caller opens the socket. Two real wires:

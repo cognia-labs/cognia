@@ -1,4 +1,4 @@
-// The `auto` acceptance gate (ADR-0090 Phase 5).
+// The `auto` acceptance gate (ADR-0090).
 //
 // `resolveAgentExecutionSpec()` consults this before letting `auto` bind a
 // non-default execution path. Structural guarantees:

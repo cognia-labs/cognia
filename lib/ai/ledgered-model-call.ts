@@ -1,5 +1,5 @@
 /**
- * The host seam for a direct AI SDK generation (ADR-0188 D27, WP-L1).
+ * The host seam for a direct AI SDK generation (ADR-0188, WP-L1).
  *
  * Most renderer-side generations go through an `LlmClient`, so one decorator —
  * `ledgerUtilityCalls` in `lib/router-fusion/gate/utility-ledger.ts` — puts
@@ -33,14 +33,14 @@
  *
  *  - **Off, or a tripped surface** — `beginLedgeredGeneration` answers `null`
  *    after one property read, `lease?.options` spreads to nothing, and the call
- *    is byte-for-byte what it was (D37). No Router + Fusion module is loaded.
+ *    is byte-for-byte what it was. No Router + Fusion module is loaded.
  *  - **On** — the call is reserved before it leaves (a session-less utility
  *    run), sent with the reservation's output bound and `maxRetries: 0` so the
  *    SDK cannot spend money the ledger never reserved, and settled from the
  *    usage the provider reported.
  *  - **An infrastructure fault** in the ledger answers `null` too: the call
  *    goes out on the original path, unledgered, with the "not ledgered" notice,
- *    and the breaker counts it (D38). That is `runOrdinaryWithFallback`.
+ *    and the breaker counts it. That is `runOrdinaryWithFallback`.
  *  - **A refusal** (no budget, no route past the hard filters) is an answer,
  *    not a fault: it is raised as `RouterFusionRefusalError` and the call is
  *    not made.
@@ -172,7 +172,7 @@ function leaseOf(
 /**
  * Reserve one direct AI SDK generation, or answer `null` when it is not
  * ledgered — the surface is off, its breaker is open, or the ledger itself
- * faulted and the call falls back to the original path (D38).
+ * faulted and the call falls back to the original path.
  *
  * @throws RouterFusionRefusalError when the ledger refuses the call. A refusal
  * is an answer: the call must not be made.
@@ -196,7 +196,7 @@ export async function beginLedgeredGeneration(
         system: input.system,
         maxOutputTokens: input.maxOutputTokens,
         // The settings the gate just read, so the host does not re-read them
-        // from a store a headless brain never loads.
+        // from a store a headless Node backend never loads.
         ...(settings ? { appSettings: settings as AppSettings } : {}),
       }),
     // No message to badge: the bypass is a diagnostic, deduplicated per surface.

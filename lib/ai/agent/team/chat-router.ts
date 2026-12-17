@@ -66,7 +66,7 @@ function isDelimiter(ch: string): boolean {
 }
 
 /**
- * The room-level inputs to routing (ADR-0177 batch 3). All optional: a
+ * The room-level inputs to routing (ADR-0177). All optional: a
  * caller that passes nothing gets the routing every team had before rooms
  * had settings.
  */
@@ -191,7 +191,7 @@ export function holdReasonFor(
 }
 
 /**
- * The member that spoke last, if it is still a candidate (ADR-0177 batch 3).
+ * The member that spoke last, if it is still a candidate (ADR-0177).
  *
  * A follow-up that names nobody most often continues the exchange the user
  * was just having, so the smart primary router is told who that was and
@@ -300,7 +300,7 @@ export function buildSynthesisAddendum(results: { name: string; reply: string }[
  * The dispatched members' replies, for the synthesis round's room record
  * (`buildTeamTranscript`'s `appendix`). What they wrote is participants' text,
  * so it reaches the supervisor as data in its turn, never in the system prompt
- * beside {@link buildSynthesisAddendum}'s instruction (F18).
+ * beside {@link buildSynthesisAddendum}'s instruction.
  */
 export function buildDispatchResultsSection(results: { name: string; reply: string }[]): string {
   if (results.length === 0) return ""
@@ -451,7 +451,7 @@ export interface PlanAutoRoundArgs {
   /** Every member id that has spoken in this user turn, including repeats. */
   spokenIds: readonly string[]
   /**
-   * `roomSettings.mutedMemberIds` (ADR-0177 batch 3). A handoff to a muted
+   * `roomSettings.mutedMemberIds` (ADR-0177). A handoff to a muted
    * member is dropped, and a muted member never chimes in.
    */
   mutedMemberIds?: readonly string[]

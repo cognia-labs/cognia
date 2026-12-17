@@ -1,5 +1,5 @@
 /**
- * Whether the Code tool presentation may be offered (ADR-0117, Phase 4).
+ * Whether the Code tool presentation may be offered (ADR-0117).
  *
  * The rule this module exists to enforce is a single sentence from the ADR:
  * **when a strict sandbox is unavailable, Code fails closed with no degraded

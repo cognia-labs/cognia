@@ -1,5 +1,5 @@
 /**
- * Resource handles for the provider-pinned operations (ADR-0163, Batch 14).
+ * Resource handles for the provider-pinned operations (ADR-0163).
  *
  * A handle names a provider-side resource together with WHO owns it:
  * provider, deployment, account and the fingerprint of the credential it

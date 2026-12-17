@@ -1,4 +1,3 @@
-import { defaultAgentStateIsolation } from "../policy/engine-launch"
 /**
  * The "add an external agent" form, without the form.
  *
@@ -13,6 +12,7 @@ import { defaultAgentStateIsolation } from "../policy/engine-launch"
  * that goes with them.
  */
 
+import { defaultAgentStateIsolation } from "../policy/engine-launch"
 import { shellQuote, tokenizeShellCommand } from "@/lib/mcp/config-transfer"
 import { protocolAdapterRegistry } from "@/lib/ai/agent/external/protocol-adapter"
 import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-options"

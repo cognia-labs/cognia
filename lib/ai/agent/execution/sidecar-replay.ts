@@ -1,4 +1,4 @@
-// ADR-0028 Phase 6 — Dexie-sourced replay for stale SDK sessions.
+// ADR-0028 — Dexie-sourced replay for stale SDK sessions.
 //
 // SDK bug #16103 means `--resume` does not honour `CLAUDE_CONFIG_DIR` —
 // when we set a per-account configdir, the spawned CLI subprocess looks
@@ -15,7 +15,7 @@
 // result elision) is a follow-up — the V1 cost is only paid once per
 // sidecar restart per session, not per send.
 //
-// ADR-0090 Phase 8 note: the R1 spike
+// ADR-0090 note: the R1 spike
 // (sidecar/dispatch/session-materialize.spike.live.test.mjs) confirmed this
 // replay-into-a-fresh-session approach as the ONLY sanctioned continuation
 // path when native resume is unavailable — there is no public API to

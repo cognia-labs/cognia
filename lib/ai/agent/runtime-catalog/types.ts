@@ -62,7 +62,7 @@ export function defaultEngineForProvider(providerId: string | undefined): Builti
 }
 
 /**
- * Which of the person's compaction settings reach a runtime (ADR-0268 P3). An
+ * Which of the person's compaction settings reach a runtime (ADR-0268). An
  * agent's binding (`CharacterRuntimeBinding`) may leave the builtin engine to
  * the thread; a thread's `AgentRuntimeRef` always names it.
  *

@@ -42,7 +42,7 @@ export function isSubSessionId(id: string): boolean {
 }
 
 /**
- * The turn segment of an IM room member's sub-session (ADR-0177 batch 4).
+ * The turn segment of an IM room member's sub-session (ADR-0177).
  *
  * The connector runtime runs each member of an IM group's character team
  * under a sub-session of the IM session, so everything that maps a member's

@@ -300,6 +300,30 @@ describe("buildRendererLlmClient", () => {
     })
     expect(client).not.toBeNull()
     expect(mockCreateHostLlmClient).toHaveBeenCalled()
+    expect(mockCreateHostLlmClient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "deepseek",
+        baseURL: "https://api.deepseek.com/v1",
+        apiKey: undefined,
+      }),
+      "conversation-title"
+    )
+    expect(mockCreateLlmClient).not.toHaveBeenCalled()
+  })
+
+  it("still rejects a disabled provider on a paired Host", () => {
+    mockPairedHost.mockReturnValue(true)
+    const client = buildRendererLlmClient({
+      session: makeSession(),
+      appSettings: makeSettings({
+        defaultProvider: "deepseek",
+        providerSettings: { deepseek: { enabled: false, defaultModel: "deepseek-chat" } },
+      }),
+      featureId: "conversation-title",
+    })
+    expect(client).toBeNull()
+    expect(mockCreateHostLlmClient).not.toHaveBeenCalled()
+    expect(mockCreateLlmClient).not.toHaveBeenCalled()
   })
 
   it("returns null when no model can be determined", () => {

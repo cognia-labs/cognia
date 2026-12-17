@@ -111,7 +111,7 @@ export interface RemoteExecuteOptions {
    * one, never sent without it.
    */
   resetExternalSession?: boolean
-  /** Called immediately before `startRemoteExternalTurn` hits the wire (F9). */
+  /** Called immediately before `startRemoteExternalTurn` hits the wire. */
   onDispatching?: (origin: TaskWorkspaceOrigin) => void
   /** Admission acknowledged by the Host; a refusal never consumes a reset. */
   onStarted?: () => void
@@ -431,14 +431,14 @@ export async function executeOnRemoteHostAgent(
     controlLoss.dispose()
     if (reason === "owner_aborted" && pendingCancelDelivery) {
       // Keep `runOrigins` pinned until the cancel RPC finishes reading its
-      // pinned target (`assertCurrent()`), then tear down the subscription (R-09).
+      // pinned target (`assertCurrent()`), then tear down the subscription.
       void pendingCancelDelivery.catch(() => undefined).finally(releaseSubscriptionOnce)
     } else {
       releaseSubscriptionOnce()
     }
     // Neither a disconnect nor a cancellation request proves the Host stopped.
     if (dispatchedOnWire) markPendingRemoteRunUnknown(options.chatSessionId, runId)
-    // A15: losing the terminal frame must still persist an explicit
+    // Losing the terminal frame must still persist an explicit
     // diff-unavailable record so the turn never silently looks empty.
     const unavailableReason = workspaceUnavailable ?? "capture-failed"
     const finish = () => {

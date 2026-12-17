@@ -250,8 +250,8 @@ async function readOwnSecretsLenient(
 
 /**
  * The state isolation a new configuration gets when the caller did not choose
- * one: `shared` for an engine that runs on the person's own sign-in by
- * default (ADR-0268 §3), else `isolated` (ADR-0216), unless its runtime has no
+ * one: `shared` for an engine that runs on the user's own sign-in by
+ * default (ADR-0268), else `isolated` (ADR-0216), unless its runtime has no
  * documented home to isolate, in which case `isolated` could never launch and
  * `shared` is the only setting that runs.
  */
@@ -428,7 +428,7 @@ export interface HostCogniaModelCatalogDeps {
   listAccountIds?: (subscriptionProviderId: string) => Promise<string[]>
   /**
    * The Host's provider catalog when it does not come from renderer settings.
-   * The headless brain has none: its providers live in `cognia-server`'s
+   * The headless Node backend has none: its providers live in `cognia-server`'s
    * Provider Profile Store and gateway snapshot, which is what its task route
    * (`agent_gateway_host_task_prepare`) mints against, so the catalog is read
    * from there instead.
@@ -679,7 +679,7 @@ async function normalizeHostModelRoles(
 /**
  * Serialize host config writes per `configId` so concurrent compare-and-swap
  * updates (especially credential slot writes) and deletes cannot interleave
- * and overwrite the winning revision's keyring slots (A11, A14, A40).
+ * and overwrite the winning revision's keyring slots.
  */
 const configWriteLocks = new Map<string, Promise<void>>()
 
@@ -710,7 +710,7 @@ export async function updateHostExternalAgentConfig(
     // Readiness is assessed against the MERGED config, which is only knowable
     // once the current revision is read. Serializing per configId guarantees a
     // losing concurrent writer sees the new revision BEFORE touching the
-    // keyring, and any later failure restores the previous keyring slots (A11).
+    // keyring, and any later failure restores the previous keyring slots.
     const current = await getExternalAgentConfig(input.configId)
     if (!current) {
       throw new ExternalAgentConfigNotFoundError(input.configId)
@@ -826,17 +826,17 @@ async function defaultCancelActiveRuns(configId: string): Promise<void> {
 }
 
 export interface DeleteHostConfigDeps extends HostConfigDeleteDeps {
-  /** CAS revision guard: refuses deleting a config edited after confirmation (A14). */
+  /** CAS revision guard: refuses deleting a config edited after confirmation. */
   expectedRevision?: string
   /**
-   * How to handle active runs holding a lease on this configuration (A40):
+   * How to handle active runs holding a lease on this configuration:
    * - `"cancel"`: cancel active runs and wait for leases to exit before wiping
    *   credentials/state (defers cleanup if a lease does not exit within timeout).
    * - `"drain"` (default): let admitted runs finish naturally and defer cleanup
    *   until the last lease exits.
    */
   activeRuns?: "cancel" | "drain"
-  /** Retry cleanup on an already-tombstoned configuration (A14). */
+  /** Retry cleanup on an already-tombstoned configuration. */
   retryCleanup?: boolean
   /** Max time (ms) to wait for cancelled runs to release leases before deferring. */
   cancelWaitTimeoutMs?: number
@@ -935,7 +935,7 @@ async function performTombstoneCleanupUnlocked(
 
 /**
  * Tombstone a configuration, then remove what it owned on this host only once
- * no admitted run still holds a lease on it (A14, A40).
+ * no admitted run still holds a lease on it.
  *
  * - Revision-checked when `expectedRevision` is supplied (`ExternalAgentConfigConflictError`).
  * - When `activeRuns === "cancel"`, active runs are cancelled and awaited for
@@ -951,7 +951,7 @@ export async function deleteHostExternalAgentConfig(
 ): Promise<ExternalAgentConfigRecord> {
   const readLeases = deps.activeLeaseRunIds ?? listActiveExternalAgentConfigLeases
 
-  // Phase 1 (locked): validate state/CAS and write the tombstone (`deferred`).
+  // Step 1 (locked): validate state/CAS and write the tombstone (`deferred`).
   // We MUST release `withConfigWriteLock` before cancelling runs or awaiting
   // lease release — otherwise a cancelled run calling `releaseExternalAgentRun`
   // -> `cleanupDeferredHostConfigAfterLeaseExit` would deadlock on the lock.
@@ -979,7 +979,7 @@ export async function deleteHostExternalAgentConfig(
 
   if (phase1.alreadyCompleted) return phase1.after
 
-  // Phase 2 (unlocked): cancel active runs and wait for leases to exit, or
+  // Step 2 (unlocked): cancel active runs and wait for leases to exit, or
   // apply drain revocation while keeping deferred cleanup deps ready in case
   // `releaseExternalAgentRun` triggers automatic cleanup right as leases exit.
   if (deps.keyring || deps.removeStateRoot || deps.now || deps.activeLeaseRunIds) {
@@ -997,13 +997,13 @@ export async function deleteHostExternalAgentConfig(
     await applyRevocation(phase1.before, phase1.after)
   }
 
-  // Phase 3 (locked): idempotently finalize cleanup if leases are now clear.
+  // Step 3 (locked): idempotently finalize cleanup if leases are now clear.
   return withConfigWriteLock(configId, () => performTombstoneCleanupUnlocked(configId, deps))
 }
 
 /**
  * Retry cleanup for a tombstoned configuration whose cleanup was deferred or
- * failed (A14, A40).
+ * failed.
  */
 export async function cleanupTombstonedHostConfig(
   configId: string,
@@ -1015,7 +1015,7 @@ export async function cleanupTombstonedHostConfig(
 /**
  * Called automatically when a run releases its lease on `configId`: if the
  * configuration is tombstoned with deferred cleanup and zero active leases
- * remain, complete credential and state-root removal now (A40).
+ * remain, complete credential and state-root removal now.
  */
 export async function cleanupDeferredHostConfigAfterLeaseExit(
   configId: string,
@@ -1031,7 +1031,7 @@ export async function cleanupDeferredHostConfigAfterLeaseExit(
   })
 }
 
-/** Tombstoned configurations awaiting deferred or retried host cleanup (A14). */
+/** Tombstoned configurations awaiting deferred or retried host cleanup. */
 export async function listPendingCleanupHostConfigs(): Promise<ExternalAgentConfigRecord[]> {
   return listPendingCleanupExternalAgentConfigs()
 }
@@ -1177,7 +1177,7 @@ export async function reconcileHostExternalAgentConfigs(
       if (outcome) outcomes.push(outcome)
     } catch (error) {
       // Never let a single concurrent conflict/delete abort reconciliation for
-      // remaining configurations or skip stale-lease & tombstone cleanup (A11/A36).
+      // remaining configurations or skip stale-lease & tombstone cleanup.
       if (
         error instanceof ExternalAgentConfigConflictError ||
         error instanceof ExternalAgentConfigNotFoundError
@@ -1189,7 +1189,7 @@ export async function reconcileHostExternalAgentConfigs(
   }
 
   // Reconciliation is the maintenance pass, so it is also where stale lease
-  // recovery (A6) and the retention sweep belong: hard exits can leave dead
+  // recovery and the retention sweep belong: hard exits can leave dead
   // `runId` pins in `externalAgentConfigRevisions.leaseRuns` that would block
   // GC forever, and every changed verdict above appended a revision.
   try {

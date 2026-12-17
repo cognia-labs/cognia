@@ -3,7 +3,7 @@ import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import { buildModelInferenceParams } from "@cognia/provider-core/providers/inference-params"
 import { getSchemaForProvider } from "@cognia/provider-core/providers/provider-parameter-schemas"
 import { recordKeyUse, selectApiKey } from "@cognia/provider-core/providers/api-key-rotation"
@@ -416,9 +416,9 @@ export async function resolveProviderAttemptOptions(
   const snapshot = createProviderSettingsSnapshot({
     defaultProvider: appSettings.defaultProvider,
     providerSettings: resolvableProviderSettings as
-      Record<string, import("@/lib/ai/provider-consumption").ProviderSettingsEntry> | undefined,
+      Record<string, import("@/lib/ai/provider-resolution").ProviderSettingsEntry> | undefined,
     customProviders: appSettings.customProviders as
-      import("@/lib/ai/provider-consumption").RichCustomProviderEntry[] | undefined,
+      import("@/lib/ai/provider-resolution").RichCustomProviderEntry[] | undefined,
   })
   const resolution = resolveFeatureProvider(
     {

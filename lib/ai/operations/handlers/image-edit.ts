@@ -1,5 +1,5 @@
 /**
- * `images.edit` (ADR-0163, Batch 16), in the contract shape: the source
+ * `images.edit` (ADR-0163), in the contract shape: the source
  * image, an optional mask and a prompt go through the AI SDK image model's
  * edit form (`prompt: { images, text, mask }`). Bound to the openai and
  * azure protocols, the vendors whose image models accept edits.

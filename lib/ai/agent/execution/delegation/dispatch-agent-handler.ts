@@ -1,5 +1,5 @@
 /**
- * Renderer-side executor for the `dispatch_agent` host tool (A4).
+ * Renderer-side executor for the `dispatch_agent` host tool.
  *
  * Called from `lib/plugin/bridge/agent-tool-dispatch.ts:handlePluginToolExec` when a
  * `plugin_tool_exec` event names `dispatch_agent`. It runs in the RENDERER —
@@ -122,7 +122,7 @@ async function resolveExecutionTreeRoot(
 
 /**
  * Execution-tree & root-session ownership fence for model-facing `dispatch_agent`
- * `cancel`, `collect`, and `resume` calls (F01/F02).
+ * `cancel`, `collect`, and `resume` calls.
  *
  * Mirrors the CLI's root-session owner fence while anchoring to Host-held
  * `executionRuns` roots whenever persisted rows exist so an unrelated session

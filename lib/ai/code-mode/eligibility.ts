@@ -1,5 +1,5 @@
 /**
- * Which tools the Code presentation's typed SDK may expose (ADR-0117, Phase 4).
+ * Which tools the Code presentation's typed SDK may expose (ADR-0117).
  *
  * The eligibility source is a **first-party allowlist**: a tool appears here
  * only if `lib/settings/builtin-tools-data.json` declares

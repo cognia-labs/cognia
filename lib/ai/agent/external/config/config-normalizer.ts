@@ -1,3 +1,11 @@
+/**
+ * Normalization, protocol support checks, and ecosystem readiness assessment
+ * for external agent configurations.
+ *
+ * Resolves default timeouts, sandbox and state-isolation policies, runtime reach,
+ * and transient vs. settled execution-block verdicts across desktop and paired hosts.
+ */
+
 import { BUILTIN_EXECUTABLE_EXTERNAL_AGENT_PROTOCOLS } from "@cognia/agent-contracts/external-agent-capability"
 import { validateExternalAgentSandboxPolicy } from "@cognia/agent-contracts/external-agent"
 import { nanoid } from "nanoid"

@@ -1,4 +1,4 @@
-// Deterministic execution fingerprint (ADR-0090 Phase 0).
+// Deterministic execution fingerprint (ADR-0090).
 //
 // The fingerprint pins a resolved execution decision: same non-volatile
 // inputs ⇒ same fingerprint, across processes and hosts. Determinism — not

@@ -53,7 +53,7 @@ const ALL_EVENTS: HookEvent[] = [
 const DORMANT_EVENTS: HookEvent[] = []
 
 describe("HOOK_EVENT_CATALOG", () => {
-  it("tracks the complete Claude Agent SDK 0.3.336 lifecycle surface", () => {
+  it("tracks the complete Claude Agent SDK 0.3.348 lifecycle surface", () => {
     expect(HOOK_EVENTS).toHaveLength(35)
     expect(HOOK_EVENTS).toEqual(
       expect.arrayContaining([

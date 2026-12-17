@@ -1,7 +1,3 @@
-import {
-  bindPersonalEgressOptions,
-  personalEgressOptionsSource,
-} from "@/lib/execution/personal-egress"
 /**
  * Run a Claude turn and capture the assistant's final reply text.
  *
@@ -26,6 +22,10 @@ import {
  * ...)` semantics without discarding tokens already billed by completed steps.
  */
 
+import {
+  bindPersonalEgressOptions,
+  personalEgressOptionsSource,
+} from "@/lib/execution/personal-egress"
 import { PLUGIN_INTERCEPTOR_REFUSED } from "@cognia/agent-config-types/plugin-interception"
 import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
 import { redactText } from "@cognia/redact"
@@ -99,7 +99,7 @@ import {
 } from "@/lib/ai/agent/execution/capture-types"
 
 /**
- * Envelope-backed capture subscription (ADR-0090 Phase 3, flag-gated).
+ * Envelope-backed capture subscription (ADR-0090, flag-gated).
  *
  * When `genericAgentHostCommands` is enabled, consumers can source the SAME
  * `CaptureStreamEvent` stream from canonical `agent://message` envelopes
@@ -569,7 +569,7 @@ async function captureAssistantReplyCore(
       turnId,
       Boolean(cap?.onPermissionRequest)
     )
-    // ADR-0239 phase 2b: what this turn does that is not a sidecar request
+    // ADR-0239: what this turn does that is not a sidecar request
     // (a browser submission) is planned and asked the way its calls are.
     const respond = cap?.onPermissionRequest
     const endCapturedTurn = beginCapturedTurn(sessionId, {
@@ -1295,7 +1295,7 @@ async function captureAssistantReplyCore(
         }
         if (evt.error) {
           // Carry the sidecar's authoritative HTTP metadata onto the thrown
-          // error. Both dispatch rails attach it (`extractHttpErrorMeta` on a
+          // error. Both execution adapters attach it (`extractHttpErrorMeta` on a
           // caught provider error, `sessionEndedFromResult` on an Agent SDK
           // `result` frame reporting `api_error_status`), and without it every
           // caller has to string-match the message to classify the failure.

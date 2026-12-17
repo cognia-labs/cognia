@@ -28,7 +28,8 @@ jest.mock("@/lib/execution/personal-sink", () => ({
  */
 
 import { streamText } from "ai"
-import { resolveFeatureProvider, createFeatureProviderModel } from "@/lib/ai/provider-consumption"
+import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
+import { resolveFeatureProvider } from "@/lib/ai/provider-resolution"
 import { isTauri } from "@/lib/tauri"
 import { resolveCharacterById } from "@/lib/db/characters"
 import {
@@ -90,9 +91,11 @@ jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
     beginLedgeredUtilityCall: (...args: unknown[]) => mockBeginLedgeredUtilityCall(...args),
   }),
 }))
-jest.mock("@/lib/ai/provider-consumption", () => ({
+jest.mock("@/lib/ai/provider-resolution", () => ({
   createProviderSettingsSnapshot: jest.fn((input) => input),
   resolveFeatureProvider: jest.fn(),
+}))
+jest.mock("@/lib/ai/provider-consumption", () => ({
   createFeatureProviderModel: jest.fn(),
 }))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => false) }))

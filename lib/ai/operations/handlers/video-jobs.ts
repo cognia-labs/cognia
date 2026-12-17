@@ -1,5 +1,5 @@
 /**
- * `videos.get`, `videos.cancel` and `videos.content` (ADR-0163, Batch 15),
+ * `videos.get`, `videos.cancel` and `videos.content` (ADR-0163),
  * in the contract shapes. A video handle names either
  *   - a durable video job (`vjob_…`, ADR-0205), answered by the job engine,
  *   - a job this process completed synchronously through the SDK (kept in

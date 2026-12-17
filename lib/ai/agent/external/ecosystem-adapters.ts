@@ -111,7 +111,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "OpenClaude's bidirectional native stream protocol with host permission hooks and exact session recovery.",
     setupHint:
-      "Install @twigpine/openclaude@0.33.0 and authenticate using its own CLI. Cognia uses OpenClaude's native protocol with mandatory tool hooks; Claude Code credentials are separate.",
+      "Install @twigpine/openclaude@0.39.0 and authenticate using its own CLI. Cognia uses OpenClaude's native protocol with mandatory tool hooks; Claude Code credentials are separate.",
     envVarHint:
       "Use native OpenClaude authentication and OPENCLAUDE_CONFIG_DIR when selecting a private configuration root.",
   }),
@@ -126,7 +126,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Charm Crush's native service API through a private host socket, including streamed tools and user decisions.",
     setupHint:
-      "Install Crush 0.98.2 and configure its native provider. Cognia owns the private Unix socket server and verifies its bundled host bridge.",
+      "Install Crush 1.0.0 and configure its native provider. Cognia owns the private Unix socket server and verifies its bundled host bridge.",
     envVarHint:
       "Native Crush credentials and configuration stay with Crush. Configure provider credentials in the native setup or explicit process environment.",
     limitationNote:
@@ -494,7 +494,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "cline", "acp"],
         docsUrl: "https://docs.cline.bot/usage/acp",
         setupHint:
-          "Install npm install -g cline@3.0.67. Use cline auth for Cline, ClinePass or ChatGPT login, or set CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally for BYOK. --config or CLINE_DIR selects ACP state; --data-dir is ignored upstream in ACP and is rejected here. Auto-update is disabled while hosted. Remove only Cognia configuration; system installation and Cline data remain.",
+          "Install npm install -g cline@3.0.76. Use cline auth for Cline, ClinePass or ChatGPT login, or set CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally for BYOK. --config or CLINE_DIR selects ACP state; --data-dir is ignored upstream in ACP and is rejected here. Auto-update is disabled while hosted. Remove only Cognia configuration; system installation and Cline data remain.",
         envVarHint:
           "CLINE_PROVIDER, CLINE_MODEL, CLINE_API_KEY; optional CLINE_DIR. A pinned provider disables provider switching. ACP restores saved OAuth credentials; other provider keys must be supplied through CLINE_API_KEY.",
         limitationNote:

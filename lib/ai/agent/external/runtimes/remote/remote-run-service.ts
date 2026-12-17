@@ -1,7 +1,3 @@
-import {
-  bindPersonalEgressOptions,
-  type PersonalEgressContext,
-} from "@/lib/execution/personal-egress"
 /**
  * Run a host-owned external agent for a client that cannot run one itself.
  *
@@ -32,6 +28,10 @@ import {
  * one-time and device-scoped.
  */
 
+import {
+  bindPersonalEgressOptions,
+  type PersonalEgressContext,
+} from "@/lib/execution/personal-egress"
 import { z } from "zod"
 import type { ExternalAgentManager } from "../../manager"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
@@ -337,7 +337,7 @@ interface PendingDecision {
   /** Only this device may answer. Undefined when the host started the run. */
   deviceId?: string
   options?: AcpPermissionOption[]
-  /** Original event payload so a reopened client can render the exact prompt (F3). */
+  /** Original event payload so a reopened client can render the exact prompt. */
   event: ExternalAgentEvent
   createdAt: number
   expiresAt?: number
@@ -482,8 +482,8 @@ const runs = new Map<string, ActiveRun>()
 /**
  * Synchronously reserved `runId`s in flight between admission and `runs.set`
  * so concurrent submissions with the same `runId` cannot race past `runs.has`
- * and spawn duplicate executions sharing one lease/active slot (A7), and so a
- * `cancelRemoteExternalRun` arriving during admission/mount cancels cleanly (R-08).
+ * and spawn duplicate executions sharing one lease/active slot, and so a
+ * `cancelRemoteExternalRun` arriving during admission/mount cancels cleanly.
  */
 interface StartingRunEntry {
   chatSessionId: string
@@ -539,7 +539,7 @@ export interface RemoteRunDeps {
   /** Spend the run's refs once the turn is over, freeing their bytes. */
   consumeAttachments: (refs: readonly string[]) => Promise<void>
   /**
-   * Where the turn runs on an always-on Host (ADR-0224 A8): the chat
+   * Where the turn runs on an always-on Host (ADR-0224): the chat
    * session's project and working directory, placed in its runtime
    * environment before the agent starts. Answers the working directory the
    * turn hands the agent; throws when the environment is refused. Desktop
@@ -578,16 +578,16 @@ export interface RemoteRunDeps {
     workingDirectory?: string
     projectPath?: string
   }) => Promise<{ captureAvailable: boolean }>
-  /** Notify the authorized device when an external run blocks on user input (F3). */
+  /** Notify the authorized device when an external run blocks on user input. */
   notifyNeedsInput: (input: {
     sessionId: string
     decisionId: string
     deviceId?: string
     runId?: string
   }) => Promise<void>
-  /** Persist native session ownership across Host restarts (F8). */
+  /** Persist native session ownership across Host restarts. */
   persistSessionOwner: (record: PersistedSessionOwnerRecord) => Promise<void>
-  /** Recover persisted native session ownership after a Host restart (F8). */
+  /** Recover persisted native session ownership after a Host restart. */
   loadSessionOwner: (
     agentId: string,
     sessionId: string,
@@ -599,9 +599,9 @@ export interface RemoteRunDeps {
     sessionId: string,
     chatSessionId: string
   ) => Promise<void>
-  /** Persist a start marker or terminal result across Host restarts (F2). */
+  /** Persist a start marker or terminal result across Host restarts. */
   persistRunOutcome: (entry: RecordedRunOutcome) => Promise<void>
-  /** Read a persisted paired run outcome by `runId` after Host restart (F2). */
+  /** Read a persisted paired run outcome by `runId` after Host restart. */
   loadPersistedRunOutcome: (
     chatSessionId: string,
     runId: string
@@ -885,9 +885,9 @@ export async function defaultForgetPersistedSessionOwner(
 
 /**
  * Default Host run placement: resolves cwd with validated handoff `workingDir`
- * first (F13), then materialized/selected executionContext root, then project
+ * first, then materialized/selected executionContext root, then project
  * root, then agent default cwd; forwards the session's Git baseline and
- * worktree choices to Task Workspace (F2).
+ * worktree choices to Task Workspace.
  */
 export async function defaultPlaceRemoteRun(
   {
@@ -914,7 +914,7 @@ export async function defaultPlaceRemoteRun(
   const context = session?.executionContext
   const projectId = context?.projectId || session?.projectId
   // A workspace whose folder is not on this Host runs in a clone of its
-  // repository (ADR-0224 A11).
+  // repository (ADR-0224).
   const [{ getDb }, { hostWorkingDirectory, HostProjectSourceError, knownHostRoots }] =
     await Promise.all([
       import("@/lib/db/schema"),
@@ -924,7 +924,7 @@ export async function defaultPlaceRemoteRun(
   const { allRootPaths } = await import("@/lib/workspace/roots")
   const agent = manager.getAgent(agentId) as { config?: ExternalAgentConfig } | undefined
   // A validated handoff checkout (`session.workingDir` on a thread-handoff
-  // session) wins over project defaults, matching the built-in engine (F13).
+  // session) wins over project defaults, matching the built-in engine.
   // On non-handoff sessions, explicit executionContext placement takes priority
   // over legacy `session.workingDir` so F2's checkout/worktree choice holds.
   const sessionWorkingDir = session?.workingDir?.trim() || undefined
@@ -992,7 +992,7 @@ export async function defaultPlaceRemoteRun(
 }
 
 /**
- * Default Host execution environment placement (F10).
+ * Default Host execution environment placement.
  *
  * Headless Hosts place every project run via `ensureHostAgentPlacement`
  * (container default unless opted out). Paired desktop Hosts resolve the
@@ -1072,7 +1072,7 @@ export async function defaultPrepareRemoteExecution(
   // (off-path is a cheap no-op when the project has no runtime selection).
   // When `!projectId`, clear any stale spawn placement left by an earlier run
   // on the same reused `agentId` and reconnect if it was running inside a
-  // container/remote environment (F10).
+  // container/remote environment.
   const [
     { getDb },
     { agentNeedsRespawn, placeAgentRun, recordRunEnvironmentOutcome, RunEnvironmentRefusedError },
@@ -1390,7 +1390,7 @@ async function settle(
   run.settled = true
   if (run.heartbeat) clearInterval(run.heartbeat)
   releaseDecisionsForRun(run.runId, "abandoned")
-  // R-07: keep `run` in `runs` while `workspace.settle(...)` runs so `runStatus`
+  // Keep `run` in `runs` while `workspace.settle(...)` runs so `runStatus`
   // queries never observe a transient `"unknown"` window that unlocks blind Retry.
   // `run.settled = true` already fences duplicate settles and late frames.
   let finalTerminal: "completed" | "failed" | "cancelled" = terminal
@@ -1741,7 +1741,7 @@ async function deliverableRunImages(
 
 export async function startRemoteExternalRun(request: RemoteRunRequest): Promise<RemoteRunStart> {
   // Synchronously reserve `runId` before any await so concurrent submissions
-  // cannot pass admission together and clobber each other's run/lease (A7).
+  // cannot pass admission together and clobber each other's run/lease.
   if (runs.has(request.runId) || startingRuns.has(request.runId)) {
     throw new Error(`external agent run ${request.runId} is already active`)
   }
@@ -1899,7 +1899,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
     startingRuns.delete(request.runId)
     if (!leaseOwnedByRun) releasePersonHold?.()
     // Release the admitted lease if getManager(), mount, or any pre-start step
-    // threw or returned before `runs.set` handed ownership to `settle()` (A8).
+    // threw or returned before `runs.set` handed ownership to `settle()`.
     if (admittedLease && !leaseOwnedByRun) {
       await deps.release(request.runId).catch(() => undefined)
     }
@@ -1930,7 +1930,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         )
         // Refresh persisted revision when a rightful owner resumes after a Host
         // configuration edit so subsequent `executeRemoteSessionOperation` calls
-        // do not fail with stale revision drift (F8).
+        // do not fail with stale revision drift.
         if (owner.revision !== request.stamp.revision) {
           owner.revision = request.stamp.revision
           void deps
@@ -1967,7 +1967,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       controller.signal.throwIfAborted()
       // Always run `prepareExecution` — even when `!projectId && !workingDirectory`
       // on a paired desktop Host — so a reused connected `agentId` spawned in a
-      // prior project's container/remote sandbox clears placement and respawns (F10).
+      // prior project's container/remote sandbox clears placement and respawns.
       const prepared = await deps.prepareExecution({
         agentId,
         chatSessionId: request.chatSessionId,
@@ -1976,7 +1976,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         projectPath: placed.workingDirectory,
       })
       if (!prepared.captureAvailable) {
-        // A05: abort and detach any already-opened local lease so remote-filesystem
+        // Abort and detach any already-opened local lease so remote-filesystem
         // execution never settles a misleading local capture into the Host ledger.
         run.workspaceUnavailable = "remote-filesystem"
         if (run.workspace) {
@@ -2161,7 +2161,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         await deps.consumeAttachments(staged.map((attachment) => attachment.ref)).catch(() => {})
       }
       // Record the exact terminal outcome (including capture failure) on the
-      // Host executionRuns row instead of unconditionally completing it (A2).
+      // Host executionRuns row instead of unconditionally completing it.
       await personalRun?.finish(
         run.finalOutcome ?? (controller.signal.aborted ? "cancelled" : "failed")
       )
@@ -2189,7 +2189,7 @@ export async function cancelRemoteExternalRun(
 ): Promise<boolean> {
   const run = runs.get(runId)
   if (!run) {
-    // R-08: honour cancellation while `startRemoteExternalRun` is still in
+    // Honour cancellation while `startRemoteExternalRun` is still in
     // admission/mount so an early Stop cannot be silently dropped.
     const starting = startingRuns.get(runId)
     if (!starting) return false
@@ -2219,7 +2219,7 @@ export function activeRemoteExternalRuns(): Array<{
   }))
 }
 
-/** Count of paired external runs streaming or still in admission/mount (A4). */
+/** Count of paired external runs streaming or still in admission/mount. */
 export function countActiveRemoteExternalRuns(): number {
   return runs.size + startingRuns.size
 }
@@ -2229,14 +2229,14 @@ export function isRemoteExternalRunActive(runId: string): boolean {
   return runs.has(runId) || startingRuns.has(runId) || sessionWatches.has(runId)
 }
 
-/** All run/watch IDs currently holding config-revision leases in this Host process (A6, R-10). */
+/** All run/watch IDs currently holding config-revision leases in this Host process. */
 export function listActiveExternalAgentLeaseRunIds(): string[] {
   return [...new Set([...runs.keys(), ...startingRuns.keys(), ...sessionWatches.keys()])]
 }
 
 /**
  * Authoritative Host-side view of active/recent runs and still-open pending
- * decisions for a conversation, scoped strictly to `callerDeviceId` (F3/F8/F9).
+ * decisions for a conversation, scoped strictly to `callerDeviceId`.
  */
 export function inspectRemoteExternalRuns(input: {
   chatSessionId: string
@@ -2620,7 +2620,7 @@ export async function executeRemoteSessionOperation(
   const action = sessionOperationSchema.parse(request.action)
   if (readOnly && !REMOTE_SESSION_READS.has(action.operation))
     throw new Error("Session mutation requires interactive authorization")
-  // Authoritative run-status / pending-decisions query (F3, F8, F9): works
+  // Authoritative run-status / pending-decisions query: works
   // even before `session_start`, after settle, or after a Host restart when no
   // live adapter session exists. Scoped strictly to `callerDeviceId` +
   // `chatSessionId`.

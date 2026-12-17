@@ -8,7 +8,7 @@
  * of which also hard-coded `isHeadlessHost: false`. That answer is wrong in two
  * of the five shells the same code runs in.
  *
- * - On the headless brain (`cognia-agent serve`) there is no Tauri marker, so
+ * - On the headless Node backend (`cognia-agent serve`) there is no Tauri marker, so
  *   Squads and teammates resolved to the web renderer and degraded to a
  *   tool-less completion, on the one host whose policy forbids that.
  * - On a paired phone or browser the companion transport delivers `agent_send`

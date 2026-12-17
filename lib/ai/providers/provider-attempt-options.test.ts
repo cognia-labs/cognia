@@ -21,7 +21,7 @@ const mockGetProtocolAdapter = jest.fn()
 const mockSetProviderConfig = jest.fn()
 const mockUpdateCustomProvider = jest.fn()
 
-jest.mock("@/lib/ai/provider-consumption", () => ({
+jest.mock("@/lib/ai/provider-resolution", () => ({
   createProviderSettingsSnapshot: (settings: unknown) => settings,
   resolveFeatureProvider: (...args: unknown[]) => mockResolveFeatureProvider(...args),
 }))

@@ -201,7 +201,7 @@ const defaultDeps: RemoteHostConfigDeps = {
   isRemoteHostActive,
   // A shell that can spawn a process owns its own store; the same commands
   // then dispatch in-process rather than over the wire. Keyed on the
-  // capability rather than on `isTauri()` because a headless brain must answer
+  // capability rather than on `isTauri()` because a headless Node backend must answer
   // `true` here too, and a desktop driving a remote host must not — which is
   // what the `isRemoteHostActive()` term above it settles.
   hasLocalAuthority: () => hasCapability("shell"),
@@ -660,11 +660,11 @@ export async function updateRemoteHostConfig(input: {
 }
 
 export interface RemoteHostConfigDeleteOptions {
-  /** CAS revision guard against stale delete confirmations (A14). */
+  /** CAS revision guard against stale delete confirmations. */
   expectedRevision?: string
-  /** `"cancel"` stops active runs and waits for leases before cleanup; `"drain"` defers cleanup (A40). */
+  /** `"cancel"` stops active runs and waits for leases before cleanup; `"drain"` defers cleanup. */
   activeRuns?: "cancel" | "drain"
-  /** Retry deferred/failed cleanup on a tombstoned configuration (A14). */
+  /** Retry deferred/failed cleanup on a tombstoned configuration. */
   retryCleanup?: boolean
 }
 

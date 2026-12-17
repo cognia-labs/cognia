@@ -22,7 +22,7 @@ export interface DispatchSideEffectInputs {
 
 /**
  * Classify whether re-running a failed dispatch attempt could duplicate
- * external side effects (F03). Applies identically to foreground and background
+ * external side effects. Applies identically to foreground and background
  * attempts: unknown outcome after tool/hook/external capability is never safe
  * to replay blindly.
  */

@@ -1,5 +1,5 @@
 /**
- * Placeholder-model resolution for Auto routing (ADR-0043 Phase 12).
+ * Placeholder-model resolution for Auto routing (ADR-0043).
  *
  * `"auto"` and enabled `modelMappings` aliases are ROUTING REQUESTS, not
  * model ids — the send path resolves them through `planRoute`, but the

@@ -13,7 +13,7 @@
  * desktop driving a remote Host would answer about the wrong machine. The
  * question is always "what does the runtime that will spawn the child have",
  * so it goes out over {@link agentInvoke}, which lands on the desktop's own
- * command, the headless brain, or the paired Host, whichever is going to run
+ * command, the headless Node backend, or the paired Host, whichever is going to run
  * it. That is also why this is one batched call rather than one per runtime:
  * over the companion plane, per runtime would be a round trip per badge.
  *

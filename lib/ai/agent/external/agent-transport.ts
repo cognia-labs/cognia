@@ -1,5 +1,5 @@
 /**
- * Host indirection for the external-agent process plane (ADR-0059 T-A10).
+ * Host indirection for the external-agent process plane (ADR-0059).
  *
  * `acp-client.ts` historically bound to Tauri statically (`invoke`, `listen`,
  * `@tauri-apps/plugin-fs`). This module collapses those into host-resolved
@@ -7,7 +7,7 @@
  *
  * - **Tauri desktop** — `invoke`/`listen`, exactly as before (lazy imports;
  *   jest mocks of `@tauri-apps/*` keep working).
- * - **The headless brain** — the process `Transport`
+ * - **The headless Node backend** — the process `Transport`
  *   (`CompanionTransport` → the R11 service-scope RPC arms + the frozen
  *   `external-agent://*` events over `/ws/events`).
  *

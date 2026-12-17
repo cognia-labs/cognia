@@ -2,7 +2,7 @@
  * The external-agent host a non-app shell installs at startup (ADR-0217).
  *
  * The app reaches its process plane through Tauri, a paired Host or the
- * headless brain (`../agent-transport.ts`), its ACP terminals through Tauri
+ * headless Node backend (`../agent-transport.ts`), its ACP terminals through Tauri
  * commands (`@/lib/native/external-agent`) and its hook runtime through
  * `run_agent_hook` (`../agent-hooks.ts`). A shell that owns its own process
  * table, today the standalone CLI, installs one object implementing those three

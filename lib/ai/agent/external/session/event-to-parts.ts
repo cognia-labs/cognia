@@ -515,7 +515,7 @@ function applyToolResult(parts: readonly Part[], event: ExternalAgentToolResultE
  * Extract rich MCP content blocks (image / audio / resource / resource_link)
  * from external-agent tool results (ACP `{ content: [{ type: "content", content }] }`,
  * Codex `mcpToolCall` `{ content: [...] }`, Codex `dynamicToolCall` `{ contentItems }`,
- * or bare content arrays) so `McpToolBodyOrContent` renders rich cards (A08).
+ * or bare content arrays) so `McpToolBodyOrContent` renders rich cards.
  * Pure-text arrays stay on the flat `output` path, matching `sdk-message-adapter.ts`.
  */
 function normalizeExternalMcpBlock(raw: unknown): McpResultBlock | null {

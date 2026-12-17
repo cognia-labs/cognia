@@ -37,7 +37,7 @@ export type LifecycleHookFirer = (
 ) => Promise<AgentHookDecision | null>
 
 /**
- * What a bracketed call does with each event's decision (F09): the pre-call
+ * What a bracketed call does with each event's decision: the pre-call
  * context joins the prompt and a `UserPromptSubmit` block aborts the call;
  * the post-call events are reported only.
  */

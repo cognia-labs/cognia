@@ -119,7 +119,7 @@ export async function retryTitleIfNeeded(sessionId: string): Promise<void> {
     }
 
     // Title was manually renamed — no more auto-generation. Nor once a Host
-    // owns the conversation: the Host titles it (ADR-0253 D06).
+    // owns the conversation: the Host titles it (ADR-0253).
     if (session.titleAuto === false || !(await autoSessionTitlesWrittenHere(sessionId))) {
       retryMap.delete(sessionId)
       return

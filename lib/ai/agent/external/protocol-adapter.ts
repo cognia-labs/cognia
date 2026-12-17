@@ -1,7 +1,3 @@
-import {
-  DEFAULT_RUNTIME_POLICY,
-  type AgentRuntimePolicy,
-} from "@cognia/agent-contracts/runtime-policy"
 /**
  * Protocol adapter registry (host side).
  *
@@ -12,6 +8,10 @@ import {
  * re-exports the contract so existing importers keep one path.
  */
 
+import {
+  DEFAULT_RUNTIME_POLICY,
+  type AgentRuntimePolicy,
+} from "@cognia/agent-contracts/runtime-policy"
 import type { ProtocolAdapter, ProtocolAdapterFactory } from "@cognia/agent-contracts/adapter"
 import { adaptPluginProtocolAdapter } from "@cognia/agent-runtime-kit/plugin-compat"
 import type { ExternalAgentCapabilityMatrix } from "@cognia/agent-contracts/external-agent-capability"

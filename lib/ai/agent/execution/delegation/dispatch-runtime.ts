@@ -1,6 +1,6 @@
 /**
  * Producer that feeds nested-dispatch runs into the subagent runtime store
- * (A5). When the `dispatch_agent` host tool runs a subagent, it records start /
+ *. When the `dispatch_agent` host tool runs a subagent, it records start /
  * retry / completion / rejection here, and the store's subscribers (the chat
  * `SubagentPart` tree via `subagent-bridge`, and the Settings runtime tab)
  * render the live tree. `createDispatchRunTracker` is the per-run event sink:

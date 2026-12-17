@@ -1,4 +1,4 @@
-// Recovery state-machine seam (ADR-0090 Phase 8).
+// Recovery state-machine seam (ADR-0090).
 //
 // The single entry that turns recovery CANDIDATES into an outcome:
 //   1. claim the run's single-writer lease FIRST — two hosts must never

@@ -365,7 +365,7 @@ function classifySegment(head: string, args: string[]): InteractiveDetection | n
     return { interactive: true, head, reason: `${head} is a pager / full-screen program` }
   }
   if (SHELLS.has(head)) {
-    // Bare interactive shell (`zsh`, `bash`, `fish`) with no script or `-c` flag (P42).
+    // Bare interactive shell (`zsh`, `bash`, `fish`) with no script or `-c` flag.
     const disqualified = positionalArgs(args).length > 0 || hasAnyFlag(args, REPL_ACTION_FLAGS)
     if (!disqualified) {
       return {
@@ -512,7 +512,7 @@ function stripHeredocBodies(command: string): string {
  * Inspect a raw segment for `sudo`/`doas` (including behind outer wrappers like
  * `env FOO=1 sudo ...`, `time sudo ...`, `nohup sudo ...`), scanning ONLY
  * `sudo`/`doas`'s own option prefix (never the inner command's flags like
- * `head -n 5`) and flagging `sudo -i`/`-s` interactive root shells (P42).
+ * `head -n 5`) and flagging `sudo -i`/`-s` interactive root shells.
  */
 function classifyPrivilegeEscalation(
   rawHead: string,

@@ -331,7 +331,7 @@ export interface RunAndCaptureOptions {
    * assistant text grows (every streamed `assistant` event carries the full
    * text-so-far for our use case, so this receives the running total, not a
    * delta). Used by the connector runtime to drive platform-side streaming
-   * replies (WeCom 智能机器人 `aibot_respond_msg` stream frames). Best-effort:
+   * replies (WeCom AI bot `aibot_respond_msg` stream frames). Best-effort:
    * a throwing or rejecting callback is swallowed and never affects capture.
    * Default `undefined` → zero behaviour change for chat / non-streaming
    * connectors.
@@ -373,7 +373,7 @@ export interface RunAndCaptureOptions {
    * Stop the wall-clock {@link timeoutMs} while a permission request waits for
    * {@link onPermissionRequest}, and resume it with the time that was left
    * once the decision goes out. An unattended turn that parks a request for a
-   * person (ADR-0224 A7) sets this: the time a person takes to answer is not
+   * person (ADR-0224) sets this: the time a person takes to answer is not
    * the turn running long, and the park bounds that wait on its own. Sidecar
    * turns only; a host-run external agent answers its requests elsewhere.
    */

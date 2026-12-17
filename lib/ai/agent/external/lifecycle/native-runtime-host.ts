@@ -1,7 +1,7 @@
 /**
  * The lifecycle plane's runtime host on a machine that has processes.
  *
- * Two hosts qualify — Tauri desktop and the headless brain — and both answer
+ * Two hosts qualify — Tauri desktop and the headless Node backend — and both answer
  * the same command names through {@link agentInvoke}, so this module is written
  * once for both. A browser or Capacitor shell has neither, and gets no runtime
  * host at all; the service then refuses every runtime operation with

@@ -1,6 +1,6 @@
 // The capability snapshot every surface reports (ADR-0090 plan Stage 5).
 //
-// Desktop settings, the CLI, the headless brain and a companion client must all
+// Desktop settings, the CLI, the headless Node backend and a companion client must all
 // answer "what can this runtime actually do?" with the SAME artifact. They do
 // that by building it here from a `ResolvedAgentExecutionSpec` — the frozen
 // output of the one resolver — rather than each reading the capability tables

@@ -1,4 +1,4 @@
-// Certification staleness (ADR-0090 Phase 5).
+// Certification staleness (ADR-0090).
 //
 // A manifest is stale for `auto` the moment ANY version axis it certified no
 // longer matches what is installed/deployed. Current pins come from

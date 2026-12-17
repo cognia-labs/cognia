@@ -35,7 +35,7 @@ export const HOOK_RUNTIME_CAPABILITIES: Readonly<Record<HookRuntimeId, HookRunti
   "claude-agent-sdk": {
     id: "claude-agent-sdk",
     // The pinned SDK (`sidecar/package.json`), recorded in the capability
-    // table by its generator so it never goes stale (F08).
+    // table by its generator so it never goes stale.
     version: runtimeHookVersion("claude-agent-sdk") ?? "unknown",
     events: HOOK_EVENTS,
     // The model-backed handlers ARE implemented on this rail:

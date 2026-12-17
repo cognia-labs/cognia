@@ -329,7 +329,7 @@ export interface StartDispatchRunParams {
   /** Provenance: this dispatch resumes/re-runs that journal row. */
   resumeOfRunId?: string
   /**
-   * A person's explicit re-run (ADR-0243 D5): the child keeps the original
+   * A person's explicit re-run (ADR-0243): the child keeps the original
    * parent, and with it the identity and authority it inherits, but gets a
    * ledger of its own with a fresh budget and deadline instead of drawing on
    * what the original tree has left.
@@ -601,7 +601,7 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
         message: r.text,
       })
     } else if (r.finishReason === "waiting") {
-      // ADV05: A waiting external task has NOT completed — keep it out of
+      // A waiting external task has NOT completed — keep it out of
       // completed dispatch records while releasing the turn's cancel entry.
     } else {
       recordDispatchComplete(childRunId, {
@@ -690,7 +690,7 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
       }
       // Re-running any side-effect-capable attempt (foreground or background)
       // after a transient transport error or observed tool activity risks
-      // duplicating external effects when the acknowledgment was lost (F03).
+      // duplicating external effects when the acknowledgment was lost.
       const effectiveSideEffect = p.background ? recovery?.sideEffect : foregroundSideEffect
       if (effectiveSideEffect !== "none" || tracker.hasToolActivity()) {
         envelope.attempts = attempt

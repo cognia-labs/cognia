@@ -1,4 +1,4 @@
-// Delegation-mode decision (ADR-0090 Phase 7).
+// Delegation-mode decision (ADR-0090).
 //
 // Given the parent's and the candidate child's FROZEN specs, decide whether
 // the child may run as a NATIVE subagent (same process, inherits the parent's

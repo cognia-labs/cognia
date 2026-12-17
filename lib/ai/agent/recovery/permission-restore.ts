@@ -1,4 +1,4 @@
-// Permission restore (ADR-0090 Phase 8).
+// Permission restore (ADR-0090).
 //
 // When a session is recovered, past permission decisions restore
 // CONSERVATIVELY: a prior `allow`/`allow_always` is NEVER replayed as an

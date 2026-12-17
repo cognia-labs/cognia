@@ -1,4 +1,3 @@
-import { copyPersonalOperation } from "@/lib/execution/personal-operation"
 /**
  * In-process tools that feature modules contribute (ADR-0250 §14 amendment).
  *
@@ -21,6 +20,7 @@ import { copyPersonalOperation } from "@/lib/execution/personal-operation"
  *   route a call by name to the family that declared it.
  */
 
+import { copyPersonalOperation } from "@/lib/execution/personal-operation"
 import { loggers } from "@cognia/logging"
 import { MODULE_TOOLS } from "@/lib/modules/generated/tools"
 import type {

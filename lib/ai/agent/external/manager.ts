@@ -1,3 +1,10 @@
+/**
+ * External Agent Manager
+ *
+ * Centralized manager for all external agent connections and interactions.
+ * Handles agent lifecycle, routing, and coordination.
+ */
+
 import {
   compileSafePattern,
   REGEX_INPUT_CAP,
@@ -12,13 +19,6 @@ import {
   assertPersonalEgress,
   type PersonalEgressContext,
 } from "@/lib/execution/personal-egress"
-/**
- * External Agent Manager
- *
- * Centralized manager for all external agent connections and interactions.
- * Handles agent lifecycle, routing, and coordination.
- */
-
 import { assertExternalAgentContentSafety } from "./policy/outbound-prompt-pii"
 import type {
   AcpMcpServerConfig,
@@ -389,7 +389,7 @@ const MANAGED_HOOK_GAP_TEXT: Readonly<Record<HookEffectReasonKey, string>> = {
   [HOOK_EFFECT_REASON_KEYS.observeOnly]: "Cognia only learns of it afterwards",
 }
 
-/** Why `agentName` was not started, naming each guard and its gap (D12). */
+/** Why `agentName` was not started, naming each guard and its gap. */
 function managedHookRefusal(
   agentName: string,
   gaps: readonly { event: string; reasonKey: HookEffectReasonKey }[]
@@ -556,7 +556,7 @@ export class ExternalAgentManager {
   private sessionEventSubscriptions = new Map<string, Map<string, () => void>>()
   private sessionShellApprovals = new Set<string>()
   /**
-   * Agents launched with `hookChecks` (D24): only their `hookCheck` asks are
+   * Agents launched with `hookChecks`: only their `hookCheck` asks are
    * answered by the host. Any other agent's flag is dropped on arrival, so an
    * agent cannot have an ask approved — or skip `PermissionRequest` — by
    * setting it on the wire.
@@ -1080,7 +1080,7 @@ export class ExternalAgentManager {
     let releasePromise: Promise<boolean> | undefined
     let childAdapter: ProtocolAdapter | undefined
     // The gateway books each of this task's requests; this is how those rows
-    // find the conversation's workspace (F02).
+    // find the conversation's workspace.
     const releaseAttribution =
       typeof custom?.chatSessionId === "string" && custom.chatSessionId
         ? registerGatewayTaskAttribution(taskId, { chatSessionId: custom.chatSessionId })
@@ -1153,7 +1153,7 @@ export class ExternalAgentManager {
       if (this.instances.get(agentId) !== source)
         throw new Error("External agent was removed during task preparation")
       const { useSettingsStore } = await import("@/stores/settings")
-      // The headless brain has no renderer settings; its lease carries the
+      // The headless Node backend has no renderer settings; its lease carries the
       // model facts the launch needs, so the settings are only a fallback for
       // metadata the lease does not have.
       const settings =
@@ -4246,7 +4246,7 @@ export class ExternalAgentManager {
       preferredSessionId = session.id
       session = undefined
     }
-    // A10: never silently reuse a cached session whose cwd differs from the
+    // Never silently reuse a cached session whose cwd differs from the
     // requested execution root unless the protocol honors per-turn `workingDirectory`.
     const perTurnCwdProtocols = new Set([
       "codex-app-server",
@@ -4798,7 +4798,7 @@ export class ExternalAgentManager {
   }
 
   /**
-   * A hook-check ask (D24) would run without asking. A configured automatic
+   * A hook-check ask would run without asking. A configured automatic
    * approval also needs no dialog. Keep deciding separate from delivery so a
    * failed send never falls back to sending a second decision.
    */
@@ -6215,7 +6215,7 @@ export class ExternalAgentManager {
             continue
           }
 
-          // A04: a late adapter completion after abort must never report success.
+          // A late adapter completion after abort must never report success.
           result = options?.signal?.aborted
             ? {
                 ...attemptResult,

@@ -88,7 +88,7 @@ async function isOwner(requester: PrincipalRefV1): Promise<boolean> {
 
 /**
  * Whether an isolated execution's personal content is only its own
- * requester's (ADR-0243 phase 4): a run on the delegated lane, asked by
+ * requester's (ADR-0243): a run on the delegated lane, asked by
  * exactly the person it acts as, whose every mark names that person. Such a
  * turn launches `personal` like the owner's; anyone else's marked turn on an
  * isolated instance is refused.

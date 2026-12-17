@@ -14,7 +14,7 @@ export interface LlmClientCallOptions {
    * Transport retries the AI SDK may make on its own. Left unset, the SDK's
    * own default (2) applies exactly as before — a ledgered call sets 0, so its
    * retries become attempts the ledger reserves and books instead of hidden
-   * ones (ADR-0188 D27).
+   * ones (ADR-0188).
    */
   maxRetries?: number
   /**
@@ -22,7 +22,7 @@ export interface LlmClientCallOptions {
    * client that honours it says so with `reportsCallUsage`. The cumulative
    * snapshot cannot attribute tokens to one call when several run on the same
    * client at once; this can, which is what a per-call ledger settlement needs
-   * (ADR-0188 D27).
+   * (ADR-0188).
    */
   onUsage?: (usage: UsageDelta) => void
 }

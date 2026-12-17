@@ -5,14 +5,14 @@
  * / skill tasks all start a tool-enabled turn with no approver attached. What
  * happened to a `permission_request` on such a turn depended on the shell:
  * the desktop's chat event listener auto-denied it with "session not open"
- * and the turn "completed" with the work not done, the headless brain had no
+ * and the turn "completed" with the work not done, the headless Node backend had no
  * listener at all so the turn sat on the sidecar's `canUseTool` until the
  * five-minute capture timeout and was reported as a timeout, and a standalone
  * browser threw before the send. None of the three told the caller that a tool
  * needed a human.
  *
  * This responder makes the decision at the call site, the same way on every
- * shell. With a park (ADR-0224 A7, `./unattended-park.ts`), which every Bot,
+ * shell. With a park (ADR-0224, `./unattended-park.ts`), which every Bot,
  * scheduled-task and plugin turn now passes, the request waits for a person:
  * it raises an approval interrupt, wakes a paired phone, and the turn resumes
  * on approval. A person's denial is their decision and tells the model so. A

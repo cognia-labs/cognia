@@ -1,5 +1,5 @@
 /**
- * The send-option half of an unattended run's permission profile (ADR-0224 A7).
+ * The send-option half of an unattended run's permission profile (ADR-0224).
  *
  * A Bot or scheduled-task turn carries a `permissionProfile` on its capability
  * grant. `resolveSendOptions` hands this module the folded grant once the tool

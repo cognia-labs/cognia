@@ -20,7 +20,7 @@ import { adaptPermissionMode, PROTOCOL_PERMISSION_MODE_SUPPORT } from "./permiss
 /** A hard policy is distinct from the manager's best-effort mode override. */
 export interface PermissionBoundExternalExecutionOptions extends ExternalAgentExecutionOptions {
   permissionCeiling?: AgentPermissionCeiling
-  /** Hard turn-count ceiling enforced via externalAuthorityOptions + step guard (F05). */
+  /** Hard turn-count ceiling enforced via externalAuthorityOptions + step guard. */
   maxTurnsCeiling?: number
   inheritedRunAuthority?: import("@/types/execution/run").RunAuthorityV1
   /**

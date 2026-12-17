@@ -1,6 +1,6 @@
 /**
  * `vector-stores.create`, `list`, `get`, `delete`, `files.add` and
- * `files.remove` (ADR-0163, Batch 14), in the contract shapes.
+ * `files.remove` (ADR-0163), in the contract shapes.
  *
  * Two real wires, bound by protocol:
  *   - the OpenAI vector stores API (`/vector_stores`), shared by Azure OpenAI,

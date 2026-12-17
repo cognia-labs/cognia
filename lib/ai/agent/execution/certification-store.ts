@@ -1,4 +1,4 @@
-// Certification bundle store (ADR-0090 Phase 5).
+// Certification bundle store (ADR-0090).
 //
 // Authority = signed manifest FILES under
 //   <dataDir>/agent-certification/bundles/<bundleId>/manifest.json

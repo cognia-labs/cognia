@@ -12,7 +12,7 @@ import {
   type ProviderResolution,
   type ProviderSettingsEntry,
   type RichCustomProviderEntry,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
 import { SIWC_PROTOCOL } from "../../../sidecar/src/providers/siwc-fetch"
 

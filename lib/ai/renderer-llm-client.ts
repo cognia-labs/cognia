@@ -25,7 +25,7 @@ import {
   resolveFeatureProvider,
   type ProviderSettingsEntry,
   type RichCustomProviderEntry,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import { resolveAppDefaultModel } from "./app-default-model"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { isRoutingPlaceholderModel } from "./routing/auto-model-resolution"
@@ -109,19 +109,20 @@ export function buildRendererLlmClient({
     customProviders: appSettings.customProviders as RichCustomProviderEntry[] | undefined,
   })
 
+  const viaHost = shouldUseHostLlmClient()
   const resolution = resolveFeatureProvider(
     {
       featureId,
       routeProfile: "general-text",
       selectionMode: "explicit-provider",
       providerId,
+      viaPairedHost: viaHost,
       fallbackMode: "none",
     },
     snapshot
   )
 
   if (resolution.kind !== "resolved") return null
-  const viaHost = shouldUseHostLlmClient()
   // No renderer key → can't build a client when the request needs one. (The
   // anthropic legacy env path only works inside the sidecar; these calls run
   // in the renderer.) A paired Host fills a key it holds itself, and a

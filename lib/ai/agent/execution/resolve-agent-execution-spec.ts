@@ -244,7 +244,7 @@ export interface AgentExecutionResolveInput {
   /** ISO timestamp for the trace. Injected for determinism in tests. */
   now?: string
   /**
-   * ADR-0090 Phase 5 — a certification-gate acceptance for the resolved
+   * ADR-0090 — a certification-gate acceptance for the resolved
    * path. Callers may ONLY construct this from
    * `evaluateCompatibilityGate(...)` output (its recordRef encodes
    * bundle+key); probes/opt-ins have no way in. Absent ⇒ evidence stays the
@@ -426,7 +426,7 @@ export function resolveAgentExecutionSpec(
       isHeadlessManaged: input.environment.isHeadlessHost,
     })
 
-  // Gateway routes become mintable only when tickets exist (Phase 2) and the
+  // Gateway routes become mintable only when tickets exist and the
   // flag is on; until then every execution is direct — which matches the
   // legacy reality shadow mode must reproduce.
   const gatewayEligible = input.flags.gatewayAgentRouteTickets && routePolicy !== "direct"

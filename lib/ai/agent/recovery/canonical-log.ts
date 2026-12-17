@@ -1,4 +1,4 @@
-// Canonical envelope log (ADR-0090 Phase 8).
+// Canonical envelope log (ADR-0090).
 //
 // The canonical run log IS the AgentEventEnvelope stream, persisted on the
 // EXISTING durable workflow event-log (no new event store): each envelope
@@ -194,7 +194,7 @@ export async function pruneCanonicalEnvelopeDetails(
 }
 
 /**
- * Fold an envelope stream into a recovery CANDIDATE (ADR-0090 Phase 8).
+ * Fold an envelope stream into a recovery CANDIDATE (ADR-0090).
  * Each distinct `turnId` becomes one assistant turn (text deltas
  * concatenated, tool calls collected). A tool call with NO matching result
  * marks the candidate side-effect-ambiguous — the planner then refuses

@@ -4,7 +4,7 @@
  * There are three runtimes, not two, and merging the last two is the bug this
  * module exists to fix:
  *
- *   1. **A shell with a process table.** Tauri desktop, the headless brain, the
+ *   1. **A shell with a process table.** Tauri desktop, the headless Node backend, the
  *      CLI. It spawns the agent itself.
  *   2. **A companion.** A browser tab or a phone paired to a Host. It has no
  *      process table, but it does not need one: `agentInvoke` already routes

@@ -497,7 +497,7 @@ function usageHandler(
     async handler({ provider, request, signal }) {
       const window = windowOf(request.input)
       const parsed: Array<UsageRow & { start: number }> = []
-      // Every day of the window, not the first page of it (F10): a page holds
+      // Every day of the window, not the first page of it: a page holds
       // at most a month of daily buckets. The cap is what the window needs,
       // plus slack, so a vendor that never stops paging cannot loop us.
       const maxPages = Math.ceil((window.to - window.from) / DAY_MS / USAGE_PAGE_BUCKETS) + 2
@@ -551,7 +551,7 @@ export interface LocalProviderUsage {
 /**
  * The local ledger read `usage.local.read` answers from, with what its output
  * drops: how many turns no rate priced. The CLI reads this directly, so an
- * unpriced model prints as unknown rather than `$0.0000` (F11).
+ * unpriced model prints as unknown rather than `$0.0000`.
  */
 export async function readLocalProviderUsage(
   providerId: string,

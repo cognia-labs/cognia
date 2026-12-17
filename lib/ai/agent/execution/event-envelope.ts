@@ -1,6 +1,6 @@
-// TS-side canonical envelope helpers (ADR-0090 Phase 3).
+// TS-side canonical envelope helpers (ADR-0090).
 //
-// The Claude/AI-SDK rails wrap events in the SIDECAR
+// The Claude/AI SDK adapters wrap events in the SIDECAR
 // (`sidecar/src/host/events/envelope.ts` — same wire shape, pinned by the
 // shared fixture). This module wraps the EXTERNAL rail (ExternalAgentManager
 // events, which never pass through the sidecar) and provides the

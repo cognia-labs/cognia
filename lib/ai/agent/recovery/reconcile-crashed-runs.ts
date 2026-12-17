@@ -1,4 +1,4 @@
-// Startup reconciliation for crashed agent runs (ADR-0090 Phase 8).
+// Startup reconciliation for crashed agent runs (ADR-0090).
 //
 // At bootstrap (alongside `recoverPendingRunInterrupts`), any agent-turn
 // execution run still projected `running` has lost its writer — the renderer
@@ -323,7 +323,7 @@ export async function resumeCrashedAgentRun(
     if (!changed) {
       return { resumed: false, reason: "inbound-job-not-recoverable" }
     }
-    // D12-05: When this crashed agent-turn belongs to a `delegation`, inbound
+    // When this crashed agent-turn belongs to a `delegation`, inbound
     // replay spawns a NEW replacement attempt child (`:attempt:<attemptId>`).
     // Do NOT flip the old child back to `running` via `run.resumed` — supersede
     // it cleanly so `recordDelegationRetry` can link the new attempt and

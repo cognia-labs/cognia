@@ -23,19 +23,18 @@
 
 import { isPluginInterceptorRefusal } from "@cognia/agent-config-types/plugin-interception"
 import type { TurnOutcome } from "@cognia/agent-config-types/turn-outcome"
-import { streamText, type ModelMessage } from "ai"
+import type { ModelMessage } from "ai"
 import { Validator } from "jsonschema"
 import { createTextStreamTerminal } from "@/lib/ai/text-stream-terminal"
 import { uncachedInputTokens } from "@/lib/ai/chat/usage-normalize"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import {
-  createFeatureProviderModel,
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
   type ProviderSettingsEntry,
   type RichCustomProviderEntry,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import type { AppSettings, Character } from "@cognia/agent-config-types"
 import {
   AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
@@ -1287,6 +1286,10 @@ export async function runCompletionRail(
       if (resolution.kind !== "resolved") {
         throw new Error(`executeAgent: ${resolution.reason}`)
       }
+      const [{ streamText }, { createFeatureProviderModel }] = await Promise.all([
+        import("ai"),
+        import("@/lib/ai/provider-consumption"),
+      ])
       const model = createFeatureProviderModel({
         ...resolution,
         model: candidate.modelId,

@@ -4,7 +4,7 @@
  * The package owns the Agent Client Protocol: the client, wire codec, feature
  * profile, permission-input derivation, ACP Registry v1 and the
  * per-conversation Devin adapter. The app supplies every port: the process
- * plane (Tauri, a paired Host, the headless brain or the CLI backend), the
+ * plane (Tauri, a paired Host, the headless Node backend or the CLI backend), the
  * confined workspace files, the native host terminals, the proxy-aware and
  * streaming fetches, the platform WebSocket, the host's ACP capability truth,
  * the launch environment, the approval policy and allow-list check, the PII

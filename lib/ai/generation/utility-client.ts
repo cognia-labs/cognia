@@ -37,11 +37,11 @@ export interface BuildUtilityClientArgs {
   override?: UtilityModelConfig
   /** Telemetry-only feature id forwarded to the resolver. */
   featureId: string
-  /** Router + Fusion surface (ADR-0188 D27); background chores are `utilityLedger`. */
+  /** Router + Fusion surface (ADR-0188); background chores are `utilityLedger`. */
   ledgerSurface?: BuildRendererLlmClientArgs["ledgerSurface"]
   /** Where the run came from, for the run list. */
   ledgerOrigin?: BuildRendererLlmClientArgs["ledgerOrigin"]
-  /** Workspace the call belongs to (D30); defaults to the session's own. */
+  /** Workspace the call belongs to; defaults to the session's own. */
   workspaceId?: string | null
 }
 

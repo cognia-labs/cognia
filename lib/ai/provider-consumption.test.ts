@@ -1001,7 +1001,7 @@ describe("createFeatureProviderClient / createFeatureProviderModel", () => {
         protocol: "anthropic",
         apiKey: "relay-key",
         baseURL: "https://relay.invalid",
-      })
+      }) as unknown as (id: string) => unknown
       expect(client("test")).toMatchObject({ __provider: "anthropic" })
     }
   )

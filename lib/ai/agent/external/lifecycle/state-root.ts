@@ -11,7 +11,7 @@
  * Both commands are local-only (`external_agent_state_root_info` /
  * `external_agent_state_root_remove`, target `client` in
  * `protocol/companion-commands.json`): they are answered by the desktop's Tauri
- * commands or, in the CLI and the headless brain, by the Node backend. They
+ * commands or, in the CLI and the headless Node backend, by the Node backend. They
  * are only meaningful where THIS shell owns the process table — a browser or
  * phone has no root of its own, and with a remote Host selected the configs
  * shown are the Host's, whose roots the Host deletes when it deletes the

@@ -1,5 +1,5 @@
 /**
- * Parking an unattended tool request until a person answers (ADR-0224 A7).
+ * Parking an unattended tool request until a person answers (ADR-0224).
  *
  * A Bot or scheduled-task turn that asks to use a tool has nobody at a
  * keyboard. Before this, the unattended responder denied the request on the

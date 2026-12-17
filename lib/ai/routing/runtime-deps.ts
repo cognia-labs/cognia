@@ -19,11 +19,13 @@
  */
 
 import type { ProviderRoutingRuntimeAdapters } from "@cognia/provider-routing/runtime-adapters"
+import { DEFAULT_SEMANTIC_EMBEDDING } from "@cognia/provider-routing/routing-types"
 import {
   getSessionDeployment,
   releaseSessionDeployment,
 } from "@cognia/provider-routing/session-affinity-store"
-import { generateEmbeddings, type EmbeddingConfig } from "@cognia/provider-embedding/embedding"
+import type { EmbeddingConfig } from "@cognia/provider-embedding/embedding"
+import { getEmbeddingSdkLoader } from "@cognia/provider-embedding/embedding-sdk"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { isProviderAllowedByDataPolicy } from "@cognia/provider-routing/provider-routing-engine"
 import { isLocalProviderName } from "@cognia/provider-types/local-provider"
@@ -36,6 +38,37 @@ import { useProviderCostMirrorStore } from "@/stores/settings/provider-cost-mirr
 import { useRateLimitStore } from "@/stores/settings/rate-limit-store"
 import { useInFlightStore } from "@/stores/settings/in-flight-store"
 import { cacheToolRouteEmbeddings, listEnabledToolRoutes } from "@/lib/db/tool-routes"
+
+// Only import code. In particular, do not create a client, start a worker,
+// download a model or inspect any query until an eligible send reaches embed.
+async function prepareSemanticRouting(provider: string): Promise<void> {
+  await Promise.all([
+    import("@cognia/vector/embedding"),
+    provider === "transformersjs"
+      ? import("@cognia/transformers-runtime")
+      : Promise.all([
+          import("@cognia/provider-embedding/embedding"),
+          getEmbeddingSdkLoader(provider)?.(),
+        ]),
+  ])
+}
+
+export function watchSemanticRoutingProvider() {
+  if (process.env.NEXT_PUBLIC_COGNIA_LAZY_COMPILATION !== "1") return
+  let previous: string | undefined
+  function sync({ settings }: ReturnType<typeof useSettingsStore.getState>) {
+    const routing = settings?.semanticToolRouting
+    const provider = routing?.enabled
+      ? (routing.embedding ?? DEFAULT_SEMANTIC_EMBEDDING).provider
+      : undefined
+    if (previous === provider) return
+    previous = provider
+    // Best effort. The send path retries if the dev server was unavailable.
+    if (provider) void prepareSemanticRouting(provider).catch(() => undefined)
+  }
+  sync(useSettingsStore.getState())
+  return useSettingsStore.subscribe(sync)
+}
 
 /**
  * Build the live-store-backed routing runtime adapters. Every getter is a thin
@@ -167,6 +200,10 @@ export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
 
     // ---- Semantic tool router deps (opt-in, off by default) ----------------
     semanticToolRouterDeps: {
+      prepare:
+        process.env.NEXT_PUBLIC_COGNIA_LAZY_COMPILATION === "1"
+          ? prepareSemanticRouting
+          : undefined,
       listRoutes: () => listEnabledToolRoutes(),
       embed: async (texts, config) => {
         if (config.provider === "transformersjs") {
@@ -175,6 +212,8 @@ export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
           return (await embedLocal(texts, { ...config, provider: "transformersjs" }, "")).embeddings
         }
         if (!hasNoLeakingPiiDeep(texts)) throw new Error("Semantic routing blocked by the PII gate")
+        const { generateEmbeddings } = await import("@cognia/provider-embedding/embedding")
+        config.abortSignal?.throwIfAborted()
         const result = await generateEmbeddings(texts, config as EmbeddingConfig)
         return result.embeddings
       },

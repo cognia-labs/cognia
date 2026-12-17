@@ -1,4 +1,4 @@
-// Cross-host dispatch preflight (ADR-0090 Phase 7, reusing ADR-0082 rules).
+// Cross-host dispatch preflight (ADR-0090, reusing ADR-0082 rules).
 //
 // A delegation that leaves the current host must fail BEFORE dispatch — not
 // on the remote side — when any of these cannot be proven:

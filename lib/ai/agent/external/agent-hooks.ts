@@ -50,7 +50,7 @@ export interface AgentHookDecision {
   additionalContext?: string | null
   warnings: string[]
   /**
-   * Each configured entry's record for this fire (F09), its effect read by
+   * Each configured entry's record for this fire, its effect read by
    * what the caller does with the event ({@link fireAgentHook}).
    */
   audit?: HookEntryAudit[]
@@ -86,7 +86,7 @@ function landEntryAudit(
 }
 
 /**
- * The Rust runner's decision through the kernel's PII gate (F24), before the
+ * The Rust runner's decision through the kernel's PII gate, before the
  * bridge logs it, shows it as a notice or acts on it: the Rust runner has no
  * redactor of its own. An installed host's plane returns it gated already.
  */
@@ -145,7 +145,7 @@ export interface ExternalHookFireNotice {
    * For a block the host carries out by answering the agent's permission
    * request: `applied` once the deny reached the agent, `failed` when it could
    * not be delivered and the turn was stopped instead. `observed` for a block
-   * or context on an event this bridge can only observe (F07): nothing reached
+   * or context on an event this bridge can only observe: nothing reached
    * the agent.
    */
   enforcement?: "applied" | "failed" | "observed"
@@ -201,7 +201,7 @@ function maybeEmit(emit: EmitHookNotice | undefined, notice: ExternalHookFireNot
 /**
  * The notice for an event the host bridge only observes (every cell but the
  * prompt and permission gates is `observe` in `hostBridgeHookEffects`): a
- * block or added context is shown as observed, never as carried out (F07).
+ * block or added context is shown as observed, never as carried out.
  */
 function observedNotice(
   event: string,
@@ -213,10 +213,10 @@ function observedNotice(
 }
 
 /**
- * Where a lifecycle event came from (ADR-0040, F07), as hooks read it in
- * `event_source`: `native` when the agent reported it, `synthesized` when the
- * Host raised it at the operation that started or ended the session because
- * the agent reports no such event.
+ * Where a lifecycle event came from, as hooks read it in `event_source`:
+ * `native` when the agent reported it, `synthesized` when the Host raised it
+ * at the operation that started or ended the session because the agent reports
+ * no such event (ADR-0040).
  */
 export type HookEventSource = "native" | "synthesized"
 
@@ -339,7 +339,7 @@ function provenanceFor(ctx: AgentHookContext, toolName: string | undefined) {
 
 /**
  * Shorthand for the tool-scoped payload: `tool_name`, `tool_input` when given,
- * `tool_provenance` when resolvable, and `tool_kind` (D18): the kind the
+ * `tool_provenance` when resolvable, and `tool_kind`: the kind the
  * agent's event declares, else the native name's (`hooks/tool-kinds.json`).
  * Any extra event fields merge on top.
  */
@@ -363,7 +363,7 @@ function toolPayload(
  * event. Returns null on web/mobile or no match. An installed host runs
  * the event through its own hook plane. `acts` says what the caller does with
  * the decision (this bridge's row when omitted), which decides whether each
- * entry's decision took effect or was only observed (F09).
+ * entry's decision took effect or was only observed.
  */
 export async function fireAgentHook(
   event: string,
@@ -427,7 +427,7 @@ async function failedHookDecision(
  * Fire the observational hooks for one event — the System-A plugin hooks
  * (`onExternalAgentToolCall`) and the System-B settings hooks (SessionStart,
  * PostToolUse/Failure, Stop, SessionEnd, StopFailure). A turn ends in `Stop`
- * (or `StopFailure`); `SessionEnd` fires only when the session ends (F07).
+ * (or `StopFailure`); `SessionEnd` fires only when the session ends.
  * Never throws.
  */
 export async function observeExternalAgentEvent(
@@ -541,8 +541,8 @@ export async function admitExternalAgentPrompt(
 }
 
 /**
- * The hook events at which a managed group applies to this agent (ADR-0040,
- * D12, D24): what the host must be able to enforce before the agent starts.
+ * The hook events at which a managed group applies to this agent: what the host
+ * must be able to enforce before the agent starts (ADR-0040).
  * An installed host answers from its own hook plane. `null` when this shell
  * cannot read managed settings (web, mobile) — it starts no agent process
  * either.
@@ -581,10 +581,10 @@ export async function gateExternalAgentPermission(
   const toolName = req.toolInfo?.name ?? "unknown"
   const requestId = req.requestId ?? req.id
   const toolInput = req.rawInput ?? {}
-  // What the call does, as the agent's request states it (D18).
+  // What the call does, as the agent's request states it.
   const declaredKind = req.kind ?? req.toolInfo?.category
 
-  // A hook-check ask (D24) is a call the agent would have run unasked: no
+  // A hook-check ask is a call the agent would have run unasked: no
   // permission dialog would have shown, so neither the plugin hooks nor
   // `PermissionRequest` hear of it — only `PreToolUse` decides.
   if (!req.hookCheck) {

@@ -16,7 +16,7 @@ export const WF_FANOUT_APPROVE_PREFIX = "wffanoutapp:"
 export const WF_FANOUT_CANCEL_PREFIX = "wffanoutcan:"
 export const SKILL_INVOKE_PREFIX = "skill_invoke:"
 export const SKILL_CANCEL_PREFIX = "skill_cancel:"
-/** The IM card that confirms a room member's hand-off to a Squad (ADR-0177 batch 5). */
+/** The IM card that confirms a room member's hand-off to a Squad (ADR-0177). */
 export const ROOM_HANDOFF_CONFIRM_PREFIX = "rhoc:"
 export const ROOM_HANDOFF_DECLINE_PREFIX = "rhod:"
 

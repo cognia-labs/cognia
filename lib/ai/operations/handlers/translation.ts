@@ -1,5 +1,5 @@
 /**
- * `translation.create` (ADR-0163, Batch 16): speech in any language to
+ * `translation.create` (ADR-0163): speech in any language to
  * English text, in the contract shape shared with transcription. The AI SDK
  * exposes no audio translation call (its streamTranslate is a text stream
  * translator), so this is the OpenAI `audio/translations` multipart wire,

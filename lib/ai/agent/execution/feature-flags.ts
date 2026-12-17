@@ -1,7 +1,7 @@
-// Feature flags for the unified Agent execution rollout (ADR-0090, Phase 0).
+// Feature flags for the unified Agent execution rollout (ADR-0090).
 //
 // Precedence mirrors lib/canvas/feature-flags.ts: defaults (all OFF) <
-// NEXT_PUBLIC_* env < localStorage. When `window` is absent (headless brain,
+// NEXT_PUBLIC_* env < localStorage. When `window` is absent (headless Node backend,
 // node tests) only env applies, so the same module serves both hosts.
 
 export type AgentExecutionFlag =
@@ -98,12 +98,10 @@ export function isAgentExecutionFlagEnabled(flag: AgentExecutionFlag): boolean {
 /**
  * Remote team dispatch is off by default and enabled by one flag.
  *
- * Two prerequisites used to guard it: the unified execution resolver and the
- * `developer.taskWorkspace` setting. Neither is a toggle any more — the
- * resolver is the only execution path, and Task Workspace isolation is always
- * on — so this is a single flag read. Whether the *remote* host can isolate is
- * still checked per worker against its advertised manifest
- * (`evaluateRemoteWorkerPlacement` → `task_workspace_unavailable`).
+ * The unified execution resolver is always active and Task Workspace isolation
+ * is always enabled, so this check reads only `agentTeamRemoteDispatch`.
+ * Whether a remote host supports isolation is verified per worker against its
+ * advertised manifest (`evaluateRemoteWorkerPlacement` → `task_workspace_unavailable`).
  */
 export function isAgentTeamRemoteDispatchEnabled(): boolean {
   return getAgentExecutionFlags().agentTeamRemoteDispatch
@@ -119,7 +117,7 @@ export function isAgentTeamRemoteDispatchEnabled(): boolean {
  *
  * Writes the FULL resolved override map rather than a single key so a flag the
  * env had flipped on stays on after an unrelated flag is toggled. No-ops
- * without `window` (headless brain, node tests) — env remains the only layer
+ * without `window` (headless Node backend, node tests) — env remains the only layer
  * there.
  */
 export function setAgentExecutionFlag(flag: AgentExecutionFlag, value: boolean): void {

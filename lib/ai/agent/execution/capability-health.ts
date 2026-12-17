@@ -1,4 +1,4 @@
-// Per-capability circuit breaking (ADR-0090 Phase 5).
+// Per-capability circuit breaking (ADR-0090).
 //
 // Runtime failures classify per CAPABILITY, never per provider: three
 // consecutive failures open that capability's circuit for a bounded window,

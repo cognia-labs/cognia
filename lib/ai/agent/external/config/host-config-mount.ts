@@ -25,7 +25,7 @@
  * hands them to `manager.addAgent`, whose launch preparer
  * (`lifecycle/launch-preparation.ts`) resolves them from the host keyring
  * immediately before the spawn — so a host configuration launches with its OWN
- * credentials (G8), and only refs naming its own slots are passed on: a
+ * credentials, and only refs naming its own slots are passed on: a
  * legacy row pointing at another configuration's slot launches without that
  * secret rather than with someone else's.
  */
@@ -189,7 +189,7 @@ export function __setHostConfigMountDepsForTests(next: Partial<HostConfigCatalog
 /**
  * Can a catalog read mount this configuration WITHOUT spawning a second agent?
  *
- * Only where the agent's process starts locally: a desktop or headless brain
+ * Only where the agent's process starts locally: a desktop or headless Node backend
  * that owns its host-config store runs the turn's agent in this same manager,
  * so the catalog mount and the run share one process (see the module doc).
  *

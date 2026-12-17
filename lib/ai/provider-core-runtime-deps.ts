@@ -21,7 +21,7 @@
  * call is CSP-blocked on the desktop.
  *
  * The boot-time `ProviderCoreRuntimeInitializer` installs this exactly once;
- * `lib/headless/runtimes/initializers.ts` does the same for the headless brain
+ * `lib/headless/runtimes/initializers.ts` does the same for the headless Node backend
  * host. Mirrors `lib/ai/routing/runtime-deps.ts`.
  */
 

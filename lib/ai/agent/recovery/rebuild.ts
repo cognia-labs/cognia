@@ -1,4 +1,4 @@
-// Canonical rebuild (ADR-0090 Phase 8).
+// Canonical rebuild (ADR-0090).
 //
 // When the canonical log is missing or damaged, a session record may be
 // RECONSTRUCTED from trusted runtime artifacts (persisted messages, tool

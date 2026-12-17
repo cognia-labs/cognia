@@ -284,7 +284,7 @@ export async function updateExternalAgentConfig(
 }
 
 export interface DeleteExternalAgentConfigOptions {
-  /** Optional CAS revision check: refuses deleting a config modified since confirmation (A14). */
+  /** Optional CAS revision check: refuses deleting a config modified since confirmation. */
   expectedRevision?: string
   now?: number
   cleanupStatus?: ExternalAgentConfigCleanupStatus
@@ -340,7 +340,7 @@ export async function deleteExternalAgentConfig(
   )
 }
 
-/** Record host-side cleanup progress on a tombstoned configuration (A14, A40). */
+/** Record host-side cleanup progress on a tombstoned configuration. */
 export async function updateExternalAgentConfigCleanupStatus(
   configId: string,
   cleanupStatus: ExternalAgentConfigCleanupStatus,
@@ -465,7 +465,7 @@ export async function releaseExternalAgentConfigLeases(runId: string): Promise<v
  * Remove persisted revision leases whose owning run is no longer alive on this
  * Host (for example after a hard crash / SIGKILL that skipped `settle()`).
  * Keeps every `runId` present in `activeRunIds`. Returns the number of stale
- * lease entries removed (A6).
+ * lease entries removed.
  */
 export async function reconcileStaleExternalAgentConfigLeases(
   activeRunIds: ReadonlySet<string>

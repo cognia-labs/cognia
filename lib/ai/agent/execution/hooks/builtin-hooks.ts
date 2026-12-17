@@ -42,7 +42,7 @@ export interface BuiltinHookDef {
   matcher?: string
   /**
    * Optional tool-kind selector (`hooks/tool-kinds.json`): a built-in guard
-   * names what a call does, never one agent's tool names (D18).
+   * names what a call does, never one agent's tool names.
    */
   toolKinds?: string
   /** Script filename within the bundled `hooks/builtin/` dir. */

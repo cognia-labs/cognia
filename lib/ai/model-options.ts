@@ -185,7 +185,7 @@ export function memberOrgModelNames(): OrgModelNames | null {
 }
 
 /**
- * The one model-name resolver (ADR-0253 D08): a model id to its human-readable
+ * The one model-name resolver (ADR-0253): a model id to its human-readable
  * display name from the synchronously-available metadata, preferring the most
  * authoritative source: the org deployment's name for a model it serves a
  * member (`orgNames`, by default the member's partition's), then the user's
@@ -485,7 +485,7 @@ export function buildCoherentSessionModelPatch(input: {
  * still get a model list. An explicit `enabled: false` entry opts out.
  *
  * A provider the driven `/pair` Host holds a sealed key for (`hostKeyed`,
- * ADR-0224 A6) is listed too when this device has no key of its own for it:
+ * ADR-0224) is listed too when this device has no key of its own for it:
  * the Host fills its key into the turn.
  */
 export function collectModelOptions(

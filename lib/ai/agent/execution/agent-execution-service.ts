@@ -1,4 +1,4 @@
-// AgentExecutionService (ADR-0090 Phase 6) — the SINGLE entry every caller
+// AgentExecutionService (ADR-0090) — the SINGLE entry every caller
 // funnels through. It is not optional and has no legacy sibling.
 //
 // Not a parallel implementation: the rails ARE the bodies executeAgent always
@@ -500,7 +500,7 @@ async function executeAgentTurnPrepared(
 
 /**
  * Open a streaming / multi-turn handle bound to ONE frozen execution spec for
- * the session (ADR-0090 Phase 6). The handle's capability gates and frozen
+ * the session (ADR-0090). The handle's capability gates and frozen
  * model bindings all come from this single resolution — callers must never
  * re-derive runtime/route/host once the handle exists. Hard-required
  * capabilities fail closed BEFORE the handle is created.
@@ -547,7 +547,7 @@ export async function openAgentSession(input: {
 /**
  * Convenience wrapper over {@link executeAgentTurn} for callers that run in
  * whatever shell this process is. The environment is derived from the host
- * profile (`resolveAgentExecutionEnvironment`), so the headless brain, the
+ * profile (`resolveAgentExecutionEnvironment`), so the headless Node backend, the
  * desktop, and a paired companion each resolve to their real host instead of
  * every non-Tauri process being treated as a host-less web renderer.
  *

@@ -1,6 +1,6 @@
 /**
  * `files.upload`, `files.list`, `files.get`, `files.content` and
- * `files.delete` (ADR-0163, Batch 14), in the contract shapes.
+ * `files.delete` (ADR-0163), in the contract shapes.
  *
  * Three real wires, each bound by protocol:
  *   - the OpenAI files API (`/files`), which the OpenAI-compatible vendors

@@ -3,7 +3,7 @@
  *
  * The package owns the CLI protocol, its session files and the history
  * format. The app supplies the process plane (local, a paired Host, the
- * headless brain or the CLI backend), the confined workspace file plane, the
+ * headless Node backend or the CLI backend), the confined workspace file plane, the
  * PII gate and the credential redactor for process output.
  */
 

@@ -1,6 +1,6 @@
 /**
  * Second-opinion difficulty judge — the optional model tier of Auto routing
- * (ADR-0043 Phase 10).
+ * (ADR-0043).
  *
  * Structurally the same thing as `lib/ai/agent/execution/permissions/command-judge.ts`, and
  * deliberately so: a deterministic classifier handles the common cases offline,
@@ -19,7 +19,7 @@
  * the deterministic tier, so this layer can only improve a decision the router
  * was already unsure about.
  *
- * Router + Fusion (ADR-0188 D18, B5): the opt-in LLM classifier absorbs this
+ * Router + Fusion (ADR-0188): the opt-in LLM classifier absorbs this
  * judge. Only while the `utilityLedger` surface — the one the judge's own call
  * is booked on — is on AND `llmClassifier.enabled`, a consultation is answered
  * by one classification (ledgered, PII-gated, 1500 ms, HMAC-cached) whose labels
@@ -159,7 +159,7 @@ async function gateSettings(read: () => Promise<AppSettings | null>): Promise<Ap
  * With Router + Fusion's LLM classifier absorbing the judge (see the module
  * note), the classifier answers instead; an infrastructure fault reaching it
  * sends the consultation down the original path below, unledgered, and counts
- * towards the surface breaker (D38).
+ * towards the surface breaker.
  */
 export async function judgeDifficulty(
   client: LlmClient,

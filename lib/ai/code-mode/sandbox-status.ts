@@ -1,6 +1,6 @@
 /**
  * The renderer's answer to "is a strict sandbox actually enforced here?"
- * (ADR-0117, Phase 4).
+ * (ADR-0117).
  *
  * Backed by the existing ADR-0028 sandbox backend rather than anything new:
  * `sandbox_health_check` is the *active* confinement probe — it spawns real

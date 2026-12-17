@@ -1,4 +1,4 @@
-// Route-ticket remint gate (ADR-0090 Phase 8).
+// Route-ticket remint gate (ADR-0090).
 //
 // After a crash/restart a gateway route ticket may be reminted ONLY for the
 // SAME frozen execution spec: identical execution fingerprint, identical

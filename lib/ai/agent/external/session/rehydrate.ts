@@ -1,11 +1,11 @@
 /**
- * External-agent rehydration — host-agnostic (ADR-0059 T-A10).
+ * External-agent rehydration — host-agnostic (ADR-0059).
  *
  * Brings persisted external-agent configs back into the running
  * `ExternalAgentManager` on boot and keeps them in sync with plugin-contributed
  * protocol adapters. The desktop `ExternalAgentInitializer` runs this from its
  * React effect (with a StrictMode-safe once-guard + per-effect subscription);
- * the headless brain runs {@link startExternalAgentRehydration} directly from a
+ * the headless Node backend runs {@link startExternalAgentRehydration} directly from a
  * boot runtime. Both work because `acp-client` already spawns/connects through
  * the transport seam (`agentInvoke`/`agentListen`), so the manager drives the
  * same commands whether they resolve to Tauri `invoke` or a companion RPC call.
@@ -180,7 +180,7 @@ export async function prepareExternalAgentsForRehydration(): Promise<
 
 /**
  * Start external-agent rehydration for a host that runs it exactly once (the
- * headless brain — no React StrictMode double-invoke). Runs the one-time
+ * headless Node backend — no React StrictMode double-invoke). Runs the one-time
  * startup rehydration and subscribes to protocol-adapter registry changes so a
  * plugin enabling its adapter mid-session brings its agents back. Returns a
  * dispose that stops the subscription.

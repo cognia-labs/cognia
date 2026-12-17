@@ -38,7 +38,7 @@ export interface HookRuntimeCapabilities {
 /**
  * The Cognia events Codex runs natively from `~/.codex/hooks.json`: the
  * entries of `hooks/codex-hook-events.json` with a Cognia equivalent, in its
- * order (F08). Codex also runs `PreModelRequest`, `PostModelRequest` and
+ * order. Codex also runs `PreModelRequest`, `PostModelRequest` and
  * `Interrupt`, which Cognia has no event for. The test pins this to the table.
  */
 export const CODEX_HOOK_EVENTS: readonly HookEvent[] = [

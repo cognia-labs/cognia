@@ -1,6 +1,6 @@
 /**
  * `fine-tuning.jobs.create`, `list`, `get`, `cancel`, `events.list` and
- * `checkpoints.list` (ADR-0163, Batch 15), in the contract shapes. Three
+ * `checkpoints.list` (ADR-0163), in the contract shapes. Three
  * real wires:
  *   - the OpenAI fine-tuning API (`/fine_tuning/jobs`) on the openai and
  *     azure protocols, which the compatible vendors declaring the surface

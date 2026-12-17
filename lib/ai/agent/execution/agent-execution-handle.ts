@@ -1,4 +1,4 @@
-// AgentExecutionHandle (ADR-0090 Phase 3, plan §3.5).
+// AgentExecutionHandle (ADR-0090).
 //
 // Capability-gated command facade over the existing sidecar IPC
 // (`lib/ai/agent/execution/sidecar-client.ts` — this is a FACADE, not a second IPC layer). Every

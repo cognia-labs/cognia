@@ -1,5 +1,5 @@
 /**
- * The host's generation seam for the pure packages (ADR-0188 D27, WP-L2).
+ * The host's generation seam for the pure packages (ADR-0188, WP-L2).
  *
  * `@cognia/rag`, `@cognia/web-search` and `@cognia/provider-embedding` make a
  * few LLM generations of their own — query expansion, rerank, grading,
@@ -18,13 +18,13 @@
  *
  *  - Off, or a tripped surface: `ledgeredGenerationSeam` returns `undefined`,
  *    the caller injects nothing, and the package makes its call exactly as it
- *    always has (D37). No Router + Fusion module is loaded.
+ *    always has. No Router + Fusion module is loaded.
  *  - On: the call is reserved before it leaves (a session-less utility run),
  *    sent with the reservation's output bound and no hidden retries, and
  *    settled from the usage the provider reported.
  *  - An infrastructure fault in the ledger sends the call on the original path,
  *    unledgered, with the "not ledgered" notice, and feeds the breaker — that is
- *    `ledgerUtilityCalls`' own `runOrdinaryWithFallback` (D38). A refusal is an
+ *    `ledgerUtilityCalls`' own `runOrdinaryWithFallback`. A refusal is an
  *    answer: it is raised, and the package handles it like any failed call.
  */
 
@@ -133,7 +133,7 @@ export interface ResolveLedgeredGenerationSeamInput {
  * {@link ledgeredGenerationSeam} for a binding that needs a read first. The
  * read is ledger preparation, so a read that faults is an infrastructure fault
  * on ordinary traffic: the call goes out on the original path (no seam), with
- * the same "unledgered" notice, and the breaker counts it (D38).
+ * the same "unledgered" notice, and the breaker counts it.
  *
  * This deliberately does not run the read through `runOrdinaryWithFallback`:
  * that records a breaker success when the step succeeds, and a read that

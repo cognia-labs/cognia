@@ -1,6 +1,6 @@
 /**
  * Grants that feature modules contribute to every run (ADR-0198 amendment,
- * ADR-0250 §14 M3).
+ * ADR-0250).
  *
  * A module names a `capabilityContributions` file in its manifest; the
  * generated registry `lib/modules/generated/capabilities.ts` lists those files

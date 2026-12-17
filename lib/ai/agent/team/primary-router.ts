@@ -31,7 +31,7 @@ interface SelectPrimaryResponderArgs {
   members: readonly Character[]
   memberByCharId: ReadonlyMap<string, TeamMember>
   /**
-   * The member that spoke last (ADR-0177 batch 3). The model is told to keep
+   * The member that spoke last (ADR-0177). The model is told to keep
    * it unless another candidate clearly fits the request better, and it is
    * the deterministic answer when no utility model is available.
    */

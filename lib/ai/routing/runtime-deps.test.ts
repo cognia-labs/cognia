@@ -5,7 +5,8 @@
  * (the `75de5d7a` refactor). Each getter here MUST reflect a live store mutation.
  */
 
-import { buildRoutingRuntimeAdapters } from "./runtime-deps"
+import { buildRoutingRuntimeAdapters, watchSemanticRoutingProvider } from "./runtime-deps"
+import { getEmbeddingSdkLoader } from "@cognia/provider-embedding/embedding-sdk"
 import { useHealthMetricsStore } from "@/stores/settings/health-metrics-store"
 import { useCircuitBreakerStore } from "@/stores/settings/circuit-breaker-store"
 import { useProviderCostMirrorStore } from "@/stores/settings/provider-cost-mirror-store"
@@ -29,6 +30,10 @@ jest.mock("@cognia/provider-embedding/embedding", () => ({
     throw new Error("cloud adapter received local request")
   }),
 }))
+jest.mock("@cognia/provider-embedding/embedding-sdk", () => ({
+  getEmbeddingSdkLoader: jest.fn(() => jest.fn(async () => ({}))),
+}))
+jest.mock("@cognia/transformers-runtime", () => ({ getTransformersManager: jest.fn() }))
 jest.mock("@cognia/vector/embedding", () => ({
   generateEmbeddings: jest.fn(async (texts: string[]) => ({
     embeddings: texts.map(() => [1, 0]),
@@ -271,6 +276,71 @@ describe("buildRoutingRuntimeAdapters — difficulty judge wiring", () => {
 })
 
 describe("buildRoutingRuntimeAdapters — semantic tool router deps", () => {
+  it("does not install a compiler or settings watcher in an eager build", () => {
+    expect(buildRoutingRuntimeAdapters().semanticToolRouterDeps?.prepare).toBeUndefined()
+    expect(watchSemanticRoutingProvider()).toBeUndefined()
+  })
+
+  it("preloads only enabled providers on hydration or change and never starts a model", async () => {
+    const env = jest.replaceProperty(process, "env", {
+      ...process.env,
+      NEXT_PUBLIC_COGNIA_LAZY_COMPILATION: "1",
+    })
+    const update = (enabled: boolean, provider?: string) => {
+      const embedding = provider && { provider, model: "local" }
+      useSettingsStore.setState({
+        settings: { semanticToolRouting: { enabled, embedding } },
+      } as never)
+    }
+    let stop: (() => void) | undefined
+    try {
+      update(false, "openai")
+      stop = watchSemanticRoutingProvider()
+      expect(getEmbeddingSdkLoader).not.toHaveBeenCalled()
+      update(true, "lmstudio")
+      update(true, "lmstudio")
+      update(true, "google")
+      update(false, "openai")
+      stop?.()
+      update(true, "cohere")
+      expect(jest.mocked(getEmbeddingSdkLoader).mock.calls).toEqual([["lmstudio"], ["google"]])
+      for (const { value: load } of jest.mocked(getEmbeddingSdkLoader).mock.results) {
+        expect(load).toHaveBeenCalledTimes(1)
+      }
+      stop = watchSemanticRoutingProvider()
+      expect(getEmbeddingSdkLoader).toHaveBeenLastCalledWith("cohere")
+      update(true)
+      const deps = buildRoutingRuntimeAdapters().semanticToolRouterDeps!
+      await deps.prepare!("transformersjs")
+      expect(getEmbeddingSdkLoader).toHaveBeenCalledTimes(3)
+      expect(
+        (await import("@cognia/transformers-runtime")).getTransformersManager
+      ).not.toHaveBeenCalled()
+      expect(
+        (await import("@cognia/provider-embedding/embedding")).generateEmbeddings
+      ).not.toHaveBeenCalled()
+      expect((await import("@cognia/vector/embedding")).generateEmbeddings).not.toHaveBeenCalled()
+      expect(listEnabledToolRoutes).not.toHaveBeenCalled()
+    } finally {
+      stop?.()
+      env.restore()
+    }
+  })
+
+  it("skips a cancelled cloud batch and still handles the next request", async () => {
+    const deps = buildRoutingRuntimeAdapters().semanticToolRouterDeps!
+    const cloud = await import("@cognia/provider-embedding/embedding")
+    const request = { provider: "openai", model: "text-embedding-3-small" } as const
+    const controller = new AbortController()
+    const pending = deps.embed(["find files"], { ...request, abortSignal: controller.signal })
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(cloud.generateEmbeddings).not.toHaveBeenCalled()
+    jest.mocked(cloud.generateEmbeddings).mockResolvedValueOnce({ embeddings: [[1, 2]] })
+    await expect(deps.embed(["find files"], request)).resolves.toEqual([[1, 2]])
+    expect(cloud.generateEmbeddings).toHaveBeenCalledTimes(1)
+  })
+
   it("rejects a mixed batch before the cloud adapter receives any text", async () => {
     const deps = buildRoutingRuntimeAdapters().semanticToolRouterDeps!
     const cloud = await import("@cognia/provider-embedding/embedding")

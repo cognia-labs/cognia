@@ -28,6 +28,7 @@
 //   { type: "result", subtype, session_id, usage, total_cost_usd, duration_ms, num_turns }
 
 import type { SDKMessage } from "@cognia/agent-config-types"
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import { normalizeUsageBlock } from "./usage-normalize"
 
 const randomUUID = (): string => globalThis.crypto.randomUUID()
@@ -896,9 +897,7 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
           return out
         }
         case "tool-error": {
-          const err = event.error
-          const msg =
-            err instanceof Error ? err.message : typeof err === "string" ? err : JSON.stringify(err)
+          const msg = formatErrorValue(event.error, "tool error")
           finalizeToolUseState(getToolCallId(event))
           out.push(toolResult(getToolCallId(event), msg, true))
           return out

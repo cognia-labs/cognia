@@ -1,4 +1,4 @@
-// Legacy → policy mapping (ADR-0090 Phase 0, drives behavior in Phase 6).
+// Legacy → policy mapping (ADR-0090, drives behavior in Phase 6).
 //
 // This is the single implementation of the frozen migration table from the
 // plan's §6.1. The engine is no longer part of it: a thread names its engine

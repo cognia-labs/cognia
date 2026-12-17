@@ -152,7 +152,7 @@ export function __resetRemoteRunOriginsForTests(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Durable pending-run tracking & cold-start / reopen recovery (F3, F8, F9)
+// Durable pending-run tracking & cold-start / reopen recovery
 // ---------------------------------------------------------------------------
 
 const PENDING_REMOTE_RUNS_KEY = "cognia.remoteExternalRuns.v1"
@@ -255,7 +255,7 @@ const decisionLinkListeners = new Set<(sessionId: string) => void>()
 /**
  * Hand off `?decision=` / `?run=` params consumed by `SessionLinkConsumer` to
  * the target session's `ChatSessionGates` without racing `history.replaceState`
- * against Next's router or mis-consuming another session's params (F3).
+ * against Next's router or mis-consuming another session's params.
  */
 export function stashPendingExternalDecisionLink(
   sessionId: string,
@@ -284,7 +284,7 @@ export function onPendingExternalDecisionLink(listener: (sessionId: string) => v
 /**
  * Pin a standalone decision origin retrieved via `queryRemoteExternalRunStatus`
  * after cold start / reopen so `resolveRemotePermission` / `resolveRemoteAnswers`
- * / `resolveRemoteElicitation` can route straight back to the owning Host (F3, F8).
+ * / `resolveRemoteElicitation` can route straight back to the owning Host.
  */
 function pinRecoveredDecisionOrigin(
   decisionId: string,
@@ -331,7 +331,7 @@ function pinRecoveredDecisionOrigin(
 
 /**
  * Query the owning Host for authoritative status of active/recent runs and
- * still-open pending decisions (F3, F8, F9).
+ * still-open pending decisions.
  */
 export async function queryRemoteExternalRunStatus(input: {
   chatSessionId: string
@@ -383,7 +383,7 @@ export async function queryRemoteExternalRunStatus(input: {
 /**
  * Wait until the chat store slice finishes initial Dexie hydration
  * (`messagesLoading === false`) so recovery writes never supersede
- * `useSessions`'s `liveMessagesChanged()` check and drop historical messages (F8).
+ * `useSessions`'s `liveMessagesChanged()` check and drop historical messages.
  */
 async function waitForSessionHydrated(
   chatSessionId: string,
@@ -419,7 +419,7 @@ async function waitForSessionHydrated(
 
 /**
  * Ensure an `async_questions` card carrying `data.requestId` exists in the
- * session's messages after cold start so the user can actually answer it (F3).
+ * session's messages after cold start so the user can actually answer it.
  */
 async function ensureRecoveredAsyncQuestionsCard(
   chatSessionId: string,
@@ -485,7 +485,7 @@ async function ensureRecoveredAsyncQuestionsCard(
 /**
  * Re-register pending decisions returned by `queryRemoteExternalRunStatus` into
  * the chat decision stores so a reopened or cold-started mobile shell displays
- * live approvals, Codex/MCP forms, elicitations, and async questions (F3, F8).
+ * live approvals, Codex/MCP forms, elicitations, and async questions.
  */
 export async function rehydrateRemotePendingDecisions(input: {
   chatSessionId: string
@@ -634,14 +634,14 @@ export interface RecoverRemoteExternalRunResult {
   restoredDecisions: number
   inspection?: RemoteExternalRunInspection
   pendingRun?: PersistedRemoteExternalRun
-  /** Unsubscribe handle when a still-running Host turn was re-attached (F8). */
+  /** Unsubscribe handle when a still-running Host turn was re-attached. */
   stop?: () => void
 }
 
 /**
  * Re-subscribe to a still-running Host run after mobile cold start so live
  * assistant deltas, subsequent approvals/forms, and terminal settlement reach
- * the active chat surface (F8).
+ * the active chat surface.
  *
  * All mutations serialize through one promise chain, check explicit `disposed`
  * and `terminated` fences, advance `initialSeq` to avoid the 10s mid-run gap
@@ -1178,7 +1178,7 @@ export interface RemoteRunSubscription {
   /**
    * The Host run is already executing (re-attached after cold start without
    * calling `startRemoteExternalTurn`): arm heartbeat silence liveness as soon
-   * as the topic subscription is acknowledged (F8).
+   * as the topic subscription is acknowledged.
    */
   alreadyStarted?: boolean
 }

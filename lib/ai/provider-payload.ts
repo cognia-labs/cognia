@@ -312,7 +312,7 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck
       typeof resource.mimeType === "string" && resource.mimeType.trim() ? resource.mimeType : null
     // When `mimeType` is omitted on an embedded resource blob, never assume
     // opaque binary: treat it as text-like so base64-encoded secrets cannot
-    // smuggle past redaction or the PII gate (A01).
+    // smuggle past redaction or the PII gate.
     const mime = explicitMime ?? "text/plain"
     const binary = explicitMime !== null && !isTextLikeMediaType(explicitMime)
     Object.entries(record).forEach(([key, nested]) => {

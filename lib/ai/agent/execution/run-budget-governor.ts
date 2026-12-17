@@ -1,13 +1,13 @@
-// RunBudgetGovernor (ADR-0090 Phase 7) — the ONE budget authority for a run
+// RunBudgetGovernor (ADR-0090) — the single budget authority for a run
 // tree.
 //
 // Built ON the existing team BudgetGuard (thresholds, escalation actions,
 // HITL extend) rather than beside it: the governor owns the ROOT guard and
 // hands each delegated child an `allocate(childRunId)` slice whose every
 // add() flows into the same root accounting. Attempts, provider attempts and
-// failures are counted per child so "root budget 统计所有 child run、attempt
-// 与失败" is a query, not a hope. Duplicate accounting (plugin budget's
-// internal ledger) is retired in favor of this.
+// failures are counted per child so the root budget tracks every child run,
+// attempt, and failure directly rather than approximating them. Duplicate
+// accounting (plugin budget's internal ledger) is retired in favor of this.
 
 import type { SubAgentTokenUsage } from "@/types/agent/sub-agent"
 

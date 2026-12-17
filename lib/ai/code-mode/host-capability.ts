@@ -1,5 +1,5 @@
 /**
- * Ask the execution Host whether it can run `run_code` (ADR-0117, Phase 4).
+ * Ask the execution Host whether it can run `run_code` (ADR-0117).
  *
  * `claude_sidecar_status` is an `execution`-target command, so on a paired
  * client or a desktop bound to a remote Host the routing transport sends it

@@ -13,14 +13,12 @@
  * unskippable: a new caller cannot forget a step it never had to write.
  */
 
-import { generateText, experimental_streamTextLowMemory } from "ai"
 import {
   beginLedgeredGeneration,
   withLedgeredGeneration,
   usageOfResult,
   type BeginLedgeredGenerationInput,
 } from "@/lib/ai/ledgered-model-call"
-import { getProviderModel } from "@cognia/provider-core/core/client"
 import type { CanvasActionAttachment } from "@/types/artifact/artifact"
 import { createTextStreamTerminal, TextStreamFinishError } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
@@ -364,7 +362,10 @@ export async function runCanvasAction(
   content: string,
   options?: CanvasActionRunOptions
 ): Promise<string> {
-  const { systemPrompt, userPrompt } = await buildCanvasPrompts(actionType, content, options)
+  const [{ systemPrompt, userPrompt }, { generateText }] = await Promise.all([
+    buildCanvasPrompts(actionType, content, options),
+    import("ai"),
+  ])
   // A cancel that landed while the prompt resolved never reaches the provider.
   options?.abortSignal?.throwIfAborted()
   assertPromptIsSendable(systemPrompt, userPrompt)
@@ -396,7 +397,10 @@ export async function streamCanvasAction(
   onDelta: (delta: string) => void,
   options?: CanvasActionRunOptions
 ): Promise<string> {
-  const { systemPrompt, userPrompt } = await buildCanvasPrompts(actionType, content, options)
+  const [{ systemPrompt, userPrompt }, { experimental_streamTextLowMemory }] = await Promise.all([
+    buildCanvasPrompts(actionType, content, options),
+    import("ai"),
+  ])
   // A cancel that landed while the prompt resolved never reaches the provider.
   options?.abortSignal?.throwIfAborted()
   assertPromptIsSendable(systemPrompt, userPrompt)
@@ -463,6 +467,7 @@ export async function executeCanvasAction(
   const { provider, model, apiKey, baseURL, apiFlavor, headers } = config
 
   try {
+    const { getProviderModel } = await import("@cognia/provider-core/core/client")
     const modelInstance = getProviderModel({ provider, model, apiKey, baseURL, apiFlavor, headers })
     const text = await runCanvasAction(modelInstance, actionType, content, {
       ...pluginOptions(options),
@@ -556,6 +561,7 @@ export async function executeCanvasActionStreaming(
   const { provider, model, apiKey, baseURL, apiFlavor, headers } = config
 
   try {
+    const { getProviderModel } = await import("@cognia/provider-core/core/client")
     const modelInstance = getProviderModel({ provider, model, apiKey, baseURL, apiFlavor, headers })
     const fullText = await streamCanvasAction(
       modelInstance,

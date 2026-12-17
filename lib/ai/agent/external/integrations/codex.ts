@@ -2,7 +2,7 @@
  * Host wiring for the Codex integration (`@cognia/agent-codex`).
  *
  * The package owns the app-server protocol. The app supplies what is the
- * host's: the process plane (local, a paired Host, the headless brain or the
+ * host's: the process plane (local, a paired Host, the headless Node backend or the
  * CLI backend), the per-configuration launch environment (ADR-0216 secrets,
  * state root and bound account through `buildAgentEnv`), the configuration's
  * approval-list policy, the bounded logger and task-workspace file evidence.

@@ -1,4 +1,4 @@
-// RecoveryPlanner (ADR-0090 Phase 8).
+// RecoveryPlanner (ADR-0090).
 //
 // Given the recovery candidates for a session/run (canonical log, runtime
 // artifact, checkpoint, import), decide whether recovery may proceed
