@@ -215,7 +215,7 @@ export const MODEL_PRICING_CNY: Record<string, { input: number; output: number }
   "deepseek-v3.2": { input: 2, output: 3 },
   "deepseek-v3.1": { input: 4, output: 12 },
 
-  // Zhipu AI / GLM (智谱 - per 1M tokens, Feb 2026)
+  // Zhipu AI / GLM (per 1M tokens, Feb 2026)
   "glm-4.7": { input: 4, output: 16 },
   "glm-4.6": { input: 3.5, output: 14 },
   "glm-4.6v": { input: 1, output: 3 },
@@ -229,7 +229,7 @@ export const MODEL_PRICING_CNY: Record<string, { input: number; output: number }
   "glm-4-flash": { input: 0, output: 0 },
   "glm-4v-plus": { input: 10, output: 10 },
 
-  // Qwen / Tongyi (通义千问 - per 1M tokens, Feb 2026)
+  // Qwen / Tongyi (per 1M tokens, Feb 2026)
   "qwen3-coder-480b-a35b": { input: 8, output: 16 },
   "qwen3-next-80b-a3b": { input: 1, output: 4 },
   "qwen3-235b-a22b": { input: 2.5, output: 10 },
@@ -250,7 +250,7 @@ export const MODEL_PRICING_CNY: Record<string, { input: number; output: number }
   "qwen-vl-max": { input: 20, output: 60 },
   "qwen-vl-plus": { input: 8, output: 20 },
 
-  // Moonshot / Kimi (月之暗面 - per 1M tokens, Feb 2026)
+  // Moonshot / Kimi (per 1M tokens, Feb 2026)
   "kimi-k2.5": { input: 4, output: 21 },
   "kimi-k2": { input: 4, output: 16 },
   "kimi-dev-72b": { input: 2, output: 8 },
@@ -258,7 +258,7 @@ export const MODEL_PRICING_CNY: Record<string, { input: number; output: number }
   "moonshot-v1-32k": { input: 24, output: 24 },
   "moonshot-v1-128k": { input: 60, output: 60 },
 
-  // Baichuan (百川 - per 1M tokens)
+  // Baichuan (per 1M tokens)
   Baichuan4: { input: 100, output: 100 },
   "Baichuan3-Turbo": { input: 12, output: 12 },
   "Baichuan3-Turbo-128k": { input: 24, output: 24 },
@@ -272,22 +272,22 @@ export const MODEL_PRICING_CNY: Record<string, { input: number; output: number }
   "MiniMax-M2.1-highspeed": { input: 0.27, output: 0.95 },
   "MiniMax-M2": { input: 0.255, output: 1.0 },
 
-  // StepFun / 阶跃星辰 (per 1M tokens, Feb 2026)
+  // StepFun (per 1M tokens, Feb 2026)
   step3: { input: 4, output: 10 },
 
-  // ByteDance / 字节跳动 - 豆包 Doubao (per 1M tokens, Feb 2026)
+  // ByteDance - Doubao (per 1M tokens, Feb 2026)
   "doubao-1.5-pro": { input: 2, output: 9 },
   "seed-oss-36b": { input: 1.5, output: 4 },
 
-  // Baidu / 百度 - 文心 ERNIE (per 1M tokens, Feb 2026)
+  // Baidu - ERNIE (per 1M tokens, Feb 2026)
   "ernie-4.5-300b": { input: 2, output: 8 },
   "ernie-x1": { input: 0.004, output: 0.016 },
 
-  // Tencent / 腾讯 - 混元 Hunyuan (per 1M tokens, Feb 2026)
+  // Tencent - Hunyuan (per 1M tokens, Feb 2026)
   "hunyuan-a13b": { input: 1, output: 4 },
   "hunyuan-mt-7b": { input: 0, output: 0 },
 
-  // InclusionAI / 影刀 - 灵 Ling (per 1M tokens, Feb 2026)
+  // InclusionAI - Ling (per 1M tokens, Feb 2026)
   "ling-flash-2.0": { input: 1, output: 4 },
   "ling-mini-2.0": { input: 0.5, output: 2 },
 
@@ -378,7 +378,7 @@ export function normalizeTokenUsage(usage: {
 }
 
 /**
- * The one compact token figure every surface shows (ADR-0253 D07): 950 →
+ * The one compact token figure every surface shows (ADR-0253): 950 →
  * "950", 1_234 → "1.2K", 1_000_000 → "1M", 2_500_000_000 → "2.5B". One decimal,
  * a trailing ".0" dropped; nothing (no count, or not a number) reads "—", and
  * zero or less reads "0". `lib/observability/format-utils.ts` re-exports it.

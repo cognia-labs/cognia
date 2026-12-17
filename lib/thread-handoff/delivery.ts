@@ -1,3 +1,10 @@
+/**
+ * Host dispatch delivery and expiry sweep registration for thread handoff offers.
+ *
+ * Emits queued handoff offers to paired companion devices and periodically retires
+ * expired tickets so sessions do not remain locked indefinitely.
+ */
+
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 
@@ -10,6 +17,7 @@ import { emitCompanionEvent } from "@/lib/workflow/runtime/companion-run-events"
 
 import { THREAD_HANDOFF_OFFER_CHANNEL, type ThreadHandoffOfferFrame } from "./orchestrator"
 
+/** Injectable dependencies for emitting handoff offers and running the expiry sweep. */
 export interface ThreadHandoffDeliveryDependencies {
   emit?: (event: string, payload: unknown) => Promise<void>
   /** Injected for tests; defaults to the Dexie sweep. */
@@ -25,6 +33,7 @@ export interface ThreadHandoffDeliveryDependencies {
  */
 export const THREAD_HANDOFF_SWEEP_INTERVAL_MS = 5 * 60_000
 
+/** Create the host-dispatch delivery handler that validates and emits thread handoff offers. */
 export function createThreadHandoffDelivery(
   dependencies: ThreadHandoffDeliveryDependencies = {}
 ): HostDispatchDelivery {

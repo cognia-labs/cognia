@@ -530,7 +530,7 @@ export function decodeBinaryMuxFrame(bytes: Uint8Array): RelayMuxFrame {
 }
 
 const SENSITIVE_MARKER_RE =
-  /secret|credential|password|apikey|api_key|access_token|refresh_token|privatekey|private_key|keyring|authorization|cookie|turn_provision|push_cred/i
+  /secret|credential|password|passphrase|apikey|api_key|access_token|refresh_token|private[\s_-]?key|keyring|authorization|bearer|cookie|turn_provision|push_cred|oauth|mnemonic|"token"|"jwk"|"pem"|"cert"|BEGIN [A-Z ]*PRIVATE KEY/i
 
 /** Conservative BREACH guard disabling compression on frames touching credentials/secrets. */
 export function isSensitiveJsonPayload(text: string): boolean {

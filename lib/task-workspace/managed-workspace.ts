@@ -1,3 +1,10 @@
+/**
+ * Lifecycle management for session-scoped managed and scratch task workspaces.
+ *
+ * Provisions, archives, restores, rebinds, promotes, and deletes local workspace
+ * directories while maintaining allowed-root registration and execution port leases.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import { getSession, updateSession } from "@/lib/db/sessions"
 import { registerDialogPathInRust } from "@/lib/files/allowed-roots-sync"

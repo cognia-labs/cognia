@@ -38,7 +38,7 @@ interface TaskWorkspaceStore {
   ownedRunBySession: Record<string, string>
   resourcesByTask: Record<string, ResourceChange[]>
   provisionalByRun: Record<string, TaskWorkspaceResourceEvent>
-  /** Monotonic counter bumped on every ingested Host resource event or run completion (F01). */
+  /** Monotonic counter bumped on every ingested Host resource event or run completion. */
   eventVersion: number
   /** Strictly monotonic per-session resource event counters (R2C-1). */
   eventVersionBySession: Record<string, number>

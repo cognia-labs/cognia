@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Skill resource manager component (`SkillResourceManager`).
+ *
+ * Lists, creates, edits, previews, and deletes bundled text and media resource
+ * files attached to a single skill in Dexie.
+ */
 import { useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"

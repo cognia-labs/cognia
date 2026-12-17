@@ -1,3 +1,10 @@
+/**
+ * Host-side RPC dispatcher and environment inspection for thread handoff commands.
+ *
+ * Validates inbound commands, recomputes local preflight capabilities and workspace
+ * bindings on the receiving host, and delegates state transitions to the handoff service.
+ */
+
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 import type { CredentialReference } from "@cognia/provider-types/provider-profile"
@@ -27,6 +34,7 @@ import {
 } from "./service"
 import type { CodeCheckout } from "@/lib/task-workspace/types"
 
+/** Supported RPC command names for the thread handoff protocol. */
 export const THREAD_HANDOFF_COMMANDS = [
   "thread_handoff_offer",
   "thread_handoff_preflight",
@@ -36,8 +44,10 @@ export const THREAD_HANDOFF_COMMANDS = [
   "thread_handoff_status",
 ] as const
 
+/** Union of supported thread handoff RPC command names. */
 export type ThreadHandoffCommand = (typeof THREAD_HANDOFF_COMMANDS)[number]
 
+/** Type guard checking whether a string is a supported thread handoff RPC command. */
 export function isThreadHandoffCommand(value: string): value is ThreadHandoffCommand {
   return (THREAD_HANDOFF_COMMANDS as readonly string[]).includes(value)
 }
@@ -55,6 +65,7 @@ function credentialRefId(ref: CredentialReference): string {
   }
 }
 
+/** Inspect this host's local providers, runtimes, workspaces, and verified attachments for handoff preflight. */
 export async function buildThreadHandoffPreflightEnvironment(
   ticket: ThreadHandoffTicket
 ): Promise<ThreadHandoffPreflightEnvironment> {
@@ -142,10 +153,8 @@ export interface ThreadHandoffBindingSources {
 }
 
 /**
- * Where the continued session belongs here (ADR-0224 A11b): the workspace the
- * ticket names when this host has it, and the checkout its code became, which
- * this host looks up by id. A ticket that names a checkout this host does not
- * hold is refused rather than continued without its code.
+ * Resolve the local workspace and code checkout where a continued session should be
+ * bound. Throws if the ticket references a checkout that does not exist on this host.
  */
 export async function resolveThreadHandoffWorkspaceBinding(
   ticket: ThreadHandoffTicket,
@@ -164,6 +173,7 @@ export async function resolveThreadHandoffWorkspaceBinding(
   return { ...(projectId ? { projectId } : {}), workingDir: checkout.workingDir }
 }
 
+/** Return default lookup sources backed by local Dexie projects and task-workspace checkouts. */
 export function defaultThreadHandoffBindingSources(): ThreadHandoffBindingSources {
   return {
     projectExists: async (projectId) =>
@@ -175,6 +185,7 @@ export function defaultThreadHandoffBindingSources(): ThreadHandoffBindingSource
   }
 }
 
+/** Dependencies required by `dispatchThreadHandoffCommand` to import and validate handoffs. */
 export interface ThreadHandoffHostDispatchDependencies {
   importSession: (envelope: CanonicalSession, sessionId: string) => Promise<void>
   preflightEnvironment?: (ticket: ThreadHandoffTicket) => Promise<ThreadHandoffPreflightEnvironment>
@@ -182,6 +193,7 @@ export interface ThreadHandoffHostDispatchDependencies {
   now?: () => number
 }
 
+/** Route a thread handoff RPC command to the local handoff service with fresh host-side preflight checks. */
 export async function dispatchThreadHandoffCommand(
   command: ThreadHandoffCommand,
   payload: Record<string, unknown>,

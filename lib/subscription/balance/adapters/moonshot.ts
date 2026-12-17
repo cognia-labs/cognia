@@ -1,4 +1,4 @@
-// Moonshot AI (月之暗面 / Kimi) balance adapter.
+// Moonshot AI (Kimi) balance adapter.
 //
 // Verified endpoint (2026-06): GET {baseUrl}/users/me/balance with
 // `Authorization: Bearer <token>` →

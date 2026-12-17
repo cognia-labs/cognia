@@ -145,7 +145,7 @@ export function resolveSiteGate(input: ResolveSiteGateInput): SiteGateDecision {
  *
  * A companion target (a paired phone, or a browser paired with a Host) reads
  * the Host's account database, which companion sync fills. The desktop app and
- * the headless brain are hosts themselves (no target), and a standalone browser
+ * the headless Node backend are hosts themselves (no target), and a standalone browser
  * or phone owns its database outright (ADR-0084).
  */
 export function isSitesHostMirror(snapshot: Pick<RuntimeSnapshot, "target">): boolean {

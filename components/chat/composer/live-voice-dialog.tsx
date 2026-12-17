@@ -37,7 +37,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useLiveVoiceInputLevel, useLiveVoiceState } from "@/hooks/voice/use-live-voice"
 import { acquireLiveVoiceFocus } from "@/lib/runtime/audio-focus"
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
-import { createLiveVoiceController, type LiveVoiceController } from "@/lib/voice/live/controller"
+import type { LiveVoiceController } from "@/lib/voice/live/controller"
 import { preflightMicrophone, type MediaStreamLike } from "@/lib/voice/live/capture"
 import {
   cancelVoiceDelegation,
@@ -684,6 +684,8 @@ export function LiveVoiceDialog({
       assertStartActive()
       failureStage = "provider"
 
+      const { createLiveVoiceController } = await import("@/lib/voice/live/controller")
+      assertStartActive()
       const bindings = await buildLiveVoiceRuntimeBindings({
         sessionId: boundCallSessionId ?? undefined,
         supportsTools: candidates.some((candidate) => candidate.capabilities.supportsTools),

@@ -32,7 +32,11 @@ const changesets = [
   }),
 ]
 
-function setup(kind: IntegrationOutcomeKind = "published", host = makeHost(changesets)) {
+function setup(
+  kind: IntegrationOutcomeKind = "published",
+  host = makeHost(changesets),
+  readBranches?: (rootDir: string) => Promise<ReturnType<typeof branch>[]>
+) {
   const integrate = jest.fn().mockResolvedValue({
     kind,
     analysis: {
@@ -74,6 +78,7 @@ function setup(kind: IntegrationOutcomeKind = "published", host = makeHost(chang
         host={host}
         actions={actions}
         onClose={onClose}
+        {...(readBranches ? { branches: readBranches } : {})}
       />
     )
   }
@@ -209,4 +214,18 @@ it("ignores stale analysis when the branch changes", async () => {
     })
   )
   expect(screen.queryByText("stale.ts")).not.toBeInTheDocument()
+})
+
+it("reads a repository's branches through the given reader, never this desktop's Git", async () => {
+  // A repository on the SSH host of a lightweight SSH workspace lists its
+  // branches over SSH: the dialog must not ask the local Git about that path.
+  const readBranches = jest.fn(async () => [branch("trunk", true), branch("feature")])
+  const host = makeHost(changesets)
+  setup("published", host, readBranches)
+  await waitFor(() => expect(screen.getByTestId("integration-target")).toHaveValue("trunk"))
+  expect(readBranches).toHaveBeenCalledWith("/repo")
+  expect(gitBranches).not.toHaveBeenCalled()
+  await waitFor(() =>
+    expect(host.analyzeIntegration).toHaveBeenCalledWith(["cs-1", "cs-2"], "refs/heads/trunk")
+  )
 })

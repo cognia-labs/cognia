@@ -1,0 +1,221 @@
+.hero {
+  margin-top: clamp(1rem, 3vw, 2rem);
+  border: 1px solid var(--border);
+  border-radius: 1.5rem;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+.banner {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-height: clamp(14rem, 27vw, 19rem);
+  border-radius: 1.45rem 1.45rem 0 0;
+  background: #03112a;
+  color: #f7fbff;
+}
+
+.sky {
+  position: absolute;
+  z-index: -1;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 100%;
+  aspect-ratio: 2021 / 778;
+  background: url("./relay.webp") center / cover;
+  mask-image: linear-gradient(to right, transparent 12%, #0003 43%, black 62%);
+}
+
+/* Lock both ripples to the antenna's feed as the panorama scales. */
+.sky::before,
+.sky::after {
+  content: "";
+  position: absolute;
+  left: 68.3%;
+  top: 25.1%;
+  width: 14%;
+  aspect-ratio: 1;
+  border: 1px solid #82e7ff;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.sky span {
+  position: absolute;
+  left: 68.3%;
+  top: 25.1%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: white;
+  box-shadow:
+    0 0 6px 2px #50eaff,
+    0 0 20px 6px #267bff;
+  transform: translate(-50%, -50%);
+}
+
+.copy {
+  width: 100%;
+  padding: clamp(1.75rem, 4vw, 3.5rem);
+  max-width: 58%;
+}
+
+.copy p:first-child {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  letter-spacing: 0.08em;
+  color: #a6e9ff;
+}
+
+.copy p:first-child::before {
+  content: "";
+  width: 2rem;
+  height: 2px;
+  background: linear-gradient(to right, #5d8eff, #71faff);
+}
+
+.copy h1 {
+  margin-block: 1rem;
+  font-size: clamp(2rem, 4.2vw, 3.375rem);
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+
+.copy h1:lang(zh) {
+  font-size: clamp(1.75rem, 3.7vw, 2.875rem);
+}
+
+.copy p:last-child {
+  max-width: 28rem;
+  color: #d5e5fe;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+
+.readings {
+  display: grid;
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+  gap: 2rem;
+  padding: clamp(1.25rem, 3.5vw, 2.5rem);
+}
+
+.metrics {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  border-left: 1px solid var(--border);
+  padding-left: 2rem;
+}
+
+.metrics dl > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+@media (max-width: 48rem) {
+  .readings {
+    grid-template-columns: 100%;
+    gap: 1.5rem;
+  }
+  .metrics {
+    border-width: 1px 0 0;
+    padding: 1.5rem 0 0;
+  }
+  .copy {
+    max-width: 100%;
+    padding: 1.5rem 1.25rem 48%;
+  }
+  .copy h1:lang(zh) {
+    font-size: clamp(1.4rem, 7.1vw, 2.25rem);
+  }
+  .copy p:last-child {
+    font-size: 0.9rem;
+  }
+  .sky {
+    top: auto;
+    bottom: 0;
+    transform: none;
+    width: 146%;
+    mask-image: linear-gradient(transparent, black 24%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .banner::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: 15%;
+    left: 54%;
+    width: 12%;
+    height: 1px;
+    opacity: 0;
+    background: linear-gradient(90deg, #dcfaff, transparent);
+    animation: streak 2.2s 0.2s ease-out 2;
+  }
+  .sky::before,
+  .sky::after {
+    animation: signal 2.1s ease-out 2;
+  }
+  .sky::after {
+    animation-delay: 0.45s;
+  }
+  .sky span {
+    animation: glint 2.1s ease-in-out 2;
+  }
+  .copy {
+    animation: rise 550ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+
+@keyframes signal {
+  from {
+    transform: translate(-50%, -50%) scale(0.07);
+    opacity: 1;
+  }
+  to {
+    transform: translate(-50%, -50%) scale(1.3);
+    opacity: 0;
+  }
+}
+
+@keyframes glint {
+  20% {
+    transform: translate(-50%, -50%) scale(1.7);
+  }
+  75% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes streak {
+  from {
+    transform: rotate(-26deg) translateX(60%);
+  }
+  15% {
+    opacity: 1;
+  }
+  60%,
+  to {
+    opacity: 0;
+    transform: rotate(-26deg) translateX(-85%);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}

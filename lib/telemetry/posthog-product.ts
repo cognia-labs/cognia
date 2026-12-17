@@ -10,7 +10,7 @@
  * requirement: in the Tauri shell the renderer's CSP (`connect-src` in
  * `src-tauri/tauri.conf.json`) only allows `'self'`, the IPC origin and two
  * pinned hosts, so any SDK that opens its own XHR/fetch to PostHog is silently
- * blocked. Every outbound leg in this app goes through Rust, and so does this
+ * blocked. Every outbound HTTP request in this app goes through Rust, and so does this
  * one — `bootstrap.ts` injects `postJson` accordingly (Rust `reqwest` on
  * desktop, `fetch` on web/mobile).
  *
@@ -49,7 +49,7 @@ export interface BuildPostHogProductExportersOptions {
    *
    * The renderer has a per-destination consent toggle in Settings, so its
    * PostHog exporters carry their own permission and this stays off. A host
-   * with no such UI — the headless brain, configured entirely from env — has
+   * with no such UI — the headless Node backend, configured entirely from env — has
    * only the account-wide remote-destination consent to honour, and must not
    * treat an operator's env var as the user's permission to send off-device.
    */
@@ -299,8 +299,8 @@ class PostHogBatchExporter implements BehaviorEventExporter {
       options.sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     // Without this the last events of a session die in the buffer. `keepalive`
     // on the web fetch lets the request outlive the document; on desktop the
-    // Rust leg is already out-of-process.
-    // `typeof window` is not the test: the headless brain shims `window` onto
+    // Rust transport is already out-of-process.
+    // `typeof window` is not the test: the headless Node backend shims `window` onto
     // the bare Node global (lib/headless/node-indexeddb.ts), which has no
     // `addEventListener`. Probe the method itself.
     const canListen = typeof window !== "undefined" && typeof window.addEventListener === "function"
@@ -405,7 +405,7 @@ class PostHogBatchExporter implements BehaviorEventExporter {
 
   private async flushNextBatch(): Promise<void> {
     // Never share a request with another cancellation scope or telemetry
-    // category: revoking one metric or one category (WTA-02) must not abort
+    // category: revoking one metric or one category must not abort
     // unrelated authorized analytics events in the same queue.
     const signal = this.queue[0]?.signal
     const category = this.queue[0]?.category
@@ -471,7 +471,7 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     }
     // Scan the event payload without the validated public `phc_` project token
     // envelope (`api_key`), which otherwise trips the generic >=20-char secret
-    // hint rule and blocks real PostHog project tokens (WTA-01). Event
+    // hint rule and blocks real PostHog project tokens. Event
     // properties, distinct_id, and names still pass through the full scanner.
     const scannablePayload = JSON.stringify({ sent_at: sentAt, batch: wireEvents })
     if (!hasNoLeakingPii(scannablePayload)) {
@@ -797,7 +797,7 @@ export function buildPostHogProductExporters(
     const existing = liveExporters.get(key)
     // A closed instance can never export again. It reaches this map when a
     // host tears its destinations down and starts them back up in the same
-    // process — the headless brain's runtime lifecycle, and every test that
+    // process — the headless Node backend's runtime lifecycle, and every test that
     // exercises it — so reusing one would silently discard every later event.
     if (existing && !existing.isClosed) return existing
     const created = new PostHogBatchExporter(id, destination, options)

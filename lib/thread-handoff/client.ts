@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * RPC client wrapper for invoking thread handoff commands over the host transport.
+ *
+ * Provides typed methods for offer, preflight, accept, commit, abort, and status
+ * operations against a local or remote host.
+ */
+
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type {
   ThreadHandoffPreflight,
@@ -11,12 +18,15 @@ import { transport } from "@/lib/tauri"
 
 import type { AcceptedThreadHandoffProof, SourceCommitProof } from "./service"
 
+/** Transport function signature used to invoke a named thread handoff RPC command. */
 export type ThreadHandoffCall = (name: string, args: Record<string, unknown>) => Promise<unknown>
 
+/** Configuration options for constructing a `ThreadHandoffClient`. */
 export interface ThreadHandoffClientOptions {
   call?: ThreadHandoffCall
 }
 
+/** Typed RPC client for the thread handoff protocol lifecycle. */
 export class ThreadHandoffClient {
   private readonly call: ThreadHandoffCall
 

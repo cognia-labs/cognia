@@ -77,6 +77,8 @@ describe("PublicStatusPage", () => {
   it("prerenders only chrome and placeholders, never a status", () => {
     const html = renderToString(<PublicStatusPage />)
     expect(html).toContain("status-skeleton")
+    expect(html).toContain('src="/apple-icon.png"')
+    expect(html).toContain("data-relay-sky")
     expect(html).not.toContain("overall-status")
     expect(fetchMock).not.toHaveBeenCalled()
   })

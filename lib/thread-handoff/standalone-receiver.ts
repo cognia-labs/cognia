@@ -1,3 +1,10 @@
+/**
+ * Standalone mobile receiver flow for inbound companion thread handoffs.
+ *
+ * Downloads and verifies canonical attachments, runs local preflight checks,
+ * imports the handed-off session, and completes the two-phase commit with the source host.
+ */
+
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type {
   ThreadHandoffPreflight,
@@ -31,12 +38,14 @@ import {
   type ThreadHandoffWorkspaceBinding,
 } from "./service"
 
+/** Inbound mobile handoff offer paired with its locally evaluated preflight result. */
 export interface PreparedInboundThreadHandoff {
   frame: ThreadHandoffOfferFrame
   ticket: ThreadHandoffTicket
   preflight: ThreadHandoffPreflight
 }
 
+/** Fetch attachments and run local preflight for an inbound mobile handoff offer, returning null if addressed elsewhere. */
 export async function prepareInboundThreadHandoff(
   frame: ThreadHandoffOfferFrame,
   ownDeviceId: string,
@@ -77,7 +86,7 @@ async function importCanonicalSession(
 ): Promise<void> {
   const { continuation } = ticket
   // File parts point at the bytes the receive verified, which may sit under a
-  // version key rather than the source's key (ADR-0262 S2, audit F03).
+  // version key rather than the source's key (ADR-0262, audit F03).
   const [attachmentRefs, resolvedContinuation] = await Promise.all([
     localThreadHandoffAttachmentRefs(ticket),
     resolveHandoffTargetContinuation(continuation),
@@ -106,6 +115,7 @@ async function importCanonicalSession(
   if (imported.id !== sessionId) throw new Error("thread_handoff_target_session_collision")
 }
 
+/** Injectable dependencies for completing or resuming an inbound mobile handoff. */
 export interface CompleteInboundThreadHandoffDependencies {
   importSession?: (envelope: CanonicalSession, sessionId: string) => Promise<void>
   bindingSources?: ThreadHandoffBindingSources
@@ -119,13 +129,14 @@ export interface CompleteInboundThreadHandoffDependencies {
   now?: () => number
 }
 
+/** Accept a preflighted inbound handoff, commit the source host, and unlock the imported local session. */
 export async function completeInboundThreadHandoff(
   prepared: PreparedInboundThreadHandoff,
   dependencies: CompleteInboundThreadHandoffDependencies = {}
 ): Promise<ThreadHandoffTicket> {
   if (!prepared.preflight.ok) throw new Error("thread_handoff_preflight_blocked")
   const now = dependencies.now?.() ?? Date.now()
-  // A10: resolve and bind the requested target workspace before importing so
+  // Resolve and bind the requested target workspace before importing so
   // the session and all its messages land in the preflighted project rather
   // than whichever activeProjectId the mobile UI currently has selected.
   const workspaceBinding = await resolveThreadHandoffWorkspaceBinding(
@@ -179,6 +190,7 @@ export async function completeInboundThreadHandoff(
   return target.ticket
 }
 
+/** Resume the source and target commit steps for a mobile handoff already in the accepted state. */
 export async function resumeAcceptedThreadHandoff(
   ticket: ThreadHandoffTicket,
   dependencies: Omit<CompleteInboundThreadHandoffDependencies, "importSession"> = {}

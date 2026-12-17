@@ -12,20 +12,26 @@
  * and it defaults to **off**: the destructive half is opt-in.
  */
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Trash2Icon } from "lucide-react"
 import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 
 interface Props {
   open: boolean
@@ -45,6 +51,7 @@ export function SkillDeleteDialog({
 }: Props) {
   const t = useTranslations("skills.delete")
   const [deleteRecordings, setDeleteRecordings] = useState(false)
+  const confirmedRef = useRef(false)
 
   // Never carried between dialogs: a checkbox someone ticked for one skill must
   // not silently destroy the next skill's recordings. Adjusted during render
@@ -57,33 +64,61 @@ export function SkillDeleteDialog({
   }
 
   return (
-    <AlertDialog open={open} onOpenChange={(o) => !o && onCancel()}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("title")}</AlertDialogTitle>
-          <AlertDialogDescription>{t("body", { name: skillName })}</AlertDialogDescription>
-        </AlertDialogHeader>
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) return
+        if (confirmedRef.current) {
+          confirmedRef.current = false
+          return
+        }
+        onCancel()
+      }}
+    >
+      <AlertDialogContent className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}>
+        <DecisionDialogHeader tone="danger" icon={<Trash2Icon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t("title")}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
+            {t("body", { name: skillName })}
+          </AlertDialogDescription>
+        </DecisionDialogHeader>
         {recordingCount > 0 ? (
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="skill-delete-recordings"
-                checked={deleteRecordings}
-                onCheckedChange={(checked) => setDeleteRecordings(checked === true)}
-              />
-              <Label htmlFor="skill-delete-recordings" className="text-sm font-normal">
-                {t("bundles.label", { count: recordingCount })}
-              </Label>
+          <DecisionDialogBody>
+            <div className="space-y-1 rounded-lg bg-muted/70 p-3">
+              <div className="flex items-start gap-2.5">
+                <Checkbox
+                  id="skill-delete-recordings"
+                  className="mt-0.5"
+                  checked={deleteRecordings}
+                  onCheckedChange={(checked) => setDeleteRecordings(checked === true)}
+                />
+                <div className="space-y-1">
+                  <Label
+                    htmlFor="skill-delete-recordings"
+                    className="cursor-pointer text-sm font-medium"
+                  >
+                    {t("bundles.label", { count: recordingCount })}
+                  </Label>
+                  <p className="text-xs text-muted-foreground">{t("bundles.hint")}</p>
+                </div>
+              </div>
             </div>
-            <p className="pl-6 text-xs text-muted-foreground">{t("bundles.hint")}</p>
-          </div>
+          </DecisionDialogBody>
         ) : null}
-        <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>{t("cancel")}</AlertDialogCancel>
-          <AlertDialogAction onClick={() => onConfirm({ deleteRecordings })}>
+        <DecisionDialogFooter>
+          <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={() => {
+              confirmedRef.current = true
+              onConfirm({ deleteRecordings })
+            }}
+          >
             {t("confirm")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

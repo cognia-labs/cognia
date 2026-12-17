@@ -11,17 +11,17 @@
  */
 
 import { useTranslations } from "next-intl"
+import { ShieldAlertIcon } from "lucide-react"
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 import type { TemplatePreflightPlan } from "@/lib/templates/service"
 
 export interface InstantiateConfirmDialogProps {
@@ -41,16 +41,30 @@ export function InstantiateConfirmDialog({
   const sensitive = plan?.bindings.filter((binding) => binding.sensitive) ?? []
 
   return (
-    <Dialog open={plan !== undefined} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="template-instantiate-dialog">
-        <DialogHeader>
-          <DialogTitle>{t("title")}</DialogTitle>
-          <DialogDescription>{t("description")}</DialogDescription>
-        </DialogHeader>
-        <Alert>
-          <AlertTitle>{t("sensitiveTitle", { count: sensitive.length })}</AlertTitle>
-          <AlertDescription>
-            <ul className="list-disc space-y-1 pl-4" data-testid="template-instantiate-bindings">
+    <Dialog
+      open={plan !== undefined}
+      onOpenChange={(next) => {
+        if (!next && busy) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!busy}
+        className={DECISION_DIALOG_CONTENT_CLASS}
+        data-testid="template-instantiate-dialog"
+      >
+        <DecisionDialogHeader tone="warning" icon={<ShieldAlertIcon />}>
+          <DialogTitle className="text-[15px] leading-snug font-semibold">{t("title")}</DialogTitle>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
+            {t("description")}
+          </DialogDescription>
+        </DecisionDialogHeader>
+        <DecisionDialogBody>
+          <DecisionSurfaceBox label={t("sensitiveTitle", { count: sensitive.length })}>
+            <ul
+              className="list-disc space-y-1 px-7 py-2.5 text-xs"
+              data-testid="template-instantiate-bindings"
+            >
               {sensitive.map((binding) => (
                 <li key={binding.slotId}>
                   <span className="font-mono text-xs">{binding.slotId}</span>{" "}
@@ -58,9 +72,9 @@ export function InstantiateConfirmDialog({
                 </li>
               ))}
             </ul>
-          </AlertDescription>
-        </Alert>
-        <DialogFooter>
+          </DecisionSurfaceBox>
+        </DecisionDialogBody>
+        <DecisionDialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             {t("cancel")}
           </Button>
@@ -71,7 +85,7 @@ export function InstantiateConfirmDialog({
           >
             {t("confirm")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

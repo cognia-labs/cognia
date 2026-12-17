@@ -118,4 +118,22 @@ describe("deleting the recordings behind a skill", () => {
     )
     expect(screen.getByRole("checkbox")).not.toBeChecked()
   })
+
+  it("never fires onCancel when confirming and fires onCancel once when cancelling", () => {
+    const onConfirm = jest.fn()
+    const onCancel = jest.fn()
+    const { rerender } = render(
+      <SkillDeleteDialog open skillName="X" onCancel={onCancel} onConfirm={onConfirm} />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onCancel).not.toHaveBeenCalled()
+
+    rerender(
+      <SkillDeleteDialog open={false} skillName="X" onCancel={onCancel} onConfirm={onConfirm} />
+    )
+    rerender(<SkillDeleteDialog open skillName="X" onCancel={onCancel} onConfirm={onConfirm} />)
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
 })

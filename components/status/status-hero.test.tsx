@@ -28,6 +28,10 @@ describe("StatusHero", () => {
   it("shows a skeleton, not a status, before the first snapshot", () => {
     renderHero({ snapshot: null, freshness: null, pendingRange: true })
     expect(screen.getByTestId("hero-skeleton")).toBeInTheDocument()
+    expect(screen.getByRole("region").querySelector("[data-relay-sky]")).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    )
     expect(screen.queryByTestId("overall-status")).toBeNull()
     expect(screen.getByTestId("last-updated")).toHaveTextContent("No data received yet")
   })

@@ -1,6 +1,6 @@
 /**
  * Which workspace each clone on an always-on Host stands in for (ADR-0224
- * A11, ADR-0176 A2).
+ * A11, ADR-0176).
  *
  * A workspace names folders on the device that created it. When the Host has
  * none of them, its work runs in a clone of the workspace's repository, at a
@@ -13,7 +13,7 @@
  * provisioning lookup reads it back, so a clone's worktrees are provisioned
  * from its repository's declaration, and the supply narrows its mirror
  * backfill to the same cone. Correctness does not hang on the two agreeing: a
- * worktree backfills its own base and cone before it is added (ADR-0176 A2,
+ * worktree backfills its own base and cone before it is added (ADR-0176,
  * D29), so a mismatch costs a fetch, never a failed checkout.
  *
  * In memory only. After a Host restart a clone counts as no workspace's until

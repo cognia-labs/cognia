@@ -1,10 +1,15 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { gitBranches } from "@/lib/git/commands"
 import { AgentChangesView } from "./agent-changes-view"
 import { makeChangeset, makeHost, makeIntegration } from "./test-fixtures"
 import type { ChangesetState } from "@/lib/scm/types"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
+jest.mock("@/lib/git/commands", () => ({
+  ...jest.requireActual("@/lib/git/commands"),
+  gitBranches: jest.fn(),
+}))
 
 it("groups open and done changes, filters roots and integration repositories", async () => {
   const states: ChangesetState[] = [
@@ -84,4 +89,33 @@ it("clears selection and details when the repository changes", async () => {
   await screen.findByTestId("agent-changes-empty")
   expect(screen.getByTestId("agent-changes-integrate")).toBeDisabled()
   expect(screen.queryByTestId("changeset-detail")).not.toBeInTheDocument()
+})
+
+it("lists the branches to integrate into through the repository's own backend", async () => {
+  // A repository on the SSH host of a lightweight SSH workspace passes its
+  // remote backend: the integrate dialog reads its branches over SSH.
+  const host = makeHost([makeChangeset({ state: "approved" })])
+  const service = {
+    branches: jest.fn(async () => [
+      {
+        name: "trunk",
+        isCurrent: true,
+        isRemote: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        checkedOutIn: null,
+        checkoutLocked: false,
+      },
+    ]),
+  }
+  render(
+    <AgentChangesView rootDir="/repo" projectId={null} host={host} service={service as never} />
+  )
+  const row = await screen.findByTestId("changeset-cs-1")
+  await userEvent.click(within(row).getByRole("checkbox"))
+  await userEvent.click(screen.getByTestId("agent-changes-integrate"))
+  await waitFor(() => expect(screen.getByTestId("integration-target")).toHaveValue("trunk"))
+  expect(service.branches).toHaveBeenCalledWith("/repo")
+  expect(gitBranches).not.toHaveBeenCalled()
 })

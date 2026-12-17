@@ -42,16 +42,16 @@ export function splitTemplateArgs(args: string): string[] {
 }
 
 export interface ApplyTemplateOptions {
-  /** Optional file reader for `@<path>` inline expansion in custom templates (P43). */
+  /** Optional file reader for `@<path>` inline expansion in custom templates. */
   readFile?: (refPath: string) => string | null
-  /** Optional command executor for trusted `` !`cmd` `` pre-execution (P43). */
+  /** Optional command executor for trusted `` !`cmd` `` pre-execution. */
   execCommand?: (cmd: string) => string | null
 }
 
 /**
  * Replace `$ARGUMENTS` and `$1..$9` placeholders in a template body (supporting
  * quoted positional args), plus optional `@file` inline expansion and trusted
- * `` !`cmd` `` expansion when callers supply the corresponding hooks (P43).
+ * `` !`cmd` `` expansion when callers supply the corresponding hooks.
  */
 export function applyTemplate(template: string, args: string, opts?: ApplyTemplateOptions): string {
   // Expand static template directives (`!`cmd`` and `@file`) BEFORE inserting

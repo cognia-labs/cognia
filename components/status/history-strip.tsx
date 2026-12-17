@@ -12,8 +12,10 @@
  */
 
 import { useId, useRef, useState, type KeyboardEvent } from "react"
+import { ChevronLeft, ChevronRight, X } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 
+import { Button } from "@/components/ui/button"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type { HistoryBucket, HistoryRange } from "@/lib/status/public-status"
 import { cn } from "@/lib/utils"
@@ -56,28 +58,60 @@ export interface HistoryStripProps {
   testId?: string
 }
 
-export function HistoryStrip({ buckets, range, name, compact = false, testId }: HistoryStripProps) {
+export function HistoryStrip(props: HistoryStripProps) {
+  const describe = useBucketDescription(props.range)
+  if (!props.buckets.length) return null
+  // Translate on snapshot or locale changes, outside the pointer-driven renders.
+  return <HistoryTimeline key={props.range} {...props} labels={props.buckets.map(describe)} />
+}
+
+function HistoryTimeline({
+  buckets,
+  labels,
+  range,
+  name,
+  compact = false,
+  testId,
+}: HistoryStripProps & { labels: readonly string[] }) {
   const t = useTranslations("publicStatus")
-  const describe = useBucketDescription(range)
-  const [active, setActive] = useState<number | null>(null)
-  const [focusWithin, setFocusWithin] = useState(false)
+  const locale = useLocale()
+  const previousButton = useRef<HTMLButtonElement>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [hovered, setHovered] = useState<string | null>(null)
+  const drag = useRef<{ pointerId: number; left: number; width: number; x: number } | null>(null)
   const cells = useRef<Array<HTMLButtonElement | null>>([])
   const hintId = useId()
 
-  if (buckets.length === 0) return null
-
   const last = buckets.length - 1
-  const activeIndex = active === null ? null : Math.min(active, last)
-  const tabStop = activeIndex ?? last
+  // Identify a period by time, not its offset in a rolling window.
+  const selection = buckets.findIndex((bucket) => bucket.start === selected)
+  const hover = buckets.findIndex((bucket) => bucket.start === hovered)
+  const activeIndex = hover >= 0 ? hover : selection
+  const tabStop = selection >= 0 ? selection : last
+  const select = (index: number) => {
+    setHovered(null)
+    setSelected(buckets[index]!.start)
+  }
+  const clear = () => {
+    setSelected(null)
+    setHovered(null)
+  }
+
+  // Measure once on contact. Leave vertical pans to the browser.
+  const scrub = (x: number) => {
+    const track = drag.current!
+    const index = Math.floor(((x - track.left) / track.width) * buckets.length)
+    select(Math.max(0, Math.min(last, index)))
+  }
 
   const move = (next: number) => {
     const clamped = Math.max(0, Math.min(last, next))
-    setActive(clamped)
+    select(clamped)
     cells.current[clamped]?.focus()
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const current = activeIndex ?? last
+    const current = tabStop
     switch (event.key) {
       case "ArrowLeft":
       case "ArrowDown":
@@ -102,10 +136,19 @@ export function HistoryStrip({ buckets, range, name, compact = false, testId }: 
     }
   }
 
-  const detail = activeIndex === null ? null : describe(buckets[activeIndex]!)
+  const detail = labels[activeIndex]
+  const step = (delta: number) => {
+    const index = tabStop + delta
+    if (index >= 0 && index <= last) select(index)
+  }
 
   return (
-    <div data-testid={testId}>
+    <div
+      data-testid={testId}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clear()
+      }}
+    >
       <span id={hintId} className="sr-only">
         {t("history.selectHint")}
       </span>
@@ -113,22 +156,33 @@ export function HistoryStrip({ buckets, range, name, compact = false, testId }: 
         role="group"
         aria-label={t("history.groupLabel", { name, range: t(`ranges.${range}`) })}
         aria-describedby={hintId}
-        className="grid gap-[2px] sm:gap-[3px]"
+        className="grid touch-pan-y touch-pinch-zoom select-none items-center gap-px py-1 sm:gap-[2px]"
         style={{ gridTemplateColumns: `repeat(${buckets.length}, minmax(0, 1fr))` }}
         onKeyDown={onKeyDown}
-        onFocus={() => setFocusWithin(true)}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            setFocusWithin(false)
-            setActive(null)
+        onPointerDown={(event) => {
+          if (event.pointerType === "mouse" || !event.isPrimary) return
+          const { left, width } = event.currentTarget.getBoundingClientRect()
+          drag.current = { pointerId: event.pointerId, left, width, x: event.clientX }
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onPointerMove={(event) => {
+          const track = drag.current
+          if (track?.pointerId === event.pointerId && Math.abs(event.clientX - track.x) > 4)
+            scrub(event.clientX)
+        }}
+        onPointerUp={(event) => {
+          if (drag.current?.pointerId === event.pointerId) {
+            scrub(event.clientX)
+            drag.current = null
           }
         }}
-        onMouseLeave={() => {
-          if (!focusWithin) setActive(null)
+        onLostPointerCapture={(event) => {
+          if (drag.current?.pointerId === event.pointerId) drag.current = null
         }}
+        onPointerLeave={() => setHovered(null)}
       >
         {buckets.map((bucket, index) => {
-          const label = describe(bucket)
+          const label = labels[index]
           return (
             <button
               key={bucket.start}
@@ -143,31 +197,72 @@ export function HistoryStrip({ buckets, range, name, compact = false, testId }: 
               data-status={bucket.status}
               data-partial={bucket.partial || undefined}
               aria-current={index === activeIndex ? "true" : undefined}
-              onFocus={() => setActive(index)}
-              onMouseEnter={() => setActive(index)}
-              onClick={() => setActive(index)}
+              onFocus={() => select(index)}
+              onPointerEnter={(event) => {
+                if (event.pointerType === "mouse") setHovered(bucket.start)
+              }}
+              onClick={() => select(index)}
               className={cn(
-                "min-w-0 rounded-xs transition-[opacity,transform] outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-                compact ? "h-5" : "h-8",
+                "min-w-0 rounded-xs transition-[opacity,scale] ease-out outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+                compact ? "h-6" : "h-8",
                 STATUS_STYLES[bucket.status].dot,
                 bucket.partial && "opacity-60 ring-1 ring-foreground/30 ring-inset",
-                index === activeIndex && "ring-2 ring-foreground/60"
+                index === activeIndex &&
+                  "relative z-10 ring-2 ring-foreground/60 motion-safe:scale-y-125"
               )}
             />
           )
         })}
       </div>
-      <p
-        className="mt-2 min-h-4 text-xs leading-5 text-muted-foreground"
-        data-testid="history-detail"
-      >
-        {detail ?? (
-          <span className="flex items-center justify-between gap-4">
-            <span>{t(`history.rangeStart.${range}`)}</span>
-            <span>{t("history.now")}</span>
-          </span>
-        )}
-      </p>
+      <div data-testid="history-detail" className="mt-1 text-xs leading-5 text-muted-foreground">
+        <div className="flex items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-10 shrink-0 aria-disabled:opacity-40"
+            ref={previousButton}
+            aria-label={t("history.previousPeriod")}
+            aria-disabled={tabStop === 0}
+            onClick={() => step(-1)}
+          >
+            <ChevronLeft aria-hidden />
+          </Button>
+          {selection < 0 ? (
+            <span className="flex flex-1 items-center justify-between gap-2">
+              <span>{t(`history.rangeStart.${range}`)}</span>
+              <span>{t("history.now")}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="inline-flex min-h-10 min-w-0 items-center justify-center gap-1 rounded-md px-1 font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label={t("history.clearSelection")}
+              onClick={() => {
+                clear()
+                previousButton.current?.focus()
+              }}
+            >
+              {formatBucketPeriod(buckets[selection]!, range, locale)}
+              <X aria-hidden className="size-3.5 shrink-0" />
+            </button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-10 shrink-0 aria-disabled:opacity-40"
+            aria-label={t("history.nextPeriod")}
+            aria-disabled={tabStop === last}
+            onClick={() => step(1)}
+          >
+            <ChevronRight aria-hidden />
+          </Button>
+        </div>
+        <div aria-live={hover < 0 ? "polite" : "off"} aria-atomic="true">
+          {detail && <p className="mt-1 rounded-lg bg-muted/60 px-3 py-2 tabular-nums">{detail}</p>}
+        </div>
+      </div>
     </div>
   )
 }

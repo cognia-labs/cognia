@@ -687,6 +687,64 @@ describe("installCompanionSignalingController — LAN re-resolution", () => {
     uninstall()
     expect(capturedSignal!.aborted).toBe(true)
   })
+
+  it("aborts an in-flight LAN scan when backgrounded and suppresses network sweeps off-screen", async () => {
+    await pairCompanion()
+    const tx = new FakeTransport()
+    let netHandler: (s: NetworkStatus) => void = () => {}
+    let resumeHandler: () => void = () => {}
+    let appStateHandler: (state: { isActive: boolean }) => void = () => {}
+    let capturedSignal: AbortSignal | null = null
+    let calls = 0
+    let nowMs = 0
+
+    const uninstall = installCompanionSignalingController({
+      isCapacitorOverride: true,
+      transportOverride: tx as unknown as Tx,
+      getSettingsOverride: async () => settings({ webrtcEnabled: true }),
+      subscribeNetworkOverride: async (handler) => {
+        netHandler = handler
+        return () => {}
+      },
+      subscribeResumeOverride: async (handler) => {
+        resumeHandler = handler
+        return () => {}
+      },
+      subscribeAppStateChangeOverride: async (handler) => {
+        appStateHandler = handler
+        return () => {}
+      },
+      nowOverride: () => nowMs,
+      resolveLanBaseUrlOverride: ({ signal }) => {
+        calls += 1
+        capturedSignal = signal
+        return new Promise((resolve) => {
+          signal.addEventListener("abort", () => resolve({ lanBaseUrl: null }), { once: true })
+        })
+      },
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(calls).toBe(1)
+    expect(capturedSignal!.aborted).toBe(false)
+
+    // Going to background must abort the in-flight scan immediately.
+    appStateHandler({ isActive: false })
+    expect(capturedSignal!.aborted).toBe(true)
+
+    // Network capability changes arriving while backgrounded must not start a new scan
+    // or consume the throttle window for the subsequent foreground resume.
+    nowMs += LAN_RERESOLVE_MIN_SPACING_MS + 1
+    netHandler({ connected: true, connectionType: "wifi" })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(calls).toBe(1)
+
+    // Returning to foreground resumes scanning immediately.
+    resumeHandler()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(calls).toBe(2)
+
+    uninstall()
+  })
 })
 
 describe("installCompanionSignalingController — resilience", () => {

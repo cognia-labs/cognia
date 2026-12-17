@@ -305,7 +305,13 @@ export function createOtlpBehaviorEventExporter(exportBody: OtlpBodySender): Beh
         }
       })()
       inFlight.add(work)
-      void work.finally(() => inFlight.delete(work))
+      const releaseInFlight = () => {
+        inFlight.delete(work)
+      }
+      // Use `.then(fn, fn)` instead of `void work.finally(fn)`: `.finally()`
+      // creates a derived rejected promise with no handler, leaking an
+      // unhandledrejection whenever an OTLP export fails.
+      work.then(releaseInFlight, releaseInFlight)
       return work
     },
     discardPending: (filter) => {

@@ -73,10 +73,13 @@ const SENSITIVE_EXTENSIONS: ReadonlySet<string> = new Set(["pem", "key", "p12", 
  * mirror exists so a `.env` renders as "withheld" instead of as a failed
  * request that looks like a bug.
  *
- * Drift is safe in BOTH directions, which is why duplicating the rule is
- * acceptable here: a path this misses is still refused by the host, and a path
- * this over-matches is merely hidden from a phone screen. Neither direction
- * can leak a credential.
+ * Here, drift is safe in BOTH directions: a path this misses is still refused
+ * by the host, and a path this over-matches is merely hidden from a phone
+ * screen. The remote Git host of a lightweight SSH workspace also captures
+ * with it (`lib/scm/remote/remote-git-host.ts`), where no host stands behind
+ * it, so the two rules are pinned together by the `sensitivePaths` fixtures in
+ * `protocol/scm-changeset-lifecycle.json`, which both the crate's
+ * `lifecycle_contract` tests and `lib/scm/remote/lifecycle.test.ts` run.
  */
 export function isSensitiveResourcePath(relPath: string): boolean {
   const normalized = relPath.replaceAll("\\", "/").toLowerCase()
@@ -186,8 +189,8 @@ export interface PatchFileAppliedCoverage {
 
 /**
  * How much of `file` is currently applied in `patch`. Mirrors the Rust
- * ledger's `applied_hunks_for_file` so sequential file/hunk Apply (F02) and
- * per-file/hunk Revert (A06) stay in lockstep with Host state.
+ * ledger's `applied_hunks_for_file` so sequential file/hunk Apply and
+ * per-file/hunk Revert stay in lockstep with Host state.
  */
 export function patchFileAppliedCoverage(
   patch: PatchSet,
@@ -232,7 +235,7 @@ export function appliedFilesOfPatch(patch: PatchSet): PatchSet["files"] {
   return patch.files.filter((file) => patchFileAppliedCoverage(patch, file).status !== "none")
 }
 
-/** Whether `patch` still has at least one unapplied file or hunk (F02, A06). */
+/** Whether `patch` still has at least one unapplied file or hunk. */
 export function hasUnappliedPatchChanges(patch: PatchSet): boolean {
   if (patch.state === "conflict") return false
   if (patch.state === "ready" || patch.state === "reverted") return true
@@ -247,7 +250,7 @@ export function hasAppliedPatchChanges(patch: PatchSet): boolean {
 }
 
 /**
- * Default-checked paths in an Undo confirmation dialog (A03):
+ * Default-checked paths in an Undo confirmation dialog:
  * - When a run has mixed attribution (at least one `agent` file alongside
  *   `unknown`/`user` files), pre-check ONLY `agent` files so human drafts
  *   created during an observed run are never deleted by accident.
@@ -270,7 +273,7 @@ export function defaultUndoSelectionPaths(
  * `undoTaskWorkspace`. Returns `undefined` only when the selection matches the
  * backend's implicit whole-run undo exactly; returns an explicit
  * `PatchSelection[]` whenever the user narrowed scope, opted into
- * user/unattributed files on a mixed run, or chose user files (A03).
+ * user/unattributed files on a mixed run, or chose user files.
  */
 export function buildUndoSelectionArgs(
   allAppliedFiles: ReadonlyArray<{ path: string; origin?: ContributionOrigin }>,

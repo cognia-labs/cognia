@@ -28,7 +28,7 @@
 
 import Dexie, { type Subscription } from "dexie"
 
-import { subscribeResume } from "@/lib/capacitor/app"
+import { subscribeAppStateChange, subscribeResume } from "@/lib/capacitor/app"
 import { subscribe as subscribeNetwork } from "@/lib/capacitor/network"
 import { isCapacitor, transport } from "@/lib/tauri"
 import {
@@ -88,6 +88,8 @@ export interface MobileSignalingControllerOptions {
   subscribeNetworkOverride?: typeof subscribeNetwork
   /** Test injection of the app-resume subscriber (defaults to `@/lib/capacitor/app`). */
   subscribeResumeOverride?: typeof subscribeResume
+  /** Test injection of the app foreground/background subscriber (defaults to `@/lib/capacitor/app`). */
+  subscribeAppStateChangeOverride?: typeof subscribeAppStateChange
   /** Test injection of the clock used by the re-upgrade throttle. */
   nowOverride?: () => number
   /** Test injection of the LAN re-resolver (defaults to `resolveLanBaseUrl`). */
@@ -200,6 +202,8 @@ export function installCompanionSignalingController(
   const readSettings = options.getSettingsOverride ?? getSettings
   const subscribeNetworkFn = options.subscribeNetworkOverride ?? subscribeNetwork
   const subscribeResumeFn = options.subscribeResumeOverride ?? subscribeResume
+  const subscribeAppStateChangeFn =
+    options.subscribeAppStateChangeOverride ?? subscribeAppStateChange
   const now = options.nowOverride ?? Date.now
   const resolveLan = options.resolveLanBaseUrlOverride ?? resolveLanBaseUrl
   const startProvisioner = options.startTurnProvisionerOverride ?? startTurnProvisioner
@@ -278,8 +282,9 @@ export function installCompanionSignalingController(
   // newer trigger aborts the previous).
   let lastLanResolveMs = Number.NEGATIVE_INFINITY
   let lanAbort: AbortController | null = null
+  let appActive = typeof document === "undefined" ? true : document.visibilityState !== "hidden"
   const maybeRepointTransport = async (): Promise<void> => {
-    if (disposed) return
+    if (disposed || !appActive) return
     const t = now()
     if (t - lastLanResolveMs < LAN_RERESOLVE_MIN_SPACING_MS) return
     lastLanResolveMs = t
@@ -453,7 +458,28 @@ export function installCompanionSignalingController(
 
   let netUnsub: (() => void) | null = null
   let resumeUnsub: (() => void) | null = null
+  let appStateUnsub: (() => void) | null = null
+  void subscribeAppStateChangeFn(({ isActive }) => {
+    appActive = isActive
+    if (!isActive) {
+      // Stop any in-flight LAN discovery / candidate sweep immediately when
+      // backgrounded so probes do not keep draining battery off-screen.
+      lanAbort?.abort()
+      lanAbort = null
+    }
+  }).then(
+    (u) => {
+      if (disposed) u()
+      else appStateUnsub = u
+    },
+    () => {
+      // Best-effort; network and resume listeners still operate.
+    }
+  )
   void subscribeNetworkFn((status) => {
+    // Android's ConnectivityManager fires `onCapabilitiesChanged` while
+    // backgrounded too. Skip off-screen sweeps; `resume` triggers on return.
+    if (!appActive) return
     // Android's connected flag means validated Internet. A LAN-only Wi-Fi
     // can still reach the paired desktop; the bounded probe decides that.
     if (status.connected || status.connectionType === "wifi") void onTrigger()
@@ -470,6 +496,7 @@ export function installCompanionSignalingController(
     }
   )
   void subscribeResumeFn(() => {
+    appActive = true
     void onTrigger()
   }).then(
     (u) => {
@@ -488,6 +515,7 @@ export function installCompanionSignalingController(
     sub.unsubscribe()
     netUnsub?.()
     resumeUnsub?.()
+    appStateUnsub?.()
     detachConnectionState()
     lanAbort?.abort()
     provisioner?.stop()

@@ -423,6 +423,20 @@ describe("LiveVoiceDialog — starting a session", () => {
     expect(order.slice(0, 2)).toEqual(["tts", "microphone"])
   })
 
+  it("does not initialize a controller or mint a token when microphone access fails", async () => {
+    preflightMicrophoneMock.mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"))
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByLabelText("startLive"))
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(resolveSessionMock).not.toHaveBeenCalled()
+    expect(
+      jest.requireMock("@/lib/voice/live/controller").createLiveVoiceController
+    ).not.toHaveBeenCalled()
+  })
+
   it("settles microphone permission before minting a provider token", async () => {
     const order: string[] = []
     preflightMicrophoneMock.mockImplementationOnce(async () => {

@@ -19,10 +19,9 @@
  * path: they travel in the session config and end up on a third party's server.
  */
 
-import {
-  UnsupportedFunctionalityError,
-  type Experimental_RealtimeModelV4,
-  type Experimental_RealtimeModelV4SessionConfig as RealtimeSessionConfig,
+import type {
+  Experimental_RealtimeModelV4,
+  Experimental_RealtimeModelV4SessionConfig as RealtimeSessionConfig,
 } from "@ai-sdk/provider"
 
 import { isTauri as detectTauri } from "@/lib/platform/detect"
@@ -106,6 +105,7 @@ export async function mintLiveToken(
   })
 
   if (typeof adapter.doCreateClientSecret !== "function") {
+    const { UnsupportedFunctionalityError } = await import("@ai-sdk/provider")
     throw new UnsupportedFunctionalityError({
       functionality: `${request.provider} realtime client secrets`,
     })

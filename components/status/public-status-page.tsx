@@ -12,6 +12,7 @@
  */
 
 import { useState, type ReactNode } from "react"
+import Image from "next/image"
 import { useTranslations } from "next-intl"
 import { ActivityIcon, BellIcon } from "lucide-react"
 
@@ -32,7 +33,8 @@ import { ActiveIncidents, PastIncidents } from "./incident-section"
 import { MaintenanceSection } from "./maintenance-section"
 import { MonitoringSection } from "./monitoring-section"
 import { StatusFooter } from "./status-footer"
-import { StatusHero } from "./status-hero"
+import styles from "./status-hero.module.css"
+import { StatusBanner, StatusHero } from "./status-hero"
 import { SectionHeading, StatusPanel } from "./status-labels"
 import { MirrorNotice, RefreshErrorBanner } from "./status-notices"
 import { SubscriptionDialog } from "./subscription-dialog"
@@ -49,9 +51,13 @@ function StatusHeader({ onSubscribe }: { onSubscribe: (() => void) | null }) {
           href="#top"
           className="group flex min-w-0 items-center gap-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-foreground text-xs font-semibold text-background transition-transform duration-200 group-hover:-rotate-3 motion-reduce:transition-none">
-            {t("brandMark")}
-          </span>
+          <Image
+            src="/apple-icon.png"
+            width={32}
+            height={32}
+            alt=""
+            className="shrink-0 rounded-[23%]"
+          />
           <span className="flex min-w-0 items-baseline gap-2">
             <span className="font-semibold tracking-tight">{t("brand")}</span>
             <span className="hidden truncate text-sm text-muted-foreground sm:inline">
@@ -89,27 +95,29 @@ function PageFrame({
   children: ReactNode
 }) {
   return (
-    <main className="relative min-h-dvh w-full max-w-full overflow-x-hidden bg-background text-foreground">
+    <main className="relative min-h-dvh w-full max-w-full overflow-x-clip bg-background text-foreground">
       <div
         aria-hidden
         className="pointer-events-none absolute inset-x-0 top-0 h-[44rem] bg-[radial-gradient(circle_at_78%_4%,color-mix(in_oklch,var(--primary)_8%,transparent),transparent_43%),radial-gradient(circle_at_8%_18%,color-mix(in_oklch,var(--chart-2)_9%,transparent),transparent_38%)]"
       />
       <StatusHeader onSubscribe={onSubscribe} />
-      <div id="top" className="relative mx-auto max-w-6xl px-4 sm:px-6">
+      <div id="top" className="scroll-mt-16 relative mx-auto max-w-6xl px-4 sm:px-6">
         {children}
       </div>
     </main>
   )
 }
 
-/** Server-rendered and pre-hydration shape: chrome plus placeholders only. */
+/** Server-rendered and pre-hydration shape: brand, introduction and placeholders only. */
 function StatusPageSkeleton() {
   return (
     <PageFrame onSubscribe={null}>
-      <div className="space-y-6 border-b py-14 md:py-24" data-testid="status-skeleton">
-        <Skeleton className="h-4 w-40" />
-        <Skeleton className="h-16 w-full max-w-2xl" />
-        <Skeleton className="h-11 w-64 rounded-pill" />
+      <div className={styles.hero} data-testid="status-skeleton">
+        <StatusBanner />
+        <div className={styles.readings}>
+          <Skeleton className="h-24" />
+          <Skeleton className="h-44" />
+        </div>
       </div>
       <div className="space-y-4 py-14">
         <Skeleton className="h-24 w-full" />

@@ -5,6 +5,7 @@
  * statement of what this page does and does not monitor (plan §1 bounds).
  */
 
+import Image from "next/image"
 import { useTranslations } from "next-intl"
 import { BellIcon, RssIcon } from "lucide-react"
 
@@ -70,7 +71,7 @@ export function StatusFooter({
           <p>{t("footer.measurement")}</p>
         </div>
         <nav aria-label={t("footer.links")} className="text-sm md:border-l md:pl-8">
-          <ul className="space-y-2.5">
+          <ul className="space-y-2 [&_a]:inline-flex [&_a]:min-h-7 [&_a]:items-center">
             {feeds ? (
               <>
                 <li className="flex items-center gap-2">
@@ -111,12 +112,13 @@ export function StatusFooter({
         </nav>
       </Surface>
       <p className="mt-6 flex items-center gap-2 px-1 text-xs text-muted-foreground">
-        <span
-          aria-hidden
-          className="grid size-5 place-items-center rounded-md bg-foreground text-[10px] font-semibold text-background"
-        >
-          {t("brandMark")}
-        </span>
+        <Image
+          src="/apple-icon.png"
+          width={22}
+          height={22}
+          alt=""
+          className="shrink-0 rounded-[23%]"
+        />
         {t("brand")}
       </p>
     </footer>

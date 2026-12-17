@@ -557,13 +557,26 @@ export function createAgentTeamTemplateAdapter(port: AgentTeamTemplatePort): Tem
   }
 }
 
-function disableWorkflowAutomation(value: TemplateJson): TemplateJson {
-  if (Array.isArray(value)) return value.map(disableWorkflowAutomation)
+/**
+ * A workflow's portable form. The workflow's own id is local, but the ids of
+ * its nodes and edges are the graph itself: edges name their ends by node id
+ * and expressions read `$node['<id>']`, so those survive while every other
+ * non-portable key and credential is still dropped at any depth.
+ */
+function disableWorkflowAutomation(value: TemplateJson, graphElement = false): TemplateJson {
+  if (Array.isArray(value))
+    return value.map((item) => disableWorkflowAutomation(item, graphElement))
   if (!value || typeof value !== "object") return value
   const next = Object.fromEntries(
     Object.entries(value)
-      .filter(([key]) => !NON_PORTABLE_KEYS.has(key) && !isCredentialKey(key))
-      .map(([key, nested]) => [key, disableWorkflowAutomation(nested)])
+      .filter(
+        ([key]) =>
+          (graphElement && key === "id") || (!NON_PORTABLE_KEYS.has(key) && !isCredentialKey(key))
+      )
+      .map(([key, nested]) => [
+        key,
+        disableWorkflowAutomation(nested, key === "nodes" || key === "edges"),
+      ])
   )
   if (
     typeof next.type === "string" &&

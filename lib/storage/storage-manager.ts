@@ -12,7 +12,7 @@
 
 import { activeDatabaseName, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { invalidateBuiltInSeedState } from "@/lib/db/seed"
-import { getNativeVectorStoreSize } from "@cognia/vector"
+import { getNativeVectorStoreSize } from "@cognia/vector/store"
 import {
   categoryForTable,
   CATEGORY_INFO,

@@ -6,7 +6,7 @@
  * The provider configuration and its long-lived secret remain host-only.
  * Desktop sync reads this snapshot and mirrors only the resulting ephemeral
  * ICE servers to paired clients, along with their expiry timestamp so stale
- * credentials are dropped once expired (F26).
+ * credentials are dropped once expired.
  */
 export interface ProvisionedTurnSnapshot {
   servers: RTCIceServer[]

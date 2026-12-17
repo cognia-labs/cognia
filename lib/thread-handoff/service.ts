@@ -1,3 +1,10 @@
+/**
+ * Transactional state machine for two-phase thread handoff tickets.
+ *
+ * Manages offer freezing, capability preflight evaluation, idempotent target
+ * acceptance, source/target commit proofs, and safe abort/cleanup in Dexie.
+ */
+
 import { isCanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import { invalidateSessionHistory } from "@/lib/sync/session-history"
 import type {
@@ -32,12 +39,13 @@ function assertTicket(ticket: ThreadHandoffTicket): void {
   if (errors.length > 0) throw new Error(`invalid thread handoff ticket: ${errors.join("; ")}`)
 }
 
+/** Optimistic concurrency guard verified when freezing a source session for handoff. */
 export interface OfferThreadHandoffGuard {
   expectedTranscriptRevision?: number
   expectedMessageFingerprint?: string
 }
 
-/** Deterministic digest over stored transcript rows to catch writes skipping `transcriptRevision` (A09). */
+/** Compute a deterministic digest over stored transcript rows to detect concurrent writes. */
 export function computeStoredMessagesFingerprint(rows: readonly StoredMessage[]): string {
   return computeStableDigest(
     "thread-handoff-messages-v1",
@@ -51,6 +59,7 @@ export function computeStoredMessagesFingerprint(rows: readonly StoredMessage[])
   )
 }
 
+/** Freeze the source session and persist its handoff ticket in a single transaction. */
 export async function offerThreadHandoff(
   proposed: ThreadHandoffTicket,
   at = Date.now(),
@@ -73,7 +82,7 @@ export async function offerThreadHandoff(
       if (session.collaboration)
         throw new Error("thread_handoff_shared_session_requires_executor_transfer")
       // A conversation whose workspace is being removed is about to move or go
-      // (F27); freezing it for a handoff now would strand the ticket.
+      //; freezing it for a handoff now would strand the ticket.
       const sourceProject = session.projectId ? await db.projects.get(session.projectId) : undefined
       if (isWorkspaceBeingRemoved(session.projectId) || hasActiveRemovalLease(sourceProject, at))
         throw new Error("thread_handoff_source_workspace_removing")
@@ -119,6 +128,7 @@ export async function offerThreadHandoff(
   )
 }
 
+/** Local host capabilities, models, workspaces, and attachments inspected during preflight. */
 export interface ThreadHandoffPreflightEnvironment {
   capabilities: string[]
   hostOperations: Array<{ feature: string; operation?: string }>
@@ -135,6 +145,7 @@ export interface ThreadHandoffPreflightEnvironment {
   characterIds?: string[]
 }
 
+/** Evaluate whether the target environment satisfies a handoff ticket's requirements and report blockers or degradations. */
 export function preflightThreadHandoff(
   ticket: ThreadHandoffTicket,
   environment: ThreadHandoffPreflightEnvironment,
@@ -257,11 +268,13 @@ export function preflightThreadHandoff(
   }
 }
 
+/** Payload submitted to the target host to accept an offered thread handoff. */
 export interface AcceptThreadHandoffInput {
   ticket: ThreadHandoffTicket
   envelope: CanonicalSession
 }
 
+/** Proof returned by the target host confirming the handoff session was imported and locked. */
 export interface AcceptedThreadHandoffProof {
   ticketId: string
   state: "accepted"
@@ -271,16 +284,15 @@ export interface AcceptedThreadHandoffProof {
 }
 
 /**
- * Where the continued session belongs on this host, as this host resolved it
- * from the ticket (never as the ticket states it): the workspace it is filed
- * under and, when its code came along (ADR-0224 A11b), the checkout it works
- * in.
+ * Target workspace and working directory resolved locally on the receiving host
+ * for filing the continued session.
  */
 export interface ThreadHandoffWorkspaceBinding {
   projectId?: string
   workingDir?: string
 }
 
+/** Verify integrity, import the canonical session on the target host, and transition the target ticket to accepted. */
 export async function acceptThreadHandoff(
   input: AcceptThreadHandoffInput,
   deps: {
@@ -438,6 +450,7 @@ function acceptedProof(ticket: ThreadHandoffTicket, sessionId: string): Accepted
   }
 }
 
+/** Proof returned by the source host confirming ownership transfer was committed. */
 export interface SourceCommitProof {
   ticketId: string
   state: "committed"
@@ -446,6 +459,7 @@ export interface SourceCommitProof {
   sequenceDigest: string
 }
 
+/** Input payload for committing either the source or target side of a handoff ticket. */
 export type CommitThreadHandoffInput =
   | {
       ticketId: string
@@ -460,6 +474,7 @@ export type CommitThreadHandoffInput =
       sourceCommitProof: SourceCommitProof
     }
 
+/** Commit a source or target handoff ticket after verifying the peer's phase proof. */
 export async function commitThreadHandoff(
   input: CommitThreadHandoffInput
 ): Promise<{ ticket: ThreadHandoffTicket; proof: SourceCommitProof | { state: "committed" } }> {
@@ -554,6 +569,7 @@ function sourceProof(ticket: ThreadHandoffTicket): SourceCommitProof {
   }
 }
 
+/** Input payload for aborting an uncommitted source or target handoff ticket. */
 export interface AbortThreadHandoffInput {
   ticketId: string
   role: ThreadHandoffRole
@@ -561,6 +577,7 @@ export interface AbortThreadHandoffInput {
   peerDisposition?: "not-accepted" | "deleted"
 }
 
+/** Abort an uncommitted handoff ticket, unlocking the source session or deleting the uncommitted target copy. */
 export async function abortThreadHandoff(
   input: AbortThreadHandoffInput
 ): Promise<ThreadHandoffTicket> {

@@ -23,7 +23,9 @@
  *     again afterwards because the header is a claim, not a promise.
  */
 
-import { assertFetchTargetAllowed } from "@/lib/web/fetch-guard"
+import { isResponseTooLarge, readBytesBounded } from "@cognia/web-search/bounded-response"
+import { assertFetchTargetAllowed, FetchTargetBlockedError } from "@/lib/web/fetch-guard"
+import { fetchGuardedRedirects } from "@/lib/web/reader/guarded-http"
 import { createPlatformFetch, type PlatformFetch } from "@/lib/network/platform-fetch"
 import { TEMPLATE_PACKAGE_MAX_COMPRESSED_BYTES } from "./package"
 
@@ -60,31 +62,70 @@ export async function fetchTemplatePackage(
   const maxBytes = options.maxBytes ?? TEMPLATE_PACKAGE_MAX_COMPRESSED_BYTES
   const fetchImpl = options.fetchImpl ?? createPlatformFetch()
 
-  let response: Response
+  const fetched = await fetchGuardedRedirects(
+    { url: trimmed, method: "GET" },
+    fetchImpl as unknown as typeof fetch,
+    {
+      allowPrivateHosts: false,
+      label: "Template package",
+      extraInit: { blockPrivateHosts: true, binaryResponse: true, maxResponseBytes: maxBytes },
+    }
+  )
+  if (!fetched.ok) {
+    if (fetched.reason === "blocked") {
+      if (
+        fetched.error.includes("blocked target:") ||
+        fetched.error.toLowerCase().includes("private/loopback") ||
+        fetched.error.toLowerCase().includes("non-public")
+      ) {
+        const hostMatch = /blocked target:\s*(\S+)/i.exec(fetched.error)
+        let blockedHost = ""
+        if (hostMatch?.[1]) {
+          try {
+            blockedHost = new URL(hostMatch[1]).hostname
+          } catch {
+            blockedHost = hostMatch[1]
+          }
+        }
+        throw new FetchTargetBlockedError(trimmed, blockedHost, "private-host")
+      }
+      throw new TemplatePackageFetchError("network", fetched.error)
+    }
+    if (fetched.reason === "too-large") {
+      throw new TemplatePackageFetchError(
+        "too-large",
+        `Template package exceeds ${maxBytes} compressed bytes`
+      )
+    }
+    throw new TemplatePackageFetchError("network", fetched.error)
+  }
+  const response = fetched.response
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new TemplatePackageFetchError("http", `HTTP ${response.status}`)
+  }
+  const declared = Number(response.headers.get("content-length") ?? "")
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new TemplatePackageFetchError(
+      "too-large",
+      `Template package exceeds ${maxBytes} compressed bytes`
+    )
+  }
+  let bytes: Uint8Array
   try {
-    response = await fetchImpl(trimmed, { redirect: "follow" })
+    bytes = await readBytesBounded(response, maxBytes, { method: "GET" })
   } catch (error) {
+    if (isResponseTooLarge(error)) {
+      throw new TemplatePackageFetchError(
+        "too-large",
+        `Template package exceeds ${maxBytes} compressed bytes`
+      )
+    }
     throw new TemplatePackageFetchError(
       "network",
       error instanceof Error ? error.message : String(error)
     )
   }
-  if (!response.ok) {
-    throw new TemplatePackageFetchError("http", `HTTP ${response.status}`)
-  }
-  const declared = Number(response.headers.get("content-length") ?? "")
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    throw new TemplatePackageFetchError(
-      "too-large",
-      `Template package exceeds ${maxBytes} compressed bytes`
-    )
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  if (bytes.byteLength > maxBytes) {
-    throw new TemplatePackageFetchError(
-      "too-large",
-      `Template package exceeds ${maxBytes} compressed bytes`
-    )
-  }
-  return { bytes, sourceUrl: trimmed }
+  return { bytes, sourceUrl: fetched.finalUrl || trimmed }
 }

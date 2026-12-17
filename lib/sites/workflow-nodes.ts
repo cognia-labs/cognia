@@ -1,4 +1,3 @@
-import { assertPersonalSink } from "@/lib/execution/personal-sink"
 /**
  * Cognia Sites workflow actions (ADR-0084):
  * `action.site.{build,deploy,rollback,status}`.
@@ -29,6 +28,7 @@ import { assertPersonalSink } from "@/lib/execution/personal-sink"
  *    it only burns the run budget and buries the real error.
  */
 
+import { assertPersonalSink } from "@/lib/execution/personal-sink"
 import type { ModuleWorkflowNodesModule } from "@/lib/modules/manifest-types"
 import {
   getSiteProject,

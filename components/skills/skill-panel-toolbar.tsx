@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Toolbar state and actions hook (`useSkillPanelToolbar`) for the Skills
+ * management panel.
+ *
+ * Drives skill import, URL/folder installation, template creation, updates,
+ * and toolbar action menus.
+ */
 import { useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {

@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Interactive template studio component (`TemplateStudio`).
+ *
+ * Provides browsing, authoring, validation, import/export, and management of
+ * reusable chat and workflow templates.
+ */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"

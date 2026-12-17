@@ -390,3 +390,10 @@ describe("fetchSkillsShSkillContent", () => {
     await expect(fetchSkillsShSkillContent(ITEM)).rejects.toThrow(/no SKILL\.md/)
   })
 })
+
+it("aggregates an entirely safe audit as safe", async () => {
+  mockedGetJson.mockResolvedValueOnce({
+    "find-skills": { ath: { risk: "safe" }, socket: { risk: "pass" } },
+  })
+  await expect(fetchSkillsShAudit(ITEM)).resolves.toMatchObject({ worstRisk: "safe" })
+})

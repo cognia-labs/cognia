@@ -1,3 +1,8 @@
+/**
+ * Template platform service managing template definitions, version bumps,
+ * preflight validation plans, package export/import with signature verification,
+ * and instance instantiation against local resources.
+ */
 import { sha256Hex } from "@/lib/share/hash"
 import { encodeBase64 } from "@/lib/share/encoding"
 import { TemplateCatalog } from "./catalog"

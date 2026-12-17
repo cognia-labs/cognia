@@ -554,7 +554,7 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommand[] = [
 ]
 
 // Phase 3: mirror BUILTIN_SLASH_COMMANDS into the unified registry as
-// descriptor-only entries so settings UIs (Phase 7) can enumerate every
+// descriptor-only entries so settings UIs can enumerate every
 // command — built-in, custom, and plugin-contributed — from one place.
 // This is a side-effect of importing this module, which the chat composer
 // already does.

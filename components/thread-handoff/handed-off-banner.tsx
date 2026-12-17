@@ -1,11 +1,9 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * Says a conversation now continues on another device (ADR-0103), and, when
- * its code went along to an always-on host (ADR-0224 A11b), brings the work
- * done there back with one action (A11c): into a new worktree on this
+ * its code went along to an always-on host (ADR-0224), brings the work
+ * done there back with one action: into a new worktree on this
  * device, never into the folder the conversation started from. Then offers a
  * draft pull request when the repository is on GitHub and a credential is
  * connected.
@@ -14,6 +12,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * conversation's handoff is committed.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
   ArrowRightLeftIcon,

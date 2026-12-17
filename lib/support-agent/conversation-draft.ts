@@ -1,3 +1,10 @@
+/**
+ * Conversation summary builder for pre-filling local support feedback drafts.
+ *
+ * Extracts only the latest visible user and support assistant text parts,
+ * stripping prompt preambles and omitting model reasoning.
+ */
+
 import type { UIMessage } from "ai"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 

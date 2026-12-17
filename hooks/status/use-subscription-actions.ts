@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Email subscription writes for the public status page (plan §10).
+ * Email subscription writes for the public status page.
  *
  * - `useSubscribe` posts a signup. The 202 answer is deliberately generic:
  *   it means "if this address can be subscribed, a confirmation was queued",

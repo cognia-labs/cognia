@@ -9,6 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useAgentChangesets } from "@/hooks/scm/use-agent-changesets"
 import type { ScmHost } from "@/lib/scm/host"
+import type { ScmGitPortsService, ScmRuntimeService } from "@/lib/scm/runtime"
 import { TERMINAL_CHANGESET_STATES, type AgentChangeset } from "@/lib/scm/types"
 import { ChangesetRow } from "./changeset-row"
 import { ChangesetDetail } from "./changeset-detail"
@@ -20,6 +21,12 @@ interface Props {
   rootDir: string
   projectId: string | null
   host?: ScmHost
+  /**
+   * The source-control backend reviews and integrations read through; this
+   * desktop's Git when omitted. A repository on the SSH host of a lightweight
+   * SSH workspace passes its remote one with its remote `host`.
+   */
+  service?: ScmRuntimeService & Pick<ScmGitPortsService, "branches">
   /** Open this changeset's detail on arrival (a `?changeset=` link). */
   initialDetailId?: string | null
 }
@@ -29,10 +36,16 @@ export function AgentChangesView(props: Props) {
   return <AgentChangesRepository key={`${props.rootDir}:${props.projectId ?? ""}`} {...props} />
 }
 
-function AgentChangesRepository({ rootDir, projectId, host, initialDetailId = null }: Props) {
+function AgentChangesRepository({
+  rootDir,
+  projectId,
+  host,
+  service,
+  initialDetailId = null,
+}: Props) {
   const t = useTranslations("agentChanges")
   const appSettings = useSettingsStore((state) => state.settings)
-  const data = useAgentChangesets({ rootDir, projectId, appSettings, host })
+  const data = useAgentChangesets({ rootDir, projectId, appSettings, host, service })
   const [selected, setSelected] = useState<string[]>([])
   const [detailId, setDetailId] = useState<string | null>(initialDetailId)
   const [integrationSelection, setIntegrationSelection] = useState<AgentChangeset[] | null>(null)
@@ -154,6 +167,7 @@ function AgentChangesRepository({ rootDir, projectId, host, initialDetailId = nu
           host={data.host}
           actions={data}
           onClose={() => setIntegrationSelection(null)}
+          {...(service ? { branches: (repo: string) => service.branches(repo) } : {})}
         />
       )}
     </div>

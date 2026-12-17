@@ -99,6 +99,86 @@ describe("HistoryStrip", () => {
     expect(document.activeElement).toBe(cells[1])
   })
 
+  it("steps precisely through history without moving focus and can clear the selection", () => {
+    const { overall } = createStatusFixture("operational", "90d")
+    render(<HistoryStrip buckets={overall.history} range="90d" name="X" />)
+    const cells = screen.getAllByTestId("history-cell")
+    const previous = screen.getByRole("button", { name: "Previous period" })
+    const next = screen.getByRole("button", { name: "Next period" })
+    expect(next).toHaveAttribute("aria-disabled", "true")
+    act(() => previous.focus())
+    fireEvent.click(previous)
+    expect(previous).toHaveFocus()
+    expect(cells[88]).toHaveAttribute("aria-current", "true")
+    fireEvent.click(next)
+    expect(cells[89]).toHaveAttribute("aria-current", "true")
+    fireEvent.click(screen.getByRole("button", { name: "Clear period selection" }))
+    expect(cells[89]).not.toHaveAttribute("aria-current")
+    expect(screen.getByTestId("history-detail")).toHaveTextContent("90 days ago")
+  })
+
+  it("refreshes the selected period's label and detail when new checks arrive", () => {
+    const { rerender } = render(<HistoryStrip buckets={[bucket({})]} range="24h" name="X" />)
+    const cell = screen.getByTestId("history-cell")
+    fireEvent.click(cell)
+    expect(screen.getByTestId("history-detail")).toHaveTextContent("58 passed")
+    const updated = bucket({}, { pass: 59, fail: 1, expected: 60, excluded: 0 })
+    rerender(<HistoryStrip buckets={[updated]} range="24h" name="X" />)
+    expect(cell).toHaveAttribute("aria-current", "true")
+    expect(cell).toHaveAccessibleName(/59 passed/)
+    expect(screen.getByTestId("history-detail")).toHaveTextContent("59 passed")
+  })
+
+  it("drops an old selection when the range changes", () => {
+    const buckets = createStatusFixture("operational", "7d").overall.history
+    const { rerender } = render(<HistoryStrip buckets={buckets} range="7d" name="X" />)
+    fireEvent.click(screen.getAllByTestId("history-cell")[2]!)
+    rerender(
+      <HistoryStrip
+        buckets={createStatusFixture("operational", "30d").overall.history}
+        range="30d"
+        name="X"
+      />
+    )
+    expect(screen.getByTestId("history-detail")).toHaveTextContent("30 days ago")
+    rerender(<HistoryStrip buckets={buckets} range="7d" name="X" />)
+    expect(screen.getByTestId("history-detail")).toHaveTextContent("7 days ago")
+  })
+
+  it("lets focused controls take over from the pointer and clamps touch drags", () => {
+    const buckets = createStatusFixture("operational", "7d").overall.history
+    render(<HistoryStrip buckets={buckets} range="7d" name="X" />)
+    const cells = screen.getAllByTestId("history-cell")
+    const track = screen.getByRole("group")
+    track.setPointerCapture = jest.fn()
+    jest.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 0, 140, 32))
+    const pointer = (target: HTMLElement, type: string, clientX: number, pointerType = "touch") => {
+      fireEvent(
+        target,
+        Object.assign(new MouseEvent(type, { bubbles: true, clientX }), {
+          pointerId: 5,
+          isPrimary: true,
+          pointerType,
+        })
+      )
+    }
+    pointer(cells[0]!, "pointerover", 15, "mouse")
+    expect(cells[0]).toHaveAttribute("aria-current", "true")
+    fireEvent.click(screen.getByRole("button", { name: "Previous period" }))
+    expect(cells[5]).toHaveAttribute("aria-current", "true")
+    pointer(track, "pointerdown", 60)
+    pointer(track, "pointerup", 60)
+    expect(cells[2]).toHaveAttribute("aria-current", "true")
+    pointer(track, "pointerdown", 60)
+    pointer(track, "pointermove", -5)
+    expect(cells[0]).toHaveAttribute("aria-current", "true")
+    pointer(track, "pointermove", 170)
+    expect(cells[6]).toHaveAttribute("aria-current", "true")
+    pointer(track, "lostpointercapture", 170)
+    pointer(track, "pointermove", 35)
+    expect(cells[6]).toHaveAttribute("aria-current", "true")
+  })
+
   it("renders nothing for an empty history", () => {
     const { container } = render(<HistoryStrip buckets={[]} range="24h" name="X" />)
     expect(container).toBeEmptyDOMElement()

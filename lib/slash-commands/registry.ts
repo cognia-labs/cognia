@@ -1,20 +1,14 @@
-import type { SelectionSlashDispatch } from "@cognia/plugin-contract/lib/plugin/core/plugin-host-dispatch"
-import {
-  hostCommandExecution,
-  withPluginExecutionContext,
-  pluginDispatchContext,
-} from "@/lib/plugin/core/invocation-identity"
-// Unified slash-command registry (Phase 3 of the ClaudeCode 完整化 plan).
+// Unified slash-command registry.
 //
 // This is the SINGLE source of truth for any third-party / plugin / settings-
-// surfaced slash command. It replaces the older `lib/chat/slash-command-
-// registry.ts` (which now re-exports this module for backwards compatibility).
+// surfaced slash command (re-exported by `lib/chat/slash-command-registry.ts`
+// for backwards compatibility).
 //
 // Two consumers:
 //   1. The plugin manager (`lib/plugin/core/manager.ts`) — registers plugin-
 //      contributed commands and bulk-removes them when a plugin is disabled.
-//   2. The Slash Commands settings section (Phase 7) — enumerates everything
-//      in the registry to render a unified browser.
+//   2. The Slash Commands settings section — enumerates everything in the
+//      registry to render a unified browser.
 //
 // The chat composer's actual dispatch path (`BUILTIN_SLASH_COMMANDS` action
 // handlers, templates, custom .md commands) lives in `./builtin.ts` and
@@ -25,6 +19,12 @@ import {
 // (`source: "builtin"`) with a stub handler that nudges the caller back to
 // the composer. See `seedBuiltinSlashCommands()` below.
 
+import type { SelectionSlashDispatch } from "@cognia/plugin-contract/lib/plugin/core/plugin-host-dispatch"
+import {
+  hostCommandExecution,
+  withPluginExecutionContext,
+  pluginDispatchContext,
+} from "@/lib/plugin/core/invocation-identity"
 import { reportRegistryConflict } from "@/lib/plugin/contracts/conflict-reporter"
 import type {
   RegisterSlashCommandResult,

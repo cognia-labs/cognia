@@ -14,6 +14,14 @@ import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { BUILT_IN_SKILL_CATALOG } from "./built-in-catalog"
 import { builtInSeeds, seedBuiltInSkills } from "./builtin-seed"
+import { inferBuiltInSkillIntents } from "./intent-resolver"
+import { resolveSkillDelivery } from "./delivery"
+import {
+  createSkillLoadContext,
+  loadSkillForSession,
+  loadSkillResourceForSession,
+  releaseSkillLoadContext,
+} from "./runtime-loader"
 import skillsModule from "./module"
 
 const dbFixture = createDbTestFixture()
@@ -78,6 +86,45 @@ describe("seedBuiltInSkills", () => {
     expect((await getSkill("skill_builtin_plugin_authoring"))?.status).toBe("disabled")
     // The generic style skills stay enabled.
     expect((await getSkill("skill_builtin_concise"))?.status).toBe("enabled")
+  })
+
+  it("makes the hatch assistant and its resources available on demand and respects a disabled skill", async () => {
+    const id = "skill_builtin_hatch_pet"
+    await seedBuiltInSkills()
+    const row = await getSkill(id)
+    expect(row).toMatchObject({
+      slug: "hatch-pet",
+      isBuiltIn: true,
+      canonicalId: "builtin:hatch-pet",
+      status: "enabled",
+    })
+    const intents = inferBuiltInSkillIntents("用 $hatch-pet 创建桌宠")
+    const delivery = resolveSkillDelivery({ intents })
+    expect(delivery.catalog.map((skill) => skill.storageId)).toEqual([id])
+    expect(delivery.injected).toEqual([])
+    expect(resolveSkillDelivery({ intents, surfaceSkillsEnabled: false }).catalog).toEqual([])
+    const sessionId = "pet-studio"
+    createSkillLoadContext({ sessionId, allowedSkillIds: delivery.resourceSkillIds })
+    try {
+      const result = await loadSkillForSession(sessionId, "builtin:hatch-pet")
+      expect(result).toMatchObject({ ok: true, skill: { id } })
+      if (!result.ok) throw new Error(result.error)
+      expect(result.baseDir).toBeUndefined()
+      for (const path of ["references/animation.md", "scripts/pet_atlas.py"]) {
+        const payload = await loadSkillResourceForSession(sessionId, "hatch-pet", path)
+        expect(payload).toMatchObject({ ok: true, binary: false, content: expect.any(String) })
+        expect(result.content).toContain(path)
+      }
+      await setSkillStatus(id, "disabled")
+      await seedBuiltInSkills()
+      expect((await getSkill(id))?.status).toBe("disabled")
+      expect(await loadSkillForSession(sessionId, id)).toMatchObject({
+        ok: false,
+        code: "out_of_scope",
+      })
+    } finally {
+      releaseSkillLoadContext(sessionId)
+    }
   })
 
   it("enables diagram design by default while preserving a user disable", async () => {

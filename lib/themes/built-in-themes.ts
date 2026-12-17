@@ -367,7 +367,7 @@ const SOLARIZED_LIGHT: ThemeColors = {
   mark: "#e8c547",
 }
 
-// ── 二次元 / anime themes ────────────────────────────────────────────────────
+// ── Anime themes ─────────────────────────────────────────────────────────────
 //
 // The five themes above are ports of established editor palettes. The four
 // below are authored here, and they answer a different brief: the saturated,

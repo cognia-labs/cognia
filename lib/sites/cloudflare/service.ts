@@ -1,3 +1,11 @@
+/**
+ * Cloudflare Pages/Workers deployment service (`CloudflareSitesService`) for
+ * Cognia Sites.
+ *
+ * Orchestrates queued site operations, version uploads, environment revisions,
+ * deployment state transitions, and provider error handling against local DB
+ * state.
+ */
 import { nanoid } from "nanoid"
 
 import { canonicalStringify } from "@/lib/data/migrate"

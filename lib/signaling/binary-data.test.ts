@@ -359,4 +359,16 @@ describe("Binary relay data lane", () => {
       })
     )
   })
+
+  it("disables compression (BREACH guard) for token, bearer, jwk, pem, and oauth payloads", () => {
+    for (const payload of [
+      '{"token":"eyJhbGciOi"}',
+      '{"bearer":"abc123"}',
+      '{"jwk":{"kty":"EC","d":"priv"}}',
+      '{"pem":"-----BEGIN PRIVATE KEY-----"}',
+      '{"oauth_code":"abc"}',
+    ]) {
+      expect(isSensitiveJsonPayload(payload)).toBe(true)
+    }
+  })
 })

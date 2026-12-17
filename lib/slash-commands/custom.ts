@@ -4,8 +4,7 @@
 //
 // Save / delete go through `@tauri-apps/plugin-fs` directly rather than a
 // dedicated Rust command. The surface is small (writeTextFile + remove +
-// mkdir) and reusing the JS-side path keeps the Rust binary tight. Stage 3
-// of the ClaudeCode 完整化 plan (Phase 7c).
+// mkdir) and reusing the JS-side path keeps the Rust binary tight.
 //
 // Two hosts, one module. The Rust scanner and `plugin-fs` are `target:
 // "client"`: they exist in the desktop process and nowhere else, so on a

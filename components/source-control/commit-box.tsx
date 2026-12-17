@@ -5,7 +5,7 @@
  * & push, commit & sync, and a sign-off toggle (VSCode parity). Where the box
  * is offered `openPullRequest` (the desktop review surfaces, not the phone),
  * it also commits, pushes and opens the branch's pull request into the trunk,
- * titled by the commit message (ADR-0268 P2); a conversation's review records
+ * titled by the commit message (ADR-0268); a conversation's review records
  * the pull request on the conversation, so CI and review feedback comes back
  * there.
  *

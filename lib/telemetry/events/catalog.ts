@@ -1,3 +1,10 @@
+/**
+ * Canonical telemetry event catalog (`TELEMETRY_EVENT_CATALOG`), event schema
+ * types, and attribute validator (`validateTelemetryEventAttributes`).
+ *
+ * Defines every allowed product telemetry event name, its privacy category,
+ * and strict per-attribute validation rules.
+ */
 import type { SupportReportSurface } from "@/lib/support-report/types"
 
 import type { BehaviorTelemetryCategory } from "./settings"
@@ -28,7 +35,7 @@ export interface TelemetryEventCatalog {
     durationMs?: number
   }
   /**
-   * Client-side chat turn SLO journey sample (ADR-0259 FD5, audit UI07).
+   * Client-side chat turn SLO journey sample (ADR-0259).
    * Carries phase timings, terminal outcome, normalized failure class, and
    * visibility qualifiers — never prompt or response content.
    */
@@ -276,13 +283,13 @@ export interface TelemetryEventCatalog {
     route: string
     runtime: string
     appVersion: string
-    /** Safe phase breakdown for slow INP samples (audit UI08); never DOM/user text. */
+    /** Safe phase breakdown for slow INP samples; never DOM/user text. */
     interactionPhase?: "input-delay" | "processing" | "presentation"
   }
   /**
    * Per-visit Web Vitals summary with monotonic revision key so backends can
    * idempotently apply late CLS/INP revisions after a subsequent navigation
-   * begins (ADR-0259 FD4, audit UI04/UI07/UI15).
+   * begins (ADR-0259).
    */
   "app.web_vital_visit": {
     visitId: string
@@ -302,7 +309,7 @@ export interface TelemetryEventCatalog {
     ttfbMs?: number
   }
   /**
-   * Key business-view readiness duration (audit UI03). Finite view/action
+   * Key business-view readiness duration. Finite view/action
    * enums only — never conversation titles, queries, or record ids.
    */
   "app.view.ready": {
@@ -315,7 +322,7 @@ export interface TelemetryEventCatalog {
     hiddenDuringAttempt?: boolean
   }
   /**
-   * Unified cross-shell startup summary (audit UI09). Separates cold/warm/BFCache
+   * Unified cross-shell startup summary. Separates cold/warm/BFCache
    * launches, clock source, foreground state, and first interactive readiness.
    */
   "app.boot.measured": {
@@ -360,7 +367,7 @@ export interface TelemetryEventCatalog {
   "app.pwa.installed": Record<string, never>
   "telemetry.preference.changed": { enabled: boolean }
   "telemetry.posthog.test": { source: "settings" }
-  /** ADR-0090 Phase 6: an authoritative resolver decision drove an execution. */
+  /** ADR-0090: an authoritative resolver decision drove an execution. */
   "agent.execution.resolved": {
     surface: string
     runtime: string
@@ -631,37 +638,37 @@ export interface TelemetryEventCatalog {
     platform: "tauri" | "browser" | "capacitor-ios" | "capacitor-android"
     layout: "desktop-narrow" | "desktop-wide" | "desktop-focus" | "mobile-sheet"
   }
-  // --- Settings task & discovery funnels (audit F06–F10) -------------------
+  // --- Settings task & discovery funnels -----------------------------------
   // Strictly closed enums, bucketed counts, and allowlisted section/control
   // ids. Raw search queries, old/new values, URLs, keys, and raw exception
   // text are forbidden.
-  /** Canonical settings section view across desktop `/settings` and compact `/me/*` (F06). */
+  /** Canonical settings section view across desktop `/settings` and compact `/me/*`. */
   "settings.section.viewed": {
     sectionId: string
     shell: "desktop" | "compact"
     source: "sidebar" | "search" | "deep_link" | "mobile_me" | "redirect" | "initial"
     reachable: boolean
   }
-  /** Settled settings search result bucket and latency across palette, sidebar, and `/me` (F07). */
+  /** Settled settings search result bucket and latency across palette, sidebar, and `/me`. */
   "settings.search.completed": {
     surface: "global_search" | "settings_sidebar" | "mobile_me"
     hitBucket: "0" | "1" | "2_5" | "6_plus"
     durationMs: number
   }
-  /** Settings search closed or cleared without activating any result (F07). */
+  /** Settings search closed or cleared without activating any result. */
   "settings.search.abandoned": {
     surface: "global_search" | "settings_sidebar" | "mobile_me"
     hadHits: boolean
     durationMs: number
   }
-  /** Control-level `?focus=` resolution outcome and latency (F07). */
+  /** Control-level `?focus=` resolution outcome and latency. */
   "settings.control.focused": {
     sectionId: string
     controlId: string
     outcome: "found" | "not_found"
     durationMs: number
   }
-  /** Unified save-vs-effective settlement signal for settings writes (F08). */
+  /** Unified save-vs-effective settlement signal for settings writes. */
   "settings.change.settled": {
     surface: "logs_draft" | "quick_toggle_data" | "quick_toggle_mobile" | "settings_action"
     outcome: "persisted" | "applied_restart_required" | "host_applied" | "sync_pending" | "failed"
@@ -672,20 +679,20 @@ export interface TelemetryEventCatalog {
     entry: "quick_add" | "custom_dialog" | "onboarding"
     presetCategory?: "china" | "global" | "proxy" | "custom"
   }
-  /** Provider first-setup funnel: connection probe attempted (F09). */
+  /** Provider first-setup funnel: connection probe attempted. */
   "settings.provider.setup.tested": {
     entry: "quick_add" | "custom_dialog" | "onboarding"
     outcome: "succeeded" | "auth_error" | "network_error" | "config_blocked" | "failed"
     durationMs: number
   }
-  /** Provider first-setup funnel: terminal save or abandonment outcome (F09). */
+  /** Provider first-setup funnel: terminal save or abandonment outcome. */
   "settings.provider.setup.completed": {
     entry: "quick_add" | "custom_dialog" | "onboarding"
     outcome: "saved" | "failed" | "abandoned"
     testState: "passed" | "failed" | "skipped"
     durationMs: number
   }
-  /** Settings profile transfer, section reset, global reset, and changed-item recovery outcome (F10). */
+  /** Settings profile transfer, section reset, global reset, and changed-item recovery outcome. */
   "settings.maintenance.completed": {
     operation:
       | "profile_export"

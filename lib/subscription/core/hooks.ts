@@ -273,46 +273,114 @@ export interface UseAccountsResult {
   remove: (providerAccountId: string, replacementAccountId?: string | null) => Promise<void>
 }
 
-export function useAccounts(provider: ProviderId): UseAccountsResult {
-  const [accounts, setAccounts] = useState<AccountSummary[]>([])
-  const [activeAccountId, setActiveAccountId] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+export interface UseAccountsOptions {
+  /** Skip keyring IPC and change subscriptions while false (defaults to true). */
+  enabled?: boolean
+}
+
+interface AccountsLoadState {
+  provider: ProviderId | null
+  accounts: AccountSummary[]
+  activeAccountId: string | null
+  error: string | null
+  loaded: boolean
+}
+
+const EMPTY_ACCOUNTS_STATE: AccountsLoadState = {
+  provider: null,
+  accounts: [],
+  activeAccountId: null,
+  error: null,
+  loaded: false,
+}
+
+export function useAccounts(provider: ProviderId, options?: UseAccountsOptions): UseAccountsResult {
+  const enabled = options?.enabled ?? true
+  const [state, setState] = useState<AccountsLoadState>(EMPTY_ACCOUNTS_STATE)
+  const [reloadingToken, setReloadingToken] = useState<{
+    provider: ProviderId
+    seq: number
+  } | null>(null)
   const [pendingAction, setPendingAction] = useState<UseAccountsResult["pendingAction"]>(null)
   const [pendingAccountId, setPendingAccountId] = useState<string | null>(null)
+  const activeScopeRef = useRef({ provider, enabled })
+  const requestSeqRef = useRef(0)
+  useLayoutEffect(() => {
+    activeScopeRef.current = { provider, enabled }
+  }, [provider, enabled])
+
+  const matches = enabled && state.provider === provider
+  const accounts = matches ? state.accounts : NO_ACCOUNTS
+  const activeAccountId = matches ? state.activeAccountId : null
+  const error = matches ? state.error : null
+  const reloading = reloadingToken?.provider === provider
+  const loading = enabled && (reloading || !matches || !state.loaded)
 
   const reload = useCallback(async () => {
+    if (!enabled) return
+    const seq = ++requestSeqRef.current
     if (!isTauri()) {
-      setAccounts([])
-      setActiveAccountId(null)
-      setLoading(false)
+      setState({
+        provider,
+        accounts: NO_ACCOUNTS,
+        activeAccountId: null,
+        error: null,
+        loaded: true,
+      })
       return
     }
-    setLoading(true)
-    setError(null)
+    setReloadingToken({ provider, seq })
     try {
       const [list, snapshot] = await Promise.all([
         listAccounts(provider),
         getActiveAccount(provider),
       ])
-      setAccounts(list)
-      setActiveAccountId(snapshot.activeAccountId ?? null)
+      if (
+        requestSeqRef.current === seq &&
+        activeScopeRef.current.provider === provider &&
+        activeScopeRef.current.enabled
+      ) {
+        setState({
+          provider,
+          accounts: list,
+          activeAccountId: snapshot.activeAccountId ?? null,
+          error: null,
+          loaded: true,
+        })
+      }
     } catch (loadError) {
-      setError(errorMessage(loadError))
+      if (
+        requestSeqRef.current === seq &&
+        activeScopeRef.current.provider === provider &&
+        activeScopeRef.current.enabled
+      ) {
+        setState((prev) => ({
+          provider,
+          accounts: prev.provider === provider ? prev.accounts : NO_ACCOUNTS,
+          activeAccountId: prev.provider === provider ? prev.activeAccountId : null,
+          error: errorMessage(loadError),
+          loaded: true,
+        }))
+      }
       throw loadError
     } finally {
-      setLoading(false)
+      setReloadingToken((prev) => (prev?.seq === seq ? null : prev))
     }
-  }, [provider])
+  }, [provider, enabled])
 
   useEffect(() => {
-    let alive = true
+    const seq = ++requestSeqRef.current
+    if (!enabled) return
     void (async () => {
       if (!isTauri()) {
-        if (alive) {
-          setAccounts([])
-          setActiveAccountId(null)
-          setLoading(false)
+        if (requestSeqRef.current === seq) {
+          setState({
+            provider,
+            accounts: NO_ACCOUNTS,
+            activeAccountId: null,
+            error: null,
+            loaded: true,
+          })
         }
         return
       }
@@ -321,29 +389,38 @@ export function useAccounts(provider: ProviderId): UseAccountsResult {
           listAccounts(provider),
           getActiveAccount(provider),
         ])
-        if (alive) {
-          setAccounts(list)
-          setActiveAccountId(snapshot.activeAccountId ?? null)
-          setError(null)
+        if (requestSeqRef.current === seq) {
+          setState({
+            provider,
+            accounts: list,
+            activeAccountId: snapshot.activeAccountId ?? null,
+            error: null,
+            loaded: true,
+          })
         }
       } catch (loadError) {
-        if (alive) setError(errorMessage(loadError))
-      } finally {
-        if (alive) setLoading(false)
+        if (requestSeqRef.current === seq) {
+          setState({
+            provider,
+            accounts: NO_ACCOUNTS,
+            activeAccountId: null,
+            error: errorMessage(loadError),
+            loaded: true,
+          })
+        }
       }
     })()
     return () => {
-      alive = false
+      if (requestSeqRef.current === seq) requestSeqRef.current += 1
     }
-  }, [provider])
+  }, [provider, enabled])
 
-  useEffect(
-    () =>
-      subscribeSubscriptionChanged(() => {
-        void reload().catch(() => undefined)
-      }),
-    [reload]
-  )
+  useEffect(() => {
+    if (!enabled) return
+    return subscribeSubscriptionChanged(() => {
+      void reload().catch(() => undefined)
+    })
+  }, [enabled, reload])
 
   const runAction = useCallback(
     async <T>(
@@ -353,25 +430,29 @@ export function useAccounts(provider: ProviderId): UseAccountsResult {
     ): Promise<T> => {
       setPendingAction(action)
       setPendingAccountId(providerAccountId)
-      setError(null)
+      setState((prev) => (prev.provider === provider ? { ...prev, error: null } : prev))
       try {
         return await operation()
       } catch (actionError) {
-        setError(errorMessage(actionError))
+        setState((prev) =>
+          prev.provider === provider ? { ...prev, error: errorMessage(actionError) } : prev
+        )
         throw actionError
       } finally {
         setPendingAction(null)
         setPendingAccountId(null)
       }
     },
-    []
+    [provider]
   )
 
   const setActive = useCallback(
     async (providerAccountId: string | null) => {
       await runAction("activate", providerAccountId ?? "", async () => {
         await setActiveAccount(provider, providerAccountId)
-        setActiveAccountId(providerAccountId)
+        setState((prev) =>
+          prev.provider === provider ? { ...prev, activeAccountId: providerAccountId } : prev
+        )
       })
     },
     [provider, runAction]
@@ -381,8 +462,15 @@ export function useAccounts(provider: ProviderId): UseAccountsResult {
     async (providerAccountId: string, label: string | null) => {
       await runAction("rename", providerAccountId, async () => {
         await renameAccount(provider, providerAccountId, label)
-        setAccounts((prev) =>
-          prev.map((a) => (a.id === providerAccountId ? { ...a, label: label ?? undefined } : a))
+        setState((prev) =>
+          prev.provider === provider
+            ? {
+                ...prev,
+                accounts: prev.accounts.map((a) =>
+                  a.id === providerAccountId ? { ...a, label: label ?? undefined } : a
+                ),
+              }
+            : prev
         )
       })
     },
@@ -397,13 +485,21 @@ export function useAccounts(provider: ProviderId): UseAccountsResult {
           accountId: providerAccountId,
           replacementAccountId,
         })
-        setAccounts((prev) => prev.filter((a) => a.id !== providerAccountId))
-        if (activeAccountId === providerAccountId) {
-          setActiveAccountId(replacementAccountId)
-        }
+        setState((prev) =>
+          prev.provider === provider
+            ? {
+                ...prev,
+                accounts: prev.accounts.filter((a) => a.id !== providerAccountId),
+                activeAccountId:
+                  prev.activeAccountId === providerAccountId
+                    ? replacementAccountId
+                    : prev.activeAccountId,
+              }
+            : prev
+        )
       })
     },
-    [provider, activeAccountId, runAction]
+    [provider, runAction]
   )
 
   return {
@@ -435,6 +531,8 @@ export interface EffectiveSubscriptionAccountInput {
   sessionAccountId?: string | null
   /** The character's account pin. */
   characterAccountIdOverride?: string | null
+  /** Skip keyring IPC and change subscriptions while false (defaults to true). */
+  enabled?: boolean
 }
 
 export interface EffectiveSubscriptionAccount {
@@ -533,15 +631,18 @@ export function useEffectiveSubscriptionAccount({
   providerId,
   sessionAccountId,
   characterAccountIdOverride,
+  enabled = true,
 }: EffectiveSubscriptionAccountInput): EffectiveSubscriptionAccount {
   const defaultAccountIds = useSettingsStore((state) => state.settings?.defaultAccountIds)
   const providerSettings = useSettingsStore(
     (state) => state.settings?.providerSettings?.[providerId]
   )
   const definition = findSubscriptionDefinition(useSubscriptionProviders(), providerId)
-  // A hook cannot be skipped: with no subscription provider the list is read
-  // for a placeholder and never used.
-  const live = useAccounts(definition?.id ?? "anthropic")
+  // A hook cannot be skipped; when disabled or without a subscription
+  // provider, `enabled: false` suppresses keyring IPC and event subscriptions.
+  const live = useAccounts(definition?.id ?? "anthropic", {
+    enabled: enabled && definition !== undefined,
+  })
   return useMemo(
     () =>
       resolveEffectiveSubscriptionAccount({

@@ -1,3 +1,11 @@
+/**
+ * TypeScript contract types for Task Workspaces.
+ *
+ * Defines managed workspace records, provisioning and root leases, resource
+ * tracking timelines, multi-root workspace bundles and handoffs, and code
+ * snapshot/result transfers.
+ */
+
 import type { WorkspaceBaseSpec } from "@cognia/plugin-contract/lib/task-workspace/types"
 export type { WorkspaceBaseSpec } from "@cognia/plugin-contract/lib/task-workspace/types"
 
@@ -344,7 +352,7 @@ export interface WorkspaceMaintenanceResult {
   events: WorkspaceMaintenanceEvent[]
 }
 
-/** What produced a managed checkout (ADR-0176 A1). */
+/** What produced a managed checkout (ADR-0176). */
 export type WorkspaceAcquisitionKind = "run" | "bundle" | "restore" | "remoteSource"
 
 /** One step of an acquisition. */
@@ -812,7 +820,7 @@ export interface EnsureRemoteSource {
   credential?: string
   /**
    * The cone the worktrees over this checkout will use, as repository-relative
-   * directories (ADR-0176 A2). The mirror then fetches only those files of the
+   * directories (ADR-0176). The mirror then fetches only those files of the
    * commit the supply serves, plus the files in the root and in each ancestor
    * directory. Omit for every file. Pass the worktrees' own
    * `provisioning.sparsePaths`: a worktree with a wider cone still works, but
@@ -822,7 +830,7 @@ export interface EnsureRemoteSource {
 }
 
 /**
- * Where a workspace's work runs on an always-on host (ADR-0224 A11):
+ * Where a workspace's work runs on an always-on host (ADR-0224):
  * `cognia_task_workspace::EnsureProjectSource`.
  */
 export interface EnsureProjectSource {
@@ -847,8 +855,8 @@ export interface ProjectSource {
 }
 
 /**
- * `cognia_task_workspace::CodeSnapshotKind` (ADR-0224 A11b). `git-bundle` is
- * only ever work coming back from a host (A11c), never a snapshot.
+ * `cognia_task_workspace::CodeSnapshotKind` (ADR-0224). `git-bundle` is
+ * only ever work coming back from a host, never a snapshot.
  */
 export type CodeSnapshotKind = "git-patch" | "tar" | "git-bundle"
 
@@ -928,7 +936,7 @@ export interface CodeCheckout {
   createdAt: number
 }
 
-/** `cognia_task_workspace::CodeResultKind` (ADR-0224 A11c): how work comes back. */
+/** `cognia_task_workspace::CodeResultKind` (ADR-0224): how work comes back. */
 export type CodeResultKind = "branch" | "bundle" | "tar"
 
 /** `cognia_task_workspace::CodeResultTransfer`: bytes waiting on the host. */

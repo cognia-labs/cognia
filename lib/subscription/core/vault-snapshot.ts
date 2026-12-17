@@ -1,3 +1,10 @@
+// Full-fidelity snapshot / restore of the per-provider subscription vaults.
+//
+// Lifted out of `components/settings/subscription/import-export-buttons.tsx`
+// (2026-06-07) so the WebDAV cloud-sync pipeline and the manual export/import
+// dialogs share one implementation — the snapshot shape feeding
+// `buildSubscriptionPackage` must never drift between the two paths.
+
 import { isBuiltInProviderId } from "@cognia/provider-types"
 import {
   getSubscriptionProvider,
@@ -9,13 +16,6 @@ import type {
   PluginSubscriptionProviderDefinition,
   PluginSubscriptionProviderSingleDefinition,
 } from "@/types/subscription/provider-definition"
-// Full-fidelity snapshot / restore of the per-provider subscription vaults.
-//
-// Lifted out of `components/settings/subscription/import-export-buttons.tsx`
-// (2026-06-07) so the WebDAV cloud-sync pipeline and the manual export/import
-// dialogs share one implementation — the snapshot shape feeding
-// `buildSubscriptionPackage` must never drift between the two paths.
-
 import {
   getAccount,
   getActiveAccount,

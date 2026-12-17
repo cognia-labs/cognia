@@ -1,4 +1,4 @@
-// Volcengine (火山方舟) & BytePlus ModelArk Agent/Coding Plan windowed-usage source.
+// Volcengine & BytePlus ModelArk Agent/Coding Plan windowed-usage source.
 //
 // Unlike the Bearer coding-plan providers (GLM/Kimi/MiniMax, which ship as
 // declarative descriptors), Volcengine's usage OpenAPI requires a SigV4

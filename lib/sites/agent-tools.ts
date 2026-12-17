@@ -1,4 +1,3 @@
-import { assertPersonalSink, personalSinkContextForRun } from "@/lib/execution/personal-sink"
 /**
  * Cognia Sites tools (agent ⇄ Sites), ADR-0084.
  *
@@ -19,6 +18,8 @@ import { assertPersonalSink, personalSinkContextForRun } from "@/lib/execution/p
  * puts a URL other people can load in front of the world, with no undo —
  * `takeDown` removes the Site, it does not restore the previous version.
  */
+
+import { assertPersonalSink, personalSinkContextForRun } from "@/lib/execution/personal-sink"
 import type {
   ModuleToolEntry,
   ModuleToolFamily,

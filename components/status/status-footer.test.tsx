@@ -26,6 +26,10 @@ describe("StatusFooter", () => {
       "/api/status/v1/feed.rss"
     )
     const boundaries = screen.getByTestId("status-boundaries")
+    expect(screen.getByText("Cognia").querySelector("img")).toHaveAttribute(
+      "src",
+      "/apple-icon.png"
+    )
     expect(boundaries).toHaveTextContent("official hosted Cognia relay")
     expect(boundaries).toHaveTextContent("does not describe self-hosted relays")
     expect(screen.getByText(/not a service-level agreement/)).toBeInTheDocument()

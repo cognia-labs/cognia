@@ -82,7 +82,7 @@ export async function dispatchPlanSubcommand(ctx: SlashContext): Promise<PlanCom
   } catch (error) {
     // A plan that needs no approval is approved (and its sub-workflow steps
     // pinned) the moment any of these subcommands creates it; an unpublished
-    // workflow refuses it, by step, instead of failing the command (WF-12).
+    // workflow refuses it, by step, instead of failing the command.
     const { PlanApprovalBlockedError, planApprovalBlockedMessage } =
       await import("@/lib/agent/plan/sub-workflow-binding")
     if (!(error instanceof PlanApprovalBlockedError)) throw error

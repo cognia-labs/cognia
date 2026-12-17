@@ -1,3 +1,10 @@
+/**
+ * Attachment packaging, integrity verification, and transfer helpers for thread handoffs.
+ *
+ * Builds content-addressed manifests from canonical media bytes, verifies received
+ * copies locally, and stages uploads onto remote targets.
+ */
+
 import type { CanonicalTurn } from "@cognia/agent-config-types/canonical-session"
 import type {
   ThreadHandoffAttachment,
@@ -138,6 +145,7 @@ async function resolveThreadHandoffAttachment(
   return null
 }
 
+/** Return attachment refs from `ticket` that have a verified local canonical copy. */
 export async function verifiedThreadHandoffAttachmentRefs(
   ticket: ThreadHandoffTicket
 ): Promise<string[]> {

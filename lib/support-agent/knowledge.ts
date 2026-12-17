@@ -1,5 +1,13 @@
+/**
+ * Local documentation retrieval over the bundled Support Agent knowledge corpus.
+ *
+ * Scores English and Chinese documentation entries by title, path, and body
+ * term matches and formats the top results within a character budget.
+ */
+
 import generatedCorpus from "./support-docs.generated.json"
 
+/** Single bundled documentation entry indexed for Support Agent retrieval. */
 export interface SupportDocEntry {
   path: string
   title: string
@@ -13,6 +21,7 @@ interface GeneratedSupportCorpus {
 
 const generated = generatedCorpus as GeneratedSupportCorpus
 
+/** Bundled documentation entries partitioned by locale (`en` and `zh`). */
 export const SUPPORT_DOC_CORPUS = generated.locales
 
 function terms(value: string): string[] {
@@ -40,6 +49,7 @@ function scoreDocument(document: SupportDocEntry, queryTerms: string[]): number 
   }, 0)
 }
 
+/** Rank and format bundled documentation excerpts relevant to `query` for the requested locale. */
 export function retrieveSupportDocumentation({
   locale,
   query = "",

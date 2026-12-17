@@ -6,15 +6,14 @@ import { useTranslations } from "next-intl"
 import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
-import { Surface } from "@/components/surface/surface"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
 import { getDb } from "@/lib/db/schema"
 import { isCapacitor } from "@/lib/platform/detect"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
@@ -59,40 +58,40 @@ export function ThreadHandoffInboundPrompt({
 
   return (
     <Dialog open onOpenChange={() => undefined}>
-      <DialogContent showCloseButton={false} className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ArrowRightLeftIcon className="size-4" aria-hidden />
+      <DialogContent showCloseButton={false} className={DECISION_DIALOG_CONTENT_CLASS}>
+        <DecisionDialogHeader tone="info" icon={<ArrowRightLeftIcon />}>
+          <DialogTitle className="text-[15px] leading-snug font-semibold">
             {recovery ? t("recoveryTitle") : t("title")}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
             {recovery
               ? t("recoveryDescription", { title: ticket.source.title })
               : t("description", { title: ticket.source.title })}
           </DialogDescription>
-        </DialogHeader>
+        </DecisionDialogHeader>
 
-        <div className="space-y-3 text-sm">
-          <p>{t("permissionReset")}</p>
+        <DecisionDialogBody>
+          <DecisionCallout tone="info">{t("permissionReset")}</DecisionCallout>
           {/* Only a preflight can report a downgrade. The recovery path has no
               `prepared`, and comparing its absent fidelity against the ticket's
               rendered this warning on every resume with an undefined value. */}
           {prepared && prepared.preflight.achievableFidelity !== ticket.continuation.fidelity ? (
-            <Surface asChild layer="raised" radius="control">
-              <p className="border border-amber-500/40 bg-amber-500/10 p-3">
-                {t("fidelityLoss", { fidelity: prepared.preflight.achievableFidelity })}
-              </p>
-            </Surface>
+            <DecisionCallout tone="warning">
+              {t("fidelityLoss", { fidelity: prepared.preflight.achievableFidelity })}
+            </DecisionCallout>
           ) : null}
           {blockers.length > 0 ? (
-            <ul className="space-y-1 rounded-md border p-3" aria-label={t("blockersLabel")}>
+            <ul
+              className="space-y-1.5 rounded-lg bg-muted/70 p-3 text-xs"
+              aria-label={t("blockersLabel")}
+            >
               {blockers.map((blocker) => (
-                <li key={`${blocker.kind}:${blocker.ref}`} className="flex gap-2">
+                <li key={`${blocker.kind}:${blocker.ref}`} className="flex items-start gap-2">
                   <AlertTriangleIcon
                     className={
                       blocker.severity === "blocking"
-                        ? "mt-0.5 size-4 text-destructive"
-                        : "mt-0.5 size-4 text-amber-600"
+                        ? "mt-0.5 size-3.5 shrink-0 text-destructive"
+                        : "mt-0.5 size-3.5 shrink-0 text-warning-ink"
                     }
                     aria-hidden
                   />
@@ -101,11 +100,17 @@ export function ThreadHandoffInboundPrompt({
               ))}
             </ul>
           ) : null}
-          {degraded.length > 0 ? <p>{t("degradedHint")}</p> : null}
-          {failed ? <p className="text-sm text-destructive">{t("failed")}</p> : null}
-        </div>
+          {degraded.length > 0 ? (
+            <p className="text-xs text-muted-foreground">{t("degradedHint")}</p>
+          ) : null}
+          {failed ? (
+            <DecisionCallout tone="danger" role="alert">
+              {t("failed")}
+            </DecisionCallout>
+          ) : null}
+        </DecisionDialogBody>
 
-        <DialogFooter>
+        <DecisionDialogFooter>
           {onDecline ? (
             <Button variant="outline" disabled={busy} onClick={onDecline}>
               {t("decline")}
@@ -114,7 +119,7 @@ export function ThreadHandoffInboundPrompt({
           <Button disabled={busy || blocked} onClick={onAccept}>
             {busy ? t("working") : recovery ? t("resume") : t("accept")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

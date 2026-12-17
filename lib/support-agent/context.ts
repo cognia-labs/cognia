@@ -1,18 +1,30 @@
+/**
+ * Context builder, diagnostics opt-in consent, and runtime safety clamp for the built-in Support Agent.
+ *
+ * Injects version-matched documentation and optional PII-redacted local runtime
+ * diagnostics, and strips all execution tools and permissions from Support Agent runs.
+ */
+
 import { APP_VERSION } from "@/lib/app-version"
 import { getLocalRuntimeDiagnostics } from "@/lib/native/local-runtime"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 
+/** Built-in character ID for the Support Agent. */
 export const SUPPORT_AGENT_ID = "char_builtin_support"
+/** Canonical pack-qualified identifier for the built-in Support Agent. */
 export const SUPPORT_AGENT_CANONICAL_ID = "cognia-pack:cognia-builtin-characters:builtin:support"
+/** localStorage key storing the user's opt-in consent to share redacted local diagnostics. */
 export const SUPPORT_DIAGNOSTICS_STORAGE_KEY = "cognia.support-agent.diagnostics-enabled"
 
 const DIAGNOSTIC_QUERY =
   /\b(diagnostic|diagnostics|debug|error|failure|failed|crash|version|environment|runtime|device|troubleshoot)\b|诊断|调试|错误|失败|崩溃|版本|环境|运行时|设备|排障/i
 
+/** Return true if `characterId` identifies the built-in Support Agent. */
 export function isSupportAgentId(characterId: string | null | undefined): boolean {
   return characterId === SUPPORT_AGENT_ID || characterId === SUPPORT_AGENT_CANONICAL_ID
 }
 
+/** Check whether the user has opted into sharing redacted local diagnostics with the Support Agent. */
 export function isSupportDiagnosticsEnabled(
   storage: Storage | undefined = globalThis.localStorage
 ): boolean {
@@ -26,6 +38,7 @@ export function isSupportDiagnosticsEnabled(
 
 const consentListeners = new Set<() => void>()
 
+/** Persist the user's Support Agent diagnostics opt-in flag and notify in-window listeners. */
 export function setSupportDiagnosticsEnabled(
   enabled: boolean,
   storage: Storage = localStorage
@@ -52,10 +65,12 @@ export function subscribeSupportDiagnosticsConsent(listener: () => void): () => 
   }
 }
 
+/** Return true when `userText` asks about troubleshooting, errors, or runtime environment details. */
 export function shouldReadSupportDiagnostics(userText: string | undefined): boolean {
   return Boolean(userText && DIAGNOSTIC_QUERY.test(userText))
 }
 
+/** Serialize and redact a diagnostics snapshot, throwing if the outbound PII check still detects sensitive data. */
 export function serializeSupportDiagnostics(snapshot: unknown): string {
   const redacted = redactText(JSON.stringify(snapshot, null, 2)).redacted.slice(0, 6_000)
   if (!hasNoLeakingPii(redacted)) {
@@ -64,6 +79,7 @@ export function serializeSupportDiagnostics(snapshot: unknown): string {
   return redacted
 }
 
+/** Assemble the prompt context section containing version-matched docs and optional redacted diagnostics. */
 export async function buildSupportAgentContext({
   locale,
   userText,

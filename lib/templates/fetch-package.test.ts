@@ -18,9 +18,31 @@ describe("fetchTemplatePackage", () => {
     })
     expect(Array.from(result.bytes)).toEqual([80, 75, 3, 4])
     expect(result.sourceUrl).toBe("https://example.com/t.cognia-template")
-    expect(fetchImpl).toHaveBeenCalledWith("https://example.com/t.cognia-template", {
-      redirect: "follow",
-    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://example.com/t.cognia-template",
+      expect.objectContaining({
+        method: "GET",
+        redirect: "manual",
+        blockPrivateHosts: true,
+        binaryResponse: true,
+        maxResponseBytes: expect.any(Number),
+      })
+    )
+  })
+
+  it("blocks 302 redirects to private/loopback addresses", async () => {
+    const fetchImpl = jest.fn(
+      async () =>
+        ({
+          ok: false,
+          status: 302,
+          headers: new Headers({ location: "http://127.0.0.1/internal.zip" }),
+        }) as unknown as Response
+    )
+    await expect(
+      fetchTemplatePackage("https://example.com/t.cognia-template", { fetchImpl })
+    ).rejects.toThrow(/private\/loopback/i)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
   it("refuses a loopback or private target before any request is made", async () => {

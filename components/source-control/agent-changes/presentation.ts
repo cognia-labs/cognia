@@ -52,6 +52,13 @@ export const INTEGRATION_REASON_KEYS: Readonly<Record<string, string>> = Object.
     "aborted",
     "host_error",
     "executor_stop_unproven",
+    "unsupported_on_remote",
+    "target_outside_workspace",
+    "sensitive_history",
+    "ssh_workspace_unreachable",
+    "ssh_workspace_host_unverified",
+    "lightweight_ssh_workspace_untrusted",
+    "ssh_workspace_git_failed",
   ]
     .map((code) => [code, `integrationReasons.${code}`])
     // The run's own stored code for the same hold.

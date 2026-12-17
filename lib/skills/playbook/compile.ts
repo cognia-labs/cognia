@@ -1,54 +1,36 @@
 /**
- * Lower a playbook to a `VisualWorkflow` (ADR-0254 §2).
+ * Deterministically compiles a Playbook definition into a read-only `VisualWorkflow`
+ * graph (ADR-0254).
  *
- * The workflow is derived: it is regenerated whenever the playbook changes, so
- * it is written `readOnly` with a `derivedFrom` record, and a person who wants
- * to change the graph detaches a copy. Compiling is deterministic: the same
- * playbook (and the same playbooks it calls) yields the same graph, node ids
- * come from step ids, and the content hash says when a stored copy is stale.
+ * Compiled workflows carry a `derivedFrom` record and content hash so stale copies
+ * are regenerated whenever the source playbook (or any inlined sub-playbook) changes;
+ * users who want to customize the graph detach an editable copy.
  *
- * Mapping, one step at a time:
+ * Step lowering rules:
+ * - `skill:<id>` -> `action.agent.turn` with the skill attached in `skillIds`.
+ *   Known turn keys (`prompt`, `outputSchema`, `model`, `maxTurns`, `instructions`,
+ *   `timeoutMs`, `temperature`) map to node params; all other `with` entries are
+ *   formatted under an "Inputs" section in the prompt.
+ * - `pattern:<kind>` -> `pattern.<kind>` and `squad:<template>` -> `action.team.run`.
+ *   Both are currently dormant because workflow-level team binding is not yet wired;
+ *   they appear in the graph preview, are listed in the compile result's `dormant`
+ *   array, and block workflow execution until enabled.
+ * - `playbook:<id>` -> recursively inlined under the step ID (ending with an
+ *   `io.output` node), since `flow.subworkflow` only runs published workflows.
+ * - `approval` -> `action.approval.request`; `issue.<op>` -> `action.issue.<op>`;
+ *   `notify` -> `action.notify.send`.
+ * - `humanConfirm` inserts a gating approval node whose `approved` handle drives
+ *   downstream edges; `forEach` wraps the step in a `flow.loop` (v2) container.
  *
- * - `skill:<id>` → `action.agent.turn` with the skill in scope (`skillIds`),
- *   so the run gets the skill's body and resources the way chat does. `with`
- *   keys the turn understands (`prompt`, `outputSchema`, `model`, `maxTurns`,
- *   `instructions`, `timeoutMs`, `temperature`) become params; every other
- *   key is listed under "Inputs" in the prompt. `requiresTools` turns on and
- *   requires tools.
- * - `pattern:<kind>` → `pattern.<kind>`; `squad:<template>` → `action.team.run`.
- *   Both are DORMANT until the pattern core and template launch land (plan
- *   F1b): the graph shows them, but they carry no team, so parameter
- *   validation and the synthesizer-only diagnostic stop a run. The result
- *   lists them in `dormant`, and callers offer no "run as workflow" while it
- *   is non-empty.
- * - `playbook:<id>` → the called playbook, inlined under the step's id, ending
- *   in an `io.output` node that carries its outputs. It is inlined rather than
- *   called through `flow.subworkflow` because that node runs only a deployed
- *   workflow and a derived workflow is never published. The called playbook's
- *   text feeds the content hash.
- * - `approval` → `action.approval.request`; `issue.<op>` → `action.issue.<op>`;
- *   `notify` → `action.notify.send`.
- * - `humanConfirm` puts an approval in front of the step. Downstream edges
- *   leave an approval through its `approved` handle, so a rejection skips the
- *   rest of that branch.
- * - `forEach` wraps the step in a `flow.loop` (v2) container whose body is the
- *   step; `{{steps.<id>.output}}` then reads the list of per-item results.
+ * Template bindings: `{{inputs.x}}` resolves to `$trigger.payload.x` (or the caller's
+ * value inside an inlined playbook), `{{steps.<id>.output...}}` maps to `$nodes[...]`,
+ * and `{{item}}` maps to `$item`.
  *
- * References: `{{inputs.x}}` reads the run payload (`$trigger.payload.x`) at
- * the top level and is replaced by the caller's value inside an inlined
- * playbook; `{{steps.<id>.output…}}` reads the step's node through
- * `$nodes[…]`, which the `needs` edges order; `{{item}}` is `$item`. A skill
- * step's output is its reply text, or the parsed object when the step declares
- * `outputSchema`; only the latter has fields to read.
- *
- * Limits: `maxBudgetUsd` becomes the workflow's `maxCostUsd` run budget,
- * which `runWorkflow` enforces; `maxFanout` caps in-run concurrency and each loop's parallel iterations.
- * `maxSubagents` bounds pattern fan-out, which nothing in a workflow runs
- * until F1b. A called playbook's limits do not apply; the caller's do.
- *
- * A playbook with a `sensitive` input does not compile: a workflow run stores
- * its payload in run history, and a secret must not be written there. It runs
- * as a skill instead.
+ * Guardrails:
+ * - `maxBudgetUsd` maps to `maxCostUsd`, and `maxFanout` caps run/loop concurrency
+ *   (the top-level playbook's limits govern any inlined sub-playbooks).
+ * - Playbooks with `sensitive` inputs refuse workflow compilation so secrets are
+ *   never persisted in workflow run history; they execute directly as skills instead.
  */
 
 import type {

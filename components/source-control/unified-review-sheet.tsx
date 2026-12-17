@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * The unified review surface.
  *
@@ -16,6 +14,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * request, refs — and the delivery reports each leg separately.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react"

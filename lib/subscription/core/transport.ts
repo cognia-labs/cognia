@@ -485,7 +485,7 @@ export interface VolcengineUsageQueryOptions {
   seatId?: string
 }
 
-/** Result of the Volcengine (火山方舟) Agent/Coding Plan usage query. */
+/** Result of the Volcengine Agent/Coding Plan usage query. */
 export interface VolcengineUsageResult {
   ok: boolean
   plan?: string | null

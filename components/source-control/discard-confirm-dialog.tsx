@@ -9,16 +9,22 @@
  */
 
 import { useTranslations } from "next-intl"
+import { RotateCcwIcon } from "lucide-react"
 import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionPill,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 
 interface DiscardConfirmDialogProps {
   open: boolean
@@ -40,31 +46,38 @@ export function DiscardConfirmDialog({
   const t = useTranslations("sourceControl")
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent data-testid="discard-confirm">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("discard.confirmTitle")}</AlertDialogTitle>
-          <AlertDialogDescription>
+      <AlertDialogContent
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+        data-testid="discard-confirm"
+      >
+        <DecisionDialogHeader
+          tone="danger"
+          icon={<RotateCcwIcon />}
+          meta={
+            targetSummary ? (
+              <DecisionPill mono data-testid="discard-confirm-target">
+                {targetSummary}
+              </DecisionPill>
+            ) : null
+          }
+        >
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t("discard.confirmTitle")}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {fileName ? t("discard.confirmFile", { file: fileName }) : t("discard.confirmAll")}
           </AlertDialogDescription>
-          {targetSummary ? (
-            <p
-              className="truncate font-mono text-xs text-muted-foreground"
-              data-testid="discard-confirm-target"
-            >
-              {targetSummary}
-            </p>
-          ) : null}
-        </AlertDialogHeader>
-        <AlertDialogFooter>
+        </DecisionDialogHeader>
+        <DecisionDialogFooter>
           <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
           <AlertDialogAction
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            variant="destructive"
             onClick={onConfirm}
             data-testid="discard-confirm-action"
           >
             {t("discard.confirmAction")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

@@ -247,6 +247,39 @@ describe("template domain adapters", () => {
     ])
   })
 
+  it("keeps the node and edge ids a workflow graph is wired by", async () => {
+    // Stripping them left edges pointing at nothing and crashed the editor
+    // on the first workflow a template created.
+    const adapter = createWorkflowTemplateAdapter({ create: jest.fn(), snapshot: jest.fn() })
+    const payload = (await adapter.project({
+      id: "wf-local",
+      schemaVersion: 2,
+      name: "Classify",
+      nodes: [
+        { id: "n_start", type: "trigger.manual", data: { params: {} } },
+        {
+          id: "n_classify",
+          type: "ai.prompt",
+          data: { params: { userPrompt: "{{ $trigger.payload.text }}", sessionId: "s-1" } },
+        },
+      ],
+      edges: [{ id: "e1", source: "n_start", target: "n_classify", sourceHandle: "out" }],
+      createdAt: 1,
+    })) as {
+      id?: unknown
+      nodes: Array<{ id?: unknown; data: { params: Record<string, unknown> } }>
+      edges: Array<Record<string, unknown>>
+    }
+
+    expect(payload).not.toHaveProperty("id")
+    expect(payload).not.toHaveProperty("createdAt")
+    expect(payload.nodes.map((node) => node.id)).toEqual(["n_start", "n_classify"])
+    expect(payload.nodes[1].data.params).not.toHaveProperty("sessionId")
+    expect(payload.edges).toEqual([
+      { id: "e1", source: "n_start", target: "n_classify", sourceHandle: "out" },
+    ])
+  })
+
   it("provides all six full-domain adapters", () => {
     const adapters = createFullDomainAdapters({
       agentTeam: {

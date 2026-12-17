@@ -1,4 +1,3 @@
-import type { PluginSubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
 // Encrypted export / import format for the unified subscription module.
 //
 // Uses the same crypto primitives the `lib/data/` Dexie-wide backup does
@@ -6,6 +5,7 @@ import type { PluginSubscriptionProviderDefinition } from "@/types/subscription/
 // just the three provider vaults. The smaller payload keeps backup files
 // human-readable in tooling and makes it obvious which vaults are inside.
 
+import type { PluginSubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
 import type { Account, ProviderId, ProviderPreset, ProviderVault } from "@/types/subscription"
 
 const PBKDF2_ITERATIONS = 600_000

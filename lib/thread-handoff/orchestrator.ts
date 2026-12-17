@@ -1,3 +1,10 @@
+/**
+ * End-to-end thread handoff orchestrator for mobile companion and remote hosts.
+ *
+ * Snapshots a local chat session into a canonical envelope, freezes the source
+ * session, stages attachments, and drives preflight, acceptance, and commit.
+ */
+
 import Dexie from "dexie"
 import { supportedEngineModes } from "@cognia/agent-contracts/engine-mode"
 import {
@@ -58,19 +65,22 @@ import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
 import type { Goal } from "@/types/goal"
 import type { AgentPlan } from "@/types/agent/plan"
 
+/** Companion event channel used to deliver mobile thread handoff offer frames. */
 export const THREAD_HANDOFF_OFFER_CHANNEL = "thread-handoff://offer"
+/** Time-to-live for an uncommitted handoff offer before expiry cleanup (30 minutes). */
 export const THREAD_HANDOFF_TTL_MS = 30 * 60_000
 const MAX_TRANSCRIPT_FREEZE_RETRIES = 2
 
+/** Subset of canonical session history fields safe to carry across hosts without transferring permissions. */
 export type PortableHistoricalState = Pick<
   CanonicalSession,
   "checkpoints" | "tasks" | "plans" | "goals" | "history" | "interAgentMessages"
 >
 
 /**
- * Extract only portable historical state for cross-host handoff (F09).
- * Deliberately excludes `permissions` and `recordedEvents` so historical
- * approval grants never transfer as new execution authority on the target.
+ * Extract only portable historical state for cross-host handoff.
+ * Excludes `permissions` and `recordedEvents` so historical approval grants
+ * never transfer as new execution authority on the target host.
  */
 export function pickPortableHistoricalState(
   source: Partial<CanonicalSession> | undefined
@@ -116,8 +126,8 @@ function mapPlanStatusToCanonical(status: AgentPlan["status"]): CanonicalSession
 }
 
 /**
- * Select the deployment whose provider/credentials match the session (F08).
- * When `providerOverride` is set, NEVER fall back to a model-only match from an
+ * Select the deployment whose provider and credentials match the session.
+ * When `providerOverride` is set, never fall back to a model-only match from an
  * unrelated provider.
  */
 export function selectHandoffDeployment(
@@ -154,13 +164,15 @@ export function selectHandoffDeployment(
   return undefined
 }
 
+/** Wire frame carrying a handoff ticket, canonical session envelope, and optional snapshot guard. */
 export interface ThreadHandoffOfferFrame {
   ticket: ThreadHandoffTicket
   envelope: CanonicalSession
-  /** Snapshot consistency guard verified atomically inside `offerThreadHandoff` (A09). */
+  /** Snapshot consistency guard verified atomically inside `offerThreadHandoff`. */
   snapshotGuard?: OfferThreadHandoffGuard
 }
 
+/** Destination host reference for a thread handoff. */
 export type ThreadHandoffTarget = ThreadHandoffHostRef
 
 function targetTicketFromFrozen(
@@ -355,6 +367,7 @@ async function resolveSourceHandoffEngine(
   return { sourceRuntime: "cognia" }
 }
 
+/** Snapshot a local chat session, attachments, goals, and plans into a handoff offer frame. */
 export async function buildThreadHandoffOffer(
   session: ChatSession,
   target: ThreadHandoffTarget,
@@ -366,7 +379,7 @@ export async function buildThreadHandoffOffer(
     plans?: readonly AgentPlan[]
     externalAgents?: Readonly<Record<string, ExternalAgentConfig>>
     ticketId?: string
-    /** The checkout the working copy became on the target (ADR-0224 A11b). */
+    /** The checkout the working copy became on the target (ADR-0224). */
     codeCheckout?: { checkoutId: string }
     /** Local source directory anchored on the source ticket only for Git return (L1). */
     sourceWorkingDir?: string
@@ -383,7 +396,7 @@ export async function buildThreadHandoffOffer(
   } else {
     // Capture the session's transcriptRevision and stored message rows in ONE
     // read transaction so `offerThreadHandoff` can verify nothing changed before
-    // freezing the source (A09).
+    // freezing the source.
     const db = getDb()
     const captured = await db.transaction("r", db.sessions, db.messages, async () => {
       const liveSession = await db.sessions.get(session.id)
@@ -469,7 +482,7 @@ export async function buildThreadHandoffOffer(
   const updatedAt = new Date(session.updatedAt ?? now).toISOString()
 
   // Carry portable historical state (tasks/plans/goals/checkpoints/history/interAgentMessages)
-  // while excluding permissions and recordedEvents so historical allow grants never cross hosts (F09).
+  // while excluding permissions and recordedEvents so historical allow grants never cross hosts.
   const importedHistory = pickPortableHistoricalState(session.importCanonicalState)
   const mergedGoalsById = new Map<string, CanonicalSessionGoal>()
   for (const goal of importedHistory.goals ?? []) mergedGoalsById.set(goal.goalId, goal)
@@ -597,6 +610,7 @@ export async function buildThreadHandoffOffer(
   return { ticket, envelope, ...(snapshotGuard ? { snapshotGuard } : {}) }
 }
 
+/** Start a thread handoff to a mobile companion or remote host, freezing the source session on success. */
 export async function startThreadHandoff(
   session: ChatSession,
   target: ThreadHandoffTarget,
@@ -667,7 +681,7 @@ export async function startRemoteThreadHandoff(
   now = Date.now(),
   dependencies: {
     openTarget?: typeof openRemoteHostTarget
-    /** Continue in the checkout the working copy became there (ADR-0224 A11b). */
+    /** Continue in the checkout the working copy became there (ADR-0224). */
     codeCheckout?: { checkoutId: string }
     /** Local source directory anchored on the source ticket only for Git return (L1). */
     sourceWorkingDir?: string

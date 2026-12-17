@@ -1,4 +1,8 @@
 /** @jest-environment jsdom */
+jest.mock("@cognia/vector/embedding", () => {
+  throw new Error("Measuring vector storage must not load embedding providers")
+})
+
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 import { StorageManager, __TESTING__ } from "./storage-manager"

@@ -28,12 +28,15 @@ import {
 
 import { queryAllConfiguredLimits } from "./aggregate"
 import { recordLimitsSnapshot } from "./store"
-import { useAllConfiguredLimits } from "./hooks"
+import { useAllConfiguredLimits, useProviderLimits } from "./hooks"
+
+import { getDb } from "@/lib/db/schema"
 
 const queryAll = queryAllConfiguredLimits as jest.Mock
 const record = recordLimitsSnapshot as jest.Mock
 const storeWarn = loggers.store.warn as jest.Mock
 const authWarn = loggers.auth.warn as jest.Mock
+const mockGetDb = getDb as jest.Mock
 
 describe("useAllConfiguredLimits().refresh", () => {
   beforeEach(() => {
@@ -76,5 +79,17 @@ describe("useAllConfiguredLimits().refresh", () => {
     })
     expect(record).toHaveBeenCalledWith(snap)
     expect(result.current.snapshots).toEqual([snap])
+  })
+})
+
+describe("useProviderLimits", () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it("does not query Dexie when accountId is empty", () => {
+    const { result } = renderHook(() => useProviderLimits("anthropic", ""))
+    expect(result.current.snapshot).toBeNull()
+    expect(mockGetDb).not.toHaveBeenCalled()
   })
 })

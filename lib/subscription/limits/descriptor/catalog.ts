@@ -22,10 +22,10 @@
 //     GLM), or `model_remains[]` keyed by `model_name` (MiniMax).
 // This is the deliberate trade for not shipping a JS sandbox: declarative path
 // extraction + these primitives cover every Coding/Token Plan shape seen so far.
-// Providers with genuinely no documented usage API (Qwen/通义, Baichuan/百川,
-// 01.AI/零一万物) stay absent — users add those via the custom-source UI.
+// Providers with genuinely no documented usage API (Qwen, Baichuan,
+// 01.AI) stay absent — users add those via the custom-source UI.
 //
-// Volcengine (火山方舟) Agent/Coding Plan quota is NOT a descriptor: its usage
+// Volcengine Agent/Coding Plan quota is NOT a descriptor: its usage
 // OpenAPI requires a Volcengine SigV4 signature over an access-key/secret pair
 // (not the bearer coding-plan token our accounts store), which the bearer-only
 // declarative engine can't express. It ships instead as a hand-written source
@@ -37,7 +37,7 @@ import { descriptorToSource } from "./engine"
 
 import type { LimitsSource, SourceDescriptor } from "@/types/subscription"
 
-// StepFun (阶跃星辰) — balance at `https://api.stepfun.com/v1/accounts`, Bearer,
+// StepFun — balance at `https://api.stepfun.com/v1/accounts`, Bearer,
 // `balance` (CNY). Built from the baseUrl ORIGIN so it resolves for both the
 // OpenAI-compatible chat preset (`…/v1`) and the Anthropic relay preset
 // (`…/step_plan`) — the balance path is fixed at the host root either way.
@@ -48,7 +48,7 @@ const stepfun: SourceDescriptor = {
   extract: { kind: "balance", remainingPath: "balance", unit: "CNY", currency: "CNY" },
 }
 
-// Zhipu GLM (智谱 BigModel) Coding Plan — quota/limit endpoint. Uses the raw
+// Zhipu GLM (BigModel) Coding Plan — quota/limit endpoint. Uses the raw
 // API key with NO `Bearer` scheme (the descriptor's Authorization header
 // overrides the default bearer). `data.limits[]` is a discriminated array — one
 // entry per window tier tagged by a numeric `unit` (3 = 5-hour, 6 = weekly),
@@ -135,7 +135,7 @@ const minimax: SourceDescriptor = {
   },
 }
 
-// Kimi Coding Plan (Moonshot 订阅) — `coding/v1/usages`, Bearer. The top-level
+// Kimi Coding Plan (Moonshot subscription) — `coding/v1/usages`, Bearer. The top-level
 // `usage` object is the 5h aggregate `{limit, remaining, resetTime}`; we derive
 // utilization from `1 - remaining/total`. Host `api.kimi.com` is distinct from
 // the Moonshot inference balance (`api.moonshot.cn`, handled by the moonshot

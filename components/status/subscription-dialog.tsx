@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Email signup for status updates (plan §10).
+ * Email signup for status updates.
  *
  * - Primary page with email enabled: address, language, component scope
  *   (none checked = every component) and the consent text. A successful POST

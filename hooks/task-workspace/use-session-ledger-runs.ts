@@ -33,7 +33,7 @@ import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 export interface SessionLedgerRun {
   run: TaskRun
   task: TaskWorkspace
-  /** The Host this ledger row was listed from (F07). */
+  /** The Host this ledger row was listed from. */
   origin?: TaskWorkspaceOrigin
 }
 

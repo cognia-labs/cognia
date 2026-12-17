@@ -162,6 +162,120 @@ describe("useAccounts", () => {
     })
     expect(result.current.pendingAction).toBeNull()
   })
+
+  it("hides the previous provider's accounts immediately while switching providers", async () => {
+    transport.listAccounts.mockResolvedValueOnce([ACCOUNT])
+    transport.getActiveAccount.mockResolvedValueOnce({ activeAccountId: "account-a", env: [] })
+    const { result, rerender } = renderHook(({ provider }) => useAccounts(provider), {
+      initialProps: { provider: "anthropic" as const },
+    })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.accounts).toEqual([ACCOUNT])
+    expect(result.current.activeAccountId).toBe("account-a")
+
+    let finishCodex!: (list: AccountSummary[]) => void
+    transport.listAccounts.mockImplementationOnce(
+      () => new Promise<AccountSummary[]>((resolve) => (finishCodex = resolve))
+    )
+    transport.getActiveAccount.mockResolvedValueOnce({ activeAccountId: "codex-1", env: [] })
+
+    rerender({ provider: "codex" as unknown as "anthropic" })
+    expect(result.current.loading).toBe(true)
+    expect(result.current.accounts).toEqual([])
+    expect(result.current.activeAccountId).toBeNull()
+
+    const CODEX_ACCOUNT = { ...ACCOUNT, id: "codex-1", provider: "codex" }
+    await act(async () => {
+      finishCodex([CODEX_ACCOUNT])
+    })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.accounts).toEqual([CODEX_ACCOUNT])
+    expect(result.current.activeAccountId).toBe("codex-1")
+  })
+
+  it("skips keyring IPC and change reloads when disabled", async () => {
+    const { result } = renderHook(() => useAccounts("anthropic", { enabled: false }))
+    expect(result.current.loading).toBe(false)
+    expect(result.current.accounts).toEqual([])
+    expect(transport.listAccounts).not.toHaveBeenCalled()
+    expect(transport.getActiveAccount).not.toHaveBeenCalled()
+
+    act(() => notifySubscriptionChanged())
+    expect(transport.listAccounts).not.toHaveBeenCalled()
+  })
+
+  it("does not leave loading stuck true if provider switches mid-reload, and ignores stale overlapping reloads", async () => {
+    transport.listAccounts.mockResolvedValueOnce([ACCOUNT])
+    transport.getActiveAccount.mockResolvedValueOnce({ activeAccountId: "account-a", env: [] })
+    const { result, rerender } = renderHook(({ provider }) => useAccounts(provider), {
+      initialProps: { provider: "anthropic" as const },
+    })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    let finishFirstReload!: (list: AccountSummary[]) => void
+    transport.listAccounts.mockImplementationOnce(
+      () => new Promise<AccountSummary[]>((resolve) => (finishFirstReload = resolve))
+    )
+    transport.getActiveAccount.mockResolvedValueOnce({ activeAccountId: "account-a", env: [] })
+
+    let firstReload!: Promise<void>
+    act(() => {
+      firstReload = result.current.reload()
+    })
+    expect(result.current.loading).toBe(true)
+
+    // Switch provider while anthropic's reload is still pending.
+    const CODEX_ACCOUNT = { ...ACCOUNT, id: "codex-1", provider: "codex" }
+    transport.listAccounts.mockResolvedValueOnce([CODEX_ACCOUNT])
+    transport.getActiveAccount.mockResolvedValueOnce({ activeAccountId: "codex-1", env: [] })
+    rerender({ provider: "codex" as unknown as "anthropic" })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.accounts).toEqual([CODEX_ACCOUNT])
+
+    // Settling the superseded anthropic reload must neither overwrite codex nor re-stick loading.
+    await act(async () => {
+      finishFirstReload([ACCOUNT])
+      await firstReload
+    })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.accounts).toEqual([CODEX_ACCOUNT])
+
+    // Two overlapping reloads on the same provider: the slower older one must not overwrite the newer one.
+    let finishOlder!: (list: AccountSummary[]) => void
+    let finishNewer!: (list: AccountSummary[]) => void
+    transport.listAccounts
+      .mockImplementationOnce(
+        () => new Promise<AccountSummary[]>((resolve) => (finishOlder = resolve))
+      )
+      .mockImplementationOnce(
+        () => new Promise<AccountSummary[]>((resolve) => (finishNewer = resolve))
+      )
+    transport.getActiveAccount
+      .mockResolvedValueOnce({ activeAccountId: "codex-old", env: [] })
+      .mockResolvedValueOnce({ activeAccountId: "codex-new", env: [] })
+
+    let older!: Promise<void>
+    let newer!: Promise<void>
+    act(() => {
+      older = result.current.reload()
+      newer = result.current.reload()
+    })
+    const NEW_CODEX = { ...CODEX_ACCOUNT, id: "codex-new" }
+    await act(async () => {
+      finishNewer([NEW_CODEX])
+      await newer
+    })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.accounts).toEqual([NEW_CODEX])
+
+    await act(async () => {
+      finishOlder([{ ...CODEX_ACCOUNT, id: "codex-old" }])
+      await older
+    })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.accounts).toEqual([NEW_CODEX])
+    expect(result.current.activeAccountId).toBe("codex-new")
+  })
 })
 
 describe("useProviderPresets", () => {
@@ -503,5 +617,12 @@ describe("useEffectiveSubscriptionAccount", () => {
       inheritedAccountId: "acct-2",
       effectiveAccountId: "acct-2",
     })
+  })
+
+  it("skips keyring IPC when disabled or when no subscription serves the provider", () => {
+    renderHook(() => useEffectiveSubscriptionAccount({ providerId: "openai" }))
+    renderHook(() => useEffectiveSubscriptionAccount({ providerId: "anthropic", enabled: false }))
+    expect(transport.listAccounts).not.toHaveBeenCalled()
+    expect(transport.getActiveAccount).not.toHaveBeenCalled()
   })
 })

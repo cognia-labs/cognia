@@ -658,3 +658,31 @@ it("discards only the disabled category's pending and in-flight work when a cate
     failed: [],
   })
 })
+
+it("does not leak an unhandledRejection when an OTLP behavior exporter rejects", async () => {
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on("unhandledRejection", onUnhandled)
+  try {
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      destinations: { local: false, remote: true },
+    })
+    configureBehaviorEventExporters([
+      createOtlpBehaviorEventExporter(async () => {
+        throw new Error("otlp boom")
+      }),
+    ])
+    await expect(trackEventDelivery("app.screen.viewed", { route: "/logs" })).resolves.toEqual({
+      delivered: [],
+      failed: ["otlp"],
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(unhandled).toEqual([])
+  } finally {
+    process.off("unhandledRejection", onUnhandled)
+  }
+})

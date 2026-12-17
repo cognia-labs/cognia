@@ -8,6 +8,20 @@ export function inferBuiltInSkillIntents(prompt: string | undefined): string[] {
   if (!text) return []
 
   const intents = new Set<string>()
+  // AI Hatch Studio seeds an editable message. The dollar name survives
+  // translation, and a direct request can describe the same task in prose.
+  if (
+    /\$hatch-pet(?![\w-])/.test(text) ||
+    /\b(create|make|draw|redraw|design|redesign|animate|generate|build|pack|validate)\b.{0,48}\b(desktop pet|animated pet|sprite pet|pet sprite(?:sheet)?|pet atlas)\b/.test(
+      text
+    ) ||
+    /(创建|创作|生成|制作|设计|重绘|重画|(?:^|[^动])画|打包|校验|拼成|做).{0,20}(桌宠|桌面宠物|宠物精灵图)/.test(
+      text
+    ) ||
+    /(桌宠|桌面宠物|宠物精灵图).{0,12}(重新设计|重画|重绘|打包|做成精灵图)/.test(text)
+  ) {
+    intents.add("create-pet")
+  }
   if (
     /\b(chart|plot|quantitative graph|bar chart|line chart|pie chart|doughnut|radar chart|scatter plot)\b/.test(
       text

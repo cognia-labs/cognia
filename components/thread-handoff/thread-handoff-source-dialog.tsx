@@ -68,7 +68,7 @@ export function ThreadHandoffSourceDialog({
   const tPreflight = useTranslations("threadHandoff.inbound")
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  // ADR-0224 A11b: an always-on Host can take the working copy along.
+  // ADR-0224: an always-on Host can take the working copy along.
   const [withCode, setWithCode] = useState(true)
   const [codeProgress, setCodeProgress] = useState<ContinueOnHostProgress | null>(null)
   const hosts = useRemoteHostStore((state) => state.hosts)

@@ -122,7 +122,7 @@ let activeManualTurnRenewalHandler:
 /**
  * Publish freshly provisioned TURN servers after a manual renewal in the UI
  * and re-push the Rust signaling hub configuration while the desktop
- * controller is installed (F26).
+ * controller is installed.
  */
 export async function notifyProvisionedTurnRenewed(
   iceServers: RTCIceServer[],

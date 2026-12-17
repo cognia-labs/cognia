@@ -33,10 +33,23 @@ interface Props {
   host: ScmHost
   actions: Pick<AgentChangesActions, "integrate" | "busy" | "error">
   onClose: () => void
+  /**
+   * The branches of `rootDir`; this desktop's Git when omitted. A repository on
+   * the SSH host of a lightweight SSH workspace reads them over SSH.
+   */
+  branches?: (rootDir: string) => Promise<GitBranch[]>
 }
 
 /** Mounted only while open; a new selection starts a fresh preview. */
-export function IntegrateDialog({ rootDir, projectId, changesets, host, actions, onClose }: Props) {
+export function IntegrateDialog({
+  rootDir,
+  projectId,
+  changesets,
+  host,
+  actions,
+  onClose,
+  branches: readBranches = gitBranches,
+}: Props) {
   const t = useTranslations("agentChanges")
   const id = useId()
   const [branches, setBranches] = useState<GitBranch[] | null>(null)
@@ -59,7 +72,7 @@ export function IntegrateDialog({ rootDir, projectId, changesets, host, actions,
 
   useEffect(() => {
     let cancelled = false
-    gitBranches(rootDir).then(
+    readBranches(rootDir).then(
       (items) => {
         if (!cancelled) {
           setBranches(items.filter((item) => !item.isRemote))
@@ -73,7 +86,7 @@ export function IntegrateDialog({ rootDir, projectId, changesets, host, actions,
     return () => {
       cancelled = true
     }
-  }, [rootDir, retry])
+  }, [readBranches, rootDir, retry])
 
   useEffect(() => {
     if (!branch) return

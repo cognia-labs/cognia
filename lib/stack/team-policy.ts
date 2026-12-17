@@ -33,7 +33,7 @@ export function stackedDeliveryOn(policy: AgentTeamGithubDeliveryPolicy | undefi
   return policy?.enabled === true && policy.stackedPullRequests === true
 }
 
-// ── A person's consent to unattended publishing (ADR-0239 phase 2) ─────────
+// ── A person's consent to unattended publishing (ADR-0239) ─────────
 
 /** The config fields consent reads: the policy and the repository bindings. */
 type DeliveryConfig = {

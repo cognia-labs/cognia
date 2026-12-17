@@ -71,6 +71,7 @@ export function useProviderLimits(
 
   const snapshot =
     useLiveQuery(async () => {
+      if (!accountId) return null
       const rows = await getDb()
         .providerLimits.where("[provider+accountId]")
         .equals([provider, accountId])

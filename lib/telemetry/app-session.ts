@@ -2,7 +2,7 @@
  * App-session telemetry: the launch event and the screen-view projection.
  *
  * Kept out of the React initializer so both halves are unit-testable without a
- * renderer, and so a non-React shell (the CLI bridge, the headless brain) can
+ * renderer, and so a non-React shell (the CLI bridge, the headless Node backend) can
  * reuse the same route sanitiser if it ever reports navigation.
  */
 

@@ -4,76 +4,9 @@
 // fetched on demand via `skills_fetch_remote_md` (Rust) or `fetch` (web).
 
 import { isTauri } from "@/lib/tauri"
-import {
-  skillsFetchRemoteMd,
-  skillsLoadRegistry,
-  type RegistrySkillEntry,
-} from "@/lib/skills/host-client"
+import { skillsFetchRemoteMd, skillsLoadRegistry } from "@/lib/skills/host-client"
 import type { FetchSkillContent, MarketplaceItem } from "./marketplace-types"
-import type { SkillCategory } from "@cognia/agent-config-types"
-
-import staticLockfile from "@/skills-lock.json"
-
-interface LockfileShape {
-  version: number
-  skills: Record<
-    string,
-    {
-      source: string
-      sourceType: string
-      skillPath?: string
-      computedHash?: string
-      displayName?: string
-      description?: string
-      category?: string
-      tags?: string[]
-      author?: string
-      iconUrl?: string
-      rawSkillUrl?: string
-    }
-  >
-}
-
-const VALID_CATEGORIES: SkillCategory[] = [
-  "creative-design",
-  "development",
-  "enterprise",
-  "productivity",
-  "data-analysis",
-  "communication",
-  "meta",
-  "custom",
-]
-
-function normaliseCategory(s?: string): SkillCategory | undefined {
-  if (!s) return undefined
-  const lower = s.toLowerCase()
-  return (VALID_CATEGORIES as string[]).includes(lower) ? (lower as SkillCategory) : undefined
-}
-
-function fromRegistryEntry(entry: RegistrySkillEntry): MarketplaceItem {
-  return {
-    id: `registry:${entry.id}`,
-    source: "registry",
-    sourceId: entry.id,
-    name: entry.displayName ?? entry.id,
-    description: entry.description,
-    author: entry.author,
-    category: normaliseCategory(entry.category) ?? "development",
-    tags: entry.tags,
-    repository: entry.source,
-    iconUrl: entry.iconUrl,
-    rawSkillUrl: entry.rawSkillUrl ?? buildRawUrl(entry.source, entry.sourceType, entry.skillPath),
-  }
-}
-
-function buildRawUrl(source: string, sourceType: string, skillPath?: string): string | undefined {
-  if (sourceType !== "github" || !skillPath) return undefined
-  // skillPath is `skills/<id>/SKILL.md`; treat the source as `owner/repo` and
-  // assume the default branch is `main`. Users can override via `rawSkillUrl`
-  // when this is wrong.
-  return `https://raw.githubusercontent.com/${source}/main/${skillPath}`
-}
+import { bundledRegistryItems, fromRegistryEntry } from "./registry-catalog"
 
 export async function fetchRegistryItems(): Promise<MarketplaceItem[]> {
   if (isTauri()) {
@@ -84,28 +17,7 @@ export async function fetchRegistryItems(): Promise<MarketplaceItem[]> {
       console.warn("registry: tauri load failed, falling back to bundled", err)
     }
   }
-  // Web mode (or Tauri command failed): use the bundled JSON.
-  const lock = staticLockfile as LockfileShape
-  const items: MarketplaceItem[] = []
-  for (const [id, entry] of Object.entries(lock.skills)) {
-    items.push(
-      fromRegistryEntry({
-        id,
-        source: entry.source,
-        sourceType: entry.sourceType,
-        skillPath: entry.skillPath,
-        computedHash: entry.computedHash,
-        displayName: entry.displayName,
-        description: entry.description,
-        category: entry.category,
-        tags: entry.tags,
-        author: entry.author,
-        iconUrl: entry.iconUrl,
-        rawSkillUrl: entry.rawSkillUrl,
-      })
-    )
-  }
-  return items
+  return bundledRegistryItems()
 }
 
 export async function fetchRegistrySkillContent(item: MarketplaceItem): Promise<FetchSkillContent> {

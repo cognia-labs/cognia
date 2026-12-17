@@ -1,4 +1,4 @@
-// SiliconFlow (硅基流动) balance adapter.
+// SiliconFlow balance adapter.
 //
 // Verified endpoint (2026-06): GET https://api.siliconflow.cn/v1/user/info with
 // `Authorization: Bearer <token>` →

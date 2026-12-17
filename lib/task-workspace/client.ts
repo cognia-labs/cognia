@@ -1,9 +1,11 @@
+/**
+ * Frontend RPC client for the task-workspace service managing workspace bundles,
+ * turn leases, snapshots, port leases, and resource transfers.
+ * Routes all reads and writes through the approval-aware transport in
+ * `./user-action.ts` so write operations cannot bypass workspace approval scopes.
+ */
 import { collectPages, type Page, type PageRequest } from "@/lib/tauri/companion-paging"
 import { onTauriEvent } from "@/lib/tauri"
-// Every call in this file goes through the approval-aware transport, reads
-// included. A read carries no pending lease so it is passed through untouched,
-// and routing all of them one way means a write cannot be added later that
-// silently skips the lease. See `./user-action.ts`.
 import {
   approvalAwareTransport as transport,
   closeApprovalScopeForTurn,
@@ -126,7 +128,7 @@ export function turnRecordId(sessionId: string, runId: number): string {
   return runIdForTurn(sessionId, runId).slice("run:".length)
 }
 
-/** Options a call that acquires a checkout takes (ADR-0176 A1). */
+/** Options a call that acquires a checkout takes (ADR-0176). */
 export interface WorkspaceAcquisitionCallOptions {
   /**
    * Aborting stops the acquisition on the host: the git it is waiting on is
@@ -827,7 +829,7 @@ export async function acquireWorkspaceBundle(
 }
 
 /**
- * Stop the acquisition in flight under `target` (ADR-0176 A1). Answers
+ * Stop the acquisition in flight under `target` (ADR-0176). Answers
  * `cancelled: false` when nothing is in flight under it, which changes nothing.
  */
 export function cancelWorkspaceAcquisition(
@@ -858,7 +860,7 @@ export function ensureRemoteWorkspaceSource(
 }
 
 /**
- * Where a workspace's work runs on this always-on host (ADR-0224 A11): one of
+ * Where a workspace's work runs on this always-on host (ADR-0224): one of
  * its own folders when one exists here, else a clone of its repository made
  * with the host's stored git credential. Loopback service plane only, like
  * {@link ensureRemoteWorkspaceSource}: only the host's own brain asks.
@@ -878,7 +880,7 @@ export function ensureSessionScratchWorkspaceBundle(
 }
 
 /**
- * Snapshot a folder on this device for an always-on host (ADR-0224 A11b): a
+ * Snapshot a folder on this device for an always-on host (ADR-0224): a
  * binary patch against a commit its remote has, or a gzip tar of a folder
  * without git. The bytes stay here until read out with
  * {@link readCodeSnapshotChunk}.
@@ -903,7 +905,7 @@ export function discardCodeSnapshot(snapshotId: string): Promise<void> {
 }
 
 /**
- * Receive the bundle or tar an always-on host exported (ADR-0224 A11c) into
+ * Receive the bundle or tar an always-on host exported (ADR-0224) into
  * this device's staging area, chunk by chunk, for {@link applyCodeResult}.
  */
 export function openCodeResultReceive(

@@ -36,7 +36,7 @@ export async function openHostTaskWorkspaceTurn(
     workingDirectory: string
     agentKind?: string
     observeInPlace?: boolean
-    /** Require stop proof before marking a cancelled/timed-out run reversible (A11). */
+    /** Require stop proof before marking a cancelled/timed-out run reversible. */
     executorStopRequired?: boolean
     /** Requested Git baseline for managed turns; defaults to `workingState`. */
     base?: SessionWorkspaceBaseSpec

@@ -109,7 +109,7 @@ export async function runWorkspaceUserAction<T>(
   const snapshot = getRuntimeSnapshot()
 
   // No client target means this shell IS the execution host: the Tauri desktop
-  // or the headless brain. It approves itself and there is nobody to ask.
+  // or the headless Node backend. It approves itself and there is nobody to ask.
   //
   // Deliberately not `isTauri()`, which the git plane uses. `isTauri()` is also
   // false in the headless host, so that check would have sent a headless run
