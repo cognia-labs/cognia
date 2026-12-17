@@ -163,4 +163,27 @@ describe("RelayMuxHub (D2.1)", () => {
     expect(small.readyState).toBe("open")
     hub.closeAll()
   })
+
+  it("enforces the 1 MiB outbound backpressure cap and drops out-of-order inbound seq frames", () => {
+    const sent: RelayMuxFrame[] = []
+    const hub = new RelayMuxHub(async (frame) => {
+      sent.push(frame)
+    })
+    const ch = hub.openChannel("cognia.terminal")
+    const received: string[] = []
+    ch.addEventListener("message", (ev) => received.push(String((ev as MessageEvent).data)))
+
+    // Out-of-order / duplicate inbound seq frames are ignored
+    hub.handleInbound({ op: "data", streamId: ch.streamId, seq: 1, text: true, b64: "b2s" })
+    hub.handleInbound({ op: "data", streamId: ch.streamId, seq: 1, text: true, b64: "ZHVw" })
+    hub.handleInbound({ op: "data", streamId: ch.streamId, seq: 0, text: true, b64: "b2xk" })
+    expect(received).toEqual(["ok"])
+
+    // Pushing past the 1 MiB outbound buffer ceiling throws a backpressure error
+    const chunk = new Uint8Array(64 * 1024)
+    expect(() => {
+      for (let i = 0; i < 32; i++) ch.send(chunk)
+    }).toThrow(/backpressure limit/)
+    hub.closeAll()
+  })
 })

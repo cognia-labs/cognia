@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Companion transport client for communicating with a paired desktop or remote
+ * Cognia host over HTTP and WebSocket.
+ *
+ * Handles companion configuration persistence, socket ticket issuance,
+ * connection retention for active runs, authorization headers, and backoff.
+ */
 import { toWebSocketBase } from "@/lib/network/ws-url"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
 import { DEFAULT_SIGNALING_URL, DEFAULT_STUN_SERVERS } from "@/lib/signaling/types"
@@ -853,8 +860,11 @@ export class CompanionTransport implements Transport {
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null
   private wsReconnectAttempt = 0
   private wsCloseGraceTimer: ReturnType<typeof setTimeout> | null = null
+  private wsConnectTimer: ReturnType<typeof setTimeout> | null = null
+  private wsIdleTimer: ReturnType<typeof setTimeout> | null = null
   private wsDestroyed = false
   private wsResyncInFlight: Promise<void> | null = null
+  private wsResyncBuffer: Array<Record<string, unknown>> = []
   private wsTicketAttempt = 0
   private wsTicketPending: { config: CompanionConfig; pairing: number } | null = null
   private wsTicketRefusal: { config: CompanionConfig; pairing: number } | null = null
@@ -960,9 +970,9 @@ export class CompanionTransport implements Transport {
   private rtcCandidateKind: "host" | "srflx" | "prflx" | "relay" | "unknown" = "unknown"
 
   /**
-   * Optional config source override (ADR-0059 T-B2). When set, every config
+   * Optional config source override (ADR-0059). When set, every config
    * read in this instance goes through it instead of the module-level
-   * storage cache — the headless brain injects an in-memory
+   * storage cache — the headless Node backend injects an in-memory
    * `{ baseUrl, serviceToken, deviceId: "brain-<id>" }` that is
    * never persisted (token refreshes just change the provider's return).
    * The wire shape is unchanged; mobile/web instances pass nothing.
@@ -1047,7 +1057,7 @@ export class CompanionTransport implements Transport {
    *
    * The device plane answers `GET /api/catalog`, filtered by this device's
    * grants with the predicate dispatch itself uses, so a command listed here
-   * is one the device can call. The headless brain's service plane answers
+   * is one the device can call. The headless Node backend's service plane answers
    * `GET /internal/catalog` with every remote command. The document names the
    * Host's contract, so reading it also settles the contract verdict for this
    * pairing: a Host on another version is refused here, before any command.
@@ -1270,7 +1280,7 @@ export class CompanionTransport implements Transport {
   }
 
   /**
-   * Independent direct-route verdict for the WebSocket live event stream (F4).
+   * Independent direct-route verdict for the WebSocket live event stream.
    *
    * Browser/WebView `WebSocket` has no per-pair SPKI pinning API even if HTTP
    * RPC is attested separately, so a self-signed LAN `wss://` pairing always
@@ -1380,7 +1390,7 @@ export class CompanionTransport implements Transport {
       // caller's trace instead of starting a disconnected one on every hop.
       // Mint a root W3C traceparent for generic Companion RPC calls when the
       // caller did not thread one, so HTTP (when CORS-permitted) and WebRTC
-      // calls join end-to-end Host traces (F06).
+      // calls join end-to-end Host traces.
       const traceparent =
         traceparentHeaderValue(options?.traceparent) ??
         (observed ? mintW3cTraceparent() : undefined)
@@ -1445,6 +1455,22 @@ export class CompanionTransport implements Transport {
         headers["Idempotency-Key"] = idempotencyKey
       }
 
+      const hasRelayFallback =
+        retryable &&
+        Boolean(config.rendezvousId && config.signalingRoomDescriptor && config.signalingPrivateKey)
+      // Reserve time for Relay failover when a direct LAN endpoint blackholes:
+      // without splitting the deadline, HTTP consumes 100% of `deadlineAt` and
+      // aborts `signal` before Relay can run.
+      const remainingBudgetMs = Math.max(1, deadlineAt - Date.now())
+      const httpDeadlineAt =
+        hasRelayFallback && remainingBudgetMs > 6_000
+          ? Date.now() +
+            Math.min(
+              remainingBudgetMs - 3_000,
+              Math.max(4_000, Math.floor(remainingBudgetMs * 0.5))
+            )
+          : deadlineAt
+
       try {
         return await this.fetchWithRetry<T>(
           url,
@@ -1454,7 +1480,7 @@ export class CompanionTransport implements Transport {
           JSON.stringify(args ?? {}),
           retryable,
           timeoutMs,
-          deadlineAt,
+          httpDeadlineAt,
           signal,
           traceparent,
           observed,
@@ -1462,23 +1488,17 @@ export class CompanionTransport implements Transport {
         )
       } catch (error) {
         // Fresh pairing negotiates the Host before its signaling controller
-        // starts. A failed direct route must be able to open the paired relay
-        // here, including failures while acquiring the HTTP access token.
+        // starts. A failed or timed-out direct route must be able to open the
+        // paired relay here, including failures while acquiring the HTTP access
+        // token.
         const routeUnavailable =
           (error instanceof CompanionApiError && [502, 503, 504].includes(error.status)) ||
           (error instanceof CompanionError &&
             error.retryable &&
-            ["network", "server_error"].includes(error.code))
-        if (
-          !retryable ||
-          !routeUnavailable ||
-          !config.rendezvousId ||
-          !config.signalingRoomDescriptor ||
-          !config.signalingPrivateKey
-        )
-          throw error
+            ["network", "server_error", "timeout"].includes(error.code))
+        if (!hasRelayFallback || !routeUnavailable || deadlineAt - Date.now() <= 0) throw error
         signal.throwIfAborted()
-        // Measure relay route negotiation/open under `http-to-relay` without nesting `rtc-attempt` (F04).
+        // Measure relay route negotiation/open under `http-to-relay` without nesting `rtc-attempt`.
         const rtc = await runRelayFallback(() => this.awaitRelayRoute(config, deadlineAt, signal))
         try {
           signal.throwIfAborted()
@@ -1952,7 +1972,7 @@ export class CompanionTransport implements Transport {
    * - `"ok"`         — handshake is being torn down + restarted, OR (when the
    *                    tier had dropped to `failed`/`closed` and `this.rtc` is
    *                    null) a fresh upgrade is being re-established from the
-   *                    cached options. This is the ADR-0021 F2 path: the
+   *                    cached options. This is the ADR-0021 path: the
    *                    button now works at exactly the moment a user reaches
    *                    for it — after a failure — instead of returning
    *                    `no-tier`.
@@ -1993,7 +2013,7 @@ export class CompanionTransport implements Transport {
 
   /**
    * A fresh `cognia.rfb` channel on the live WebRTC tier for one remote
-   * desktop session (ADR-0234 Phase 3), or null without one.
+   * desktop session (ADR-0234), or null without one.
    */
   public openRfbDataChannel(): RTCDataChannel | null {
     return this.rtc?.openRfbDataChannel() ?? null
@@ -2001,7 +2021,7 @@ export class CompanionTransport implements Transport {
 
   /**
    * The ticketed WebSocket URL for one remote desktop session this device
-   * opened (ADR-0234 Phase 3). Only meaningful while the HTTPS+WS tier is
+   * opened (ADR-0234). Only meaningful while the HTTPS+WS tier is
    * connected (`ws-lan` / `ws-tunnel`): that is when a browser `WebSocket`
    * can reach the Host at all.
    */
@@ -2474,7 +2494,7 @@ export class CompanionTransport implements Transport {
           }
           signal.throwIfAborted()
           // Start HTTP attempt timing after auth preparation & abort check, and keep
-          // it open through response body parsing (F04). Start `rtc-to-http` once
+          // it open through response body parsing. Start `rtc-to-http` once
           // across any 401 token refresh retry.
           if (rtcFallbackPending) {
             rtcFallbackPending = false
@@ -2770,7 +2790,7 @@ export class CompanionTransport implements Transport {
       this.wsState = "idle"
       if (!hasRelayRoom(config)) {
         // Keep `planeHealth.rpc` owned by the HTTP RPC path so a shell with
-        // attested HTTP SPKI pinning is not falsely marked RPC-unavailable (F4).
+        // attested HTTP SPKI pinning is not falsely marked RPC-unavailable.
         this.lastSubscribeError = NATIVE_SPKI_PINNING_UNAVAILABLE
         this.setPlaneHealth({ events: "idle" })
         this.setConnectionState("offline")
@@ -2856,9 +2876,60 @@ export class CompanionTransport implements Transport {
 
     const ws = new WebSocket(wsUrl)
     this.ws = ws
+    this.clearWsLivenessTimers()
+    // Bound the WS handshake so a blackholed socket never traps `wsState === "connecting"`.
+    this.wsConnectTimer = setTimeout(() => {
+      this.wsConnectTimer = null
+      if (this.ws !== ws || this.wsState !== "connecting") return
+      tauriLog.warn("CompanionTransport: /ws/events connect timed out; closing")
+      try {
+        ws.close()
+      } catch {
+        // ignored
+      }
+      if (this.ws === ws) {
+        this.ws = null
+        this.forgetSocketAcknowledgements()
+        this.wsState = "reconnecting"
+        if (!this.wsDestroyed && this.channelHandlers.size > 0) {
+          this.setPlaneHealth({ events: "connecting" })
+          this.scheduleWsReconnect()
+        }
+      }
+    }, 15_000)
+
+    const armIdleWatchdog = () => {
+      if (this.wsIdleTimer !== null) clearTimeout(this.wsIdleTimer)
+      // Rust `/ws/events` sends pings every 25s and times out idle peers at 90s.
+      // Matching 90s client-side breaks silent half-open NAT/cellular sockets.
+      this.wsIdleTimer = setTimeout(() => {
+        this.wsIdleTimer = null
+        if (this.ws !== ws || this.wsState !== "connected") return
+        tauriLog.warn("CompanionTransport: /ws/events idle timeout; closing half-open socket")
+        try {
+          ws.close()
+        } catch {
+          // ignored
+        }
+        if (this.ws === ws) {
+          this.ws = null
+          this.forgetSocketAcknowledgements()
+          this.wsState = "reconnecting"
+          if (!this.wsDestroyed && this.channelHandlers.size > 0) {
+            this.setPlaneHealth({ events: "connecting" })
+            this.scheduleWsReconnect()
+          }
+        }
+      }, 90_000)
+    }
 
     ws.onopen = () => {
       if (this.ws !== ws) return // stale reference
+      if (this.wsConnectTimer !== null) {
+        clearTimeout(this.wsConnectTimer)
+        this.wsConnectTimer = null
+      }
+      armIdleWatchdog()
       // A new socket carries none of the old one's subscriptions.
       this.acknowledgedChannels.clear()
       this.acceptedSocketChannels.clear()
@@ -2874,6 +2945,7 @@ export class CompanionTransport implements Transport {
 
     ws.onmessage = (event: MessageEvent) => {
       if (this.ws !== ws) return
+      armIdleWatchdog()
       this.handleWsMessage(String(event.data))
     }
 
@@ -2883,6 +2955,7 @@ export class CompanionTransport implements Transport {
 
     ws.onclose = () => {
       if (this.ws !== ws) return
+      this.clearWsLivenessTimers()
       this.ws = null
       this.forgetSocketAcknowledgements()
       this.wsState = "reconnecting"
@@ -3012,6 +3085,14 @@ export class CompanionTransport implements Transport {
   private dispatchEventFrame(frame: Record<string, unknown>): void {
     const type = frame["type"] as string | undefined
     if (!type) return
+    if (this.wsResyncInFlight) {
+      // Buffer live frames while authoritative resync snapshots are in flight
+      // so handlers never apply deltas onto stale pre-snapshot state.
+      if (this.wsResyncBuffer.length < 128) {
+        this.wsResyncBuffer.push(frame)
+      }
+      return
+    }
     const seq = typeof frame["seq"] === "number" ? (frame["seq"] as number) : 0
     const payload = frame["payload"]
 
@@ -3033,6 +3114,7 @@ export class CompanionTransport implements Transport {
 
   private startWsAuthoritativeResync(frame: Record<string, unknown>): void {
     if (this.wsResyncInFlight) return
+    this.wsResyncBuffer = []
     const domains = Array.isArray(frame["domains"])
       ? frame["domains"].filter((value): value is string => typeof value === "string")
       : ["*"]
@@ -3059,9 +3141,16 @@ export class CompanionTransport implements Transport {
             handler({ type: "resync_required", domains })
           }
         }
+        const buffered = this.wsResyncBuffer
+        this.wsResyncBuffer = []
+        this.wsResyncInFlight = null
+        for (const bufferedFrame of buffered) {
+          this.dispatchEventFrame(bufferedFrame)
+        }
         if (this.ws) {
           const ws = this.ws
           this.ws = null
+          this.clearWsLivenessTimers()
           this.forgetSocketAcknowledgements()
           ws.close()
         }
@@ -3070,6 +3159,7 @@ export class CompanionTransport implements Transport {
         }
       })
       .catch((error) => {
+        this.wsResyncBuffer = []
         tauriLog.error("CompanionTransport: authoritative event resync failed", error)
         this.wsState = "idle"
         // A restarting Host can answer before the previous writer's lease
@@ -3079,6 +3169,7 @@ export class CompanionTransport implements Transport {
         if (this.ws) {
           const ws = this.ws
           this.ws = null
+          this.clearWsLivenessTimers()
           this.forgetSocketAcknowledgements()
           ws.close()
         }
@@ -3150,7 +3241,20 @@ export class CompanionTransport implements Transport {
     this.pendingSubscribeFrames = 0
   }
 
+  private clearWsLivenessTimers(): void {
+    if (this.wsConnectTimer !== null) {
+      clearTimeout(this.wsConnectTimer)
+      this.wsConnectTimer = null
+    }
+    if (this.wsIdleTimer !== null) {
+      clearTimeout(this.wsIdleTimer)
+      this.wsIdleTimer = null
+    }
+  }
+
   private closeWebSocket(): void {
+    this.clearWsLivenessTimers()
+    this.wsResyncBuffer = []
     if (this.wsReconnectTimer !== null) {
       clearTimeout(this.wsReconnectTimer)
       this.wsReconnectTimer = null
@@ -3199,7 +3303,7 @@ export class CompanionTransport implements Transport {
   // ── Private: network awareness ─────────────────────────────────────────────
 
   private attachNetworkListeners(): void {
-    // The headless brain's window shim is `globalThis` (no EventTarget API),
+    // The headless Node backend's window shim is `globalThis` (no EventTarget API),
     // so require the method — network awareness is a browser concern.
     if (
       typeof window === "undefined" ||

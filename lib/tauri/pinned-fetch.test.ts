@@ -601,4 +601,26 @@ describe("pinnedFetch", () => {
       delete (globalThis as unknown as { Capacitor?: unknown }).Capacitor
     }
   })
+
+  it("enforces timeoutMs and maxResponseBytes on the web/non-pinned fallback path", async () => {
+    const origFetch = globalThis.fetch
+    try {
+      // Oversized response rejected by maxResponseBytes
+      globalThis.fetch = jest.fn(async () => new Response("0123456789")) as typeof fetch
+      await expect(
+        pinnedFetch("https://example.test/big", { maxResponseBytes: 4 })
+      ).rejects.toThrow("Response exceeds byte limit")
+
+      // Slow response aborted by timeoutMs
+      globalThis.fetch = jest.fn(
+        (_url, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+          })
+      ) as typeof fetch
+      await expect(pinnedFetch("https://example.test/slow", { timeoutMs: 15 })).rejects.toThrow()
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })

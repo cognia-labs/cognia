@@ -6,6 +6,7 @@ import {
   authConfigSocialProviders,
   clearCompanionAccessTokens,
   CompanionApiError,
+  companionAuthorizationHeaders,
   companionErrorCode,
   devicePlatformLabel,
   fetchCompanionAuthConfig,
@@ -814,6 +815,75 @@ describe("auth config execution availability", () => {
   it("refuses malformed execution states", () => {
     for (const execution of [null, false, "enabled", "unknown"]) {
       expect(() => parseCompanionAuthConfig({ ...config, execution })).toThrow("malformed")
+    }
+  })
+})
+
+describe("single-flight refresh, cached DPoP key import, and tunnelBaseUrl passthrough", () => {
+  it("coalesces concurrent refreshes, caches imported JWK keys, and forwards tunnelBaseUrl", async () => {
+    clearCompanionAccessTokens()
+    const kp = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair
+    const jwk = await crypto.subtle.exportKey("jwk", kp.privateKey)
+    const fakeJwt = [
+      Buffer.from(JSON.stringify({ alg: "ES256" })).toString("base64url"),
+      Buffer.from(
+        JSON.stringify({ jti: "jti-single-flight", exp: Math.floor(Date.now() / 1000) + 3600 })
+      ).toString("base64url"),
+      "sig",
+    ].join(".")
+    const seenTunnelUrls: Array<string | undefined> = []
+    let challengeCalls = 0
+    let tokenCalls = 0
+    const fetcher = jest.fn(async (url: string, init: { tunnelBaseUrl?: string }) => {
+      seenTunnelUrls.push(init.tunnelBaseUrl)
+      await new Promise((r) => setTimeout(r, 10))
+      if (url.endsWith("/api/auth/device/challenge")) {
+        challengeCalls++
+        return new Response(
+          JSON.stringify({ challengeId: "c1", nonce: "n1", expiresAt: Date.now() + 60_000 }),
+          { status: 200 }
+        )
+      }
+      if (url.endsWith("/api/auth/token")) {
+        tokenCalls++
+        return new Response(JSON.stringify({ accessToken: fakeJwt, expiresIn: 3600 }), {
+          status: 200,
+        })
+      }
+      throw new Error(`unexpected ${url}`)
+    })
+    const cfg = {
+      baseUrl: "https://custom.tunnel.example",
+      tunnelBaseUrl: "https://custom.tunnel.example",
+      deviceId: "dev-sf-1",
+      devicePrivateKeyJwk: jwk,
+      deviceKeyThumbprint: "thumb",
+      tenantId: "local_acct_a",
+      serverVersion: "1.0.0",
+      serverFingerprint: "sha256:00",
+    }
+
+    const importSpy = jest.spyOn(crypto.subtle, "importKey")
+    try {
+      await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          companionAuthorizationHeaders(cfg, "POST", `/api/_rpc/c_${i}`, fetcher as never)
+        )
+      )
+      expect(challengeCalls).toBe(1)
+      expect(tokenCalls).toBe(1)
+      expect(seenTunnelUrls).toEqual([
+        "https://custom.tunnel.example",
+        "https://custom.tunnel.example",
+      ])
+      // All 10 concurrent + subsequent DPoP proofs reuse a single cached CryptoKey import.
+      expect(importSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      importSpy.mockRestore()
+      clearCompanionAccessTokens()
     }
   })
 })

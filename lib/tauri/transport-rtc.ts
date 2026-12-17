@@ -95,7 +95,7 @@ export type RtcState =
    * WSS subscribed, but the opposite peer is not yet in the rendezvous room.
    * We hold here — WITHOUT arming the negotiation timeout — until a
    * `peerJoined` (or a `subscribed` that already lists the peer) arrives.
-   * Before ADR-0021 F1 the mobile side sent its offer unconditionally on
+   * Before ADR-0021 the mobile side sent its offer unconditionally on
    * `subscribed`, which the server silently dropped into an empty room and
    * stalled the whole cold-start until the 8 s negotiation timer expired.
    */
@@ -444,7 +444,7 @@ const MAX_PENDING_REMOTE_ICE = 256
 const PENDING_REMOTE_ICE_TTL_MS = 30_000
 export const TERMINAL_DATACHANNEL_LABEL = "cognia.terminal"
 /**
- * One remote desktop viewer stream per channel (ADR-0234 Phase 3), opened on
+ * One remote desktop viewer stream per channel (ADR-0234), opened on
  * demand on the live peer. Mirrored in `crates/cognia-companion-connectivity`
  * (`RFB_DATACHANNEL_LABEL`).
  */
@@ -871,7 +871,7 @@ export class TransportRtc {
     this.helloSent = false
 
     const opened = new Promise<void>((resolve, reject) => {
-      // ADR-0021 F1 — the room may already hold the opposite peer (it
+      // ADR-0021 — the room may already hold the opposite peer (it
       // subscribed first), or it may arrive later via `peerJoined`. Only kick
       // off the handshake once the peer is actually present; otherwise sit in
       // `awaiting-peer` (see `enterAwaitingPeer`) rather than firing an offer
@@ -1126,6 +1126,7 @@ export class TransportRtc {
    */
   private abandonP2p(err: Error): void {
     tauriLog.warn("TransportRtc: P2P unavailable, staying on the relay", { error: err.message })
+    const deadDc = this.dc
     this.cancelIceRestart()
     this.cancelRecoveryTimers()
     if (this.negotiationTimer) {
@@ -1135,8 +1136,35 @@ export class TransportRtc {
     this.negotiationKickedOff = false
     this.pendingRemoteIce = []
     this.closePeerConnection()
+    if (deadDc) {
+      this.rejectPendingForCarrier(
+        deadDc,
+        `TransportRtc: peer data channel closed mid-session (${err.message})`
+      )
+    }
     this.scheduleP2pRetry()
     if (this.state === "open") this.notifyStateListeners()
+  }
+
+  /**
+   * Reject in-flight RPCs/binary reads bound to a lost carrier immediately so
+   * callers can retry or fall back instead of hanging for up to 65 minutes.
+   * When `dc` is null, rejects relay-carried (non-DC) in-flight requests.
+   */
+  private rejectPendingForCarrier(dc: RTCDataChannel | null, reason: string): void {
+    const lost = new RtcCarrierError(reason)
+    for (const [id, pending] of this.pending) {
+      if (dc !== null ? pending.dc !== dc : pending.dc !== null) continue
+      this.pending.delete(id)
+      if (pending.timer) clearTimeout(pending.timer)
+      pending.reject(lost)
+    }
+    for (const [id, pending] of this.pendingBinary) {
+      if (dc !== null ? pending.dc !== dc : pending.dc !== null) continue
+      this.pendingBinary.delete(id)
+      if (pending.timer) clearTimeout(pending.timer)
+      pending.reject(lost)
+    }
   }
 
   /** Close pc/dc only (signaling and pending RPCs untouched). */
@@ -1298,13 +1326,15 @@ export class TransportRtc {
     this.helloSent = false
     if (this.state === "open") {
       if (this.dc?.readyState === "open") {
-        // The DataChannel survives a Host signaling restart (ADR-0021 F7
+        // The DataChannel survives a Host signaling restart (ADR-0021
         // tore everything down here; with the relay the Host coming back
         // simply re-runs `hello` and the lane reopens).
         this.notifyStateListeners()
         return
       }
-      // Relay-only session lost its peer: wait for it to rejoin.
+      // Relay-only session lost its peer: fail relay-bound pending requests
+      // immediately so callers can retry instead of hanging until deadline.
+      this.rejectPendingForCarrier(null, "TransportRtc: peer left the rendezvous mid-session")
       this.closePeerConnection()
       this.negotiationKickedOff = false
       this.setState("reconnecting")
@@ -1332,7 +1362,7 @@ export class TransportRtc {
     // An action already in flight can't be accelerated — report `busy`
     // WITHOUT consuming the throttle window, so this early return never
     // blocks a genuine reconnect the user attempts moments later. (Before
-    // ADR-0021 F3 this returned `true` here, so the UI toasted "reconnect
+    // ADR-0021 this returned `true` here, so the UI toasted "reconnect
     // started" for a no-op and burned the 5 s window on the way out.)
     if (
       this.state === "signaling-connecting" ||
@@ -2856,6 +2886,7 @@ export class TransportRtc {
   private fail(err: Error): void {
     if (this.state === "failed" || this.state === "closed") return
     this.setState("failed")
+    this.stopLiveness()
     this.cancelIceRestart()
     this.cancelRecoveryTimers()
     this.cancelP2pRetry()
@@ -2866,6 +2897,10 @@ export class TransportRtc {
     if (this.peerWaitTimer) {
       clearTimeout(this.peerWaitTimer)
       this.peerWaitTimer = null
+    }
+    if (this.relayQuotaTimer) {
+      clearTimeout(this.relayQuotaTimer)
+      this.relayQuotaTimer = null
     }
     this.relayOpen = false
     this.relayMuxSupported = false
@@ -2896,6 +2931,15 @@ export class TransportRtc {
     const resolvers = this.onDcFailResolvers
     this.onDcFailResolvers = []
     for (const r of resolvers) r(err)
+    if (this.terminalDc) {
+      const terminalDc = this.terminalDc
+      this.terminalDc = null
+      try {
+        terminalDc.close()
+      } catch {
+        /* ignored */
+      }
+    }
     if (this.dc) {
       const dc = this.dc
       this.dc = null

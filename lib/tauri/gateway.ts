@@ -139,7 +139,7 @@ export async function gatewayRevealKey(id: string): Promise<string | null> {
  * The snapshot carries API keys — they stay in Rust memory only.
  */
 /**
- * Mint a session-scoped route ticket (ADR-0090 Phase 2). Legacy optional routes
+ * Mint a session-scoped route ticket (ADR-0090). Legacy optional routes
  * use the rollout flag; an explicitly required task route always mints or fails.
  * A disabled legacy flag produces a typed error, never a
  * silent no-op. The returned secret appears ONCE; stamp it into the

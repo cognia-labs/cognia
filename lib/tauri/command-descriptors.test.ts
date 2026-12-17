@@ -2,15 +2,43 @@ import {
   COMPANION_CONTRACT_VERSION,
   getCommandDescriptor,
   getCommandManifest,
+  getExecutionCommandNames,
   isLocalOnlyCommand,
 } from "./command-descriptors"
 
 describe("companion command descriptors", () => {
+  it("isolates unrequested routing policies from edits to a manifest returned for inspection", () => {
+    const command = getCommandManifest().commands[0]
+    const original = command.target
+    try {
+      command.target = original === "client" ? "execution" : "client"
+      expect(getCommandDescriptor(command.name)?.target).toBe(original)
+    } finally {
+      command.target = original
+    }
+  })
+
+  it("keeps lookup results immutable and ordered prefix discovery identical to the manifest", () => {
+    const manifest = getCommandManifest()
+    for (const prefix of ["git_", "task_workspace_", "", "unknown!"]) {
+      expect(getExecutionCommandNames(prefix)).toEqual(
+        manifest.commands
+          .filter(({ name, target }) => name.startsWith(prefix) && target === "execution")
+          .map(({ name }) => name)
+      )
+    }
+    const command = manifest.commands[0]
+    const descriptor = getCommandDescriptor(command.name)
+    expect(descriptor).toEqual(command)
+    expect(Object.isFrozen(descriptor)).toBe(true)
+    expect(getCommandDescriptor(command.name)).toBe(descriptor)
+  })
+
   it("loads a unique, capability-complete manifest", () => {
     const manifest = getCommandManifest()
     const names = manifest.commands.map((command) => command.name)
 
-    expect(manifest.contractVersion).toBe(3)
+    expect(manifest.contractVersion).toBe(4)
     expect(COMPANION_CONTRACT_VERSION).toBe(manifest.contractVersion)
     expect(names.length).toBeGreaterThanOrEqual(900)
     expect(new Set(names).size).toBe(names.length)

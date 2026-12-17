@@ -5,7 +5,7 @@
  * its brain reads the catalog, the driver status and the declarations under
  * the same `environment_*` names it would send a paired Host. Locally there
  * is one Tauri command for all of them, `environment_local_call`, which
- * answers through the Host's own companion arms (`rpc/environment.rs`) — so
+ * answers through the Host's own companion RPC handlers (`rpc/environment.rs`) — so
  * the desktop and a server can never disagree about what a call means.
  *
  * The list is the Rust arm's `COMMANDS`; the co-located test reads that file

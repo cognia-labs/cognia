@@ -76,7 +76,7 @@ export class NativePinningUnavailableError extends Error {
 /**
  * A size-bounded request was refused before it left the device because stock
  * CapacitorHttp buffers and base64-encodes the entire response natively before
- * JS size limits can run (F16).
+ * JS size limits can run.
  */
 export class NativeResponseByteLimitUnavailableError extends Error {
   override name = "NativeResponseByteLimitUnavailableError"
@@ -138,7 +138,7 @@ export function nativeSpkiPinningAttested(
 
 /**
  * Whether the native HTTP transport attests streaming response byte-limit
- * enforcement before buffering/encoding the response payload (F16).
+ * enforcement before buffering/encoding the response payload.
  */
 export function nativeResponseByteLimitAttested(
   cap: CapacitorHttpPlugin | null = getCapacitorHttp()
@@ -382,8 +382,9 @@ async function desktopPinnedFetch(
     const name = k.toLowerCase()
     headerMap[name] = headerMap[name] === undefined ? v : headerMap[name] + ", " + v
   }
+  const BODYLESS_STATUSES = new Set([101, 103, 204, 205, 304])
   const rawBytes =
-    resp.status === 204 || resp.status === 304 || method === "HEAD"
+    BODYLESS_STATUSES.has(resp.status) || method === "HEAD"
       ? new Uint8Array(0)
       : decodeBase64Bytes(resp.bodyBase64)
   if (init.maxResponseBytes !== undefined && rawBytes.byteLength > init.maxResponseBytes)
@@ -423,23 +424,103 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
       return desktopPinnedFetch(url, init, init.serverFingerprint)
     }
     // Web / dev / public-CA tunnel path — strip non-standard options before
-    // delegating to platform fetch.
+    // delegating to platform fetch, while honoring timeoutMs and maxResponseBytes.
     const {
-      timeoutMs: _timeoutMs,
+      timeoutMs,
       serverFingerprint: _unused,
       binaryResponse: _binaryResponse,
-      maxResponseBytes: _maxResponseBytes,
+      maxResponseBytes,
       tunnelBaseUrl: _tunnelBaseUrl,
       desktopInvoke: _desktopInvoke,
       ...standard
     } = init
-    void _timeoutMs
     void _binaryResponse
-    void _maxResponseBytes
     void _unused
     void _tunnelBaseUrl
     void _desktopInvoke
-    return fetch(url, standard)
+    const method = (standard.method ?? "GET").toUpperCase()
+    let controller: AbortController | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let fetchSignal = standard.signal ?? undefined
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      controller = new AbortController()
+      timer = setTimeout(
+        () => controller!.abort(new DOMException("Request timed out", "TimeoutError")),
+        timeoutMs
+      )
+      if (standard.signal) {
+        if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+          fetchSignal = AbortSignal.any([standard.signal, controller.signal])
+        } else {
+          standard.signal.addEventListener(
+            "abort",
+            () => controller!.abort(standard.signal?.reason),
+            { once: true }
+          )
+          fetchSignal = controller.signal
+        }
+      } else {
+        fetchSignal = controller.signal
+      }
+    }
+    try {
+      const response = await fetch(url, {
+        ...standard,
+        ...(fetchSignal ? { signal: fetchSignal } : {}),
+      })
+      if (maxResponseBytes === undefined) return response
+      const contentLengthHeader = response.headers?.get?.("content-length")
+      if (contentLengthHeader) {
+        const declared = Number(contentLengthHeader)
+        if (Number.isFinite(declared) && declared > maxResponseBytes) {
+          void response.body?.cancel?.().catch(() => undefined)
+          throw new Error("Response exceeds byte limit")
+        }
+      }
+      if (!response.body || typeof response.body.getReader !== "function") {
+        const buf = new Uint8Array(await response.arrayBuffer())
+        if (buf.byteLength > maxResponseBytes) throw new Error("Response exceeds byte limit")
+        const bodyless =
+          new Set([101, 103, 204, 205, 304]).has(response.status) || method === "HEAD"
+        return new Response(bodyless ? null : buf, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        })
+      }
+      const reader = response.body.getReader()
+      const chunks: Uint8Array[] = []
+      let total = 0
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value) continue
+          total += value.byteLength
+          if (total > maxResponseBytes) {
+            await reader.cancel().catch(() => undefined)
+            throw new Error("Response exceeds byte limit")
+          }
+          chunks.push(value)
+        }
+      } finally {
+        reader.releaseLock()
+      }
+      const merged = new Uint8Array(total)
+      let offset = 0
+      for (const chunk of chunks) {
+        merged.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      const bodyless = new Set([101, 103, 204, 205, 304]).has(response.status) || method === "HEAD"
+      return new Response(bodyless ? null : merged, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      })
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }
 
   const method = (init.method ?? "GET").toUpperCase() as CapacitorHttpRequest["method"]

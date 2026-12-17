@@ -35,7 +35,7 @@ const W3C_TRACEPARENT_V00_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/
 
 /**
  * Validate a strict W3C Trace Context version-00 `traceparent` header value:
- * lowercase hex, version `00`, and non-zero trace-id and parent-id (F06).
+ * lowercase hex, version `00`, and non-zero trace-id and parent-id.
  */
 export function traceparentHeaderValue(value: string | undefined): string | undefined {
   if (typeof value !== "string") return undefined
@@ -60,7 +60,7 @@ function randomHexBytes(byteCount: number): string {
   return hex
 }
 
-/** Mint a sampled W3C Trace Context version-00 `traceparent` (F06). */
+/** Mint a sampled W3C Trace Context version-00 `traceparent`. */
 export function mintW3cTraceparent(): string {
   return `00-${randomHexBytes(16)}-${randomHexBytes(8)}-01`
 }
@@ -97,7 +97,7 @@ export function transportCommandTimeoutMs(
   // Native environment initialization allows 3600s plus5s child cleanup.
   // Wait for that result across every remote channel, including reply headroom.
   if (command === "project_environment_execute") return 3_620_000
-  // A task shell command may run an hour once started (ADR-0224 A8), and the
+  // A task shell command may run an hour once started (ADR-0224), and the
   // Host first prepares its runtime (an image pull, lifecycle hooks).
   if (command === "environment_task_shell_exec") return 3_900_000
   // Native media operations run bounded FFmpeg jobs. Include metadata probes

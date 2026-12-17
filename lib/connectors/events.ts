@@ -1,9 +1,9 @@
 /**
- * Swappable inbound-event seam for connector transports (ADR-0059 T-A5).
+ * Swappable inbound-event seam for connector transports (ADR-0059).
  *
  * Webhook transports subscribe to `connectors://webhook/<adapterId>`. On
  * desktop those events are Tauri events emitted by `AppHandleEmitter`
- * (src-tauri/src/connectors/axum_app.rs); on the headless brain the SAME
+ * (src-tauri/src/connectors/axum_app.rs); on the headless Node backend the SAME
  * topic strings arrive as `/ws/events` frames from `BusEventEmitter`, so
  * the headless connector runtime swaps this seam for a
  * `CompanionTransport.subscribe`-backed listener. One transport

@@ -9,9 +9,13 @@
  * corporate firewall) without deploying a hosted TURN server.
  */
 
+import { base64UrlToBytes, bytesToBase64Url } from "@cognia/companion-client"
+
 export const RELAY_MUX_MAX_STREAMS = 16
 export const RELAY_MUX_MAX_CHUNK_BYTES = 32 * 1024
 export const RELAY_MUX_INITIAL_WINDOW_BYTES = 256 * 1024
+/** Hard ceiling on queued outbound bytes per virtual channel when peer credit stalls. */
+export const RELAY_MUX_MAX_PENDING_BYTES = 1024 * 1024
 export const RELAY_MUX_RFB_FPS_CAP = 4
 export const RELAY_MUX_CREDIT_FLUSH_MS = 100
 
@@ -33,31 +37,6 @@ export function ensureRelayMuxFrameJsonB64(frame: RelayMuxFrame): RelayMuxFrame 
     ...(frame.text ? { text: true } : {}),
     b64: bytesToBase64Url(frame.raw),
   }
-}
-
-function bytesToBase64Url(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64url")
-  }
-  const CHUNK = 0x8000
-  const parts: string[] = []
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    parts.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)))
-  }
-  return btoa(parts.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-}
-
-function base64UrlToBytes(b64: string): Uint8Array {
-  if (typeof Buffer !== "undefined") {
-    return new Uint8Array(Buffer.from(b64, "base64url"))
-  }
-  const padded = b64.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64.length % 4)) % 4)
-  const binary = atob(padded)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) {
-    out[i] = binary.charCodeAt(i)
-  }
-  return out
 }
 
 const textEncoder = new TextEncoder()
@@ -150,6 +129,12 @@ export class RelayMuxVirtualChannel {
           ? new Uint8Array(data)
           : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
 
+    if (this._bufferedAmount + raw.byteLength > RELAY_MUX_MAX_PENDING_BYTES) {
+      throw new Error(
+        `RelayMuxVirtualChannel outbound buffer exceeded ${RELAY_MUX_MAX_PENDING_BYTES}-byte backpressure limit`
+      )
+    }
+
     if (raw.byteLength === 0) {
       this.pendingQueue.push({ isText, bytes: raw })
     } else {
@@ -178,9 +163,17 @@ export class RelayMuxVirtualChannel {
     this.emit("close", new Event("close"))
   }
 
+  private lastInboundSeq = -1
+
   /** @internal */
-  deliverInboundData(payload: string | Uint8Array, isText: boolean): void {
+  deliverInboundData(payload: string | Uint8Array, isText: boolean, seq?: number): void {
     if (this.readyState !== "open") return
+    if (seq !== undefined) {
+      if (!Number.isSafeInteger(seq) || seq < 0 || seq <= this.lastInboundSeq) {
+        return
+      }
+      this.lastInboundSeq = seq
+    }
     let bytes: Uint8Array
     if (payload instanceof Uint8Array) {
       bytes = payload
@@ -417,7 +410,7 @@ export class RelayMuxHub {
       case "data": {
         this.streams
           .get(frame.streamId)
-          ?.deliverInboundData(frame.raw ?? frame.b64 ?? "", frame.text === true)
+          ?.deliverInboundData(frame.raw ?? frame.b64 ?? "", frame.text === true, frame.seq)
         return
       }
       case "credit": {

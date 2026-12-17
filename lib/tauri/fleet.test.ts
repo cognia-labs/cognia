@@ -54,6 +54,7 @@ import {
   islandResize,
   islandSetHideOnFullscreen,
   islandSetMonitor,
+  islandSetReplyPending,
   islandSetTucked,
   isIslandWindowOpen,
   openIslandWindow,
@@ -121,6 +122,7 @@ describe("off Tauri (web)", () => {
     expect(await islandResize(400, 44)).toEqual({ topInset: 0, notchWidth: 0, fullscreen: false })
     expect(await islandDebugGeometry()).toBeNull()
     expect(await islandSetTucked(true)).toBe(false)
+    expect(await islandSetReplyPending(true)).toBe(false)
     expect(await fleetRevealTranscript("/x/t.jsonl")).toBe(false)
     expect(invokeMock).not.toHaveBeenCalled()
     expect(revealMock).not.toHaveBeenCalled()
@@ -374,6 +376,29 @@ describe("on Tauri", () => {
     expect(invokeMock).toHaveBeenCalledWith("island_set_tucked", { tucked: true })
     expect(await islandSetTucked(false)).toBe(true)
     expect(invokeMock).toHaveBeenCalledWith("island_set_tucked", { tucked: false })
+  })
+
+  it("sends only a pending flag and serializes rapid changes even after an IPC failure", async () => {
+    let finish!: () => void
+    const slowWrite = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    invokeMock
+      .mockReturnValueOnce(slowWrite)
+      .mockRejectedValueOnce(new Error("window closed"))
+      .mockResolvedValueOnce(undefined)
+    const first = islandSetReplyPending(true)
+    const cleared = islandSetReplyPending(false)
+    const next = islandSetReplyPending(true)
+    await Promise.resolve()
+    expect(invokeMock.mock.calls).toEqual([["island_set_reply_pending", { pending: true }]])
+    finish()
+    expect(await Promise.all([first, cleared, next])).toEqual([true, false, true])
+    expect(invokeMock.mock.calls).toEqual([
+      ["island_set_reply_pending", { pending: true }],
+      ["island_set_reply_pending", { pending: false }],
+      ["island_set_reply_pending", { pending: true }],
+    ])
   })
 
   it("lists monitors and persists the island display choice", async () => {

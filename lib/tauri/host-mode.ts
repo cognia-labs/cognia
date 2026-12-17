@@ -7,7 +7,7 @@ import { isAutostartEnabled, setAutostart } from "@/lib/tauri/autostart"
 import { getCloseBehavior, setCloseBehavior, type CloseBehavior } from "@/lib/tauri/close-behavior"
 
 /**
- * The desktop's always-on host mode (ADR-0224 A3).
+ * The desktop's always-on host mode (ADR-0224).
  *
  * In host mode this desktop is the machine the account's bots, connectors and
  * scheduled tasks run on while the user is away: it holds a system wake
@@ -87,7 +87,7 @@ export function subscribeHostMode(listener: () => void): () => void {
 /**
  * Read the status from Rust. Concurrent callers share one request, serialized
  * after any in-flight `setHostMode` write so an optimistic Rust flag is never
- * observed mid-toggle before OS autostart succeeds (P04). Outside the desktop
+ * observed mid-toggle before OS autostart succeeds. Outside the desktop
  * shell the mode does not exist and reads as off.
  */
 export function refreshHostMode(): Promise<HostModeStatus> {
@@ -115,7 +115,7 @@ export function refreshHostMode(): Promise<HostModeStatus> {
  * host does; turning it off leaves both as they are, since the user may still
  * want them.
  *
- * P04: Enabling is serialized and compensating — if OS login-item registration
+ * Enabling is serialized and compensating — if OS login-item registration
  * or close-behavior persistence fails, Host Mode is rolled back on Rust and
  * never published as enabled, keeping the switch truthful to actual OS state.
  */

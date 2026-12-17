@@ -1,3 +1,10 @@
+import {
+  CompanionApiError,
+  companionErrorCode,
+  createDeviceProof as createSharedDeviceProof,
+  problemRetryAfterMs,
+  signerFromCryptoKey,
+} from "@cognia/companion-client"
 import { pinnedFetch, type PinnedFetchInit } from "./pinned-fetch"
 import type { CompanionConfig } from "./companion-storage"
 import { generatePersistableSigningIdentity, type RoomDescriptor } from "@/lib/signaling/crypto"
@@ -79,7 +86,7 @@ export type MultiTenantAuthConfig = CompanionAuthConfig & {
 
 /**
  * Whether a config's deployment signs people in through an OIDC issuer: the
- * one multi-tenant predicate (ADR-0253 D10). A multi-tenant config without an
+ * one multi-tenant predicate (ADR-0253). A multi-tenant config without an
  * issuer has nothing to sign in with, so it is not one.
  */
 export function isMultiTenantAuthConfig(
@@ -192,9 +199,49 @@ export type AuthFetcher = (url: string, init: PinnedFetchInit) => Promise<Respon
 export type SocketTicketRequest =
   | { channel: "events" | "terminal" | "acp" | "worker" }
   | { channel: "browser"; sessionId: string }
-  /** One remote desktop viewer stream (ADR-0234 Phase 3). */
+  /** One remote desktop viewer stream (ADR-0234). */
   | { channel: "remote-desktop"; sessionId: string }
 const tokens = new Map<string, TokenState>()
+/** Single-flight deduplication for concurrent token refreshes per device. */
+const inFlightRefreshes = new Map<string, Promise<TokenState>>()
+/** Cached imported ECDSA P-256 CryptoKeys so every RPC avoids re-running SubtleCrypto.importKey. */
+const importedKeyCache = new Map<string, Promise<CryptoKey>>()
+const IMPORTED_KEY_CACHE_MAX = 32
+const DEFAULT_AUTH_TIMEOUT_MS = 15_000
+
+function jwkCacheKey(jwk: JsonWebKey): string | null {
+  if (typeof jwk.x !== "string" || typeof jwk.y !== "string" || typeof jwk.d !== "string") {
+    return null
+  }
+  return `${jwk.crv ?? "P-256"}:${jwk.x}:${jwk.y}:${jwk.d}`
+}
+
+function importSigningKeyCached(privateKeyJwk: JsonWebKey): Promise<CryptoKey> {
+  const cacheKey = jwkCacheKey(privateKeyJwk)
+  if (!cacheKey) {
+    return crypto.subtle.importKey(
+      "jwk",
+      privateKeyJwk,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign"]
+    )
+  }
+  const existing = importedKeyCache.get(cacheKey)
+  if (existing) return existing
+  const pending = crypto.subtle
+    .importKey("jwk", privateKeyJwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"])
+    .catch((err) => {
+      importedKeyCache.delete(cacheKey)
+      throw err
+    })
+  if (importedKeyCache.size >= IMPORTED_KEY_CACHE_MAX) {
+    const oldest = importedKeyCache.keys().next().value
+    if (oldest !== undefined) importedKeyCache.delete(oldest)
+  }
+  importedKeyCache.set(cacheKey, pending)
+  return pending
+}
 
 export async function generateDeviceIdentity(): Promise<DeviceIdentity> {
   const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
@@ -219,7 +266,7 @@ export async function generateDeviceIdentity(): Promise<DeviceIdentity> {
  * The paired-device platform label this client reports at registration —
  * the same vocabulary `lib/companion/event-bridge.ts` normalises on receipt
  * (`ios` | `android` | `web` | `desktop` | `unknown`). The desktop app says
- * `desktop` (ADR-0224 A4): a host listing the desktops that manage it used to
+ * `desktop` (ADR-0224): a host listing the desktops that manage it used to
  * show them as an unknown platform.
  */
 export function devicePlatformLabel(): "ios" | "android" | "web" | "desktop" | "unknown" {
@@ -234,6 +281,7 @@ export function devicePlatformLabel(): "ios" | "android" | "web" | "desktop" | "
 export async function registerCompanionDevice(
   input: {
     baseUrl: string
+    tunnelBaseUrl?: string
     mode: "owner-invitation" | "oidc"
     invitation?: string
     hostId: string
@@ -245,7 +293,14 @@ export async function registerCompanionDevice(
   },
   fetcher: AuthFetcher = pinnedFetch
 ): Promise<CompanionConfig> {
-  const authConfig = await fetchCompanionAuthConfig(input.baseUrl, input.serverFingerprint, fetcher)
+  const authConfig = await fetchCompanionAuthConfig(
+    input.baseUrl,
+    input.serverFingerprint,
+    fetcher,
+    {
+      tunnelBaseUrl: input.tunnelBaseUrl,
+    }
+  )
   validateRegistrationContext(input, authConfig)
   const identity = await generateDeviceIdentity()
   const signalingIdentity = await generatePersistableSigningIdentity()
@@ -253,7 +308,8 @@ export async function registerCompanionDevice(
     input.baseUrl,
     input.tenantId,
     input.serverFingerprint,
-    fetcher
+    fetcher,
+    { tunnelBaseUrl: input.tunnelBaseUrl }
   )
   const proof = await createDeviceProof(
     identity.privateKeyJwk,
@@ -285,6 +341,8 @@ export async function registerCompanionDevice(
         appVersion: APP_VERSION,
       }),
       serverFingerprint: input.serverFingerprint,
+      ...(input.tunnelBaseUrl ? { tunnelBaseUrl: input.tunnelBaseUrl } : {}),
+      timeoutMs: DEFAULT_AUTH_TIMEOUT_MS,
     })
   )
   const signaling = parseSignalingRegistration(registration, signalingIdentity.encodedPublicKey)
@@ -293,6 +351,7 @@ export async function registerCompanionDevice(
   }
   const config: CompanionConfig = {
     baseUrl: trimSlash(input.baseUrl),
+    ...(input.tunnelBaseUrl ? { tunnelBaseUrl: trimSlash(input.tunnelBaseUrl) } : {}),
     deviceId: identity.deviceId,
     devicePrivateKeyJwk: identity.privateKeyJwk,
     deviceKeyThumbprint: identity.thumbprint,
@@ -333,6 +392,7 @@ export function reportedHostName(value: unknown): string | undefined {
 export async function registerCompanionWorker(
   input: {
     baseUrl: string
+    tunnelBaseUrl?: string
     tenantId: string
     enrollment: string
     displayName: string
@@ -345,7 +405,8 @@ export async function registerCompanionWorker(
     input.baseUrl,
     input.tenantId,
     input.serverFingerprint,
-    fetcher
+    fetcher,
+    { tunnelBaseUrl: input.tunnelBaseUrl }
   )
   const path = "/api/auth/worker/register"
   const proof = await createDeviceProof(identity.privateKeyJwk, challenge.nonce, "POST", path)
@@ -364,6 +425,8 @@ export async function registerCompanionWorker(
         proof,
       }),
       serverFingerprint: input.serverFingerprint,
+      ...(input.tunnelBaseUrl ? { tunnelBaseUrl: input.tunnelBaseUrl } : {}),
+      timeoutMs: DEFAULT_AUTH_TIMEOUT_MS,
     })
   )
   if (
@@ -378,6 +441,7 @@ export async function registerCompanionWorker(
   }
   const config: CompanionConfig = {
     baseUrl: trimSlash(input.baseUrl),
+    ...(input.tunnelBaseUrl ? { tunnelBaseUrl: trimSlash(input.tunnelBaseUrl) } : {}),
     deviceId: identity.deviceId,
     devicePrivateKeyJwk: identity.privateKeyJwk,
     deviceKeyThumbprint: identity.thumbprint,
@@ -394,13 +458,15 @@ export async function fetchCompanionAuthConfig(
   baseUrl: string,
   serverFingerprint: string | undefined,
   fetcher: AuthFetcher = pinnedFetch,
-  options: { signal?: AbortSignal } = {}
+  options: { signal?: AbortSignal; tunnelBaseUrl?: string; timeoutMs?: number } = {}
 ): Promise<CompanionAuthConfig> {
   const body = await expectJson(
     fetcher(`${trimSlash(baseUrl)}/api/auth/config`, {
       method: "GET",
       headers: { Accept: "application/json" },
       serverFingerprint,
+      ...(options.tunnelBaseUrl ? { tunnelBaseUrl: options.tunnelBaseUrl } : {}),
+      timeoutMs: options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS,
       ...(options.signal ? { signal: options.signal } : {}),
     })
   )
@@ -523,7 +589,8 @@ export async function companionAuthorizationHeaders(
   config: CompanionConfig,
   method: string,
   path: string,
-  fetcher: AuthFetcher = pinnedFetch
+  fetcher: AuthFetcher = pinnedFetch,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {}
 ): Promise<Record<string, string>> {
   if (!config.devicePrivateKeyJwk) {
     if (config.serviceToken) return { Authorization: `Bearer ${config.serviceToken}` }
@@ -531,7 +598,7 @@ export async function companionAuthorizationHeaders(
   }
   let token = tokens.get(config.deviceId)
   if (!token || token.expiresAt - Date.now() < 30_000) {
-    token = await refreshAccessToken(config, fetcher)
+    token = await refreshAccessTokenSingleFlight(config, fetcher, options)
   }
   return {
     Authorization: `Bearer ${token.accessToken}`,
@@ -542,7 +609,8 @@ export async function companionAuthorizationHeaders(
 export async function issueSocketTicket(
   config: CompanionConfig,
   request: SocketTicketRequest | "events" | "terminal" | "acp" | "worker",
-  fetcher: AuthFetcher = pinnedFetch
+  fetcher: AuthFetcher = pinnedFetch,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {}
 ): Promise<{ ticket: string; expiresAt: number }> {
   const payload: SocketTicketRequest = typeof request === "string" ? { channel: request } : request
   if (payload.channel === "browser" && payload.sessionId.trim() === "") {
@@ -552,13 +620,16 @@ export async function issueSocketTicket(
     throw new Error("remote desktop socket tickets require a sessionId")
   }
   const path = "/api/auth/socket-ticket"
-  const headers = await companionAuthorizationHeaders(config, "POST", path, fetcher)
+  const headers = await companionAuthorizationHeaders(config, "POST", path, fetcher, options)
   const body = await expectJson(
     fetcher(`${trimSlash(config.baseUrl)}${path}`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       serverFingerprint: config.serverFingerprint,
+      ...(config.tunnelBaseUrl ? { tunnelBaseUrl: config.tunnelBaseUrl } : {}),
+      timeoutMs: options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS,
+      ...(options.signal ? { signal: options.signal } : {}),
     })
   )
   const ticket = body.ticket
@@ -571,15 +642,60 @@ export async function issueSocketTicket(
 
 export function clearCompanionAccessTokens(): void {
   tokens.clear()
+  inFlightRefreshes.clear()
 }
 
 export function invalidateCompanionAccessToken(deviceId: string): void {
   tokens.delete(deviceId)
+  inFlightRefreshes.delete(deviceId)
+}
+
+function refreshAccessTokenSingleFlight(
+  config: CompanionConfig,
+  fetcher: AuthFetcher,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+): Promise<TokenState> {
+  const existing = inFlightRefreshes.get(config.deviceId)
+  if (existing) {
+    if (!options.signal) return existing
+    if (options.signal.aborted) {
+      return Promise.reject(
+        options.signal.reason ?? new DOMException("Request aborted", "AbortError")
+      )
+    }
+    return new Promise<TokenState>((resolve, reject) => {
+      const onAbort = () =>
+        reject(options.signal?.reason ?? new DOMException("Request aborted", "AbortError"))
+      options.signal!.addEventListener("abort", onAbort, { once: true })
+      existing.then(
+        (value) => {
+          options.signal?.removeEventListener("abort", onAbort)
+          resolve(value)
+        },
+        (error) => {
+          options.signal?.removeEventListener("abort", onAbort)
+          reject(error)
+        }
+      )
+    })
+  }
+  // Do not pass a single caller's AbortSignal into the shared refresh fetch
+  // so cancelling one waiter does not abort the refresh for sibling callers.
+  const shared = refreshAccessToken(config, fetcher, { timeoutMs: options.timeoutMs }).finally(
+    () => {
+      if (inFlightRefreshes.get(config.deviceId) === shared) {
+        inFlightRefreshes.delete(config.deviceId)
+      }
+    }
+  )
+  inFlightRefreshes.set(config.deviceId, shared)
+  return refreshAccessTokenSingleFlight(config, fetcher, options)
 }
 
 async function refreshAccessToken(
   config: CompanionConfig,
-  fetcher: AuthFetcher
+  fetcher: AuthFetcher,
+  options: { timeoutMs?: number } = {}
 ): Promise<TokenState> {
   if (!config.devicePrivateKeyJwk) throw new Error("device private key is unavailable")
   const tenantId = config.tenantId ?? config.accountId ?? "local_acct_a"
@@ -587,7 +703,11 @@ async function refreshAccessToken(
     config.baseUrl,
     tenantId,
     config.serverFingerprint,
-    fetcher
+    fetcher,
+    {
+      tunnelBaseUrl: config.tunnelBaseUrl,
+      timeoutMs: options.timeoutMs,
+    }
   )
   const proof = await createDeviceProof(
     config.devicePrivateKeyJwk,
@@ -607,6 +727,8 @@ async function refreshAccessToken(
         proof,
       }),
       serverFingerprint: config.serverFingerprint,
+      ...(config.tunnelBaseUrl ? { tunnelBaseUrl: config.tunnelBaseUrl } : {}),
+      timeoutMs: options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS,
     })
   )
   if (typeof body.accessToken !== "string" || typeof body.expiresIn !== "number") {
@@ -619,7 +741,7 @@ async function refreshAccessToken(
   // reads this verdict before every dispatch.
   recordHostContract(config.deviceId, body)
   // The Host also says here whether its own server refused its brain: the two
-  // come from different builds and the Host needs updating (ADR-0224 A10).
+  // come from different builds and the Host needs updating (ADR-0224).
   recordHostBrain(config.deviceId, body.brainRefusal)
   // And which request headers its CORS preflight allows, so a cross-origin
   // call carries `traceparent` only to a Host that will not refuse it.
@@ -637,7 +759,8 @@ async function requestChallenge(
   baseUrl: string,
   tenantId: string,
   serverFingerprint: string | undefined,
-  fetcher: AuthFetcher
+  fetcher: AuthFetcher,
+  options: { tunnelBaseUrl?: string; timeoutMs?: number } = {}
 ): Promise<Challenge> {
   const body = await expectJson(
     fetcher(`${trimSlash(baseUrl)}/api/auth/device/challenge`, {
@@ -645,6 +768,8 @@ async function requestChallenge(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tenantId }),
       serverFingerprint,
+      ...(options.tunnelBaseUrl ? { tunnelBaseUrl: options.tunnelBaseUrl } : {}),
+      timeoutMs: options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS,
     })
   )
   if (
@@ -663,58 +788,16 @@ async function createDeviceProof(
   method: string,
   path: string
 ): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "jwk",
-    privateKeyJwk,
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"]
-  )
-  const now = Math.floor(Date.now() / 1_000)
-  const header = base64UrlJson({ alg: "ES256", typ: "dpop+jwt" })
-  const payload = base64UrlJson({
+  const key = await importSigningKeyCached(privateKeyJwk)
+  return createSharedDeviceProof({
+    signer: signerFromCryptoKey("", key),
     nonce,
-    htm: method.toUpperCase(),
-    htu: path,
-    iat: now,
-    exp: now + 60,
-    jti: crypto.randomUUID(),
+    method,
+    path,
   })
-  const input = `${header}.${payload}`
-  const signature = await crypto.subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
-    key,
-    new TextEncoder().encode(input)
-  )
-  return `${input}.${base64UrlBytes(new Uint8Array(signature))}`
 }
 
-/**
- * A companion API refusal, carrying the machine-readable `code` alongside the
- * human message.
- *
- * The message alone is not enough to act on: two 403s with the same shape can
- * need opposite remedies (a missing capability wants a grant, a host-wide
- * switch wants the switch), and callers were left string-matching English
- * server copy to tell them apart. `message` is unchanged, so nothing that
- * already reads it moves.
- */
-export class CompanionApiError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-    readonly status: number,
-    readonly retryable: boolean = status === 408 || status === 429 || status >= 500
-  ) {
-    super(message)
-    this.name = "CompanionApiError"
-  }
-}
-
-/** The refusal code from a caught companion API error, when it has one. */
-export function companionErrorCode(error: unknown): string | null {
-  return error instanceof CompanionApiError ? error.code : null
-}
+export { CompanionApiError, companionErrorCode }
 
 async function expectJson(responsePromise: Promise<Response>): Promise<Record<string, unknown>> {
   const response = await responsePromise
@@ -725,11 +808,15 @@ async function expectJson(responsePromise: Promise<Response>): Promise<Record<st
     // but a ticket rate limit or timeout still needs the constructor's fallback.
     const candidate =
       body?.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : body
+    const retryAfterMs = problem ? problemRetryAfterMs(problem) : null
+    const explicitRetryable =
+      typeof candidate?.retryable === "boolean" ? candidate.retryable : undefined
     throw new CompanionApiError(
       problem && problem.detail.length > 0 ? problem.detail : `HTTP ${response.status}`,
       problem?.code ?? "",
       response.status,
-      typeof candidate?.retryable === "boolean" ? candidate.retryable : undefined
+      retryAfterMs,
+      explicitRetryable
     )
   }
   return body ?? {}
@@ -739,16 +826,6 @@ function spkiToPem(spki: ArrayBuffer): string {
   const base64 = btoa(String.fromCharCode(...new Uint8Array(spki)))
   const lines = base64.match(/.{1,64}/g)?.join("\n") ?? base64
   return `-----BEGIN PUBLIC KEY-----\n${lines}\n-----END PUBLIC KEY-----\n`
-}
-
-function base64UrlJson(value: unknown): string {
-  return base64UrlBytes(new TextEncoder().encode(JSON.stringify(value)))
-}
-
-function base64UrlBytes(bytes: Uint8Array): string {
-  let binary = ""
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
 }
 
 function bytesToHex(bytes: Uint8Array): string {

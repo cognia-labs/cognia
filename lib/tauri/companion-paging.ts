@@ -1,5 +1,5 @@
 /**
- * The page envelope and the long-running operation document (ADR-0175 B3).
+ * The page envelope and the long-running operation document (ADR-0175).
  *
  * A paging command takes `pageSize` and `pageToken` and answers
  * `{items, nextPageToken}`. The token is opaque: it is whatever the Host

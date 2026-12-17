@@ -77,24 +77,29 @@ export function createTauriEventStore<T, P = T>(
   const attach = () => {
     const gen = generation
     void (async () => {
-      // Dynamic import keeps the Tauri event module out of web bundles.
-      const { listen } = await import("@tauri-apps/api/event")
-      if (gen !== generation) return
-      const un = await listen<P>(event, (e) => {
+      try {
+        // Dynamic import keeps the Tauri event module out of web bundles.
+        const { listen } = await import("@tauri-apps/api/event")
         if (gen !== generation) return
-        setSnapshot(applyEvent(snapshot, e.payload))
-      })
-      if (gen !== generation) {
-        // Last subscriber left while listen() was in flight.
-        safeUnlisten(un)
-        return
-      }
-      unlisten = un
+        const un = await listen<P>(event, (e) => {
+          if (gen !== generation) return
+          setSnapshot(applyEvent(snapshot, e.payload))
+        })
+        if (gen !== generation) {
+          // Last subscriber left while listen() was in flight.
+          safeUnlisten(un)
+          return
+        }
+        unlisten = un
 
-      if (options.backfill) {
-        const fetched = await options.backfill()
-        if (gen !== generation) return
-        setSnapshot(applyBackfill(snapshot, fetched))
+        if (options.backfill) {
+          const fetched = await options.backfill()
+          if (gen !== generation) return
+          setSnapshot(applyBackfill(snapshot, fetched))
+        }
+      } catch {
+        // Keep the store alive instead of emitting an unhandled rejection when
+        // Tauri event registration or initial backfill fails transiently.
       }
     })()
   }

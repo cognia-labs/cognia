@@ -10,7 +10,7 @@
  * which host they need rather than letting them fail as a transport error.
  *
  * The whole surface is swappable via `setConnectorCommandInvoker` so the
- * headless brain (ADR-0059 T-A5) can route the SAME wrappers over its
+ * headless Node backend (ADR-0059) can route the SAME wrappers over its
  * in-process `_rpc` arms — one implementation of every command wrapper,
  * three hosts.
  */

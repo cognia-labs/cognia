@@ -36,7 +36,28 @@ export interface CommandManifest {
   commands: CommandDescriptor[]
 }
 
-const manifest = manifestJson as CommandManifest
+// scripts/build/dev-catalog-loader.mjs interns identical policies in browser
+// development. The ordered rows retain every command, including future arms.
+interface IndexedManifest {
+  header: Omit<CommandManifest, "commands">
+  rows: [name: string, resource: string, verb: string, policy: number, arm?: string][]
+  policies: string[]
+}
+
+const source = manifestJson as CommandManifest | IndexedManifest
+const rows = "rows" in source ? source.rows : source.commands
+const indices = new Map<string, number>()
+for (const [index, row] of rows.entries()) {
+  const name = Array.isArray(row) ? row[0] : row.name
+  if (indices.has(name)) throw new Error(`Duplicate companion command descriptor: ${name}`)
+  indices.set(name, index)
+}
+
+function readCommand(index: number): CommandDescriptor {
+  if ("commands" in source) return source.commands[index]
+  const [name, resource, verb, policy, arm = name] = source.rows[index]
+  return { name, resource, verb, arm, ...JSON.parse(source.policies[policy]) }
+}
 
 /**
  * The command contract this client was built against (ADR-0175). A Host
@@ -45,23 +66,38 @@ const manifest = manifestJson as CommandManifest
  * time, because a mismatch means the names, the shapes, or the error document
  * have changed under it.
  */
-export const COMPANION_CONTRACT_VERSION: number = manifest.contractVersion
+export const COMPANION_CONTRACT_VERSION: number =
+  "header" in source ? source.header.contractVersion : source.contractVersion
 
-const descriptors = new Map<string, CommandDescriptor>()
-
-for (const descriptor of manifest.commands) {
-  if (descriptors.has(descriptor.name)) {
-    throw new Error(`Duplicate companion command descriptor: ${descriptor.name}`)
-  }
-  descriptors.set(descriptor.name, Object.freeze({ ...descriptor }))
-}
+const descriptors: CommandDescriptor[] = []
+let manifest: CommandManifest | undefined
 
 export function getCommandDescriptor(name: string): CommandDescriptor | undefined {
-  return descriptors.get(name)
+  const index = indices.get(name)
+  if (index === undefined) return undefined
+  return (descriptors[index] ??= Object.freeze({ ...readCommand(index) }))
+}
+
+/** Host feature discovery only needs the commands for the requested prefix. */
+export function getExecutionCommandNames(prefix: string): string[] {
+  const names: string[] = []
+  for (const name of indices.keys()) {
+    if (name.startsWith(prefix) && getCommandDescriptor(name)?.target === "execution")
+      names.push(name)
+  }
+  return names
 }
 
 export function getCommandManifest(): Readonly<CommandManifest> {
-  return manifest
+  // Never expose the backing rows to callers. An edit to an inspection copy
+  // must not change an as-yet unrequested command's routing or approvals.
+  return (manifest ??= {
+    ...("header" in source ? source.header : source),
+    commands: rows.map((_, i) => {
+      const command = readCommand(i)
+      return { ...command, transports: [...command.transports] }
+    }),
+  })
 }
 
 /**
@@ -101,9 +137,9 @@ export function getCommandManifest(): Readonly<CommandManifest> {
  * `target: "client"` and never reach the remote branch.
  */
 export function isClientDataPlaneCommand(name: string): boolean {
-  return descriptors.get(name)?.capability.startsWith("client.") === true
+  return getCommandDescriptor(name)?.capability.startsWith("client.") === true
 }
 
 export function isLocalOnlyCommand(name: string): boolean {
-  return descriptors.get(name)?.target === "client"
+  return getCommandDescriptor(name)?.target === "client"
 }

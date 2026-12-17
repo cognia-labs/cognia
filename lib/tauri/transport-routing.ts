@@ -275,7 +275,7 @@ export class RoutingTransport implements Transport {
       return target.call<T>(name, args, options)
     }
     // CompanionTransport measures `transport.remote.call` internally so direct
-    // Browser/Mobile/Headless callers are covered without double-wrapping here (F04).
+    // Browser/Mobile/Headless callers are covered without double-wrapping here.
     if (target instanceof CompanionTransport) {
       return target.call<T>(name, args, options)
     }

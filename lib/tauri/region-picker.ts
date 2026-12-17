@@ -94,7 +94,7 @@ export function asRegionPickError(error: unknown): RegionPickError | null {
   return typeof code === "string" && ERROR_CODES.has(code) ? (error as RegionPickError) : null
 }
 
-/** The two Settings switches (plan §6 回滚). */
+/** The two Settings rollback switches for the region picker. */
 export interface RegionPickerSwitches {
   /** The picker itself: screenshots, window snapping, free rectangles. */
   enabled: boolean
