@@ -81,7 +81,7 @@ export function notificationActionFailureMessageKey(
 
 /**
  * Dispatch a registered command. Unknown or throwing commands log and return
- * `{ ok: false, error }` so UI surfaces do not mark failed actions read (F20).
+ * `{ ok: false, error }` so UI surfaces do not mark failed actions read.
  */
 export async function dispatchNotificationCommand(
   ctx: NotificationActionContext

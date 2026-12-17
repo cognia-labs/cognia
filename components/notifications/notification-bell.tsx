@@ -5,7 +5,7 @@
 // approvals, critical), a plain dot for ambient activity — opening the
 // notification center. Styled to sit in the desktop status bar footer.
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { AnimatedActionIcon } from "@/components/shared/animated-action-icon"
 import { BellIcon as AnimatedBellIcon } from "@/components/ui/bell"
@@ -13,13 +13,25 @@ import { cn } from "@/lib/utils"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useNotifications } from "@/hooks/notifications/use-notifications"
 import { onNotificationCenterRequest } from "@/lib/notifications/center-request"
+import {
+  resolvePreferences,
+  resolveSoundMode,
+  toggleQuickMuteSound,
+} from "@/lib/notifications/preferences"
 import { useSettingsStore } from "@/stores/settings"
 import { NotificationCenter } from "./notification-center"
 
 export function NotificationBell({ className }: { className?: string }) {
   const t = useTranslations("notificationCenter")
   const { directedUnread, ambientUnseen } = useNotifications()
-  const badgeEnabled = useSettingsStore((s) => s.settings?.notificationPreferences?.badge !== false)
+  const notificationPrefs = useSettingsStore((s) => s.settings?.notificationPreferences)
+  const saveSettings = useSettingsStore((s) => s.save)
+  const resolvedPrefs = useMemo(() => resolvePreferences(notificationPrefs), [notificationPrefs])
+  const badgeEnabled = resolvedPrefs.badge !== false
+  const soundMuted = resolveSoundMode(resolvedPrefs) === "off"
+  const handleToggleSoundMute = useCallback(() => {
+    void saveSettings({ notificationPreferences: toggleQuickMuteSound(resolvedPrefs) })
+  }, [resolvedPrefs, saveSettings])
   const [open, setOpen] = useState(false)
 
   // Other surfaces (the tray panel's agenda line) route "show my
@@ -67,7 +79,11 @@ export function NotificationBell({ className }: { className?: string }) {
         collisionPadding={8}
         className="w-auto max-w-[calc(100vw-0.5rem)] overflow-hidden p-0"
       >
-        <NotificationCenter onNavigate={() => setOpen(false)} />
+        <NotificationCenter
+          onNavigate={() => setOpen(false)}
+          soundMuted={soundMuted}
+          onToggleSoundMute={handleToggleSoundMute}
+        />
       </PopoverContent>
     </Popover>
   )

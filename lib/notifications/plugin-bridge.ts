@@ -1,10 +1,10 @@
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 // Plugin → Notification Center bridge (ADR-0042). Wires the previously-dangling
 // `setToastDispatcher` so plugin notifications become first-class, persistent
 // center entries (with history) instead of ephemeral in-memory toasts. The
 // plugin action closure is registered as a serializable command so it survives
 // persistence and still fires from the center row / toast button.
 
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { toast } from "sonner"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {

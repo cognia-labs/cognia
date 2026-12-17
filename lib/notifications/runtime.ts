@@ -11,13 +11,17 @@ import {
 } from "@/lib/execution/personal-sink"
 import { createElement } from "react"
 import { toast } from "sonner"
-import { isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
-import type { NotificationInput, NotificationRecord } from "@/types/notifications"
+import type {
+  NotificationInput,
+  NotificationPreferences,
+  NotificationRecord,
+} from "@/types/notifications"
 import { captureNotificationStore, type ScopedNotificationStore } from "@/lib/db/notifications"
 import { notify as notifyCore, type NotifyDeps, type NotifyHostOptions } from "./notify"
 import { createImDeliver } from "./im-deliver"
 import { resolvePersonalNoticeI18n } from "@/lib/execution/personal-notice-i18n"
 import { resolvePreferences } from "./preferences"
+import { playNotificationChime } from "./sound"
 import {
   dispatchNotificationCommand,
   notificationActionFailureMessageKey,
@@ -236,34 +240,6 @@ export async function publishRemoteNotification(record: NotificationRecord): Pro
  */
 const FUNCTIONAL_TOAST_DURATION_MS = 8_000
 
-function playNotificationChime(): void {
-  if (typeof window === "undefined") return
-  if (isLiveVoiceFocusActive()) return
-  const prefs = resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences)
-  if (!prefs.sound) return
-  try {
-    const AudioCtx =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return
-    const ctx = new AudioCtx()
-    const osc = ctx.createOscillator()
-    const gain = ctx.createGain()
-    osc.type = "sine"
-    osc.frequency.value = 880
-    gain.gain.value = 0.04
-    osc.connect(gain)
-    gain.connect(ctx.destination)
-    osc.start()
-    osc.stop(ctx.currentTime + 0.08)
-    setTimeout(() => {
-      void ctx.close?.()
-    }, 150)
-  } catch {
-    /* WebAudio blocked or unavailable — non-fatal */
-  }
-}
-
 /**
  * Run a toast's action and say when it took no effect, the way the center
  * does: a click that met an approval already decided elsewhere, or one past
@@ -279,9 +255,19 @@ async function dispatchToastAction(ctx: NotificationActionContext): Promise<void
   else toast.info(t(key))
 }
 
+/** Read the resolved notification preferences from the live settings store. */
+export function getNotificationPreferences(): NotificationPreferences {
+  return resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences)
+}
+
+/** Read the user's configured notification timezone for quiet-hours evaluation. */
+export function getNotificationTimeZone(): string {
+  return resolveUserTimeZone(useSettingsStore.getState().settings?.profile)
+}
+
 /** Map a record to a sonner toast, wiring its first action button. */
 function showToast(rec: NotificationRecord): void {
-  playNotificationChime()
+  playNotificationChime(rec, getNotificationPreferences())
   // Functional toasts claim their producers through the registry; everything
   // else keeps the plain title + description treatment below.
   if (resolveFunctionalToastFactory(rec)) {
@@ -332,7 +318,7 @@ function showToast(rec: NotificationRecord): void {
 
 function buildDeps(store: ScopedNotificationStore): NotifyDeps {
   const platform = detectPlatform()
-  // The headless brain has no webview: no toast to draw, no OS notification
+  // The headless Node backend has no webview: no toast to draw, no OS notification
   // permission (checkHostNotificationPermission → false), and its "push" is
   // the events-plane broadcast that connected companions ingest.
   const headless = platform === "headless"

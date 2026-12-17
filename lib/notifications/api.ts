@@ -468,7 +468,7 @@ export async function getNotificationDeliveryDetail(
  * explicit `forceUnknown: true`, `delivery-unknown`) for another send pass.
  * When the intent rides the governed connector queue (`outboundJobId`), also
  * resets the dead-lettered/failed `outboundQueue` row and wakes the runner so
- * the retry actually executes on the wire (F11).
+ * the retry actually executes on the wire.
  */
 export async function retryNotificationDelivery(
   intentId: string,
@@ -518,7 +518,7 @@ export async function retryNotificationDelivery(
 /**
  * Operator cancel — a `prepared`/`queued`/`sending` intent that hasn't yet
  * committed to a platform is cancelled, its armed timers are disarmed, and
- * any unsent `pending`/`failed` connector queue job is deleted (F04). Late
+ * any unsent `pending`/`failed` connector queue job is deleted. Late
  * platform receipts still land as append-only attempts (evidence is never lost).
  */
 export async function cancelNotificationDelivery(

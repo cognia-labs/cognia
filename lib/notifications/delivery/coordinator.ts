@@ -392,7 +392,7 @@ async function commitEventDelivery(input: {
       async () => {
         // 1. CAS-check and advance the projection cursor FIRST: if a newer
         //    worker stole the lease or generation bumped, abort the entire
-        //    transaction so zero intents, jobs, or timers leak (F02).
+        //    transaction so zero intents, jobs, or timers leak.
         const ok = await commitProjectionCursorInsideTransaction(db, work.subjectKey, {
           generation: work.generation,
           leaseOwner,

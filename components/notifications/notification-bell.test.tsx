@@ -10,17 +10,42 @@ const counts = { directedUnread: 0, ambientUnseen: 0 }
 jest.mock("@/hooks/notifications/use-notifications", () => ({ useNotifications: () => counts }))
 
 let mockBadgeEnabled = true
+let mockSoundPrefs: Record<string, unknown> = {}
+const saveSettings = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (sel: (s: unknown) => unknown) =>
-    sel({ settings: { notificationPreferences: { badge: mockBadgeEnabled } } }),
+    sel({
+      settings: {
+        notificationPreferences: { badge: mockBadgeEnabled, ...mockSoundPrefs },
+      },
+      save: (...args: unknown[]) => saveSettings(...args),
+    }),
 }))
 
 // Stub the heavy center so the bell test stays focused on the badge/trigger.
 jest.mock("./notification-center", () => ({
-  NotificationCenter: ({ onNavigate }: { onNavigate?: () => void }) => (
-    <button type="button" data-testid="center-stub" onClick={onNavigate}>
-      Center
-    </button>
+  NotificationCenter: ({
+    onNavigate,
+    soundMuted,
+    onToggleSoundMute,
+  }: {
+    onNavigate?: () => void
+    soundMuted?: boolean
+    onToggleSoundMute?: () => void
+  }) => (
+    <div>
+      <button type="button" data-testid="center-stub" onClick={onNavigate}>
+        Center
+      </button>
+      <button
+        type="button"
+        data-testid="center-mute-stub"
+        aria-pressed={soundMuted}
+        onClick={onToggleSoundMute}
+      >
+        Mute
+      </button>
+    </div>
   ),
 }))
 
@@ -32,6 +57,8 @@ beforeEach(() => {
   counts.directedUnread = 0
   counts.ambientUnseen = 0
   mockBadgeEnabled = true
+  mockSoundPrefs = {}
+  saveSettings.mockClear()
 })
 
 it("shows no badge when there is nothing unread", () => {
@@ -78,7 +105,11 @@ it("constrains the popover content to the viewport", async () => {
   render(<NotificationBell />)
   await userEvent.click(screen.getByTestId("status-notifications"))
   const content = await screen.findByTestId("center-stub")
-  expect(content.parentElement).toHaveClass("max-w-[calc(100vw-0.5rem)]", "overflow-hidden", "p-0")
+  expect(content.parentElement?.parentElement).toHaveClass(
+    "max-w-[calc(100vw-0.5rem)]",
+    "overflow-hidden",
+    "p-0"
+  )
 })
 
 it("closes the popover after the center navigates", async () => {
@@ -120,4 +151,33 @@ it("hides both numeric and ambient dot badges when notificationPreferences.badge
   render(<NotificationBell />)
   expect(screen.queryByTestId("notification-badge-count")).not.toBeInTheDocument()
   expect(screen.queryByTestId("notification-badge-dot")).not.toBeInTheDocument()
+})
+
+it("wires quick-mute toggle to notificationPreferences and restores previous mode", async () => {
+  mockSoundPrefs = { sound: true, soundMode: "all" }
+  const { rerender } = render(<NotificationBell />)
+  await userEvent.click(screen.getByTestId("status-notifications"))
+
+  const muteBtn = await screen.findByTestId("center-mute-stub")
+  expect(muteBtn).toHaveAttribute("aria-pressed", "false")
+  await userEvent.click(muteBtn)
+  expect(saveSettings).toHaveBeenLastCalledWith({
+    notificationPreferences: expect.objectContaining({
+      sound: false,
+      soundMode: "off",
+      lastSoundMode: "all",
+    }),
+  })
+
+  mockSoundPrefs = { sound: false, soundMode: "off", lastSoundMode: "all" }
+  rerender(<NotificationBell />)
+  const unmuteBtn = await screen.findByTestId("center-mute-stub")
+  expect(unmuteBtn).toHaveAttribute("aria-pressed", "true")
+  await userEvent.click(unmuteBtn)
+  expect(saveSettings).toHaveBeenLastCalledWith({
+    notificationPreferences: expect.objectContaining({
+      sound: true,
+      soundMode: "all",
+    }),
+  })
 })

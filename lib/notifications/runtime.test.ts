@@ -92,6 +92,7 @@ import { toast } from "sonner"
 import * as tauriMod from "@/lib/tauri/notification"
 import * as localNotifications from "@/lib/capacitor/local-notifications"
 import { notify, refreshOsPermission } from "./runtime"
+import { __resetNotificationSoundForTesting } from "./sound"
 import { useNotificationStore } from "@/stores/notifications/notification-store"
 
 const toastFns = toast as unknown as Record<"info" | "success" | "warning" | "error", jest.Mock>
@@ -156,7 +157,7 @@ it("maps level to the matching sonner method", async () => {
 
 it("fires the OS notification when permission is granted", async () => {
   await notify(
-    { source: "system", level: "warning", title: "T", body: "B" },
+    { source: "system", level: "warning", title: "T", body: "B", directed: true },
     { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
   )
   expect(tauri.notify).toHaveBeenCalledWith({ title: "T", body: "B" })
@@ -598,4 +599,85 @@ it(" omits 'os' from deliveredVia when tauri.notify rejects (N06)", async () => 
     { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
   )
   expect(rows.get(id)?.deliveredVia).toEqual(["center", "toast"])
+})
+
+it("silences ambient warnings under default directed soundMode and sounds on directed/all", async () => {
+  const host = {
+    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+  }
+  mockStoredPrefs = { globalDefaultChannels: ["center", "os"], soundMode: "directed" }
+
+  await notify({ source: "system", level: "warning", title: "Ambient warn" }, host)
+  expect(tauri.notify).toHaveBeenLastCalledWith({
+    title: "Ambient warn",
+    body: undefined,
+    sound: "",
+  })
+
+  await notify({ source: "session", level: "warning", title: "Approval", directed: true }, host)
+  expect(tauri.notify).toHaveBeenLastCalledWith({
+    title: "Approval",
+    body: undefined,
+  })
+
+  mockStoredPrefs = { globalDefaultChannels: ["center", "os"], soundMode: "all" }
+  await notify({ source: "system", level: "warning", title: "All warn" }, host)
+  expect(tauri.notify).toHaveBeenLastCalledWith({
+    title: "All warn",
+    body: undefined,
+  })
+})
+
+it("plays the in-app toast chime only when soundMode permits (directed vs ambient vs off)", async () => {
+  __resetNotificationSoundForTesting()
+  let oscCount = 0
+  class FakeAudioContext {
+    state = "running"
+    currentTime = 1
+    destination = {}
+    createOscillator() {
+      oscCount++
+      return {
+        type: "sine",
+        frequency: { value: 0, setValueAtTime: () => {} },
+        connect: () => ({}),
+        disconnect: () => {},
+        onended: null,
+        start: () => {},
+        stop: () => {},
+      }
+    }
+    createGain() {
+      return {
+        gain: { value: 0, setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+        connect: () => ({}),
+        disconnect: () => {},
+      }
+    }
+  }
+  Object.defineProperty(window, "AudioContext", {
+    configurable: true,
+    writable: true,
+    value: FakeAudioContext,
+  })
+
+  const host = {
+    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+  }
+  mockStoredPrefs = { globalDefaultChannels: ["center", "toast"], soundMode: "directed" }
+
+  // Ambient info toast stays silent under default directed mode
+  await notify({ source: "session", level: "info", title: "Ambient info" }, host)
+  expect(oscCount).toBe(0)
+
+  // Directed approval toast chimes
+  await notify({ source: "session", level: "warning", title: "Approval", directed: true }, host)
+  expect(oscCount).toBeGreaterThan(0)
+
+  // Sound mode "off" silences even critical toasts
+  __resetNotificationSoundForTesting()
+  oscCount = 0
+  mockStoredPrefs = { globalDefaultChannels: ["center", "toast"], soundMode: "off" }
+  await notify({ source: "system", level: "critical", title: "Muted", directed: true }, host)
+  expect(oscCount).toBe(0)
 })

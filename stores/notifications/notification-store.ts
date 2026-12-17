@@ -1,10 +1,10 @@
-import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 // Notification store (ADR-0042) — the reactive in-memory mirror of the Dexie
 // `notifications` table that drives the bell badge + center panel. Not
 // persisted (Dexie is the source of truth); `hydrate()` loads the active feed
 // and `ingest()` is the `notify()` `onRecord` hook. Read-state cascade is the
 // pure `cascadeReadState`; snooze uses `snoozeUntil`.
 
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 import { create } from "zustand"
 import type { NotificationRecord, NotificationSource } from "@/types/notifications"
 import {
@@ -267,7 +267,7 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
     const until = snoozeUntil(now(), durationMs)
     await patchNotification(id, { snoozedUntil: until })
     pendingSnoozeDeadlines.set(id, until)
-    // Snoozed items leave the active feed until their deadline wakes them (F24).
+    // Snoozed items leave the active feed until their deadline wakes them.
     recount(
       set,
       get().items.filter((r) => r.id !== id)
@@ -311,7 +311,7 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
 
 /**
  * Reset in-memory notification feed, counts, and snooze wake timers on account
- * or database partition switch so a previous account's items never linger (A06).
+ * or database partition switch so a previous account's items never linger.
  */
 export function resetNotificationStoreForAccountChange(): void {
   hydrateGeneration += 1

@@ -21,6 +21,8 @@ import {
   Trash2Icon,
   InboxIcon,
   ListFilterIcon,
+  Volume2Icon,
+  VolumeXIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -63,6 +65,10 @@ import { NotificationItem } from "./notification-item"
 export interface NotificationCenterProps {
   /** Called after navigating (e.g. to close the popover). */
   onNavigate?: () => void
+  /** Whether notification sounds are currently muted (`soundMode === "off"`). */
+  soundMuted?: boolean
+  /** Toggle quick-mute for notification sounds from the header. */
+  onToggleSoundMute?: () => void
 }
 
 /** Rows revealed per page; "load more" grows the window by this many. */
@@ -72,7 +78,11 @@ function isUnread(r: NotificationRecord): boolean {
   return r.readState === "unseen" || r.readState === "seen"
 }
 
-export function NotificationCenter({ onNavigate }: NotificationCenterProps) {
+export function NotificationCenter({
+  onNavigate,
+  soundMuted = false,
+  onToggleSoundMute,
+}: NotificationCenterProps) {
   const t = useTranslations("notificationCenter")
   const router = useRouter()
   const {
@@ -253,6 +263,24 @@ export function NotificationCenter({ onNavigate }: NotificationCenterProps) {
             )}
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
+            {onToggleSoundMute && (
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-7"
+                aria-label={t("center.muteSound")}
+                title={soundMuted ? t("center.unmuteSound") : t("center.muteSound")}
+                aria-pressed={soundMuted}
+                data-testid="notification-center-quick-mute"
+                onClick={onToggleSoundMute}
+              >
+                {soundMuted ? (
+                  <VolumeXIcon className="size-4 text-muted-foreground" aria-hidden />
+                ) : (
+                  <Volume2Icon className="size-4" aria-hidden />
+                )}
+              </Button>
+            )}
             <Button
               size="icon"
               variant="ghost"

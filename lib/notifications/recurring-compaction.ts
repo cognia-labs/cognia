@@ -216,7 +216,7 @@ function currentCompactionKey(hasCustomDeps: boolean): string {
   if (hasCustomDeps) return "__custom__"
   try {
     // Key by the active database partition so switching accounts compacts the
-    // newly unlocked account's notification backlog too (A06).
+    // newly unlocked account's notification backlog too.
     return activeDatabaseName()
   } catch {
     return "__default__"

@@ -15,6 +15,7 @@ import { hasProjectPrefs } from "./preferences"
 import { coalesceSince, decideCoalesce, buildBumpPatch } from "./dedup"
 import { selectAutoWake } from "./snooze"
 import { cachedNotificationScopeKey } from "./scope"
+import { shouldPlayNotificationSound } from "./sound"
 import { mergePersonalSinkContexts, type PersonalSinkContext } from "@/lib/execution/personal-sink"
 
 /** Host call sites establish provenance separately from public notification input. */
@@ -182,7 +183,7 @@ export async function notify(
   host: NotifyHostOptions
 ): Promise<string> {
   const now = deps.now()
-  // V1/V2 validity deadline (F16): an expired fact is dropped before persistence or fan-out.
+  // V1/V2 validity deadline: an expired fact is dropped before persistence or fan-out.
   if (input.validUntil !== undefined && input.validUntil <= now) {
     return ""
   }
@@ -203,8 +204,8 @@ export async function notify(
   if (input.dedupeKey) lockKeys.push(`dedupe:${input.dedupeKey}`)
 
   // 1 & 2. Serialize same-key lookup + durable center persist BEFORE external
-  // fan-out so concurrent dedupeKey/operationKey calls cannot race (F14, F16)
-  // and center persistence never depends on fan-out or permission bridges (F01).
+  // fan-out so concurrent dedupeKey/operationKey calls cannot race
+  // and center persistence never depends on fan-out or permission bridges.
   const persistedOutcome = await withDbLocks(deps.db, lockKeys, async () => {
     if (input.operationKey) {
       const opMap = getOperationMap(deps.db)
@@ -342,12 +343,12 @@ export async function notify(
   const { outboundRecord, bumpStillSnoozed } = persistedOutcome
 
   // When a snoozed item receives a coalesced bump while `snoozeAutoWakeOnActivity`
-  // is false, keep it quiet in the center rather than firing interruptive channels (F15).
+  // is false, keep it quiet in the center rather than firing interruptive channels.
   if (bumpStillSnoozed) {
     decision = { channels: ["center"], suppressedByDnd: false }
   }
 
-  // Wake snoozed siblings sharing the same `groupKey` when enabled (F15).
+  // Wake snoozed siblings sharing the same `groupKey` when enabled.
   if (input.groupKey && prefs.snoozeAutoWakeOnActivity && deps.db.listByGroupKey) {
     try {
       const groupRows = await deps.db.listByGroupKey(input.groupKey)
@@ -382,13 +383,14 @@ export async function notify(
         }
       }
       if (permitted) {
+        const silent = !shouldPlayNotificationSound(record, prefs).play
         if (
           await runSafely("os", () =>
             deps.osNotify!({
               title: record.title,
               body: record.body,
               href: record.href,
-              ...(prefs.sound === false ? { silent: true } : {}),
+              ...(silent ? { silent: true } : {}),
             })
           )
         ) {

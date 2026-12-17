@@ -420,3 +420,24 @@ it("paginates with a load-more control", async () => {
   expect(screen.getAllByTestId("notification-item")).toHaveLength(25)
   expect(screen.queryByTestId("notification-load-more")).not.toBeInTheDocument()
 })
+
+it("renders quick-mute button when handler is wired and reflects muted state", async () => {
+  const user = userEvent.setup()
+  const onToggleSoundMute = jest.fn()
+  const { rerender } = render(
+    <NotificationCenter soundMuted={false} onToggleSoundMute={onToggleSoundMute} />
+  )
+
+  const muteBtn = screen.getByTestId("notification-center-quick-mute")
+  expect(muteBtn).toHaveAttribute("aria-pressed", "false")
+  expect(muteBtn).toHaveAttribute("aria-label", "notificationCenter.center.muteSound")
+  expect(muteBtn).toHaveAttribute("title", "notificationCenter.center.muteSound")
+  await user.click(muteBtn)
+  expect(onToggleSoundMute).toHaveBeenCalledTimes(1)
+
+  rerender(<NotificationCenter soundMuted={true} onToggleSoundMute={onToggleSoundMute} />)
+  const unmuteBtn = screen.getByTestId("notification-center-quick-mute")
+  expect(unmuteBtn).toHaveAttribute("aria-pressed", "true")
+  expect(unmuteBtn).toHaveAttribute("aria-label", "notificationCenter.center.muteSound")
+  expect(unmuteBtn).toHaveAttribute("title", "notificationCenter.center.unmuteSound")
+})

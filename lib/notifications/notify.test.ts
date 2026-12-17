@@ -199,7 +199,7 @@ describe("notify — insert", () => {
     const push = jest.fn()
     const deps = baseDeps({ toast, osNotify, push })
     await notify(
-      { source: "system", level: "warning", title: "T", body: "B", href: "/inbox" },
+      { source: "system", level: "warning", title: "T", body: "B", href: "/inbox", directed: true },
       deps,
       { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
     )
@@ -212,6 +212,70 @@ describe("notify — insert", () => {
       "push",
       "toast",
     ])
+  })
+
+  it("marks OS notifications silent according to soundMode (off / directed / all)", async () => {
+    const osNotify = jest.fn()
+    const host = {
+      personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+    }
+
+    // Default soundMode ("directed"): ambient warning is silent, error is audible
+    await notify(
+      { source: "system", level: "warning", title: "Ambient warning" },
+      baseDeps({ osNotify }),
+      host
+    )
+    expect(osNotify).toHaveBeenLastCalledWith({
+      title: "Ambient warning",
+      body: undefined,
+      href: undefined,
+      silent: true,
+    })
+
+    await notify(
+      { source: "system", level: "error", title: "Error alert" },
+      baseDeps({ osNotify }),
+      host
+    )
+    expect(osNotify).toHaveBeenLastCalledWith({
+      title: "Error alert",
+      body: undefined,
+      href: undefined,
+    })
+
+    // soundMode "all": ambient warning is audible
+    await notify(
+      { source: "system", level: "warning", title: "All sound warning" },
+      baseDeps({
+        osNotify,
+        loadPrefs: () =>
+          resolvePreferences({ globalDefaultChannels: ["center", "os"], soundMode: "all" }),
+      }),
+      host
+    )
+    expect(osNotify).toHaveBeenLastCalledWith({
+      title: "All sound warning",
+      body: undefined,
+      href: undefined,
+    })
+
+    // soundMode "off": even critical OS notification is silent
+    await notify(
+      { source: "system", level: "critical", title: "Muted critical", directed: true },
+      baseDeps({
+        osNotify,
+        loadPrefs: () =>
+          resolvePreferences({ globalDefaultChannels: ["center", "os"], soundMode: "off" }),
+      }),
+      host
+    )
+    expect(osNotify).toHaveBeenLastCalledWith({
+      title: "Muted critical",
+      body: undefined,
+      href: undefined,
+      silent: true,
+    })
   })
 
   it("fans out to the im channel when requested and records deliveredVia", async () => {

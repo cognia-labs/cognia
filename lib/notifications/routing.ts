@@ -72,7 +72,7 @@ export function resolveChannels(
     return set
   }
 
-  // `silent` and `badge` presentations record to the center only (F16) — never
+  // `silent` and `badge` presentations record to the center only — never
   // interruptive toast/OS/push/IM, even when the underlying level is `critical` (N03).
   if (input.presentation === "silent" || input.presentation === "badge") {
     return { channels: ["center"], suppressedByDnd: false }
